@@ -2,7 +2,7 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
-    program::CompactProgram,
+    program::{CompactProgram, SlotType},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
@@ -32,16 +32,18 @@ fn source_arrays_index_both_banks_and_keep_utf8_literals() {
     for level in [OptLevel::None, OptLevel::Release] {
         let product = emit_with_level(&mir, level, &cancel).unwrap();
         let verified = roundtrip(&product, &cancel);
-        for (name, ty, get, set) in [
+        for (name, ty, make, get, set) in [
             (
                 "numbers",
                 BuiltinType::I32,
+                Opcode::MakeArrayScalar,
                 Opcode::ArrayGetScalar,
                 Opcode::ArraySetScalar,
             ),
             (
                 "words",
                 BuiltinType::String,
+                Opcode::MakeArrayRef,
                 Opcode::ArrayGetRef,
                 Opcode::ArraySetRef,
             ),
@@ -49,13 +51,16 @@ fn source_arrays_index_both_banks_and_keep_utf8_literals() {
             let id = function_id(verified.program(), name);
             let body = verified.function(id).unwrap();
             let code = verified.instructions(id).unwrap();
-            let create = instruction(code, Opcode::MakeArray);
+            let create = instruction(code, make);
             let Operands::MakeArray { dst, base, count } = create.operands else {
                 unreachable!()
             };
             assert_eq!(count, 2);
             let ty = Ty::builtin(ty);
-            assert_eq!(verified.array_element_type(id, dst), Some(&ty));
+            assert_eq!(
+                body.refs[dst as usize],
+                SlotType::Value(Ty::array(Box::new(ty)))
+            );
             let (locals, stage) = if name == "words" {
                 let literals = code
                     .iter()
@@ -87,7 +92,7 @@ fn source_arrays_index_both_banks_and_keep_utf8_literals() {
             assert!(instruction(code, set).start_pc < instruction(code, get).start_pc);
         }
         let id = function_id(verified.program(), "empty");
-        let empty = instruction(verified.instructions(id).unwrap(), Opcode::MakeArray);
+        let empty = instruction(verified.instructions(id).unwrap(), Opcode::MakeArrayScalar);
         assert!(matches!(
             empty.operands,
             Operands::MakeArray {
@@ -106,7 +111,7 @@ fn array_verification_checks_staged_elements_and_the_exact_index_type() {
     let verified = VerifiedCompactProgram::new(product.clone(), &cancel).unwrap();
     let id = function_id(&product, "numbers");
     let code = verified.instructions(id).unwrap();
-    let create = instruction(code, Opcode::MakeArray);
+    let create = instruction(code, Opcode::MakeArrayScalar);
     let Operands::MakeArray { dst, base, count } = create.operands else {
         unreachable!()
     };
@@ -150,13 +155,17 @@ fn source_array_repeat_uses_evaluated_elements_and_exact_u64_count() {
     let mir = mir_with_level(ARRAYS, OptLevel::None);
     for level in [OptLevel::None, OptLevel::Release] {
         let verified = roundtrip(&emit_with_level(&mir, level, &cancel).unwrap(), &cancel);
-        for (name, ty) in [
-            ("repeat_numbers", BuiltinType::I32),
-            ("repeat_words", BuiltinType::String),
+        for (name, ty, opcode) in [
+            (
+                "repeat_numbers",
+                BuiltinType::I32,
+                Opcode::ArrayRepeatScalar,
+            ),
+            ("repeat_words", BuiltinType::String, Opcode::ArrayRepeatRef),
         ] {
             let id = function_id(verified.program(), name);
             let code = verified.instructions(id).unwrap();
-            let repeat = instruction(code, Opcode::ArrayRepeat);
+            let repeat = instruction(code, opcode);
             let Operands::Abc {
                 a: dst,
                 b: value,
@@ -165,7 +174,10 @@ fn source_array_repeat_uses_evaluated_elements_and_exact_u64_count() {
             else {
                 unreachable!()
             };
-            assert_eq!(verified.array_element_type(id, dst), Some(&Ty::builtin(ty)));
+            assert_eq!(
+                verified.function(id).unwrap().refs[dst as usize],
+                SlotType::Value(Ty::array(Box::new(Ty::builtin(ty))))
+            );
             let calls = code
                 .iter()
                 .filter(|op| op.opcode == Opcode::CallDirect)
@@ -208,7 +220,10 @@ fn array_repeat_verifier_rejects_wrong_types_and_nonrepeatable_shared_objects() 
     let product = emit(&mir_with_level(ARRAYS, OptLevel::None), &cancel).unwrap();
     let verified = VerifiedCompactProgram::new(product.clone(), &cancel).unwrap();
     let id = function_id(&product, "repeat_numbers");
-    let repeat = instruction(verified.instructions(id).unwrap(), Opcode::ArrayRepeat);
+    let repeat = instruction(
+        verified.instructions(id).unwrap(),
+        Opcode::ArrayRepeatScalar,
+    );
     let Operands::Abc { a, b, c } = repeat.operands else {
         unreachable!()
     };
@@ -236,7 +251,7 @@ fn array_repeat_verifier_rejects_wrong_types_and_nonrepeatable_shared_objects() 
     // The array, element and u64 count are exact and initialized, but repeating
     // the inner array would duplicate a shared mutable reference.
     let forged = encode(
-        Opcode::ArrayRepeat,
+        Opcode::ArrayRepeatRef,
         Operands::Abc {
             a,
             b: value,
@@ -290,7 +305,7 @@ fn join_keeps_order_and_does_not_grant_arbitrary_native_reentry_evidence() {
     assert_eq!(order, ["before_first", "first", "before_second", "second"]);
     let site = code
         .iter()
-        .position(|op| op.opcode == Opcode::MakeArray)
+        .position(|op| op.opcode == Opcode::MakeArrayRef)
         .unwrap();
     let Operands::MakeArray {
         dst,
@@ -357,7 +372,7 @@ fn join_keeps_order_and_does_not_grant_arbitrary_native_reentry_evidence() {
         .push(reentry);
     assert_eq!(
         VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("preserved call capability unsupported in Slice 1")
+        VerifyError::InvalidProduct("missing checked String Display authority")
     );
 }
 

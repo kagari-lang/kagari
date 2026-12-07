@@ -1,0 +1,246 @@
+//! Exact aggregate carrier, declared access and construction checks.
+
+use super::{Checker, Layout};
+use crate::compact::{
+    program::{SlotBank, SlotType},
+    verify::{
+        Budget, VerifyError,
+        flow::{Effect, Window},
+        require,
+    },
+    word::{AggregateMember, Opcode},
+};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::layout::StructFieldLayout;
+use kagari_types::{
+    language::binding::result_declaration,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
+impl Checker<'_, '_> {
+    pub(super) fn construct(
+        &mut self,
+        opcode: Opcode,
+        dst: u32,
+        index: u32,
+        variant: Option<u32>,
+        bases: [u32; 2],
+        budget: &mut Budget<'_>,
+    ) -> Result<Effect, VerifyError> {
+        let module = self.product.module(self.owner);
+        let (local, inputs) = if let Some(variant) = variant {
+            let enumeration = module
+                .enumerations
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
+            let member = enumeration
+                .variants
+                .get(variant as usize)
+                .ok_or(VerifyError::InvalidProduct("enum variant index"))?;
+            let capture = opcode == Opcode::MakeResultErr;
+            require(
+                member.reports_failure == capture
+                    && (!capture
+                        || variant == 1 && enumeration.declaration == result_declaration()),
+                "Result Err constructor requires canonical reporting variant and explicit origin capture",
+            )?;
+            (
+                self.layout
+                    .aggregate(dst, &enumeration.declaration, &enumeration.arguments)?,
+                self.window_inputs(member.payload.iter(), bases, budget)?,
+            )
+        } else {
+            let structure = module
+                .structures
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
+            budget.work(structure.fields.len())?;
+            require(
+                structure.fields.iter().all(|field| {
+                    field
+                        .visibility
+                        .allows(structure.declaration.module(), &module.identity)
+                }),
+                "struct field construction access",
+            )?;
+            (
+                self.layout
+                    .aggregate(dst, &structure.declaration, &structure.arguments)?,
+                self.window_inputs(
+                    structure.fields.iter().map(|field| &field.ty),
+                    bases,
+                    budget,
+                )?,
+            )
+        };
+        Ok(Effect {
+            write: Some(local),
+            window: Window::Consume {
+                inputs,
+                mismatch: "uninitialized or mistyped aggregate input",
+            },
+            ..Effect::default()
+        })
+    }
+
+    pub(super) fn aggregate_read(
+        &self,
+        opcode: Opcode,
+        receiver: u32,
+        dst: u32,
+        index: u32,
+        member: AggregateMember,
+    ) -> Result<Effect, VerifyError> {
+        let module = self.product.module(self.owner);
+        let layout = self.layout;
+        let (source, ty) = match member {
+            AggregateMember::Field(field) => {
+                let (receiver, field) = self.struct_member(receiver, index, field, false)?;
+                (receiver, field.ty.clone())
+            }
+            _ => {
+                let enumeration = module
+                    .enumerations
+                    .get(index as usize)
+                    .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
+                let variant = |index: u32| {
+                    enumeration
+                        .variants
+                        .get(index as usize)
+                        .ok_or(VerifyError::InvalidProduct("enum variant index"))
+                };
+                let ty = match member {
+                    AggregateMember::Tag => Ty::builtin(BuiltinType::U32),
+                    AggregateMember::Variant(index) => {
+                        variant(index)?;
+                        Ty::builtin(BuiltinType::Bool)
+                    }
+                    AggregateMember::Payload {
+                        variant: index,
+                        field,
+                    } => variant(index)?
+                        .payload
+                        .get(field as usize)
+                        .ok_or(VerifyError::InvalidProduct("enum payload index"))?
+                        .clone(),
+                    AggregateMember::Field(_) => {
+                        return Err(VerifyError::InvalidProduct("enum member kind"));
+                    }
+                };
+                (
+                    layout.aggregate(receiver, &enumeration.declaration, &enumeration.arguments)?,
+                    ty,
+                )
+            }
+        };
+        let bank = if matches!(
+            opcode,
+            Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef
+        ) {
+            SlotBank::Ref
+        } else {
+            SlotBank::Scalar
+        };
+        require(
+            !ty.is_never() && SlotBank::for_value(&ty) == bank,
+            "aggregate read result bank or uninhabited type",
+        )?;
+        Ok(Effect {
+            reads: [Some(source), None, None],
+            write: Some(layout.value(bank, dst, &ty)?),
+            ..Effect::default()
+        })
+    }
+
+    fn struct_member(
+        &self,
+        receiver: u32,
+        index: u32,
+        field: u32,
+        write: bool,
+    ) -> Result<(u32, &StructFieldLayout), VerifyError> {
+        let module = self.product.module(self.owner);
+        let structure = module
+            .structures
+            .get(index as usize)
+            .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
+        let field = structure
+            .fields
+            .get(field as usize)
+            .ok_or(VerifyError::InvalidProduct("struct field index"))?;
+        require(
+            field
+                .visibility
+                .allows(structure.declaration.module(), &module.identity),
+            if write {
+                "struct field write access"
+            } else {
+                "struct field read access"
+            },
+        )?;
+        let local =
+            self.layout
+                .aggregate(receiver, &structure.declaration, &structure.arguments)?;
+        Ok((local, field))
+    }
+
+    pub(super) fn struct_field_write(
+        &self,
+        opcode: Opcode,
+        receiver: u32,
+        src: u32,
+        index: u32,
+        field: u32,
+    ) -> Result<Effect, VerifyError> {
+        require(
+            !self.layout.function.is_async,
+            "aggregate operation outside synchronous body",
+        )?;
+        let (receiver, member) = self.struct_member(receiver, index, field, true)?;
+        require(member.mutable, "write to immutable struct field")?;
+        let bank = if opcode == Opcode::SetStructFieldRef {
+            SlotBank::Ref
+        } else {
+            SlotBank::Scalar
+        };
+        require(
+            !member.ty.is_never() && SlotBank::for_value(&member.ty) == bank,
+            "struct field write source bank or uninhabited type",
+        )?;
+        Ok(Effect {
+            reads: [
+                Some(receiver),
+                Some(self.layout.value(bank, src, &member.ty)?),
+                None,
+            ],
+            ..Effect::default()
+        })
+    }
+}
+
+impl Layout<'_> {
+    fn aggregate(
+        self,
+        register: u32,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+    ) -> Result<u32, VerifyError> {
+        let (local, slot) = self.local(SlotBank::Ref, register)?;
+        let matches = if let SlotType::Value(ty) = slot {
+            match (ty.kind(), declaration.kind()) {
+                (TyKind::Struct(nominal), Some(DefinitionKind::Struct))
+                | (TyKind::Enum(nominal), Some(DefinitionKind::Enum)) => {
+                    &nominal.declaration == declaration
+                        && nominal.arguments == arguments
+                        && nominal.associated_types.is_empty()
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        require(matches, "aggregate operand exact layout type")?;
+        Ok(local)
+    }
+}

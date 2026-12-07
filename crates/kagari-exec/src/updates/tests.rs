@@ -513,7 +513,10 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
     envelope
         .requirements
-        .push(CallRequirement::Native(Box::new(native.clone())));
+        .push(CallRequirement::Native(Box::new(NativeWitness::new(
+            f.root.module(),
+            native.clone(),
+        ))));
     let declaration = NativeDeclaration {
         concrete_result: None,
         declaration: native.instance.declaration.clone(),
@@ -532,23 +535,55 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
         callable_requirements: vec![],
     };
     let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
-    let unproved = [NativeClosure {
-        import: &native,
-        callbacks: None,
-    }];
+    let unproved = [NativeClosure::borrowed(f.root.module(), &native)];
     let mut available = coverage(&candidate);
     available.natives = &unproved;
     check_coverage(&envelope, &available, &catalog, &mut f.budget()).unwrap();
+
+    // Same import, no adapter to infer ownership from: the other module still
+    // cannot cover the exact witness of this importer.
+    let other = ModuleIdentity::single_file("other-importer.kgr");
+    let misplaced = [NativeClosure::borrowed(&other, &native)];
+    available.natives = &misplaced;
+    assert_eq!(
+        check_coverage(&envelope, &available, &catalog, &mut f.budget()),
+        Err(UpdateError::InvalidEvidence)
+    );
+    assert_eq!(
+        expand_requests(&envelope, &available, &catalog, &mut f.budget()).unwrap(),
+        DemandRequests {
+            native_witnesses: vec![NativeWitness::new(f.root.module(), native.clone())],
+            ..Default::default()
+        },
+    );
+
+    // 1,500 call sites in one module used to revisit every equal import on
+    // each call. A fixed per-site allowance leaves no room for that cross product.
+    const SITES: usize = 1_500;
+    let repeated_imports = vec![unproved[0].clone(); SITES];
+    let mut repeated = envelope.clone();
+    repeated.requirements = vec![envelope.requirements.last().unwrap().clone(); SITES];
+    available.natives = &repeated_imports;
+    let mut linear = Budget::new(
+        Limits {
+            visits: 32 * SITES,
+            records: 32 * SITES,
+            ..Limits::default()
+        },
+        &f.cancel,
+    )
+    .unwrap();
+    check_coverage(&repeated, &available, &catalog, &mut linear).unwrap();
     let sealed = [NativeClosure {
-        import: &native,
         callbacks: Some(&[]),
+        ..NativeClosure::borrowed(f.root.module(), &native)
     }];
     available.natives = &sealed;
     check_coverage(&envelope, &available, &catalog, &mut f.budget()).unwrap();
     let callbacks = [CallRequirement::Direct(f.identity("absent_callback"))];
     let trusted = [NativeClosure {
-        import: &native,
         callbacks: Some(&callbacks),
+        ..NativeClosure::borrowed(f.root.module(), &native)
     }];
     available.natives = &trusted;
     assert_eq!(

@@ -4,7 +4,7 @@ use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
         lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_to_mir, lower_program_to_mir_with_demands},
+        program::{SourceProgramError, lower_program_with_demands},
         work_metrics,
     },
 };
@@ -59,8 +59,12 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         "root",
         "use pkg::provider; fn main() -> i32 { provider::kept(41) }",
     );
-    let original =
-        lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
+    let original = lower_program_with_demands(
+        &compilation(&checked(&sources, root)),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     let (history, headers) = history(&original);
     insert(
         &mut sources,
@@ -73,7 +77,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         ..Default::default()
     };
     let candidate =
-        lower_program_to_mir_with_demands(&compilation(&source), &options, &history, &headers)
+        lower_program_with_demands(&compilation(&source), &options, Some((&history, &headers)))
             .unwrap();
     let owner = candidate
         .modules()
@@ -131,16 +135,15 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         ..Default::default()
     };
     assert!(
-        lower_program_to_mir_with_demands(&compilation(&source), &limited, &history, &headers)
+        lower_program_with_demands(&compilation(&source), &limited, Some((&history, &headers)))
             .is_err()
     );
     insert(&mut sources, "provider", "pub fn other() -> i32 { 0 }");
     work_metrics::reset();
-    let error = lower_program_to_mir_with_demands(
+    let error = lower_program_with_demands(
         &compilation(&checked(&sources, root)),
         &options,
-        &history,
-        &headers,
+        Some((&history, &headers)),
     )
     .unwrap_err();
     assert!(matches!(error, SourceProgramError::Lowering {
@@ -156,11 +159,10 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         "pub fn kept<T>(value: T) -> T { value }",
     );
     work_metrics::reset();
-    let error = lower_program_to_mir_with_demands(
+    let error = lower_program_with_demands(
         &compilation(&checked(&sources, root)),
         &options,
-        &history,
-        &headers,
+        Some((&history, &headers)),
     )
     .unwrap_err();
     assert!(matches!(error, SourceProgramError::Lowering {
@@ -179,12 +181,13 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
         include_str!("../../../tests/fixtures/updates/publication.kgr"),
     );
     let source = checked(&sources, root);
-    let program = lower_program_to_mir(
+    let program = lower_program_with_demands(
         &compilation(&source),
         &MirLoweringOptions {
             optimization: Default::default(),
             ..Default::default()
         },
+        None,
     )
     .unwrap();
     let body = program

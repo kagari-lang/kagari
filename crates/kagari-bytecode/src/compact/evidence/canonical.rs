@@ -2,8 +2,8 @@
 
 use crate::compact::{
     catalog::{
-        direct_script, graph::Graph, interfaces, local_callable_owner, require,
-        result::origin_import, strings::display_member,
+        callee, graph::Graph, interfaces, local_callable_owner, require, result::origin_import,
+        strings::display_member,
     },
     evidence::update_error,
     program::{CompactFunction, CompactModule, SlotType, TypedConstant},
@@ -16,7 +16,7 @@ use kagari_exec::{
     exec_types::{ClosureKind, GeneratedEntry},
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, UnknownReason,
+        CanonicalOperand, NativeWitness, UnknownReason,
         limits::{Budget, MAX_NESTED},
     },
 };
@@ -204,397 +204,393 @@ impl<'a, 'g> Context<'a, 'g> {
                 .calls
                 .push(CallRequirement::Unknown(UnknownReason::NativeReentry));
         }
-        let operands = match instruction.operands {
-            Operands::None => Vec::new(),
-            Operands::A { a } => vec![Operand::Local(a)],
-            Operands::Ab { a, b } if opcode == Opcode::DisplayString => vec![
-                Operand::Local(a),
-                Operand::Local(b),
-                Operand::Declaration(display_member(self.graph, body.owner)?),
-            ],
-            Operands::Ab { a, b } => vec![Operand::Local(a), Operand::Local(b)],
-            Operands::Abc { a, b, c } => {
-                vec![Operand::Local(a), Operand::Local(b), Operand::Local(c)]
-            }
-            Operands::Imm { dst, imm } => {
-                vec![Operand::Local(dst), Operand::Signed(i64::from(imm))]
-            }
-            Operands::AluImm { dst, lhs, imm }
-                if matches!(
-                    opcode,
-                    Opcode::AddI32Imm | Opcode::SubI32Imm | Opcode::MulI32Imm
-                ) =>
-            {
-                vec![
-                    Operand::Local(dst),
-                    Operand::Local(lhs),
-                    Operand::Signed(i64::from(imm)),
-                ]
-            }
-            Operands::Index { reg, index } if opcode == Opcode::Switch => {
-                let table = body
-                    .function
-                    .switches
-                    .get(index as usize)
-                    .ok_or(VerifyError::InvalidProduct("compact evidence switch index"))?;
-                emit(
-                    out,
-                    opcode as u32,
+        let operands =
+            match instruction.operands {
+                Operands::None => Vec::new(),
+                Operands::A { a } => vec![Operand::Local(a)],
+                Operands::Ab { a, b } if opcode == Opcode::DisplayString => vec![
+                    Operand::Local(a),
+                    Operand::Local(b),
+                    Operand::Declaration(display_member(self.graph, body.owner)?),
+                ],
+                Operands::Ab { a, b } => vec![Operand::Local(a), Operand::Local(b)],
+                Operands::Abc { a, b, c } => {
+                    vec![Operand::Local(a), Operand::Local(b), Operand::Local(c)]
+                }
+                Operands::Imm { dst, imm } => {
+                    vec![Operand::Local(dst), Operand::Signed(i64::from(imm))]
+                }
+                Operands::AluImm { dst, lhs, imm }
+                    if matches!(
+                        opcode,
+                        Opcode::AddI32Imm | Opcode::SubI32Imm | Opcode::MulI32Imm
+                    ) =>
+                {
                     vec![
-                        Operand::Local(reg),
-                        branch(i64::from(table.default))?,
-                        length(table.cases.len())?,
-                    ],
-                    budget,
-                )?;
-                for case in &table.cases {
+                        Operand::Local(dst),
+                        Operand::Local(lhs),
+                        Operand::Signed(i64::from(imm)),
+                    ]
+                }
+                Operands::Index { reg, index } if opcode == Opcode::Switch => {
+                    let table = body
+                        .function
+                        .switches
+                        .get(index as usize)
+                        .ok_or(VerifyError::InvalidProduct("compact evidence switch index"))?;
                     emit(
                         out,
-                        SWITCH_CASE,
+                        opcode as u32,
                         vec![
-                            constant(&case.choice, budget)?,
-                            branch(i64::from(case.offset))?,
+                            Operand::Local(reg),
+                            branch(i64::from(table.default))?,
+                            length(table.cases.len())?,
                         ],
                         budget,
                     )?;
-                }
-                return Ok(());
-            }
-            Operands::Index { reg, index }
-                if matches!(
-                    opcode,
-                    Opcode::LoadConst
-                        | Opcode::LoadConstWide
-                        | Opcode::LoadString
-                        | Opcode::LoadStringWide
-                ) =>
-            {
-                opcode = match opcode {
-                    Opcode::LoadConstWide => Opcode::LoadConst,
-                    Opcode::LoadStringWide => Opcode::LoadString,
-                    _ => opcode,
-                };
-                let value = body.module.constants.get(index as usize).ok_or(
-                    VerifyError::InvalidProduct("compact evidence constant index"),
-                )?;
-                vec![Operand::Local(reg), constant(value, budget)?]
-            }
-            Operands::Index { reg, index } if opcode.is_static_access() => {
-                let slot = body
-                    .module
-                    .statics
-                    .get(index as usize)
-                    .ok_or(VerifyError::InvalidProduct("compact evidence static index"))?;
-                vec![
-                    Operand::Local(reg),
-                    Operand::Declaration(slot.contract.declaration.clone()),
-                ]
-            }
-            Operands::Jump { offset } => {
-                opcode = match opcode {
-                    Opcode::JumpLong => Opcode::Jump,
-                    Opcode::JumpBackLong => Opcode::JumpBack,
-                    other => other,
-                };
-                vec![branch(offset)?]
-            }
-            Operands::Branch { condition, offset } => {
-                opcode = match opcode {
-                    Opcode::JumpIfTrueLong => Opcode::JumpIfTrue,
-                    Opcode::JumpIfFalseLong => Opcode::JumpIfFalse,
-                    other => other,
-                };
-                vec![Operand::Local(condition), branch(offset)?]
-            }
-            Operands::CallDirect {
-                ref_base,
-                scalar_base,
-                result,
-                target,
-            } => {
-                let callee = self.callee(body, target)?;
-                if edges.targets.insert(target) {
-                    budget.records(1).map_err(update_error)?;
-                    edges
-                        .calls
-                        .push(CallRequirement::Direct(callee.identity.clone()));
-                }
-                let mut operands = vec![Operand::Local(ref_base), Operand::Local(scalar_base)];
-                result_operands(&mut operands, result);
-                operands.push(Operand::Application(callee.identity.clone()));
-                operands
-            }
-            Operands::MakeInterface {
-                dst,
-                receiver,
-                table,
-            } => {
-                let entry =
-                    body.module
-                        .vtables
-                        .get(table as usize)
-                        .ok_or(VerifyError::InvalidProduct(
-                            "compact interface vtable index",
-                        ))?;
-                let app = &entry.application;
-                if edges.constructions.insert(table) {
-                    budget.records(1).map_err(update_error)?;
-                    let abi = interfaces::applied_abi(self.graph, body.owner, app)?;
-                    edges.calls.push(CallRequirement::Construction(Box::new(
-                        interfaces::construction(app, abi)?,
-                    )));
-                }
-                vec![
-                    Operand::Local(dst),
-                    Operand::Local(receiver),
-                    Operand::Table(app.clone()),
-                ]
-            }
-            Operands::CallInterface {
-                receiver,
-                ref_base,
-                scalar_base,
-                result,
-                contract,
-            } => {
-                let (call, _, method) =
-                    interfaces::call(self.graph, body.owner, &body.function.identity, contract)?;
-                if edges.interfaces.insert(contract) {
-                    budget.records(1).map_err(update_error)?;
-                    edges
-                        .calls
-                        .push(CallRequirement::Interface(Box::new(call.clone())));
-                }
-                let member = call
-                    .interface
-                    .declaration
-                    .child(DefinitionKind::Method, &method.signature.name, 0)
-                    .map_err(|_| {
-                        VerifyError::InvalidProduct("compact interface member identity")
-                    })?;
-                let mut operands = vec![
-                    Operand::Local(receiver),
-                    Operand::Local(ref_base),
-                    Operand::Local(scalar_base),
-                ];
-                result_operands(&mut operands, result);
-                operands.extend([
-                    Operand::Type(Ty::interface(call.interface.clone())),
-                    Operand::Declaration(member),
-                ]);
-                operands
-            }
-            Operands::MakeClosure {
-                ref_base,
-                scalar_base,
-                dst,
-                target,
-            } => {
-                let (callee, retained) = self.callable_creation(body, target)?;
-                if edges.targets.insert(target) {
-                    budget.records(1).map_err(update_error)?;
-                    let key = callee.identity.clone();
-                    edges.calls.push(if retained {
-                        CallRequirement::RetainedBody(key)
-                    } else {
-                        CallRequirement::Direct(key)
-                    });
-                }
-                vec![
-                    Operand::Local(ref_base),
-                    Operand::Local(scalar_base),
-                    Operand::Local(dst),
-                    Operand::Application(callee.identity.clone()),
-                ]
-            }
-            Operands::CallClosure {
-                receiver,
-                ref_base,
-                scalar_base,
-                result,
-            } => {
-                if !edges.dynamic_function {
-                    budget.records(1).map_err(update_error)?;
-                    edges.dynamic_function = true;
-                    edges
-                        .calls
-                        .push(CallRequirement::Unknown(UnknownReason::FunctionValue));
-                }
-                let mut operands = vec![
-                    Operand::Local(receiver),
-                    Operand::Local(ref_base),
-                    Operand::Local(scalar_base),
-                ];
-                result_operands(&mut operands, result);
-                operands
-            }
-            Operands::MakeFuture {
-                ref_base,
-                scalar_base,
-                dst,
-                target,
-            } => {
-                let resume = self.resume(body, target)?;
-                if edges.targets.insert(target) {
-                    budget.records(1).map_err(update_error)?;
-                    edges
-                        .calls
-                        .push(CallRequirement::RetainedBody(resume.identity.clone()));
-                }
-                vec![
-                    Operand::Local(ref_base),
-                    Operand::Local(scalar_base),
-                    Operand::Local(dst),
-                    Operand::Application(resume.identity.clone()),
-                ]
-            }
-            Operands::Await { future, result } => {
-                let mut operands = vec![Operand::Local(future)];
-                result_operands(&mut operands, result);
-                operands
-            }
-            Operands::Field {
-                receiver,
-                value,
-                field,
-            } => {
-                let reference = body
-                    .module
-                    .host_fields
-                    .get(field as usize)
-                    .ok_or(VerifyError::InvalidProduct("compact Host field index"))?;
-                vec![
-                    Operand::Local(receiver),
-                    Operand::Local(value),
-                    Operand::Declaration(reference.field().clone()),
-                ]
-            }
-            Operands::ResultOrigin {
-                dst,
-                original,
-                replacement,
-                import,
-            } => {
-                let native = origin_import(body.module, opcode, import)?;
-                if edges.natives.insert(import) {
-                    budget.records(1).map_err(update_error)?;
-                    edges
-                        .calls
-                        .push(CallRequirement::Native(Box::new(native.clone())));
-                }
-                vec![
-                    Operand::Local(dst),
-                    Operand::Local(original),
-                    Operand::Local(replacement),
-                    Operand::Application(native.instance.clone()),
-                    Operand::Declaration(native.binding.clone()),
-                ]
-            }
-            Operands::StrConcatN {
-                dst,
-                base,
-                array,
-                count,
-            } => vec![
-                Operand::Local(dst),
-                Operand::Local(base),
-                Operand::Local(array),
-                unsigned(count),
-            ],
-            Operands::MakeArray { dst, base, count } => {
-                vec![Operand::Local(dst), Operand::Local(base), unsigned(count)]
-            }
-            Operands::Construct {
-                ref_base,
-                scalar_base,
-                dst,
-                layout,
-                variant,
-            } => {
-                let mut operands = vec![
-                    Operand::Local(ref_base),
-                    Operand::Local(scalar_base),
-                    Operand::Local(dst),
-                ];
-                let ty = if let Some(variant) = variant {
-                    body.enum_operands(
-                        layout,
-                        AggregateMember::Variant(variant),
-                        &mut operands,
-                        budget,
-                    )?
-                } else {
-                    body.struct_operands(layout, None, &mut operands, budget)?
-                };
-                edges.layout(ty, budget)?;
-                operands
-            }
-            Operands::StructFieldWrite {
-                receiver,
-                src,
-                layout,
-                field,
-            } => {
-                let mut operands = vec![Operand::Local(receiver), Operand::Local(src)];
-                let ty = body.struct_operands(layout, Some(field), &mut operands, budget)?;
-                edges.layout(ty, budget)?;
-                operands
-            }
-            Operands::AggregateRead {
-                receiver,
-                dst,
-                layout,
-                member,
-            } => {
-                let mut operands = vec![Operand::Local(receiver), Operand::Local(dst)];
-                let ty = match member {
-                    AggregateMember::Field(field) => {
-                        body.struct_operands(layout, Some(field), &mut operands, budget)?
+                    for case in &table.cases {
+                        emit(
+                            out,
+                            SWITCH_CASE,
+                            vec![
+                                constant(&case.choice, budget)?,
+                                branch(i64::from(case.offset))?,
+                            ],
+                            budget,
+                        )?;
                     }
-                    _ => body.enum_operands(layout, member, &mut operands, budget)?,
-                };
-                edges.layout(ty, budget)?;
-                operands
-            }
-            Operands::CompareBranch {
-                lhs,
-                rhs,
-                invert,
-                offset,
-            } => vec![
-                Operand::Local(lhs),
-                Operand::Local(rhs),
-                unsigned(u32::from(invert)),
-                branch(offset)?,
-            ],
-            Operands::CompareBranchImm {
-                lhs,
-                imm,
-                invert,
-                offset,
-            } => vec![
-                Operand::Local(lhs),
-                Operand::Signed(i64::from(imm)),
-                unsigned(u32::from(invert)),
-                branch(offset)?,
-            ],
-            Operands::ForLoop {
-                index,
-                limit,
-                step,
-                offset,
-            } => vec![
-                Operand::Local(index),
-                Operand::Local(limit),
-                Operand::Signed(i64::from(step)),
-                branch(offset)?,
-            ],
-            Operands::Index { .. } | Operands::AluImm { .. } => {
-                return Err(VerifyError::InvalidProduct(
-                    "unsupported compact evidence opcode",
-                ));
-            }
-        };
+                    return Ok(());
+                }
+                Operands::Index { reg, index }
+                    if matches!(
+                        opcode,
+                        Opcode::LoadConst
+                            | Opcode::LoadConstWide
+                            | Opcode::LoadString
+                            | Opcode::LoadStringWide
+                    ) =>
+                {
+                    opcode = match opcode {
+                        Opcode::LoadConstWide => Opcode::LoadConst,
+                        Opcode::LoadStringWide => Opcode::LoadString,
+                        _ => opcode,
+                    };
+                    let value = body.module.constants.get(index as usize).ok_or(
+                        VerifyError::InvalidProduct("compact evidence constant index"),
+                    )?;
+                    vec![Operand::Local(reg), constant(value, budget)?]
+                }
+                Operands::Index { reg, index } if opcode.is_static_access() => {
+                    let slot = body
+                        .module
+                        .statics
+                        .get(index as usize)
+                        .ok_or(VerifyError::InvalidProduct("compact evidence static index"))?;
+                    vec![
+                        Operand::Local(reg),
+                        Operand::Declaration(slot.contract.declaration.clone()),
+                    ]
+                }
+                Operands::Jump { offset } => {
+                    opcode = match opcode {
+                        Opcode::JumpLong => Opcode::Jump,
+                        Opcode::JumpBackLong => Opcode::JumpBack,
+                        other => other,
+                    };
+                    vec![branch(offset)?]
+                }
+                Operands::Branch { condition, offset } => {
+                    opcode = match opcode {
+                        Opcode::JumpIfTrueLong => Opcode::JumpIfTrue,
+                        Opcode::JumpIfFalseLong => Opcode::JumpIfFalse,
+                        other => other,
+                    };
+                    vec![Operand::Local(condition), branch(offset)?]
+                }
+                Operands::CallDirect {
+                    ref_base,
+                    scalar_base,
+                    result,
+                    target,
+                } => {
+                    let callee = self.callee(body, target)?;
+                    if edges.targets.insert(target) {
+                        budget.records(1).map_err(update_error)?;
+                        edges
+                            .calls
+                            .push(CallRequirement::Direct(callee.identity.clone()));
+                    }
+                    let mut operands = vec![Operand::Local(ref_base), Operand::Local(scalar_base)];
+                    result_operands(&mut operands, result);
+                    operands.push(Operand::Application(callee.identity.clone()));
+                    operands
+                }
+                Operands::MakeInterface {
+                    dst,
+                    receiver,
+                    table,
+                } => {
+                    let entry = body.module.vtables.get(table as usize).ok_or(
+                        VerifyError::InvalidProduct("compact interface vtable index"),
+                    )?;
+                    let app = &entry.application;
+                    if edges.constructions.insert(table) {
+                        budget.records(1).map_err(update_error)?;
+                        let abi = interfaces::applied_abi(self.graph, body.owner, app)?;
+                        edges.calls.push(CallRequirement::Construction(Box::new(
+                            interfaces::construction(app, abi)?,
+                        )));
+                    }
+                    vec![
+                        Operand::Local(dst),
+                        Operand::Local(receiver),
+                        Operand::Table(app.clone()),
+                    ]
+                }
+                Operands::CallInterface {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                    contract,
+                } => {
+                    let (call, _, method) =
+                        interfaces::call(self.graph, body.owner, body.function, contract)?;
+                    if edges.interfaces.insert(contract) {
+                        budget.records(1).map_err(update_error)?;
+                        edges
+                            .calls
+                            .push(CallRequirement::Interface(Box::new(call.clone())));
+                    }
+                    let member = call
+                        .interface
+                        .declaration
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
+                        .map_err(|_| {
+                            VerifyError::InvalidProduct("compact interface member identity")
+                        })?;
+                    let mut operands = vec![
+                        Operand::Local(receiver),
+                        Operand::Local(ref_base),
+                        Operand::Local(scalar_base),
+                    ];
+                    result_operands(&mut operands, result);
+                    operands.extend([
+                        Operand::Type(Ty::interface(call.interface.clone())),
+                        Operand::Declaration(member),
+                    ]);
+                    operands
+                }
+                Operands::MakeClosure {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    target,
+                } => {
+                    let (callee, retained) = self.callable_creation(body, target)?;
+                    if edges.targets.insert(target) {
+                        budget.records(1).map_err(update_error)?;
+                        let key = callee.identity.clone();
+                        edges.calls.push(if retained {
+                            CallRequirement::RetainedBody(key)
+                        } else {
+                            CallRequirement::Direct(key)
+                        });
+                    }
+                    vec![
+                        Operand::Local(ref_base),
+                        Operand::Local(scalar_base),
+                        Operand::Local(dst),
+                        Operand::Application(callee.identity.clone()),
+                    ]
+                }
+                Operands::CallClosure {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                } => {
+                    if !edges.dynamic_function {
+                        budget.records(1).map_err(update_error)?;
+                        edges.dynamic_function = true;
+                        edges
+                            .calls
+                            .push(CallRequirement::Unknown(UnknownReason::FunctionValue));
+                    }
+                    let mut operands = vec![
+                        Operand::Local(receiver),
+                        Operand::Local(ref_base),
+                        Operand::Local(scalar_base),
+                    ];
+                    result_operands(&mut operands, result);
+                    operands
+                }
+                Operands::MakeFuture {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    target,
+                } => {
+                    let resume = self.resume(body, target)?;
+                    if edges.targets.insert(target) {
+                        budget.records(1).map_err(update_error)?;
+                        edges
+                            .calls
+                            .push(CallRequirement::RetainedBody(resume.identity.clone()));
+                    }
+                    vec![
+                        Operand::Local(ref_base),
+                        Operand::Local(scalar_base),
+                        Operand::Local(dst),
+                        Operand::Application(resume.identity.clone()),
+                    ]
+                }
+                Operands::Await { future, result } => {
+                    let mut operands = vec![Operand::Local(future)];
+                    result_operands(&mut operands, result);
+                    operands
+                }
+                Operands::Field {
+                    receiver,
+                    value,
+                    field,
+                } => {
+                    let reference = body
+                        .module
+                        .host_fields
+                        .get(field as usize)
+                        .ok_or(VerifyError::InvalidProduct("compact Host field index"))?;
+                    vec![
+                        Operand::Local(receiver),
+                        Operand::Local(value),
+                        Operand::Declaration(reference.field().clone()),
+                    ]
+                }
+                Operands::ResultOrigin {
+                    dst,
+                    original,
+                    replacement,
+                    import,
+                } => {
+                    let native = origin_import(body.module, opcode, import)?;
+                    if edges.natives.insert(import) {
+                        budget.records(1).map_err(update_error)?;
+                        let witness = NativeWitness::new(&body.module.identity, native.clone());
+                        edges.calls.push(CallRequirement::Native(Box::new(witness)));
+                    }
+                    vec![
+                        Operand::Local(dst),
+                        Operand::Local(original),
+                        Operand::Local(replacement),
+                        Operand::Application(native.instance.clone()),
+                        Operand::Declaration(native.binding.clone()),
+                    ]
+                }
+                Operands::StrConcatN {
+                    dst,
+                    base,
+                    array,
+                    count,
+                } => vec![
+                    Operand::Local(dst),
+                    Operand::Local(base),
+                    Operand::Local(array),
+                    unsigned(count),
+                ],
+                Operands::MakeArray { dst, base, count } => {
+                    vec![Operand::Local(dst), Operand::Local(base), unsigned(count)]
+                }
+                Operands::Construct {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    layout,
+                    variant,
+                } => {
+                    let mut operands = vec![
+                        Operand::Local(ref_base),
+                        Operand::Local(scalar_base),
+                        Operand::Local(dst),
+                    ];
+                    let ty = if let Some(variant) = variant {
+                        body.enum_operands(
+                            layout,
+                            AggregateMember::Variant(variant),
+                            &mut operands,
+                            budget,
+                        )?
+                    } else {
+                        body.struct_operands(layout, None, &mut operands, budget)?
+                    };
+                    edges.layout(ty, budget)?;
+                    operands
+                }
+                Operands::StructFieldWrite {
+                    receiver,
+                    src,
+                    layout,
+                    field,
+                } => {
+                    let mut operands = vec![Operand::Local(receiver), Operand::Local(src)];
+                    let ty = body.struct_operands(layout, Some(field), &mut operands, budget)?;
+                    edges.layout(ty, budget)?;
+                    operands
+                }
+                Operands::AggregateRead {
+                    receiver,
+                    dst,
+                    layout,
+                    member,
+                } => {
+                    let mut operands = vec![Operand::Local(receiver), Operand::Local(dst)];
+                    let ty = match member {
+                        AggregateMember::Field(field) => {
+                            body.struct_operands(layout, Some(field), &mut operands, budget)?
+                        }
+                        _ => body.enum_operands(layout, member, &mut operands, budget)?,
+                    };
+                    edges.layout(ty, budget)?;
+                    operands
+                }
+                Operands::CompareBranch {
+                    lhs,
+                    rhs,
+                    invert,
+                    offset,
+                } => vec![
+                    Operand::Local(lhs),
+                    Operand::Local(rhs),
+                    unsigned(u32::from(invert)),
+                    branch(offset)?,
+                ],
+                Operands::CompareBranchImm {
+                    lhs,
+                    imm,
+                    invert,
+                    offset,
+                } => vec![
+                    Operand::Local(lhs),
+                    Operand::Signed(i64::from(imm)),
+                    unsigned(u32::from(invert)),
+                    branch(offset)?,
+                ],
+                Operands::ForLoop {
+                    index,
+                    limit,
+                    step,
+                    offset,
+                } => vec![
+                    Operand::Local(index),
+                    Operand::Local(limit),
+                    Operand::Signed(i64::from(step)),
+                    branch(offset)?,
+                ],
+                Operands::Index { .. } | Operands::AluImm { .. } => {
+                    return Err(VerifyError::InvalidProduct(
+                        "unsupported compact evidence opcode",
+                    ));
+                }
+            };
         emit(out, opcode as u32, operands, budget)
     }
 
@@ -652,22 +648,7 @@ impl<'a, 'g> Context<'a, 'g> {
     }
 
     fn callee(&self, body: &Body<'_>, target: u32) -> Result<&'a CompactFunction, VerifyError> {
-        let target = self.graph.program.functions.get(target as usize).ok_or(
-            VerifyError::InvalidProduct("compact direct call target index"),
-        )?;
-        let id = &target.identity.declaration;
-        let record = self.graph.named(id).ok_or(VerifyError::InvalidProduct(
-            "compact direct call target declaration",
-        ))?;
-        require(
-            self.graph.callable_access(record, body.owner)
-                && target.identity.generated.is_none()
-                && !target.is_async
-                && direct_script(record)
-                && target.identity.named_declaration().is_some(),
-            "compact direct call target access or role",
-        )?;
-        Ok(target)
+        callee(self.graph, &body.function.identity, body.owner, target)
     }
 }
 

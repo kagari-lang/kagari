@@ -1,12 +1,10 @@
 //! Framing and field extraction shared by the wire decoder and execution.
 
-use super::{CompactOp, DecodeError, Opcode, ResultSlot};
-
-pub(super) const MAX_INDEX24: u32 = 0x00ff_ffff;
+use super::{CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot};
 pub(super) const FUNCTION_FLAGS_SHIFT: u32 = 24;
 pub(super) const RESULT_KIND_SHIFT: u32 = 16;
 pub(super) const INTERFACE_CONTRACT_SHIFT: u32 = 18;
-pub(super) const MAX_INTERFACE_CONTRACT: u32 = u32::MAX >> INTERFACE_CONTRACT_SHIFT;
+
 pub(super) const REF_RESULT_FLAG: u8 = 2;
 
 /// The primary word's lanes, with register high bytes from an optional `Wide`.
@@ -229,9 +227,21 @@ impl InstructionWords {
         }
     }
 
+    /// Word PC of a `ForLoop`'s offset extension, the taken-poll origin key.
+    pub fn for_loop_back_edge_origin_pc(self) -> Option<usize> {
+        for_loop_back_edge_origin_pc(self.opcode, self.next_pc)
+    }
+
     /// The extension payload, or zero for an opcode with no extension.
     #[inline]
     pub fn extension(self) -> Extension {
         self.extension
+    }
+}
+
+pub(super) fn for_loop_back_edge_origin_pc(opcode: Opcode, next_pc: usize) -> Option<usize> {
+    match opcode {
+        Opcode::ForLoopI32 | Opcode::ForLoopI64 => next_pc.checked_sub(1),
+        _ => None,
     }
 }

@@ -16,11 +16,11 @@ use kagari_exec::{
     source::manifest::SourceManifest,
     updates::{
         DemandEnvelope,
-        demands::{NativeClosure, check_coverage, publication_demands, union_demands},
+        demands::{check_coverage, publication_demands, union_demands},
         limits::Budget,
     },
 };
-use kagari_mir::program::{VerifiedMirProgram, records::MirProgram, updates, verify_program};
+use kagari_mir::program::{VerifiedMirProgram, optimize_program, records::MirProgram, updates};
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
@@ -71,20 +71,14 @@ pub(super) fn build(
         error,
     })?;
     evidence.source_manifest = inputs.source_manifest.cloned();
-    let (modules, evidence) =
-        update_records::optimize(modules, evidence, options).map_err(|error| {
-            SourceProgramError::Lowering {
-                module: Box::new(root.clone()),
-                error,
-            }
-        })?;
-    verify_program(
+    optimize_program(
         MirProgram {
             root: root.clone(),
             modules,
             exports: inputs.exports.clone(),
             update_evidence: evidence,
         },
+        &options.optimization,
         &options.cancel,
     )
     .map_err(SourceProgramError::Verification)
@@ -104,23 +98,16 @@ pub(super) fn check_retained(
                 error,
             }
         })?;
-    let retained = union_demands(retained, &current, update_budget).map_err(|error| {
-        SourceProgramError::Update {
-            stage: "union retained demands",
-            error,
-        }
-    })?;
-    let natives = candidate
-        .modules()
-        .iter()
-        .flat_map(|module| module.native_applications())
-        .map(|import| NativeClosure {
-            import,
-            callbacks: None,
-        })
-        .collect::<Vec<_>>();
-    let mut coverage = candidate.update_coverage();
-    coverage.natives = &natives;
+    let demands = if retained.is_empty() {
+        current
+    } else {
+        union_demands(retained, &current, update_budget).map_err(|error| {
+            SourceProgramError::Update {
+                stage: "union retained demands",
+                error,
+            }
+        })?
+    };
     let proofs = update_requests::proof_catalog(
         candidate.modules().iter().map(|module| {
             (
@@ -135,10 +122,14 @@ pub(super) fn check_retained(
         stage: "prepare candidate retained-demand proofs",
         error: error.into(),
     })?;
-    check_coverage(&retained, &coverage, &proofs, update_budget).map_err(|error| {
-        SourceProgramError::Update {
-            stage: "validate final retained coverage",
-            error,
-        }
+    check_coverage(
+        &demands,
+        &candidate.update_coverage(),
+        &proofs,
+        update_budget,
+    )
+    .map_err(|error| SourceProgramError::Update {
+        stage: "validate final retained coverage",
+        error,
     })
 }

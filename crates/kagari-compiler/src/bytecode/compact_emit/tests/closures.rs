@@ -2,7 +2,7 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
-    program::{CompactProgram, SlotType},
+    program::{CompactProgram, DebugLocal, SlotBank, SlotType},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
@@ -145,6 +145,35 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
 }
 
 #[test]
+fn closure_watches_begin_at_executable_entry() {
+    let cancel = CancellationToken::default();
+    let mut program = emit(&mir_with_level(CLOSURES, OptLevel::None), &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    let maker = function_id(&program, "make");
+    let Operands::MakeClosure { target, .. } =
+        instruction(verified.instructions(maker).unwrap(), Opcode::MakeClosure).operands
+    else {
+        unreachable!()
+    };
+    let target = FunctionRef::new(target as usize);
+    let entry_pc = verified.closure_entry(target).unwrap().entry_pc() as u32;
+    let body = &mut program.functions[target.index()];
+    assert!(entry_pc > 0);
+    body.debug.locals.push(DebugLocal {
+        name: "capture".into(),
+        bank: SlotBank::Ref,
+        slot: 0,
+        pcs: entry_pc..body.words.len() as u32,
+    });
+    VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    program.functions[target.index()].debug.locals[0].pcs.start = 0;
+    assert_eq!(
+        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("watch local PC interval")
+    );
+}
+
+#[test]
 fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
     let cancel = CancellationToken::default();
     let mir = mir_with_level(CLOSURES, OptLevel::None);
@@ -243,34 +272,6 @@ fn compact_closure_admission_rejects_wrong_creator_and_wrong_user_argument() {
     assert_eq!(
         VerifiedCompactProgram::new(enters_capture_prefix, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("branch target is not an instruction start")
-    );
-
-    let named = function_id(&product, "named");
-    let twice = function_id(&product, "twice");
-    let direct = instruction(verified.instructions(named).unwrap(), Opcode::CallDirect);
-    let Operands::CallDirect {
-        ref_base,
-        scalar_base,
-        result,
-        ..
-    } = direct.operands
-    else {
-        unreachable!()
-    };
-    let mut local_direct = product.clone();
-    replace(
-        &mut local_direct.functions[named.index()],
-        direct,
-        Operands::CallDirect {
-            ref_base,
-            scalar_base,
-            result,
-            target: twice.index() as u32,
-        },
-    );
-    assert_eq!(
-        VerifiedCompactProgram::new(local_direct, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("direct call target must be a synchronous named script body")
     );
 
     let mut missing_edge = product;

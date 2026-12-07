@@ -10,7 +10,7 @@ use crate::{
     ids::TempId,
     instruction::{Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, scalar::Scalar},
-    verify::MirVerificationError,
+    verify::{MirVerificationError, constant_fits},
 };
 use std::{collections::VecDeque, mem};
 
@@ -304,11 +304,18 @@ impl Sccp {
                     && let Some(dst) = instruction.output()
                     && let Fact::Constant(value) = self.facts[dst.temp.index()]
                 {
-                    *instruction = Instruction::LoadConst {
-                        dst,
-                        constant: value.constant(),
-                    };
-                    statistics.constants_folded += 1;
+                    let constant = value.constant();
+                    // Legacy narrow arithmetic can produce a physical intermediate
+                    // that a later range check traps on. Do not materialize it as a literal.
+                    if function
+                        .semantic
+                        .registers
+                        .get(&dst.temp.index())
+                        .is_some_and(|ty| constant_fits(&constant, ty))
+                    {
+                        *instruction = Instruction::LoadConst { dst, constant };
+                        statistics.constants_folded += 1;
+                    }
                 }
             }
             if let Some(Terminator::Branch {

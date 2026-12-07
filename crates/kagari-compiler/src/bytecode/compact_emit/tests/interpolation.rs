@@ -6,12 +6,12 @@ use crate::{
     },
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::compact::{
-    program::{CompactProgram, Origin},
+    program::{CompactProgram, Origin, SlotType},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands},
@@ -20,7 +20,7 @@ use kagari_core_source::include_foundation;
 use kagari_exec::{
     exec_types::PublicItem,
     ids::FunctionRef,
-    updates::{CallRequirement, CanonicalOperand},
+    updates::{CallRequirement, CanonicalOperand, UnknownReason},
 };
 use kagari_mir::{
     instruction::{Constant, Instruction},
@@ -39,6 +39,14 @@ use std::{collections::HashMap, sync::Arc};
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-interpolation.kgr");
 
 fn authored_mir(text: &str, cancel: &CancellationToken) -> VerifiedMirProgram {
+    authored_mir_at_level(text, OptLevel::None, cancel)
+}
+
+fn authored_mir_at_level(
+    text: &str,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> VerifiedMirProgram {
     let file = Arc::new(SourceFile::new("compact-interpolation.kgr", text));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
@@ -63,8 +71,36 @@ fn authored_mir(text: &str, cancel: &CancellationToken) -> VerifiedMirProgram {
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
-    options.optimization.level = OptLevel::None;
-    lower_program_to_mir(&input, &options).unwrap()
+    options.optimization.level = level;
+    lower_program_with_demands(&input, &options, None).unwrap()
+}
+
+#[test]
+fn release_keeps_the_historical_display_demand_without_a_display_instruction() {
+    let cancel = CancellationToken::default();
+    let mir = authored_mir_at_level(SOURCE, OptLevel::Release, &cancel);
+    let product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let body = FunctionRef::new(function_index(&product.functions, "dead_display"));
+    let record = product
+        .update_evidence
+        .bodies
+        .iter()
+        .find(|record| record.requirement.origin == product.functions[body.index()].identity)
+        .unwrap();
+    assert!(
+        record
+            .requirement
+            .calls
+            .contains(&CallRequirement::Unknown(UnknownReason::NativeReentry))
+    );
+    let verified = roundtrip(&product, &cancel);
+    assert!(
+        !verified
+            .instructions(body)
+            .unwrap()
+            .iter()
+            .any(|op| op.opcode == Opcode::DisplayString)
+    );
 }
 
 #[test]
@@ -76,7 +112,7 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
     let fused = roundtrip(&optimized, &cancel);
     let render = FunctionRef::new(function_index(&optimized.functions, "render"));
     let baseline = ordinary.instructions(render).unwrap();
-    let array = instruction(baseline, Opcode::MakeArray);
+    let array = instruction(baseline, Opcode::MakeArrayRef);
     let Operands::MakeArray {
         dst: baseline_array,
         base,
@@ -123,8 +159,8 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
     };
     assert_eq!(fused_count, count);
     assert_eq!(
-        fused.array_element_type(render, temp),
-        Some(&Ty::builtin(BuiltinType::String))
+        fused.function(render).unwrap().refs[temp as usize],
+        SlotType::Value(Ty::array(Box::new(Ty::builtin(BuiltinType::String))))
     );
     assert_ne!(dst, temp);
     assert_eq!(
@@ -134,7 +170,7 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
     assert!(
         !code
             .iter()
-            .any(|op| matches!(op.opcode, Opcode::MakeArray | Opcode::StringPartsJoin))
+            .any(|op| matches!(op.opcode, Opcode::MakeArrayRef | Opcode::StringPartsJoin))
     );
     let expected = ["«", "{left}", "|", "{right}", "|", "{left}", "»"];
     assert_eq!(

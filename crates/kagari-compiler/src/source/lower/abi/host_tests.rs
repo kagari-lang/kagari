@@ -1,7 +1,7 @@
 use crate::source::{
     admission::{AdmissionError, CheckedCompilation},
     lower::{MirLoweringError, module_contract},
-    program::{SourceProgramError, lower_program_to_mir},
+    program::{SourceProgramError, lower_program_with_demands},
 };
 use crate::tests::{common::source_free_bytecode, provider};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
@@ -258,7 +258,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
         );
     }
     verify::validate(&abi.public_items, &provider_owner, &cancel).unwrap();
-    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let caller = mir
         .modules()
         .iter()
@@ -369,7 +369,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     // A binding for the writable leaf is not authority to read its intermediate receiver.
     let incomplete = install(false);
     assert!(matches!(
-        lower_program_to_mir(&admit(&incomplete), &Default::default()),
+        lower_program_with_demands(&admit(&incomplete), &Default::default(), None),
         Err(SourceProgramError::Lowering {
             error: MirLoweringError::MissingBinding("no registered binding for checked Host field"),
             ..

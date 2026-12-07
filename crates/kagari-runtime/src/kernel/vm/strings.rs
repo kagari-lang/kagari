@@ -2,7 +2,7 @@ use kagari_bytecode::compact::program::SlotBank;
 
 use crate::kernel::heap::{GcError, GcSlot, storage::StringBuilder};
 
-use super::{CallFrame, Execution, Fault};
+use super::{CallFrame, Execution, Fault, poll_heap};
 
 const PART_BATCH: usize = 64;
 const COPY_BYTES: usize = 4096;
@@ -87,10 +87,14 @@ impl Execution<'_> {
                 .ok_or(Fault::StringTooLong)?;
         }
 
-        self.poll()?;
-        let mut builder = StringBuilder::new(len).map_err(|error| match error {
-            GcError::LayoutOverflow => Fault::StringTooLong,
-            error => Fault::Heap(error),
+        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
+            // SAFETY: the verified locals still root the parts and separator;
+            // the remaining live execution edges are in the same bank.
+            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+        })
+        .map_err(|fault| match fault {
+            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+            fault => fault,
         })?;
         for index in 0..count {
             if index != 0 {
@@ -138,4 +142,52 @@ impl Execution<'_> {
 
 fn string_len(text: &str) -> Result<u32, Fault> {
     u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::cancellation::CancellationToken;
+
+    use crate::kernel::{
+        code::{
+            StagedProgram,
+            tests::{empty_product, verify},
+        },
+        heap::strings::StringLiteralPool,
+        vm::{Execution, Fault, GcError, Limits, Scratch, Vm},
+    };
+
+    #[test]
+    fn join_polls_with_output_size_before_allocating() {
+        let cancel = CancellationToken::default();
+        let image = StagedProgram::link(verify(empty_product("join_poll")), &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let text = "魏".repeat(2049);
+        let literal = StringLiteralPool::default().intern(&text).unwrap();
+        // SAFETY: the literal is leased throughout, and the VM bank will root
+        // the array at every safepoint.
+        let parts = unsafe { vm.heap.alloc(0, &[literal.slot()], &[]) }.unwrap();
+        let mut scratch = Scratch::default();
+        scratch.refs.push(parts);
+        vm.heap.set_min_gc_threshold(64);
+        assert!(!vm.heap.collection_due());
+        vm.heap.fail_mark_growth = true;
+        let mut execution = Execution {
+            image: &image.image,
+            scratch: &mut scratch,
+            heap: &mut vm.heap,
+            statics: &mut vm.statics,
+            limits: vm.limits,
+            cancel: &cancel,
+            before_instruction: None,
+        };
+        assert!(matches!(
+            execution.join_parts(parts, None),
+            Err(Fault::Heap(GcError::AllocationFailure))
+        ));
+        assert!(!execution.heap.fail_mark_growth);
+        let output = execution.join_parts(parts, None).unwrap();
+        // SAFETY: no safepoint runs between completion and this read.
+        assert_eq!(unsafe { execution.heap.string(output) }.unwrap(), text);
+    }
 }

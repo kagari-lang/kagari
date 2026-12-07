@@ -135,17 +135,24 @@ pub fn refresh(
     previous: &UpdateEvidence,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
-    let modules = modules.iter().collect::<Vec<_>>();
+    refresh_borrowed(&modules.iter().collect::<Vec<_>>(), previous, cancel)
+}
+
+pub(super) fn refresh_borrowed(
+    modules: &[&MirModule],
+    previous: &UpdateEvidence,
+    cancel: &CancellationToken,
+) -> Result<UpdateEvidence, UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
     preflight(previous, cancel, &mut budget)?;
-    let actual = extract(&modules, previous, cancel, &mut budget)?;
+    let actual = extract(modules, previous, cancel, &mut budget)?;
     let mut evidence = previous.clone();
     for (body, actual) in evidence.bodies.iter_mut().zip(actual) {
         body.actual_format = actual.actual_format;
         body.actual_instructions = actual.actual_instructions;
         body.requirement.calls = actual.requirement.calls;
     }
-    let index = inventory::collect(&modules, &evidence.bodies, cancel, &mut budget)?;
+    let index = inventory::collect(modules, &evidence.bodies, cancel, &mut budget)?;
     evidence.targets = index.targets.clone();
     admission::validate_inventory(&evidence, &index.borrowed(), &mut budget)?;
     Ok(evidence)
@@ -194,9 +201,11 @@ pub(crate) fn verify(
     admission::validate_semantics(
         evidence,
         &extraction.named,
-        modules
-            .iter()
-            .flat_map(|module| module.native_applications()),
+        modules.iter().flat_map(|module| {
+            module
+                .native_applications()
+                .map(|import| (&module.identity, import))
+        }),
         catalog,
         &mut budget,
     )

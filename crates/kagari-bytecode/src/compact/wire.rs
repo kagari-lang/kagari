@@ -2,16 +2,16 @@
 //!
 //! The header is `KBC2` followed by the little-endian `u16` ISA version. The
 //! body starts with the root and `u32` module/function counts, then the shared
-//! portable definition table, exports and update evidence, followed by module
-//! and function records in index order. Compact vectors carry `u32` lengths;
-//! shared executable records retain their fixed-integer little-endian codecs.
+//! portable definition table, exports, executable source manifest, and update
+//! evidence, followed by module and function records in index order. Compact
+//! vectors carry `u32` lengths; shared records use fixed-integer little-endian codecs.
 //!
 //! A module stores identity, dependencies, contract, external types, struct
 //! and enum layouts, constants, statics, vtables (application and targets),
 //! native imports, and Host field IDs. A function starts with its raw words,
 //! then identity, signature, outgoing bank sizes, async flag, ref and scalar
-//! slot types, switches (default and cases), origins, and watch locals. Slot
-//! vector lengths are the local bank totals; no parameter counts or park masks
+//! slot types, switches (default and cases), interface calls, origins, and watch
+//! locals. Slot vector lengths give local bank totals; no parameter counts or park masks
 //! are stored. Origin keys are word PCs, including the offset extension
 //! for a `ForLoop`'s back-edge origin. See [`super::program`] for the records.
 //!
@@ -45,6 +45,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     exports::wire::ProgramExportsRecord,
+    source::wire::SourceManifestRecord,
     updates::{
         limits::{Budget, Limits, UpdateError},
         wire::UpdateEvidenceRecord,
@@ -141,6 +142,13 @@ fn encode_records(
         cancel,
     )?)?;
     out.owner(
+        program
+            .source_manifest
+            .as_ref()
+            .map(|manifest| SourceManifestRecord::encode(manifest, encoding, cancel))
+            .transpose()?,
+    )?;
+    out.owner(
         UpdateEvidenceRecord::encode(
             &program.update_evidence,
             encoding,
@@ -181,6 +189,10 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
     let exports = input
         .record::<ProgramExportsRecord>()?
         .decode(&definitions, cancel)?;
+    let source_manifest = input
+        .record::<Option<SourceManifestRecord>>()?
+        .map(|manifest| manifest.decode(&definitions, cancel))
+        .transpose()?;
     let update_evidence = input
         .record::<UpdateEvidenceRecord>()?
         .decode(&definitions, &mut evidence_budget(cancel)?)
@@ -195,7 +207,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
                 &definitions,
                 &mut input,
                 &mut bounds,
-                update_evidence.source_manifest.as_ref(),
+                source_manifest.as_ref(),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -207,6 +219,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
         modules,
         functions,
         exports,
+        source_manifest,
         update_evidence,
     };
     bounds.identities(&program, cancel)?;
@@ -254,6 +267,9 @@ fn encoding(
         Ok(())
     };
     program.exports.visit_definition_ids(&mut visit, cancel)?;
+    if let Some(manifest) = &program.source_manifest {
+        manifest.visit_definition_ids(&mut visit, cancel)?;
+    }
     program
         .update_evidence
         .visit_definition_ids(&mut visit, cancel)?;
@@ -281,6 +297,9 @@ fn encoding(
         function.identity.visit_definition_ids(&mut visit, cancel)?;
         function
             .signature
+            .visit_definition_ids(&mut visit, cancel)?;
+        function
+            .interface_calls
             .visit_definition_ids(&mut visit, cancel)?;
         for slot in function.refs.iter().chain(&function.scalars) {
             slot.semantic_type()

@@ -1,6 +1,6 @@
 //! Portable construction selections; a method list is not a conformance proof.
 use crate::{
-    call_contracts::{evidence::EvidenceRef, interface::dynamic_interface_valid},
+    call_contracts::{evidence::EvidenceRef, interface::linked_dynamic_interface_valid},
     declarations::TraitDef,
     exec_types::{InterfaceTableApplication, proofs::ProofCatalog},
     native_import::callables::NativeCallableApplication,
@@ -161,10 +161,10 @@ impl ConstructionWitness {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         if !assumptions.is_empty()
             || !self.structurally_valid(parameters, cancel)
-            || !dynamic_interface_valid(
+            || !linked_dynamic_interface_valid(
                 parameters,
                 &self.requirement.interface,
-                &|id| catalog.trait_contract(id),
+                catalog,
                 cancel,
             )?
         {

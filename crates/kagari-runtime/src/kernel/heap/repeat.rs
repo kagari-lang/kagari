@@ -1,10 +1,15 @@
 #[cfg(test)]
 use std::mem;
 
-use super::{GcError, GcHeap, GcSlot, storage::RepeatBuilder};
+use super::{
+    GcError, GcHeap, GcSlot,
+    page::SLOT_SIZES,
+    storage::{RepeatBuilder, SINGLE_REFS, SINGLE_SCALARS},
+};
 
-// One flat tail of this many 64-bit elements plus its header fits a page slot.
-const SMALL_REPEAT: usize = 63;
+const MAX_SLOT: usize = SLOT_SIZES[SLOT_SIZES.len() - 1];
+const SMALL_REFS: usize = (MAX_SLOT - SINGLE_REFS) / size_of::<GcSlot>();
+const SMALL_SCALARS: usize = (MAX_SLOT - SINGLE_SCALARS) / size_of::<u64>();
 const REPEAT_CHUNK: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -16,6 +21,7 @@ pub(in crate::kernel) enum RepeatValue {
 impl GcHeap {
     /// Fill typed storage without registering a partially initialized object.
     /// `poll` may collect or abort; it must not reenter or change the roots.
+    /// Its byte estimate is nonzero only just before a large allocation.
     ///
     /// # Safety
     /// A reference input must satisfy `alloc`'s edge contract and remain
@@ -24,28 +30,33 @@ impl GcHeap {
         &mut self,
         value: RepeatValue,
         count: u32,
-        mut poll: impl FnMut(&mut Self) -> Result<(), E>,
+        mut poll: impl FnMut(&mut Self, usize) -> Result<(), E>,
     ) -> Result<GcSlot, E> {
         let count = usize::try_from(count).map_err(|_| GcError::LayoutOverflow)?;
-        poll(self)?;
-        if count <= SMALL_REPEAT {
-            return Ok(match value {
-                RepeatValue::Ref(slot) => {
-                    // SAFETY: the input is rooted and allocation cannot collect.
-                    unsafe { self.alloc(0, &[slot; SMALL_REPEAT][..count], &[]) }?
-                }
-                RepeatValue::Scalar(bits) => self.alloc_leaf(0, &[bits; SMALL_REPEAT][..count])?,
-            });
+        match value {
+            RepeatValue::Ref(slot) if count <= SMALL_REFS => {
+                poll(self, 0)?;
+                // SAFETY: the input is rooted and allocation cannot collect.
+                return Ok(unsafe { self.alloc(0, &[slot; SMALL_REFS][..count], &[]) }?);
+            }
+            RepeatValue::Scalar(bits) if count <= SMALL_SCALARS => {
+                poll(self, 0)?;
+                return Ok(self.alloc_leaf(0, &[bits; SMALL_SCALARS][..count])?);
+            }
+            _ => {}
         }
 
-        #[cfg(test)]
-        if mem::take(&mut self.fail_object_allocation) {
-            return Err(GcError::AllocationFailure.into());
-        }
-        let mut pending = RepeatBuilder::new(value, count)?;
+        let mut pending = RepeatBuilder::new(value, count, |upcoming_bytes| -> Result<(), E> {
+            poll(self, upcoming_bytes)?;
+            #[cfg(test)]
+            if mem::take(&mut self.fail_object_allocation) {
+                return Err(GcError::AllocationFailure.into());
+            }
+            Ok(())
+        })?;
         for start in (0..count).step_by(REPEAT_CHUNK) {
             pending.append((count - start).min(REPEAT_CHUNK));
-            poll(self)?;
+            poll(self, 0)?;
         }
         Ok(self.publish_individual(pending.finish())?)
     }

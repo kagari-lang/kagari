@@ -29,7 +29,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -546,7 +546,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         &cancel,
     )
     .unwrap();
-    let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
     let bytecode = round_trip_bytecode(
         lower_program_to_bytecode(&mir, &Default::default())
             .unwrap()

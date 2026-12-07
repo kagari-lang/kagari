@@ -1,5 +1,5 @@
 //! Immutable graph resources with admission reused only for identical visibility.
-use crate::verify::ValidatedMirModule;
+use crate::function::MirModule;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
@@ -25,7 +25,7 @@ pub(super) struct ProofResources<'a> {
 
 impl<'a> ProofResources<'a> {
     pub fn new(
-        modules: &'a [ValidatedMirModule],
+        modules: &[&'a MirModule],
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
         let mut records = Vec::with_capacity(modules.len());

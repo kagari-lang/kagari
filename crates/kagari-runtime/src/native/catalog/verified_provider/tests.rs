@@ -24,7 +24,7 @@ use kagari_base::{
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -268,7 +268,7 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
     let admitted =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
             .unwrap();
-    let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
     let program = lower_program_to_bytecode(&mir, cancel).unwrap();
     VerifiedBytecodeProgram::new(round_trip_bytecode(program.into_unverified()), cancel).unwrap()
 }

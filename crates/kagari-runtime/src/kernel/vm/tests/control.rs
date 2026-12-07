@@ -1,3 +1,4 @@
+use crate::kernel::vm::FaultOrigin;
 use std::sync::Arc;
 
 use kagari_core_source::include_foundation;
@@ -6,9 +7,9 @@ use kagari_mir::passes::OptLevel;
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
     FunctionRef, GcHeap, Limits, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
-    Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, Ty, Value, VerifiedCompactProgram,
-    Vm, add_body, compact_emit, emit, empty_product, function, lower_program_to_mir, parameter,
-    verify, wire,
+    Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram, StaticCells, Ty,
+    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit, empty_product,
+    function, lower_program_with_demands, parameter, verify, wire,
 };
 
 // Use the compiler's existing authored witnesses; the oracle here executes
@@ -42,10 +43,98 @@ fn compile(level: OptLevel) -> VerifiedCompactProgram {
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_to_mir(&input, &options).unwrap();
+    let mir = lower_program_with_demands(&input, &options, None).unwrap();
     let product = compact_emit::emit_with_level(&mir, level, &cancel).unwrap();
     let bytes = wire::encode(&product, &cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap()
+}
+
+#[test]
+fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
+    let product = compile(OptLevel::Release);
+    let (id, identity) = function(&product, "empty_loop");
+    let code = product.instructions(id).unwrap();
+    assert_eq!(code[0].opcode, Opcode::Poll);
+    let back_edge = code
+        .iter()
+        .find(|op| op.opcode == Opcode::JumpBack)
+        .unwrap();
+    assert_eq!(back_edge.operands, Operands::Jump { offset: 0 });
+    let back_edge_pc = back_edge.start_pc;
+    let cancel = CancellationToken::default();
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let entry = image.function_ref(&identity).unwrap();
+    let mut saw_poll = false;
+    let mut injected = false;
+    let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, opcode| match opcode {
+        Opcode::Poll => saw_poll = true,
+        Opcode::JumpBack => {
+            assert!(saw_poll && !injected);
+            injected = true;
+            cancel.cancel();
+        }
+        _ => {}
+    };
+    let mut scratch = Scratch::default();
+    let Err(error) = (Execution {
+        image: &image.image,
+        scratch: &mut scratch,
+        heap: &mut GcHeap::new(),
+        statics: &mut StaticCells::default(),
+        limits: Limits::default(),
+        cancel: &cancel,
+        before_instruction: Some(&mut observe),
+    })
+    .run(entry, &[]) else {
+        panic!("empty loop unexpectedly completed");
+    };
+    assert!(injected);
+    assert!(matches!(error.fault, Fault::Cancelled));
+    let location = error.location.unwrap();
+    assert_eq!(
+        (location.body, location.pc),
+        (image.image.body_index(entry).unwrap(), back_edge_pc)
+    );
+    assert_idle(&scratch);
+}
+
+#[test]
+fn declaring_body_calls_its_non_capturing_local_function() {
+    let product = compile(OptLevel::None);
+    let (outer, identity) = function(&product, "declaring_body");
+    let (inner, inner_identity) = function(&product, "inner");
+    assert_eq!(
+        inner_identity.declaration.parent(),
+        Some(&identity.declaration)
+    );
+    assert!(product.instructions(outer).unwrap().iter().any(|op|
+        matches!(op.operands, Operands::CallDirect { target, .. } if target as usize == inner.index())));
+    let cancel = CancellationToken::default();
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let entry = image.function_ref(&identity).unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
+    assert!(matches!(
+        vm.run(entry, &[], &cancel).unwrap(),
+        Value::Scalar(42)
+    ));
+}
+
+#[test]
+fn induction_result_used_after_the_tail_is_preserved() {
+    let product = compile(OptLevel::Release);
+    let (id, identity) = function(&product, "counted_retained");
+    let code = product.instructions(id).unwrap();
+    assert!(!code.iter().any(|op| op.opcode == Opcode::ForLoopI32));
+    assert!(code.iter().any(|op| op.opcode == Opcode::JumpBack));
+    let cancel = CancellationToken::default();
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let entry = image.function_ref(&identity).unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
+    assert!(matches!(
+        vm.run(entry, &[Argument::Scalar(1), Argument::Scalar(5)], &cancel)
+            .unwrap(),
+        Value::Scalar(105)
+    ));
 }
 
 #[test]
@@ -97,8 +186,8 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
     );
     emit(body, Opcode::ReturnScalar, Operands::A { a: 257 });
 
-    let image = ProgramImage::link(verify(program), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
     for (take, expected) in [(0, -9_i64), (1, 39)] {
         let Value::Scalar(bits) = vm
             .run(FunctionRef::new(caller), &[Argument::Scalar(take)], &cancel)
@@ -124,9 +213,14 @@ fn switch_compare_and_induction_match_the_unfused_program() {
             ("less", Opcode::JumpIfLtI32, &[2, 2], 2),
             ("less_small", Opcode::JumpIfLtI32Imm, &[-8], 3),
             ("less_small", Opcode::JumpIfLtI32Imm, &[7], 4),
-            ("counted", Opcode::ForLoopI32, &[-2, 3], 3),
-            ("counted", Opcode::ForLoopI32, &[3, 3], 7),
-            ("counted_wide", Opcode::ForLoopI64, &[-9, 10], 6),
+            ("counted", Opcode::ForLoopI32, &[-2, 3], 0),
+            ("counted", Opcode::ForLoopI32, &[3, 3], 3),
+            (
+                "counted_wide",
+                Opcode::ForLoopI64,
+                &[-9, 10],
+                (-6_i64) as u64,
+            ),
             ("wide_less", Opcode::LtI64, &[i64::MIN, 0], 1),
             ("wide_less", Opcode::LtI64, &[1 << 32, 1], 0),
         ];
@@ -147,8 +241,8 @@ fn switch_compare_and_induction_match_the_unfused_program() {
                 identity
             })
             .collect();
-        let image = ProgramImage::link(product, &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.clone(), Limits::default());
+        let image = StagedProgram::link(product, &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
         for ((name, _, input, expected), identity) in cases.iter().zip(entries) {
             let slot = image.function_ref(&identity).unwrap();
             let args: Vec<_> = input
@@ -191,10 +285,15 @@ fn observe_fault(
     execution
         .enter(function, &input.map(Argument::Scalar))
         .unwrap();
-    let Err(fault) = execution.run_loop() else {
+    let mut origin = FaultOrigin::Instruction;
+    let Err(fault) = execution.run_loop(&mut origin) else {
         panic!("expected failure at {update}")
     };
-    let location = execution.location().unwrap();
+    let location = execution.location(origin).unwrap();
+    assert_eq!(
+        execution.scratch.frames.last().unwrap().pc as usize,
+        location.pc
+    );
     let body = image.function(function).unwrap();
     let opcode = body.instruction(location.pc).opcode;
     (
@@ -233,10 +332,10 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
         .map(|(name, add, less, fused, step, max)| {
             (function(&product, name).1, add, less, fused, step, max)
         });
-        let image = ProgramImage::link(product, &cancel).unwrap();
+        let image = StagedProgram::link(product, &cancel).unwrap();
         for (width, (identity, add, less, fused, step, max)) in loops.into_iter().enumerate() {
             let function = image.function_ref(&identity).unwrap();
-            let body = image.function(function).unwrap();
+            let body = image.image.function(function).unwrap();
             let (update, overflow_index, committed_index, edge) = if level == OptLevel::Release {
                 let site = body
                     .packed_instructions()
@@ -257,7 +356,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                 (add, add_op.lanes.b(), compare.lanes.b(), Opcode::JumpBack)
             };
             let (fault, opcode, source, slot) = observe_fault(
-                &image,
+                &image.image,
                 function,
                 [max, max],
                 update,
@@ -275,7 +374,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
             }
 
             let (fault, opcode, source, slot) = observe_fault(
-                &image,
+                &image.image,
                 function,
                 [1, 30],
                 update,
@@ -294,7 +393,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
             }
             if level == OptLevel::Release {
                 let (fault, opcode, _, slot) = observe_fault(
-                    &image,
+                    &image.image,
                     function,
                     [1, 1 + step],
                     update,

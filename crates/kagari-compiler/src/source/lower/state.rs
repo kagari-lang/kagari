@@ -18,7 +18,6 @@ use kagari_mir::{
     },
     ids::{BlockId, LocalId, TempId},
     instruction::{Instruction, MirValue, Terminator},
-    passes::promotion,
 };
 use kagari_sema::{
     aggregates::CatalogView,
@@ -128,6 +127,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
                 source: None,
                 source_module: Some(module.source().module_identity().clone()),
                 source_span: span,
+                statement_spans: Vec::new(),
                 locals: Vec::new(),
                 captured_bindings: Vec::new(),
                 lexical_scopes: vec![MirLexicalScope {
@@ -241,12 +241,12 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
     pub(crate) fn finish(mut self) -> Result<MirFunction, MirLoweringError> {
         verify_exact_types(&self.function, &self.planner.options.cancel)?;
         self.function.effects = self.effects;
-        let options = self.planner.options;
-        promotion::promote(
-            &mut self.function,
-            options.max_instructions.saturating_mul(16),
-            &options.cancel,
-        )?;
+        self.function
+            .debug
+            .statement_spans
+            .sort_unstable_by_key(|span| (span.start, span.end));
+        self.function.debug.statement_spans.dedup();
+
         self.function.debug.source = capture_origin(
             &self.function,
             Some(self.source),

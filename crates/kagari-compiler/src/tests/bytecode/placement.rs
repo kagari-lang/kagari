@@ -2,7 +2,7 @@
 use crate::tests::common::compilation;
 use crate::{
     bytecode::lower_program_to_bytecode,
-    source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
+    source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands},
     tests::common,
 };
 use kagari_bytecode::instruction::BytecodeInstruction as I;
@@ -28,12 +28,13 @@ fn scalar_recurrence_commits_to_homes_without_transport_instructions(
     #[case] shape: Option<(u32, usize)>,
 ) {
     let input = common::program_ok(source);
-    let mir = lower_program_to_mir(
+    let mir = lower_program_with_demands(
         &compilation(&input),
         &MirLoweringOptions {
             optimization: Default::default(),
             ..Default::default()
         },
+        None,
     )
     .unwrap();
     let code = lower_program_to_bytecode(&mir, &Default::default()).unwrap();

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     compact::{
-        catalog::graph::Graph,
+        catalog::{callee, graph::Graph},
         program::{
             CompactFunction, CompactModule, CompactProgram, DebugLocal, FuncDebugInfo, Origin,
             PcOrigin, SlotBank, SlotType, SwitchCase, SwitchTable, TypedConstant,
@@ -95,9 +95,11 @@ fn fixture(params: &[BuiltinType], locals: &[BuiltinType], result: BuiltinType) 
             is_async: false,
             words: vec![],
             switches: vec![],
+            interface_calls: vec![],
             debug: FuncDebugInfo::default(),
         }],
         exports: Default::default(),
+        source_manifest: None,
         update_evidence: UpdateEvidence {
             source_manifest: None,
             sources: vec![],
@@ -346,6 +348,38 @@ fn call(body: &mut CompactFunction, ref_base: u32) {
 }
 
 #[test]
+fn direct_local_authority_is_scoped_to_the_declaring_body() {
+    let mut program = call_fixture();
+    let outer = program.functions[0].identity.clone();
+    let local = outer
+        .declaration
+        .child(DefinitionKind::Function, "callee", 0)
+        .unwrap();
+    program.functions[1].identity.declaration = local.clone();
+    program.modules[0].contract.named_declarations[0].declaration = local;
+    let another = ConcreteFunctionIdentity {
+        declaration: outer
+            .declaration
+            .parent()
+            .unwrap()
+            .child(DefinitionKind::Function, "other", 0)
+            .unwrap(),
+        arguments: vec![],
+        generated: None,
+    };
+    let cancel = CancellationToken::default();
+    let graph = Graph::new(&program, &cancel).unwrap();
+    assert_eq!(
+        callee(&graph, &outer, 0, 1).unwrap().identity,
+        program.functions[1].identity
+    );
+    assert_eq!(
+        callee(&graph, &another, 0, 1).unwrap_err(),
+        VerifyError::InvalidProduct("direct call target must be a synchronous named script body")
+    );
+}
+
+#[test]
 fn call_requires_the_exact_slot_and_type_and_consumes_the_window() {
     let mut program = call_fixture();
     let body = &mut program.functions[0];
@@ -561,6 +595,17 @@ fn switch_cases_use_exact_types_and_targets() {
     assert_eq!(
         check(&program),
         Err(VerifyError::InvalidProduct("switch choice exact type"))
+    );
+
+    let body = &mut program.functions[0];
+    body.switches[0].cases.clear();
+    assert!(check(&program).is_ok());
+    let body = &mut program.functions[0];
+    body.signature.params[0] = Ty::builtin(BuiltinType::F64);
+    body.scalars[0] = SlotType::Value(body.signature.params[0].clone());
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("switch selector type"))
     );
 }
 
@@ -918,7 +963,7 @@ fn a_required_origin_in_an_authored_body_uses_its_manifest_anchor() {
     let body = &mut program.functions[0];
     with_origin(body, Opcode::Trap, Operands::None);
     let declaration = body.identity.declaration.clone();
-    program.update_evidence.source_manifest = Some(SourceManifest {
+    program.source_manifest = Some(SourceManifest {
         documents: vec![SourceDocumentAnchor {
             modules: vec![declaration.module().clone()],
             uri: "fixture.kgr".to_owned(),
@@ -953,5 +998,8 @@ fn a_required_origin_in_an_authored_body_uses_its_manifest_anchor() {
         file: 0,
         span: 12..20,
     };
-    assert!(check(&program).is_ok());
+    assert!(
+        check(&program).is_ok(),
+        "instruction origins use the executable manifest"
+    );
 }

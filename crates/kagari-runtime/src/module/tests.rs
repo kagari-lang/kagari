@@ -417,10 +417,9 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
             &Default::default(),
         )
         .unwrap();
-        let admission = store
-            .capture_current(&installation)
-            .ok()
-            .map(|baseline| validate_verified_reload_candidate(&baseline, &code).unwrap());
+        let admission = store.capture_current(&installation).ok().map(|baseline| {
+            validate_verified_reload_candidate(&baseline, &code, &Default::default()).unwrap()
+        });
         {
             store.stage_verified_program(
                 installation.clone(),
@@ -634,7 +633,14 @@ fn assigns_stable_module_ids_across_epochs() {
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
             },
-            Some(validate_verified_reload_candidate(&first, first.verified_program()).unwrap()),
+            Some(
+                validate_verified_reload_candidate(
+                    &first,
+                    first.verified_program(),
+                    &Default::default(),
+                )
+                .unwrap(),
+            ),
         )
     }
     .unwrap();
@@ -759,7 +765,14 @@ fn keeps_latest_and_retained_old_epochs_reachable() {
                 conversion_catalog: Default::default(),
                 shared_traits: Default::default(),
             },
-            Some(validate_verified_reload_candidate(&first, first.verified_program()).unwrap()),
+            Some(
+                validate_verified_reload_candidate(
+                    &first,
+                    first.verified_program(),
+                    &Default::default(),
+                )
+                .unwrap(),
+            ),
         )
     }
     .unwrap();

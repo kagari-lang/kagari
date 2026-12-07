@@ -19,7 +19,7 @@ fn compile_success(#[case] text: &str) {
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     lower_program_to_bytecode(&mir, &Default::default()).unwrap();
 }
 */

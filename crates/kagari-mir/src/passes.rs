@@ -1,13 +1,15 @@
 //! Bounded scalar simplification and dead pure-operation cleanup.
 //!
 //! These passes preserve effect order and source provenance. Dead operations and
-//! their parallel span/scope entries are deleted; fresh verification rebuilds
-//! logical offsets, roots, safepoints and debug facts. No charge-only operations
+//! their parallel span/scope entries are deleted only when that does not lose an
+//! observation. Fresh verification rebuilds logical offsets, roots, safepoints
+//! and debug facts. No charge-only operations
 //! survive. Pass work limits bound compilation, not script execution.
 use kagari_base::cancellation::CancellationToken;
 
 use crate::verify::{
-    MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir,
+    MirVerificationError, MirVerificationErrorKind, VerificationBudget, VerifiedMirModule,
+    verify_local_with_budget,
 };
 mod cfg;
 mod compaction;
@@ -17,7 +19,7 @@ mod cse;
 mod dead;
 mod licm;
 mod memory;
-pub mod promotion;
+
 mod rotation;
 mod scalar;
 
@@ -69,6 +71,15 @@ pub fn optimize(
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<PassResult, MirVerificationError> {
+    optimize_with_budget(module, options, cancel, &mut VerificationBudget::default())
+}
+
+pub(crate) fn optimize_with_budget(
+    module: VerifiedMirModule,
+    options: &PassOptions,
+    cancel: &CancellationToken,
+    budget: &mut VerificationBudget,
+) -> Result<PassResult, MirVerificationError> {
     let mut work = Work {
         used: 0,
         limit: options.max_work,
@@ -91,16 +102,12 @@ pub fn optimize(
         cse::apply(&mut raw, &mut work)?;
         licm::apply(&mut raw, &mut work)?;
     }
-    let module = verify_mir(raw, cancel)?;
-    let removals = dead::find(&module, &mut work)?;
+    let removals = dead::find(&raw, &mut work)?;
     statistics.dead_operations_removed += removals.len();
-    let module = if removals.is_empty() {
-        module
-    } else {
-        let mut raw = module.into_unverified();
+    if !removals.is_empty() {
         compaction::apply(&mut raw, &removals, &mut work)?;
-        verify_mir(raw, cancel)?
-    };
+    }
+    let module = verify_local_with_budget(raw, cancel, budget)?;
     Ok(PassResult { module, statistics })
 }
 

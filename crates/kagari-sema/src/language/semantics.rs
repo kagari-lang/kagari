@@ -6,10 +6,7 @@ use crate::{
     typeck::GenericBounds,
     types::TyExt,
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId},
-};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_hir::collections::HashSet;
 use kagari_types::{
     conversion as scalar_numeric,
@@ -17,7 +14,6 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
-use std::collections::BTreeMap;
 
 /// HIR type views of compiler-recognized protocols whose declarations remain ordinary traits.
 pub trait ProtocolSemantics {
@@ -181,7 +177,7 @@ pub fn intrinsic_applies(
     bounds: &GenericBounds,
     cancel: &CancellationToken,
 ) -> bool {
-    applies(interface, receiver, catalog, bounds, Some(cancel))
+    select_intrinsic_application(interface, receiver, catalog, bounds, cancel).is_some()
 }
 
 pub(crate) fn intrinsic_applies_bounded(
@@ -189,39 +185,80 @@ pub(crate) fn intrinsic_applies_bounded(
     receiver: &Ty,
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
+    cancel: &CancellationToken,
 ) -> bool {
-    applies(interface, receiver, catalog, bounds, None)
+    Protocol::from_definition(&interface.declaration).is_some_and(|kind| {
+        applied_shape(kind, interface, receiver, catalog, || {
+            intrinsic_shape_holds(kind, receiver, None, bounds, cancel)
+        })
+    })
 }
 
-fn applies(
-    interface: &NominalTy,
+/// Select once and retain the associated outputs used to type the selected method.
+pub(crate) fn select_intrinsic_application(
+    requested: &NominalTy,
     receiver: &Ty,
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
-    cancel: Option<&CancellationToken>,
-) -> bool {
-    if let Some(cancel) = cancel {
-        if catalog
-            .declared_implementation(interface, receiver, bounds, cancel)
-            .is_some()
+    cancel: &CancellationToken,
+) -> Option<NominalTy> {
+    cancel.check().ok()?;
+    let kind = Protocol::from_definition(&requested.declaration);
+    if kind.is_some_and(Protocol::iteration) {
+        return iteration_application(requested, receiver, catalog, bounds, cancel);
+    }
+    if let Some(applied) = declared_application(requested, receiver, catalog, bounds, cancel) {
+        return Some(applied);
+    }
+    cancel.check().ok()?;
+    let kind = kind?;
+    let mut applied = requested.clone();
+    if kind.operator() {
+        let output = intrinsic_output(requested, receiver)?;
+        let member = catalog.associated_member(&requested.declaration, "Output")?;
+        if requested
+            .associated_types
+            .iter()
+            .any(|(key, ty)| key != member || *ty != output)
         {
-            return true;
+            return None;
         }
-        if cancel.check().is_err() {
-            return false;
+        applied.associated_types.insert(member.clone(), output);
+    } else if !applied_shape(kind, requested, receiver, catalog, || {
+        if kind.equality_protocol() {
+            catalog.standard_protocol_holds(kind, receiver, bounds, cancel)
+        } else {
+            intrinsic_shape_holds(kind, receiver, Some(catalog), bounds, cancel)
         }
+    }) {
+        return None;
     }
-    let search = cancel.is_some();
-    let Some(kind) = Protocol::from_definition(&interface.declaration) else {
-        return false;
-    };
-    if kind.iteration() {
-        return search
-            && iteration_outputs(kind, receiver, catalog, bounds)
-                .is_some_and(|outputs| iteration_outputs_match(interface, &outputs));
-    }
-    applied_shape(kind, interface, receiver, catalog, || {
-        intrinsic_holds(kind, receiver, search.then_some(catalog), bounds)
+    Some(applied)
+}
+
+fn declared_application(
+    requested: &NominalTy,
+    receiver: &Ty,
+    catalog: &CatalogView<'_>,
+    bounds: &GenericBounds,
+    cancel: &CancellationToken,
+) -> Option<NominalTy> {
+    let (implementation, substitution) =
+        catalog.declared_implementation(requested, receiver, bounds, cancel)?;
+    Some(NominalTy {
+        declaration: implementation.trait_type.declaration.clone(),
+        arguments: implementation
+            .trait_type
+            .arguments
+            .iter()
+            .map(|ty| ty.substitute(&substitution))
+            .collect(),
+        associated_types: implementation
+            .trait_type
+            .associated_types
+            .iter()
+            .map(|(member, ty)| (member.clone(), ty.substitute(&substitution)))
+            .collect(),
     })
 }
 
@@ -232,9 +269,10 @@ pub(crate) fn intrinsic_shape_applies(
     receiver: &Ty,
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
+    cancel: &CancellationToken,
 ) -> bool {
     applied_shape(kind, interface, receiver, catalog, || {
-        intrinsic_shape_holds(kind, receiver, Some(catalog), bounds)
+        intrinsic_shape_holds(kind, receiver, Some(catalog), bounds, cancel)
     })
 }
 
@@ -302,20 +340,24 @@ pub fn intrinsic_holds(
     ty: &Ty,
     catalog: Option<&CatalogView<'_>>,
     bounds: &GenericBounds,
+    cancel: &CancellationToken,
 ) -> bool {
-    if LangRole::from_protocol(protocol).is_none() {
+    if cancel.check().is_err() || LangRole::from_protocol(protocol).is_none() {
         return false;
     }
     if protocol.iteration() {
-        return catalog
-            .is_some_and(|catalog| iteration_outputs(protocol, ty, catalog, bounds).is_some());
+        return catalog.is_some_and(|catalog| {
+            protocol.nominal(catalog).is_some_and(|requested| {
+                iteration_application(&requested, ty, catalog, bounds, cancel).is_some()
+            })
+        });
     }
     if protocol.equality_protocol()
         && let Some(catalog) = catalog
     {
-        return catalog.standard_protocol_holds(protocol, ty, bounds);
+        return catalog.standard_protocol_holds(protocol, ty, bounds, cancel);
     }
-    if intrinsic_shape_holds(protocol, ty, catalog, bounds) {
+    if intrinsic_shape_holds(protocol, ty, catalog, bounds, cancel) {
         return true;
     }
     if matches!(protocol, Protocol::PartialOrd | Protocol::Ord)
@@ -331,7 +373,7 @@ pub fn intrinsic_holds(
                     max_checks: 4096,
                     max_depth: 64,
                 },
-                &Default::default(),
+                cancel,
             )
             .is_ok_and(|selected| selected.is_some());
     }
@@ -343,8 +385,10 @@ fn intrinsic_shape_holds(
     ty: &Ty,
     catalog: Option<&CatalogView<'_>>,
     bounds: &GenericBounds,
+    cancel: &CancellationToken,
 ) -> bool {
-    if LangRole::from_protocol(protocol).is_none()
+    if cancel.check().is_err()
+        || LangRole::from_protocol(protocol).is_none()
         || protocol.iteration()
         || matches!(
             protocol,
@@ -378,7 +422,7 @@ fn intrinsic_shape_holds(
     let mut pending = vec![(ty.clone(), 0usize)];
     let mut seen = HashSet::default();
     while let Some((ty, depth)) = pending.pop() {
-        if seen.len() >= 4096 || depth > 64 {
+        if seen.len() >= 4096 || depth > 64 || cancel.check().is_err() {
             return false;
         }
         if !seen.insert(ty.clone()) {
@@ -440,60 +484,21 @@ fn intrinsic_shape_holds(
     true
 }
 
-/// Returns supported Iterable/Iterator associated outputs under the current catalog/bounds, or `None`.
-pub fn iteration_outputs(
-    kind: Protocol,
+fn iteration_application(
+    requested: &NominalTy,
     receiver: &Ty,
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
-) -> Option<BTreeMap<DefinitionId, Ty>> {
-    let required = kind.nominal(catalog)?;
-    let cancel = CancellationToken::default();
+    cancel: &CancellationToken,
+) -> Option<NominalTy> {
     if let TyKind::Trait(interface) = receiver.kind()
         && let Some(parent) = catalog
-            .trait_closure(interface, receiver, &cancel)
+            .trait_closure(interface, receiver, cancel)
             .ok()?
             .into_iter()
-            .find(|parent| parent.satisfies(&required))
+            .find(|parent| parent.satisfies(requested))
     {
-        return Some(parent.associated_types);
+        return Some(parent);
     }
-    if let Some((implementation, arguments)) = catalog
-        .concrete_interface_implementation(
-            &required,
-            receiver,
-            bounds,
-            ImplementationSearchLimits {
-                max_checks: 4096,
-                max_depth: 64,
-            },
-            &cancel,
-        )
-        .ok()?
-    {
-        let implementation = catalog.implementation_signature(&implementation)?;
-        let substitution = implementation
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(arguments)
-            .collect();
-        return Some(
-            implementation
-                .trait_type
-                .associated_types
-                .iter()
-                .map(|(member, ty)| (member.clone(), ty.substitute(&substitution)))
-                .collect(),
-        );
-    }
-    None
-}
-
-fn iteration_outputs_match(interface: &NominalTy, outputs: &BTreeMap<DefinitionId, Ty>) -> bool {
-    interface.arguments.is_empty()
-        && interface
-            .associated_types
-            .iter()
-            .all(|(member, ty)| outputs.get(member) == Some(ty))
+    declared_application(requested, receiver, catalog, bounds, cancel)
 }

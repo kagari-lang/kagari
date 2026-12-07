@@ -4,7 +4,7 @@ use crate::{
     source::{
         admission::CheckedCompilation,
         lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_to_mir},
+        program::{SourceProgramError, lower_program_with_demands},
     },
 };
 use kagari_base::{
@@ -46,7 +46,8 @@ pub(crate) fn bare_compilation(program: &CheckedProgram) -> CheckedCompilation<'
 
 pub(crate) fn bare_bytecode(text: &str) -> BytecodeProgram {
     let program = bare_program(text);
-    let mir = lower_program_to_mir(&bare_compilation(&program), &Default::default()).unwrap();
+    let mir =
+        lower_program_with_demands(&bare_compilation(&program), &Default::default(), None).unwrap();
     lower_program_to_bytecode(&mir, &Default::default())
         .unwrap()
         .into_unverified()
@@ -100,9 +101,11 @@ pub fn lower_root(
         .check()
         .map_err(|_| MirLoweringError::Cancelled)?;
     let compiled =
-        lower_program_to_mir(&compilation(program), options).map_err(|error| match error {
-            SourceProgramError::Lowering { error, .. } => error,
-            error => panic!("program verification failed: {error:?}"),
+        lower_program_with_demands(&compilation(program), options, None).map_err(|error| {
+            match error {
+                SourceProgramError::Lowering { error, .. } => error,
+                error => panic!("program verification failed: {error:?}"),
+            }
         })?;
     Ok(compiled
         .modules()
@@ -121,7 +124,7 @@ pub fn mir_ok_with_io(text: &str) -> VerifiedMirProgram {
 }
 
 fn mir_from_checked(checked: &CheckedProgram) -> VerifiedMirProgram {
-    lower_program_to_mir(&compilation(checked), &Default::default())
+    lower_program_with_demands(&compilation(checked), &Default::default(), None)
         .expect("program IR lowering should succeed")
 }
 
@@ -159,7 +162,7 @@ pub fn bytecode_with_edited_root(
     checked: &CheckedProgram,
     edited: &VerifiedMirModule,
 ) -> BytecodeProgram {
-    let original = lower_program_to_mir(&compilation(checked), &Default::default())
+    let original = lower_program_with_demands(&compilation(checked), &Default::default(), None)
         .expect("program MIR lowering should succeed");
     assert_eq!(original.root(), &edited.identity);
     let root = original.root().clone();

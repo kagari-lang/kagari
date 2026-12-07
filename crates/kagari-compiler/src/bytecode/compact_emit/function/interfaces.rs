@@ -3,7 +3,7 @@ use crate::bytecode::compact_emit::{EmitError, check_limit, function_error};
 use kagari_base::span::Span;
 use kagari_bytecode::compact::{
     program::{SlotBank, SlotType},
-    word::{Opcode, Operands, ResultSlot},
+    word::{MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
     call_contracts::interface::InterfaceCallContract, exec_types::InterfaceTableApplication,
@@ -66,15 +66,10 @@ impl Lowering<'_, '_> {
         span: Span,
     ) -> Result<(), EmitError> {
         let module = &self.links.mir.modules()[self.module];
-        let index = self
-            .links
-            .interface_call_index(&self.function.instance, contract, self.cancel)?
-            .ok_or_else(|| {
-                self.unsupported(span, "checked interface call missing from body record")
-            })?;
-        check_limit(index, 0x3fff, "compact interface call contract index")
-            .map_err(|e| function_error(self.function, span, e))?;
+
         if contract.receiver.is_some()
+            || !contract.interface.arguments.is_empty()
+            || !contract.interface.associated_types.is_empty()
             || !contract.arguments.is_empty()
             || !contract.operations.is_empty()
             || !contract.constructions.is_empty()
@@ -123,6 +118,21 @@ impl Lowering<'_, '_> {
             "compact interface argument type",
             span,
         )?;
+        let key = (contract.interface.declaration.clone(), contract.method_slot);
+        let index = if let Some(&index) = self.interface_call_ids.get(&key) {
+            index
+        } else {
+            let index = self.interface_calls.len();
+            check_limit(
+                index,
+                MAX_INTERFACE_CONTRACT as usize,
+                "compact interface call contract index",
+            )
+            .map_err(|e| function_error(self.function, span, e))?;
+            self.interface_calls.push(contract.clone());
+            self.interface_call_ids.insert(key, index as u32);
+            index as u32
+        };
         self.asm.op(
             Opcode::CallInterface,
             Operands::CallInterface {
@@ -130,7 +140,7 @@ impl Lowering<'_, '_> {
                 ref_base,
                 scalar_base,
                 result,
-                contract: index as u32,
+                contract: index,
             },
             span,
         )?;

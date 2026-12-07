@@ -280,40 +280,19 @@ impl<'a> BodyChecker<'a> {
         requested: NominalTy,
         env: &BodyTypeEnv,
     ) -> Option<(NominalTy, Ty)> {
-        let interface = if traits::intrinsic_applies(
+        let interface = traits::select_intrinsic_application(
             &requested,
             ty,
             self.aggregates,
             &env.generic_bounds,
             self.cancel,
-        ) {
-            let mut interface = requested;
-            if let Some(kind) = Protocol::from_definition(&interface.declaration)
-                && kind.iteration()
-                && let Some(outputs) =
-                    traits::iteration_outputs(kind, ty, self.aggregates, &env.generic_bounds)
-            {
-                interface.associated_types.extend(outputs);
-            }
-            if let Some(output) = traits::intrinsic_output(&interface, ty) {
-                interface.associated_types.insert(
-                    self.declarations
-                        .member(
-                            &interface.declaration,
-                            DefinitionKind::AssociatedType,
-                            "Output",
-                            0,
-                        )
-                        .cloned()?,
-                    output,
-                );
-            }
-            interface
-        } else {
-            self.trait_bounds_for(ty, env).into_iter().find(|bound| {
-                bound.declaration == requested.declaration && bound.arguments == requested.arguments
-            })?
-        };
+        )
+        .or_else(|| {
+            self.cancel.check().ok()?;
+            self.trait_bounds_for(ty, env)
+                .into_iter()
+                .find(|bound| bound.satisfies(&requested))
+        })?;
         let contract = self.aggregates.trait_(&interface.declaration)?;
         let method = contract.methods.first()?;
         let mut substitution: TypeSubstitution = contract

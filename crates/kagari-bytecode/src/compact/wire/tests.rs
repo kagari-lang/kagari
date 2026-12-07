@@ -19,12 +19,12 @@ use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation, host::HostFieldRef,
     },
-    decode_limits::{MAX_INSTRUCTIONS, MAX_MODULES},
+    decode_limits::{MAX_INSTRUCTIONS, MAX_MODULES, MAX_NESTED_RECORDS},
     effects::EffectSet,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     exports::ProgramExports,
     ids::FunctionRef,
-    layout::{EnumLayout, StructLayout},
+    layout::{EnumLayout, EnumVariantLayout, StructLayout},
     native_import::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -41,6 +41,7 @@ use kagari_types::{
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
+    variant::{MAX_VARIANT_LABELS, VariantShape},
     visibility::Visibility,
 };
 
@@ -216,6 +217,7 @@ fn product() -> CompactProgram {
             }],
             default: 1,
         }],
+        interface_calls: vec![],
         debug: FuncDebugInfo {
             origins: vec![
                 PcOrigin {
@@ -251,6 +253,7 @@ fn product() -> CompactProgram {
         is_async: false,
         words: vec![CompactOp(Opcode::ReturnUnit as u32)],
         switches: vec![],
+        interface_calls: vec![],
         debug: FuncDebugInfo {
             origins: vec![PcOrigin {
                 pc: 0,
@@ -306,12 +309,13 @@ fn product() -> CompactProgram {
             entry: Some(entry),
             ..Default::default()
         },
+        source_manifest: update_evidence.source_manifest.clone(),
         update_evidence,
     }
 }
 
 #[test]
-fn roundtrip_preserves_compact_tables_and_shared_origin_metadata() {
+fn roundtrip_preserves_compact_tables_and_executable_source_manifest() {
     let original = product();
     let cancel = CancellationToken::default();
     let bytes = encode(&original, &cancel).unwrap();
@@ -321,7 +325,7 @@ fn roundtrip_preserves_compact_tables_and_shared_origin_metadata() {
             .windows(URI.len())
             .filter(|bytes| *bytes == URI.as_bytes())
             .count(),
-        1
+        2
     );
     assert!(
         bytes
@@ -331,6 +335,7 @@ fn roundtrip_preserves_compact_tables_and_shared_origin_metadata() {
     let restored = decode(&bytes, &cancel).unwrap();
     assert_eq!(restored.root, original.root);
     assert_eq!(restored.exports, original.exports);
+    assert_eq!(restored.source_manifest, original.source_manifest);
     assert_eq!(restored.update_evidence, original.update_evidence);
     for (actual, expected) in restored.modules.iter().zip(&original.modules) {
         assert_eq!(actual.identity, expected.identity);
@@ -355,6 +360,7 @@ fn roundtrip_preserves_compact_tables_and_shared_origin_metadata() {
         assert_eq!(actual.is_async, expected.is_async);
         assert_eq!(actual.words, expected.words);
         assert_eq!(actual.switches, expected.switches);
+        assert_eq!(actual.interface_calls, expected.interface_calls);
         assert_eq!(actual.debug, expected.debug);
     }
     assert_eq!(restored.modules.len(), 2);
@@ -394,6 +400,7 @@ fn rejects_incompatible_incomplete_and_noncanonical_files() {
     empty.modules[0] = module(empty.modules[0].identity.clone());
     empty.functions.clear();
     empty.exports = ProgramExports::default();
+    empty.source_manifest = None;
     empty.update_evidence = UpdateEvidence {
         source_manifest: None,
         sources: vec![],
@@ -433,6 +440,12 @@ fn rejects_invalid_metadata_on_both_paths() {
     };
     reject(&program, "origin span");
     program.functions[1].debug.origins[0].origin = Origin::Synthetic;
+    let mut floats = program.clone();
+    floats.functions[0].switches[0].cases[0].choice = TypedConstant {
+        ty: BuiltinType::F32,
+        value: ConstantOperand::F32(2.0),
+    };
+    reject(&floats, "non-discrete switch choice");
     program.modules[0].vtables[0].targets[1] = CompactTarget::Native(1);
     reject(&program, "vtable native index");
     program.modules[0].vtables[0].targets[1] = CompactTarget::Function(FunctionRef::new(2));
@@ -470,6 +483,59 @@ fn limits_and_cancellation_precede_record_adoption() {
     assert!(matches!(
         decode(&raw, &cancel),
         Err(Error::Limit("total function words"))
+    ));
+}
+
+#[test]
+fn write_side_nested_bounds_match_layout_and_signature_readers() {
+    let cancel = CancellationToken::default();
+    let mut program = product();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let signature = &mut program.functions[0].signature;
+    signature.params = vec![scalar.clone(); MAX_NESTED_RECORDS];
+    let layout = &mut program.modules[0].enumerations[0];
+    layout.variants.push(EnumVariantLayout {
+        declaration: layout
+            .declaration
+            .child(DefinitionKind::Variant, "Set", 0)
+            .unwrap(),
+        reports_failure: false,
+        shape: VariantShape::Named((0..MAX_VARIANT_LABELS).map(|i| format!("v{i}")).collect()),
+        payload: vec![scalar.clone(); MAX_NESTED_RECORDS],
+    });
+    let decoded = decode(&encode(&program, &cancel).unwrap(), &cancel).unwrap();
+    assert_eq!(
+        decoded.functions[0].signature,
+        program.functions[0].signature
+    );
+    assert_eq!(
+        decoded.modules[0].enumerations,
+        program.modules[0].enumerations
+    );
+
+    program.functions[0].signature.params.push(scalar.clone());
+    assert!(matches!(
+        encode(&program, &cancel),
+        Err(Error::Limit("signature parameters"))
+    ));
+    program.functions[0].signature.params.pop();
+
+    program.modules[0].enumerations[0].variants[0]
+        .payload
+        .push(scalar);
+    assert!(matches!(
+        encode(&program, &cancel),
+        Err(Error::Limit("enum variant payload"))
+    ));
+    let variant = &mut program.modules[0].enumerations[0].variants[0];
+    variant.payload.pop();
+    let VariantShape::Named(labels) = &mut variant.shape else {
+        panic!("expected named variant");
+    };
+    labels.push("extra".into());
+    assert!(matches!(
+        encode(&program, &cancel),
+        Err(Error::Limit("enum variant labels"))
     ));
 }
 

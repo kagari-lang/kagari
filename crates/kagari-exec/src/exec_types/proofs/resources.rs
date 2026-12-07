@@ -1,12 +1,16 @@
 //! Immutable proof resources and dependency-visible views of one program.
-use crate::declarations::{NativeDeclaration, TraitDef};
+
 use crate::{
+    declarations::{NativeDeclaration, TraitDef},
     exec_types::proofs::{ProofCatalog, implementation::Implementation},
     layout::EnumLayout,
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::ty::substitution::TypeTransformError;
-use std::{collections::BTreeMap, sync::Arc};
+use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Records physically carried by one executable module, before linked queries.
 ///
@@ -28,47 +32,63 @@ pub struct ProofModule<'a> {
 /// select the calling module's exact dependency closure; view admission checks
 /// the obligations dependent on that visibility before exposing proof operations.
 pub struct ProgramProofs<'a> {
-    catalog: ProofCatalog<'a>,
-    modules: usize,
+    pub(super) implementations: IndexedRecords<Implementation<'a>>,
+    pub(super) construction_bridges: IndexedRecords<Implementation<'a>>,
+    pub(super) enumerations: IndexedRecords<(NominalTy, Vec<&'a Ty>)>,
+    pub(super) contracts: IndexedRecords<(DefinitionId, &'a TraitDef)>,
+    pub(super) native_declarations: IndexedRecords<(DefinitionId, &'a NativeDeclaration)>,
 }
 
 impl<'a> ProgramProofs<'a> {
-    pub fn new(
-        modules: Vec<ProofModule<'a>>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, TypeTransformError> {
-        let count = modules.len();
-        let catalog = ProofCatalog::prepare(modules, cancel)?;
-        Ok(Self {
-            catalog,
-            modules: count,
-        })
+    /// Measure flat view work for one module slot: the slot itself and each indexed
+    /// record occurrence, including records shared with other slots. Sum once per
+    /// visible slot. Nested semantic proof checks have their own limits.
+    pub fn module_view_work(&self, module: usize) -> Option<usize> {
+        Some(
+            1 + self.implementations.by_module.get(module)?.len()
+                + self.construction_bridges.by_module[module].len()
+                + self.enumerations.by_module[module].len()
+                + self.contracts.by_module[module].len()
+                + self.native_declarations.by_module[module].len(),
+        )
     }
 
-    /// Select exactly the supplied module slots, without rebuilding resource maps.
+    /// Select exactly the supplied module slots, without scanning other slots.
     pub fn view(
         &self,
         modules: impl IntoIterator<Item = usize>,
         cancel: &CancellationToken,
     ) -> Result<ProofCatalog<'a>, TypeTransformError> {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        let mut visible = vec![false; self.modules];
+        check(cancel)?;
+        let mut scope = BTreeSet::new();
         for module in modules {
-            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            *visible
-                .get_mut(module)
-                .ok_or(TypeTransformError::InvalidContract)? = true;
+            check(cancel)?;
+            if module >= self.implementations.by_module.len() {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            scope.insert(module);
         }
-        let scope: Arc<[bool]> = visible.into();
         let catalog = ProofCatalog {
-            implementations: self.catalog.implementations.scoped(scope.clone()),
-            construction_bridges: self.catalog.construction_bridges.scoped(scope.clone()),
-            enumerations: self.catalog.enumerations.scoped(scope.clone()),
-            contracts: self.catalog.contracts.scoped(scope.clone()),
-            native_declarations: self.catalog.native_declarations.scoped(scope),
+            implementations: self.implementations.select(&scope, cancel)?,
+            construction_bridges: self.construction_bridges.select(&scope, cancel)?,
+            enumerations: self.enumerations.select(&scope, cancel)?,
+            contracts: self.contracts.select(&scope, cancel)?,
+            native_declarations: self.native_declarations.select(&scope, cancel)?,
         };
         catalog.validate_linked(cancel)?;
+        check(cancel)?;
         Ok(catalog)
+    }
+
+    // Standalone catalogs prepare a single complete module, without view selection.
+    pub(super) fn into_catalog(self) -> ProofCatalog<'a> {
+        ProofCatalog {
+            implementations: self.implementations.into_all(),
+            construction_bridges: self.construction_bridges.into_all(),
+            enumerations: self.enumerations.into_all(),
+            contracts: self.contracts.into_all(),
+            native_declarations: self.native_declarations.into_all(),
+        }
     }
 }
 
@@ -84,79 +104,115 @@ impl<T> Record<T> {
             modules: vec![module],
         }
     }
+}
 
-    fn visible(&self, scope: Option<&[bool]>) -> bool {
-        scope.is_none_or(|scope| {
-            self.modules
-                .iter()
-                .any(|module| scope.get(*module) == Some(&true))
+pub(super) struct IndexedRecords<T> {
+    records: Arc<[T]>,
+    by_module: Vec<Vec<usize>>,
+}
+
+impl<T> IndexedRecords<T> {
+    pub fn new(
+        records: impl IntoIterator<Item = Record<T>>,
+        modules: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, TypeTransformError> {
+        let mut values = Vec::new();
+        let mut by_module = vec![Vec::new(); modules];
+        for record in records {
+            for module in record.modules {
+                check(cancel)?;
+                by_module[module].push(values.len());
+            }
+            values.push(record.value);
+        }
+        Ok(Self {
+            records: values.into(),
+            by_module,
         })
+    }
+
+    fn select(
+        &self,
+        scope: &BTreeSet<usize>,
+        cancel: &CancellationToken,
+    ) -> Result<ScopedRecords<T>, TypeTransformError> {
+        let mut selected = BTreeSet::new();
+        for &module in scope {
+            check(cancel)?;
+            for &index in &self.by_module[module] {
+                #[cfg(test)]
+                super::preparation_tests::visit_view_record(cancel);
+                check(cancel)?;
+                selected.insert(index);
+            }
+        }
+        // Keep preparation order (key order for maps) and validate a shared
+        // record only once even if several selected modules carry it.
+        Ok(ScopedRecords {
+            records: self.records.clone(),
+            selected: Some(selected.into_iter().collect()),
+        })
+    }
+
+    fn into_all(self) -> ScopedRecords<T> {
+        ScopedRecords {
+            records: self.records,
+            selected: None,
+        }
+    }
+}
+
+impl<K: Ord, V> IndexedRecords<(K, V)> {
+    pub fn from_map(
+        records: BTreeMap<K, Record<V>>,
+        modules: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, TypeTransformError> {
+        Self::new(
+            records.into_iter().map(|(key, record)| Record {
+                value: (key, record.value),
+                modules: record.modules,
+            }),
+            modules,
+            cancel,
+        )
     }
 }
 
 pub(super) struct ScopedRecords<T> {
-    records: Arc<[Record<T>]>,
-    scope: Option<Arc<[bool]>>,
+    records: Arc<[T]>,
+    selected: Option<Vec<usize>>,
 }
 
 impl<T> ScopedRecords<T> {
-    pub fn new(records: Vec<Record<T>>) -> Self {
-        Self {
-            records: records.into(),
-            scope: None,
-        }
-    }
-
-    pub fn scoped(&self, scope: Arc<[bool]>) -> Self {
-        Self {
-            records: self.records.clone(),
-            scope: Some(scope),
-        }
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.records
-            .iter()
-            .filter(|record| record.visible(self.scope.as_deref()))
-            .map(|record| &record.value)
+        let count = self.selected.as_ref().map_or(self.records.len(), Vec::len);
+        (0..count)
+            .map(|index| &self.records[self.selected.as_ref().map_or(index, |ids| ids[index])])
     }
 }
 
-pub(super) struct ScopedMap<K, V> {
-    records: Arc<BTreeMap<K, Record<V>>>,
-    scope: Option<Arc<[bool]>>,
-}
-
-impl<K: Ord, V> ScopedMap<K, V> {
-    pub fn new(records: BTreeMap<K, Record<V>>) -> Self {
-        Self {
-            records: Arc::new(records),
-            scope: None,
-        }
-    }
-
-    pub fn scoped(&self, scope: Arc<[bool]>) -> Self {
-        Self {
-            records: self.records.clone(),
-            scope: Some(scope),
-        }
-    }
-
+impl<K: Ord, V> ScopedRecords<(K, V)> {
     pub fn get(&self, key: &K) -> Option<&V> {
-        self.records
-            .get(key)
-            .filter(|record| record.visible(self.scope.as_deref()))
-            .map(|record| &record.value)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.records
-            .iter()
-            .filter(|(_, record)| record.visible(self.scope.as_deref()))
-            .map(|(key, record)| (key, &record.value))
+        let index = match &self.selected {
+            Some(indices) => indices
+                .binary_search_by(|&index| self.records[index].0.cmp(key))
+                .ok()
+                .map(|index| indices[index]),
+            None => self
+                .records
+                .binary_search_by(|(candidate, _)| candidate.cmp(key))
+                .ok(),
+        }?;
+        Some(&self.records[index].1)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, value)| value)
     }
+}
+
+fn check(cancel: &CancellationToken) -> Result<(), TypeTransformError> {
+    cancel.check().map_err(|_| TypeTransformError::Cancelled)
 }

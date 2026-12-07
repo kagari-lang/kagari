@@ -18,7 +18,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_exec::{
@@ -48,7 +48,7 @@ fn compile(source: &str, optimize: bool) -> BytecodeProgram {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
+    let mir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &MirLoweringOptions {
             optimization: PassOptions {
@@ -61,6 +61,7 @@ fn compile(source: &str, optimize: bool) -> BytecodeProgram {
             },
             ..Default::default()
         },
+        None,
     )
     .unwrap();
     lower_program_to_bytecode(&mir, &Default::default())

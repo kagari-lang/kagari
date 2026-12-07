@@ -12,10 +12,13 @@ mod tail;
 mod tests;
 
 use self::{product::Product, structure::verify_function};
-use crate::compact::{
-    catalog, evidence,
-    program::{CompactFunction, CompactProgram, CompactVTable, Origin, SlotType, SwitchTable},
-    word::DecodedInstruction,
+use crate::{
+    compact::{
+        catalog, evidence,
+        program::{CompactFunction, CompactProgram, CompactVTable, Origin, SlotType, SwitchTable},
+        word::DecodedInstruction,
+    },
+    program::ModuleRef,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -26,9 +29,7 @@ use kagari_exec::{
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
     statics::StaticDescriptor,
-    updates::CallRequirement,
 };
-use kagari_types::ty::Ty;
 use thiserror::Error;
 
 /// References to retain when parking at one `Await` in a verified function.
@@ -100,11 +101,32 @@ pub struct SelfTailCall {
 pub struct VerifiedCompactProgram {
     program: CompactProgram,
     decoded: Vec<Vec<DecodedInstruction>>,
-    owners: Vec<usize>,
-    body_records: Vec<usize>,
+    owners: Vec<ModuleRef>,
+    vtable_abis: Vec<Vec<usize>>,
     closures: Vec<Option<ClosureEntry>>,
     park_liveness: Vec<Option<Box<[ParkLiveness]>>>,
     self_tail_calls: Vec<Box<[SelfTailCall]>>,
+}
+
+/// Owned executable and admission facts, extracted without cloning.
+/// The derived tables describe only the unchanged `program`. These editable
+/// parts cannot be used to construct a verification seal.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct VerifiedCompactParts {
+    pub program: CompactProgram,
+    /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
+    pub decoded: Vec<Vec<DecodedInstruction>>,
+    /// Owning module of each program-wide `FunctionRef`.
+    pub owners: Vec<ModuleRef>,
+    /// Per module and vtable index, the corresponding public ABI item index.
+    pub vtable_abis: Vec<Vec<usize>>,
+    /// Capture layouts indexed by program-wide `FunctionRef`.
+    pub closures: Vec<Option<ClosureEntry>>,
+    /// Await masks indexed by program-wide `FunctionRef`.
+    pub park_liveness: Vec<Option<Box<[ParkLiveness]>>>,
+    /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
+    pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
 }
 
 impl VerifiedCompactProgram {
@@ -112,7 +134,7 @@ impl VerifiedCompactProgram {
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
     pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
-        let graph = catalog::verify_product(&program, cancel)?;
+        let (graph, proofs) = catalog::verify_product(&program, cancel)?;
         let closures = closures::collect(&program, cancel)?;
         let mut budget = Budget::new(cancel);
         let mut product = Product::new(graph, &closures, &budget)?;
@@ -124,20 +146,33 @@ impl VerifiedCompactProgram {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
             decoded.push(verified.decoded);
-            owners.push(verified.owner);
+            owners.push(ModuleRef::new(verified.owner));
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
-        evidence::verify_evidence(&program, &decoded, &closures, cancel)?;
-        let body_records = program
-            .functions
+        evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
+        let vtable_abis = program
+            .modules
             .iter()
-            .map(|body| {
+            .enumerate()
+            .map(|(owner, module)| {
                 budget.check()?;
-                product
-                    .graph()
-                    .body_record_index(&body.identity)
-                    .ok_or(VerifyError::InvalidProduct("missing compact body evidence"))
+                module
+                    .vtables
+                    .iter()
+                    .map(|table| {
+                        budget.check()?;
+                        table
+                            .application
+                            .key
+                            .authored()
+                            .and_then(|id| product.graph().interface_abi(owner, id))
+                            .map(|(item, _)| item)
+                            .ok_or(VerifyError::InvalidProduct(
+                                "compact interface implementation declaration",
+                            ))
+                    })
+                    .collect::<Result<_, _>>()
             })
             .collect::<Result<_, _>>()?;
         budget.check()?;
@@ -145,11 +180,29 @@ impl VerifiedCompactProgram {
             program,
             decoded,
             owners,
-            body_records,
+            vtable_abis,
             closures,
             park_liveness,
             self_tail_calls,
         })
+    }
+
+    /// Consume the seal and transfer its executable and derived tables to a linker.
+    pub fn into_parts(self) -> VerifiedCompactParts {
+        VerifiedCompactParts {
+            program: self.program,
+            decoded: self.decoded,
+            owners: self.owners,
+            vtable_abis: self.vtable_abis,
+            closures: self.closures,
+            park_liveness: self.park_liveness,
+            self_tail_calls: self.self_tail_calls,
+        }
+    }
+
+    /// Resolve the owning module of a program-wide function ID.
+    pub fn owner_module(&self, function: FunctionRef) -> Option<ModuleRef> {
+        self.owners.get(function.index()).copied()
     }
 
     /// The exact, unmodifiable product that was admitted.
@@ -207,19 +260,9 @@ impl VerifiedCompactProgram {
         self.closures.get(function.index())?.as_ref()
     }
 
-    /// Resolve the exact element type of an array value in a ref local.
-    /// `MakeArray` and `ArrayRepeat` use the destination's contract; array accesses
-    /// use the receiver's. For `ArrayRepeat`, this also determines the source bank.
-    pub fn array_element_type(&self, function: FunctionRef, array: u32) -> Option<&Ty> {
-        self.function(function)?
-            .refs
-            .get(array as usize)?
-            .array_element()
-    }
-
     /// Resolve UTF-8 literal text from the executing function's owning module.
     pub fn string_literal(&self, function: FunctionRef, index: u32) -> Option<&str> {
-        let owner = *self.owners.get(function.index())?;
+        let owner = self.owner_module(function)?.index();
         self.program.modules[owner]
             .constants
             .get(index as usize)?
@@ -230,14 +273,14 @@ impl VerifiedCompactProgram {
     /// Indices are local to that module, not the nominal type's declaring module.
     /// Both field reads and writes index `fields` in declaration order.
     pub fn struct_layout(&self, function: FunctionRef, layout: u32) -> Option<&StructLayout> {
-        let owner = *self.owners.get(function.index())?;
+        let owner = self.owner_module(function)?.index();
         self.program.modules[owner].structures.get(layout as usize)
     }
 
     /// Resolve an enum layout index in the module owning `function`.
     /// Variant and payload indices address the returned layout's declaration order.
     pub fn enum_layout(&self, function: FunctionRef, layout: u32) -> Option<&EnumLayout> {
-        let owner = *self.owners.get(function.index())?;
+        let owner = self.owner_module(function)?.index();
         self.program.modules[owner]
             .enumerations
             .get(layout as usize)
@@ -250,14 +293,14 @@ impl VerifiedCompactProgram {
         function: FunctionRef,
         index: u32,
     ) -> Option<&StaticDescriptor<FunctionRef>> {
-        let owner = *self.owners.get(function.index())?;
+        let owner = self.owner_module(function)?.index();
         self.program.modules[owner].statics.get(index as usize)
     }
 
     /// Resolve a verified native import in the module owning `function`.
     /// Result origin instructions authenticate this operand against their exact reserved binding.
     pub fn native_import(&self, function: FunctionRef, index: u32) -> Option<&NativeImport> {
-        let owner = *self.owners.get(function.index())?;
+        let owner = self.owner_module(function)?.index();
         self.program.modules[owner]
             .native_imports
             .get(index as usize)
@@ -270,34 +313,24 @@ impl VerifiedCompactProgram {
         function: FunctionRef,
         index: u32,
     ) -> Option<(&CompactVTable, &InterfaceTable)> {
-        let module = &self.program.modules[*self.owners.get(function.index())?];
+        let owner = self.owner_module(function)?.index();
+        let module = &self.program.modules[owner];
         let table = module.vtables.get(index as usize)?;
-        let abi = module
-            .contract
-            .public_items
-            .iter()
-            .find_map(|item| match item {
-                PublicItem::InterfaceTable(abi) if abi.key == table.application.key => {
-                    Some(abi.as_ref())
-                }
-                _ => None,
-            })?;
-        Some((table, abi))
+        let item = self.vtable_abis[owner][index as usize];
+        match &module.contract.public_items[item] {
+            PublicItem::InterfaceTable(abi) => Some((table, abi)),
+            _ => unreachable!("verified interface table ABI"),
+        }
     }
 
     /// Resolve the checked contract addressed by a `CallInterface` operand.
-    /// The index is local to the function's body record, not the module or vtable.
+    /// The index is local to the executing function, not the module or vtable.
     pub fn interface_call(
         &self,
         function: FunctionRef,
         index: u32,
     ) -> Option<&InterfaceCallContract> {
-        let body =
-            &self.program.update_evidence.bodies[*self.body_records.get(function.index())?];
-        match body.requirement.calls.get(index as usize)? {
-            CallRequirement::Interface(call) => Some(call),
-            _ => None,
-        }
+        self.function(function)?.interface_calls.get(index as usize)
     }
 
     /// Derived masks in increasing word-PC order, one per `Await`.

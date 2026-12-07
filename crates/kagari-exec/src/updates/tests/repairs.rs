@@ -339,13 +339,16 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     candidate.bodies[2]
         .requirement
         .calls
-        .push(CallRequirement::Native(Box::new(native.clone())));
+        .push(CallRequirement::Native(Box::new(NativeWitness::new(
+            f.root.module(),
+            native.clone(),
+        ))));
     let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
     let direct_declarations = f.direct_declarations();
     validate_semantics(
         &candidate,
         &direct_declarations,
-        [&native],
+        [(f.root.module(), &native)],
         &catalog,
         &mut f.budget(),
     )
@@ -366,17 +369,14 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
         validate_semantics(
             &candidate,
             &direct_declarations,
-            [&native, &invalid],
+            [(f.root.module(), &native), (f.root.module(), &invalid)],
             &catalog,
             &mut f.budget()
         ),
         Err(UpdateError::InvalidEvidence)
     );
     let envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
-    let natives = [NativeClosure {
-        import: &native,
-        callbacks: None,
-    }];
+    let natives = [NativeClosure::borrowed(f.root.module(), &native)];
     let mut available = coverage(&candidate);
     available.natives = &natives;
     check_coverage(&envelope, &available, &catalog, &mut f.budget()).unwrap();
@@ -392,17 +392,14 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     assert_eq!(
         expand_requests(&envelope, &coverage(&candidate), &catalog, &mut f.budget()).unwrap(),
         DemandRequests {
-            functions: vec![native.instance.clone()],
+            native_witnesses: vec![NativeWitness::new(f.root.module(), native.clone())],
             ..Default::default()
         },
     );
-    let invalid_natives = [NativeClosure {
-        import: &invalid,
-        callbacks: None,
-    }];
+    let invalid_natives = [NativeClosure::borrowed(f.root.module(), &invalid)];
     available.natives = &invalid_natives;
     assert_eq!(
-        expand_requests(&envelope, &available, &catalog, &mut f.budget()),
+        check_coverage(&envelope, &available, &catalog, &mut f.budget()),
         Err(UpdateError::InvalidEvidence),
     );
 
@@ -413,7 +410,10 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     let mut retained = publication_demands(&candidate, &mut f.budget()).unwrap();
     retained
         .requirements
-        .push(CallRequirement::Native(Box::new(concrete.clone())));
+        .push(CallRequirement::Native(Box::new(NativeWitness::new(
+            f.root.module(),
+            concrete.clone(),
+        ))));
     let mut available = coverage(&candidate);
     available.natives = &natives;
     assert_eq!(
@@ -423,19 +423,13 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     assert_eq!(
         expand_requests(&retained, &available, &catalog, &mut f.budget()).unwrap(),
         DemandRequests {
-            functions: vec![concrete.instance.clone()],
+            native_witnesses: vec![NativeWitness::new(f.root.module(), concrete.clone())],
             ..Default::default()
         },
     );
     let supplied = [
-        NativeClosure {
-            import: &native,
-            callbacks: None,
-        },
-        NativeClosure {
-            import: &concrete,
-            callbacks: None,
-        },
+        NativeClosure::borrowed(f.root.module(), &native),
+        NativeClosure::borrowed(f.root.module(), &concrete),
     ];
     available.natives = &supplied;
     check_coverage(&retained, &available, &catalog, &mut f.budget()).unwrap();

@@ -1,6 +1,6 @@
 //! Derive optional frame-reuse facts from the already verified ordinary code.
 
-use super::{Budget, SelfTailCall, VerifyError, flow::Flow};
+use super::{Budget, SelfTailCall, VerifyError, flow::Cfg};
 use crate::compact::{
     program::CompactFunction,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
@@ -11,7 +11,7 @@ pub(super) fn collect(
     function: &CompactFunction,
     function_index: usize,
     decoded: &[DecodedInstruction],
-    flow: &Flow,
+    flow: &Cfg,
     budget: &mut Budget<'_>,
 ) -> Result<Box<[SelfTailCall]>, VerifyError> {
     let id = &function.identity;

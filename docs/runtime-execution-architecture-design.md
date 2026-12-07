@@ -1,15 +1,19 @@
 # Runtime Execution, GC Integration, and Native Call Architecture Design
 
-> **Status: Unactivated Design Direction** — This document records the target
-> high-level architecture for post-bytecode execution (`kagari-runtime`,
-> internal GC heap, and the Native/Host boundary). It is intentionally decoupled
-> from the active HIR/frontend refactoring and authorizes no runtime code
-> changes yet. Prerequisite **`RE00`** completes compile-time monomorphization
-> in `kagari-compiler` / `kagari-mir` (retiring shared-generic bytecode) so
-> `RE01`–`RE04` execute exclusively concrete frames without temporary
-> mixed-stack bridges; `RE01`–`RE04` require no `.kbc` container redesign.
-> Detailed layouts, safety proofs, and migration steps for each subsystem will
-> be fleshed out once the frontend refactor settles.
+> **Status: Design reference** — The [active implementation plan](backend-implementation-plan.md)
+> owns phase scope and acceptance. The sketches below include future Native,
+> Host, and async work; they are not the current private kernel's API.
+
+The compact kernel separates current dispatch (`ProgramImage`), exact-epoch
+bodies and origins (`CodeLease`), and publication-only compatibility facts
+(`LineageReloadState`). Current calls use lineage-stable dispatch slots; generated
+bodies and static initializers use lease-local body indices. Actors adopt one
+committed snapshot at entry, without chasing a newer publication. Introduction
+batches carry the exact static recipes an actor needs when skipping a generation.
+The active image still inherits literal leases: an escaped string does not pin
+its old code lease, and `LoadString` stays non-allocating. These ownership rules
+supersede older whole-image retention sketches below; see the
+[pre-RE02 gate](pre-re02-remediation-plan.md#checkpoint-4-code-leases-addressing-separation-and-coherent-reload-linking-kernelcode).
 
 ## 1. Problem Statement and Root-Cause Diagnosis
 

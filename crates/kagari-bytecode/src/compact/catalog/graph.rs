@@ -16,12 +16,11 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, TypeDef},
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
     exec_types::{
-        ConcreteFunctionIdentity, InterfaceTable, PublicItem,
+        InterfaceTable, PublicItem,
         identity::AbiDeclarations,
         named::{NamedContract, NamedDeclaration},
         verify,
     },
-    updates::BodyRecord,
 };
 use kagari_types::{ty::TyKind, visibility::Visibility};
 use std::collections::{HashMap, HashSet, btree_set::BTreeSet};
@@ -36,8 +35,13 @@ pub(in crate::compact) struct Graph<'a> {
     private_types: HashMap<&'a DefinitionId, &'a TypeDef>,
     traits: HashMap<DefinitionId, TraitBinding<'a>>,
     methods: HashMap<DefinitionId, MethodBinding<'a>>,
-    interface_abis: HashMap<&'a DefinitionId, &'a InterfaceTable>,
-    body_records: HashMap<&'a ConcreteFunctionIdentity, usize>,
+    interface_abis: HashMap<&'a DefinitionId, InterfaceBinding<'a>>,
+}
+
+struct InterfaceBinding<'a> {
+    owner: usize,
+    item_index: usize,
+    abi: &'a InterfaceTable,
 }
 
 struct MethodBinding<'a> {
@@ -137,7 +141,7 @@ impl<'a> Graph<'a> {
             let root = DefinitionId::root(module.identity.clone())
                 .map_err(|_| VerifyError::InvalidProduct("module identity"))?;
             let mut public_names = HashSet::new();
-            for item in &contract.public_items {
+            for (item_index, item) in contract.public_items.iter().enumerate() {
                 check(cancel)?;
                 if !matches!(
                     item,
@@ -175,7 +179,14 @@ impl<'a> Graph<'a> {
                         {
                             require(
                                 interface_abis
-                                    .insert(implementation, table.as_ref())
+                                    .insert(
+                                        implementation,
+                                        InterfaceBinding {
+                                            owner: index,
+                                            item_index,
+                                            abi: table,
+                                        },
+                                    )
                                     .is_none(),
                                 "duplicate interface ABI",
                             )?;
@@ -259,21 +270,7 @@ impl<'a> Graph<'a> {
             scopes[program.root.index()].len() == program.modules.len(),
             "unreachable compact module",
         )?;
-        let mut body_records = HashMap::new();
-        require(
-            program.update_evidence.bodies.len() <= program.functions.len(),
-            "compact body evidence count",
-        )?;
-        for (index, record) in program.update_evidence.bodies.iter().enumerate() {
-            work.charge(1)?;
-            require(
-                record.requirement.origin.within_wire_limits()
-                    && body_records
-                        .insert(&record.requirement.origin, index)
-                        .is_none(),
-                "invalid compact body evidence identity",
-            )?;
-        }
+
         Ok(Self {
             program,
             owners,
@@ -285,7 +282,6 @@ impl<'a> Graph<'a> {
             traits,
             methods,
             interface_abis,
-            body_records,
         })
     }
 
@@ -304,28 +300,13 @@ impl<'a> Graph<'a> {
         self.named.get(id).copied()
     }
 
-    pub(in crate::compact) fn body_record_index(
+    pub(in crate::compact) fn interface_abi(
         &self,
-        identity: &ConcreteFunctionIdentity,
-    ) -> Option<usize> {
-        self.body_records.get(identity).copied()
-    }
-
-    pub(in crate::compact) fn body_record(
-        &self,
-        identity: &ConcreteFunctionIdentity,
-    ) -> Option<&'a BodyRecord> {
-        self.program
-            .update_evidence
-            .bodies
-            .get(self.body_record_index(identity)?)
-    }
-
-    pub(super) fn interface_abi(
-        &self,
+        owner: usize,
         implementation: &DefinitionId,
-    ) -> Option<&'a InterfaceTable> {
-        self.interface_abis.get(implementation).copied()
+    ) -> Option<(usize, &'a InterfaceTable)> {
+        let binding = self.interface_abis.get(implementation)?;
+        (binding.owner == owner).then_some((binding.item_index, binding.abi))
     }
 
     pub(super) fn local_closed_interface(

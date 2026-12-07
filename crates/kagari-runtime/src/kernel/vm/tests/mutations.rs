@@ -1,8 +1,10 @@
+use crate::kernel::vm::FaultOrigin;
 use kagari_mir::passes::OptLevel;
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Limits,
-    Opcode, ProgramImage, Scratch, TypedRoot, Value, Vm, assert_idle, compile_with_level, function,
+    Opcode, Scratch, StagedProgram, TypedRoot, Value, Vm, assert_idle, compile_with_level,
+    function,
 };
 
 const URI: &str = "compact-kernel-mutations.kgr";
@@ -11,9 +13,9 @@ const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-mut
 fn setup<const N: usize>(level: OptLevel, names: [&str; N]) -> (Vm, [FunctionRef; N]) {
     let product = compile_with_level(URI, SOURCE, level);
     let identities = names.map(|name| function(&product, name).1);
-    let image = ProgramImage::link(product, &CancellationToken::default()).unwrap();
+    let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
     let slots = identities.map(|identity| image.function_ref(&identity).unwrap());
-    (Vm::dedicated(image, Limits::default()), slots)
+    (Vm::dedicated(image.image, Limits::default()), slots)
 }
 
 fn reference(vm: &mut Vm, function: FunctionRef, args: &[Argument<'_>]) -> TypedRoot {
@@ -121,7 +123,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             .function(words)
             .unwrap()
             .packed_instructions()
-            .find(|site| site.opcode == Opcode::ArrayRepeat)
+            .find(|site| site.opcode == Opcode::ArrayRepeatRef)
             .unwrap();
         let dst = repeat.lanes.a();
         let mut scratch = Scratch::default();
@@ -137,7 +139,10 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
         execution
             .enter(words, &[Argument::Scalar(1025), Argument::Scalar(512)])
             .unwrap();
-        assert!(matches!(execution.run_loop(), Ok(Value::Unit)));
+        assert!(matches!(
+            execution.run_loop(&mut FaultOrigin::Instruction),
+            Ok(Value::Unit)
+        ));
         let slot = execution.scratch.refs[dst as usize];
         // SAFETY: this verified frame still owns the array and all its live edges.
         unsafe {
@@ -170,7 +175,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
         };
         let mut before = None;
         let mut inject = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, opcode| {
-            if opcode == Opcode::ArrayRepeat {
+            if opcode == Opcode::ArrayRepeatScalar {
                 assert!(before.replace(scratch.refs.clone()).is_none());
                 if fail_allocation {
                     heap.fail_object_allocation = true;
@@ -190,7 +195,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
         execution
             .enter(numbers, &[Argument::Ref(&log), Argument::Scalar(length)])
             .unwrap();
-        let Err(fault) = execution.run_loop() else {
+        let Err(fault) = execution.run_loop(&mut FaultOrigin::Instruction) else {
             panic!("bad repeat must fail")
         };
         assert!(matches!(

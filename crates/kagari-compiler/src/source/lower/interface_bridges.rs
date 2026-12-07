@@ -232,6 +232,7 @@ impl InterfaceBridges {
                     source: None,
                     source_module: Some(origin.clone()),
                     source_span: span,
+                    statement_spans: Vec::new(),
                     locals: params
                         .iter()
                         .enumerate()

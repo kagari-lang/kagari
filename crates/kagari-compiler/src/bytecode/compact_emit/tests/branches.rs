@@ -1,9 +1,12 @@
 use super::source::{function_index, replace};
 use crate::{
-    bytecode::compact_emit::emit_with_level,
+    bytecode::compact_emit::{
+        emit_with_level,
+        fusion::{Fusions, TailKind},
+    },
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -18,7 +21,12 @@ use kagari_bytecode::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::ids::FunctionRef;
-use kagari_mir::{passes::OptLevel, program::VerifiedMirProgram};
+use kagari_mir::{
+    function::MirFunction,
+    instruction::{Instruction, MirValue, Terminator},
+    passes::OptLevel,
+    program::VerifiedMirProgram,
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -52,7 +60,7 @@ fn authored_mir(level: OptLevel, cancel: &CancellationToken) -> VerifiedMirProgr
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    lower_program_to_mir(&input, &options).unwrap()
+    lower_program_with_demands(&input, &options, None).unwrap()
 }
 
 #[test]
@@ -208,7 +216,15 @@ fn real_induction_tail_keeps_distinct_update_and_back_edge_origins() {
             assert!(update.start_pc < instruction(unfused, compare).start_pc);
             assert!(instruction(unfused, compare).start_pc < back_edge.start_pc);
             let code = fused.instructions(counted).unwrap();
-            let call = instruction(code, op);
+            let call = code
+                .iter()
+                .find(|site| site.opcode == op)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {op:?} for {name} at {level:?}, update uses: {}",
+                        induction_update_uses(source_body(&mir, name))
+                    )
+                });
             let Operands::ForLoop {
                 index,
                 limit,
@@ -264,11 +280,76 @@ fn real_induction_tail_keeps_distinct_update_and_back_edge_origins() {
         assert!(!ordinary.iter().any(|op| op.opcode == Opcode::ForLoopI32));
         instruction(ordinary, Opcode::JumpBack);
         if level == OptLevel::Release {
+            let body = source_body(&mir, "counted");
+            assert_eq!(induction_update_uses(body), 2);
+            let mut extra_use = body.clone();
+            let sum = induction_update(&extra_use);
+            let exit = extra_use
+                .blocks
+                .iter_mut()
+                .find(|block| matches!(block.terminator, Some(Terminator::Return(Some(_)))))
+                .unwrap();
+            exit.terminator = Some(Terminator::Return(Some(sum)));
+            assert_eq!(induction_update_uses(&extra_use), 3);
+            let fusions = Fusions::select(&extra_use, &cancel).unwrap();
+            assert!((0..extra_use.blocks.len()).all(|index| {
+                !matches!(
+                    fusions.tail(index).map(|tail| &tail.kind),
+                    Some(TailKind::Loop { .. })
+                )
+            }));
+            let retained = function(&product, "counted_retained");
+            let code = fused.instructions(retained).unwrap();
+            assert!(!code.iter().any(|op| op.opcode == Opcode::ForLoopI32));
+            instruction(code, Opcode::JumpBack);
             let counted = function(&product, "counted_wide");
             let site = *instruction(fused.instructions(counted).unwrap(), Opcode::ForLoopI64);
             reject_forward_loop(product, counted, site, &cancel);
         }
     }
+}
+
+fn source_body<'a>(mir: &'a VerifiedMirProgram, name: &str) -> &'a MirFunction {
+    mir.modules()
+        .iter()
+        .flat_map(|module| &module.functions)
+        .find(|body| body.instance.declaration.name() == Some(name))
+        .unwrap()
+}
+
+fn induction_update(body: &MirFunction) -> MirValue {
+    body.blocks
+        .iter()
+        .filter(|block| matches!(block.terminator, Some(Terminator::Branch { .. })))
+        .find_map(|block| {
+            block.instructions.iter().rev().find_map(|op| match op {
+                Instruction::StoreLocal { src, .. } => Some(*src),
+                _ => None,
+            })
+        })
+        .expect("loop tail stores the induction update")
+}
+
+fn induction_update_uses(body: &MirFunction) -> usize {
+    let sum = induction_update(body);
+    let inputs = body
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            block
+                .instructions
+                .iter()
+                .flat_map(Instruction::inputs)
+                .chain(block.terminator.as_ref().and_then(Terminator::input))
+                .chain(block.edge_arguments.iter().flatten().copied())
+        })
+        .collect::<Vec<_>>();
+    // Ignore only unused aliases left by local forwarding. An exit consuming
+    // the update (directly or via an alias) still changes the use count.
+    let unused_copies = body.blocks.iter().flat_map(|block| &block.instructions)
+        .filter(|op| matches!(op, Instruction::Move { dst, src } if *src == sum && !inputs.contains(dst)))
+        .count();
+    inputs.iter().filter(|&&value| value == sum).count() - unused_copies
 }
 
 #[test]

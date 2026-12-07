@@ -23,7 +23,7 @@ use crate::{
         materialization,
         proofs::{
             implementation::Implementation,
-            resources::{ProofModule, Record, ScopedMap, ScopedRecords},
+            resources::{IndexedRecords, ProgramProofs, ProofModule, Record, ScopedRecords},
         },
     },
     layout::EnumLayout,
@@ -54,9 +54,9 @@ const MAX_DEPTH: usize = 64;
 pub struct ProofCatalog<'a> {
     implementations: ScopedRecords<Implementation<'a>>,
     construction_bridges: ScopedRecords<Implementation<'a>>,
-    enumerations: ScopedMap<NominalTy, Vec<&'a Ty>>,
-    contracts: ScopedMap<DefinitionId, &'a TraitDef>,
-    native_declarations: ScopedMap<DefinitionId, &'a NativeDeclaration>,
+    enumerations: ScopedRecords<(NominalTy, Vec<&'a Ty>)>,
+    contracts: ScopedRecords<(DefinitionId, &'a TraitDef)>,
+    native_declarations: ScopedRecords<(DefinitionId, &'a NativeDeclaration)>,
 }
 
 struct Budget<'a> {
@@ -105,7 +105,7 @@ impl<'a> ProofCatalog<'a> {
         native_declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
-        let result = Self::prepare(
+        let result = ProgramProofs::new(
             vec![ProofModule {
                 implementations,
                 enumerations: enumerations.into_iter().collect(),
@@ -113,15 +113,19 @@ impl<'a> ProofCatalog<'a> {
                 native_declarations: native_declarations.into_iter().collect(),
             }],
             cancel,
-        )?;
+        )?
+        .into_catalog();
         result.validate_linked(cancel)?;
         Ok(result)
     }
+}
 
-    fn prepare(
+impl<'a> ProgramProofs<'a> {
+    pub fn new(
         modules: Vec<ProofModule<'a>>,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
+        let module_count = modules.len();
         let mut implementation_inputs = Vec::new();
         let mut enumerations = Vec::new();
         let mut contracts = Vec::new();
@@ -263,20 +267,24 @@ impl<'a> ProofCatalog<'a> {
             }
         }
         Ok(Self {
-            implementations: ScopedRecords::new(implementations),
-            construction_bridges: ScopedRecords::new(construction_bridges),
-            enumerations: ScopedMap::new(payloads),
-            contracts: ScopedMap::new(declarations),
-            native_declarations: ScopedMap::new(templates),
+            implementations: IndexedRecords::new(implementations, module_count, cancel)?,
+            construction_bridges: IndexedRecords::new(construction_bridges, module_count, cancel)?,
+            enumerations: IndexedRecords::from_map(payloads, module_count, cancel)?,
+            contracts: IndexedRecords::from_map(declarations, module_count, cancel)?,
+            native_declarations: IndexedRecords::from_map(templates, module_count, cancel)?,
         })
     }
+}
 
+impl<'a> ProofCatalog<'a> {
     fn validate_linked(&self, cancel: &CancellationToken) -> Result<(), TypeTransformError> {
         for implementation in self.implementations.iter() {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             let Implementation::Interface(table) = implementation else {
                 continue;
             };
             for origin in &table.method_origins {
+                cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
                 let Some(actual) = self.native_declaration(origin.placement.clone()) else {
                     continue;
                 };
@@ -290,7 +298,9 @@ impl<'a> ProofCatalog<'a> {
             }
         }
         for template in self.native_declarations.values() {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             for required in &template.callable_requirements {
+                cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
                 if !self.callable_requirement_valid(required)
                     || !self.holds(
                         &required.interface,

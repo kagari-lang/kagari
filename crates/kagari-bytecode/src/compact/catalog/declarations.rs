@@ -91,22 +91,6 @@ pub(super) fn proofs<'a>(
     ProgramProofs::new(modules, cancel).map_err(type_error)
 }
 
-pub(super) fn proof_work(
-    program: &CompactProgram,
-    cancel: &CancellationToken,
-) -> Result<usize, VerifyError> {
-    let mut work = 0usize;
-    for module in &program.modules {
-        check(cancel)?;
-        work = work
-            .saturating_add(module.contract.public_items.len())
-            .saturating_add(module.contract.trait_contracts.len())
-            .saturating_add(module.contract.native_declarations.len())
-            .saturating_add(module.enumerations.len());
-    }
-    Ok(work)
-}
-
 pub(super) fn verify_module(
     graph: &Graph<'_>,
     index: usize,

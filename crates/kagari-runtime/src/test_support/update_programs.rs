@@ -15,10 +15,7 @@ use kagari_bytecode::{
 
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{
-        admission::CheckedCompilation,
-        program::{lower_program_to_mir, lower_program_to_mir_with_demands},
-    },
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -38,17 +35,17 @@ pub(crate) fn bytecode(text: &str, baseline: Option<&ExecutableModule>) -> Bytec
         .check_program(root, &Default::default())
         .unwrap();
     let mir = match baseline {
-        None => lower_program_to_mir(
+        None => lower_program_with_demands(
             &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
             &Default::default(),
+            None,
         ),
         Some(baseline) => {
             let retained = baseline.retained_demands();
-            lower_program_to_mir_with_demands(
+            lower_program_with_demands(
                 &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
                 &Default::default(),
-                retained.metadata(),
-                retained.implementation_headers(),
+                Some((retained.metadata(), retained.implementation_headers())),
             )
         }
     }

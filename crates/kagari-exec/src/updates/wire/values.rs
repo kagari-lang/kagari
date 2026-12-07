@@ -24,6 +24,7 @@ use crate::{
 use crate::{declarations::wire::native::SignatureRecord, type_wire::WireType};
 use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{
+    ModuleIdentity,
     definition::DefinitionId,
     references::DefinitionReferenceError,
     wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
@@ -129,6 +130,32 @@ impl WireValue for DefinitionId {
             .resolve(value)
             .map_err(wire_error)
             .map_err(Into::into)
+    }
+}
+
+impl WireValue for ModuleIdentity {
+    type Record = PortableDefinitionRef;
+
+    fn encode_value(
+        &self,
+        encoding: &DefinitionEncoding,
+        budget: &mut Budget<'_>,
+    ) -> Result<Self::Record, UpdateError> {
+        DefinitionId::root(self.clone())
+            .map_err(|_| UpdateError::LimitExceeded)?
+            .encode_value(encoding, budget)
+    }
+
+    fn decode_value(
+        value: Self::Record,
+        decoding: &DefinitionDecoding,
+        budget: &mut Budget<'_>,
+    ) -> Result<Self, UpdateError> {
+        let root = DefinitionId::decode_value(value, decoding, budget)?;
+        if !root.is_root() {
+            return Err(UpdateError::InvalidEvidence);
+        }
+        Ok(root.module().clone())
     }
 }
 

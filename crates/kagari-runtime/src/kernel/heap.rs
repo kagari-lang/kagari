@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::mem;
 
 use self::{
-    callables::{Callable, CallableTable},
+    callables::{Callable, CallableTable, NAMED_CALLABLE_TAG, read_named},
     error_origins::{ErrorOrigins, ErrorTrace},
     page::{Classes, PagePool, SLOT_SIZES},
     roots::{Root, RootSlab},
@@ -21,9 +21,9 @@ use self::{
 
 pub(super) mod callables;
 pub(super) mod error_origins;
-pub(crate) mod page;
+pub(super) mod page;
 pub(super) mod repeat;
-pub(crate) mod roots;
+pub(super) mod roots;
 pub(super) mod storage;
 pub(super) mod strings;
 
@@ -37,12 +37,12 @@ const MIN_THRESHOLD: usize = 256 * 1024;
 /// validates it for a later safepoint.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(transparent)]
-pub(crate) struct GcSlot(Option<GcPtr>);
+pub(super) struct GcSlot(Option<GcPtr>);
 
 impl GcSlot {
-    pub(crate) const NULL: Self = Self(None);
+    pub(super) const NULL: Self = Self(None);
 
-    pub(crate) fn is_null(self) -> bool {
+    pub(super) fn is_null(self) -> bool {
         self.0.is_none()
     }
 }
@@ -50,7 +50,7 @@ impl GcSlot {
 const _: () = assert!(size_of::<GcSlot>() == size_of::<usize>());
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GcError {
+pub(super) enum GcError {
     InvalidSlot,
     InvalidIndex,
     LayoutOverflow,
@@ -72,7 +72,7 @@ impl Error for GcError {}
 
 /// Owns object storage, external roots, and any active handle scopes. VM roots
 /// are supplied as a borrowed slice at each safepoint, not registered here.
-pub(crate) struct GcHeap {
+pub(super) struct GcHeap {
     callables: CallableTable,
     error_origins: ErrorOrigins,
     classes: Classes,
@@ -113,11 +113,11 @@ impl Default for GcHeap {
 }
 
 impl GcHeap {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn with_page_pool(pool: PagePool) -> Self {
+    pub(super) fn with_page_pool(pool: PagePool) -> Self {
         Self {
             pool: Some(pool),
             ..Self::default()
@@ -125,9 +125,9 @@ impl GcHeap {
     }
 
     /// Allocate an unrooted leaf. Allocation never runs GC.
-    pub(crate) fn alloc_leaf(&mut self, tag: u16, scalars: &[u64]) -> Result<GcSlot, GcError> {
+    pub(super) fn alloc_leaf(&mut self, tag: u16, scalars: &[u64]) -> Result<GcSlot, GcError> {
         // SAFETY: a leaf has no edges to validate.
-        unsafe { self.allocate(tag, &[], scalars, align_of::<u64>(), false) }
+        unsafe { self.allocate(tag, &[], scalars) }
     }
 
     /// Allocate an unrooted object with typed reference and scalar tails.
@@ -138,14 +138,14 @@ impl GcHeap {
     /// Every non-null entry in `refs` must point to its original live object in
     /// this heap or to an immutable literal leased for the heap's use. Other
     /// cross-heap, reclaimed, or recycled pointers may not enter traced tails.
-    pub(crate) unsafe fn alloc(
+    pub(super) unsafe fn alloc(
         &mut self,
         tag: u16,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
         // SAFETY: the caller validates the traced edges.
-        unsafe { self.allocate(tag, refs, scalars, align_of::<u64>(), false) }
+        unsafe { self.allocate(tag, refs, scalars) }
     }
 
     /// Allocate an immutable interface box with one traced receiver edge. The
@@ -189,17 +189,26 @@ impl GcHeap {
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
-        self.callables.reserve()?;
-        // SAFETY: the caller establishes capture liveness and ownership.
-        let slot = unsafe { self.alloc(0, refs, scalars) }?;
-        self.callables.insert_new(slot, target);
-        Ok(slot)
+        match target {
+            Callable::Named(function) => {
+                debug_assert!(refs.is_empty() && scalars.is_empty());
+                self.alloc_leaf(NAMED_CALLABLE_TAG, &[function.index() as u64])
+            }
+            Callable::Generated { lease, body } => {
+                self.callables.reserve()?;
+                // SAFETY: the caller establishes capture liveness and ownership.
+                let slot = unsafe { self.alloc(0, refs, scalars) }?;
+                self.callables.insert_new(slot, lease, body);
+                Ok(slot)
+            }
+        }
     }
 
     /// # Safety
-    /// `slot` must name a live original object in this heap or a leased literal.
-    pub(super) unsafe fn callable(&self, slot: GcSlot) -> Option<&Callable> {
-        self.callables.get(slot)
+    /// `slot` must be null or name a live, correctly typed callable in this heap.
+    pub(super) unsafe fn callable(&self, slot: GcSlot) -> Option<Callable> {
+        // SAFETY: the caller keeps the object live and readable.
+        unsafe { read_named(slot) }.or_else(|| self.callables.get(slot))
     }
 
     /// Allocate a reporting object and register its detached trace before it
@@ -244,55 +253,26 @@ impl GcHeap {
         self.error_origins.len()
     }
 
-    /// As `alloc`, but the scalar tail has at least the requested alignment.
-    ///
-    /// # Safety
-    /// Every non-null `refs` entry must point to its original live object in
-    /// this heap, as for `alloc`.
-    pub(crate) unsafe fn alloc_aligned(
-        &mut self,
-        tag: u16,
-        refs: &[GcSlot],
-        scalars: &[u64],
-        scalar_align: usize,
-    ) -> Result<GcSlot, GcError> {
-        // SAFETY: the caller validates the traced edges.
-        unsafe { self.allocate(tag, refs, scalars, scalar_align, false) }
-    }
-
-    /// Allocate an immutable leaf retained for the lifetime of this heap.
-    pub(crate) fn alloc_immortal(&mut self, tag: u16, scalars: &[u64]) -> Result<GcSlot, GcError> {
-        // SAFETY: this immortal allocation is a leaf.
-        unsafe { self.allocate(tag, &[], scalars, align_of::<u64>(), true) }
-    }
-
-    // Callers establish that refs are valid traced edges and immortal objects are leaves.
+    // Callers establish that refs are valid traced edges.
     unsafe fn allocate(
         &mut self,
         tag: u16,
         refs: &[GcSlot],
         scalars: &[u64],
-        scalar_align: usize,
-        immortal: bool,
     ) -> Result<GcSlot, GcError> {
-        let layout = ObjectLayout::new(refs.len(), scalars.len(), scalar_align)?;
+        let layout = ObjectLayout::new(refs.len(), scalars.len())?;
         #[cfg(test)]
         if mem::take(&mut self.fail_object_allocation) {
             return Err(GcError::AllocationFailure);
         }
-        let class = if immortal {
-            None
-        } else {
-            Classes::class_for(layout.complete())
-        };
+        let class = Classes::class_for(layout.complete());
         let bytes = class.map_or(layout.complete().size(), |index| SLOT_SIZES[index]);
         let live_bytes = self
             .live_bytes
             .checked_add(bytes)
             .ok_or(GcError::AllocationFailure)?;
         let (ptr, large) = if let Some(class) = class {
-            let pool = self.pool.get_or_insert_with(PagePool::default);
-            (self.classes.allocate(class, pool)?, false)
+            (self.classes.allocate(class, self.pool.as_ref())?, false)
         } else {
             self.individual
                 .try_reserve(1)
@@ -300,10 +280,10 @@ impl GcHeap {
             let block = Block::new(layout.complete())?;
             let ptr = block.object_ptr();
             self.individual.push(block);
-            (ptr, !immortal)
+            (ptr, true)
         };
         // SAFETY: the new slot/block is exclusive, aligned, and fits this layout.
-        unsafe { ptr.initialize(layout, tag, refs, scalars, large, immortal) };
+        unsafe { ptr.initialize(layout, tag, refs, scalars, large) };
         self.live_bytes = live_bytes;
         Ok(GcSlot(Some(ptr)))
     }
@@ -341,7 +321,7 @@ impl GcHeap {
     /// # Safety
     /// A non-null `slot` must refer to its original, currently live object in
     /// this heap. Null returns an error.
-    pub(crate) unsafe fn layout_tag(&self, slot: GcSlot) -> Result<u16, GcError> {
+    pub(super) unsafe fn layout_tag(&self, slot: GcSlot) -> Result<u16, GcError> {
         let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
         // SAFETY: the caller established ownership and liveness.
         Ok(unsafe { ptr.tag() })
@@ -350,7 +330,7 @@ impl GcHeap {
     /// # Safety
     /// A non-null `slot` must refer to its original, currently live object in
     /// this heap. Null returns an error. A copied edge isn't itself a root.
-    pub(crate) unsafe fn refs(&self, slot: GcSlot) -> Result<&[GcSlot], GcError> {
+    pub(super) unsafe fn refs(&self, slot: GcSlot) -> Result<&[GcSlot], GcError> {
         let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
         // SAFETY: the caller established liveness, and the borrow excludes mutation/GC.
         Ok(unsafe { ptr.refs() })
@@ -359,7 +339,7 @@ impl GcHeap {
     /// # Safety
     /// A non-null `slot` must refer to its original, currently live object in
     /// this heap. Null returns an error.
-    pub(crate) unsafe fn scalars(&self, slot: GcSlot) -> Result<&[u64], GcError> {
+    pub(super) unsafe fn scalars(&self, slot: GcSlot) -> Result<&[u64], GcError> {
         let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
         // SAFETY: the caller established liveness, and the borrow excludes mutation/GC.
         Ok(unsafe { ptr.scalars() })
@@ -370,7 +350,7 @@ impl GcHeap {
     /// # Safety
     /// `parent` must be owned by this heap. A non-null child must be live in
     /// this heap or a leased immutable literal. A null parent returns an error.
-    pub(crate) unsafe fn set_ref(
+    pub(super) unsafe fn set_ref(
         &mut self,
         parent: GcSlot,
         index: usize,
@@ -382,7 +362,8 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// `parent` must refer to an original live object owned by this heap.
+    /// `parent` must refer to an original live object owned by this heap or to
+    /// a leased immutable literal (which returns an error).
     pub(super) unsafe fn set_scalar(
         &mut self,
         parent: GcSlot,
@@ -399,7 +380,7 @@ impl GcHeap {
     /// # Safety
     /// A non-null `slot` must refer to its original live object in this heap or
     /// a literal leased while this root is usable. Null returns an error.
-    pub(crate) unsafe fn root(&mut self, slot: GcSlot) -> Result<Root, GcError> {
+    pub(super) unsafe fn root(&mut self, slot: GcSlot) -> Result<Root, GcError> {
         if slot.is_null() {
             return Err(GcError::InvalidSlot);
         }
@@ -409,17 +390,20 @@ impl GcHeap {
     /// Checked host ingress: reject another heap's token before resolving its
     /// index/generation. Keep the lease or another root live across safepoints
     /// at which the resulting slot is still needed.
-    pub(crate) fn root_slot(&self, root: &Root) -> Result<GcSlot, GcError> {
+    pub(super) fn root_slot(&self, root: &Root) -> Result<GcSlot, GcError> {
         self.roots.resolve(root)
     }
 
-    pub(super) fn prepare_static_roots(&mut self, count: usize) -> Result<(), GcError> {
+    pub(super) fn reserve_static_roots(&mut self, count: usize) -> Result<(), GcError> {
         assert!(count >= self.static_roots.len());
         self.static_roots
             .try_reserve(count - self.static_roots.len())
-            .map_err(|_| GcError::AllocationFailure)?;
+            .map_err(|_| GcError::AllocationFailure)
+    }
+
+    pub(super) fn commit_static_roots(&mut self, count: usize) {
+        assert!((self.static_roots.len()..=self.static_roots.capacity()).contains(&count));
         self.static_roots.resize(count, GcSlot::NULL);
-        Ok(())
     }
 
     pub(super) fn static_root(&self, slot: u32) -> GcSlot {
@@ -432,12 +416,13 @@ impl GcHeap {
         self.static_roots[slot as usize] = value;
     }
 
-    pub(crate) fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
+    fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
         let base = self.scoped.len();
         run(&mut HandleScope { heap: self, base })
     }
 
-    pub(crate) fn set_min_gc_threshold(&mut self, threshold: usize) {
+    #[cfg(test)]
+    pub(super) fn set_min_gc_threshold(&mut self, threshold: usize) {
         self.min_threshold = threshold;
         self.update_threshold();
     }
@@ -447,8 +432,13 @@ impl GcHeap {
         self.next_threshold = self.live_bytes.saturating_add(1);
     }
 
-    pub(crate) fn collection_due(&self) -> bool {
-        self.live_bytes >= self.next_threshold
+    pub(super) fn collection_due(&self) -> bool {
+        self.collection_due_for(0)
+    }
+
+    /// A soft trigger; an allocation may still proceed above the threshold.
+    pub(super) fn collection_due_for(&self, upcoming_bytes: usize) -> bool {
+        self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
     }
 
     /// # Safety
@@ -457,7 +447,7 @@ impl GcHeap {
     /// this safepoint unless they are reachable through another root. Inactive
     /// or uninitialized bank entries must not be part of the slice. Call
     /// `collect_with_weak` instead if raw weak keys will be used after this GC.
-    pub(crate) unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
+    pub(super) unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
         // SAFETY: same safepoint contract as collect_with_weak.
         unsafe { self.collect_with_weak(vm_roots, |_| {}) }
     }
@@ -469,7 +459,7 @@ impl GcHeap {
     /// `vm_roots` must satisfy `collect`'s safepoint contract. Weak tables using
     /// raw slots must retain only marked keys on success; such keys must have
     /// been live when registered, with every intervening sweep pruning them.
-    pub(crate) unsafe fn collect_with_weak(
+    pub(super) unsafe fn collect_with_weak(
         &mut self,
         vm_roots: &[GcSlot],
         prune: impl FnOnce(&Marked<'_>),
@@ -496,10 +486,7 @@ impl GcHeap {
     }
 
     fn sweep(&mut self) {
-        let small_bytes = self
-            .pool
-            .as_ref()
-            .map_or(0, |pool| self.classes.sweep(pool));
+        let small_bytes = self.classes.sweep(self.pool.as_ref());
         let mut individual_bytes = 0;
         self.individual.retain(|block| {
             // SAFETY: this entry owns an initialized individual object.
@@ -520,23 +507,24 @@ impl GcHeap {
 }
 
 /// View of liveness at the weak-processing boundary, before reclamation.
-pub(crate) struct Marked<'a> {
+pub(super) struct Marked<'a> {
     heap: &'a GcHeap,
 }
 
 impl Marked<'_> {
     /// # Safety
     /// A non-null `slot` must designate its original object in this heap, still
-    /// allocated at this callback (it need not be marked). Null returns false.
-    pub(crate) unsafe fn is_marked(&self, slot: GcSlot) -> bool {
+    /// allocated at this callback (it need not be marked), or a leased literal.
+    /// Null returns false.
+    pub(super) unsafe fn is_marked(&self, slot: GcSlot) -> bool {
         // SAFETY: the caller establishes ownership and the object hasn't been swept.
         slot.0.is_some_and(|ptr| unsafe { ptr.is_marked() })
     }
 
     /// # Safety
-    /// A non-null `slot` must satisfy `is_marked`'s ownership and lifetime rule.
-    /// Null returns an error.
-    pub(crate) unsafe fn layout_tag(&self, slot: GcSlot) -> Result<u16, GcError> {
+    /// A non-null `slot` must designate its original object in this heap, still
+    /// allocated at this callback. Null returns an error.
+    unsafe fn layout_tag(&self, slot: GcSlot) -> Result<u16, GcError> {
         // SAFETY: even unmarked objects are still allocated at this callback.
         unsafe { self.heap.layout_tag(slot) }
     }
@@ -605,7 +593,7 @@ impl Drop for MarkCycle<'_> {
 
 /// Temporary roots scoped to a closure. Nesting (and unwinding) releases only
 /// roots added by the scope being exited.
-pub(crate) struct HandleScope<'a> {
+struct HandleScope<'a> {
     heap: &'a mut GcHeap,
     base: usize,
 }
@@ -613,7 +601,7 @@ pub(crate) struct HandleScope<'a> {
 impl HandleScope<'_> {
     /// # Safety
     /// Each non-null `slot` must refer to its original live object in this heap.
-    pub(crate) unsafe fn keep(&mut self, slot: GcSlot) -> Result<(), GcError> {
+    unsafe fn keep(&mut self, slot: GcSlot) -> Result<(), GcError> {
         if !slot.is_null() {
             self.reserve()?;
             self.heap.scoped.push(slot);
@@ -626,7 +614,7 @@ impl HandleScope<'_> {
     /// # Safety
     /// Every non-null `refs` entry must refer to its original live object in
     /// this heap, as for `GcHeap::alloc`.
-    pub(crate) unsafe fn alloc(
+    unsafe fn alloc(
         &mut self,
         tag: u16,
         refs: &[GcSlot],
@@ -639,13 +627,13 @@ impl HandleScope<'_> {
         Ok(slot)
     }
 
-    pub(crate) fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
+    fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
         self.heap.with_scope(run)
     }
 
     /// # Safety
     /// `vm_roots` must satisfy the same contract as `GcHeap::collect`.
-    pub(crate) unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
+    unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
         // SAFETY: the scope's roots supplement, but do not validate, vm_roots.
         unsafe { self.heap.collect(vm_roots) }
     }

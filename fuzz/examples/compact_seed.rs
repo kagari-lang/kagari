@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{verify::VerifiedCompactProgram, wire};
 use kagari_compiler::{
     bytecode::compact_emit::emit,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -21,7 +21,8 @@ fn seed() -> Vec<u8> {
         .expect("create seed snapshot");
     let checked = snapshot.check_program(root, &cancel).expect("check seed");
     let input = CheckedCompilation::from_program(&checked, &cancel).expect("admit checked seed");
-    let mir = lower_program_to_mir(&input, &Default::default()).expect("lower seed to MIR");
+    let mir =
+        lower_program_with_demands(&input, &Default::default(), None).expect("lower seed to MIR");
     let compact = emit(&mir, &cancel).expect("emit compact seed");
     wire::encode(&compact, &cancel).expect("encode compact seed")
 }

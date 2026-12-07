@@ -126,15 +126,19 @@ impl Induction {
         if dst != condition || bound != *read_limit || !exact(function, dst, BuiltinType::Bool) {
             return None;
         }
-        // The local-forwarding pass may replace the reload with the exact
-        // value that was just stored. Admit either form, never a stale load.
-        let (prefix, reloaded) = if let [prefix @ .., Instruction::LoadLocal { dst, local }] =
-            prefix
-            && *dst == observed
-        {
-            (prefix, Some(*local))
-        } else {
-            (prefix, None)
+        // Local forwarding can rewrite the compare's input and leave behind
+        // an unused copy. Only remove that copy if it is part of this tail
+        // and has no consumers of its own.
+        let (prefix, reloaded, dead_copy) = match prefix {
+            [prefix @ .., Instruction::LoadLocal { dst, local }] if *dst == observed => {
+                (prefix, Some(*local), false)
+            }
+            [prefix @ .., Instruction::Move { dst, src }]
+                if *src == observed && uses[dst.temp.index()] == 0 =>
+            {
+                (prefix, None, true)
+            }
+            _ => (prefix, None, false),
         };
         let [
             earlier @ ..,
@@ -174,12 +178,18 @@ impl Induction {
             _ => return None,
         };
         let start = earlier.len();
+        let sum_uses = if reloaded.is_some() {
+            1
+        } else {
+            2 + u8::from(dead_copy)
+        };
         if old == rhs || rhs != *literal || sum != *updated || index == limit
             || reloaded.map_or(observed != sum, |local| local != *index)
             || ![*literal, old, sum, observed, bound].into_iter().all(|value| exact(function, value, scalar))
             || ![*index, *limit].into_iter().all(|local| matches!(function.local_type(local), Some(MirTy::Value(ty)) if *ty.kind() == TyKind::Builtin(scalar)))
             || !same_scope(block, start)
-            || [(*literal, 1), (sum, if reloaded.is_some() { 1 } else { 2 }), (observed, if reloaded.is_some() { 1 } else { 2 }), (bound, 1), (condition, 1)]
+            || reloaded.is_some() && uses[observed.temp.index()] != 1
+            || [(*literal, 1), (sum, sum_uses), (bound, 1), (condition, 1)]
                 .into_iter().any(|(value, count)| uses[value.temp.index()] != count)
         {
             return None;

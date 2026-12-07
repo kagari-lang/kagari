@@ -2006,6 +2006,9 @@ implemented here.
 
 ## 7. Phase `RE02` — Async `kernel/task/` & Host `kernel/host/`
 
+### Entry Gate (Pre-RE02 Remediation)
+Before starting `RE02` implementation, complete the single pre-`RE02` remediation gate in [pre-re02-remediation-plan.md](pre-re02-remediation-plan.md) (Checkpoints 1–5 are internal implementation checkpoints, not separate approval gates). Do not begin `kernel/task/` or `kernel/host/` until its exit criteria and local acceptance checks pass.
+
 ### Objective
 Complete the async execution (`kernel/task/`) and external host object
 (`kernel/host/`) subsystems on the new kernel and prove all async parking,

@@ -2,15 +2,26 @@ use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{
+        AggregateFieldRef, CallTarget, Constant, Instruction, MirValue, StructFieldInit, Terminator,
+    },
     verify::{MirVerificationErrorKind as Error, analyze_legacy_bridge, verify_mir},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
-    abi::representation::ValueType, contracts::ContractError, exec_types::ConcreteFunctionIdentity,
+    abi::representation::{ValueType, semantic_representation},
+    contracts::ContractError,
+    exec_types::ConcreteFunctionIdentity,
+    layout::{StructFieldLayout, StructLayout},
+    numeric_exec::{NumericConversion, NumericOperation},
     slots::SemanticSlots,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    integer::IntegerOp,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+    visibility::Visibility,
+};
 
 fn value(index: usize) -> MirValue {
     MirValue {
@@ -121,6 +132,252 @@ fn module() -> MirModule {
         native_targets: vec![],
         external_types: vec![],
         interface_instances: vec![],
+    }
+}
+
+fn temp(function: &mut MirFunction, ty: Ty) -> MirValue {
+    let index = function.temps.len();
+    let representation = semantic_representation(&ty);
+    function.temps.push(MirTemp { ty: representation });
+    function.semantic.registers.insert(index, ty);
+    MirValue {
+        temp: TempId::new(index),
+        ty: representation,
+    }
+}
+
+fn append(function: &mut MirFunction, instruction: Instruction) -> usize {
+    function.effects = function.effects.union(instruction.effects());
+    let block = &mut function.blocks[0];
+    let position = block.instructions.len();
+    block.instructions.push(instruction);
+    block.instruction_spans.push(Default::default());
+    block.instruction_scopes.push(0);
+    position
+}
+
+fn assert_exact_error(module: MirModule, instruction: usize, reason: &'static str) {
+    let error = verify_mir(module, &Default::default()).unwrap_err();
+    assert_eq!(error.instruction, Some(instruction));
+    assert_eq!(
+        error.kind,
+        Error::Contract(ContractError::InvalidOperation { reason })
+    );
+}
+
+#[test]
+fn numeric_contracts_check_exact_width_and_literal_bounds() {
+    let mut good = module();
+    let function = &mut good.functions[0];
+    let small = Ty::builtin(BuiltinType::I8);
+    let lhs = temp(function, small.clone());
+    let dst = temp(function, small);
+    let converted = temp(function, Ty::builtin(BuiltinType::I32));
+    let load = append(
+        function,
+        Instruction::LoadConst {
+            dst: lhs,
+            constant: Constant::I32(127),
+        },
+    );
+    let numeric = append(
+        function,
+        Instruction::Numeric {
+            dst,
+            lhs,
+            rhs: None,
+            operation: NumericOperation {
+                op: IntegerOp::BitNot,
+                input: BuiltinType::I8,
+                rhs: None,
+            },
+        },
+    );
+    let convert = append(
+        function,
+        Instruction::Convert {
+            dst: converted,
+            src: dst,
+            conversion: NumericConversion {
+                source: BuiltinType::I8,
+                target: BuiltinType::I32,
+            },
+        },
+    );
+    verify_mir(good.clone(), &Default::default()).unwrap();
+
+    let mut edited = good.clone();
+    edited.functions[0]
+        .semantic
+        .registers
+        .insert(lhs.temp.index(), Ty::builtin(BuiltinType::I32));
+    assert_exact_error(edited, numeric, "numeric input");
+
+    let mut edited = good.clone();
+    edited.functions[0]
+        .semantic
+        .registers
+        .insert(converted.temp.index(), Ty::builtin(BuiltinType::I8));
+    assert_exact_error(edited, convert, "conversion destination");
+
+    good.functions[0].blocks[0].instructions[load] = Instruction::LoadConst {
+        dst: lhs,
+        constant: Constant::I32(128),
+    };
+    assert_exact_error(
+        good,
+        load,
+        "constant does not fit its exact destination type",
+    );
+}
+
+#[test]
+fn a_direct_call_result_must_match_the_callees_exact_result() {
+    let mut good = module();
+    let mut callee = good.functions[0].clone();
+    callee.id = InstanceId::new(1);
+    callee.instance.declaration = callee
+        .instance
+        .declaration
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Function, "narrow", 0)
+        .unwrap();
+    let i8_ty = Ty::builtin(BuiltinType::I8);
+    for slot in 1..=3 {
+        callee.semantic.registers.insert(slot, i8_ty.clone());
+    }
+    callee.semantic.result = Some(i8_ty.clone());
+    good.functions.push(callee);
+    let caller = &mut good.functions[0];
+    let dst = temp(caller, i8_ty);
+    let call = append(
+        caller,
+        Instruction::Call {
+            dst: Some(dst),
+            callee: CallTarget::Function(InstanceId::new(1)),
+            args: Default::default(),
+        },
+    );
+    verify_mir(good.clone(), &Default::default()).unwrap();
+    good.functions[0]
+        .semantic
+        .registers
+        .insert(dst.temp.index(), Ty::builtin(BuiltinType::I32));
+    assert_exact_error(good, call, "call destination");
+}
+
+#[test]
+fn aggregate_projections_check_exact_field_element_and_tuple_component() {
+    let mut good = module();
+    let dependency = ModuleIdentity::single_file("narrow-records.kgr");
+    good.dependencies.push(dependency.clone());
+    let owner = DefinitionId::root(dependency)
+        .unwrap()
+        .child(DefinitionKind::Struct, "Small", 0)
+        .unwrap();
+    let structure = NominalTy {
+        declaration: owner.clone(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
+    let small = Ty::builtin(BuiltinType::I8);
+    good.structures.push(StructLayout {
+        declaration: owner.clone(),
+        arguments: vec![],
+        fields: vec![StructFieldLayout {
+            visibility: Visibility::Public,
+            declaration: owner.child(DefinitionKind::Field, "item", 0).unwrap(),
+            name: "item".into(),
+            ty: small.clone(),
+            mutable: true,
+        }],
+    });
+    let f = &mut good.functions[0];
+    let item = temp(f, small.clone());
+    append(
+        f,
+        Instruction::LoadConst {
+            dst: item,
+            constant: Constant::I32(42),
+        },
+    );
+    let object = temp(f, Ty::structure(structure.clone()));
+    append(
+        f,
+        Instruction::MakeStruct {
+            dst: object,
+            structure: structure.clone(),
+            fields: [StructFieldInit {
+                slot: 0,
+                value: item,
+            }]
+            .into_iter()
+            .collect(),
+        },
+    );
+    let array = temp(f, Ty::array(Box::new(small.clone())));
+    append(
+        f,
+        Instruction::MakeArray {
+            dst: array,
+            element: small.clone(),
+            elements: [item, item].into_iter().collect(),
+        },
+    );
+    let tuple = temp(
+        f,
+        Ty::tuple(vec![Ty::builtin(BuiltinType::I32), small.clone()]),
+    );
+    append(
+        f,
+        Instruction::MakeTuple {
+            dst: tuple,
+            elements: [value(2), item].into_iter().collect(),
+        },
+    );
+    let field_dst = temp(f, small.clone());
+    let array_dst = temp(f, small.clone());
+    let tuple_dst = temp(f, small);
+    let field = append(
+        f,
+        Instruction::ReadAggregateField {
+            dst: field_dst,
+            base: object,
+            field: AggregateFieldRef {
+                owner: structure,
+                slot: 0,
+            },
+        },
+    );
+    let array = append(
+        f,
+        Instruction::ReadAggregateIndex {
+            dst: array_dst,
+            base: array,
+            index: value(1),
+        },
+    );
+    let tuple = append(
+        f,
+        Instruction::ReadAggregateIndex {
+            dst: tuple_dst,
+            base: tuple,
+            index: value(1),
+        },
+    );
+    verify_mir(good.clone(), &Default::default()).unwrap();
+    for (dst, op, reason) in [
+        (field_dst, field, "field read"),
+        (array_dst, array, "array indexed value"),
+        (tuple_dst, tuple, "tuple indexed value"),
+    ] {
+        let mut edited = good.clone();
+        edited.functions[0]
+            .semantic
+            .registers
+            .insert(dst.temp.index(), Ty::builtin(BuiltinType::I32));
+        assert_exact_error(edited, op, reason);
     }
 }
 

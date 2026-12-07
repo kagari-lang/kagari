@@ -1,11 +1,12 @@
 //! Mark from observable operations and terminators, then sweep unused SSA definitions.
 use crate::{
-    function::{BasicBlock, MirFunction},
+    function::{BasicBlock, MirFunction, MirModule},
     ids::{BlockId, TempId},
     instruction::{CallTarget, Instruction, MirValue, Terminator},
     passes::Work,
-    verify::{MirVerificationError, VerifiedMirModule},
+    verify::MirVerificationError,
 };
+
 use kagari_exec::effects::EffectSet;
 use std::mem;
 
@@ -35,10 +36,10 @@ pub(super) enum BlockEdit {
     Keep { dead_parameters: Vec<usize> },
 }
 
-/// Plan changes from freshly verified SSA. Apply only to that module's raw body
-/// and verify again before using any offsets, roots, or debugger facts.
+/// Plan removals on the optimizer's private SSA before rebuilding the seal.
+/// Earlier passes preserve block/slot indexing; only current reachability is needed.
 pub(super) fn find(
-    module: &VerifiedMirModule,
+    module: &MirModule,
     work: &mut Work<'_>,
 ) -> Result<RemovalPlan, MirVerificationError> {
     let mut removals = RemovalPlan::default();
@@ -69,6 +70,7 @@ enum Pending {
 
 struct Marker<'a> {
     function: &'a MirFunction,
+    reachable: Vec<bool>,
     definitions: Vec<Option<Definition>>,
     incoming: Vec<Vec<Edge>>,
     retained: Vec<bool>,
@@ -81,9 +83,18 @@ impl<'a> Marker<'a> {
         let temps = function.temps.len();
         let blocks = function.blocks.len();
         work.charge(2 * temps)?;
-        work.charge(2 * blocks)?;
+        work.charge(3 * blocks)?;
+        let mut reachable = vec![false; blocks];
+        let mut pending = vec![function.entry];
+        while let Some(block) = pending.pop() {
+            work.charge(1)?;
+            if !mem::replace(&mut reachable[block.index()], true) {
+                pending.extend(terminator(&function.blocks[block.index()]).successors());
+            }
+        }
         let mut result = Self {
             function,
+            reachable,
             definitions: vec![None; temps],
             incoming: vec![Vec::new(); blocks],
             retained: vec![false; blocks],
@@ -146,6 +157,7 @@ impl<'a> Marker<'a> {
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
         let function = self.function;
+        let reachable = self.reachable[block.index()];
         let block = &function.blocks[block.index()];
         let term = terminator(block);
         if let Some(value) = term.input() {
@@ -166,12 +178,23 @@ impl<'a> Marker<'a> {
                 }
             }
         }
-        for instruction in &block.instructions {
+        let mut next = block.terminator_span.zip(block.terminator_scope);
+        for (position, instruction) in block.instructions.iter().enumerate().rev() {
             work.charge(1)?;
-            match instruction.output() {
-                Some(dst) if is_root(instruction) => self.mark_value(dst),
-                Some(_) => {}
-                None => self.mark_inputs(instruction, work)?,
+            let span = block.instruction_spans[position];
+            let current = (span, block.instruction_scopes[position]);
+            let observable = is_root(instruction) || instruction.output().is_none();
+            let distinct_stop =
+                reachable && function.debug.observes_statement(span) && next != Some(current);
+            if observable || distinct_stop {
+                // A later anchor cannot represent an earlier stop across a write,
+                // call, or trap. At such a boundary only its own point is usable.
+                next = Some(current);
+                if let Some(dst) = instruction.output() {
+                    self.mark_value(dst);
+                } else {
+                    self.mark_inputs(instruction, work)?;
+                }
             }
         }
         Ok(())

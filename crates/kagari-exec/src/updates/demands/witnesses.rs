@@ -44,15 +44,13 @@ impl Walker<'_> {
                     match call.implementation {
                         CallableImplementation::Script => self.direct(instance, budget)?,
                         CallableImplementation::Native(ref binding) => {
-                            let natives = self.find_natives(&instance, Some(binding), budget)?;
-                            if natives.is_empty() {
-                                self.requests.missing(Request::Native(instance), budget)?;
-                            }
-                            for index in natives {
-                                if self.coverage.natives[index].import.signature != call.signature {
-                                    return Err(UpdateError::InvalidEvidence);
-                                }
-                                self.native(index, budget)?;
+                            if !self.native_application(
+                                &instance,
+                                Some((binding, &call.signature)),
+                                budget,
+                            )? {
+                                self.requests
+                                    .missing(Request::NativeApplication(instance), budget)?;
                             }
                         }
                         _ => return Err(UpdateError::InvalidEvidence),

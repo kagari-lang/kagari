@@ -1,5 +1,6 @@
 //! Core scalar operations over closed engine representation facts.
 use crate::language::semantics as traits;
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
@@ -51,9 +52,9 @@ pub fn supports_const_type(ty: &Ty) -> bool {
 }
 
 /// Checks intrinsic Eq and Hash capabilities without a user implementation catalog.
-pub fn supports_hash_key(ty: &Ty) -> bool {
-    traits::intrinsic_holds(Protocol::Eq, ty, None, &Default::default())
-        && traits::intrinsic_holds(Protocol::Hash, ty, None, &Default::default())
+pub fn supports_hash_key(ty: &Ty, cancel: &CancellationToken) -> bool {
+    traits::intrinsic_holds(Protocol::Eq, ty, None, &Default::default(), cancel)
+        && traits::intrinsic_holds(Protocol::Hash, ty, None, &Default::default(), cancel)
 }
 
 fn builtin_family(ty: &Ty) -> Option<BuiltinTypeFamily> {

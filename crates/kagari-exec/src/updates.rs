@@ -28,7 +28,7 @@ use crate::{
     native_import::NativeImport,
     source::manifest::SourceManifest,
 };
-use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Deserialize, Serialize};
 
@@ -181,11 +181,28 @@ pub enum CallRequirement {
     Interface(Box<InterfaceCallContract>),
     /// Exact body origin, including the enclosing computation for generated entries.
     RetainedBody(ConcreteFunctionIdentity),
-    Native(Box<NativeImport>),
+    Native(Box<NativeWitness>),
     Operation(Box<NativeCallableApplication>),
     Construction(Box<ConstructionWitness>),
     Layout(Ty),
     Unknown(UnknownReason),
+}
+
+/// The exact native entry and witnesses selected in one executable module.
+/// `importer` is the placement of the import, not the supplier of the declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NativeWitness {
+    pub importer: ModuleIdentity,
+    pub import: NativeImport,
+}
+
+impl NativeWitness {
+    pub fn new(importer: &ModuleIdentity, import: NativeImport) -> Self {
+        Self {
+            importer: importer.clone(),
+            import,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +239,12 @@ pub struct DemandEnvelope {
     pub requirements: Vec<CallRequirement>,
 }
 
+impl DemandEnvelope {
+    pub fn is_empty(&self) -> bool {
+        self.applications.is_empty() && self.bodies.is_empty() && self.requirements.is_empty()
+    }
+}
+
 /// Missing candidate products found by the same walker used for admission. These
 /// are requests, never proof or permission to execute. The compiler applies a batch
 /// using its existing planner, then expands/revalidates again with the same budget.
@@ -229,8 +252,10 @@ pub struct DemandEnvelope {
 /// these records support the existing importer for the return trip to compiler IDs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DemandRequests {
-    /// Script targets or native import applications, prepared by the function planner.
+    /// Script targets or application-only native dependencies.
     pub functions: Vec<ConcreteFunctionIdentity>,
+    /// Exact native witnesses to reproduce under their recorded importer.
+    pub native_witnesses: Vec<NativeWitness>,
 
     pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
@@ -238,7 +263,10 @@ pub struct DemandRequests {
 
 impl DemandRequests {
     pub fn is_empty(&self) -> bool {
-        self.functions.is_empty() && self.constructions.is_empty() && self.layouts.is_empty()
+        self.functions.is_empty()
+            && self.native_witnesses.is_empty()
+            && self.constructions.is_empty()
+            && self.layouts.is_empty()
     }
 }
 

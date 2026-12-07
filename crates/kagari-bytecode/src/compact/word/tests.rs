@@ -223,16 +223,21 @@ fn field_write_and_array_repeat_words_keep_sources_explicit() {
             );
         }
     }
-    golden(
-        Opcode::ArrayRepeat,
-        Opcode::ArrayRepeat,
-        Operands::Abc {
-            a: 0x101,
-            b: 0x202,
-            c: 0x303,
-        },
-        &[[0, 1, 2, 3], [0x55, 1, 2, 3]],
-    );
+    for (opcode, tag) in [
+        (Opcode::ArrayRepeatScalar, 0x55),
+        (Opcode::ArrayRepeatRef, 0x57),
+    ] {
+        golden(
+            opcode,
+            opcode,
+            Operands::Abc {
+                a: 0x101,
+                b: 0x202,
+                c: 0x303,
+            },
+            &[[0, 1, 2, 3], [tag, 1, 2, 3]],
+        );
+    }
 }
 
 #[test]
@@ -492,16 +497,21 @@ fn closure_call_words_keep_receiver_arguments_and_result_distinct() {
 
 #[test]
 fn array_counts_and_string_indices_are_not_register_lanes() {
-    golden(
-        Opcode::MakeArray,
-        Opcode::MakeArray,
-        Operands::MakeArray {
-            dst: 0x103,
-            base: 0x204,
-            count: 0x1234,
-        },
-        &[[0, 1, 2, 0], [0x43, 3, 4, 0], [0x34, 0x12, 0, 0]],
-    );
+    for (opcode, tag) in [
+        (Opcode::MakeArrayScalar, 0x43),
+        (Opcode::MakeArrayRef, 0x56),
+    ] {
+        golden(
+            opcode,
+            opcode,
+            Operands::MakeArray {
+                dst: 0x103,
+                base: 0x204,
+                count: 0x1234,
+            },
+            &[[0, 1, 2, 0], [tag, 3, 4, 0], [0x34, 0x12, 0, 0]],
+        );
+    }
     golden(
         Opcode::LoadString,
         Opcode::LoadStringWide,
@@ -514,12 +524,12 @@ fn array_counts_and_string_indices_are_not_register_lanes() {
     assert_eq!(
         decode_at(&[CompactOp(0x43), CompactOp(0x10000)], 0),
         Err(DecodeError::ReservedExtensionBits {
-            opcode: Opcode::MakeArray
+            opcode: Opcode::MakeArrayScalar
         })
     );
     assert_eq!(
         encode(
-            Opcode::MakeArray,
+            Opcode::MakeArrayScalar,
             Operands::MakeArray {
                 dst: 0,
                 base: 0,
@@ -814,7 +824,7 @@ fn malformed_primary_and_wide_encodings_are_rejected() {
 
     let cases: &[(&[u32], DecodeError)] = &[
         (&[0xff], UnknownOpcode { tag: 0xff }),
-        (&[0x0100, 0x56], UnknownOpcode { tag: 0x56 }),
+        (&[0x0100, 0x58], UnknownOpcode { tag: 0x58 }),
         (
             &[0x0100, 0x2c],
             MissingExtension {

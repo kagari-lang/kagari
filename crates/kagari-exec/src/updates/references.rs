@@ -5,7 +5,7 @@ use crate::exec_types::named::correspondence::normalization::{
 use crate::native_import::callables::NativeCallableApplication;
 use crate::updates::{
     BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-    CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests, SourceRecord,
+    CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests, NativeWitness, SourceRecord,
     StaticInitializer, UpdateEvidence,
     admission::nested,
     limits::{Budget, Limits, MAX_APPLICATIONS, UpdateError},
@@ -63,6 +63,7 @@ delegate!(
     InterfaceTableApplication,
     InterfaceCallContract,
     NativeImport,
+    NativeWitness,
     NativeCallableApplication,
     ConstructionWitness,
     UpdateEvidence,
@@ -322,7 +323,39 @@ record!(CanonicalInstruction { operands; opcode });
 record!(StaticInitializer { declaration; });
 record!(CurrentTarget { application, body; module, function });
 record!(DemandEnvelope { applications, bodies, requirements; });
-record!(DemandRequests { functions, constructions, layouts; });
+record!(DemandRequests { functions, native_witnesses, constructions, layouts; });
+
+impl DefinitionReferences for NativeWitness {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        let root = DefinitionId::root(self.importer.clone())
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        visit(&root)?;
+        self.import.visit_definition_ids(visit, cancel)
+    }
+}
+
+impl NormalizeDefinitions for NativeWitness {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        let root = DefinitionId::root(self.importer.clone())
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        let root = mapper.reference(&root)?;
+        if !root.is_root() {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        Ok(Self::new(
+            root.module(),
+            self.import.normalize_definitions(mapper)?,
+        ))
+    }
+}
 variants!(BodyClassification { Named, Closure, Async, Resume, Adapter, StaticInitializer, IntrinsicAdapter; });
 variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Unsigned, Signed, Bytes, Call });
 variants!(CallRequirement { Direct, Interface, RetainedBody, Native, Operation, Construction, Layout; Unknown });

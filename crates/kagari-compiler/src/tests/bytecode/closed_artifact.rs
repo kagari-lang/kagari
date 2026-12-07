@@ -400,7 +400,7 @@ fn assert_requirement(requirement: &CallRequirement) {
     match requirement {
         CallRequirement::Direct(identity) => assert_identity(identity),
         CallRequirement::Interface(call) => assert_interface(call),
-        CallRequirement::Native(import) => assert_native(import),
+        CallRequirement::Native(witness) => assert_native(&witness.import),
         CallRequirement::Operation(operation) => {
             assert_evidence(slice::from_ref(operation.as_ref()), &[])
         }

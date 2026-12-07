@@ -6,7 +6,10 @@ use std::{
 
 use crate::kernel::heap::page::{DATA_OFFSET, PAGE_BYTES, PageHeader, SLOT_SIZES};
 
-use super::{GcError, GcHeap, GcSlot, ObjectLayout, PagePool, StringBuilder, repeat::RepeatValue};
+use super::{
+    GcError, GcHeap, GcSlot, ObjectLayout, PagePool, StringBuilder, repeat::RepeatValue,
+    strings::StringLiteralPool,
+};
 
 #[cfg(not(debug_assertions))]
 #[test]
@@ -76,16 +79,31 @@ fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
     text.push("κ");
     let source = heap.finish_string(text).unwrap();
     let baseline = heap.live_bytes;
+    let count = 1025;
+    let allocation_bytes = 8 + count * size_of::<GcSlot>();
+    heap.set_min_gc_threshold(baseline + allocation_bytes);
     let mut polls = 0;
     // SAFETY: every poll roots the original same-heap String. A cancelled
     // builder has never joined the collector's object list.
     let result = unsafe {
-        heap.repeat_array(RepeatValue::Ref(source), 1025, |heap| {
+        heap.repeat_array(RepeatValue::Ref(source), count as u32, |heap, upcoming| {
             polls += 1;
             assert_eq!(heap.live_bytes, baseline);
             assert_eq!(heap.individual.len(), 1);
-            heap.collect(&[source])?;
-            if polls == 2 {
+            let before_allocation = polls == 1;
+            assert_eq!(
+                upcoming,
+                if before_allocation {
+                    allocation_bytes
+                } else {
+                    0
+                }
+            );
+            assert_eq!(heap.collection_due_for(upcoming), before_allocation);
+            if before_allocation {
+                heap.collect(&[source])?;
+            }
+            if polls == 4 {
                 Err(Abort::Cancelled)
             } else {
                 Ok(())
@@ -93,7 +111,7 @@ fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
         })
     };
     assert_eq!(result, Err(Abort::Cancelled));
-    assert_eq!(polls, 2);
+    assert_eq!(polls, 4);
     assert_eq!(heap.live_bytes, baseline);
     assert_eq!(heap.individual.len(), 1);
 
@@ -101,16 +119,54 @@ fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
     // retry fills. The completed array then becomes its only root path.
     unsafe {
         let array = heap
-            .repeat_array(RepeatValue::Ref(source), 1025, |heap| {
+            .repeat_array(RepeatValue::Ref(source), count as u32, |heap, _| {
                 heap.collect(&[source])
             })
             .unwrap();
         heap.collect(&[array]).unwrap();
-        assert_eq!(heap.refs(array).unwrap(), &[source; 1025]);
+        assert_eq!(heap.refs(array).unwrap(), vec![source; count]);
         assert_eq!(heap.string(source).unwrap(), "κ");
         heap.collect(&[]).unwrap();
     }
     assert_eq!(heap.live_bytes, 0);
+}
+
+#[test]
+fn repeat_uses_the_full_page_slot_for_each_carrier() {
+    let ref_limit = if size_of::<GcSlot>() == 4 { 126 } else { 63 };
+    for (value, limit) in [
+        (RepeatValue::Ref(GcSlot::NULL), ref_limit),
+        (RepeatValue::Scalar(42), 63),
+    ] {
+        let mut heap = GcHeap::new();
+        for (count, individual) in [(limit, false), (limit + 1, true)] {
+            let mut polls = 0;
+            // SAFETY: neither carrier contains a non-null reference.
+            let array = unsafe {
+                heap.repeat_array(value, count, |_, upcoming| {
+                    assert_eq!(upcoming != 0, individual && polls == 0);
+                    polls += 1;
+                    Ok::<_, GcError>(())
+                })
+            }
+            .unwrap();
+            assert_eq!(polls, if individual { 2 } else { 1 });
+            assert_eq!(!heap.individual.is_empty(), individual);
+            // SAFETY: the fresh array is live and collected only after the reads.
+            unsafe {
+                match value {
+                    RepeatValue::Ref(slot) => {
+                        assert_eq!(heap.refs(array).unwrap(), vec![slot; count as usize])
+                    }
+                    RepeatValue::Scalar(bits) => {
+                        assert_eq!(heap.scalars(array).unwrap(), vec![bits; count as usize])
+                    }
+                }
+                heap.collect(&[]).unwrap();
+            }
+            assert_eq!(heap.live_bytes, 0);
+        }
+    }
 }
 
 #[test]
@@ -170,6 +226,7 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
         // SAFETY: all supplied roots are still live; the omitted slot is never dereferenced again.
         unsafe { heap.collect(&surviving).unwrap() };
         assert_eq!(heap.live_bytes, count * stride);
+        assert!(heap.pool.is_none(), "standalone heaps do not create a pool");
         let replacement = (0..count)
             .find_map(|_| {
                 let slot = heap.alloc_leaf(4, &scalars).unwrap();
@@ -182,40 +239,47 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
 }
 
 #[test]
-fn complete_layout_routes_oversized_and_overaligned_objects() {
+fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
     let mut heap = GcHeap::new();
     let child = heap.alloc_leaf(7, &[17]).unwrap();
-    // SAFETY: child comes from this heap, and no collection runs during allocation.
-    let (small, padded, aligned) = unsafe {
-        let small = heap.alloc_aligned(8, &[child], &[11; 60], 16).unwrap();
-        // The raw payload fits, but header, shape, and alignment padding do not.
-        let padded = heap.alloc_aligned(9, &[child], &[12; 61], 16).unwrap();
-        let aligned = heap.alloc_aligned(10, &[child], &[13], 8192).unwrap();
-        (small, padded, aligned)
-    };
-    let immortal = heap.alloc_immortal(11, &[14]).unwrap();
-    assert_eq!(heap.individual.len(), 3);
+    // SAFETY: child comes from this heap and does not cross a safepoint here.
+    let small = unsafe { heap.alloc(8, &[child], &[11; 61]) }.unwrap();
+    assert!(heap.individual.is_empty());
     assert_eq!(page_of(address(small)) + DATA_OFFSET, address(small));
-    // SAFETY: all of these slots are live before collection; child is reached
-    // from the supplied roots and the heap-owned immortal does not need one.
-    unsafe {
-        assert!(
-            heap.scalars(aligned)
-                .unwrap()
-                .as_ptr()
-                .addr()
-                .is_multiple_of(8192)
-        );
-        assert_eq!(heap.refs(padded), Ok(&[child][..]));
-        assert_eq!(heap.scalars(padded), Ok(&[12; 61][..]));
-        heap.collect(&[padded, aligned]).unwrap();
-        assert_eq!(heap.scalars(child), Ok(&[17][..]));
-        assert_eq!(heap.layout_tag(aligned), Ok(10));
-        heap.collect(&[]).unwrap();
-        assert_eq!(heap.scalars(immortal), Ok(&[14][..]));
-    }
+    // The raw payload fits in 512 bytes, but the complete mixed layout does not.
+    let large = unsafe { heap.alloc(9, &[child], &[12; 63]) }.unwrap();
     assert_eq!(heap.individual.len(), 1);
-    assert_eq!(heap.live_bytes, 16);
+    // SAFETY: both objects are live; either can trace the child, and the last
+    // collection discards all three without further accesses.
+    unsafe {
+        assert_eq!(heap.refs(small), Ok(&[child][..]));
+        assert_eq!(heap.scalars(small), Ok(&[11; 61][..]));
+        heap.collect(&[large]).unwrap();
+        assert_eq!(heap.refs(large), Ok(&[child][..]));
+        assert_eq!(heap.scalars(large), Ok(&[12; 63][..]));
+        assert_eq!(heap.scalars(child), Ok(&[17][..]));
+        heap.collect(&[]).unwrap();
+    }
+    assert!(heap.individual.is_empty());
+    assert_eq!(heap.live_bytes, 0);
+}
+
+#[test]
+fn leased_literals_are_marked_without_joining_the_heap() {
+    let mut literals = StringLiteralPool::default();
+    let literal = literals.intern("κ").unwrap();
+    let slot = literal.slot();
+    let mut heap = GcHeap::new();
+    // SAFETY: the literal stays leased, and `collect_with_weak` queries it
+    // before sweep. The scalar setter must reject this shared leaf.
+    unsafe {
+        heap.collect_with_weak(&[slot], |marked| assert!(marked.is_marked(slot)))
+            .unwrap();
+        assert_eq!(heap.set_scalar(slot, 0, 42), Err(GcError::InvalidSlot));
+        assert_eq!(heap.string(slot), Ok("κ"));
+    }
+    assert!(heap.individual.is_empty());
+    assert_eq!(heap.live_bytes, 0);
 }
 
 #[test]
@@ -334,19 +398,11 @@ fn external_roots_validate_owner_release_and_scope_unwind() {
 #[test]
 fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
     assert!(matches!(
-        ObjectLayout::new(0, usize::MAX, 8),
+        ObjectLayout::new(0, usize::MAX),
         Err(GcError::LayoutOverflow)
     ));
     assert!(matches!(
-        ObjectLayout::new(usize::MAX, 0, 8),
-        Err(GcError::LayoutOverflow)
-    ));
-    assert!(matches!(
-        ObjectLayout::new(0, 0, 3),
-        Err(GcError::LayoutOverflow)
-    ));
-    assert!(matches!(
-        ObjectLayout::new(0, 0, usize::MAX / 2 + 1),
+        ObjectLayout::new(usize::MAX, 0),
         Err(GcError::LayoutOverflow)
     ));
     let mut heap = GcHeap::new();
@@ -361,7 +417,9 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
         assert_eq!(heap.scalars(first), Ok(&[55][..]));
     }
     assert_eq!(heap.next_threshold, 32);
-    assert!(!heap.collection_due());
+    assert!(!heap.collection_due_for(15));
+    assert!(heap.collection_due_for(16));
+    assert!(heap.collection_due_for(usize::MAX));
 }
 
 #[test]

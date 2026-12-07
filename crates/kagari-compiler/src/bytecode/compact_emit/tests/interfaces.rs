@@ -9,6 +9,7 @@ use kagari_bytecode::compact::{
 };
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
+    exec_types::PublicItem,
     ids::FunctionRef,
     updates::{BodyRecord, CallRequirement, CanonicalOperand},
 };
@@ -16,6 +17,8 @@ use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const INTERFACES: &str = include_str!("../../../../tests/fixtures/compact-interfaces.kgr");
+const DEAD_CONSTRUCTION: &str =
+    include_str!("../../../../tests/fixtures/compact-dead-construction.kgr");
 
 #[test]
 fn checked_struct_witness_and_dynamic_call_roundtrip() {
@@ -33,7 +36,9 @@ fn checked_struct_witness_and_dynamic_call_roundtrip() {
         let Operands::MakeInterface { table, .. } = create.operands else {
             unreachable!()
         };
+        let vtable_index = table as usize;
         let (table, abi) = verified.interface_vtable(main, table).unwrap();
+        assert_eq!(verified.owner_module(main), Some(program.root));
         let [
             CompactTarget::Function(read),
             CompactTarget::Function(snapshot),
@@ -99,9 +104,11 @@ fn checked_struct_witness_and_dynamic_call_roundtrip() {
         assert!(make_evidence.requirement.calls.iter().any(|edge| matches!(edge, CallRequirement::Construction(witness)
             if witness.requirement.receiver == abi.for_type && matches!(&witness.selection, ConstructionSelection::Declared { implementation, .. } if implementation == &table.application))));
         let call_evidence = evidence(&program, invoke);
-        assert_eq!(
-            call_evidence.requirement.calls[contract as usize],
-            CallRequirement::Interface(Box::new(call.clone()))
+        assert!(
+            call_evidence
+                .requirement
+                .calls
+                .contains(&CallRequirement::Interface(Box::new(call.clone())))
         );
         let site = call_evidence
             .actual_instructions
@@ -141,7 +148,45 @@ fn checked_struct_witness_and_dynamic_call_roundtrip() {
         assert!(
             matches!(site.operands.last(), Some(CanonicalOperand::Declaration(member)) if member.parent() == Some(&call.interface.declaration) && member.name() == Some("snapshot"))
         );
+        let abi_index = verified.program().modules[program.root.index()].contract.public_items
+            .iter().position(|item| matches!(item, PublicItem::InterfaceTable(candidate) if candidate.as_ref() == abi)).unwrap();
+        let original_words = verified.function(main).unwrap().words.as_ptr();
+        let parts = verified.into_parts();
+        assert_eq!(parts.owners[main.index()], program.root);
+        assert_eq!(
+            parts.vtable_abis[program.root.index()][vtable_index],
+            abi_index
+        );
+        assert_eq!(
+            parts.program.functions[main.index()].words.as_ptr(),
+            original_words
+        );
     }
+}
+
+#[test]
+fn release_keeps_the_historical_construction_demand_without_a_construction_instruction() {
+    let cancel = CancellationToken::default();
+    let mir = mir_with_level(DEAD_CONSTRUCTION, OptLevel::Release);
+    let mut product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let id = function_id(&product, "dead_construction");
+    assert!(
+        evidence(&product, id)
+            .requirement
+            .calls
+            .iter()
+            .any(|edge| matches!(edge, CallRequirement::Construction(_)))
+    );
+    // Materialization is optional when the application is only a historical demand.
+    product.modules[product.root.index()].vtables.clear();
+    let verified = VerifiedCompactProgram::new(product, &cancel).unwrap();
+    assert!(
+        !verified
+            .instructions(id)
+            .unwrap()
+            .iter()
+            .any(|op| op.opcode == Opcode::MakeInterface)
+    );
 }
 
 #[test]
@@ -230,29 +275,14 @@ fn interface_admission_rejects_wrong_witness_and_call_evidence() {
     else {
         unreachable!()
     };
-    let record_index = program
-        .update_evidence
-        .bodies
-        .iter()
-        .position(|record| record.requirement.origin == program.functions[invoke.index()].identity)
-        .unwrap();
     let mut wrong_slot = program.clone();
-    let CallRequirement::Interface(method) = &mut wrong_slot.update_evidence.bodies[record_index]
-        .requirement
-        .calls[contract as usize]
-    else {
-        unreachable!()
-    };
-    method.method_slot = 2;
+    wrong_slot.functions[invoke.index()].interface_calls[contract as usize].method_slot = 2;
     reject(wrong_slot, "compact interface method slot");
 
     let mut wrong_contract = program;
-    let record = &mut wrong_contract.update_evidence.bodies[record_index];
-    let bad_index = record.requirement.calls.len() as u32;
-    record
-        .requirement
-        .calls
-        .push(CallRequirement::Layout(Ty::builtin(BuiltinType::I32)));
+    let bad_index = wrong_contract.functions[invoke.index()]
+        .interface_calls
+        .len() as u32;
     assert_ne!(bad_index, contract);
     replace(
         &mut wrong_contract.functions[invoke.index()],
@@ -265,7 +295,7 @@ fn interface_admission_rejects_wrong_witness_and_call_evidence() {
             contract: bad_index,
         },
     );
-    reject(wrong_contract, "interface call contract index or kind");
+    reject(wrong_contract, "interface call contract index");
 }
 
 fn function_id(program: &CompactProgram, name: &str) -> FunctionRef {

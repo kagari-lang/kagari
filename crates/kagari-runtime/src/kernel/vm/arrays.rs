@@ -41,9 +41,10 @@ impl Execution<'_> {
         // all polls, even when the instruction has a zero count. Checked ingress
         // and the literal pool establish the edge's ownership.
         let object = unsafe {
-            self.heap.repeat_array(value, count, |heap| {
-                poll_heap(heap, &self.scratch.refs, self.cancel)
-            })
+            self.heap
+                .repeat_array(value, count, |heap, upcoming_bytes| {
+                    poll_heap(heap, &self.scratch.refs, self.cancel, upcoming_bytes)
+                })
         }
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,

@@ -1,6 +1,6 @@
 use crate::tests::common::compilation;
 use crate::{
-    bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir, tests::common,
+    bytecode::lower_program_to_bytecode, source::program::lower_program_with_demands, tests::common,
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
@@ -77,7 +77,7 @@ fn specialized_associated_output_preserves_primitive_and_distinct_custom_results
         ),
     ] {
         let checked = common::program_ok(source);
-        match lower_program_to_mir(&compilation(&checked), &Default::default()) {
+        match lower_program_with_demands(&compilation(&checked), &Default::default(), None) {
             Ok(mir) => {
                 let program = lower_program_to_bytecode(&mir, &Default::default())
                     .map(|program| program.into_unverified())

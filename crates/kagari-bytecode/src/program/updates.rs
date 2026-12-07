@@ -197,7 +197,12 @@ pub(crate) fn verify(
     admission::validate_semantics(
         evidence,
         &extraction.named,
-        modules.iter().flat_map(|module| &module.native_imports),
+        modules.iter().flat_map(|module| {
+            module
+                .native_imports
+                .iter()
+                .map(|import| (&module.identity, import))
+        }),
         catalog,
         &mut budget,
     )

@@ -89,7 +89,7 @@ impl PageHeader {
 /// Raw, untyped page storage that can be shared by heaps on different threads.
 /// The bounded cache never exposes the contents of a page from another heap.
 #[derive(Clone, Default)]
-pub(crate) struct PagePool(Arc<Mutex<Vec<Block>>>);
+pub(in crate::kernel) struct PagePool(Arc<Mutex<Vec<Block>>>);
 
 impl PagePool {
     fn acquire(&self) -> Result<Block, GcError> {
@@ -209,12 +209,16 @@ struct Class {
 }
 
 impl Class {
-    fn allocate(&mut self, class: usize, pool: &PagePool) -> Result<GcPtr, GcError> {
+    fn allocate(&mut self, class: usize, pool: Option<&PagePool>) -> Result<GcPtr, GcError> {
         if self.available == 0 {
             self.pages
                 .try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
-            let page = Page::new(class, pool.acquire()?);
+            let block = match pool {
+                Some(pool) => pool.acquire()?,
+                None => Block::new(PAGE_LAYOUT)?,
+            };
+            let page = Page::new(class, block);
             self.pages.push(page);
             let last = self.pages.len() - 1;
             self.pages.swap(0, last);
@@ -228,7 +232,7 @@ impl Class {
         Ok(ptr)
     }
 
-    fn sweep(&mut self, pool: &PagePool) -> usize {
+    fn sweep(&mut self, pool: Option<&PagePool>) -> usize {
         self.available = 0;
         let mut bytes = 0;
         let mut index = 0;
@@ -236,7 +240,10 @@ impl Class {
             let page = &mut self.pages[index];
             let page_bytes = page.sweep();
             if page_bytes == 0 {
-                pool.release(self.pages.swap_remove(index).block);
+                let page = self.pages.swap_remove(index);
+                if let Some(pool) = pool {
+                    pool.release(page.block);
+                }
                 continue;
             }
             bytes += page_bytes;
@@ -261,11 +268,15 @@ impl Classes {
         SLOT_SIZES.iter().position(|&size| layout.size() <= size)
     }
 
-    pub(super) fn allocate(&mut self, class: usize, pool: &PagePool) -> Result<GcPtr, GcError> {
+    pub(super) fn allocate(
+        &mut self,
+        class: usize,
+        pool: Option<&PagePool>,
+    ) -> Result<GcPtr, GcError> {
         self.0[class].allocate(class, pool)
     }
 
-    pub(super) fn sweep(&mut self, pool: &PagePool) -> usize {
+    pub(super) fn sweep(&mut self, pool: Option<&PagePool>) -> usize {
         self.0.iter_mut().map(|class| class.sweep(pool)).sum()
     }
 

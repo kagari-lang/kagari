@@ -6,7 +6,7 @@ use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use super::{
     Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Limits, Opcode,
-    Operands, ProgramImage, SharedProgram, SlotType, Ty, TypedRoot, Value, VerifiedCompactProgram,
+    Operands, SharedProgram, SlotType, StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram,
     Vm, add_body, assert_idle, compile, emit, empty_product, interpolation::root_string, parameter,
     verify, wire_draft,
 };
@@ -44,10 +44,10 @@ fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
     let product = compile(ARRAYS);
     let functions = ["make_numbers", "set_number", "read_number", "make_labels"]
         .map(|name| identity(&product, name));
-    let image = ProgramImage::link(product, &cancel).unwrap();
+    let image = StagedProgram::link(product, &cancel).unwrap();
     let [make, set, read, labels] = functions.map(|identity| image.bind_named(&identity).unwrap());
-    let entry = image.entry().unwrap();
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let entry = image.image.entry().unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(17)
@@ -106,9 +106,9 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let cancel = CancellationToken::default();
     let product = verify(literal_array("old 🦀"));
     let functions = ["make_words", "read_word", "set_word"].map(|name| identity(&product, name));
-    let first = ProgramImage::link(product, &cancel).unwrap();
+    let first = StagedProgram::link(product, &cancel).unwrap();
     let [make, read, set] = functions.map(|identity| first.bind_named(&identity).unwrap());
-    let old_image = Arc::downgrade(&first);
+    let old_image = Arc::downgrade(&first.image.code);
     let shared = Arc::new(SharedProgram::new(first.clone()));
     let mut actor = Vm::actor(shared.clone(), Limits::default());
     let old_array = rooted(actor.run_named(&make, &[], &cancel).unwrap());
@@ -159,8 +159,8 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let stored = read_at(&mut actor, &array, 0);
     assert_eq!(text(&actor, &stored), "old 🦀");
 
-    let independent = ProgramImage::link(verify(literal_array("new κ")), &cancel).unwrap();
-    let mut foreign = Vm::dedicated(independent, Limits::default());
+    let independent = StagedProgram::link(verify(literal_array("new κ")), &cancel).unwrap();
+    let mut foreign = Vm::dedicated(independent.image, Limits::default());
     assert!(
         matches!(foreign.run_named(&make, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
@@ -200,7 +200,7 @@ fn literal_array(other: &str) -> CompactProgram {
     }
     emit(
         body,
-        Opcode::MakeArray,
+        Opcode::MakeArrayRef,
         Operands::MakeArray {
             dst: 0,
             base: 2,
@@ -304,7 +304,7 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     }
     emit(
         body,
-        Opcode::MakeArray,
+        Opcode::MakeArrayRef,
         Operands::MakeArray {
             dst: 0,
             base: 3,
@@ -326,7 +326,7 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
     emit(
         body,
-        Opcode::MakeArray,
+        Opcode::MakeArrayRef,
         Operands::MakeArray {
             dst: 1,
             base: 2,
@@ -340,7 +340,7 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     body.refs.push(SlotType::Value(array));
     emit(
         body,
-        Opcode::MakeArray,
+        Opcode::MakeArrayRef,
         Operands::MakeArray {
             dst: 0,
             base: 0,
@@ -349,8 +349,8 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
-    let image = ProgramImage::link(verify(product), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let image = StagedProgram::link(verify(product), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
     let separator = rooted(vm.run(FunctionRef::new(separator), &[], &cancel).unwrap());
     let expected = (0..65)
         .map(|i| if i % 2 == 0 { part.as_str() } else { "κ" })

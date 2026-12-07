@@ -290,16 +290,19 @@ fn main() {}
             .is_some()
     );
     // Iteration is a language protocol, even when its selected body is script.
-    assert!(traits::intrinsic_applies(
-        &interface,
-        receiver,
-        &catalog,
-        &Default::default(),
-        &Default::default(),
-    ));
-    let outputs =
-        traits::iteration_outputs(Protocol::Iterator, receiver, &catalog, &Default::default())
-            .unwrap();
+    let cancel = kagari_base::cancellation::CancellationToken::default();
+    let select = || {
+        traits::select_intrinsic_application(
+            &interface,
+            receiver,
+            &catalog,
+            &Default::default(),
+            &cancel,
+        )
+    };
+    let outputs = select().unwrap().associated_types;
+    cancel.cancel();
+    assert_eq!(select(), None);
     assert_eq!(
         outputs[definitions
             .member(

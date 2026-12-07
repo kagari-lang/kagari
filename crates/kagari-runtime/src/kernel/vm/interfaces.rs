@@ -1,8 +1,8 @@
 use kagari_bytecode::compact::word::ResultSlot;
 
 use super::{
-    CallFrame, Execution, Fault,
-    call::{CallPrefix, ScriptCall, stage_call},
+    CallFrame, Execution, Fault, ReturnTo,
+    call::{CallPrefix, ScriptCall},
 };
 
 impl Execution<'_> {
@@ -42,25 +42,32 @@ impl Execution<'_> {
             .image
             .interface_method(application, call)
             .ok_or(Fault::InvalidInterface)?;
+        let index = self
+            .image
+            .body_index(method.target)
+            .ok_or(Fault::InvalidInterface)?;
         let body = self
             .image
-            .function(method.target)
-            .ok_or(Fault::InvalidInterface)?;
+            .code
+            .body(index)
+            .expect("linked interface target");
         if receiver.is_null() || !method.matches(call, &body.signature) {
             return Err(Fault::InvalidInterface);
         }
-        let window = self.call_window(caller, bases);
-        stage_call(
-            self.scratch,
-            window,
-            ScriptCall {
-                function: method.target,
-                body,
-                retained: None,
-                prefix: CallPrefix::Interface(receiver),
-            },
-            result,
-            self.limits,
-        )
+        let handoff = self.call_handoff(caller, bases);
+        handoff
+            .reserve(
+                self.scratch,
+                ScriptCall {
+                    index,
+                    body,
+                    retained: None,
+                    prefix: CallPrefix::Interface(receiver),
+                },
+                ReturnTo::Caller(result),
+                self.limits,
+            )?
+            .enter(self.scratch);
+        Ok(())
     }
 }

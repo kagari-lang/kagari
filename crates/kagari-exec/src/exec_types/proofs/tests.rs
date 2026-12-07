@@ -496,18 +496,24 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
             )
             .unwrap()
     );
-    let catalog =
-        ProofCatalog::new(vec![(&partial).into(), (&hash).into()], [], [], [], &cancel).unwrap();
-    assert!(!catalog.overrides_valid(&cancel).unwrap());
-    let catalog = ProofCatalog::new(
-        vec![(&partial).into(), (&eq).into(), (&hash).into()],
-        [],
-        [],
-        [],
+    let proof_module = |implementations| ProofModule {
+        implementations,
+        enumerations: vec![],
+        contracts: vec![],
+        native_declarations: vec![],
+    };
+    let proofs = ProgramProofs::new(
+        vec![
+            proof_module(vec![(&partial).into(), (&hash).into()]),
+            proof_module(vec![(&eq).into()]),
+        ],
         &cancel,
     )
     .unwrap();
-    assert!(catalog.overrides_valid(&cancel).unwrap());
+    let local = proofs.view([0], &cancel).unwrap();
+    assert!(!local.overrides_valid(&cancel).unwrap());
+    let linked = proofs.view([1, 0, 1], &cancel).unwrap();
+    assert!(linked.overrides_valid(&cancel).unwrap());
     let mut foreign = partial.clone();
     foreign.key = DefinitionId::root(ModuleIdentity::single_file("foreign.kgr"))
         .unwrap()

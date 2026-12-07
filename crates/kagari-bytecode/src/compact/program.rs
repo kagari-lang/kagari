@@ -3,12 +3,14 @@
 use crate::{compact::word::CompactOp, instruction::ConstantOperand, program::ModuleRef};
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
+    call_contracts::interface::InterfaceCallContract,
     declarations::{TypeDeclaration, host::HostFieldRef},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     exports::ProgramExports,
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
+    source::manifest::SourceManifest,
     statics::StaticDescriptor,
     updates::UpdateEvidence,
 };
@@ -28,6 +30,8 @@ pub struct CompactProgram {
     /// Each `FunctionRef` indexes this table, independent of the calling module.
     pub functions: Vec<CompactFunction>,
     pub exports: ProgramExports,
+    /// Executable debug documents and authored ranges. No source text is required.
+    pub source_manifest: Option<SourceManifest>,
     pub update_evidence: UpdateEvidence,
 }
 
@@ -76,6 +80,8 @@ pub struct CompactFunction {
     /// Raw words, including prefixes and extensions.
     pub words: Vec<CompactOp>,
     pub switches: Vec<SwitchTable>,
+    /// Body-local contracts addressed by `CallInterface` operands.
+    pub interface_calls: Vec<InterfaceCallContract>,
     pub debug: FuncDebugInfo,
 }
 
@@ -203,7 +209,7 @@ pub struct PcOrigin {
 pub enum Origin {
     Synthetic,
     Source {
-        /// Index into `CompactProgram::update_evidence.source_manifest.documents`.
+        /// Index into `CompactProgram::source_manifest`'s documents.
         file: u32,
         /// Half-open byte span in that document; no source text is required.
         span: Range<u32>,

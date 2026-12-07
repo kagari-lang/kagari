@@ -20,7 +20,7 @@ use kagari_bytecode::{
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
-        admission::CheckedCompilation, program::lower_program_to_mir,
+        admission::CheckedCompilation, program::lower_program_with_demands,
         source_package::build_source_package,
     },
 };
@@ -78,9 +78,10 @@ fn prepare_typed_program(source: &str) -> Program {
     let source = include_foundation(sources.snapshot(), &cancel).unwrap();
     let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
+    let mir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &Default::default(),
+        None,
     )
     .unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();

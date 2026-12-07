@@ -4,7 +4,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::{
     declarations::{
@@ -183,7 +183,8 @@ fn compile_example(
         &cancel,
     )
     .expect("checked provider evidence");
-    let mir = lower_program_to_mir(&admitted, &Default::default()).expect("checked MIR");
+    let mir =
+        lower_program_with_demands(&admitted, &Default::default(), None).expect("checked MIR");
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).expect("checked bytecode");
     // The artifact contains declarations and checked trait tables, never Rust code.
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &Default::default())?;

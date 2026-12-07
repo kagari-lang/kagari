@@ -3,7 +3,7 @@ use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
         lower::MirLoweringError,
-        program::{SourceProgramError, lower_program_to_mir},
+        program::{SourceProgramError, lower_program_with_demands},
         provenance::update::{FactKind, SourceBodyKind, TokenRange},
     },
     tests::{
@@ -362,7 +362,7 @@ fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_argumen
             host_fields: vec![],
         };
         let input = CheckedCompilation::admit(&checked, [(&supplier, &evidence)], &cancel).unwrap();
-        let mir = lower_program_to_mir(&input, &Default::default());
+        let mir = lower_program_with_demands(&input, &Default::default(), None);
         if !valid {
             let error = mir.unwrap_err();
             assert!(

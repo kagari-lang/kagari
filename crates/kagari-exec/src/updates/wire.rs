@@ -15,13 +15,14 @@ use crate::{
     source::manifest::SourceManifest,
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, CurrentTarget, DemandEnvelope, SourceRecord, SourceToken,
+        CanonicalOperand, CurrentTarget, DemandEnvelope, NativeWitness, SourceRecord, SourceToken,
         StaticInitializer, UnknownReason, UpdateEvidence,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
     },
 };
 use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{
+    ModuleIdentity,
     definition::DefinitionId,
     wire::{DefinitionDecoding, DefinitionEncoding},
 };
@@ -206,9 +207,11 @@ variants!(CanonicalOperand => CanonicalOperandWire {
         Bytes: Vec<u8> => MAX_NESTED,
     Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32, Table: InterfaceTableApplication,
 });
+record!(NativeWitness => NativeWitnessRecord { importer: ModuleIdentity, import: NativeImport });
+
 variants!(CallRequirement => CallRequirementWire {
     Direct: ConcreteFunctionIdentity, Interface: Box<InterfaceCallContract>,
-    RetainedBody: ConcreteFunctionIdentity, Native: Box<NativeImport>, Operation: Box<NativeCallableApplication>,
+    RetainedBody: ConcreteFunctionIdentity, Native: Box<NativeWitness>, Operation: Box<NativeCallableApplication>,
     Construction: Box<ConstructionWitness>, Layout: Ty, Unknown: UnknownReason,
 });
 

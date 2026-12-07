@@ -2,8 +2,10 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
-    declarations::callable::CallableImplementation, exec_types::ConcreteFunctionIdentity,
-    native_import::NativeImport,
+    declarations::callable::CallableImplementation,
+    exec_types::ConcreteFunctionIdentity,
+    native_import::{NativeImport, foundation::FoundationNative},
+    updates::NativeWitness,
 };
 use kagari_sema::aggregates::implementations::{
     ImplementationSearchContext, ImplementationSearchLimits,
@@ -26,6 +28,46 @@ impl InstancePlanner<'_> {
         let import = self.native_target_import(declaration, arguments, span)?;
         self.record_native_target(import, span)?;
         Ok(true)
+    }
+
+    pub(super) fn prepare_native_witness(
+        &mut self,
+        witness: &NativeWitness,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        self.check()?;
+        let invalid = || MirLoweringError::MissingBinding("exact retained Native witness");
+        let required = &witness.import;
+        if &witness.importer != self.owner_identity()
+            || !FoundationNative::import_allowed(required, self.owner_identity())
+        {
+            return Err(invalid());
+        }
+        if let Some(target) = self
+            .native_targets
+            .iter()
+            .find(|target| target.instance == required.instance)
+        {
+            return if target == required {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+        // Re-select from candidate declarations. History is a constraint, not a
+        // source of callables, result adapters, or permission to bind a native.
+        let mut import = self.native_target_import(
+            &required.instance.declaration,
+            &required.instance.arguments,
+            span,
+        )?;
+        self.charge_native_target(&import, span)?;
+        self.complete_native_import(&mut import, span)?;
+        if import != *required {
+            return Err(invalid());
+        }
+        self.native_targets.push(import);
+        Ok(())
     }
 
     pub(super) fn prepare_native_slot(
@@ -75,11 +117,20 @@ impl InstancePlanner<'_> {
         {
             return Ok(());
         }
+        self.charge_native_target(&import, span)?;
+        self.complete_native_import(&mut import, span)?;
+        self.native_targets.push(import);
+        Ok(())
+    }
+
+    fn charge_native_target(
+        &mut self,
+        import: &NativeImport,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
         if !import.instance.arguments.is_empty() {
             self.charge_layout_instance(span)?;
         }
-        self.complete_native_import(&mut import, span)?;
-        self.native_targets.push(import);
         Ok(())
     }
 

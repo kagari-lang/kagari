@@ -1,0 +1,24 @@
+trait Other {
+    type Out;
+}
+
+impl Other for i32 {
+    type Out = i16;
+}
+
+trait Service<T: Other> {
+    fn read(self) -> <T as Other>::Out;
+}
+
+struct Source {}
+
+impl Service<i32> for Source {
+    fn read(self) -> i16 {
+        7i16
+    }
+}
+
+fn run() -> i16 {
+    val service: Service<i32> = Source {};
+    service.read()
+}

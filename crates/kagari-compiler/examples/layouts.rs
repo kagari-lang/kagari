@@ -8,7 +8,7 @@ use kagari_base::{
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::exec_types::PublicItem;
 use kagari_mir::verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir};
@@ -102,7 +102,7 @@ fn main() {
         &cancel,
     )
     .unwrap();
-    let mir_program = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir_program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let ir = mir_program
         .modules()
         .iter()

@@ -1,7 +1,7 @@
 //! Validate generated protocol functions against carried declarations and bounds.
 use crate::exec_types::identity::last_segment;
 use crate::{
-    call_contracts::interface::dynamic_interface_valid,
+    call_contracts::interface::linked_dynamic_interface_valid,
     declarations::callable::CallableImplementation,
     effects::EffectSet,
     exec_types::{GeneratedEntry, proofs::ProofCatalog},
@@ -37,7 +37,7 @@ impl ProofCatalog<'_> {
             let TyKind::Trait(receiver) = required.receiver.kind() else {
                 return Ok(None);
             };
-            dynamic_interface_valid(&[], receiver, &|id| self.trait_contract(id), cancel)?
+            linked_dynamic_interface_valid(&[], receiver, self, cancel)?
                 && self
                     .ancestry(receiver, &required.receiver, cancel)?
                     .contains(&required.interface)

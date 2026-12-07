@@ -34,7 +34,7 @@ pub fn binding_id(module: &ModuleIdentity, name: &str) -> Result<DefinitionId, D
     DefinitionId::root(module.clone())?.child(DefinitionKind::Function, name, 0)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NativeImport {
     /// Checked declaration's required short Rust loan on the nominal receiver.
     pub receiver_access: Option<ReferenceAccess>,

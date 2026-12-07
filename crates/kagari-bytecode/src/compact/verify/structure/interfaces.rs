@@ -56,7 +56,7 @@ impl Checker<'_, '_> {
         let (call, declaration, method) = interfaces::call(
             self.product.graph(),
             self.owner,
-            &self.layout.function.identity,
+            self.layout.function,
             index,
         )?;
         budget.work(method.signature.params.len())?;

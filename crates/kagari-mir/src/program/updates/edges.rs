@@ -5,13 +5,14 @@ use crate::{
     instruction::{CallTarget, ConstructionTarget, Instruction},
     program::updates::call,
 };
+use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
     call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
-        BodyRequirement, CallRequirement, UnknownReason,
+        BodyRequirement, CallRequirement, NativeWitness, UnknownReason,
         limits::{Budget, UpdateError},
     },
 };
@@ -21,6 +22,7 @@ use kagari_types::ty::{Ty, TyKind};
 /// index the ordinary body list; bridge wrappers are appended only after planning.
 /// `named` distinguishes lowered named targets from exact generated bodies.
 pub fn summarize_demands(
+    importer: &ModuleIdentity,
     function: &MirFunction,
     functions: &[MirFunction],
     named: impl Fn(&ConcreteFunctionIdentity) -> bool,
@@ -32,7 +34,9 @@ pub fn summarize_demands(
         budget.visit()?;
         for instruction in &block.instructions {
             budget.visit()?;
-            if let Some(requirement) = requirement(instruction, function, functions, &named)? {
+            if let Some(requirement) =
+                requirement(importer, instruction, function, functions, &named)?
+            {
                 call(&mut calls, requirement, budget)?;
             }
         }
@@ -44,6 +48,7 @@ pub fn summarize_demands(
 }
 
 pub(super) fn requirement(
+    importer: &ModuleIdentity,
     instruction: &Instruction,
     function: &MirFunction,
     functions: &[MirFunction],
@@ -65,7 +70,10 @@ pub(super) fn requirement(
                 })
             }
             CallTarget::InterfaceMethod(contract) => CallRequirement::Interface(contract.clone()),
-            CallTarget::Native(import) => CallRequirement::Native(import.clone()),
+            CallTarget::Native(import) => CallRequirement::Native(Box::new(NativeWitness::new(
+                importer,
+                import.as_ref().clone(),
+            ))),
             CallTarget::Value(_) | CallTarget::Closure { .. } => {
                 CallRequirement::Unknown(UnknownReason::FunctionValue)
             }

@@ -394,7 +394,8 @@ impl Runtime {
         program_name: Option<String>,
         program: VerifiedProgram,
     ) -> Result<StagedReload, ReloadValidationError> {
-        let candidate = self.prepare_reload(target, program_name, program)?;
+        let cancel = self.execution_options().cancellation;
+        let candidate = self.prepare_reload(target, program_name, program, &cancel)?;
         self.stage_prepared_reload(candidate)
     }
 
@@ -403,12 +404,13 @@ impl Runtime {
         target: &InstalledProgram,
         program_name: Option<String>,
         program: VerifiedProgram,
+        cancel: &CancellationToken,
     ) -> Result<PreparedReload, ReloadValidationError> {
         let baseline = self
             .select_program(target)
             .map_err(ReloadValidationError::Runtime)?;
         let name = program_name.unwrap_or_else(|| baseline.name.clone());
-        let admission = validate_verified_reload_candidate(&baseline, &program)?;
+        let admission = validate_verified_reload_candidate(&baseline, &program, cancel)?;
         let bindings = self
             .link_program(&program)
             .map_err(ReloadValidationError::Runtime)?;
@@ -609,8 +611,11 @@ impl Runtime {
         let mut guard = self
             .begin_publication(previous)
             .map_err(ReloadValidationError::Runtime)?;
-        let candidate = guard
-            .stage_reload_verified_program(options.program_name, program.clone().into_verified())?;
+        let candidate = guard.stage_with_cancellation(
+            options.program_name,
+            program.clone().into_verified(),
+            &options.cancellation,
+        )?;
         options.cancellation.check().map_err(|_| {
             ReloadValidationError::Runtime(RuntimeError::from(
                 CancellationReason::ExecutionCancelled,

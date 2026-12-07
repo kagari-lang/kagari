@@ -3,7 +3,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
@@ -141,6 +141,7 @@ fn compile_in(
         .unwrap()
         .check_program(root, &cancel)
         .unwrap();
-    let mir = lower_program_to_mir(&admit(&checked, providers), &Default::default()).unwrap();
+    let mir =
+        lower_program_with_demands(&admit(&checked, providers), &Default::default(), None).unwrap();
     lower_program_to_bytecode(&mir, &cancel).unwrap()
 }

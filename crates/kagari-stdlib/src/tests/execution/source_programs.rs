@@ -17,7 +17,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -44,9 +44,10 @@ fn fixture(dependency_source: &str) -> BytecodeProgram {
     let checked = snapshot
         .check_program(root.unwrap(), &Default::default())
         .unwrap();
-    let ir = lower_program_to_mir(
+    let ir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &Default::default(),
+        None,
     )
     .unwrap();
     lower_program_to_bytecode(&ir, &Default::default())

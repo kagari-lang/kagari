@@ -119,7 +119,7 @@ encoding and public ABI separation are defined in
 ## Verified MIR Boundary
 
 Checked analysis can contain valid source imports. The snapshot-owned CheckedProgram
-checks every reachable module, and `lower_program_to_mir` produces a VerifiedMirProgram
+checks every reachable module, and `lower_program_with_demands` produces a VerifiedMirProgram
 with preserved module boundaries and declaration-to-module/function bindings.
 IR verification checks every imported signature against its bound target and rejects
 missing dependencies, unrelated modules, unresolved calls, signature

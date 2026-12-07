@@ -16,7 +16,7 @@ use kagari::{
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_codegen::{BackendFunctionInput, CodegenBackend};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_to_mir};
+use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
 use kagari_exec::native::NativeCompilationProduct;
 
 use kagari_mir::{ids::InstanceId, verify::verify_mir};
@@ -130,7 +130,7 @@ fn main() {
         .check_program(root, &cancel)
         .unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir_program = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir_program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let mir = mir_program
         .modules()
         .iter()

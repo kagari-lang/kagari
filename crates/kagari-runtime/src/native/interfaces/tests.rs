@@ -11,7 +11,9 @@ use crate::{
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode, source::program::lower_program_with_demands,
+};
 use kagari_exec::exec_types::PublicItem;
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
@@ -31,7 +33,7 @@ fn compile_owner(
     let snapshot = analysis.snapshot(input, &Default::default()).unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
     let input = authored::admit(&checked, providers);
-    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     lower_program_to_bytecode(&mir, &Default::default()).unwrap()
 }
 

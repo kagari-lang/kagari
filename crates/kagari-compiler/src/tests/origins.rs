@@ -1,5 +1,5 @@
 use crate::{
-    source::program::lower_program_to_mir,
+    source::program::lower_program_with_demands,
     tests::common::{self, lower_root},
 };
 use kagari_mir::{debug::SourcePosition, verify::MirVerificationErrorKind};
@@ -16,8 +16,12 @@ fn kbc_origins_preserve_utf8_positions_after_dropping_source() {
         let weak_source = Arc::downgrade(&checked.root().lowered.source);
         let expected_uri = checked.root().lowered.source.name().to_owned();
         let cancel = Default::default();
-        let verified =
-            lower_program_to_mir(&common::bare_compilation(&checked), &Default::default()).unwrap();
+        let verified = lower_program_with_demands(
+            &common::bare_compilation(&checked),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
         let root = verified
             .modules()
             .iter()

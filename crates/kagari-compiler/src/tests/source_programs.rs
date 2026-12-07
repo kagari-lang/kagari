@@ -14,7 +14,7 @@ use crate::{
     bytecode::{BytecodeLoweringError, lower_program_to_bytecode, lower_to_bytecode},
     source::{
         lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_to_mir},
+        program::{SourceProgramError, lower_program_with_demands},
     },
     tests::common,
 };
@@ -96,7 +96,9 @@ fn source_products_ignore_prior_declaration_query_order() {
         let identity = checked.root().lowered.source.module_identity();
         let exported = checked.exports().function(identity, "api::value").unwrap();
         assert_eq!(checked.source_function(exported).unwrap().1.name, "value");
-        let mir = lower_program_to_mir(&bare_compilation(&checked), &Default::default()).unwrap();
+        let mir =
+            lower_program_with_demands(&bare_compilation(&checked), &Default::default(), None)
+                .unwrap();
         let code = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
         KbcArtifact::from_verified(code, Default::default(), &Default::default())
             .unwrap()
@@ -164,7 +166,8 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
         "#,
     );
     let checked = checked(&db, root);
-    let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let mir =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let generic = mir
         .modules()
         .iter()
@@ -232,7 +235,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         include_str!("../../../../examples/imported-traits/generic-consumer.kgr"),
     );
     let checked = checked(&db, root);
-    let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let model = ir
         .modules()
         .iter()
@@ -302,12 +305,13 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         })
         .sum::<usize>();
     let limit = instance_count - 1;
-    let error = lower_program_to_mir(
+    let error = lower_program_with_demands(
         &compilation(&checked),
         &MirLoweringOptions {
             max_generic_instances: limit,
             ..Default::default()
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -332,8 +336,12 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
             "use pkg::left::Item as Left; use pkg::right::Item as Right; trait LeftMarker {{}} trait RightMarker {{}} pub struct Wrap {{ val value: {side} }} pub fn expose(value: {side}) -> {side} {{ value }} pub trait Api {{ fn accept<T: {side}Marker>(self, value: T) -> T; }}"
         );
         let root = insert(&mut db, "root", &source);
-        let ir =
-            lower_program_to_mir(&compilation(&checked(&db, root)), &Default::default()).unwrap();
+        let ir = lower_program_with_demands(
+            &compilation(&checked(&db, root)),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
         let artifact =
             KbcArtifact::from_program(bytecode(&ir), Default::default(), &Default::default())
                 .unwrap();
@@ -389,8 +397,12 @@ fn public_generic_abi_ignores_binder_spelling_and_constraint_source_order() {
         "use std::hash::Hash; pub struct Box<U> { val value: U } pub trait Factory { fn id<U>(self, value: U) -> U where U: PartialEq + Eq + Hash; }",
     ] {
         let root = insert(&mut db, "generic", source);
-        let ir =
-            lower_program_to_mir(&compilation(&checked(&db, root)), &Default::default()).unwrap();
+        let ir = lower_program_with_demands(
+            &compilation(&checked(&db, root)),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
         let program = bytecode(&ir);
         items.push(program.modules[program.root.index()].public_items.clone());
     }
@@ -457,7 +469,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         max_generic_instances: 5,
         ..Default::default()
     };
-    let ir = lower_program_to_mir(&compilation(&checked), &options).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &options, None).unwrap();
     let layouts = &ir
         .modules()
         .iter()
@@ -509,12 +521,13 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         Err(BytecodeVerificationError::InvalidEnumLayout)
     );
     let limit = options.max_generic_instances - 1;
-    let error = lower_program_to_mir(
+    let error = lower_program_with_demands(
         &compilation(&checked),
         &MirLoweringOptions {
             max_generic_instances: limit,
             ..options
         },
+        None,
     )
     .unwrap_err();
     assert!(
@@ -534,7 +547,8 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
             .collect::<Vec<_>>(),
         ["left", "right", "root", "shared"]
     );
-    let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let root = program
         .modules()
         .iter()
@@ -599,7 +613,8 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
 
 #[test]
 fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
-    let program = lower_program_to_mir(&compilation(&fixture()), &Default::default()).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&fixture()), &Default::default(), None).unwrap();
     let root = program.root().clone();
     let raw = program.into_unverified();
     let mut schema = raw.clone();
@@ -715,7 +730,7 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
 #[test]
 fn program_limits_are_shared_across_modules() {
     let checked = fixture();
-    let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let count = ir
         .modules()
         .iter()
@@ -723,12 +738,13 @@ fn program_limits_are_shared_across_modules() {
         .flat_map(|f| &f.blocks)
         .map(|b| b.instructions.len() + usize::from(b.terminator.is_some()))
         .sum::<usize>();
-    let error = lower_program_to_mir(
+    let error = lower_program_with_demands(
         &compilation(&checked),
         &MirLoweringOptions {
             max_instructions: count - 1,
             ..Default::default()
         },
+        None,
     )
     .unwrap_err();
     assert!(
@@ -806,7 +822,7 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     assert!(newer_input.module(identity).is_some());
     assert!(newer_input.source_module(target.unit).is_none());
     assert!(newer_input.source_module(new_target.unit).is_some());
-    lower_program_to_mir(&newer_input, &Default::default()).unwrap();
+    lower_program_with_demands(&newer_input, &Default::default(), None).unwrap();
     db.set(
         "mem://dependency",
         "pub fn value() -> i32 { 2 } fn broken() -> i32 { false }".into(),
@@ -853,7 +869,7 @@ fn portable_default_method_origins_remain_with_the_definition_module() {
     );
     let checked = checked(&db, root);
 
-    let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let root_module = ir
         .modules()
         .iter()
@@ -910,7 +926,7 @@ fn portable_inline_module_origins_keep_physical_offsets() {
     let mut db = SourceDatabase::default();
     let root = insert(&mut db, "root", text);
     let checked = checked(&db, root);
-    let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let child = ir
         .modules()
         .iter()
@@ -990,7 +1006,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     );
     let checked = checked(&db, root);
 
-    let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let artifact =
         KbcArtifact::from_program(bytecode(&ir), Default::default(), &Default::default()).unwrap();
     let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();

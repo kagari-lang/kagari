@@ -86,9 +86,16 @@ pub(super) fn apply(
                 }
                 function.blocks[block].instructions[position] = replacement;
             }
-            removals
-                .instructions
-                .push((function_index, block, position));
+            let block_data = &function.blocks[block];
+            let span = block_data.instruction_spans[position];
+            let next_is_same_stop = block_data.instruction_spans.get(position + 1) == Some(&span)
+                && block_data.instruction_scopes.get(position + 1)
+                    == Some(&block_data.instruction_scopes[position]);
+            if !function.debug.observes_statement(span) || next_is_same_stop {
+                removals
+                    .instructions
+                    .push((function_index, block, position));
+            }
         }
     }
     compaction::apply(module, &removals, work)?;

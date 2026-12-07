@@ -6,7 +6,7 @@ use crate::source::{
         CheckedCallTarget, CheckedExprKind, CheckedPlaceKind, Conversion, ValueBinding,
     },
     lower::instances::MirLoweringOptions,
-    program::lower_program_to_mir,
+    program::lower_program_with_demands,
 };
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
@@ -51,7 +51,8 @@ fn mutable(x: i32) -> fn() -> i32 { var x = x; || { x = x + 1; x } }
 "#,
     );
     let compilation = compilation(&program);
-    let mir = lower_program_to_mir(&compilation, &MirLoweringOptions::default()).unwrap();
+    let mir =
+        lower_program_with_demands(&compilation, &MirLoweringOptions::default(), None).unwrap();
     let module = compilation.module(compilation.root()).unwrap();
     let emitted_module = mir
         .modules()
@@ -153,7 +154,7 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
 "#,
     );
     let compilation = compilation(&program);
-    let mir = lower_program_to_mir(&compilation, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&compilation, &Default::default(), None).unwrap();
     let module = compilation.module(compilation.root()).unwrap();
     let input = module
         .bodies()
@@ -247,7 +248,7 @@ fn main() -> i32 {
 "#,
     );
     let compilation = compilation(&program);
-    let mir = lower_program_to_mir(&compilation, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&compilation, &Default::default(), None).unwrap();
     let module = compilation.module(compilation.root()).unwrap();
     let emitted_module = mir
         .modules()

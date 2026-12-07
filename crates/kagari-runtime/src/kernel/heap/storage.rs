@@ -89,16 +89,15 @@ impl ObjHeader {
     }
 }
 
-/// Additional scalar shape only for mixed or explicitly over-aligned layouts.
+/// Additional scalar length for objects with both tails.
 #[repr(C)]
 struct TailHeader {
     scalar_count: u32,
-    scalar_align_log2: u8,
 }
 
 const HEADER_SIZE: usize = size_of::<ObjHeader>();
-const SINGLE_REFS: usize = HEADER_SIZE.next_multiple_of(align_of::<GcSlot>());
-const SINGLE_SCALARS: usize = HEADER_SIZE.next_multiple_of(align_of::<u64>());
+pub(super) const SINGLE_REFS: usize = HEADER_SIZE.next_multiple_of(align_of::<GcSlot>());
+pub(super) const SINGLE_SCALARS: usize = HEADER_SIZE.next_multiple_of(align_of::<u64>());
 const TAIL_HEADER: usize = HEADER_SIZE.next_multiple_of(align_of::<TailHeader>());
 const MIXED_REFS: usize =
     (TAIL_HEADER + size_of::<TailHeader>()).next_multiple_of(align_of::<GcSlot>());
@@ -119,18 +118,10 @@ impl GcPtr {
         refs: &[GcSlot],
         scalars: &[u64],
         large: bool,
-        immortal: bool,
     ) {
         debug_assert_eq!(layout.ref_count as usize, refs.len());
         debug_assert_eq!(layout.scalar_count as usize, scalars.len());
-        debug_assert!(!immortal || (refs.is_empty() && !large));
-        let gc_color = if immortal {
-            GC_IMMORTAL
-        } else if large {
-            GC_LARGE
-        } else {
-            0
-        };
+        let gc_color = if large { GC_LARGE } else { 0 };
         let aux = match layout.kind {
             ObjKind::Scalar => layout.scalar_count,
             ObjKind::Refs | ObjKind::WithTailHeader => layout.ref_count,
@@ -148,7 +139,6 @@ impl GcPtr {
             if let ObjKind::WithTailHeader = layout.kind {
                 self.at::<TailHeader>(TAIL_HEADER).write(TailHeader {
                     scalar_count: layout.scalar_count,
-                    scalar_align_log2: layout.complete.align().trailing_zeros() as u8,
                 });
             }
             if !refs.is_empty() {
@@ -169,22 +159,21 @@ impl GcPtr {
     pub(super) unsafe fn mark(self) -> bool {
         // SAFETY: the initialized header is live. Immortal strings may be
         // shared by multiple heaps, so do not form an exclusive reference to one.
-        if unsafe { (*self.0.as_ptr()).gc_color } & GC_IMMORTAL != 0 {
+        let header = unsafe { &*self.0.as_ptr() };
+        if header.gc_color & GC_IMMORTAL != 0 {
             return false;
         }
-        // SAFETY: all remaining objects are exclusive to the collecting heap.
-        let header = unsafe { &mut *self.0.as_ptr() };
-        let color = &mut header.gc_color;
-        let first_visit = if *color & GC_LARGE != 0 {
-            let was_marked = *color & GC_MARKED != 0;
-            *color |= GC_MARKED;
-            !was_marked
-        } else {
-            let (page, offset) = self.page();
-            // SAFETY: provenance is from the owning page. Its header is disjoint
-            // from all object bytes, and collection has exclusive access.
-            unsafe { (&mut *page).mark(offset) }
-        };
+        if header.gc_color & GC_LARGE != 0 {
+            // SAFETY: individually owned objects keep the mark in their header.
+            let header = unsafe { &mut *self.0.as_ptr() };
+            let was_marked = header.gc_color & GC_MARKED != 0;
+            header.gc_color |= GC_MARKED;
+            return !was_marked && header.ref_shape().1 != 0;
+        }
+        let (page, offset) = self.page();
+        // SAFETY: provenance is from the owning page. Its header is disjoint
+        // from all object bytes, and collection has exclusive access.
+        let first_visit = unsafe { (&mut *page).mark(offset) };
         first_visit && header.ref_shape().1 != 0
     }
 
@@ -203,8 +192,8 @@ impl GcPtr {
     pub(super) unsafe fn sweep_individual(self) -> bool {
         // SAFETY: caller keeps the initialized individual block live and exclusive.
         let color = unsafe { &mut (*self.0.as_ptr()).gc_color };
-        debug_assert!(*color & (GC_IMMORTAL | GC_LARGE) != 0);
-        let keep = *color & (GC_IMMORTAL | GC_MARKED) != 0;
+        debug_assert_eq!(*color & (GC_IMMORTAL | GC_LARGE), GC_LARGE);
+        let keep = *color & GC_MARKED != 0;
         *color &= !GC_MARKED;
         keep
     }
@@ -261,7 +250,11 @@ impl GcPtr {
     }
 
     pub(super) unsafe fn set_scalar(self, index: usize, bits: u64) -> Result<(), GcError> {
-        // SAFETY: caller owns a live, exclusively accessible scalar tail.
+        // SAFETY: the initialized header is live, including for shared literals.
+        if unsafe { (*self.0.as_ptr()).gc_color } & GC_IMMORTAL != 0 {
+            return Err(GcError::InvalidSlot);
+        }
+        // SAFETY: for remaining objects the caller owns the live scalar tail.
         let (offset, count) = unsafe { self.scalar_shape() };
         if index >= count {
             return Err(GcError::InvalidIndex);
@@ -281,8 +274,10 @@ impl GcPtr {
                 // SAFETY: this object kind has an initialized tail shape header.
                 let tail = unsafe { &*self.at::<TailHeader>(TAIL_HEADER) };
                 let refs_end = MIXED_REFS + header.aux as usize * size_of::<GcSlot>();
-                let align = 1usize << tail.scalar_align_log2;
-                (refs_end.next_multiple_of(align), tail.scalar_count as usize)
+                (
+                    refs_end.next_multiple_of(align_of::<u64>()),
+                    tail.scalar_count as usize,
+                )
             }
         }
     }
@@ -346,13 +341,20 @@ pub(in crate::kernel) struct StringBuilder {
 
 impl StringBuilder {
     pub(in crate::kernel) fn new(len: u32) -> Result<Self, GcError> {
-        let layout = Layout::new::<ObjHeader>()
-            .extend(Layout::array::<u8>(len as usize).map_err(|_| GcError::LayoutOverflow)?)
-            .map_err(|_| GcError::LayoutOverflow)?
-            .0
-            .pad_to_align();
+        Self::new_with_poll(len, |_| Ok(()))
+    }
+
+    pub(in crate::kernel) fn new_with_poll<E: From<GcError>>(
+        len: u32,
+        poll: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let layout = Layout::array::<u8>(len as usize)
+            .and_then(|tail| Layout::new::<ObjHeader>().extend(tail))
+            .map(|(layout, _)| layout.pad_to_align())
+            .map_err(|_| GcError::LayoutOverflow);
+        poll_before_allocation(poll, layout)?;
         Ok(Self {
-            block: Block::new(layout)?,
+            block: Block::new(layout?)?,
             len,
             written: 0,
         })
@@ -397,12 +399,18 @@ pub(super) struct RepeatBuilder {
 }
 
 impl RepeatBuilder {
-    pub(super) fn new(value: RepeatValue, count: usize) -> Result<Self, GcError> {
+    pub(super) fn new<E: From<GcError>>(
+        value: RepeatValue,
+        count: usize,
+        poll: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let (refs, scalars) = match value {
             RepeatValue::Ref(_) => (count, 0),
             RepeatValue::Scalar(_) => (0, count),
         };
-        let layout = ObjectLayout::new(refs, scalars, align_of::<u64>())?;
+        let layout = ObjectLayout::new(refs, scalars);
+        poll_before_allocation(poll, layout.map(ObjectLayout::complete))?;
+        let layout = layout?;
         Ok(Self {
             block: Block::new(layout.complete())?,
             layout,
@@ -464,26 +472,19 @@ pub(super) struct ObjectLayout {
 }
 
 impl ObjectLayout {
-    pub(super) fn new(refs: usize, scalars: usize, scalar_align: usize) -> Result<Self, GcError> {
+    pub(super) fn new(refs: usize, scalars: usize) -> Result<Self, GcError> {
         let ref_count = u32::try_from(refs).map_err(|_| GcError::LayoutOverflow)?;
         let scalar_count = u32::try_from(scalars).map_err(|_| GcError::LayoutOverflow)?;
-        if !scalar_align.is_power_of_two() {
-            return Err(GcError::LayoutOverflow);
-        }
         let refs = Layout::array::<GcSlot>(refs).map_err(|_| GcError::LayoutOverflow)?;
-        let scalars = Layout::array::<u64>(scalars)
-            .and_then(|layout| layout.align_to(scalar_align))
-            .map_err(|_| GcError::LayoutOverflow)?;
+        let scalars = Layout::array::<u64>(scalars).map_err(|_| GcError::LayoutOverflow)?;
         let header = Layout::new::<ObjHeader>();
-        let (layout, kind, refs_offset, scalars_offset) = if scalars.align() <= align_of::<u64>()
-            && ref_count == 0
-        {
+        let (layout, kind, refs_offset, scalars_offset) = if ref_count == 0 {
             let (layout, offset) = header
                 .extend(scalars)
                 .map_err(|_| GcError::LayoutOverflow)?;
             debug_assert_eq!(offset, SINGLE_SCALARS);
             (layout, ObjKind::Scalar, 0, offset)
-        } else if scalars.align() <= align_of::<u64>() && scalar_count == 0 {
+        } else if scalar_count == 0 {
             let (layout, offset) = header.extend(refs).map_err(|_| GcError::LayoutOverflow)?;
             debug_assert_eq!(offset, SINGLE_REFS);
             (layout, ObjKind::Refs, offset, 0)
@@ -492,10 +493,6 @@ impl ObjectLayout {
                 .extend(Layout::new::<TailHeader>())
                 .map_err(|_| GcError::LayoutOverflow)?;
             let (layout, refs_offset) = layout.extend(refs).map_err(|_| GcError::LayoutOverflow)?;
-            // The scalar-offset decoder rounds up to the complete alignment.
-            let scalars = scalars
-                .align_to(layout.align())
-                .map_err(|_| GcError::LayoutOverflow)?;
             let (layout, scalars_offset) = layout
                 .extend(scalars)
                 .map_err(|_| GcError::LayoutOverflow)?;
@@ -516,4 +513,13 @@ impl ObjectLayout {
     pub(super) fn complete(self) -> Layout {
         self.complete
     }
+}
+
+fn poll_before_allocation<E>(
+    poll: impl FnOnce(usize) -> Result<(), E>,
+    layout: Result<Layout, GcError>,
+) -> Result<(), E> {
+    // Preserve the pre-allocation safepoint even on layout overflow, without
+    // estimating pressure for an allocation that cannot happen.
+    poll(layout.map_or(0, |layout| layout.size()))
 }

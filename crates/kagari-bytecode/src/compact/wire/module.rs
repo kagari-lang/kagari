@@ -2,7 +2,7 @@
 
 use super::{
     Error,
-    bounds::{Bounds, MAX_SHORT_TABLE},
+    bounds::{Bounds, MAX_SHORT_TABLE, limit},
     check_cancel,
     io::{Input, Output},
 };
@@ -19,6 +19,7 @@ use kagari_exec::{
     native_import::wire::NativeImportRecord,
     statics::wire::StaticDescriptorRecord,
 };
+use kagari_types::variant::MAX_VARIANT_LABELS;
 
 pub(super) fn measure(
     program: &CompactProgram,
@@ -52,6 +53,31 @@ pub(super) fn measure(
             check_cancel(cancel)?;
             bounds.records(table.targets.len(), MAX_NESTED_RECORDS, "vtable targets")?;
         }
+        for layout in &value.structures {
+            check_cancel(cancel)?;
+            limit(
+                layout.arguments.len(),
+                MAX_NESTED_RECORDS,
+                "structure arguments",
+            )?;
+            limit(layout.fields.len(), MAX_NESTED_RECORDS, "structure fields")?;
+        }
+        for layout in &value.enumerations {
+            check_cancel(cancel)?;
+            limit(layout.arguments.len(), MAX_NESTED_RECORDS, "enum arguments")?;
+            limit(layout.variants.len(), MAX_NESTED_RECORDS, "enum variants")?;
+            for variant in &layout.variants {
+                check_cancel(cancel)?;
+                limit(
+                    variant.payload.len(),
+                    MAX_NESTED_RECORDS,
+                    "enum variant payload",
+                )?;
+                if let Some(labels) = variant.shape.labels() {
+                    limit(labels.len(), MAX_VARIANT_LABELS, "enum variant labels")?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -72,11 +98,12 @@ pub(super) fn encode(
     out.records(&value.external_types, |out, value| {
         out.owner(TypeDeclarationRecord::encode(value, definitions, cancel)?)
     })?;
+    // Preflight bounds layout lists, including the variant payloads and labels.
     out.records(&value.structures, |out, value| {
-        out.owner(StructLayoutRecord::encode(value, definitions, cancel)?)
+        out.record(&StructLayoutRecord::encode(value, definitions, cancel)?)
     })?;
     out.records(&value.enumerations, |out, value| {
-        out.owner(EnumLayoutRecord::encode(value, definitions, cancel)?)
+        out.record(&EnumLayoutRecord::encode(value, definitions, cancel)?)
     })?;
     out.records(&value.constants, Output::record)?;
     out.records(&value.statics, |out, value| {

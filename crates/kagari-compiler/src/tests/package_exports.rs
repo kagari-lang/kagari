@@ -4,7 +4,7 @@ use crate::tests::{
     common::{compilation_with, source_free_bytecode},
     provider,
 };
-use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_with_demands};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -100,7 +100,7 @@ fn compiled() -> VerifiedMirProgram {
         .check_program(root, &cancel)
         .unwrap();
     let admitted = compilation_with(&checked, installation.executable_modules());
-    lower_program_to_mir(&admitted, &Default::default()).unwrap()
+    lower_program_with_demands(&admitted, &Default::default(), None).unwrap()
 }
 
 fn function(program: &MirProgram, module: &[&str], name: &str) -> DefinitionId {

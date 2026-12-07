@@ -3,7 +3,7 @@
 use super::{checked, insert};
 use crate::source::{
     lower::{MirLoweringError, instances::MirLoweringOptions},
-    program::{SourceProgramError, lower_program_to_mir},
+    program::{SourceProgramError, lower_program_with_demands},
 };
 use crate::tests::common::{compilation, source_free_bytecode};
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
@@ -36,7 +36,8 @@ fn public_generic_layouts_keep_private_argument_contracts(
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let decoded = source_free_bytecode(&program, &Default::default());
     let decoded = decoded.program();
     let owner = &decoded.modules[decoded.root.index()];
@@ -119,7 +120,8 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
         include_str!("../../../tests/fixtures/type_exports/enum-bound-alias.kgr"),
     );
     let checked = checked(&sources, root);
-    let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let decoded = source_free_bytecode(&program, &Default::default());
     let decoded = decoded.program();
     let root = &decoded.modules[decoded.root.index()];
@@ -180,7 +182,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         max_generic_instances: 6,
         ..Default::default()
     };
-    let program = lower_program_to_mir(&compilation(&checked), &options).unwrap();
+    let program = lower_program_with_demands(&compilation(&checked), &options, None).unwrap();
     let owner = program
         .modules()
         .iter()
@@ -262,12 +264,13 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
                 .all(|layout| layout.arguments.is_empty()))
     );
 
-    let error = lower_program_to_mir(
+    let error = lower_program_with_demands(
         &compilation(&checked),
         &MirLoweringOptions {
             max_generic_instances: options.max_generic_instances - 1,
             ..options
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(error, SourceProgramError::Lowering {

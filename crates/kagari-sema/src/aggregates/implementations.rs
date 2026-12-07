@@ -334,6 +334,7 @@ impl<'a> CatalogView<'a> {
         protocol: Protocol,
         ty: &Ty,
         assumptions: &GenericBounds,
+        cancel: &CancellationToken,
     ) -> bool {
         let context = ImplementationSearchContext {
             assumptions,
@@ -341,7 +342,7 @@ impl<'a> CatalogView<'a> {
                 max_checks: 4096,
                 max_depth: 64,
             },
-            cancel: &CancellationToken::default(),
+            cancel,
         };
         matches!(
             RootSearch::new(self, context).and_then(|mut root| root.standard(protocol, ty)),
@@ -444,6 +445,7 @@ impl<'a> CatalogView<'a> {
                     ty,
                     None,
                     budget.assumptions,
+                    budget.cancel,
                 ));
             }
             let members = match ty.kind() {
@@ -489,6 +491,7 @@ impl<'a> CatalogView<'a> {
                     ty,
                     None,
                     budget.assumptions,
+                    budget.cancel,
                 ))
             }
         })();
@@ -772,6 +775,7 @@ impl<'a> CatalogView<'a> {
                     receiver,
                     self,
                     budget.assumptions,
+                    budget.cancel,
                 )
             };
             count = usize::from(intrinsic);
@@ -871,7 +875,13 @@ impl<'a> CatalogView<'a> {
             let intrinsic = if protocol.iteration() {
                 self.iteration_interface_holds(&required, actual, budget)?
             } else {
-                traits::intrinsic_applies_bounded(&required, actual, self, budget.assumptions)
+                traits::intrinsic_applies_bounded(
+                    &required,
+                    actual,
+                    self,
+                    budget.assumptions,
+                    budget.cancel,
+                )
             };
             if intrinsic {
                 return Ok(true);

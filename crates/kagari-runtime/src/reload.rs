@@ -141,7 +141,7 @@ pub fn validate_reload_artifact_candidate(
         program.modules.iter(),
         cancel,
     )?;
-    updates::validate_bytecode(active, bytecode)?;
+    updates::validate_bytecode(active, bytecode, cancel)?;
     Ok(artifact)
 }
 
@@ -163,13 +163,14 @@ pub fn validate_reload_candidate(
         program.modules.iter(),
         cancel,
     )?;
-    updates::validate_bytecode(active, &verified)?;
+    updates::validate_bytecode(active, &verified, cancel)?;
     Ok(verified)
 }
 
 pub(crate) fn validate_verified_reload_candidate(
     active: &ExecutableModule,
     candidate: &VerifiedProgram,
+    cancel: &CancellationToken,
 ) -> Result<ReloadAdmission, ReloadValidationError> {
     if active.bytecode.identity == candidate.modules()[candidate.root().index()].identity {
         exports::runtime(active.verified_program(), candidate)?;
@@ -178,11 +179,11 @@ pub(crate) fn validate_verified_reload_candidate(
         active,
         &candidate.modules()[candidate.root().index()],
         candidate.modules().iter().map(|module| module.as_ref()),
-        &CancellationToken::default(),
+        cancel,
     )?;
     Ok(ReloadAdmission {
         baseline: active.key(),
-        demands: updates::prepare(active, candidate)?,
+        demands: updates::prepare(active, candidate, cancel)?,
     })
 }
 

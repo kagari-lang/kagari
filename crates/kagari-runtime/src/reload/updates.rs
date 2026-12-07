@@ -93,12 +93,13 @@ impl RetainedDemands {
 pub(crate) fn prepare(
     previous: &ExecutableModule,
     candidate: &VerifiedProgram,
+    cancel: &CancellationToken,
 ) -> Result<Arc<RetainedDemands>, ReloadValidationError> {
     prepare_history(
         previous.verified_program(),
         previous.retained_demands(),
         candidate,
-        &CancellationToken::default(),
+        cancel,
     )
 }
 
@@ -123,6 +124,7 @@ pub(crate) fn prepare_history(
 pub(super) fn validate_bytecode(
     previous: &ExecutableModule,
     candidate: &VerifiedBytecodeProgram,
+    cancel: &CancellationToken,
 ) -> Result<(), ReloadValidationError> {
     let coverage =
         CoverageFacts::from_checked(candidate.update_coverage(), &candidate.program().modules);
@@ -136,7 +138,7 @@ pub(super) fn validate_bytecode(
                 .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
                 .collect(),
         },
-        &CancellationToken::default(),
+        cancel,
     )
     .map(|_| ())
 }

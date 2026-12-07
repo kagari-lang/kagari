@@ -4,7 +4,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_exec::{
@@ -40,7 +40,7 @@ pub(super) fn mir_with_options(source: &str, options: &MirLoweringOptions) -> Ve
         .unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    lower_program_to_mir(&input, options).unwrap()
+    lower_program_with_demands(&input, options, None).unwrap()
 }
 
 fn bytecode(program: &VerifiedMirProgram) -> VerifiedBytecodeProgram {

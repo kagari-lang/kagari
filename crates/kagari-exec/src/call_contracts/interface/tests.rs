@@ -1,11 +1,14 @@
 use super::*;
 use crate::{
+    call_contracts::construction::evidence::{ConstructionRequirement, ConstructionSelection},
     declarations::{
         FnDecl,
         applications::ApplicationValidator,
         callable::{CallableImplementation, MethodPolicy},
     },
-    exec_types::applications::validate_function,
+    exec_types::{
+        InterfaceTable, applications::validate_function, proofs::implementation::Implementation,
+    },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
@@ -553,6 +556,108 @@ fn iterable_dispatch_requires_item_and_returns_the_applied_iterator() {
         call.signature(&contract, &cancel),
         Err(TypeTransformError::InvalidContract)
     ));
+}
+
+#[test]
+fn linked_dynamic_admission_resolves_closed_projections_across_the_surface() {
+    let (mut call, mut service) = fixture();
+    let cancel = CancellationToken::default();
+    let other_id = id("projection.kgr", DefinitionKind::Trait, "Other");
+    let member = other_id
+        .child(DefinitionKind::AssociatedType, "Out", 0)
+        .unwrap();
+    let other = TraitDef {
+        name: "Other".into(),
+        conversion_adapter: None,
+        generic_params: vec![],
+        bounds: vec![],
+        supertraits: vec![],
+        associated_types: vec![AssociatedTypeDef {
+            declaration: member.clone(),
+            generic_params: vec![],
+            parameter_bounds: vec![],
+            bounds: vec![],
+        }],
+        associated_consts: vec![],
+        methods: vec![],
+    };
+    let other_view = NominalTy {
+        declaration: other_id.clone(),
+        arguments: vec![],
+        associated_types: BTreeMap::new(),
+    };
+    let output = Ty::builtin(BuiltinType::I16);
+    let integer = Ty::builtin(BuiltinType::I32);
+    let table = InterfaceTable {
+        method_origins: vec![],
+        key: id("projection.kgr", DefinitionKind::Impl, "OtherForInt").into(),
+        name: "OtherForInt".into(),
+        for_type: integer.clone(),
+        trait_type: Ty::interface(NominalTy {
+            associated_types: [(member.clone(), output.clone())].into(),
+            ..other_view.clone()
+        }),
+        methods: vec![],
+        bounds: vec![],
+        generic_params: vec![],
+        associated_consts: vec![],
+        associated_type_families: vec![],
+    };
+    let projection = |receiver| {
+        Ty::new(TyKind::Projection {
+            receiver: Box::new(receiver),
+            interface: Box::new(other_view.clone()),
+            member: member.clone(),
+            arguments: vec![],
+        })
+    };
+    let declaration = call.interface.declaration.clone();
+    service.methods[0].signature.return_type = projection(service.generic_params[0].as_type());
+    let mut sibling = service.methods[0].clone();
+    sibling.signature.name = "uncalled".into();
+    sibling.signature.bounds.push(GenericBound {
+        ty: sibling.signature.return_type.clone(),
+        constraints: vec![other_view.clone()],
+    });
+    service.methods.push(sibling);
+    call.normalizations.push(TypeNormalization {
+        source: projection(integer),
+        result: output.clone(),
+    });
+    assert_eq!(call.signature(&service, &cancel).unwrap().result, output);
+    let boxed = ConstructionWitness {
+        requirement: ConstructionRequirement {
+            receiver: Ty::interface(call.interface.clone()),
+            interface: call.interface.clone(),
+        },
+        selection: ConstructionSelection::Interface,
+    };
+    for (with_proof, non_object_safe, expected) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let mut service = service.clone();
+        if non_object_safe {
+            service.methods[1].signature.return_type = Ty::self_type(declaration.clone());
+        }
+        let catalog = ProofCatalog::new(
+            with_proof
+                .then_some(Implementation::Interface(&table))
+                .into_iter()
+                .collect(),
+            [],
+            [(declaration.clone(), &service), (other_id.clone(), &other)],
+            [],
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(boxed.valid(&catalog, &[], &[], &cancel), Ok(expected));
+        assert_eq!(
+            call.check(&service, &catalog, &[], &[], &cancel),
+            Ok(expected)
+        );
+    }
 }
 
 #[test]

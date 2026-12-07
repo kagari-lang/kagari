@@ -3,7 +3,7 @@ use std::sync::Arc;
 use kagari_bytecode::compact::program::Origin;
 
 use crate::kernel::{
-    code::ProgramImage,
+    code::CodeLease,
     heap::{
         GcError, GcSlot,
         error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
@@ -67,7 +67,7 @@ impl Execution<'_> {
             .try_reserve_exact(count)
             .map_err(|_| GcError::AllocationFailure)?;
         for &frame in stack.iter().rev().take(count) {
-            let image = self.frame_image(frame);
+            let image = self.frame_lease(frame);
             let body = self.body(frame);
             let pc = frame.word_pc();
             let source = capture_source(image, body.origin(pc));
@@ -87,7 +87,7 @@ impl Execution<'_> {
     }
 }
 
-pub(super) fn capture_source(image: &ProgramImage, origin: Option<&Origin>) -> Option<ErrorSource> {
+pub(super) fn capture_source(image: &CodeLease, origin: Option<&Origin>) -> Option<ErrorSource> {
     let Some(Origin::Source { file, span }) = origin else {
         return None;
     };

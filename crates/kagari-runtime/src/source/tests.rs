@@ -27,10 +27,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{
-        program::{lower_program_to_mir, lower_program_to_mir_with_demands},
-        source_package::build_source_package,
-    },
+    source::{program::lower_program_with_demands, source_package::build_source_package},
 };
 use kagari_exec::source::ExecutableOrigin;
 use kagari_sema::db::SemanticDb;
@@ -61,14 +58,13 @@ fn compiled_in(
     let mir = match baseline {
         Some(baseline) => {
             let demands = baseline.retained_demands();
-            lower_program_to_mir_with_demands(
+            lower_program_with_demands(
                 &admitted,
                 &Default::default(),
-                demands.metadata(),
-                demands.implementation_headers(),
+                Some((demands.metadata(), demands.implementation_headers())),
             )
         }
-        None => lower_program_to_mir(&admitted, &Default::default()),
+        None => lower_program_with_demands(&admitted, &Default::default(), None),
     }
     .unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();

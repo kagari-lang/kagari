@@ -6,7 +6,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::native_import::binding_id;
 use kagari_sema::db::SemanticDb;
@@ -28,7 +28,7 @@ fn packaged_result_preserves_only_propagated_origins() {
     let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &cancel).unwrap();
     let decoded = round_trip_bytecode(bytecode.into_unverified());
     let program = &decoded;

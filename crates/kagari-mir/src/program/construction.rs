@@ -12,6 +12,7 @@ use kagari_exec::{
     },
     decode_limits::MAX_TABLE_RECORDS,
     exec_types::{InterfaceTableApplication, PublicItem},
+    updates::demands::NativeClosure,
 };
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
 use std::{fmt, sync::Arc};
@@ -23,6 +24,7 @@ pub(super) struct UpdateCoverage {
     pub methods: Arc<Vec<ConstructionMethod>>,
     pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
+    pub natives: Vec<NativeClosure<'static>>,
 }
 
 impl fmt::Debug for UpdateCoverage {
@@ -31,6 +33,7 @@ impl fmt::Debug for UpdateCoverage {
             .field("method_count", &self.methods.len())
             .field("constructions", &self.constructions)
             .field("layouts", &self.layouts)
+            .field("native_count", &self.natives.len())
             .finish()
     }
 }
@@ -103,6 +106,7 @@ pub fn function_construction(
 
 fn collect(
     modules: &[&MirModule],
+    natives: &[NativeClosure<'_>],
     cancel: &CancellationToken,
 ) -> Result<(Vec<ConstructionBody>, Vec<ConstructionMethod>), TypeTransformError> {
     let mut bodies = Vec::new();
@@ -112,13 +116,9 @@ fn collect(
             bodies.push(function_construction(function, &module.functions, cancel)?);
         }
     }
-    for import in modules
-        .iter()
-        .flat_map(|module| module.native_applications())
-    {
-        if !bodies.iter().any(|body| body.identity == import.instance)
-            && let Some(body) = native_construction(import)
-        {
+    for native in natives {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if let Some(body) = native_construction(&native.import) {
             bodies.push(body);
         }
     }
@@ -133,7 +133,18 @@ pub(super) fn verify_closed_interfaces(
     modules: &[&MirModule],
     cancel: &CancellationToken,
 ) -> Result<UpdateCoverage, TypeTransformError> {
-    let (bodies, methods) = collect(modules, cancel)?;
+    let mut natives = Vec::new();
+    for module in modules {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        for import in module.native_applications() {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            natives.push(NativeClosure::owned(
+                module.identity.clone(),
+                import.clone(),
+            ));
+        }
+    }
+    let (bodies, methods) = collect(modules, &natives, cancel)?;
     for demand in closed_constructions(&bodies, &methods, MAX_TABLE_RECORDS, cancel)? {
         let Some((owner, _)) = modules.iter().find_map(|module| {
             module.abi.public_items.iter().find_map(|item| match item {
@@ -185,5 +196,6 @@ pub(super) fn verify_closed_interfaces(
         methods: Arc::new(methods),
         constructions,
         layouts,
+        natives,
     })
 }

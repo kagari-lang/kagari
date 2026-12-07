@@ -3,14 +3,12 @@ use crate::bytecode::compact_emit::{EmitError, check_cancel, check_limit};
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::compact::program::{CompactTarget, CompactVTable};
 use kagari_exec::{
-    call_contracts::interface::InterfaceCallContract,
     declarations::callable::CallableImplementation,
     decode_limits::MAX_NESTED_RECORDS,
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
         trait_contract,
     },
-    updates::CallRequirement,
 };
 use kagari_mir::verify::VerifiedMirModule;
 use kagari_types::{
@@ -29,28 +27,6 @@ impl Links<'_> {
         self.vtables[module]
             .iter()
             .position(|entry| &entry.application == app)
-    }
-
-    pub(in crate::bytecode::compact_emit) fn interface_call_index(
-        &self,
-        body: &ConcreteFunctionIdentity,
-        call: &InterfaceCallContract,
-        cancel: &CancellationToken,
-    ) -> Result<Option<usize>, EmitError> {
-        for (index, edge) in self
-            .body_calls
-            .get(body)
-            .copied()
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            check_cancel(cancel)?;
-            if matches!(edge, CallRequirement::Interface(contract) if contract.as_ref() == call) {
-                return Ok(Some(index));
-            }
-        }
-        Ok(None)
     }
 
     pub(super) fn project_vtables(

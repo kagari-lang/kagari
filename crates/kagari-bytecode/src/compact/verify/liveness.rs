@@ -1,6 +1,6 @@
 use super::{
     Budget, ParkLiveness, VerifyError, charge,
-    flow::{Flow, Step, Window},
+    flow::{Cfg, Step, Window},
     origins::Watches,
 };
 use crate::compact::word::DecodedInstruction;
@@ -20,7 +20,7 @@ pub(super) fn derive(
     ref_count: usize,
     decoded: &[DecodedInstruction],
     steps: &[Step],
-    flow: &Flow,
+    flow: &Cfg,
     watches: &Watches,
     budget: &mut Budget<'_>,
 ) -> Result<Box<[ParkLiveness]>, VerifyError> {

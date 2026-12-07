@@ -4,7 +4,7 @@ use crate::tests::{
     common::{compilation, source_free_bytecode},
 };
 use crate::{
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
     tests::bytecode::*,
 };
 use kagari_base::{
@@ -85,7 +85,7 @@ fn explicit_iterable_uses_ordinary_calls_and_exact_parent_links() {
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_core_image_source(&checked, &[], &cancel).unwrap();
 
-    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let bytecode = source_free_bytecode(&mir, &cancel);
     let program = bytecode.program();
     let root = &program.modules[program.root.index()];
@@ -667,7 +667,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
     let checked = snapshot
         .check_program(root.unwrap(), &Default::default())
         .unwrap();
-    let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
     let mut forged = ir.clone().into_unverified();
     let root_ir = forged
         .modules

@@ -1,73 +1,147 @@
-//! Native applications can have several exact, module-owned witness environments.
+//! Exact native call evidence and application-only dependencies use different keys.
 use crate::{
     exec_types::ConcreteFunctionIdentity,
+    native_import::{NativeImport, foundation::FoundationNative},
     updates::{
-        demands::Walker,
+        NativeWitness,
+        demands::{NativeClosure, Walker, requests::Request},
         limits::{Budget, UpdateError},
+        wire::shape::LeafShape,
     },
 };
-use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_types::callable::Signature;
+use std::{collections::HashMap, mem};
 
-impl Walker<'_> {
-    /// Return every checked importing environment, never an arbitrary representative.
-    /// Generated adapter placement is not part of the native application's identity,
-    /// but remains part of each exact witness and its executable coverage demand.
-    pub(super) fn find_natives(
-        &mut self,
-        instance: &ConcreteFunctionIdentity,
-        binding: Option<&DefinitionId>,
+pub(super) struct NativeIndex<'a> {
+    exact: HashMap<&'a ModuleIdentity, HashMap<&'a NativeImport, Vec<usize>>>,
+    applications: HashMap<&'a ConcreteFunctionIdentity, Application>,
+}
+
+struct Application {
+    first: usize,
+    pending: Vec<usize>,
+}
+
+impl<'a> NativeIndex<'a> {
+    pub(super) fn new(
+        natives: &'a [NativeClosure<'_>],
         budget: &mut Budget<'_>,
-    ) -> Result<Vec<usize>, UpdateError> {
-        budget.key(instance)?;
-        let mut found: Vec<usize> = Vec::new();
-        for &index in self.native_indices.get(instance).into_iter().flatten() {
+    ) -> Result<Self, UpdateError> {
+        let mut index = Self {
+            exact: HashMap::new(),
+            applications: HashMap::new(),
+        };
+        for (position, native) in natives.iter().enumerate() {
             budget.visit()?;
-            let native = &self.coverage.natives[index];
-            if binding.is_some_and(|id| &native.import.binding != id) {
-                return Err(UpdateError::InvalidEvidence);
-            }
-            if !self.native_validated.contains(&index) {
-                let declaration = self
-                    .catalog
-                    .native_declaration(instance.declaration.clone())
-                    .ok_or_else(|| UpdateError::MissingNative(instance.clone()))?;
-                if !native
-                    .import
-                    .matches_declaration(declaration, self.catalog, budget.cancel)?
-                {
-                    return Err(UpdateError::InvalidEvidence);
-                }
-                self.native_validated.insert(index);
-            }
-            if let Some(previous) = found.first() {
-                let previous = self.coverage.natives[*previous].import;
-                // Calling convention and entry contract must agree. Only selected
-                // callable/result witnesses and trusted callback closures may differ.
-                if previous.binding != native.import.binding
-                    || previous.signature != native.import.signature
-                    || previous.requirements != native.import.requirements
-                    || previous.receiver_access != native.import.receiver_access
-                {
-                    return Err(UpdateError::InvalidEvidence);
-                }
+            let import = native.import.as_ref();
+            import.check_leaf(budget)?;
+            let exact = index
+                .exact
+                .entry(native.importer.as_ref())
+                .or_default()
+                .entry(import)
+                .or_default();
+            // Distinct trusted closures may carry additional callbacks even for the same import.
+            if !exact.is_empty() && native.callbacks.is_none() {
+                continue;
             }
             budget.records(1)?;
-            found.push(index);
+            exact.push(position);
+            index
+                .applications
+                .entry(&import.instance)
+                .or_insert_with(|| Application {
+                    first: position,
+                    pending: Vec::new(),
+                })
+                .pending
+                .push(position);
         }
-        Ok(found)
+        Ok(index)
     }
+}
 
-    pub(super) fn native(
+impl Walker<'_> {
+    pub(super) fn native_witness(
         &mut self,
-        index: usize,
+        witness: &NativeWitness,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
+        witness.import.check_leaf(budget)?;
+        let Some(matches) = self
+            .natives
+            .exact
+            .get_mut(&witness.importer)
+            .and_then(|imports| imports.get_mut(&witness.import))
+        else {
+            if !self.requests.is_collecting()
+                && self
+                    .natives
+                    .applications
+                    .contains_key(&witness.import.instance)
+            {
+                return Err(UpdateError::InvalidEvidence);
+            }
+            return self
+                .requests
+                .missing(Request::NativeWitness(Box::new(witness.clone())), budget);
+        };
+        // Keep the key for repeated edges, but only traverse its closures once.
+        for index in mem::take(matches) {
+            self.native(index, budget)?;
+        }
+        Ok(())
+    }
+
+    /// Application-only edges can enter every checked witness environment. They
+    /// carry no importer or selected witnesses, but may require a particular ABI.
+    pub(super) fn native_application(
+        &mut self,
+        instance: &ConcreteFunctionIdentity,
+        contract: Option<(&DefinitionId, &Signature)>,
+        budget: &mut Budget<'_>,
+    ) -> Result<bool, UpdateError> {
+        budget.key(instance)?;
+        let Some(application) = self.natives.applications.get_mut(instance) else {
+            return Ok(false);
+        };
+        let first = &self.coverage.natives[application.first].import;
+        if contract.is_some_and(|(binding, signature)| {
+            &first.binding != binding || &first.signature != signature
+        }) {
+            return Err(UpdateError::InvalidEvidence);
+        }
+        for index in mem::take(&mut application.pending) {
+            budget.visit()?;
+            let import = &self.coverage.natives[index].import;
+            if first.binding != import.binding
+                || first.signature != import.signature
+                || first.requirements != import.requirements
+                || first.receiver_access != import.receiver_access
+            {
+                return Err(UpdateError::InvalidEvidence);
+            }
+            self.native(index, budget)?;
+        }
+        Ok(true)
+    }
+
+    fn native(&mut self, index: usize, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
         let native = &self.coverage.natives[index];
-        let import = native.import;
+        let import = native.import.as_ref();
         budget.application(&import.instance)?;
-        // Distinct imports of the same application can carry different selected callbacks.
         if !self.native_seen.insert(index) {
             return Ok(());
+        }
+        let declaration = self
+            .catalog
+            .native_declaration(import.instance.declaration.clone())
+            .ok_or_else(|| UpdateError::MissingNative(import.instance.clone()))?;
+        if !FoundationNative::import_allowed(import, &native.importer)
+            || !import.matches_declaration(declaration, self.catalog, budget.cancel)?
+        {
+            return Err(UpdateError::InvalidEvidence);
         }
         if let Some(callbacks) = native.callbacks {
             for callback in callbacks {

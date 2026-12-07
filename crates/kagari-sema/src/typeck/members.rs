@@ -59,7 +59,7 @@ pub fn interfaces(
             let Some(interface) = kind.intrinsic_view(aggregates, ty) else {
                 continue;
             };
-            if traits::intrinsic_holds(kind, ty, Some(aggregates), assumptions)
+            if traits::intrinsic_holds(kind, ty, Some(aggregates), assumptions, cancel)
                 && !implemented.iter().any(|available| {
                     available.declaration == interface.declaration
                         && available.arguments == interface.arguments

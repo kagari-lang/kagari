@@ -6,7 +6,7 @@ use crate::{
         admission::CheckedCompilation,
         lower::{MirLoweringError, instances::MirLoweringOptions},
         program::{
-            SourceProgramError, lower_program_to_mir, scheduler::Scheduler,
+            SourceProgramError, lower_program_with_demands, scheduler::Scheduler,
             update_requests::RequestQueue,
         },
     },
@@ -19,13 +19,13 @@ use kagari_types::{
 
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
+use kagari_core_source::{CORE_PACKAGE_ID, add_foundation, packaged_modules};
 use kagari_exec::{
     exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
-    updates::DemandRequests,
+    updates::{CallRequirement, DemandRequests, demands::publication_demands, limits::Budget},
 };
 use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
@@ -40,6 +40,139 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
         .bind_module(&path, ModuleIdentity::new("pkg", [name]).unwrap())
         .unwrap();
     sources.set(&path, text.into(), SourceLayer::Base).unwrap()
+}
+
+#[test]
+fn removed_iterator_reductions_retain_native_witnesses_in_the_original_importer() {
+    const ACTIVE: &str =
+        include_str!("../../../../tests/fixtures/updates/retained-native-active.kgr");
+    const IDLE: &str = include_str!("../../../../tests/fixtures/updates/retained-native-idle.kgr");
+    let checked = |first, second| {
+        let mut sources = SourceDatabase::default();
+        insert(&mut sources, "first", first);
+        insert(&mut sources, "second", second);
+        let root = insert(
+            &mut sources,
+            "root",
+            include_str!("../../../../tests/fixtures/updates/retained-native-root.kgr"),
+        );
+        let snapshot = sources.snapshot();
+        let mut assembly = snapshot.assembly();
+        add_foundation(&mut assembly);
+        let snapshot = assembly.finish(&Default::default()).unwrap();
+        SemanticDb::default()
+            .snapshot(snapshot, &Default::default())
+            .unwrap()
+            .check_program(root, &Default::default())
+            .unwrap()
+    };
+    let options = MirLoweringOptions::default();
+    let cancel = &options.cancel;
+    // `from_program` uses separately verified native declarations from the
+    // bundled Core image; the importer has no Native declaration of its own.
+    let live = checked(ACTIVE, IDLE);
+    let live = lower_program_with_demands(
+        &CheckedCompilation::from_program(&live, cancel).unwrap(),
+        &options,
+        None,
+    )
+    .unwrap();
+    let headers = live
+        .modules()
+        .iter()
+        .flat_map(|module| module.abi.named_declarations.iter().cloned())
+        .collect::<Vec<_>>();
+    let bytes = KbcArtifact::from_verified(
+        lower_program_to_bytecode(&live, cancel).unwrap(),
+        Default::default(),
+        cancel,
+    )
+    .unwrap()
+    .to_bytes()
+    .unwrap();
+    let live = KbcArtifact::from_bytes(&bytes)
+        .unwrap()
+        .into_verified(&Default::default(), cancel)
+        .unwrap()
+        .into_bytecode();
+    let retained = publication_demands(
+        &live.program().update_evidence,
+        &mut Budget::new(Default::default(), cancel).unwrap(),
+    )
+    .unwrap();
+    let required = retained
+        .bodies
+        .iter()
+        .filter(|body| body.origin.module().path_eq(&["first"]))
+        .flat_map(|body| &body.calls)
+        .filter_map(|edge| match edge {
+            CallRequirement::Native(witness) => Some(witness.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(required.len(), 2);
+    for witness in &required {
+        assert!(witness.importer.path_eq(&["first"]));
+        assert_ne!(witness.import.instance.module(), &witness.importer);
+        assert!(
+            witness
+                .import
+                .callables
+                .iter()
+                .any(|call| call.instance.generated.is_some()
+                    && call.instance.module() == &witness.importer),
+            "{:?}",
+            witness.import.callables
+        );
+    }
+
+    for peer_calls in [false, true] {
+        let next = checked(IDLE, if peer_calls { ACTIVE } else { IDLE });
+        let next = CheckedCompilation::from_program(&next, cancel).unwrap();
+        let candidate =
+            lower_program_with_demands(&next, &options, Some((&retained, &headers))).unwrap();
+        let importer = candidate
+            .modules()
+            .iter()
+            .find(|module| module.identity.path_eq(&["first"]))
+            .unwrap();
+        assert!(
+            candidate
+                .update_evidence()
+                .bodies
+                .iter()
+                .filter(|body| body.requirement.origin.module() == &importer.identity)
+                .all(|body| !body
+                    .requirement
+                    .calls
+                    .iter()
+                    .any(|edge| matches!(edge, CallRequirement::Native(_))))
+        );
+        for witness in &required {
+            assert!(importer.native_targets.contains(&witness.import));
+            let coverage = candidate.update_coverage();
+            let matching = coverage
+                .natives
+                .iter()
+                .filter(|native| native.import.instance == witness.import.instance)
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1 + usize::from(peer_calls));
+            assert!(
+                matching
+                    .iter()
+                    .any(|native| native.importer.as_ref() == &witness.importer
+                        && native.import.as_ref() == &witness.import)
+            );
+            if peer_calls {
+                assert!(
+                    matching
+                        .iter()
+                        .any(|native| native.importer.path_eq(&["second"])
+                            && native.import.as_ref() != &witness.import)
+                );
+            }
+        }
+    }
 }
 
 fn concrete_tuple_bridge() -> CheckedProgram {
@@ -88,7 +221,7 @@ fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
     let input =
         CheckedCompilation::from_core_image_source(&checked, &[], &Default::default()).unwrap();
     let cancel = &Default::default();
-    let program = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let bytecode = lower_program_to_bytecode(&program, cancel).unwrap();
     let bytes = KbcArtifact::from_verified(bytecode, Default::default(), cancel)
         .unwrap()

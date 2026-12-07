@@ -7,6 +7,7 @@ use crate::{
     resource::ResourceState,
 };
 
+use kagari_base::cancellation::CancellationToken;
 use std::{
     cell::Cell,
     marker::PhantomData,
@@ -211,11 +212,23 @@ impl PublicationGuard<'_> {
         program_name: Option<String>,
         program: VerifiedProgram,
     ) -> Result<StagedReload, ReloadValidationError> {
+        let cancel = self.runtime.execution_options().cancellation;
+        self.stage_with_cancellation(program_name, program, &cancel)
+    }
+
+    pub(super) fn stage_with_cancellation(
+        &mut self,
+        program_name: Option<String>,
+        program: VerifiedProgram,
+        cancel: &CancellationToken,
+    ) -> Result<StagedReload, ReloadValidationError> {
         self.permit
             .recheck(self.runtime)
             .map_err(ReloadValidationError::Runtime)?;
-        self.runtime
-            .stage_reload_verified_program(&self.permit.target, program_name, program)
+        let candidate =
+            self.runtime
+                .prepare_reload(&self.permit.target, program_name, program, cancel)?;
+        self.runtime.stage_prepared_reload(candidate)
     }
 
     /// Publish a staged candidate, including one prepared before admission.

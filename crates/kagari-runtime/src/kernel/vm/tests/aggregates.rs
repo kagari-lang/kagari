@@ -7,7 +7,7 @@ use crate::kernel::code::LinkError;
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap,
-    Limits, Opcode, Operands, ProgramImage, Scratch, SharedProgram, Ty, Value,
+    Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty, Value,
     VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft, emit,
     parameter, verify, wire_draft,
 };
@@ -44,22 +44,22 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         .unwrap()
         .identity
         .clone();
-    let image = ProgramImage::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
     let scratch = vm.dedicated.as_deref_mut().unwrap();
     let mut consumed = None;
     let mut collected_with_staging = false;
     let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
-        let body = image.function(frame.function).unwrap();
+        let body = image.image.code.body(frame.body).unwrap();
         let ref_out = frame.ref_base as usize + body.total_refs;
         let scalar_out = frame.scalar_base as usize + body.total_scalars;
         if let Some(function) = consumed.take() {
-            assert_eq!(frame.function, function);
+            assert_eq!(frame.body, function);
             assert!(scratch.refs[ref_out..].iter().all(|slot| slot.is_null()));
             assert!(scratch.scalars[scalar_out..].iter().all(|bits| *bits == 0));
         }
         if matches!(op, Opcode::MakeStruct | Opcode::MakeEnum) {
-            consumed = Some(frame.function);
+            consumed = Some(frame.body);
         }
         if op == Opcode::MakeEnum {
             assert!(scratch.refs[ref_out..].iter().any(|slot| !slot.is_null()));
@@ -70,7 +70,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         }
     };
     let mut execution = Execution {
-        image: &image,
+        image: &image.image,
         scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -79,7 +79,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         before_instruction: Some(&mut observe),
     };
     assert!(matches!(
-        execution.run(image.entry().unwrap(), &[]).unwrap(),
+        execution.run(image.image.entry().unwrap(), &[]).unwrap(),
         Value::Scalar(14_325)
     ));
     drop(execution);
@@ -137,6 +137,7 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     // The emitter currently uses TestEnumVariant, not EnumTag. The manually
     // added probe has no authored declaration, so verify this edited artifact
     // with synthetic origins rather than an inapplicable source manifest.
+    edited.source_manifest = None;
     edited.update_evidence.source_manifest = None;
     for body in &mut edited.functions {
         for entry in &mut body.debug.origins {
@@ -161,8 +162,8 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     );
     emit(probe, Opcode::ReturnScalar, Operands::A { a: 0 });
 
-    let image = ProgramImage::link(verify(edited), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let image = StagedProgram::link(verify(edited), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
     let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!("expected Data packet");
     };
@@ -201,7 +202,7 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     let read = wire_body(&product, "read");
     let make = product.function(make).unwrap().identity.clone();
     let read = product.function(read).unwrap().identity.clone();
-    let before = ProgramImage::link(product, &cancel).unwrap();
+    let before = StagedProgram::link(product, &cancel).unwrap();
     let make = before.bind_named(&make).unwrap();
     let read = before.bind_named(&read).unwrap();
     let shared = Arc::new(SharedProgram::new(before.clone()));
@@ -259,7 +260,25 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     assert_ne!(changed, source);
     assert!(
         matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &changed, &cancel))),
-        Err(LinkError::IncompatibleAggregateLayout(declaration)) if declaration.name() == Some("Pair"))
+        Err(LinkError::IncompatibleDeclaration(declaration)) if declaration.name() == Some("Pair"))
     );
-    assert_eq!(shared.snapshot().image_id(), next.image_id());
+    assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+}
+
+#[test]
+fn keeping_a_generic_declaration_does_not_replace_its_lost_closed_layout() {
+    let cancel = CancellationToken::default();
+    const URI: &str = "compact-kernel-aggregates.kgr";
+    let source = AGGREGATES.replace(
+        "read(make(0))",
+        "val extra: Leaf<u64> = Leaf { value: 9 };\n    val copy = extra.value;\n    read(make(0))",
+    );
+    let before = StagedProgram::link(compile_as(URI, &source), &cancel).unwrap();
+    let error = before
+        .prepare_successor(&cancel, |_| Ok(compile_draft(URI, AGGREGATES, &cancel)))
+        .unwrap_err();
+    assert!(
+        matches!(&error, LinkError::IncompatibleAggregateLayout(id) if id.name() == Some("Leaf")),
+        "{error:?}"
+    );
 }

@@ -834,6 +834,48 @@ fn static_trait_method_checks_bounds_and_forwards_generic_arguments() {
 }
 
 #[test]
+fn dynamic_interface_with_closed_projection_types_the_boxed_call() {
+    let source = SourceFile::new(
+        "closed-interface-projection.kgr",
+        include_str!("../../../tests/fixtures/typeck/traits/closed-interface-projection.kgr"),
+    );
+    let analysis = analyze_with_standard(&source).unwrap();
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let facts = analysis.facts();
+    let module = &facts.lowered.module;
+    let run = module
+        .headers
+        .functions
+        .iter()
+        .find(|function| function.name == "run")
+        .unwrap();
+    let tail = module
+        .block(module.function_body(run.id).unwrap())
+        .tail_expr()
+        .unwrap();
+    let calls = &facts.typed.type_table;
+    assert_eq!(calls.expr_type(tail), Some(Ty::builtin(BuiltinType::I16)));
+    assert!(matches!(
+        calls.call_resolution(tail).unwrap().target,
+        CallTarget::TraitMethod { .. }
+    ));
+    let selected = module
+        .nodes
+        .expressions()
+        .find_map(|(id, _)| calls.interface_coercion(id))
+        .unwrap();
+    assert_eq!(
+        selected.interface_type.arguments,
+        [Ty::builtin(BuiltinType::I32)]
+    );
+    assert!(analysis.into_codegen().is_ok());
+}
+
+#[test]
 fn dynamic_trait_eligibility_checks_the_whole_applied_surface() {
     for (declaration, application, rejection) in [
         ("trait View { fn read(self) -> i32; }", "View", None),

@@ -4,7 +4,7 @@ use kagari_bytecode::compact::word::{decode_at, encode};
 
 use super::{
     Argument, CancellationToken, CompactProgram, Fault, Limits, LinkError, Opcode, Operands,
-    ProgramImage, SharedProgram, TypedRoot, Value, Vm, compile_as, compile_draft, function,
+    SharedProgram, StagedProgram, TypedRoot, Value, Vm, compile_as, compile_draft, function,
     wire_draft,
 };
 
@@ -71,7 +71,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         "make_other",
     ]
     .map(|name| function(&product, name).1);
-    let before = ProgramImage::link(product, &cancel).unwrap();
+    let before = StagedProgram::link(product, &cancel).unwrap();
     let [make, counter, invoke, bind, invoke_bound, make_other] =
         entries.map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before.clone()));
@@ -103,7 +103,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         panic!("replaced second method was accepted");
     };
     assert!(
-        matches!(error, LinkError::IncompatibleInterface { .. }),
+        matches!(&error, LinkError::IncompatibleDeclaration(id) if id.name() == Some("snapshot")),
         "{error:?}"
     );
 
@@ -122,7 +122,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
         })
         .unwrap();
     shared.publish(current).unwrap();
-    let old = Arc::downgrade(&before);
+    let old = Arc::downgrade(&before.image.code);
     drop(before);
     // SAFETY: the rooted box is live, so its receiver is allocated before marking.
     let receiver = unsafe {
@@ -178,7 +178,9 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     };
     assert!(matches!(error.fault, Fault::InvalidInterface));
     assert_eq!(
-        error.location.unwrap().function,
-        vm.active.resolve_named(&invoke).unwrap()
+        error.location.unwrap().body,
+        vm.active
+            .body_index(vm.active.resolve_named(&invoke).unwrap())
+            .unwrap()
     );
 }

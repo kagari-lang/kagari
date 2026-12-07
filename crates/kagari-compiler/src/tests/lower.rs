@@ -7,7 +7,7 @@ use crate::{
             MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
             optimize_module,
         },
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
     tests::common,
 };
@@ -927,7 +927,7 @@ fn main() -> u64 {
 }
 "#,
     );
-    let program = lower_program_to_mir(&compilation(&analyzed), &Default::default()).unwrap();
+    let program = lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
     let ir = program
         .modules()
         .iter()
@@ -980,7 +980,8 @@ fn main() -> () {
 }
 "#,
     );
-    let program = lower_program_to_mir(&compilation(&analyzed), &Default::default()).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
     let ir = program
         .modules()
         .iter()

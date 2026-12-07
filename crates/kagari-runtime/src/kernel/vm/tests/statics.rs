@@ -9,7 +9,7 @@ use crate::kernel::{
 
 use super::{
     CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Limits,
-    Opcode, ProgramImage, Scratch, SharedProgram, Value, Vm, assert_idle, compile_as,
+    Opcode, Scratch, SharedProgram, StagedProgram, Value, Vm, assert_idle, compile_as,
     compile_draft,
 };
 
@@ -64,7 +64,7 @@ fn observed(
 fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed() {
     let cancel = CancellationToken::default();
     let (initial, _) = RELOAD.split_once("// Introduced in B.").unwrap();
-    let a = ProgramImage::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
+    let a = StagedProgram::link(compile_as(RELOAD_URI, initial), &cancel).unwrap();
     for (replacement, succeeds) in [("30", true), ("2147483647", false)] {
         let shared = Arc::new(SharedProgram::new(a.clone()));
         let mut identities = None;
@@ -77,9 +77,11 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
             .unwrap();
         let [read_identity, seed_identity] = identities.unwrap();
         let read = b.bind_named(&read_identity).unwrap();
-        let b_id = b.image_id();
-        let initializer = b.static_bindings()[0].initializer;
-        let old = Arc::downgrade(&b);
+        let b_id = b.image.image_id();
+        let initializer = b.image.static_bindings()[0].initializer;
+        let old = Arc::downgrade(&b.image.code);
+        let old_view = Arc::downgrade(&b.image);
+        let old_reload = b.reload_watch();
         let mut vm = Vm::actor(shared.clone(), Limits::default());
         // In one case also exercise releasing the oldest subscriber by drop.
         let lagging = succeeds.then(|| Vm::actor(shared.clone(), Limits::default()));
@@ -88,15 +90,23 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
         let c = shared
             .prepare(&cancel, |_| Ok(compile_draft(RELOAD_URI, &source, &cancel)))
             .unwrap();
-        let read_slot = c.function_ref(&read_identity).unwrap();
-        let seed_slot = c.function_ref(&seed_identity).unwrap();
-        let c_id = c.image_id();
+        let read_slot = c
+            .image
+            .body_index(c.function_ref(&read_identity).unwrap())
+            .unwrap();
+        let seed_slot = c
+            .image
+            .body_index(c.function_ref(&seed_identity).unwrap())
+            .unwrap();
+        let c_id = c.image.image_id();
         shared.publish(c).unwrap();
         drop(b);
         assert!(
             old.upgrade().is_some(),
             "a lagging subscriber needs B's introduction"
         );
+        assert!(old_view.upgrade().is_none());
+        assert!(old_reload.upgrade().is_none());
         vm.adopt().unwrap();
         assert_eq!(vm.active.image_id(), c_id);
         drop(lagging);
@@ -105,16 +115,16 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
         let mut additions = 0;
         let mut helpers = 0;
         let result = observed(&mut vm, &read, &cancel, |_heap, scratch, frame, op| {
-            if frame.function == seed_slot && op == Opcode::ReturnScalar {
+            if frame.body == seed_slot && op == Opcode::ReturnScalar {
                 assert_eq!(frame.image, 0, "ordinary helper selects C");
                 helpers += 1;
             }
-            if frame.function == initializer && matches!(op, Opcode::AddI32 | Opcode::AddI32Imm) {
+            if frame.body == initializer && matches!(op, Opcode::AddI32 | Opcode::AddI32Imm) {
                 assert_ne!(frame.image, 0);
                 assert_eq!(scratch.images[frame.image as usize - 1].image_id(), b_id);
                 additions += 1;
             }
-            if frame.function == read_slot && op == Opcode::LoadStaticRef {
+            if frame.body == read_slot && op == Opcode::LoadStaticRef {
                 reads += 1;
             }
         });
@@ -137,7 +147,7 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
             };
             assert!(matches!(error.fault, Fault::Overflow));
             let location = error.location.unwrap();
-            assert_eq!((location.image_id, location.function), (b_id, initializer));
+            assert_eq!((location.image_id, location.body), (b_id, initializer));
             let source = location.source.as_ref().unwrap();
             assert_eq!(
                 &RELOAD[source.span.start as usize..source.span.end as usize],
@@ -157,7 +167,7 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
 #[test]
 fn reload_rejects_direct_initializer_or_storage_contract_changes() {
     let cancel = CancellationToken::default();
-    let b = ProgramImage::link(compile_as(RELOAD_URI, RELOAD), &cancel).unwrap();
+    let b = StagedProgram::link(compile_as(RELOAD_URI, RELOAD), &cancel).unwrap();
     let changed_recipe = RELOAD.replace("seed() + 1", "seed() + 2");
     assert!(
         matches!(b.prepare_successor(&cancel, |_| Ok(compile_draft(RELOAD_URI, &changed_recipe, &cancel))),
@@ -176,10 +186,10 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let cancel = CancellationToken::default();
     let product = compile_as(RELOAD_URI, RELOAD);
     let read = identity(product.program(), "read_count");
-    let image = ProgramImage::link(product, &cancel).unwrap();
+    let image = StagedProgram::link(product, &cancel).unwrap();
     let read = image.bind_named(&read).unwrap();
     let mut vm = Vm::dedicated(
-        image.clone(),
+        image.image.clone(),
         Limits {
             frames: 1,
             ..Limits::default()
@@ -220,10 +230,10 @@ fn static_stores_preserve_evaluated_effects_and_reference_roots_and_cycles_stay_
     let product = compile_as("compact-kernel-static-state.kgr", STATE);
     let functions = ["update", "effects", "increment_saved", "read_saved", "left"]
         .map(|name| identity(product.program(), name));
-    let image = ProgramImage::link(product, &cancel).unwrap();
+    let image = StagedProgram::link(product, &cancel).unwrap();
     let [update, effects, increment, saved, cycle] =
         functions.map(|id| image.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, Limits::default());
     assert_eq!(scalar(&mut vm, &update), 7);
     assert_eq!(scalar(&mut vm, &effects), 11);
     assert_eq!(scalar(&mut vm, &update), 9);

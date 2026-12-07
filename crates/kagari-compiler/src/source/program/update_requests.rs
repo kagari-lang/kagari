@@ -22,11 +22,11 @@ use kagari_exec::{
         proofs::{ProofCatalog, implementation::Implementation},
     },
     layout::EnumLayout,
-    updates::{DemandEnvelope, DemandRequests},
+    updates::{DemandEnvelope, DemandRequests, NativeWitness},
 };
 
 use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Borrow candidate proof facts only; historical declarations are not proof authority.
 pub(super) fn proof_catalog<'a>(
@@ -75,6 +75,10 @@ pub(super) fn import_retained(
     candidate: &[NamedDeclaration],
     cancel: &CancellationToken,
 ) -> Result<DemandEnvelope, DefinitionReferenceError> {
+    check_cancel(cancel)?;
+    if retained.is_empty() {
+        return Ok(DemandEnvelope::default());
+    }
     let mut correspondence = DeclarationCorrespondence::new();
     let current = correspondence.import(&candidate.to_vec(), candidate.iter().cloned(), cancel)?;
     let old = correspondence.import(retained, headers.iter().cloned(), cancel)?;
@@ -133,12 +137,14 @@ pub(super) struct RequestQueue {
 #[derive(Default)]
 struct ModuleRequests {
     requests: DemandRequests,
+    native_witnesses: HashSet<NativeWitness>,
     delivered: RequestCursor,
 }
 
 #[derive(Default)]
 struct RequestCursor {
     functions: usize,
+    native_witnesses: usize,
     constructions: usize,
     layouts: usize,
 }
@@ -147,6 +153,7 @@ impl RequestCursor {
     fn at(requests: &DemandRequests) -> Self {
         Self {
             functions: requests.functions.len(),
+            native_witnesses: requests.native_witnesses.len(),
             constructions: requests.constructions.len(),
             layouts: requests.layouts.len(),
         }
@@ -154,6 +161,7 @@ impl RequestCursor {
 
     fn has_pending(&self, requests: &DemandRequests) -> bool {
         self.functions < requests.functions.len()
+            || self.native_witnesses < requests.native_witnesses.len()
             || self.constructions < requests.constructions.len()
             || self.layouts < requests.layouts.len()
     }
@@ -190,6 +198,7 @@ impl RequestQueue {
         let cursor = &mut module.delivered;
         let delta = DemandRequests {
             functions: requests.functions[cursor.functions..].to_vec(),
+            native_witnesses: requests.native_witnesses[cursor.native_witnesses..].to_vec(),
             constructions: requests.constructions[cursor.constructions..].to_vec(),
             layouts: requests.layouts[cursor.layouts..].to_vec(),
         };
@@ -255,6 +264,14 @@ impl RequestQueue {
         for instance in batch.functions {
             check_cancel(cancel)?;
             changed |= self.function(instance)?;
+        }
+        for witness in batch.native_witnesses {
+            check_cancel(cancel)?;
+            let module = self.module_mut(&witness.importer)?;
+            if module.native_witnesses.insert(witness.clone()) {
+                module.requests.native_witnesses.push(witness);
+                changed = true;
+            }
         }
         for instance in batch.constructions {
             check_cancel(cancel)?;

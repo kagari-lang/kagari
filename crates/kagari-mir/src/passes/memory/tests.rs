@@ -7,7 +7,7 @@ use crate::{
         AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, StructFieldInit,
         Terminator,
     },
-    verify::verify_mir,
+    verify::{MirVerificationErrorKind, verify_mir},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -16,6 +16,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
+    contracts::ContractError,
     declarations::host::HostFieldRef,
     exec_types::ConcreteFunctionIdentity,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -325,7 +326,18 @@ fn struct_module() -> MirModule {
 
 #[test]
 fn elides_an_unmutated_struct_by_slot_without_dropping_an_earlier_checked_initializer() {
-    let (output, statistics) = transform(struct_module());
+    let mut input = struct_module();
+    input.functions[0].debug.statement_spans = vec![Span::new(3, 4)];
+    let (separate, _) = transform(input.clone());
+    let entry = &separate.functions[0].blocks[0];
+    assert!(matches!(entry.instructions[3], I::MakeStruct { .. }));
+    assert_eq!(entry.instruction_spans[3], Span::new(3, 4));
+    assert!(matches!(entry.instructions[4], I::Move { .. }));
+
+    let entry = &mut input.functions[0].blocks[0];
+    entry.instruction_spans[3] = entry.instruction_spans[4];
+    input.functions[0].debug.statement_spans[0] = Span::new(4, 5);
+    let (output, statistics) = transform(input);
     let entry = &output.functions[0].blocks[0];
     assert_eq!(entry.instructions.len(), 4);
     assert!(matches!(
@@ -347,7 +359,7 @@ fn elides_an_unmutated_struct_by_slot_without_dropping_an_earlier_checked_initia
 }
 
 #[test]
-fn keeps_a_struct_projection_with_a_different_layout_application() {
+fn rejects_a_struct_projection_with_a_different_layout_application() {
     let mut input = struct_module();
     let mut other = input.structures[0].clone();
     other.arguments[0] = Ty::builtin(BuiltinType::Bool);
@@ -357,17 +369,14 @@ fn keeps_a_struct_projection_with_a_different_layout_application() {
     };
     field.owner.arguments.clone_from(&other.arguments);
     input.structures.push(other);
-    // Local MIR verification admits both layout applications; they are not
-    // interchangeable at the runtime receiver check even if this field agrees.
-    let (output, statistics) = transform(input);
-    let entry = &output.functions[0].blocks[0];
-    assert!(matches!(entry.instructions[3], I::MakeStruct { .. }));
-    assert!(matches!(
-        entry.instructions[4],
-        I::ReadAggregateField { .. }
-    ));
-    assert_eq!(entry.instruction_spans[4], Span::new(4, 5));
-    assert_eq!(statistics.dead_operations_removed, 0);
+    let error = verify_mir(input, &CancellationToken::default()).unwrap_err();
+    assert_eq!(error.instruction, Some(4));
+    assert_eq!(
+        error.kind,
+        MirVerificationErrorKind::Contract(ContractError::InvalidOperation {
+            reason: "field base"
+        })
+    );
 }
 
 #[test]
@@ -537,7 +546,10 @@ fn enum_match_module() -> MirModule {
 
 #[test]
 fn elides_enum_with_a_payload_read_in_a_single_incoming_match_arm() {
-    let (module, statistics) = transform(enum_match_module());
+    let mut input = enum_match_module();
+    let entry = &mut input.functions[0].blocks[0];
+    entry.instruction_spans[2] = entry.instruction_spans[3];
+    let (module, statistics) = transform(input);
     let blocks = &module.functions[0].blocks;
     let entry = &blocks[0];
     assert_eq!(entry.instructions.len(), 3);

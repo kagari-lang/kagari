@@ -5,3 +5,9 @@ use core::fmt::Display;
 pub fn render(left: String, right: String) -> String {
     "«{left}|{right}|{left}»"
 }
+
+pub fn dead_display(value: String) {
+    if false {
+        value.display();
+    }
+}

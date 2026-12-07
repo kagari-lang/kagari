@@ -2,7 +2,7 @@ use super::*;
 use crate::tests::common::{compilation, program_ok};
 use crate::{
     bytecode::lower_program_to_bytecode,
-    source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
+    source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands},
 };
 use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
@@ -467,7 +467,7 @@ fn compile(checked: &CheckedProgram) -> VerifiedBytecodeProgram {
 
 fn compile_admitted(admitted: &CheckedCompilation<'_>) -> VerifiedBytecodeProgram {
     let options = MirLoweringOptions::default();
-    let mir = lower_program_to_mir(admitted, &options).unwrap();
+    let mir = lower_program_with_demands(admitted, &options, None).unwrap();
     lower_program_to_bytecode(&mir, &options.cancel).unwrap()
 }
 

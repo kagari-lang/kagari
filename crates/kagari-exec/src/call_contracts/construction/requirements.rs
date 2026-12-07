@@ -3,7 +3,7 @@ use crate::{
     call_contracts::{
         bounds::expanded_bounds,
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
-        interface::dynamic_interface_valid,
+        interface::linked_dynamic_interface_valid,
     },
     declarations::TraitDef,
     exec_types::proofs::ProofCatalog,
@@ -61,7 +61,12 @@ pub fn required_constructions(
                 .normalize(catalog, cancel)?;
                 // Closed associated projections must resolve before dynamic eligibility.
                 // Otherwise a methodless provider loses its capability at application.
-                if !dynamic_interface_valid(parameters, &required.interface, lookup, cancel)? {
+                if !linked_dynamic_interface_valid(
+                    parameters,
+                    &required.interface,
+                    catalog,
+                    cancel,
+                )? {
                     continue;
                 }
                 if !requirements.contains(&required) {

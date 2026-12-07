@@ -108,6 +108,7 @@ pub fn emit_with_level(
         modules,
         functions,
         exports: mir.exports().clone(),
+        source_manifest: mir.update_evidence().source_manifest.clone(),
         update_evidence: mir.update_evidence().clone(),
     };
     project_evidence(&mut program, cancel).map_err(|error| match error {

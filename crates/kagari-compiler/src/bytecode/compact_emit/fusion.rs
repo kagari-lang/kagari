@@ -98,7 +98,7 @@ impl Fusions {
         let mut use_value = |value: MirValue| -> Result<(), EmitError> {
             check_cancel(cancel)?;
             let count = &mut uses[value.temp.index()];
-            *count = (*count + 1).min(2);
+            *count = count.saturating_add(1);
             Ok(())
         };
         for block in &function.blocks {

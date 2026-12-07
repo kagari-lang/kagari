@@ -4,7 +4,7 @@ use crate::compact::{
         graph::{Graph, Work},
         require, type_error,
     },
-    program::CompactTarget,
+    program::{CompactFunction, CompactTarget},
     verify::VerifyError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -17,10 +17,7 @@ use kagari_exec::{
     },
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     decode_limits::MAX_NESTED_RECORDS,
-    exec_types::{
-        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, proofs::ProofCatalog,
-    },
-    updates::CallRequirement,
+    exec_types::{InterfaceTable, InterfaceTableApplication, proofs::ProofCatalog},
 };
 use kagari_types::ty::{NominalTy, TyKind};
 use std::collections::HashSet;
@@ -28,17 +25,13 @@ use std::collections::HashSet;
 pub(in crate::compact) fn call<'a>(
     graph: &Graph<'a>,
     owner: usize,
-    body: &ConcreteFunctionIdentity,
+    body: &'a CompactFunction,
     index: u32,
 ) -> Result<(&'a InterfaceCallContract, &'a TraitDef, &'a FnDecl), VerifyError> {
-    let Some(CallRequirement::Interface(contract)) = graph
-        .body_record(body)
-        .and_then(|record| record.requirement.calls.get(index as usize))
-    else {
-        return Err(VerifyError::InvalidProduct(
-            "interface call contract index or kind",
-        ));
-    };
+    let contract = body
+        .interface_calls
+        .get(index as usize)
+        .ok_or(VerifyError::InvalidProduct("interface call contract index"))?;
     let (abi, method) = call_trait(graph, owner, contract)?;
     Ok((contract, abi, method))
 }
@@ -132,9 +125,11 @@ pub(in crate::compact) fn applied_abi<'a>(
         .ok_or(VerifyError::InvalidProduct(
             "compact interface implementation must be local and authored",
         ))?;
-    let abi = graph.interface_abi(id).ok_or(VerifyError::InvalidProduct(
-        "compact interface implementation declaration",
-    ))?;
+    let (_, abi) = graph
+        .interface_abi(owner, id)
+        .ok_or(VerifyError::InvalidProduct(
+            "compact interface implementation declaration",
+        ))?;
     require(
         app.arguments.is_empty()
             && abi.generic_params.is_empty()

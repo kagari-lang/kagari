@@ -1,0 +1,5 @@
+use core::iter::{Iterator, Product, Sum};
+
+pub fn value(cursor: Iterator<Item = i32>) -> i32 {
+    <i32 as Sum<i32>>::sum(cursor) + <i32 as Product<i32>>::product(cursor)
+}

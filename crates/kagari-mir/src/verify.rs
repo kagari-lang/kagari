@@ -2,7 +2,7 @@ use crate::{
     analysis::FunctionAnalysis,
     function::{MirFunction, MirModule},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{Instruction, MirValue, Terminator},
+    instruction::{Constant, Instruction, MirValue, Terminator},
     program::bridges,
     verify::{analysis::Budget, ssa::Definitions},
 };
@@ -16,7 +16,10 @@ use kagari_exec::{
         named::verify::{SignatureScope, signature_matches},
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    scalar::BuiltinType as Builtin,
+    ty::{Ty, TyKind},
+};
 use std::{collections::HashSet, ops::Deref};
 
 mod analysis;
@@ -199,7 +202,15 @@ pub fn verify_mir(
     module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirModule, MirVerificationError> {
-    let checked = verify_with_budget(module, cancel, &mut VerificationBudget::default())?;
+    verify_local_with_budget(module, cancel, &mut VerificationBudget::default())
+}
+
+pub(crate) fn verify_local_with_budget(
+    module: MirModule,
+    cancel: &CancellationToken,
+    budget: &mut VerificationBudget,
+) -> Result<VerifiedMirModule, MirVerificationError> {
+    let checked = verify_with_budget(module, cancel, budget)?;
     ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok(checked.seal())
 }
@@ -341,6 +352,27 @@ pub(crate) fn verify_with_budget(
         return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
     }
     Ok(ValidatedMirModule { module, analyses })
+}
+
+/// Exact scalar literals share a physical encoding with the other widths in their bank.
+pub(crate) fn constant_fits(constant: &Constant, ty: &Ty) -> bool {
+    match (constant, ty.kind()) {
+        (Constant::I32(value), TyKind::Builtin(Builtin::I8)) => i8::try_from(*value).is_ok(),
+        (Constant::I32(value), TyKind::Builtin(Builtin::I16)) => i16::try_from(*value).is_ok(),
+        (Constant::I64(value), TyKind::Builtin(Builtin::U8)) => u8::try_from(*value).is_ok(),
+        (Constant::I64(value), TyKind::Builtin(Builtin::U16)) => u16::try_from(*value).is_ok(),
+        (Constant::I64(value), TyKind::Builtin(Builtin::U32)) => u32::try_from(*value).is_ok(),
+        (Constant::Unit, TyKind::Builtin(Builtin::Unit))
+        | (Constant::Bool(_), TyKind::Builtin(Builtin::Bool))
+        | (Constant::I32(_), TyKind::Builtin(Builtin::I32))
+        | (Constant::I64(_), TyKind::Builtin(Builtin::I64))
+        | (Constant::U64(_), TyKind::Builtin(Builtin::U64))
+        | (Constant::F32(_), TyKind::Builtin(Builtin::F32))
+        | (Constant::F64(_), TyKind::Builtin(Builtin::F64))
+        | (Constant::Str(_), TyKind::Builtin(Builtin::String))
+        | (Constant::Char(_), TyKind::Builtin(Builtin::Char)) => true,
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -604,7 +636,7 @@ fn verify_body(
             if let Some(dst) = output {
                 context.value(function, dst)?;
                 if let Some(definitions) = &mut definitions {
-                    definitions.record(dst, context)?;
+                    definitions.instruction(function, instruction, dst, context, budget)?;
                 }
             }
             if let Some(module) = module {
@@ -633,6 +665,9 @@ fn verify_body(
             types::verify_terminator(function, terminator, value, context)?;
         }
         effects = effects.union(terminator.effects());
+    }
+    if let Some(definitions) = &definitions {
+        definitions.verify_tuple_reads(function, budget)?;
     }
     if module.is_some() && function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));

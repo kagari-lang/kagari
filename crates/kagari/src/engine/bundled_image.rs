@@ -13,7 +13,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_exec::{
@@ -105,7 +105,8 @@ pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource
     let checked = snapshot.check_program(root, cancel).map_err(source_error)?;
     let compilation = CheckedCompilation::from_core_image_source(&checked, &evidence, cancel)
         .map_err(source_error)?;
-    let mir = lower_program_to_mir(&compilation, &Default::default()).map_err(source_error)?;
+    let mir = lower_program_with_demands(&compilation, &Default::default(), None)
+        .map_err(source_error)?;
     let bytecode = lower_program_to_bytecode(&mir, cancel).map_err(source_error)?;
     let artifact =
         KbcArtifact::from_verified(bytecode, Default::default(), cancel).map_err(source_error)?;

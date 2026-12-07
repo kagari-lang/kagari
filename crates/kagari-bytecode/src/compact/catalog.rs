@@ -12,7 +12,10 @@ use self::{
     graph::{Graph, Work},
     storage::Storage,
 };
-use crate::compact::{program::CompactProgram, verify::VerifyError};
+use crate::compact::{
+    program::{CompactFunction, CompactProgram},
+    verify::VerifyError,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
@@ -20,6 +23,7 @@ use kagari_base::{
 use kagari_exec::{
     declarations::callable::CallableImplementation,
     exec_types::{
+        ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
         proofs::ProofCatalog,
     },
@@ -30,12 +34,12 @@ use kagari_types::{ty::substitution::TypeTransformError, visibility::Visibility}
 pub(super) fn verify_product<'a>(
     program: &'a CompactProgram,
     cancel: &CancellationToken,
-) -> Result<Graph<'a>, VerifyError> {
+) -> Result<(Graph<'a>, ProofCatalog<'a>), VerifyError> {
     let graph = Graph::new(program, cancel)?;
     let storage = Storage::new(program, &graph, cancel)?;
     declarations::unique_named(program, cancel)?;
     let proofs = declarations::proofs(program, cancel)?;
-    let view_work = program.modules.len() + declarations::proof_work(program, cancel)?;
+
     let mut work = Work::new(cancel);
     let mut bodies = vec![Vec::new(); program.modules.len()];
     for (index, body) in program.functions.iter().enumerate() {
@@ -45,8 +49,14 @@ pub(super) fn verify_product<'a>(
     let mut full = None;
     for (index, bodies) in bodies.iter().enumerate() {
         let scope = graph.scope(index);
-        // A view scans program-wide records even when its visible subset is small.
-        work.charge(view_work)?;
+        // Bound aggregate view setup before constructing the scoped selection.
+        for &visible in scope {
+            work.charge(
+                proofs
+                    .module_view_work(visible)
+                    .ok_or(VerifyError::InvalidProduct("proof scope module"))?,
+            )?;
+        }
         let catalog = proofs
             .view(scope.iter().copied(), cancel)
             .map_err(type_error)?;
@@ -61,25 +71,43 @@ pub(super) fn verify_product<'a>(
     }
     let full = full.ok_or(VerifyError::InvalidProduct("root module"))?;
     exports::verify(&graph, &full, cancel)?;
-    Ok(graph)
+    Ok((graph, full))
 }
 
-/// Evidence uses the same owner inventory and scope rules as the product catalog.
-pub(super) fn evidence_graph<'a>(
-    program: &'a CompactProgram,
-    cancel: &CancellationToken,
-) -> Result<Graph<'a>, VerifyError> {
-    Graph::new(program, cancel)
-}
-
-pub(super) fn evidence_proofs<'a>(
+pub(super) fn callee<'a>(
     graph: &Graph<'a>,
-    cancel: &CancellationToken,
-) -> Result<ProofCatalog<'a>, VerifyError> {
-    let program = graph.program;
-    declarations::proofs(program, cancel)?
-        .view(graph.scope(program.root.index()).iter().copied(), cancel)
-        .map_err(type_error)
+    caller: &ConcreteFunctionIdentity,
+    owner: usize,
+    target: u32,
+) -> Result<&'a CompactFunction, VerifyError> {
+    let callee = graph
+        .program
+        .functions
+        .get(target as usize)
+        .ok_or(VerifyError::InvalidProduct("direct call target index"))?;
+    let invalid = "direct call target must be a synchronous named script body";
+    let named = graph
+        .named(&callee.identity.declaration)
+        .ok_or(VerifyError::InvalidProduct(invalid))?;
+    let declaring_body_call = caller.generated.is_none()
+        && callee.identity.arguments.is_empty()
+        && local_callable_owner(named) == Some(&caller.declaration);
+    require(
+        !callee.is_async
+            && callee.identity.generated.is_none()
+            && (direct_script(named) || declaring_body_call),
+        invalid,
+    )?;
+    let supplier = graph.owner(callee.identity.module())?;
+    require(
+        graph.scope(owner).contains(&supplier),
+        "direct call target dependency",
+    )?;
+    require(
+        graph.callable_access(named, owner),
+        "direct call target visibility",
+    )?;
+    Ok(callee)
 }
 
 /// Named values for this slice come from unambiguous monomorphic local functions.

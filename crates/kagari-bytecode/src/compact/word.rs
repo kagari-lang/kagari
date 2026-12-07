@@ -32,14 +32,14 @@
 //! | `CallClosure` | receiver ref, ref argument base, scalar argument base | `[0:8][result kind:8][result register:16]` |
 //! | `CaptureRef/Scalar` | capture destination in its bank, 0, 0 | — |
 //! | `MakeCellScalar/Ref`, `ReadCellScalar/Ref`, `WriteCellScalar/Ref` | cell ref, payload register in the opcode's bank, 0 | — |
-//! | `MakeArray` | ref dst, element window base, 0 | `[0:16][element count:16]` |
+//! | `MakeArrayScalar/Ref` | ref dst, element window base in the opcode's bank, 0 | `[0:16][element count:16]` |
 //! | `StringPartsJoin` | ref dst, parts ref, separator ref | — |
 //! | `DisplayString` | ref dst, String source ref, 0 | — |
 //! | `StrConcatN` | ref dst, outgoing ref base, ref array temporary | `[0:16][fragment count:16]` |
 //! | `LoadString` | ref dst, `u16` constant index in B:C (`ABx`) | — |
 //! | `LoadStringWide` | ref dst, 0, 0 | `[0:8][constant index:24]` |
 //! | `ArrayGetScalar/Ref`, `ArraySetScalar/Ref` | array ref, index scalar, element dst (get) or src (set) in the opcode's bank | — |
-//! | `ArrayRepeat` | dst ref, local element src in the destination element type's bank, local `u64` count scalar | — |
+//! | `ArrayRepeatScalar/Ref` | dst ref, local element src in the opcode's bank, local `u64` count scalar | — |
 //! | `MakeErrResidual`, `ForwardErrOrigin` | ref dst, original ref, replacement ref | `[0:16][owning-module native import:16]` |
 //! | `MakeResultErr` | ref base, scalar base, ref dst | `[variant:16][layout:16]` |
 //! | `MakeInterface` | ref dst, concrete receiver ref, 0 | `[0:16][owning-module vtable:16]` |
@@ -50,7 +50,10 @@
 //! lane unused. Only a signature can determine which `CallDirect` argument or
 //! `MakeFuture` capture bases are unused. Compare-branch flags are `0` for branch
 //! on true (`lhs < rhs`), `1` for branch on false, and all other values are reserved.
-//! Compare branches and `Switch` target only forward instruction starts.
+//! `Jump` and `JumpLong` are strictly forward and do not poll. `JumpBack` and
+//! `JumpBackLong` take non-positive offsets (including a self-loop) and always
+//! poll before the transfer. Conditional branches and `Switch` target only
+//! forward instruction starts. `Switch` matches discrete scalar values only.
 //! `ForLoopI32` and `ForLoopI64` check `index + sign_extend(step)` in their
 //! signed width and trap without writing on overflow. On success they commit
 //! `index` before comparing the new value with the
@@ -87,8 +90,8 @@
 //! staged user arguments; the exact function type of its local receiver determines
 //! the signature. Both instructions consume the entire outgoing window.
 //!
-//! `MakeArray` takes its exact element type and single window bank from the
-//! destination's array type. It reads consecutive staged elements in ascending
+//! `MakeArrayScalar/Ref` takes its exact element type from the destination's
+//! array type; that type must agree with the opcode's bank. It reads staged elements in ascending
 //! order; an empty array requires base zero. It consumes the entire outgoing
 //! window. Keep staged refs rooted through allocation. Array indexing uses the
 //! index register's exact integer width and signedness; a negative or out-of-bounds
@@ -98,7 +101,7 @@
 //! copies the unchanged UTF-8, preserving the one MiB formatting limit, the
 //! formatting poll for inputs of at least 4096 bytes, and result allocation.
 //! `StrConcatN` fuses dispatch, not the allocation contract: first construct
-//! the exact `[String]` from consecutive staged fragments as `MakeArray` would,
+//! the exact `[String]` from consecutive staged fragments as `MakeArrayRef` would,
 //! publish it to the array temporary and consume the outgoing window; then join
 //! with the implicit empty separator using `StringPartsJoin` sizing, copying,
 //! polling and allocation. Write the String destination only on join success.
@@ -120,11 +123,14 @@
 //!
 //! See [`encode`] for width selection and [`decode_at`] for scanning boundaries.
 
+use kagari_types::scalar::BuiltinType;
 use std::fmt;
-
 use thiserror::Error;
 
-use self::{form::Form, read::InstructionWords};
+use self::{
+    form::Form,
+    read::{InstructionWords, for_loop_back_edge_origin_pc},
+};
 
 mod display;
 mod form;
@@ -135,6 +141,34 @@ mod tests;
 
 /// Maximum word count of one function, including prefixes and extensions.
 pub const MAX_FUNCTION_WORDS: usize = i32::MAX as usize;
+/// Largest 24-bit index carried by a constant or function operand.
+pub const MAX_INDEX24: u32 = 0x00ff_ffff;
+/// Largest body-local interface call index.
+pub const MAX_INTERFACE_CONTRACT: u32 = u32::MAX >> read::INTERFACE_CONTRACT_SHIFT;
+/// Maximum combined local and outgoing slots in one bank.
+pub const MAX_BANK: usize = u16::MAX as usize;
+
+/// Whether a register needs a `Wide` prefix.
+pub fn needs_wide_register(register: u32) -> bool {
+    register > u32::from(u8::MAX)
+}
+
+/// Whether a relative offset needs a long jump or branch form.
+pub fn needs_long_jump(offset: i64) -> bool {
+    i16::try_from(offset).is_err()
+}
+
+/// Whether an unconditional jump is the polling form, including self-loops.
+pub fn is_back_edge_offset(offset: i64) -> bool {
+    offset <= 0
+}
+
+pub(super) fn is_switch_type(ty: BuiltinType) -> bool {
+    !matches!(
+        ty,
+        BuiltinType::Never | BuiltinType::F32 | BuiltinType::F64 | BuiltinType::String
+    )
+}
 
 /// One raw architectural word, not necessarily an instruction start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +290,7 @@ opcodes! {
     ReadCellRef          = 0x40: Ab,
     WriteCellScalar      = 0x41: Ab,
     WriteCellRef         = 0x42: Ab,
-    MakeArray            = 0x43: Array,
+    MakeArrayScalar      = 0x43: Array,
     StringPartsJoin      = 0x44: Abc,
     LoadString           = 0x45: Index16,
     LoadStringWide       = 0x46: Index24,
@@ -274,7 +308,9 @@ opcodes! {
     StrConcatN           = 0x52: Concat,
     SetStructFieldScalar = 0x53: StructFieldWrite,
     SetStructFieldRef    = 0x54: StructFieldWrite,
-    ArrayRepeat          = 0x55: Abc,
+    ArrayRepeatScalar    = 0x55: Abc,
+    MakeArrayRef         = 0x56: Array,
+    ArrayRepeatRef       = 0x57: Abc,
 }
 
 impl Opcode {
@@ -302,11 +338,7 @@ impl Opcode {
             (Self::JumpIfFalse, Operands::Branch { offset, .. }) => (offset, Self::JumpIfFalseLong),
             _ => return self,
         };
-        if i16::try_from(offset).is_err() {
-            long
-        } else {
-            self
-        }
+        if needs_long_jump(offset) { long } else { self }
     }
 }
 
@@ -438,7 +470,7 @@ pub enum Operands {
         value: u32,
         field: u32,
     },
-    /// An array destination and consecutive elements in its type's outgoing bank.
+    /// An array destination and consecutive elements in the opcode's outgoing bank.
     MakeArray {
         dst: u32,
         base: u32,
@@ -554,10 +586,7 @@ impl DecodedInstruction {
     /// Origin key for the taken back-edge poll of a decoded `ForLoop`.
     /// This is the offset extension's word PC, not an executable start.
     pub fn for_loop_back_edge_origin_pc(self) -> Option<usize> {
-        match self.opcode {
-            Opcode::ForLoopI32 | Opcode::ForLoopI64 => self.next_pc.checked_sub(1),
-            _ => None,
-        }
+        for_loop_back_edge_origin_pc(self.opcode, self.next_pc)
     }
 
     /// Offset base for all relative transfers, including `Switch` table entries.

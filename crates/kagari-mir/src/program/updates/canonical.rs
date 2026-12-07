@@ -113,9 +113,13 @@ pub(super) fn extract(
             budget.visit()?;
             let mut normalized = instruction.clone();
             let mut operands = Vec::new();
-            if let Some(required) = requirement(instruction, function, &module.functions, |body| {
-                context.is_named(body)
-            })? {
+            if let Some(required) = requirement(
+                &module.identity,
+                instruction,
+                function,
+                &module.functions,
+                |body| context.is_named(body),
+            )? {
                 operands.push(call(&mut body.requirement.calls, required, budget)?);
             }
             match &mut normalized {

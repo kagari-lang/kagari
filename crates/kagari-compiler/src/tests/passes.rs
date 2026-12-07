@@ -4,8 +4,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     instruction::{CallTarget, Constant, Instruction, Terminator},
-    passes::{PassOptions, PassResult, optimize},
-    verify::{MirVerificationErrorKind, VerifiedMirModule},
+    passes::{OptLevel, PassOptions, PassResult, optimize},
+    verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
 
 fn checked(source: &str) -> VerifiedMirModule {
@@ -17,20 +17,28 @@ fn optimized(module: VerifiedMirModule) -> PassResult {
 }
 
 #[test]
-fn scalar_folding_removes_dead_points_and_rebuilds_verified_metadata() {
+fn scalar_folding_removes_dead_paths_and_rebuilds_verified_metadata() {
     let input = common::program_ok("fn main() -> i32 { if 1 + 2 == 3 { 42 } else { 0 } }");
     let original = lower_root(&input, &Default::default()).unwrap();
     let before = common::bytecode_with_edited_root(&input, &original);
     let result = optimized(original.clone());
     assert!(result.statistics.constants_folded >= 2);
     assert_eq!(result.statistics.branches_simplified, 1);
-    assert!(result.statistics.dead_operations_removed >= 3);
+
     let function = &result.module.functions[0];
     assert!(matches!(
         function.blocks[0].terminator,
         Some(Terminator::Jump(_))
     ));
-    assert!(function.blocks[0].instructions.is_empty());
+    assert!(
+        function.blocks[0]
+            .instructions
+            .iter()
+            .all(|instruction| !matches!(
+                instruction,
+                Instruction::Binary { .. } | Instruction::Numeric { .. }
+            ))
+    );
     assert_eq!(
         function.blocks.len() + 1,
         original.functions[0].blocks.len()
@@ -49,6 +57,51 @@ fn scalar_folding_removes_dead_points_and_rebuilds_verified_metadata() {
         assert_eq!(block.instructions.len(), block.instruction_scopes.len());
     }
     assert_eq!(function.debug.source, original.functions[0].debug.source);
+}
+
+#[test]
+fn optimized_statement_breakpoints_survive_without_redundant_field_loads() {
+    let source = include_str!("../../tests/fixtures/debug-optimized-observations.kgr");
+    let input = common::program_ok(source);
+    let original = lower_root(&input, &Default::default()).unwrap();
+    let offsets = [
+        source.find("    record.value;").unwrap() + "    record.".len(),
+        source.find("    first;").unwrap() + "    ".len(),
+        source.find('+').unwrap(),
+    ];
+    for level in [OptLevel::Debug, OptLevel::Release] {
+        let result = optimize(
+            original.clone(),
+            &PassOptions {
+                level,
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let bytecode = common::bytecode_with_edited_root(&input, &result.module);
+        let entry = &bytecode.modules[bytecode.root.index()].functions[0];
+        for offset in offsets {
+            assert!(
+                entry
+                    .metadata
+                    .debug
+                    .safe_debug_points
+                    .iter()
+                    .any(|point| point.span.start <= offset && offset < point.span.end),
+                "{level:?} lost breakpoint at {offset}"
+            );
+        }
+        if level == OptLevel::Release {
+            let field_loads = result.module.functions[0]
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .filter(|instruction| matches!(instruction, Instruction::ReadAggregateField { .. }))
+                .count();
+            assert_eq!(field_loads, 1);
+        }
+    }
 }
 
 #[test]
@@ -87,9 +140,23 @@ fn checked_traps_calls_and_allocations_are_not_discarded() {
 
 #[test]
 fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
-    let original = checked(
+    let mut raw = checked(
         "fn touch(value: i32) {} fn main(flag: bool) { 101; 102; touch(1); if flag { 201; touch(2); 202; touch(3); } else { 301; 302; touch(4); } }",
-    );
+    ).into_unverified();
+    for block in raw.functions.iter_mut().flat_map(|body| &mut body.blocks) {
+        for (instruction, span) in block.instructions.iter().zip(&mut block.instruction_spans) {
+            if matches!(
+                instruction,
+                Instruction::LoadConst {
+                    constant: Constant::I32(101..),
+                    ..
+                }
+            ) {
+                *span = Default::default();
+            }
+        }
+    }
+    let original = verify_mir(raw, &Default::default()).unwrap();
     let calls = |module: &VerifiedMirModule| {
         module
             .functions

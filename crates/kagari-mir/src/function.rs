@@ -19,7 +19,11 @@ use kagari_exec::{
 };
 use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::BTreeMap, fmt, iter};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+    fmt, iter,
+};
 
 pub(crate) mod dominance;
 pub mod uses;
@@ -206,20 +210,25 @@ impl MirModule {
             )
     }
 
+    /// Distinct checked imports in this module, in first occurrence order.
     pub fn native_applications(&self) -> impl Iterator<Item = &NativeImport> {
-        self.native_targets.iter().chain(
-            self.functions
-                .iter()
-                .flat_map(|function| &function.blocks)
-                .flat_map(|block| &block.instructions)
-                .filter_map(|instruction| match instruction {
-                    Instruction::Call {
-                        callee: CallTarget::Native(import),
-                        ..
-                    } => Some(import.as_ref()),
-                    _ => None,
-                }),
-        )
+        let mut seen = HashSet::new();
+        self.native_targets
+            .iter()
+            .chain(
+                self.functions
+                    .iter()
+                    .flat_map(|function| &function.blocks)
+                    .flat_map(|block| &block.instructions)
+                    .filter_map(|instruction| match instruction {
+                        Instruction::Call {
+                            callee: CallTarget::Native(import),
+                            ..
+                        } => Some(import.as_ref()),
+                        _ => None,
+                    }),
+            )
+            .filter(move |import| seen.insert(*import))
     }
 }
 

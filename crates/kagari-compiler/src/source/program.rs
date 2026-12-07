@@ -50,25 +50,6 @@ impl From<ProgramError> for SourceProgramError {
     }
 }
 
-pub fn lower_program_to_mir(
-    program: &CheckedCompilation<'_>,
-    options: &MirLoweringOptions,
-) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program_with_demands(program, options, None)
-}
-
-/// Compile candidate code for all retained installation demands as well as new source.
-/// Semantic implementation correspondence is resolved before any requests are planned;
-/// missing current declarations fail rather than falling back to historical code.
-pub fn lower_program_to_mir_with_demands(
-    program: &CheckedCompilation<'_>,
-    options: &MirLoweringOptions,
-    retained: &DemandEnvelope,
-    implementation_headers: &[NamedDeclaration],
-) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program_with_demands(program, options, Some((retained, implementation_headers)))
-}
-
 /// Lower a verified MIR candidate for the checked graph and optional retained update demands.
 /// `None` lowers without historical demands. Missing current declarations or
 /// incomplete demand coverage are errors.

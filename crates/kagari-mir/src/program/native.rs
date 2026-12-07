@@ -2,7 +2,6 @@
 use crate::{
     function::MirModule,
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
-    verify::ValidatedMirModule,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
@@ -18,7 +17,7 @@ use kagari_types::{callable::Signature, language::Protocol, ty::substitution::Ty
 
 pub(super) fn validate(
     caller: &MirModule,
-    closure: &[&ValidatedMirModule],
+    closure: &[&MirModule],
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {

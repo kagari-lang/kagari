@@ -26,7 +26,7 @@ use kagari_exec::{
     ids::FunctionRef,
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, UnknownReason,
+        CanonicalOperand, NativeWitness, UnknownReason,
         limits::{Budget, UpdateError},
     },
 };
@@ -136,13 +136,16 @@ pub(super) fn extract(
                     CallTarget::InterfaceMethod { contract, .. } => {
                         Some(CallRequirement::Interface(contract.clone()))
                     }
-                    CallTarget::Native(import) => Some(CallRequirement::Native(Box::new(
-                        module
-                            .native_imports
-                            .get(import.index())
-                            .ok_or(UpdateError::InvalidEvidence)?
-                            .clone(),
-                    ))),
+                    CallTarget::Native(import) => {
+                        Some(CallRequirement::Native(Box::new(NativeWitness::new(
+                            &module.identity,
+                            module
+                                .native_imports
+                                .get(import.index())
+                                .ok_or(UpdateError::InvalidEvidence)?
+                                .clone(),
+                        ))))
+                    }
                     CallTarget::Slot(_) | CallTarget::ClosureRegister { .. } => {
                         Some(CallRequirement::Unknown(UnknownReason::FunctionValue))
                     }

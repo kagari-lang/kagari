@@ -148,7 +148,7 @@ pub(crate) struct ProgramDeclarations<'a> {
 
 impl<'a> ProgramDeclarations<'a> {
     pub(crate) fn collect<'m>(
-        modules: &'m [MirModule],
+        modules: &[&'m MirModule],
         owners: &'a HashMap<ModuleIdentity, usize>,
         cancel: &CancellationToken,
     ) -> Result<Self, (&'m ModuleIdentity, DefinitionReferenceError)> {

@@ -1,3 +1,4 @@
+use crate::kernel::vm::FaultOrigin;
 use std::sync::Arc;
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
@@ -6,7 +7,7 @@ use crate::kernel::code::{LinkError, NamedEntry};
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap, Limits, Opcode,
-    Operands, ProgramImage, Scratch, SharedProgram, TypedRoot, Value, VerifiedCompactProgram, Vm,
+    Operands, Scratch, SharedProgram, StagedProgram, TypedRoot, Value, VerifiedCompactProgram, Vm,
     assert_idle, compile_as, compile_draft,
 };
 
@@ -61,9 +62,10 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         })
         .unwrap();
     let retained = program.function(generated).unwrap().identity.clone();
-    let before = ProgramImage::link(program, &cancel).unwrap();
-    let retained_slot = before.function_ref(&retained).unwrap();
-    let helper_slot = before.function_ref(&functions[3]).unwrap();
+    let before = StagedProgram::link(program, &cancel).unwrap();
+    assert_eq!(before.function_ref(&retained), None);
+    let named_slots = before.image.named_slot_count();
+    let helper = functions[3].declaration.clone();
     let [make, make_named, call, _] = functions.map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before.clone()));
     let mut vm = Vm::actor(shared.clone(), Limits::default());
@@ -84,22 +86,25 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     );
     assert!(
         matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &without_helper, &cancel))),
-        Err(LinkError::MissingFunction { slot }) if slot == helper_slot)
+        Err(LinkError::IncompatibleDeclaration(id)) if id == helper)
     );
+    let replacement = prefix + &without_helper;
     let current = shared
-        .prepare(&cancel, |_| {
-            Ok(compile_draft(URI, &(prefix + &without_helper), &cancel))
-        })
+        .prepare(&cancel, |_| Ok(compile_draft(URI, &replacement, &cancel)))
         .unwrap();
-    assert!(current.function(retained_slot).is_none());
     assert_eq!(current.function_ref(&retained), None);
-    let old = Arc::downgrade(&before);
+    assert_eq!(current.image.named_slot_count(), named_slots);
+    let old = Arc::downgrade(&before.image.code);
+    let view = Arc::downgrade(&before.image);
+    let reload = before.reload_watch();
     shared.publish(current).unwrap();
     drop(before);
 
     invoke(&mut vm, &call, &generated, 5, 40); // 17 (old cell) + 20 (current helper) + 3 (old bias)
     invoke(&mut vm, &call, &named, 4, 204);
     assert!(old.upgrade().is_some());
+    assert!(view.upgrade().is_none());
+    assert!(reload.upgrade().is_none());
     drop(generated);
     // SAFETY: the VM is idle and the named callable is externally rooted.
     unsafe { vm.heap.collect(&[]) }.unwrap();
@@ -107,6 +112,15 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
         old.upgrade().is_none(),
         "the named value must not keep the old image alive"
     );
+    // Reintroducing and removing the same creation site must not leave
+    // holes or consume additional lineage dispatch indices.
+    for source in [SOURCE, &replacement, SOURCE, &replacement] {
+        let next = shared
+            .prepare(&cancel, |_| Ok(compile_draft(URI, source, &cancel)))
+            .unwrap();
+        assert_eq!(next.image.named_slot_count(), named_slots);
+        shared.publish(next).unwrap();
+    }
     invoke(&mut vm, &call, &named, 5, 205);
 }
 
@@ -115,9 +129,9 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     let cancel = CancellationToken::default();
     let product = compile_as(URI, SOURCE);
     let run = identity(&product, "ref_run");
-    let image = ProgramImage::link(product, &cancel).unwrap();
+    let image = StagedProgram::link(product, &cancel).unwrap();
     let function = image.function_ref(&run).unwrap();
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
     let mut count = 0;
     let mut collect = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
         if op == Opcode::CallClosure {
@@ -129,7 +143,7 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     };
     let mut scratch = Scratch::default();
     let result = Execution {
-        image: &image,
+        image: &image.image,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -148,8 +162,8 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
 fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() {
     let product = compile_as(URI, SOURCE);
     let [make, call] = ["make", "invoke"].map(|name| identity(&product, name));
-    let image = ProgramImage::link(product, &CancellationToken::default()).unwrap();
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
     let make = image.bind_named(&make).unwrap();
     let call_slot = image.function_ref(&call).unwrap();
     let call = image.bind_named(&call).unwrap();
@@ -181,7 +195,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
         };
         let mut scratch = Scratch::default();
         let mut execution = Execution {
-            image: &image,
+            image: &image.image,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
@@ -190,7 +204,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
             before_instruction: Some(&mut interrupt),
         };
         execution.enter(call_slot, &args).unwrap();
-        let Err(error) = execution.run_loop() else {
+        let Err(error) = execution.run_loop(&mut FaultOrigin::Instruction) else {
             panic!("dynamic call must not enter")
         };
         assert!(matches!(

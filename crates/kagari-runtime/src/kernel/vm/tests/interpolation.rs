@@ -1,3 +1,4 @@
+use crate::kernel::vm::FaultOrigin;
 use std::sync::Arc;
 
 use kagari_core_source::include_foundation;
@@ -8,8 +9,9 @@ use crate::kernel::heap::storage::StringBuilder;
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
     FunctionRef, GcError, GcHeap, GcSlot, Limits, MirLoweringOptions, Opcode, ProgramImage,
-    Scratch, SemanticDb, SourceFile, SourceSnapshot, Ty, TypedRoot, Value, VerifiedCompactProgram,
-    Vm, assert_idle, compact_emit, function, lower_program_to_mir, wire,
+    Scratch, SemanticDb, SourceFile, SourceSnapshot, StagedProgram, Ty, TypedRoot, Value,
+    VerifiedCompactProgram, Vm, assert_idle, compact_emit, function, lower_program_with_demands,
+    wire,
 };
 
 const URI: &str = "compact-interpolation.kgr";
@@ -43,15 +45,15 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
-    let mir = lower_program_to_mir(&input, &options).unwrap();
+    let mir = lower_program_with_demands(&input, &options, None).unwrap();
     let product = compact_emit::emit_with_level(&mir, level, &cancel).unwrap();
     let bytes = wire::encode(&product, &cancel).unwrap();
     let verified =
         VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
     let (_, render) = function(&verified, "render");
-    let image = ProgramImage::link(verified, &cancel).unwrap();
+    let image = StagedProgram::link(verified, &cancel).unwrap();
     let slot = image.function_ref(&render).unwrap();
-    (image, slot)
+    (image.image, slot)
 }
 
 pub(super) fn root_string(vm: &mut Vm, text: &str) -> TypedRoot {
@@ -70,7 +72,7 @@ fn join_phase(image: &ProgramImage, render: FunctionRef) -> (Opcode, usize, usiz
     let body = image.function(render).unwrap();
     let op = body
         .packed_instructions()
-        .find(|op| matches!(op.opcode, Opcode::StrConcatN | Opcode::MakeArray))
+        .find(|op| matches!(op.opcode, Opcode::StrConcatN | Opcode::MakeArrayRef))
         .expect("render has a join phase");
     let (dst, array) = if op.opcode == Opcode::StrConcatN {
         (op.lanes.a(), op.lanes.c())
@@ -104,7 +106,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
             if level == OptLevel::Release {
                 Opcode::StrConcatN
             } else {
-                Opcode::MakeArray
+                Opcode::MakeArrayRef
             }
         );
         let join = if construct == Opcode::StrConcatN {
@@ -154,8 +156,8 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
                     &[Argument::Ref(&left_arg), Argument::Ref(&right_arg)],
                 )
                 .unwrap();
-            let result = execution.run_loop();
-            let location = execution.location().unwrap();
+            let result = execution.run_loop(&mut FaultOrigin::Instruction);
+            let location = execution.location(FaultOrigin::Instruction).unwrap();
             let array = execution.scratch.refs[array];
             let dst = execution.scratch.refs[dst];
             assert!(

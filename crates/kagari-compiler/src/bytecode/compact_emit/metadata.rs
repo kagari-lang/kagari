@@ -14,14 +14,13 @@ use kagari_bytecode::{
     program::ModuleRef,
 };
 use kagari_exec::{
-    decode_limits::{MAX_FUNCTIONS, MAX_MODULES},
+    decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_TABLE_RECORDS},
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
     native_import::{NativeImport, foundation::FoundationNative},
     source::{AuthoredDeclaration, manifest::SourceManifest},
     statics::StaticDescriptor,
-    updates::CallRequirement,
 };
 use kagari_mir::{
     function::MirFunction,
@@ -58,7 +57,7 @@ pub(super) struct Links<'a> {
     layouts: Vec<Layouts<'a>>,
     captures: Vec<Vec<Option<usize>>>,
     natives: Vec<NativeImports<'a>>,
-    body_calls: HashMap<&'a ConcreteFunctionIdentity, &'a [CallRequirement]>,
+
     vtables: Vec<Vec<CompactVTable>>,
 }
 
@@ -102,14 +101,7 @@ impl<'a> Links<'a> {
             captures.push(closure_captures(module, cancel)?);
             natives.push(native_imports(module, cancel)?);
         }
-        let mut body_calls = HashMap::new();
-        for record in &mir.update_evidence().bodies {
-            check_cancel(cancel)?;
-            body_calls.insert(
-                &record.requirement.origin,
-                record.requirement.calls.as_slice(),
-            );
-        }
+
         let mut links = Self {
             mir,
             modules,
@@ -117,7 +109,7 @@ impl<'a> Links<'a> {
             layouts,
             captures,
             natives,
-            body_calls,
+
             vtables: Vec::with_capacity(mir.modules().len()),
         };
         for module in mir.modules() {
@@ -330,7 +322,11 @@ impl Constants {
         if let Some(&id) = self.ids.get(&value) {
             return Ok(id);
         }
-        check_limit(self.values.len(), 0xff_ffff, "compact constant index")?;
+        check_limit(
+            self.values.len() + 1,
+            MAX_TABLE_RECORDS,
+            "compact constants",
+        )?;
         let id = self.values.len() as u32;
         self.ids.insert(value.clone(), id);
         self.values.push(value);

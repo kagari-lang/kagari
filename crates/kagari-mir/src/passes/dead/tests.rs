@@ -178,6 +178,9 @@ fn a_dead_loop_cycle_does_not_root_edge_arguments_but_both_live_arms_survive() {
         },
     );
     entry.edge_arguments = [vec![int(1), int(2), int(4)], vec![int(4), int(3), int(1)]];
+    // SSA recurrence setup is synthetic, not an authored observation.
+    entry.instruction_spans[0] = Span::default();
+    entry.instruction_spans[4] = Span::default();
     let mut header = block(vec![], jump(3));
     header.parameters = vec![int(5), int(6), int(7)];
     header.edge_arguments[0] = header.parameters.clone();
@@ -192,6 +195,7 @@ fn a_dead_loop_cycle_does_not_root_edge_arguments_but_both_live_arms_survive() {
             else_block: BlockId::new(4),
         },
     );
+    latch.instruction_spans[0] = Span::default();
     latch.parameters = vec![int(8), int(9), int(10)];
     latch.edge_arguments[0] = vec![int(11), int(9), int(10)];
     let mut types = [ValueType::I32; 12];

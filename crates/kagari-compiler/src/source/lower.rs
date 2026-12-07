@@ -1,10 +1,10 @@
+#[cfg(test)]
+use crate::source::lower::instances::MirLoweringOptions;
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     elaborate::ElaborationError,
     lower::{
-        instances::{MirLoweringOptions, state::InstanceState},
-        interface_bridges::InterfaceBridges,
-        layouts::Layouts,
+        instances::state::InstanceState, interface_bridges::InterfaceBridges, layouts::Layouts,
     },
 };
 use kagari_base::{
@@ -24,9 +24,10 @@ use kagari_exec::{
 use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
     function::{MirFunction, MirModule},
-    passes::optimize,
-    verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule},
+    verify::{MirVerificationError, MirVerificationErrorKind},
 };
+#[cfg(test)]
+use kagari_mir::{passes::optimize, verify::VerifiedMirModule};
 use kagari_sema::aggregates::{CatalogView, implementations::ImplementationSearchError};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::collections::HashMap;
@@ -273,6 +274,7 @@ pub(crate) struct FinishedModule {
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
 }
 
+#[cfg(test)]
 pub(crate) fn optimize_module(
     module: VerifiedMirModule,
     options: &MirLoweringOptions,

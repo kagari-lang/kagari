@@ -36,12 +36,12 @@ impl Lowering<'_, '_> {
             "array element exact type",
             span,
         )?;
-        let base = match SlotBank::for_value(element) {
-            SlotBank::Ref => ref_base,
-            SlotBank::Scalar => scalar_base,
+        let (opcode, base) = match SlotBank::for_value(element) {
+            SlotBank::Ref => (Opcode::MakeArrayRef, ref_base),
+            SlotBank::Scalar => (Opcode::MakeArrayScalar, scalar_base),
         };
         self.asm.op(
-            Opcode::MakeArray,
+            opcode,
             Operands::MakeArray {
                 dst: dst.index,
                 base,
@@ -71,8 +71,12 @@ impl Lowering<'_, '_> {
         {
             return Err(self.unsupported(span, "array repeat exact operand types"));
         }
+        let opcode = match value.bank {
+            SlotBank::Ref => Opcode::ArrayRepeatRef,
+            SlotBank::Scalar => Opcode::ArrayRepeatScalar,
+        };
         self.asm.op(
-            Opcode::ArrayRepeat,
+            opcode,
             Operands::Abc {
                 a: dst.index,
                 b: value.index,

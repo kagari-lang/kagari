@@ -56,6 +56,7 @@ fn program() -> CompactProgram {
         modules: vec![module("main")],
         functions: Vec::new(),
         exports: Default::default(),
+        source_manifest: None,
         update_evidence: UpdateEvidence {
             source_manifest: None,
             sources: Vec::new(),
@@ -130,6 +131,7 @@ fn add_body(
         is_async: false,
         words: Vec::new(),
         switches: Vec::new(),
+        interface_calls: Vec::new(),
         debug: Default::default(),
     });
     program.update_evidence.bodies.push(BodyRecord {
@@ -349,6 +351,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         is_async: true,
         words: Vec::new(),
         switches: Vec::new(),
+        interface_calls: Vec::new(),
         debug: Default::default(),
     };
     emit(
@@ -420,6 +423,9 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
             fingerprint: 0,
         }],
     });
+    anchored
+        .source_manifest
+        .clone_from(&anchored.update_evidence.source_manifest);
     for body in &mut anchored.functions {
         for entry in &mut body.debug.origins {
             entry.origin = Origin::Source {
@@ -437,6 +443,13 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         .unwrap()
         .declarations[0]
         .kind = AuthoredKind::Function;
+    assert_eq!(
+        VerifiedCompactProgram::new(anchored.clone(), &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("executable source manifest differs from update evidence")
+    );
+    anchored
+        .source_manifest
+        .clone_from(&anchored.update_evidence.source_manifest);
     assert_eq!(
         VerifiedCompactProgram::new(anchored, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("compact async factory authored role")

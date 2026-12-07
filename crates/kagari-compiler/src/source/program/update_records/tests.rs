@@ -7,7 +7,7 @@ use crate::{
         lower::{
             ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, optimize_module,
         },
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_base::span::Span;
@@ -26,6 +26,7 @@ use kagari_exec::{
     },
 };
 use kagari_mir::{
+    function::MirModule,
     instruction::Instruction,
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
     verify::verify_mir,
@@ -59,9 +60,12 @@ static val CALLBACK: fn() -> i32 = || helper();
         .check_program(root, &Default::default())
         .unwrap();
     let inputs = collect(&compilation(&checked), &Default::default()).unwrap();
-    let published =
-        crate::source::program::lower_program_to_mir(&compilation(&checked), &Default::default())
-            .unwrap();
+    let published = crate::source::program::lower_program_with_demands(
+        &compilation(&checked),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         published.update_evidence().sources.len(),
         inputs.sources.len()
@@ -166,8 +170,12 @@ fn lexical_program(text: &str) -> VerifiedMirProgram {
         .check_program(root, &Default::default())
         .unwrap();
 
-    crate::source::program::lower_program_to_mir(&compilation(&checked), &Default::default())
-        .unwrap()
+    crate::source::program::lower_program_with_demands(
+        &compilation(&checked),
+        &Default::default(),
+        None,
+    )
+    .unwrap()
 }
 
 fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
@@ -606,7 +614,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     }
 
     let cancel = &options.cancel;
-    let mir = lower_program_to_mir(&input, &options).unwrap();
+    let mir = lower_program_with_demands(&input, &options, None).unwrap();
 
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), cancel).unwrap();

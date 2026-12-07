@@ -76,6 +76,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         callable_requirements: vec![required.clone()],
     };
     let other = DefinitionId::root(ModuleIdentity::single_file("dependency.kgr")).unwrap();
+    let owners = [f.root.module().clone(), other.module().clone()];
     let mut candidate = f.evidence();
     let mut imports = Vec::new();
     let mut adapters = Vec::new();
@@ -125,8 +126,10 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     }
     candidate.selections = imports
         .iter()
-        .cloned()
-        .map(|import| CallRequirement::Native(Box::new(import)))
+        .zip(&owners)
+        .map(|(import, owner)| {
+            CallRequirement::Native(Box::new(NativeWitness::new(owner, import.clone())))
+        })
         .collect();
     let catalog =
         ProofCatalog::new(vec![], [], [(hash, &contract)], [&declaration], &f.cancel).unwrap();
@@ -141,17 +144,15 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     validate_semantics(
         &candidate,
         &direct_declarations,
-        &imports,
+        owners.iter().zip(&imports),
         &catalog,
         &mut f.budget(),
     )
     .unwrap();
     let natives: Vec<_> = imports
         .iter()
-        .map(|import| NativeClosure {
-            import,
-            callbacks: None,
-        })
+        .zip(&owners)
+        .map(|(import, owner)| NativeClosure::borrowed(owner, import))
         .collect();
     let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
     envelope
@@ -195,11 +196,18 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         validate_semantics(
             &candidate,
             &direct_declarations,
-            &imports[..1],
+            [(&owners[0], &imports[0])],
             &catalog,
             &mut f.budget()
         ),
         Err(UpdateError::InvalidEvidence)
+    );
+    assert_eq!(
+        expand_requests(&envelope, &available, &catalog, &mut f.budget()).unwrap(),
+        DemandRequests {
+            native_witnesses: vec![NativeWitness::new(&owners[1], imports[1].clone())],
+            ..Default::default()
+        },
     );
     let mut forged = imports[1].clone();
     let call = &mut forged.callables[0];
@@ -221,14 +229,8 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
             .unwrap()
     );
     let forged_natives = [
-        NativeClosure {
-            import: &imports[0],
-            callbacks: None,
-        },
-        NativeClosure {
-            import: &forged,
-            callbacks: None,
-        },
+        NativeClosure::borrowed(&owners[0], &imports[0]),
+        NativeClosure::borrowed(&owners[1], &forged),
     ];
     available.natives = &forged_natives;
     assert_eq!(
@@ -239,19 +241,20 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         validate_semantics(
             &candidate,
             &direct_declarations,
-            [&imports[0], &forged],
+            [(&owners[0], &imports[0]), (&owners[1], &forged)],
             &catalog,
             &mut f.budget()
         ),
         Err(UpdateError::InvalidEvidence)
     );
     let mut forged_evidence = candidate.clone();
-    forged_evidence.selections[1] = CallRequirement::Native(Box::new(forged));
+    forged_evidence.selections[1] =
+        CallRequirement::Native(Box::new(NativeWitness::new(&owners[1], forged)));
     assert_eq!(
         validate_semantics(
             &forged_evidence,
             &direct_declarations,
-            &imports,
+            owners.iter().zip(&imports),
             &catalog,
             &mut f.budget()
         ),

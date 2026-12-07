@@ -256,7 +256,7 @@ impl InterfaceCallContract {
             || !assumptions.is_empty()
             || self.receiver.is_some()
             || !self.arguments.is_empty()
-            || !dynamic_interface_valid(
+            || !dynamic_interface_valid_with(
                 parameters,
                 &self.interface,
                 &|id| {
@@ -266,6 +266,7 @@ impl InterfaceCallContract {
                         catalog.trait_contract(id)
                     }
                 },
+                &|ty| normalize_closed_surface(ty, catalog, cancel),
                 cancel,
             )?
         {
@@ -284,17 +285,8 @@ impl InterfaceCallContract {
         ) {
             return Ok(false);
         }
-        for bound in &mut signature.bounds {
-            bound.ty = catalog.normalize(&bound.ty, cancel)?;
-            for interface in &mut bound.constraints {
-                let TyKind::Trait(resolved) = catalog
-                    .normalize(&Ty::interface(interface.clone()), cancel)?
-                    .into_kind()
-                else {
-                    unreachable!()
-                };
-                *interface = resolved;
-            }
+        normalize_bounds(&mut signature.bounds, &|ty| catalog.normalize(ty, cancel))?;
+        for bound in &signature.bounds {
             if !bounds_in_scope(slice::from_ref(bound), parameters, cancel)
                 || !catalog.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)?
             {
@@ -355,6 +347,45 @@ pub fn dynamic_interface_valid<'a>(
     lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
+    dynamic_interface_valid_with(parameters, interface, lookup, &|ty| Ok(ty.clone()), cancel)
+}
+
+/// Admit an interface using only the declarations visible to the linked proof scope.
+pub(crate) fn linked_dynamic_interface_valid(
+    parameters: &[GenericParam],
+    interface: &NominalTy,
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<bool, TypeTransformError> {
+    dynamic_interface_valid_with(
+        parameters,
+        interface,
+        &|id| catalog.trait_contract(id),
+        &|ty| normalize_closed_surface(ty, catalog, cancel),
+        cancel,
+    )
+}
+
+fn normalize_closed_surface(
+    ty: &Ty,
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<Ty, TypeTransformError> {
+    if ty.contains_projection() && !ty.contains_self_type() {
+        catalog.normalize(ty, cancel)
+    } else {
+        Ok(ty.clone())
+    }
+}
+
+fn dynamic_interface_valid_with<'a>(
+    parameters: &[GenericParam],
+    interface: &NominalTy,
+    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
+    cancel: &CancellationToken,
+) -> Result<bool, TypeTransformError> {
+    cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
     if !types_in_scope([&Ty::interface(interface.clone())], parameters, cancel) {
         return Ok(false);
     }
@@ -371,6 +402,10 @@ pub fn dynamic_interface_valid<'a>(
         return Ok(false);
     }
     for view in erased {
+        let view = normalize_nominal(&view, normalize)?;
+        if !types_in_scope([&Ty::interface(view.clone())], parameters, cancel) {
+            return Ok(false);
+        }
         let Some(contract) = lookup(&view.declaration) else {
             return Ok(false);
         };
@@ -393,13 +428,14 @@ pub fn dynamic_interface_valid<'a>(
             ty: view.associated_types[&member.declaration].clone(),
             constraints: member.bounds.clone(),
         }));
-        let bounds = resolve_interface_bounds(
+        let mut bounds = resolve_interface_bounds(
             substitution.apply_bounds(&declared_bounds, cancel)?,
             &view,
             &Ty::self_type(view.declaration.clone()),
             true,
             cancel,
         )?;
+        normalize_bounds(&mut bounds, normalize)?;
         if !bounds_in_scope(&bounds, parameters, cancel) {
             return Ok(false);
         }
@@ -421,7 +457,11 @@ pub fn dynamic_interface_valid<'a>(
                 method_slot: slot as u32,
                 arguments: vec![],
             };
-            let signature = call.declared_signature(contract, cancel)?;
+            let mut signature = call.declared_signature(contract, cancel)?;
+            for ty in signature.params.iter_mut().chain([&mut signature.result]) {
+                *ty = normalize(ty)?;
+            }
+            normalize_bounds(&mut signature.bounds, normalize)?;
             if !signature.value_types_valid(parameters, cancel)
                 || !bounds_in_scope(&signature.bounds, parameters, cancel)
             {
@@ -430,6 +470,29 @@ pub fn dynamic_interface_valid<'a>(
         }
     }
     Ok(true)
+}
+
+fn normalize_nominal(
+    view: &NominalTy,
+    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
+) -> Result<NominalTy, TypeTransformError> {
+    match normalize(&Ty::interface(view.clone()))?.into_kind() {
+        TyKind::Trait(view) => Ok(view),
+        _ => Err(TypeTransformError::InvalidContract),
+    }
+}
+
+fn normalize_bounds(
+    bounds: &mut [GenericBound],
+    normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
+) -> Result<(), TypeTransformError> {
+    for bound in bounds {
+        bound.ty = normalize(&bound.ty)?;
+        for required in &mut bound.constraints {
+            *required = normalize_nominal(required, normalize)?;
+        }
+    }
+    Ok(())
 }
 
 fn resolve_interface_bounds(

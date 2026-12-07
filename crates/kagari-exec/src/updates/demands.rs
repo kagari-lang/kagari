@@ -11,13 +11,16 @@ use crate::{
     updates::{
         BodyClassification, BodyRequirement, CallRequirement, DemandEnvelope, DemandRequests,
         UpdateEvidence,
-        demands::requests::{Request, Requests},
+        demands::{
+            native::NativeIndex,
+            requests::{Request, Requests},
+        },
         limits::{Budget, UpdateError},
         wire::{application_key, body_key, call_key, shape::LeafShape},
     },
 };
 use kagari_base::identity::{
-    references::DefinitionReferenceError, references::DefinitionReferences,
+    ModuleIdentity, references::DefinitionReferenceError, references::DefinitionReferences,
     wire::PortableDefinitionTable,
 };
 use kagari_types::ty::Ty;
@@ -29,9 +32,29 @@ use std::{
 /// A checked installed native application and optional trusted complete closure.
 /// None remains unknown, not a sealed primitive. Coverage still retains all known
 /// published applications and visits the import's checked callable/result adapters.
+#[derive(Clone)]
 pub struct NativeClosure<'a> {
-    pub import: &'a NativeImport,
+    pub importer: Cow<'a, ModuleIdentity>,
+    pub import: Cow<'a, NativeImport>,
     pub callbacks: Option<&'a [CallRequirement]>,
+}
+
+impl<'a> NativeClosure<'a> {
+    pub fn borrowed(importer: &'a ModuleIdentity, import: &'a NativeImport) -> Self {
+        Self {
+            importer: Cow::Borrowed(importer),
+            import: Cow::Borrowed(import),
+            callbacks: None,
+        }
+    }
+
+    pub fn owned(importer: ModuleIdentity, import: NativeImport) -> Self {
+        Self {
+            importer: Cow::Owned(importer),
+            import: Cow::Owned(import),
+            callbacks: None,
+        }
+    }
 }
 
 /// One newly lowered body, without its canonical executable certificate.
@@ -168,8 +191,8 @@ pub fn check_coverage(
 /// code. Runtime must never invoke a compiler.
 /// Uses the same candidate catalog and exact closure checks as coverage; an
 /// existing but incompatible body is an error, not a compilation request.
-/// Missing native applications use the existing function-product queue; a request
-/// is not registration evidence, and strict coverage still requires checked imports.
+/// Explicit native calls request the exact importer-owned witness. Application-only
+/// edges use the function-product queue. Neither request grants registration authority.
 pub fn expand_requests(
     envelope: &DemandEnvelope,
     coverage: &Coverage<'_>,
@@ -186,20 +209,8 @@ fn walk(
     collect_requests: bool,
     budget: &mut Budget<'_>,
 ) -> Result<DemandRequests, UpdateError> {
-    // This immutable candidate view owns every importing witness environment.
-    // Index exact applications once so repeated calls do not rescan all imports.
-    let mut native_indices = HashMap::<_, Vec<_>>::new();
-    for (index, native) in coverage.natives.iter().enumerate() {
-        budget.visit()?;
-        budget.records(1)?;
-        budget.key(&native.import.instance)?;
-        native_indices
-            .entry(native.import.instance.clone())
-            .or_default()
-            .push(index);
-    }
     let mut walker = Walker {
-        native_indices,
+        natives: NativeIndex::new(coverage.natives, budget)?,
         coverage,
         catalog,
         requests: Requests::new(collect_requests),
@@ -211,7 +222,6 @@ fn walk(
         requirements: Vec::new(),
         targets: HashMap::new(),
         native_seen: HashSet::new(),
-        native_validated: HashSet::new(),
     };
     for body in &envelope.bodies {
         walker.index_requirement(body, budget)?;
@@ -285,7 +295,13 @@ fn walk(
     }
     while let Some(index) = walker.pending.pop_front() {
         budget.visit()?;
-        for call in &walker.requirements[index].calls {
+        let body = walker.requirements[index];
+        for call in &body.calls {
+            if let CallRequirement::Native(witness) = call
+                && &witness.importer != body.origin.module()
+            {
+                return Err(UpdateError::InvalidEvidence);
+            }
             walker.call(call, budget)?;
         }
     }
@@ -303,9 +319,8 @@ struct Walker<'a> {
     targets: HashMap<Cow<'a, ConcreteFunctionIdentity>, &'a ConcreteFunctionIdentity>,
     pending: VecDeque<usize>,
     seen: HashSet<usize>,
-    native_indices: HashMap<ConcreteFunctionIdentity, Vec<usize>>,
+    natives: NativeIndex<'a>,
     native_seen: HashSet<usize>,
-    native_validated: HashSet<usize>,
 }
 
 impl<'a> Walker<'a> {
@@ -394,11 +409,7 @@ impl<'a> Walker<'a> {
         if self.current_bodies.contains_key(body) {
             return self.enqueue_bounded_body(body, budget);
         }
-        let natives = self.find_natives(body, None, budget)?;
-        if !natives.is_empty() {
-            for index in natives {
-                self.native(index, budget)?;
-            }
+        if self.native_application(body, None, budget)? {
             return Ok(());
         }
         self.requests
@@ -425,11 +436,7 @@ impl<'a> Walker<'a> {
             {
                 return self.enqueue(&instance, budget);
             }
-            let natives = self.find_natives(&instance, None, budget)?;
-            if !natives.is_empty() {
-                for index in natives {
-                    self.native(index, budget)?;
-                }
+            if self.native_application(&instance, None, budget)? {
                 return Ok(());
             }
         }
@@ -456,26 +463,7 @@ impl<'a> Walker<'a> {
             CallRequirement::Direct(instance) => self.direct(instance.clone(), budget),
             CallRequirement::RetainedBody(body) => self.enqueue(body, budget),
             CallRequirement::Interface(call) => self.interface(call, budget),
-            CallRequirement::Native(import) => {
-                let natives = self.find_natives(&import.instance, Some(&import.binding), budget)?;
-                if natives.is_empty() {
-                    return self
-                        .requests
-                        .missing(Request::Native(import.instance.clone()), budget);
-                }
-                let mut matched = false;
-                for index in natives {
-                    if self.coverage.natives[index].import == import.as_ref() {
-                        self.native(index, budget)?;
-                        matched = true;
-                    }
-                }
-                if matched {
-                    Ok(())
-                } else {
-                    Err(UpdateError::InvalidEvidence)
-                }
-            }
+            CallRequirement::Native(witness) => self.native_witness(witness, budget),
             CallRequirement::Operation(operation) => self.operation(operation, budget),
             CallRequirement::Construction(construction) => self.witness(construction, budget),
             CallRequirement::Layout(ty) => {

@@ -2,7 +2,7 @@
 
 use crate::source::{
     admission::CheckedCompilation,
-    lower::{MirLoweringError, instances::MirLoweringOptions, module_contract, optimize_module},
+    lower::{MirLoweringError, module_contract},
     program::update_source,
     provenance::update::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
 };
@@ -18,33 +18,10 @@ use kagari_exec::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
     },
-    updates::{
-        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
-        limits::MAX_NESTED,
-    },
+    updates::{CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, limits::MAX_NESTED},
 };
-use kagari_mir::{function::MirModule, passes::OptLevel, program::updates, verify::verify_mir};
-use std::collections::HashMap;
 
-pub(super) fn optimize(
-    modules: Vec<MirModule>,
-    evidence: UpdateEvidence,
-    options: &MirLoweringOptions,
-) -> Result<(Vec<MirModule>, UpdateEvidence), MirLoweringError> {
-    if options.optimization.level == OptLevel::None {
-        return Ok((modules, evidence));
-    }
-    let modules = modules
-        .into_iter()
-        .map(|module| {
-            let module = verify_mir(module, &options.cancel)?;
-            optimize_module(module, options).map(|module| module.into_unverified())
-        })
-        .collect::<Result<Vec<_>, MirLoweringError>>()?;
-    let evidence =
-        updates::refresh(&modules, &evidence, &options.cancel).map_err(MirLoweringError::Update)?;
-    Ok((modules, evidence))
-}
+use std::collections::HashMap;
 
 /// Associate every lowered recipe with its actual authored owner, including
 /// default bodies placed under a foreign impl and generated closure/resume bodies.

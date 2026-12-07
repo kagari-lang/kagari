@@ -23,7 +23,7 @@ use crate::{
 use kagari_bytecode::module::CallableTarget;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::{
     declarations::callable::CallableImplementation,
@@ -207,9 +207,10 @@ fn load_source(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
+    let mir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &Default::default(),
+        None,
     )
     .unwrap();
     let code = lower_program_to_bytecode(&mir, &Default::default())

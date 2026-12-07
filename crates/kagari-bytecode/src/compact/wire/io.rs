@@ -187,8 +187,8 @@ impl Output<'_> {
         Ok(())
     }
 
-    // Owner write-side conversions do not all enforce the reader's nested count
-    // limits. Apply their raw record parser before returning an unreadable file.
+    // Keep readback for shared records whose encode paths do not guarantee all
+    // reader bounds. Those bounds belong to the owner codecs, not compact framing.
     pub(super) fn owner<T: Serialize + DeserializeOwned>(&mut self, value: T) -> Result<(), Error> {
         let start = self.bytes.len();
         self.record(&value)?;

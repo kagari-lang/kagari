@@ -3,7 +3,7 @@ use crate::{context::ExecutionContext, program::Compilation};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
@@ -26,9 +26,10 @@ fn prepared_reload_preserves_abi_validation_and_the_previous_version_on_failure(
             .unwrap()
             .check_program(root, &Default::default())
             .unwrap();
-        let mir = lower_program_to_mir(
+        let mir = lower_program_with_demands(
             &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
             &Default::default(),
+            None,
         )
         .unwrap();
         let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();

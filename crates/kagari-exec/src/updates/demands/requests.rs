@@ -3,7 +3,7 @@ use crate::exec_types::identity::wire_error;
 use crate::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
-        CallRequirement, DemandRequests,
+        CallRequirement, DemandRequests, NativeWitness,
         limits::{Budget, UpdateError},
         wire::{account_construction_request, call_key},
     },
@@ -18,7 +18,8 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Request {
     Function(ConcreteFunctionIdentity),
-    Native(ConcreteFunctionIdentity),
+    NativeApplication(ConcreteFunctionIdentity),
+    NativeWitness(Box<NativeWitness>),
     Construction(InterfaceTableApplication),
     Layout(Ty),
 }
@@ -31,7 +32,8 @@ impl Request {
                 let encoding = request_encoding(application, budget)?;
                 return account_construction_request(application, &encoding, budget);
             }
-            Self::Function(id) | Self::Native(id) => CallRequirement::Direct(id.clone()),
+            Self::Function(id) | Self::NativeApplication(id) => CallRequirement::Direct(id.clone()),
+            Self::NativeWitness(witness) => CallRequirement::Native(witness.clone()),
             Self::Layout(ty) => CallRequirement::Layout(ty.clone()),
         };
         let encoding = request_encoding(&call, budget)?;
@@ -77,6 +79,10 @@ impl Requests {
         }
     }
 
+    pub(super) fn is_collecting(&self) -> bool {
+        self.collect
+    }
+
     pub(super) fn missing(
         &mut self,
         request: Request,
@@ -86,7 +92,10 @@ impl Requests {
         if !self.collect {
             return Err(match request {
                 Request::Function(id) => UpdateError::MissingTarget(id),
-                Request::Native(id) => UpdateError::MissingNative(id),
+                Request::NativeApplication(id) => UpdateError::MissingNative(id),
+                Request::NativeWitness(witness) => {
+                    UpdateError::MissingNative(witness.import.instance)
+                }
                 _ => UpdateError::MissingCoverage,
             });
         }
@@ -95,14 +104,16 @@ impl Requests {
         }
         request.account(budget)?;
         match &request {
-            Request::Function(id) | Request::Native(id) => budget.application(id)?,
+            Request::Function(id) | Request::NativeApplication(id) => budget.application(id)?,
+            Request::NativeWitness(witness) => budget.application(&witness.import.instance)?,
             _ => {}
         }
         self.seen.insert(request.clone());
         match request {
-            // The existing function planner also materializes checked native imports.
-            // Keep Native distinct here only to preserve strict admission's error.
-            Request::Function(value) | Request::Native(value) => self.result.functions.push(value),
+            Request::Function(value) | Request::NativeApplication(value) => {
+                self.result.functions.push(value)
+            }
+            Request::NativeWitness(witness) => self.result.native_witnesses.push(*witness),
             Request::Construction(value) => self.result.constructions.push(value),
             Request::Layout(value) => self.result.layouts.push(value),
         }

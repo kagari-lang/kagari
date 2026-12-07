@@ -1,4 +1,4 @@
-use super::{Budget, VerifyError, charge, product::Product, require, structure::Starts};
+use super::{Budget, VerifyError, charge, product::Product, require, structure::control::Starts};
 use crate::compact::{
     program::{CompactFunction, Origin, PcOrigin, SlotBank},
     word::DecodedInstruction,
@@ -19,7 +19,7 @@ impl<'a> Origins<'a> {
         let declaration = function.identity.enclosing_declaration();
         Self {
             entries: function.debug.origins.iter().peekable(),
-            manifest: product.program().update_evidence.source_manifest.as_ref(),
+            manifest: product.program().source_manifest.as_ref(),
             anchor: declaration.and_then(|declaration| product.anchor(declaration)),
             module: declaration.map_or_else(|| function.identity.module(), |id| id.module()),
         }
@@ -159,7 +159,8 @@ impl Watches {
             let start = local.pcs.start as usize;
             let end = local.pcs.end as usize;
             require(
-                start < end
+                !starts.before_entry(start)
+                    && start < end
                     && starts.contains(start)
                     && (end == function.words.len() || starts.contains(end)),
                 "watch local PC interval",

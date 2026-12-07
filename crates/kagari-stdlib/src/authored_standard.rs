@@ -7,7 +7,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_core_source::include_foundation;
@@ -172,7 +172,7 @@ pub(crate) fn compile_capture(
     let compilation =
         CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
             .unwrap();
-    let mir = lower_program_to_mir(&compilation, options).unwrap();
+    let mir = lower_program_with_demands(&compilation, options, None).unwrap();
     lower_program_to_bytecode(&mir, &Default::default()).unwrap()
 }
 

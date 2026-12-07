@@ -22,7 +22,9 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode, source::program::lower_program_with_demands,
+};
 use kagari_exec::{
     declarations::{
         FnDecl, TraitDef,
@@ -143,7 +145,9 @@ fn authored_default_and_override_keep_distinct_argument_order() {
         .unwrap()
         .check_program(root, &cancel)
         .unwrap();
-    let mir = lower_program_to_mir(&authored::admit(&checked, &[]), &Default::default()).unwrap();
+    let mir =
+        lower_program_with_demands(&authored::admit(&checked, &[]), &Default::default(), None)
+            .unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &cancel)
         .unwrap()
         .into_unverified();

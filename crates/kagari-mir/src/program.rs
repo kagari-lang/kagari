@@ -12,13 +12,15 @@ mod type_exports;
 pub mod updates;
 
 use crate::{
+    function::{MirFunction, MirTy},
     ids::InstanceId,
-    instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
+    instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction, MirValue},
+    passes::{OptLevel, PassOptions, optimize_with_budget},
     program::{construction::UpdateCoverage, proofs::ProofResources, records::MirProgram},
     verify::{
-        MirVerificationError, ValidatedMirModule, VerificationBudget, VerifiedMirModule,
+        MirVerificationError, VerificationBudget, VerifiedMirModule,
         ownership::{self, ProgramDeclarations},
-        statics, verify_with_budget,
+        statics, verify_local_with_budget, verify_with_budget,
     },
 };
 use kagari_base::{
@@ -26,7 +28,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_exec::{
-    abi::representation::{ValueType, semantic_representation},
+    abi::representation::semantic_representation,
     contracts, exec_types as abi,
     exec_types::{
         ConcreteFunctionIdentity, PublicItem, materialization,
@@ -106,7 +108,7 @@ impl VerifiedMirProgram {
             methods: &self.update_coverage.methods,
             constructions: &self.update_coverage.constructions,
             layouts: &self.update_coverage.layouts,
-            natives: &[],
+            natives: &self.update_coverage.natives,
         }
     }
 
@@ -139,11 +141,33 @@ pub fn verify_program(
     input: MirProgram,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
+    link_program(input, None, cancel)
+}
+
+/// Verify and optimize an editable candidate, then link its final module seals.
+/// The incoming update evidence describes the pre-optimization bodies.
+pub fn optimize_program(
+    input: MirProgram,
+    options: &PassOptions,
+    cancel: &CancellationToken,
+) -> Result<VerifiedMirProgram, ProgramError> {
+    link_program(
+        input,
+        (options.level != OptLevel::None).then_some(options),
+        cancel,
+    )
+}
+
+fn link_program(
+    input: MirProgram,
+    optimization: Option<&PassOptions>,
+    cancel: &CancellationToken,
+) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
         root,
         modules: inputs,
         exports,
-        update_evidence,
+        mut update_evidence,
     } = input;
     let error = |module: &ModuleIdentity, kind| ProgramError {
         module: Box::new(module.clone()),
@@ -165,17 +189,13 @@ pub fn verify_program(
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
     }
-    let inventory =
-        ProgramDeclarations::collect(&inputs, &indices, cancel).map_err(|(module, cause)| {
-            error(
-                module,
-                ProgramErrorKind::Verification(ownership::reference_error(cause)),
-            )
-        })?;
-    if !statics::valid(&inputs, &exports, cancel) {
+    if optimization.is_none()
+        && !statics::valid(&inputs.iter().collect::<Vec<_>>(), &exports, cancel)
+    {
         return Err(error(&root, ProgramErrorKind::InvalidGraph));
     }
-    let mut budget = VerificationBudget::default();
+    let mut input_budget = VerificationBudget::default();
+    let mut final_budget = VerificationBudget::default();
     for (index, module) in inputs.into_iter().enumerate() {
         cancel
             .check()
@@ -188,8 +208,18 @@ pub fn verify_program(
             return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
         }
         let identity = module.identity.clone();
-        let module = verify_with_budget(module, cancel, &mut budget)
-            .map_err(|cause| error(&identity, ProgramErrorKind::Verification(cause)))?;
+        let invalid = |cause| error(&identity, ProgramErrorKind::Verification(cause));
+        let module = if let Some(options) = optimization {
+            let input =
+                verify_local_with_budget(module, cancel, &mut input_budget).map_err(invalid)?;
+            optimize_with_budget(input, options, cancel, &mut final_budget)
+                .map_err(invalid)?
+                .module
+        } else {
+            verify_with_budget(module, cancel, &mut final_budget)
+                .map_err(invalid)?
+                .seal()
+        };
         for layout in &module.structures {
             cancel
                 .check()
@@ -240,6 +270,22 @@ pub fn verify_program(
         }
         modules.push(module);
     }
+    let module_refs = modules.iter().map(|module| &**module).collect::<Vec<_>>();
+    let inventory = ProgramDeclarations::collect(&module_refs, &indices, cancel).map_err(
+        |(module, cause)| {
+            error(
+                module,
+                ProgramErrorKind::Verification(ownership::reference_error(cause)),
+            )
+        },
+    )?;
+    if optimization.is_some() && !statics::valid(&module_refs, &exports, cancel) {
+        return Err(error(&root, ProgramErrorKind::InvalidGraph));
+    }
+    if optimization.is_some() {
+        update_evidence = updates::refresh_borrowed(&module_refs, &update_evidence, cancel)
+            .map_err(|cause| error(&root, ProgramErrorKind::Updates(cause)))?;
+    }
     validate_inventory(
         modules
             .iter()
@@ -287,7 +333,7 @@ pub fn verify_program(
         ));
     }
     let mut evidence_scopes = Vec::with_capacity(modules.len());
-    let mut proofs = ProofResources::new(&modules, cancel).map_err(|cause| {
+    let mut proofs = ProofResources::new(&module_refs, cancel).map_err(|cause| {
         error(
             &root,
             match cause {
@@ -325,8 +371,9 @@ pub fn verify_program(
                     ProgramErrorKind::Verification(ownership::reference_error(cause)),
                 )
             })?;
-        let closure: Vec<_> = modules
+        let closure: Vec<_> = module_refs
             .iter()
+            .copied()
             .enumerate()
             .filter_map(|(owner, module)| {
                 (owner == index || dependencies.contains(&owner)).then_some(module)
@@ -451,11 +498,14 @@ pub fn verify_program(
                 return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
             }
         }
-        for instruction in module
-            .functions
-            .iter()
-            .flat_map(|function| function.blocks.iter().flat_map(|block| &block.instructions))
-        {
+        for (caller, instruction) in module.functions.iter().flat_map(|caller| {
+            caller.blocks.iter().flat_map(move |block| {
+                block
+                    .instructions
+                    .iter()
+                    .map(move |instruction| (caller, instruction))
+            })
+        }) {
             cancel
                 .check()
                 .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
@@ -503,18 +553,17 @@ pub fn verify_program(
                                 &owner.identity,
                                 &owner.abi.public_items,
                                 &owner.abi.trait_contracts,
-                                &Default::default(),
+                                cancel,
                             )
                             .ok()
-                            .and_then(|signature| {
-                                signature.physical_types(&[], &Default::default())
-                            })
                     })
-                    .is_some_and(|(params, return_type)| {
-                        args.len() == params.len()
-                            && args.iter().zip(params).all(|(arg, param)| arg.ty == param)
-                            && contracts::verify_call_dst(dst.map(|value| value.ty), return_type)
-                                .is_ok()
+                    .is_some_and(|signature| {
+                        signature.value_types_valid(&[], cancel)
+                            && args.len() == signature.params.len()
+                            && args.iter().zip(&signature.params).all(|(arg, param)| {
+                                caller.temp_type(arg.temp) == Some(MirTy::Value(param))
+                            })
+                            && linked_result(caller, *dst, &signature.result)
                     });
                 if !valid {
                     return Err(error(
@@ -550,8 +599,8 @@ pub fn verify_program(
                         })
                     })
                     .is_some_and(|table| {
-                        dst.ty == ValueType::HeapObject
-                            && value.ty == semantic_representation(&table.for_type)
+                        caller.temp_type(dst.temp) == Some(MirTy::Value(&table.trait_type))
+                            && caller.temp_type(value.temp) == Some(MirTy::Value(&table.for_type))
                             && table.generic_params.is_empty()
                     });
                 if !valid {
@@ -566,8 +615,9 @@ pub fn verify_program(
                 continue;
             }
             let Instruction::Call {
+                dst,
                 callee: CallTarget::SourceFunction(contract),
-                ..
+                args,
             } = instruction
             else {
                 continue;
@@ -597,6 +647,15 @@ pub fn verify_program(
                 .ne(contract.params.iter().copied())
                 || function.return_type != contract.return_type
                 || function.effects.may_suspend
+                || args.len() != function.params.len()
+                || args.iter().zip(&function.params).any(|(arg, param)| {
+                    caller.temp_type(arg.temp) != function.local_type(param.local)
+                })
+                || !function
+                    .semantic
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| linked_result(caller, *dst, result))
             {
                 return Err(error(
                     &module.identity,
@@ -807,7 +866,6 @@ pub fn verify_program(
         )
     })?;
     drop(export_catalog);
-    let modules = modules.into_iter().map(ValidatedMirModule::seal).collect();
     Ok(VerifiedMirProgram {
         root,
         modules,
@@ -816,4 +874,9 @@ pub fn verify_program(
         update_evidence,
         update_coverage,
     })
+}
+
+fn linked_result(caller: &MirFunction, dst: Option<MirValue>, result: &Ty) -> bool {
+    contracts::verify_call_dst(dst.map(|value| value.ty), semantic_representation(result)).is_ok()
+        && dst.is_none_or(|value| caller.temp_type(value.temp) == Some(MirTy::Value(result)))
 }

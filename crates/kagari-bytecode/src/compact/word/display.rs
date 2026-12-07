@@ -9,7 +9,12 @@ impl fmt::Display for DecodedInstruction {
             Operands::None => Ok(()),
             Operands::A { a } => write!(f, " a={a}"),
             Operands::Ab { a, b } => write!(f, " a={a}, b={b}"),
-            Operands::Abc { a, b, c } if self.opcode == Opcode::ArrayRepeat => {
+            Operands::Abc { a, b, c }
+                if matches!(
+                    self.opcode,
+                    Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef
+                ) =>
+            {
                 write!(f, " dst=ref[{a}], src={b}, count=scalar[{c}]")
             }
             Operands::Abc { a, b, c } => write!(f, " a={a}, b={b}, c={c}"),

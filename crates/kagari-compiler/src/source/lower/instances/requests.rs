@@ -40,6 +40,9 @@ impl InstancePlanner<'_> {
                 self.enqueue_interface_method(&request.declaration, &arguments, span)?;
             }
         }
+        for witness in &requests.native_witnesses {
+            self.prepare_native_witness(witness, span)?;
+        }
         for request in &requests.constructions {
             self.request_construction(request, span)?;
         }

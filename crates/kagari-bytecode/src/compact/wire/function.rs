@@ -2,13 +2,13 @@
 
 use super::{
     Error,
-    bounds::{Bounds, MAX_BANK, MAX_SHORT_TABLE, function_metadata, limit},
+    bounds::{Bounds, MAX_SHORT_TABLE, function_metadata, limit},
     check_cancel,
     io::{Input, Output},
 };
 use crate::compact::{
     program::{CompactFunction, CompactProgram, FuncDebugInfo, SlotType, SwitchTable},
-    word::CompactOp,
+    word::{CompactOp, MAX_BANK, MAX_INTERFACE_CONTRACT},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -18,6 +18,7 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
+    call_contracts::wire::InterfaceCallContractRecord,
     declarations::wire::native::SignatureRecord,
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
     exec_types::wire::module::ConcreteFunctionIdentityRecord,
@@ -86,6 +87,29 @@ pub(super) fn measure(
             "scalar bank",
         )?;
         bounds.records(value.switches.len(), MAX_SHORT_TABLE, "switches")?;
+        bounds.records(
+            value.interface_calls.len(),
+            MAX_INTERFACE_CONTRACT as usize + 1,
+            "interface call contracts",
+        )?;
+        for call in &value.interface_calls {
+            check_cancel(cancel)?;
+            limit(
+                call.normalizations.len(),
+                MAX_NESTED_RECORDS,
+                "interface call normalizations",
+            )?;
+            limit(
+                call.operations.len(),
+                MAX_NESTED_RECORDS,
+                "interface call operations",
+            )?;
+            limit(
+                call.constructions.len(),
+                MAX_NESTED_RECORDS,
+                "interface call constructions",
+            )?;
+        }
         bounds.records(value.debug.origins.len(), value.words.len(), "origins")?;
         bounds.records(value.debug.locals.len(), MAX_TABLE_RECORDS, "debug locals")?;
         for table in &value.switches {
@@ -126,6 +150,13 @@ pub(super) fn encode(
     out.records(&value.switches, |out, table| {
         out.record(&table.default)?;
         out.records(&table.cases, Output::record)
+    })?;
+    out.records(&value.interface_calls, |out, call| {
+        out.owner(InterfaceCallContractRecord::encode(
+            call,
+            definitions,
+            cancel,
+        )?)
     })?;
     out.records(&value.debug.origins, Output::record)?;
     out.records(&value.debug.locals, Output::record)
@@ -177,6 +208,16 @@ pub(super) fn decode(
         let cases = input.records(bounds, MAX_TABLE_RECORDS, "switch cases", Input::record)?;
         switches.push(SwitchTable { cases, default });
     }
+    let interface_calls = input.records(
+        bounds,
+        MAX_INTERFACE_CONTRACT as usize + 1,
+        "interface call contracts",
+        |input| {
+            Ok(input
+                .record::<InterfaceCallContractRecord>()?
+                .decode(definitions, cancel)?)
+        },
+    )?;
     let origins = input.records(bounds, count, "origins", Input::record)?;
     let locals = input.records(bounds, MAX_TABLE_RECORDS, "debug locals", Input::record)?;
     let value = CompactFunction {
@@ -189,6 +230,7 @@ pub(super) fn decode(
         is_async,
         words,
         switches,
+        interface_calls,
         debug: FuncDebugInfo { origins, locals },
     };
     function_metadata(&value, manifest, cancel)?;

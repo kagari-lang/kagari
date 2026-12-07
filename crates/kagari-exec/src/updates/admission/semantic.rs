@@ -1,20 +1,21 @@
 //! Reuse the existing linked callable/witness validators; never infer source types.
 use crate::{
     exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
-    native_import::NativeImport,
+    native_import::{NativeImport, foundation::FoundationNative},
     updates::{
         BodyRecord, CallRequirement, UpdateEvidence,
         limits::{Budget, UpdateError},
+        wire::shape::LeafShape,
     },
 };
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::ty::{Ty, validation::types_in_scope};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn validate<'a>(
     evidence: &'a UpdateEvidence,
     direct_declarations: &HashSet<DefinitionId>,
-    native_imports: impl IntoIterator<Item = &'a NativeImport>,
+    native_imports: impl IntoIterator<Item = (&'a ModuleIdentity, &'a NativeImport)>,
     catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
@@ -25,18 +26,24 @@ pub(super) fn validate<'a>(
             return Err(UpdateError::InvalidEvidence);
         }
     }
-    let mut natives: HashMap<_, Vec<_>> = HashMap::new();
-    for import in native_imports {
+    let mut natives = NativeInventory::new();
+    for (importer, import) in native_imports {
         budget.visit()?;
+        import.check_leaf(budget)?;
+        let variants = natives.entry(&import.instance).or_default();
+        if !variants.insert((importer, import)) {
+            continue;
+        }
         let declaration = catalog
             .native_declaration(import.instance.declaration.clone())
             .ok_or_else(|| UpdateError::MissingNative(import.instance.clone()))?;
-        if !import.matches_declaration(declaration, catalog, budget.cancel)? {
+        if !FoundationNative::import_allowed(import, importer)
+            || !import.matches_declaration(declaration, catalog, budget.cancel)?
+        {
             budget.check()?;
             return Err(UpdateError::InvalidEvidence);
         }
         budget.records(1)?;
-        natives.entry(&import.instance).or_default().push(import);
     }
     let validator = Validator {
         bodies,
@@ -54,6 +61,11 @@ pub(super) fn validate<'a>(
             budget,
         )?;
         for call in &body.requirement.calls {
+            if let CallRequirement::Native(witness) = call
+                && &witness.importer != body.requirement.origin.module()
+            {
+                return Err(UpdateError::InvalidEvidence);
+            }
             validator.call(call, budget)?;
         }
     }
@@ -77,11 +89,14 @@ fn types<'a>(
     Ok(())
 }
 
+type NativeInventory<'a> =
+    HashMap<&'a ConcreteFunctionIdentity, HashSet<(&'a ModuleIdentity, &'a NativeImport)>>;
+
 struct Validator<'a, 'b> {
     bodies: HashMap<&'a ConcreteFunctionIdentity, &'a BodyRecord>,
     catalog: &'a ProofCatalog<'b>,
     direct_declarations: &'a HashSet<DefinitionId>,
-    natives: HashMap<&'a ConcreteFunctionIdentity, Vec<&'a NativeImport>>,
+    natives: NativeInventory<'a>,
 }
 
 impl Validator<'_, '_> {
@@ -113,20 +128,13 @@ impl Validator<'_, '_> {
                     .ok_or(UpdateError::InvalidEvidence)?;
                 call.check(contract, self.catalog, &[], &[], cancel)?
             }
-            CallRequirement::Native(import) => {
+            CallRequirement::Native(witness) => {
+                let import = &witness.import;
                 let variants = self
                     .natives
                     .get(&import.instance)
                     .ok_or_else(|| UpdateError::MissingNative(import.instance.clone()))?;
-                let mut matched = false;
-                for variant in variants {
-                    budget.visit()?;
-                    if *variant == import.as_ref() {
-                        matched = true;
-                        break;
-                    }
-                }
-                matched
+                variants.contains(&(&witness.importer, import))
             }
             CallRequirement::Operation(operation) => operation.valid(self.catalog, cancel)?,
             CallRequirement::Construction(construction) => {

@@ -34,6 +34,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn make_array(
         &mut self,
+        bank: SlotBank,
         dst: u32,
         base: u32,
         count: usize,
@@ -44,7 +45,11 @@ impl Checker<'_, '_> {
             "array construction outside synchronous body",
         )?;
         let (local, element) = self.layout.array(dst)?;
-        let bases = match SlotBank::for_value(element) {
+        require(
+            bank == SlotBank::for_value(element),
+            "array construction element bank",
+        )?;
+        let bases = match bank {
             SlotBank::Ref => [base, 0],
             SlotBank::Scalar => [0, base],
         };
@@ -60,6 +65,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn array_repeat(
         &self,
+        bank: SlotBank,
         dst: u32,
         src: u32,
         count: u32,
@@ -75,9 +81,11 @@ impl Checker<'_, '_> {
             matches!(element.kind(), TyKind::Builtin(_)) && !element.is_never(),
             "array repeat requires an inhabited builtin element",
         )?;
-        let src = self
-            .layout
-            .value(SlotBank::for_value(element), src, element)?;
+        require(
+            bank == SlotBank::for_value(element),
+            "array repeat element bank",
+        )?;
+        let src = self.layout.value(bank, src, element)?;
         let count = self.layout.scalar(count, BuiltinType::U64)?;
         Ok(Effect {
             reads: [Some(src), Some(count), None],
@@ -118,7 +126,7 @@ impl Checker<'_, '_> {
             element == &string,
             "StrConcatN requires exact array of String",
         )?;
-        let mut effect = self.make_array(array, base, count, budget)?;
+        let mut effect = self.make_array(SlotBank::Ref, array, base, count, budget)?;
         effect.temporary_write = effect.write;
         effect.write = Some(self.layout.value(SlotBank::Ref, dst, &string)?);
         Ok(effect)

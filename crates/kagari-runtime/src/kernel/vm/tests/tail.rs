@@ -1,8 +1,9 @@
+use crate::kernel::vm::FaultOrigin;
 use std::sync::Arc;
 
 use super::{
-    Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Limits, Opcode, ProgramImage,
-    Scratch, Value, Vm, assert_idle, compile_as, compile_draft, function,
+    Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Limits, Opcode, Scratch,
+    StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, function,
 };
 
 const SOURCE: &str = include_str!("../../../../../kagari-compiler/tests/fixtures/compact-tail.kgr");
@@ -16,13 +17,13 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     assert_eq!(product.self_tail_calls(wire).unwrap().len(), 1);
     let (_, with_ref) = function(&product, "with_ref");
     let (_, returns_ref) = function(&product, "returns_ref");
-    let image = ProgramImage::link(product, &cancel).unwrap();
+    let image = StagedProgram::link(product, &cancel).unwrap();
     let rotate = image.function_ref(&rotate).unwrap();
     let limits = Limits {
         frames: 1,
         ..Limits::default()
     };
-    let mut vm = Vm::dedicated(image.clone(), limits);
+    let mut vm = Vm::dedicated(image.image.clone(), limits);
     let args = [101, 30, 7].map(Argument::Scalar);
     assert!(
         matches!(vm.run(rotate, &args, &cancel).unwrap(), Value::Scalar(bits) if bits as i64 == -23)
@@ -35,7 +36,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     assert!(matches!(error.fault, Fault::Overflow));
     let failed = error.location.unwrap();
     assert!(failed.tail_calls_elided);
-    assert_eq!(failed.function, rotate);
+    assert_eq!(failed.body, image.image.body_index(rotate).unwrap());
     let span = failed.source.unwrap().span;
     assert_eq!(
         &SOURCE[span.start as usize..span.end as usize],
@@ -86,7 +87,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
             }
         };
         let result = Execution {
-            image: &image,
+            image: &image.image,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
@@ -105,7 +106,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
         assert!(call_seen);
         let location = error.location.unwrap();
         assert!(!location.tail_calls_elided);
-        let body = image.function(rotate).unwrap();
+        let body = image.image.function(rotate).unwrap();
         assert_eq!(body.instruction(location.pc).opcode, Opcode::CallDirect);
         assert_idle(&scratch);
     }
@@ -116,7 +117,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     let cancel = CancellationToken::default();
     let product = compile_as(URI, SOURCE);
     let (_, rotate) = function(&product, "rotate");
-    let old = ProgramImage::link(product, &cancel).unwrap();
+    let old = StagedProgram::link(product, &cancel).unwrap();
     let current = old
         .prepare_successor(&cancel, |_| {
             Ok(compile_draft(
@@ -127,12 +128,12 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
         })
         .unwrap();
     let slot = old.function_ref(&rotate).unwrap();
-    let mut vm = Vm::dedicated(current.clone(), Limits::default());
+    let mut vm = Vm::dedicated(current.image.clone(), Limits::default());
     let args = [3, 30, 7].map(Argument::Scalar);
     for frames in [1, 2] {
         let mut scratch = Scratch::default();
         let mut execution = Execution {
-            image: &old,
+            image: &old.image,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
@@ -146,14 +147,14 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
         execution.enter(slot, &args).unwrap();
         // No parkable named activation exists in this slice. Exercise the
         // guard with an exact retained body, as an eventual resumer would.
-        execution.image = &current;
-        execution.scratch.images.push(Arc::clone(&old));
+        execution.image = &current.image;
+        execution.scratch.images.push(Arc::clone(&old.image.code));
         execution.scratch.frames[0].image = 1;
-        let result = execution.run_loop();
+        let result = execution.run_loop(&mut FaultOrigin::Instruction);
         if frames == 1 {
             assert!(matches!(result, Err(Fault::StackOverflow)));
-            let location = execution.location().unwrap();
-            assert_eq!(location.image_id, old.image_id());
+            let location = execution.location(FaultOrigin::Instruction).unwrap();
+            assert_eq!(location.image_id, old.image.image_id());
             assert!(!location.tail_calls_elided);
         } else {
             assert!(

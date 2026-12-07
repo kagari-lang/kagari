@@ -8,7 +8,7 @@ mod tests;
 
 use self::inventory::Index;
 use crate::compact::{
-    catalog::{check, evidence_graph, evidence_proofs, require},
+    catalog::{check, graph::Graph, require},
     program::CompactProgram,
     verify::{ClosureEntry, VerifyError, closures},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
@@ -16,6 +16,7 @@ use crate::compact::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     decode_limits::MAX_INSTRUCTIONS,
+    exec_types::proofs::ProofCatalog,
     updates::{
         UpdateEvidence, admission,
         limits::{Budget, Limits, UpdateError},
@@ -34,7 +35,7 @@ pub fn project_evidence(
     program: &mut CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
-    let graph = evidence_graph(program, cancel)?;
+    let graph = Graph::new(program, cancel)?;
     let mut budget = Budget::new(Limits::default(), cancel).map_err(update_error)?;
     let inventory = Index::new(&graph, &mut budget, cancel)?;
     let mut words_left = MAX_INSTRUCTIONS;
@@ -119,20 +120,22 @@ pub fn project_evidence(
 }
 
 pub(super) fn verify_evidence(
-    program: &CompactProgram,
+    graph: &Graph<'_>,
+    catalog: &ProofCatalog<'_>,
     decoded: &[Vec<DecodedInstruction>],
     entries: &[Option<ClosureEntry>],
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
-    let graph = evidence_graph(program, cancel)?;
+    let program = graph.program;
     let evidence = &program.update_evidence;
     let mut budget = Budget::new(Limits::default(), cancel).map_err(update_error)?;
-    let inventory = Index::new(&graph, &mut budget, cancel)?;
+    let inventory = Index::new(graph, &mut budget, cancel)?;
     admission::validate_inventory(evidence, &inventory.borrowed(), &mut budget)
         .map_err(update_error)?;
     inventory.validate_owners(evidence, &mut budget)?;
-    let actual = inventory.actual(&graph, decoded, entries, &mut budget)?;
-    inventory::validate_references(&inventory, &graph, evidence, &actual, &mut budget, cancel)?;
+    verify_source_manifest(program, cancel)?;
+    let actual = inventory.actual(graph, decoded, entries, &mut budget)?;
+    inventory::validate_references(&inventory, graph, evidence, &actual, &mut budget, cancel)?;
     let declared = inventory.declared(evidence, &mut budget)?;
     for actual in actual {
         let previous = declared
@@ -141,18 +144,49 @@ pub(super) fn verify_evidence(
         admission::validate_executable_edges(previous, &actual, &mut budget)
             .map_err(update_error)?;
     }
-    let catalog = evidence_proofs(&graph, cancel)?;
     admission::validate_semantics(
         evidence,
         &inventory.direct,
-        program
-            .modules
-            .iter()
-            .flat_map(|module| &module.native_imports),
-        &catalog,
+        program.modules.iter().flat_map(|module| {
+            module
+                .native_imports
+                .iter()
+                .map(|import| (&module.identity, import))
+        }),
+        catalog,
         &mut budget,
     )
     .map_err(update_error)
+}
+
+fn verify_source_manifest(
+    program: &CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    const MISMATCH: &str = "executable source manifest differs from update evidence";
+    match (
+        &program.source_manifest,
+        &program.update_evidence.source_manifest,
+    ) {
+        (None, None) => Ok(()),
+        (Some(executable), Some(evidence)) => {
+            require(
+                executable.documents.len() == evidence.documents.len()
+                    && executable.declarations.len() == evidence.declarations.len(),
+                MISMATCH,
+            )?;
+            for (left, right) in executable.documents.iter().zip(&evidence.documents) {
+                check(cancel)?;
+                require(left == right, MISMATCH)?;
+            }
+            for (left, right) in executable.declarations.iter().zip(&evidence.declarations) {
+                check(cancel)?;
+                require(left == right, MISMATCH)?;
+            }
+            Ok(())
+        }
+        _ => Err(VerifyError::InvalidProduct(MISMATCH)),
+    }
 }
 
 fn update_error(error: UpdateError) -> VerifyError {

@@ -1,5 +1,8 @@
 use crate::compact::{
-    catalog::{check, direct_script, graph::Graph, interfaces, local_callable_owner, require},
+    catalog::{
+        check, direct_script, graph::Graph, interfaces, local_callable_owner, require,
+        strings::display_member,
+    },
     evidence::{canonical::Context, update_error},
     verify::{ClosureEntry, VerifyError},
     word::DecodedInstruction,
@@ -274,14 +277,10 @@ pub(super) fn validate_references(
     for (module, record) in graph.program.modules.iter().enumerate() {
         for import in &record.native_imports {
             budget.visit().map_err(update_error)?;
-            natives
-                .entry(&import.instance)
-                .or_default()
-                .push((module, import));
+            natives.insert((module, import));
         }
     }
-    // Only the dedicated string operations emit this coarse MIR demand in
-    // compact code. Scope it to independently extracted executable evidence.
+
     let mut intrinsic_sources = HashSet::new();
     let mut intrinsic_bodies = HashSet::new();
     for body in actual {
@@ -331,7 +330,7 @@ pub(super) fn validate_references(
     graph.references(&evidence.targets, root, cancel)
 }
 
-type NativePlacements<'a> = HashMap<&'a ConcreteFunctionIdentity, Vec<(usize, &'a NativeImport)>>;
+type NativePlacements<'a> = HashSet<(usize, &'a NativeImport)>;
 
 enum DemandOrigin<'a> {
     Source(&'a DefinitionId),
@@ -385,20 +384,22 @@ fn validate_preserved_calls(
                 )?;
             }
             CallRequirement::Native(required) => {
-                let mut found = false;
-                for &(supplier, import) in natives.get(&required.instance).into_iter().flatten() {
-                    budget.visit().map_err(update_error)?;
-                    if graph.scope(owner).contains(&supplier) && import == required.as_ref() {
-                        found = true;
-                        break;
-                    }
-                }
-                require(found, "preserved native import outside dependency scope")?;
+                require(
+                    required.importer == graph.program.modules[owner].identity
+                        && natives.contains(&(owner, &required.import)),
+                    "preserved native import differs from its owner's import",
+                )?;
             }
             // A preserved demand contributes no layout or construction authority.
             CallRequirement::Layout(_) | CallRequirement::Unknown(UnknownReason::FunctionValue) => {
             }
-            CallRequirement::Unknown(UnknownReason::NativeReentry) if has_string_primitive => {}
+            CallRequirement::Unknown(UnknownReason::NativeReentry) => {
+                // A pre-optimization DisplayString may have been removed. This
+                // conservative demand grants no authority to any instruction.
+                if !has_string_primitive {
+                    display_member(graph, owner)?;
+                }
+            }
             CallRequirement::RetainedBody(target) => {
                 let creator = match target.generated.as_deref() {
                     Some(GeneratedEntry::AsyncResume { factory }) => Some(factory),
@@ -429,15 +430,9 @@ fn validate_preserved_calls(
                     &interfaces::construction(implementation, abi)? == witness.as_ref(),
                     "compact construction differs from its checked table",
                 )?;
-                let mut installed = false;
-                for table in &graph.program.modules[owner].vtables {
-                    budget.visit().map_err(update_error)?;
-                    if &table.application == implementation {
-                        installed = true;
-                        break;
-                    }
-                }
-                require(installed, "compact construction has no executable table")?;
+                // A historical construction needs a checked application, not
+                // a materialized vtable. Executable MakeInterface still indexes
+                // independently verified vtables.
             }
             CallRequirement::Operation(_) | CallRequirement::Unknown(_) => {
                 return Err(VerifyError::InvalidProduct(

@@ -1,5 +1,5 @@
 use super::{bytecode, checked, insert};
-use crate::source::program::lower_program_to_mir;
+use crate::source::program::lower_program_with_demands;
 use crate::tests::common::compilation;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
@@ -33,8 +33,12 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
         "root",
         "use pkg::consumer; use pkg::provider; fn main() -> i32 { consumer::answer() }",
     );
-    let mir =
-        lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
+    let mir = lower_program_with_demands(
+        &compilation(&checked(&sources, root)),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     let mut program = bytecode(&mir);
     let consumer = program
         .modules

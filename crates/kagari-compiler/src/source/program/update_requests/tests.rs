@@ -1,5 +1,5 @@
 use crate::{
-    source::program::lower_program_to_mir,
+    source::program::lower_program_with_demands,
     tests::common::{bare_compilation as compilation, bare_program as checked},
 };
 use kagari_types::{
@@ -146,7 +146,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let input = compilation(&checked);
-    let initial = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let initial = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let proofs = proof_catalog(
         initial.modules().iter().map(|module| {
             (

@@ -5,7 +5,7 @@ use crate::tests::execution::common::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
 use kagari_runtime::{
@@ -98,7 +98,7 @@ fn core_only_native_reductions_execute_selected_iter_and_next_from_bytecode() {
     let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let program = lower_program_to_bytecode(&mir, &cancel)
         .unwrap()
         .into_unverified();

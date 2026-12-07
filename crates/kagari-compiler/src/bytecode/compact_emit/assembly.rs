@@ -5,6 +5,7 @@ use kagari_bytecode::{
         program::{Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant},
         word::{
             CompactOp, EncodedInstruction, Opcode, Operands, check_function_word_count, encode,
+            is_back_edge_offset, needs_long_jump, needs_wide_register, read::InstructionWords,
         },
     },
     instruction::ConstantOperand,
@@ -154,7 +155,7 @@ impl<'a> Assembly<'a> {
             instruction: Instruction::Transfer {
                 target,
                 condition,
-                words: 1 + usize::from(condition.is_some_and(|slot| slot > u8::MAX.into())),
+                words: 1 + usize::from(condition.is_some_and(needs_wide_register)),
                 long: false,
             },
             span,
@@ -291,9 +292,12 @@ impl<'a> Assembly<'a> {
                 origin: origin(point.span)?,
             });
             if let Some(span) = back_edge {
-                // The extension is the last word even when the loop has a Wide prefix.
+                let back_edge_pc = InstructionWords::at(&words, pc)
+                    .expect("encoded loop")
+                    .for_loop_back_edge_origin_pc()
+                    .expect("loop poll origin");
                 origins.push(PcOrigin {
-                    pc: (pcs[i + 1] - 1) as u32,
+                    pc: back_edge_pc as u32,
                     origin: origin(span)?,
                 });
             }
@@ -329,7 +333,7 @@ impl<'a> Assembly<'a> {
                 if let Instruction::Transfer { target, long, .. } = &mut point.instruction {
                     let offset =
                         pcs[self.labels[target.0].expect("bound label")] as i64 - pc as i64;
-                    if !*long && i16::try_from(offset).is_err() {
+                    if !*long && needs_long_jump(offset) {
                         *long = true;
                         changed = true;
                     }
@@ -351,7 +355,7 @@ fn transfer_form(condition: Option<u32>, offset: i64, long: bool) -> (Opcode, Op
         };
         return (opcode, Operands::Branch { condition, offset });
     }
-    let opcode = match (offset <= 0, long) {
+    let opcode = match (is_back_edge_offset(offset), long) {
         (true, true) => Opcode::JumpBackLong,
         (true, false) => Opcode::JumpBack,
         (false, true) => Opcode::JumpLong,

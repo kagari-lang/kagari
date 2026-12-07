@@ -2,7 +2,7 @@
 use crate::exec_types::InterfaceTableApplication;
 use kagari_types::ty::{GenericParam, Ty, validation::types_in_scope};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NativeResultAdapter {
     pub receiver: Ty,
     pub implementation: InterfaceTableApplication,

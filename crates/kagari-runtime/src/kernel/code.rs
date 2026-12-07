@@ -1,12 +1,15 @@
 //! Private linking of verified KBC2 bodies into immutable execution images.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+#[cfg(test)]
+use std::sync::Weak;
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -14,10 +17,15 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     compact::{
-        program::{CompactProgram, Origin, PcOrigin, SlotBank, SlotType, TypedConstant},
-        verify::{VerifiedCompactProgram, VerifyError},
+        program::{
+            CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, SlotType,
+            TypedConstant,
+        },
+        verify::{
+            ClosureEntry, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram, VerifyError,
+        },
         word::{
-            CompactOp, Opcode, Operands,
+            CompactOp, DecodedInstruction, Opcode, Operands,
             read::{Extension, InstructionWords, Lanes},
         },
     },
@@ -34,9 +42,11 @@ use thiserror::Error;
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates},
     control::PreparedSwitch,
-    interfaces::{InterfaceCall, InterfaceMethod, InterfaceModule, InterfaceTables},
+    interfaces::{
+        InterfaceCall, InterfaceMethod, InterfaceModule, InterfaceSlots, InterfaceTables,
+    },
     reload::{ReloadFacts, ReloadPlan},
-    statics::StaticTable,
+    statics::{StaticReloadEvidence, StaticSlots},
 };
 use super::heap::{
     GcError, GcSlot,
@@ -107,9 +117,6 @@ pub(super) enum LinkError {
     #[error("reload removed or changed aggregate layout for {0:?}")]
     IncompatibleAggregateLayout(DefinitionId),
 
-    #[error("conflicting compact layouts for {0:?}")]
-    InconsistentAggregateLayout(DefinitionId),
-
     #[error("reload removed or changed static contract for {0:?}")]
     IncompatibleStatic(DefinitionId),
 
@@ -157,172 +164,56 @@ pub(super) struct NamedEntry {
     lineage_id: u64,
     slot: FunctionRef,
     introduced_in: u64,
-    signature: Signature,
 }
 
-/// Every image owns its exact bodies and origin documents. A candidate names
-/// its base by identity without keeping that base (or any earlier image) alive.
+/// Dense address in one exact epoch. Only that epoch's lease resolves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BodyIndex(u32);
+
+impl BodyIndex {
+    fn from_wire(wire: FunctionRef) -> Self {
+        Self(wire.index() as u32)
+    }
+}
+
+/// The linker tags exact-epoch targets in its private copy of the 24-bit
+/// operand. Wire bytecode never uses this tag or addresses stable slots.
+const EXACT_BODY: u32 = 1 << 23;
+const _: () = assert!(MAX_FUNCTIONS <= EXACT_BODY as usize);
+
+#[derive(Clone, Copy)]
+pub(super) enum ClosureTarget {
+    Named(FunctionRef),
+    Exact(BodyIndex),
+}
+
+impl ClosureTarget {
+    pub(super) fn decode(operand: u32) -> Self {
+        if operand & EXACT_BODY == 0 {
+            Self::Named(FunctionRef::new(operand as usize))
+        } else {
+            Self::Exact(BodyIndex(operand & !EXACT_BODY))
+        }
+    }
+
+    fn encode(self) -> u32 {
+        match self {
+            Self::Named(slot) => slot.index() as u32,
+            Self::Exact(body) => EXACT_BODY | body.0,
+        }
+    }
+}
+
 #[derive(Debug)]
-pub(super) struct ProgramImage {
+pub(super) struct CodeLease {
     image_id: u64,
     lineage_id: u64,
     epoch: u64,
-    base_image_id: Option<u64>,
-    root: ModuleIdentity,
-    reload: ReloadFacts,
-    slots: FunctionSlots,
-    active_funcs: Box<[Option<PreparedFunc>]>,
-    // Sibling candidates can assign the same new slot to unrelated functions.
-    // Only inherited slots preserve the image identity that introduced them.
-    slot_introductions: Box<[u64]>,
-    aggregates: AggregateContracts,
-    interfaces: InterfaceTables,
-    statics: StaticTable,
-    literals: StringLiteralPool,
+    bodies: Box<[PreparedFunc]>,
     documents: Box<[SourceDocumentAnchor]>,
-    entry: Option<FunctionRef>,
 }
 
-impl ProgramImage {
-    /// Link an independent installation. Previously verified products cannot
-    /// be attached to a running lineage through this entrypoint.
-    pub(super) fn link(
-        product: VerifiedCompactProgram,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<Self>, LinkError> {
-        Self::link_against(product, None, cancel)
-    }
-
-    /// Capture the exact preparation base before building and verifying a draft.
-    /// This never changes the base, even if another candidate publishes while
-    /// the builder runs. Only the coordinator can commit the linked result.
-    pub(super) fn prepare_successor(
-        &self,
-        cancel: &CancellationToken,
-        prepare: impl FnOnce(&Self) -> Result<CompactProgram, LinkError>,
-    ) -> Result<Arc<Self>, LinkError> {
-        poll(cancel)?;
-        let draft = prepare(self)?;
-        let verified = VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
-            VerifyError::Cancelled => LinkError::Cancelled,
-            error => LinkError::CandidateVerification(error),
-        })?;
-        Self::link_against(verified, Some(self), cancel)
-    }
-
-    fn link_against(
-        product: VerifiedCompactProgram,
-        previous: Option<&Self>,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<Self>, LinkError> {
-        poll(cancel)?;
-        let program = product.program();
-        let root = program.modules[program.root.index()].identity.clone();
-        if previous.is_some_and(|base| base.root != root) {
-            return Err(LinkError::DifferentRoot);
-        }
-        let epoch = match previous {
-            Some(base) => base
-                .epoch
-                .checked_add(1)
-                .ok_or(LinkError::IdentityExhausted)?,
-            None => 0,
-        };
-        let reload = ReloadFacts::capture(program, cancel)?;
-        let correspondence = previous
-            .map(|base| ReloadPlan::new(base, &reload, program, cancel))
-            .transpose()?;
-        let slots = SlotPlan::new(program, previous, correspondence.as_ref(), cancel)?;
-        let statics = StaticTable::link(
-            program,
-            previous.map(|base| &base.statics),
-            &slots.wire_to_stable,
-            cancel,
-        )?;
-        let (interfaces, interface_modules) = InterfaceTables::link(
-            &product,
-            previous.map(|base| &base.interfaces),
-            &slots.wire_to_stable,
-            cancel,
-        )?;
-        let mut aggregates = AggregateContracts::default();
-        let mut literals = previous
-            .map(|base| base.literals.clone())
-            .unwrap_or_default();
-        let modules = link_modules(program, &mut aggregates, &mut literals, cancel)?;
-        if let Some(base) = previous {
-            aggregates.check_reload(&base.aggregates, cancel)?;
-        }
-        let mut active_funcs = Vec::with_capacity(slots.stable_to_wire.len());
-        for (stable, &wire) in slots.stable_to_wire.iter().enumerate() {
-            poll(cancel)?;
-            let Some(wire) = wire else {
-                let slot = FunctionRef::new(stable);
-                if previous
-                    .and_then(|base| base.function(slot))
-                    .is_some_and(|body| body.closure_captures.is_none())
-                {
-                    return Err(LinkError::MissingFunction { slot });
-                }
-                active_funcs.push(None);
-                continue;
-            };
-            let body = &program.functions[wire.index()];
-            active_funcs.push(Some(PreparedFunc::link(
-                &product,
-                wire,
-                &slots.wire_to_stable,
-                &modules[body.identity.module()],
-                &interface_modules[body.identity.module()],
-                &statics,
-                cancel,
-            )?));
-        }
-        if let Some((base, plan)) = previous.zip(correspondence.as_ref()) {
-            plan.check(&base.reload, &reload, &root, cancel)?;
-        }
-        let entry = program.exports.entry.as_ref().map(|declaration| {
-            slots.by_identity[&ConcreteFunctionIdentity {
-                declaration: declaration.clone(),
-                arguments: Vec::new(),
-                generated: None,
-            }]
-        });
-        let mut documents = Vec::new();
-        if let Some(manifest) = &program.update_evidence.source_manifest {
-            documents.reserve(manifest.documents.len());
-            for document in &manifest.documents {
-                poll(cancel)?;
-                documents.push(document.clone());
-            }
-        }
-        poll(cancel)?;
-        let image_id = NEXT_IMAGE_ID
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| LinkError::IdentityExhausted)?;
-        let mut slot_introductions = previous
-            .map(|base| base.slot_introductions.to_vec())
-            .unwrap_or_default();
-        slot_introductions.resize(active_funcs.len(), image_id);
-        Ok(Arc::new(Self {
-            image_id,
-            lineage_id: previous.map_or(image_id, Self::lineage_id),
-            epoch,
-            base_image_id: previous.map(Self::image_id),
-            root,
-            reload,
-            slots: slots.by_identity,
-            active_funcs: active_funcs.into_boxed_slice(),
-            slot_introductions: slot_introductions.into_boxed_slice(),
-            aggregates,
-            interfaces,
-            statics,
-            literals,
-            documents: documents.into_boxed_slice(),
-            entry,
-        }))
-    }
-
+impl CodeLease {
     pub(super) fn image_id(&self) -> u64 {
         self.image_id
     }
@@ -335,43 +226,69 @@ impl ProgramImage {
         self.epoch
     }
 
-    /// At publication compare against the then-current image, not merely its
-    /// epoch: two separately staged successors can have the same lineage/epoch.
-    pub(super) fn is_successor_of(&self, base: &Self) -> bool {
-        self.base_image_id == Some(base.image_id())
-            && self.lineage_id() == base.lineage_id()
-            && base.epoch().checked_add(1) == Some(self.epoch())
+    pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
+        self.bodies.get(index.0 as usize)
     }
 
-    pub(super) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
-        self.slots.get(identity).copied()
+    pub(super) fn source_document(&self, file: u32) -> Option<&SourceDocumentAnchor> {
+        self.documents.get(file as usize)
+    }
+}
+
+#[derive(Debug)]
+struct ActiveSlot {
+    body: BodyIndex,
+    // A sibling draft may reuse this slot, but never this introduction ID.
+    introduced_in: u64,
+}
+
+type StaticBinding = StaticDescriptor<BodyIndex>;
+
+/// Current dispatch and storage view. Literal leases outlive individual code
+/// epochs because a heap edge can contain a literal without owning its code.
+#[derive(Debug)]
+pub(super) struct ProgramImage {
+    pub(super) code: Arc<CodeLease>,
+    literals: StringLiteralPool,
+    // A successful link must fill every inherited named slot; only staging has holes.
+    active_funcs: Box<[ActiveSlot]>,
+    interfaces: InterfaceTables,
+    statics: Box<[StaticBinding]>,
+    entry: Option<FunctionRef>,
+}
+
+impl ProgramImage {
+    pub(super) fn image_id(&self) -> u64 {
+        self.code.image_id()
     }
 
-    pub(super) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
-        identity.named_declaration()?;
-        let slot = self.function_ref(identity)?;
-        let body = self.function(slot)?;
+    pub(super) fn epoch(&self) -> u64 {
+        self.code.epoch()
+    }
+
+    fn bind_named(&self, slot: FunctionRef) -> Option<NamedEntry> {
+        let active = self.active_funcs.get(slot.index())?;
         Some(NamedEntry {
-            lineage_id: self.lineage_id,
+            lineage_id: self.code.lineage_id(),
             slot,
-            introduced_in: self.slot_introductions[slot.index()],
-            signature: body.signature.clone(),
+            introduced_in: active.introduced_in,
         })
     }
 
+    /// Only compatible signatures can inherit a slot. The introduction proof
+    /// additionally rejects a binding made against a sibling candidate.
     pub(super) fn resolve_named(&self, entry: &NamedEntry) -> Option<FunctionRef> {
-        if entry.lineage_id != self.lineage_id
-            || self.slot_introductions.get(entry.slot.index()) != Some(&entry.introduced_in)
-        {
-            return None;
-        }
-        (self.function(entry.slot)?.signature == entry.signature).then_some(entry.slot)
+        let active = self.active_funcs.get(entry.slot.index())?;
+        (entry.lineage_id == self.code.lineage_id() && entry.introduced_in == active.introduced_in)
+            .then_some(entry.slot)
     }
 
-    /// Resolve a slot only after establishing image/lineage ownership. Use the
-    /// retained image for the frame's body, the current image for ordinary calls.
+    pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
+        Some(self.active_funcs.get(slot.index())?.body)
+    }
+
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
-        self.active_funcs.get(slot.index())?.as_ref()
+        self.code.body(self.body_index(slot)?)
     }
 
     pub(super) fn interface_method(
@@ -382,70 +299,345 @@ impl ProgramImage {
         self.interfaces.method(application, call)
     }
 
-    pub(super) fn static_bindings(&self) -> &[StaticDescriptor<FunctionRef>] {
-        &self.statics.bindings
+    pub(super) fn static_bindings(&self) -> &[StaticBinding] {
+        &self.statics
+    }
+
+    #[cfg(test)]
+    pub(super) fn named_slot_count(&self) -> usize {
+        self.active_funcs.len()
     }
 
     pub(super) fn entry(&self) -> Option<FunctionRef> {
         self.entry
     }
+}
 
-    pub(super) fn source_document(&self, file: u32) -> Option<&SourceDocumentAnchor> {
-        self.documents.get(file as usize)
+/// Cold publication state. Neither actors nor exact code leases own it.
+///
+/// This kernel admits module/declaration/export correspondence, named signature
+/// continuity, aggregate layouts, static contracts and lexical recipes, and
+/// verified synchronous script interface tables. General Native/Host/async
+/// execution is rejected by executable verification or linking; reserved
+/// inline operations do not dispatch to such targets. This is not a complete
+/// retained-demand proof. If those target kinds are admitted, the coordinator
+/// must retain the `kagari_exec::updates::DemandEnvelope` and stage the
+/// retained-demand proof against candidate coverage before committing, as the
+/// legacy `RetainedDemands` owner does. Code leases are not that history.
+#[derive(Debug)]
+pub(super) struct LineageReloadState {
+    root: ModuleIdentity,
+    facts: ReloadFacts,
+    slots: FunctionSlots,
+    aggregates: AggregateContracts,
+    static_slots: StaticSlots,
+    static_evidence: StaticReloadEvidence,
+    interface_slots: InterfaceSlots,
+}
+
+/// An independently linked installation or a candidate against one exact base.
+/// Publication consumes it and commits both halves under the same lock.
+#[derive(Debug, Clone)]
+pub(super) struct StagedProgram {
+    base_image_id: Option<u64>,
+    static_prefix: usize,
+    pub(super) image: Arc<ProgramImage>,
+    reload: Arc<LineageReloadState>,
+}
+
+impl StagedProgram {
+    pub(super) fn link(
+        product: VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        Self::link_against(product, None, cancel)
+    }
+
+    pub(super) fn prepare_successor(
+        &self,
+        cancel: &CancellationToken,
+        prepare: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
+    ) -> Result<Self, LinkError> {
+        poll(cancel)?;
+        let draft = prepare(&self.image)?;
+        let verified = VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
+            VerifyError::Cancelled => LinkError::Cancelled,
+            error => LinkError::CandidateVerification(error),
+        })?;
+        Self::link_against(verified, Some(self), cancel)
+    }
+
+    fn link_against(
+        product: VerifiedCompactProgram,
+        previous: Option<&Self>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        poll(cancel)?;
+        let VerifiedCompactParts {
+            mut program,
+            decoded,
+            owners,
+            vtable_abis,
+            closures,
+            self_tail_calls,
+            ..
+        } = product.into_parts();
+        let root = program.modules[program.root.index()].identity.clone();
+        if previous.is_some_and(|base| base.reload.root != root) {
+            return Err(LinkError::DifferentRoot);
+        }
+        let epoch = match previous {
+            Some(base) => base
+                .image
+                .epoch()
+                .checked_add(1)
+                .ok_or(LinkError::IdentityExhausted)?,
+            None => 0,
+        };
+        let facts = ReloadFacts::capture(&program, cancel)?;
+        let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
+        let plan = previous
+            .map(|base| ReloadPlan::new(base, &facts, &program, &static_evidence, cancel))
+            .transpose()?;
+        if let Some((base, plan)) = previous.zip(plan.as_ref()) {
+            plan.check(&base.reload.facts, &facts, &root, cancel)?;
+        }
+        let slots = SlotPlan::new(&program, previous, plan.as_ref(), cancel)?;
+        let (static_slots, statics) = StaticSlots::link(&program, previous, plan.as_ref(), cancel)?;
+        if let Some((base, plan)) = previous.zip(plan.as_ref()) {
+            static_evidence.check_reload(&base.reload.static_evidence, plan, cancel)?;
+        }
+        let (interface_slots, interfaces, interface_modules) = InterfaceTables::link(
+            &program.modules,
+            &program.functions,
+            &vtable_abis,
+            previous,
+            plan.as_ref(),
+            &slots,
+            cancel,
+        )?;
+        let mut aggregates = AggregateContracts::default();
+        let mut literals = previous
+            .map(|base| base.image.literals.clone())
+            .unwrap_or_default();
+        let modules = link_modules(&program, &mut aggregates, &mut literals, cancel)?;
+        if let Some((base, plan)) = previous.zip(plan.as_ref()) {
+            aggregates.check_reload(&base.reload.aggregates, plan, cancel)?;
+        }
+        let mut bodies = Vec::with_capacity(program.functions.len());
+        for (i, (body, owner)) in program.functions.into_iter().zip(owners).enumerate() {
+            poll(cancel)?;
+            let owner = owner.index();
+            bodies.push(PreparedFunc::link(
+                body,
+                BodyFacts {
+                    wire: FunctionRef::new(i),
+                    decoded: &decoded[i],
+                    closure: closures[i].as_ref(),
+                    tail_calls: &self_tail_calls[i],
+                },
+                BodyLink {
+                    slots: &slots,
+                    statics: &static_slots,
+                    module: &program.modules[owner],
+                    linked: &modules[owner],
+                    interfaces: &interface_modules[owner],
+                },
+                cancel,
+            )?);
+        }
+        let entry = program.exports.entry.map(|declaration| {
+            slots.by_identity[&ConcreteFunctionIdentity {
+                declaration,
+                arguments: Vec::new(),
+                generated: None,
+            }]
+        });
+        let documents = program
+            .source_manifest
+            .map_or_else(Box::default, |manifest| {
+                manifest.documents.into_boxed_slice()
+            });
+        poll(cancel)?;
+        let image_id = NEXT_IMAGE_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| LinkError::IdentityExhausted)?;
+        let active_funcs = slots.active_slots(previous, image_id, cancel)?;
+        Ok(Self {
+            base_image_id: previous.map(|base| base.image.image_id()),
+            static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),
+            image: Arc::new(ProgramImage {
+                code: Arc::new(CodeLease {
+                    image_id,
+                    lineage_id: previous.map_or(image_id, |base| base.image.code.lineage_id()),
+                    epoch,
+                    bodies: bodies.into_boxed_slice(),
+                    documents,
+                }),
+                literals,
+                active_funcs,
+                interfaces,
+                statics,
+                entry,
+            }),
+            reload: Arc::new(LineageReloadState {
+                root,
+                facts,
+                slots: slots.by_identity,
+                aggregates,
+                static_slots,
+                static_evidence,
+                interface_slots,
+            }),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn reload_watch(&self) -> Weak<LineageReloadState> {
+        Arc::downgrade(&self.reload)
+    }
+
+    pub(super) fn base_image_id(&self) -> Option<u64> {
+        self.base_image_id
+    }
+
+    pub(super) fn introduced_statics(&self) -> (usize, &[StaticBinding]) {
+        (
+            self.static_prefix,
+            &self.image.static_bindings()[self.static_prefix..],
+        )
+    }
+
+    pub(super) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
+        self.reload.slots.get(identity).copied()
+    }
+
+    pub(super) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
+        self.image.bind_named(self.function_ref(identity)?)
     }
 }
 
 struct SlotPlan {
     by_identity: FunctionSlots,
-    wire_to_stable: Vec<FunctionRef>,
-    stable_to_wire: Vec<Option<FunctionRef>>,
+    wire_to_stable: Vec<Option<FunctionRef>>,
+    stable_to_body: Vec<Option<BodyIndex>>,
 }
 
 impl SlotPlan {
     fn new(
         program: &CompactProgram,
-        previous: Option<&ProgramImage>,
-        correspondence: Option<&ReloadPlan>,
+        previous: Option<&StagedProgram>,
+        plan: Option<&ReloadPlan>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let count = program.functions.len();
         let mut by_identity = HashMap::with_capacity(count);
-        let mut wire_to_stable = Vec::with_capacity(count);
-        let mut stable_to_wire = Vec::with_capacity(count);
-        if let Some(base) = previous {
-            stable_to_wire.resize(base.active_funcs.len(), None);
+        let mut wire_to_stable = vec![None; count];
+        let mut stable_to_body =
+            vec![None; previous.map_or(0, |base| base.image.active_funcs.len())];
+        let mut stable_slots = HashMap::with_capacity(stable_to_body.len());
+        if let Some((base, plan)) = previous.zip(plan) {
+            for (identity, &slot) in &base.reload.slots {
+                poll(cancel)?;
+                let key = plan.previous.normalize(identity, cancel)?;
+                if stable_slots.insert(key, Some(slot)).is_some() {
+                    return Err(DefinitionReferenceError::InvalidContract.into());
+                }
+            }
         }
         for (wire, body) in program.functions.iter().enumerate() {
             poll(cancel)?;
-            let wire = FunctionRef::new(wire);
-            let slot = if let Some(slot) = correspondence.and_then(|plan| plan.slot(wire)) {
-                let base = previous.expect("an identity comparison has a base");
-                let old = base.function(slot).expect("current stable slot");
-                if stable_to_wire[slot.index()].is_some() {
-                    return Err(DefinitionReferenceError::InvalidContract.into());
+            if body.identity.named_declaration().is_none() {
+                continue;
+            }
+            let linked_body = Some(BodyIndex(wire as u32));
+            let inherited = if let Some(plan) = plan {
+                let key = plan.candidate.normalize(&body.identity, cancel)?;
+                match stable_slots.entry(key) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(None);
+                        None
+                    }
+                    Entry::Occupied(mut entry) => Some(
+                        entry
+                            .get_mut()
+                            .take()
+                            .ok_or(DefinitionReferenceError::InvalidContract)?,
+                    ),
                 }
-                if old.closure_captures.is_none() && old.signature != body.signature {
+            } else {
+                None
+            };
+            let slot = if let Some(slot) = inherited {
+                let (base, plan) = previous.zip(plan).expect("comparison base");
+                let old = base.image.function(slot).expect("inherited named slot");
+                if !plan.equivalent(&old.signature, &body.signature, cancel)? {
                     return Err(LinkError::IncompatibleSignature { slot });
                 }
-                stable_to_wire[slot.index()] = Some(wire);
+                stable_to_body[slot.index()] = linked_body;
                 slot
             } else {
-                if stable_to_wire.len() == MAX_FUNCTIONS {
+                if stable_to_body.len() == MAX_FUNCTIONS {
                     return Err(LinkError::FunctionSlotLimit);
                 }
-                let slot = FunctionRef::new(stable_to_wire.len());
-                stable_to_wire.push(Some(wire));
+                let slot = FunctionRef::new(stable_to_body.len());
+                stable_to_body.push(linked_body);
                 slot
             };
             by_identity.insert(body.identity.clone(), slot);
-            wire_to_stable.push(slot);
+            wire_to_stable[wire] = Some(slot);
         }
         Ok(Self {
             by_identity,
             wire_to_stable,
-            stable_to_wire,
+            stable_to_body,
         })
     }
+
+    fn active_slots(
+        &self,
+        previous: Option<&StagedProgram>,
+        image_id: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Box<[ActiveSlot]>, LinkError> {
+        self.stable_to_body
+            .iter()
+            .enumerate()
+            .map(|(slot, body)| {
+                poll(cancel)?;
+                Ok(ActiveSlot {
+                    body: body.ok_or_else(|| LinkError::MissingFunction {
+                        slot: FunctionRef::new(slot),
+                    })?,
+                    introduced_in: previous
+                        .and_then(|base| base.image.active_funcs.get(slot))
+                        .map_or(image_id, |active| active.introduced_in),
+                })
+            })
+            .collect()
+    }
+
+    fn target(&self, wire: FunctionRef) -> ClosureTarget {
+        self.wire_to_stable[wire.index()].map_or_else(
+            || ClosureTarget::Exact(BodyIndex::from_wire(wire)),
+            ClosureTarget::Named,
+        )
+    }
+}
+
+struct BodyFacts<'a> {
+    wire: FunctionRef,
+    decoded: &'a [DecodedInstruction],
+    closure: Option<&'a ClosureEntry>,
+    tail_calls: &'a [SelfTailCall],
+}
+
+struct BodyLink<'a> {
+    slots: &'a SlotPlan,
+    statics: &'a StaticSlots,
+    module: &'a CompactModule,
+    linked: &'a LinkModule,
+    interfaces: &'a InterfaceModule<'a>,
 }
 
 /// Per-image physical frame contract and linked executable body.
@@ -467,41 +659,32 @@ pub(super) struct PreparedFunc {
     // creation extensions carry full image-local indices, not wire operands.
     words: Box<[CompactOp]>,
     aggregate_sites: Box<[AggregateSite]>,
-    array_banks: Box<[Option<SlotBank>]>,
     closure_types: Box<[Option<Ty>]>,
     interface_calls: Box<[InterfaceCall]>,
     switches: Box<[PreparedSwitch]>,
-    tail_calls: Box<[bool]>,
+    tail_calls: Box<[u32]>,
     constants: Constants,
     origins: Box<[PcOrigin]>,
 }
 
 impl PreparedFunc {
     fn link(
-        product: &VerifiedCompactProgram,
-        wire: FunctionRef,
-        wire_to_stable: &[FunctionRef],
-        module: &LinkModule,
-        interfaces: &InterfaceModule<'_>,
-        statics: &StaticTable,
+        mut body: CompactFunction,
+        facts: BodyFacts<'_>,
+        link: BodyLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let body = product.function(wire).expect("verified body slot");
-        let decoded = product
-            .instructions(wire)
-            .expect("one stream per verified body");
+        let wire = facts.wire;
         if body.is_async {
             return Err(LinkError::UnsupportedAsync { function: wire });
         }
-        let closure = product.closure_entry(wire);
+        let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
-        let mut words = body.words.clone();
         let mut aggregate_sites = Vec::new();
-        let mut array_banks = Vec::new();
         let mut closure_types = Vec::new();
         let mut interface_calls = Vec::new();
         let mut interface_call_indices = HashMap::new();
-        for instruction in decoded {
+        for instruction in facts.decoded {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
                 // The verifier treats CaptureRef/Scalar as a prefix declaration,
@@ -517,11 +700,20 @@ impl PreparedFunc {
             }
             // A relocated field is always in the last word, including ABx
             // static accesses whose optional Wide precedes the primary.
-            let last = &mut words[instruction.next_pc - 1];
+            let last = &mut body.words[instruction.next_pc - 1];
             match instruction.operands {
-                Operands::CallDirect { target, .. } | Operands::MakeClosure { target, .. } => {
-                    let target = u32::try_from(wire_to_stable[target as usize].index())
-                        .map_err(|_| LinkError::FunctionSlotLimit)?;
+                Operands::CallDirect { target, .. } => {
+                    let target = link.slots.wire_to_stable[target as usize]
+                        .expect("verified named direct target");
+                    *last = Extension(*last)
+                        .replace_function_target(target.index() as u32)
+                        .ok_or(LinkError::FunctionSlotLimit)?;
+                }
+                Operands::MakeClosure { target, .. } => {
+                    let target = link
+                        .slots
+                        .target(FunctionRef::new(target as usize))
+                        .encode();
                     *last = Extension(*last)
                         .replace_function_target(target)
                         .ok_or(LinkError::FunctionSlotLimit)?;
@@ -535,13 +727,10 @@ impl PreparedFunc {
                             | Opcode::StoreStaticRef
                     ) =>
                 {
-                    let descriptor = product
-                        .static_descriptor(wire, index)
-                        .expect("verified static descriptor");
+                    let descriptor = &link.module.statics[index as usize];
                     // Each installed supplier static has its own verified
                     // initializer body. No inherited slot can be left vacant.
-                    let slot = u16::try_from(statics.slot(&descriptor.contract.declaration))
-                        .map_err(|_| LinkError::StaticSlotLimit)?;
+                    let slot = link.statics.slot(&descriptor.contract.declaration);
                     *last = Lanes::replace_bx(*last, slot);
                 }
                 Operands::CallClosure { receiver, .. } => {
@@ -554,7 +743,7 @@ impl PreparedFunc {
                     closure_types[receiver as usize] = Some(ty.clone());
                 }
                 Operands::MakeInterface { table, .. } => {
-                    *last = CompactOp(interfaces.vtables[table as usize]);
+                    *last = CompactOp(link.interfaces.vtables[table as usize]);
                 }
                 Operands::CallInterface {
                     receiver, contract, ..
@@ -564,10 +753,12 @@ impl PreparedFunc {
                     } else {
                         let linked = u32::try_from(interface_calls.len())
                             .map_err(|_| LinkError::InterfaceSlotLimit)?;
-                        interface_calls.push(
-                            interfaces
-                                .call(product, wire, contract, &body.refs, receiver, cancel)?,
-                        );
+                        interface_calls.push(link.interfaces.call(
+                            &body.interface_calls[contract as usize],
+                            &body.refs,
+                            receiver,
+                            cancel,
+                        )?);
                         interface_call_indices.insert(contract, linked);
                         linked
                     };
@@ -576,19 +767,8 @@ impl PreparedFunc {
                         .replace_interface_contract(linked)
                         .ok_or(LinkError::InterfaceSlotLimit)?;
                 }
-                Operands::MakeArray { dst, .. } | Operands::Abc { a: dst, .. }
-                    if matches!(instruction.opcode, Opcode::MakeArray | Opcode::ArrayRepeat) =>
-                {
-                    if array_banks.is_empty() {
-                        array_banks.resize(body.refs.len(), None);
-                    }
-                    let element = product
-                        .array_element_type(wire, dst)
-                        .expect("verified array destination");
-                    array_banks[dst as usize] = Some(SlotBank::for_value(element));
-                }
                 operands => {
-                    if let Some(site) = module.aggregates.site(operands) {
+                    if let Some(site) = link.linked.aggregates.site(operands) {
                         let index = u32::try_from(aggregate_sites.len())
                             .expect("verified product bounds aggregate sites by its word count");
                         *last = CompactOp(index);
@@ -602,23 +782,12 @@ impl PreparedFunc {
             .iter()
             .map(|table| PreparedSwitch::link(table, cancel))
             .collect::<Result<_, _>>()?;
-        let candidates = product
-            .self_tail_calls(wire)
-            .expect("verified tail candidates");
-        let mut tail_calls = Vec::new();
-        if let Some(last) = candidates.last() {
-            tail_calls.resize(last.call_pc + 1, false);
-            for candidate in candidates {
-                poll(cancel)?;
-                tail_calls[candidate.call_pc] = true;
-            }
+        let mut tail_calls = Vec::with_capacity(facts.tail_calls.len());
+        for candidate in facts.tail_calls {
+            poll(cancel)?;
+            tail_calls.push(candidate.call_pc as u32);
         }
         let (ref_param_count, scalar_param_count) = body.param_counts();
-        let mut origins = Vec::with_capacity(body.debug.origins.len());
-        for origin in &body.debug.origins {
-            poll(cancel)?;
-            origins.push(origin.clone());
-        }
         Ok(Self {
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
@@ -630,18 +799,17 @@ impl PreparedFunc {
                 let (refs, scalars) = entry.capture_counts();
                 [refs, scalars]
             }),
-            signature: body.signature.clone(),
-            identity: Arc::new(body.identity.clone()),
+            signature: body.signature,
+            identity: Arc::new(body.identity),
             entry_pc: u32::try_from(entry_pc).expect("verified compact entry word PC"),
-            words: words.into_boxed_slice(),
+            words: body.words.into_boxed_slice(),
             aggregate_sites: aggregate_sites.into_boxed_slice(),
-            array_banks: array_banks.into_boxed_slice(),
             closure_types: closure_types.into_boxed_slice(),
             interface_calls: interface_calls.into_boxed_slice(),
             switches,
             tail_calls: tail_calls.into_boxed_slice(),
-            constants: module.constants.clone(),
-            origins: origins.into_boxed_slice(),
+            constants: link.linked.constants.clone(),
+            origins: body.debug.origins.into_boxed_slice(),
         })
     }
 
@@ -669,11 +837,6 @@ impl PreparedFunc {
         self.aggregate_sites[index as usize]
     }
 
-    /// Element bank for the destination of verified array construction.
-    pub(super) fn array_bank(&self, dst: u32) -> SlotBank {
-        self.array_banks[dst as usize].expect("linked array destination")
-    }
-
     pub(super) fn closure_type(&self, receiver: u32) -> &Ty {
         self.closure_types[receiver as usize]
             .as_ref()
@@ -689,7 +852,7 @@ impl PreparedFunc {
     }
 
     pub(super) fn is_self_tail_call(&self, pc: u32) -> bool {
-        self.tail_calls.get(pc as usize).copied().unwrap_or(false)
+        self.tail_calls.binary_search(&pc).is_ok()
     }
 
     /// Scalar bits in the function's owning module's constant table.
@@ -725,8 +888,10 @@ fn supported(opcode: Opcode) -> bool {
             | Opcode::LoadConstWide
             | Opcode::LoadString
             | Opcode::LoadStringWide
-            | Opcode::MakeArray
-            | Opcode::ArrayRepeat
+            | Opcode::MakeArrayScalar
+            | Opcode::MakeArrayRef
+            | Opcode::ArrayRepeatScalar
+            | Opcode::ArrayRepeatRef
             | Opcode::ArrayGetScalar
             | Opcode::ArrayGetRef
             | Opcode::ArraySetScalar
@@ -803,13 +968,13 @@ struct LinkModule {
     aggregates: ModuleAggregates,
 }
 
-fn link_modules<'a>(
-    program: &'a CompactProgram,
+fn link_modules(
+    program: &CompactProgram,
     aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
     cancel: &CancellationToken,
-) -> Result<HashMap<&'a ModuleIdentity, LinkModule>, LinkError> {
-    let mut modules = HashMap::with_capacity(program.modules.len());
+) -> Result<Vec<LinkModule>, LinkError> {
+    let mut modules = Vec::with_capacity(program.modules.len());
     for module in &program.modules {
         poll(cancel)?;
 
@@ -822,13 +987,10 @@ fn link_modules<'a>(
             };
             constants.push(constant);
         }
-        modules.insert(
-            &module.identity,
-            LinkModule {
-                constants: Arc::from(constants),
-                aggregates: aggregates.module(module, cancel)?,
-            },
-        );
+        modules.push(LinkModule {
+            constants: Arc::from(constants),
+            aggregates: aggregates.module(module, cancel)?,
+        });
     }
     Ok(modules)
 }

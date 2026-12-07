@@ -11,18 +11,21 @@ use crate::bytecode::compact_emit::{
     fusion::{CompareRhs, Fusions, Selected, TailKind},
     liveness::intervals,
     metadata::{Constants, Links, Origins, signature},
-    slots::{EdgeCopy, MAX_BANK, Slot, Slots},
+    slots::{EdgeCopy, Slot, Slots},
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
+};
 use kagari_bytecode::{
     compact::{
         program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
-        word::{AggregateMember, Opcode, Operands, ResultSlot},
+        word::{AggregateMember, MAX_BANK, Opcode, Operands, ResultSlot},
     },
     instruction::ConstantOperand,
 };
 use kagari_exec::{
-    builtin_bridges::RuntimePrimitive, exec_types::ConcreteFunctionIdentity, operations::BinaryOp,
+    builtin_bridges::RuntimePrimitive, call_contracts::interface::InterfaceCallContract,
+    exec_types::ConcreteFunctionIdentity, operations::BinaryOp,
 };
 use kagari_mir::{
     analysis::FunctionAnalysis,
@@ -40,6 +43,8 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
+
+use std::collections::HashMap;
 
 pub(super) enum Optimization<'a> {
     None,
@@ -110,6 +115,8 @@ pub(super) fn lower(
         slots: &slots,
         asm,
         max_out: Window::default(),
+        interface_calls: Vec::new(),
+        interface_call_ids: HashMap::new(),
         cancel,
     };
     for (index, block) in function.emission_order() {
@@ -149,7 +156,12 @@ pub(super) fn lower(
             cancel,
         )?;
     }
-    let Lowering { asm, max_out, .. } = lower;
+    let Lowering {
+        asm,
+        max_out,
+        interface_calls,
+        ..
+    } = lower;
     let Assembled {
         words,
         origins,
@@ -172,6 +184,7 @@ pub(super) fn lower(
         is_async: false,
         words,
         switches,
+        interface_calls,
         debug: FuncDebugInfo {
             origins,
             locals: vec![],
@@ -241,6 +254,8 @@ struct Lowering<'a, 'p> {
     slots: &'a Slots,
     asm: Assembly<'a>,
     max_out: Window,
+    interface_calls: Vec<InterfaceCallContract>,
+    interface_call_ids: HashMap<(DefinitionId, u32), u32>,
     cancel: &'a CancellationToken,
 }
 

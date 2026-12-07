@@ -2,9 +2,12 @@
 
 use super::{Error, check_cancel, function, module};
 use crate::{
-    compact::program::{
-        CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, SlotBank,
-        SwitchCase, TypedConstant,
+    compact::{
+        program::{
+            CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, SlotBank,
+            SwitchCase, TypedConstant,
+        },
+        word::is_switch_type,
     },
     program::ModuleRef,
 };
@@ -16,10 +19,9 @@ use kagari_exec::{
     source::manifest::SourceManifest,
     updates::UpdateEvidence,
 };
-use kagari_types::scalar::BuiltinType;
+
 use std::collections::HashSet;
 
-pub(super) const MAX_BANK: usize = u16::MAX as usize;
 pub(super) const MAX_SHORT_TABLE: usize = u16::MAX as usize;
 pub(super) const MAX_WORDS: usize = MAX_INSTRUCTIONS;
 
@@ -117,16 +119,15 @@ impl Bounds {
         module::measure(program, &mut bounds, cancel)?;
         function::measure(program, &mut bounds, cancel)?;
         bounds.evidence(&program.update_evidence, cancel)?;
+        if let Some(manifest) = &program.source_manifest {
+            manifest.validate_limits(cancel)?;
+        }
         bounds.identities(program, cancel)?;
         for module in &program.modules {
             bounds.module(module, cancel)?;
         }
         for function in &program.functions {
-            function_metadata(
-                function,
-                program.update_evidence.source_manifest.as_ref(),
-                cancel,
-            )?;
+            function_metadata(function, program.source_manifest.as_ref(), cancel)?;
         }
         Ok(())
     }
@@ -243,10 +244,7 @@ pub(super) fn constant(value: &TypedConstant) -> Result<(), Error> {
 
 pub(super) fn switch_case(case: &SwitchCase) -> Result<(), Error> {
     constant(&case.choice)?;
-    require(
-        case.choice.ty != BuiltinType::String,
-        "non-scalar switch choice",
-    )
+    require(is_switch_type(case.choice.ty), "non-discrete switch choice")
 }
 
 pub(super) fn function_metadata(

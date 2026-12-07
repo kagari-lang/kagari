@@ -152,7 +152,7 @@ pub(super) fn verify(
     window_count: usize,
     parameters: impl Iterator<Item = u32>,
     budget: &mut Budget<'_>,
-) -> Result<Flow, VerifyError> {
+) -> Result<Cfg, VerifyError> {
     // Keep snapshots only at block entrances, not for every sequential instruction.
     let mut leader = vec![false; steps.len()];
     leader[0] = true;
@@ -192,7 +192,7 @@ pub(super) fn verify(
             cfg.propagate(cfg.indices[successor], &state, budget)?;
         }
     }
-    Ok(cfg)
+    cfg.into_cfg(budget)
 }
 
 #[derive(Default)]
@@ -202,7 +202,7 @@ struct Entry {
     queued: bool,
 }
 
-pub(super) struct Flow {
+struct Flow {
     indices: Vec<usize>,
     entries: Vec<Entry>,
     pending: VecDeque<usize>,
@@ -234,28 +234,16 @@ impl Flow {
         }
     }
 
-    pub(super) fn block_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(super) fn block_index(&self, start: usize) -> usize {
-        self.indices[start]
-    }
-
-    pub(super) fn range(&self, block: usize) -> Range<usize> {
-        self.entries[block].range.clone()
-    }
-
-    pub(super) fn blocks(&self) -> impl Iterator<Item = (usize, Range<usize>, bool)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .map(|(block, entry)| (block, entry.range.clone(), entry.state.is_some()))
-    }
-
-    pub(super) fn reachable(&self) -> impl Iterator<Item = (usize, Range<usize>)> {
-        self.blocks()
-            .filter_map(|(block, range, reachable)| reachable.then_some((block, range)))
+    fn into_cfg(self, budget: &Budget<'_>) -> Result<Cfg, VerifyError> {
+        let mut blocks = Vec::with_capacity(self.entries.len());
+        for entry in self.entries {
+            budget.check()?;
+            blocks.push((entry.range, entry.state.is_some()));
+        }
+        Ok(Cfg {
+            indices: self.indices,
+            blocks,
+        })
     }
 
     fn propagate(
@@ -282,5 +270,36 @@ impl Flow {
             self.pending.push_back(target);
         }
         Ok(())
+    }
+}
+
+pub(super) struct Cfg {
+    indices: Vec<usize>,
+    blocks: Vec<(Range<usize>, bool)>,
+}
+
+impl Cfg {
+    pub(super) fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub(super) fn block_index(&self, start: usize) -> usize {
+        self.indices[start]
+    }
+
+    pub(super) fn range(&self, block: usize) -> Range<usize> {
+        self.blocks[block].0.clone()
+    }
+
+    pub(super) fn blocks(&self) -> impl Iterator<Item = (usize, Range<usize>, bool)> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .map(|(block, (range, reachable))| (block, range.clone(), *reachable))
+    }
+
+    pub(super) fn reachable(&self) -> impl Iterator<Item = (usize, Range<usize>)> {
+        self.blocks()
+            .filter_map(|(block, range, reachable)| reachable.then_some((block, range)))
     }
 }

@@ -370,6 +370,7 @@ fn staged_reload_failure_and_stale_publication_preserve_the_active_entry() {
                 &baseline_program,
                 None,
                 VerifiedProgram::new(artifact.program.clone(), &Default::default()).unwrap(),
+                &Default::default(),
             )
             .unwrap();
         runtime.stage_prepared_reload(prepared).unwrap()
@@ -426,6 +427,7 @@ fn prepared_reload_is_inert_and_rejects_a_stale_publication() {
                 &baseline_program,
                 None,
                 VerifiedProgram::new(artifact.program.clone(), &Default::default()).unwrap(),
+                &Default::default(),
             )
             .unwrap()
     };

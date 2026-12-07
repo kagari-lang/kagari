@@ -3,7 +3,7 @@ use crate::{
     bytecode::compact_emit::{emit, emit_with_level},
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -17,7 +17,7 @@ use kagari_core_source::include_foundation;
 use kagari_exec::{
     ids::FunctionRef,
     native_import::foundation::FoundationNative,
-    updates::{CallRequirement, CanonicalOperand},
+    updates::{CallRequirement, CanonicalOperand, NativeWitness},
 };
 use kagari_mir::{instruction::Instruction, passes::OptLevel, program::VerifiedMirProgram};
 use kagari_sema::db::SemanticDb;
@@ -55,7 +55,7 @@ fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = OptLevel::None;
-    lower_program_to_mir(&input, &options).unwrap()
+    lower_program_with_demands(&input, &options, None).unwrap()
 }
 
 #[test]
@@ -164,7 +164,10 @@ fn authored_result_protocol_roundtrips_compact() {
                 evidence
                     .requirement
                     .calls
-                    .contains(&CallRequirement::Native(Box::new(native.clone())))
+                    .contains(&CallRequirement::Native(Box::new(NativeWitness::new(
+                        application.module(),
+                        native.clone()
+                    ))))
             );
             let site = evidence
                 .actual_instructions

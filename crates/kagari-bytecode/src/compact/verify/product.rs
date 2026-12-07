@@ -1,6 +1,6 @@
 use super::{Budget, ClosureEntry, VerifyError, require};
 use crate::compact::{
-    catalog::{direct_script, graph::Graph, local_callable_owner},
+    catalog::{graph::Graph, local_callable_owner, reference_error},
     program::{CompactFunction, CompactModule, CompactProgram},
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
@@ -38,7 +38,10 @@ impl<'a> Product<'a> {
             external_types.push(types);
         }
         let mut anchors = HashMap::new();
-        if let Some(manifest) = &program.update_evidence.source_manifest {
+        if let Some(manifest) = &program.source_manifest {
+            manifest
+                .validate_limits(budget.cancel)
+                .map_err(reference_error)?;
             for anchor in &manifest.declarations {
                 budget.check()?;
                 require(
@@ -79,37 +82,6 @@ impl<'a> Product<'a> {
 
     pub(super) fn anchor(&self, declaration: &DefinitionId) -> Option<&'a AuthoredDeclaration> {
         self.anchors.get(declaration).copied()
-    }
-
-    pub(super) fn callee(
-        &self,
-        owner: usize,
-        target: u32,
-    ) -> Result<&'a CompactFunction, VerifyError> {
-        let callee = self
-            .program
-            .functions
-            .get(target as usize)
-            .ok_or(VerifyError::InvalidProduct("direct call target index"))?;
-        let invalid = VerifyError::InvalidProduct(
-            "direct call target must be a synchronous named script body",
-        );
-        let declaration = &callee.identity.declaration;
-        let named = self.graph.named(declaration).ok_or(invalid)?;
-        require(
-            !callee.is_async && callee.identity.generated.is_none() && direct_script(named),
-            "direct call target must be a synchronous named script body",
-        )?;
-        let supplier = self.module_index(callee.identity.module())?;
-        require(
-            self.graph.scope(owner).contains(&supplier),
-            "direct call target dependency",
-        )?;
-        require(
-            self.graph.callable_access(named, owner),
-            "direct call target visibility",
-        )?;
-        Ok(callee)
     }
 
     pub(super) fn named_value(

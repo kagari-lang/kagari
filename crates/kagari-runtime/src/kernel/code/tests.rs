@@ -1,4 +1,4 @@
-use super::{LinkError, ProgramImage};
+use super::{LinkError, StagedProgram};
 use crate::kernel::vm::{Argument, Fault, Limits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -22,7 +22,7 @@ use kagari_compiler::{
     bytecode::compact_emit,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_exec::{
@@ -67,6 +67,7 @@ pub(in crate::kernel) fn empty_product(name: &str) -> CompactProgram {
         }],
         functions: Vec::new(),
         exports: Default::default(),
+        source_manifest: None,
         update_evidence: UpdateEvidence {
             source_manifest: None,
             sources: Vec::new(),
@@ -121,6 +122,7 @@ pub(in crate::kernel) fn add_body(program: &mut CompactProgram, name: &str, resu
         is_async: false,
         words: Vec::new(),
         switches: Vec::new(),
+        interface_calls: Vec::new(),
         debug: Default::default(),
     });
     program.update_evidence.bodies.push(BodyRecord {
@@ -227,19 +229,19 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     let cancel = CancellationToken::default();
     let initial = calling_product(i32_constant(-7), false);
     let helper = initial.functions[1].identity.clone();
-    let first = ProgramImage::link(verify(initial), &cancel).unwrap();
+    let first = StagedProgram::link(verify(initial), &cancel).unwrap();
     let next = calling_product(i32_constant(-19), true);
     let extra = next.functions[1].identity.clone();
     let second = first
         .prepare_successor(&cancel, |_| Ok(wire_draft(next)))
         .unwrap();
 
-    let entry = first.entry().unwrap();
-    assert_eq!(second.entry(), Some(entry));
+    let entry = first.image.entry().unwrap();
+    assert_eq!(second.image.entry(), Some(entry));
     let slot = first.function_ref(&helper).unwrap();
     assert_eq!(second.function_ref(&helper), Some(slot));
     assert_eq!(second.function_ref(&extra), Some(FunctionRef::new(2)));
-    for image in [&first, &second] {
+    for image in [&first.image, &second.image] {
         let caller = image.function(entry).unwrap();
         let call = caller.instruction(0);
         assert_eq!(call.opcode, Opcode::CallDirect);
@@ -251,8 +253,8 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
         assert_eq!(call.next_pc, 2);
         assert_eq!(size_of_val(caller.words.as_ref()), 12);
     }
-    let old_body = first.function(slot).unwrap();
-    let new_body = second.function(slot).unwrap();
+    let old_body = first.image.function(slot).unwrap();
+    let new_body = second.image.function(slot).unwrap();
     assert!(!ptr::eq(old_body, new_body));
     assert_eq!(old_body.constant_bits(0), Some(-7_i64 as u64));
     assert_eq!(new_body.constant_bits(0), Some(-19_i64 as u64));
@@ -267,11 +269,11 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     assert_eq!(new_body.instruction(4).opcode, Opcode::ReturnScalar);
     assert_eq!(new_body.origin(4), Some(&Origin::Synthetic));
 
-    let retired = Arc::downgrade(&first);
+    let retired = Arc::downgrade(&first.image.code);
     drop(first);
     assert!(retired.upgrade().is_none());
     assert_eq!(
-        second.function(slot).unwrap().constant_bits(0),
+        second.image.function(slot).unwrap().constant_bits(0),
         Some(-19_i64 as u64)
     );
 }
@@ -279,12 +281,12 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
 #[test]
 fn staging_requires_a_matching_root_and_exact_base_for_publication() {
     let cancel = CancellationToken::default();
-    let first = ProgramImage::link(verify(empty_product("first")), &cancel).unwrap();
+    let first = StagedProgram::link(verify(empty_product("first")), &cancel).unwrap();
     let shared = SharedProgram::new(first.clone());
     let mut winner = None;
     let stale = shared
         .prepare(&cancel, |selected| {
-            assert_eq!(selected.image_id(), first.image_id());
+            assert_eq!(selected.image_id(), first.image.image_id());
             let next = shared
                 .prepare(&cancel, |_| Ok(wire_draft(empty_product("first"))))
                 .unwrap();
@@ -296,10 +298,10 @@ fn staging_requires_a_matching_root_and_exact_base_for_publication() {
         })
         .unwrap();
     let winner = winner.unwrap();
-    assert_eq!(stale.epoch(), winner.epoch());
-    assert!(stale.is_successor_of(&first));
+    assert_eq!(stale.image.epoch(), winner.image.epoch());
+    assert_eq!(stale.base_image_id(), Some(first.image.image_id()));
     assert!(matches!(shared.publish(stale), Err(Fault::StaleImage)));
-    let separate = ProgramImage::link(verify(empty_product("first")), &cancel).unwrap();
+    let separate = StagedProgram::link(verify(empty_product("first")), &cancel).unwrap();
     assert!(matches!(shared.publish(separate), Err(Fault::StaleImage)));
     assert_eq!(
         shared
@@ -315,21 +317,20 @@ fn staging_requires_a_matching_root_and_exact_base_for_publication() {
         }),
         Err(LinkError::CandidateVerification(_))
     ));
-    assert!(Arc::ptr_eq(&shared.snapshot(), &winner));
+    assert!(Arc::ptr_eq(&shared.snapshot(), &winner.image));
     let third = shared
         .prepare(&cancel, |_| Ok(wire_draft(empty_product("first"))))
         .unwrap();
-    assert!(third.is_successor_of(&winner));
+    assert_eq!(third.base_image_id(), Some(winner.image.image_id()));
     shared.publish(third).unwrap();
 }
 
 #[test]
-fn reload_rejects_lost_slots_and_semantic_signature_changes_even_in_the_same_bank() {
+fn reload_diagnoses_original_declarations_before_linking_their_slots() {
     let cancel = CancellationToken::default();
     let initial = calling_product(i32_constant(-7), false);
     let helper = initial.functions[1].identity.clone();
-    let first = ProgramImage::link(verify(initial), &cancel).unwrap();
-    let slot = first.function_ref(&helper).unwrap();
+    let first = StagedProgram::link(verify(initial), &cancel).unwrap();
     let changed = calling_product(
         TypedConstant {
             ty: BuiltinType::I64,
@@ -341,21 +342,24 @@ fn reload_rejects_lost_slots_and_semantic_signature_changes_even_in_the_same_ban
         first
             .prepare_successor(&cancel, |_| Ok(wire_draft(changed)))
             .unwrap_err(),
-        LinkError::IncompatibleSignature { slot },
+        LinkError::IncompatibleDeclaration(helper.declaration),
     );
+    let entry = first.image.function(first.image.entry().unwrap()).unwrap();
     assert_eq!(
         first
             .prepare_successor(&cancel, |_| Ok(wire_draft(empty_product("link-test"))))
             .unwrap_err(),
-        LinkError::MissingFunction {
-            slot: first.entry().unwrap()
-        },
+        LinkError::IncompatibleDeclaration(entry.identity.declaration.clone()),
     );
 }
 
 const INTERFACES: &str = include_str!("../../../tests/fixtures/compact-kernel-interfaces.kgr");
 
-fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgram {
+pub(in crate::kernel) fn authored(
+    uri: &str,
+    source: &str,
+    cancel: &CancellationToken,
+) -> CompactProgram {
     let file = Arc::new(SourceFile::new(uri, source));
     let root = file.id();
     let snapshot = SemanticDb::default()
@@ -363,7 +367,7 @@ fn authored(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgr
         .unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_to_mir(&input, &MirLoweringOptions::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
     wire_draft(compact_emit::emit(&mir, cancel).unwrap())
 }
 
@@ -395,7 +399,12 @@ fn method(program: &CompactProgram, interface: &str) -> ConcreteFunctionIdentity
 fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes() {
     let cancel = CancellationToken::default();
     let uri = "compact-impl-reorder.kgr";
-    let old = authored(uri, INTERFACES, &cancel);
+    // The cold static's canonical recipe calls an impl-owned method. Moving
+    // the impls changes its raw target but not the recipe's meaning.
+    let source = format!(
+        "{INTERFACES}\nstatic val TOTAL: i32 = counter(3).snapshot(counter(7)).value;\npub fn total() -> i32 {{ TOTAL }}\n"
+    );
+    let old = authored(uri, &source, &cancel);
     let read = method(&old, "Read");
     let other = method(&old, "Other");
     assert_ne!(read, other);
@@ -407,11 +416,11 @@ fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes()
             .identity
             .clone()
     };
-    let [make, counter, invoke] = ["make", "counter", "invoke"].map(find);
+    let [make, counter, invoke, total] = ["make", "counter", "invoke", "total"].map(find);
     let initial =
-        ProgramImage::link(VerifiedCompactProgram::new(old, &cancel).unwrap(), &cancel).unwrap();
-    let [make, counter, invoke, bound_read, bound_other] =
-        [make, counter, invoke, read.clone(), other.clone()]
+        StagedProgram::link(VerifiedCompactProgram::new(old, &cancel).unwrap(), &cancel).unwrap();
+    let [make, counter, invoke, total, bound_read, bound_other] =
+        [make, counter, invoke, total, read.clone(), other.clone()]
             .map(|id| initial.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(initial.clone()));
     let mut actor = Vm::actor(shared.clone(), Limits::default());
@@ -427,12 +436,12 @@ fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes()
     let old_box = value(&make, 3);
     let this = value(&counter, 3);
     let arg = value(&counter, 7);
-    let (prefix, first) = INTERFACES.split_once("impl Read for Counter").unwrap();
+    let (prefix, first) = source.split_once("impl Read for Counter").unwrap();
     let (first, second) = first.split_once("impl Other for Counter").unwrap();
     let (second, suffix) = second.split_once("pub fn counter").unwrap();
     let reordered = format!(
         "{prefix}impl Other for Counter{second}impl Read for Counter{}pub fn counter{suffix}",
-        first.replace("* 10", "* 100")
+        first.replace("* 10", "* 100").replace("* 2", "* 3")
     );
     let candidate = shared
         .prepare(&cancel, |_| {
@@ -444,18 +453,22 @@ fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes()
         })
         .unwrap();
     assert_eq!(
-        candidate.resolve_named(&bound_read),
-        initial.resolve_named(&bound_read)
+        candidate.image.resolve_named(&bound_read),
+        initial.image.resolve_named(&bound_read)
     );
     assert_eq!(
-        candidate.resolve_named(&bound_other),
-        initial.resolve_named(&bound_other)
+        candidate.image.resolve_named(&bound_other),
+        initial.image.resolve_named(&bound_other)
     );
     assert_eq!(candidate.function_ref(&other), initial.function_ref(&read));
     assert_eq!(candidate.function_ref(&read), initial.function_ref(&other));
     shared.publish(candidate).unwrap();
+    assert!(matches!(
+        actor.run_named(&total, &[], &cancel),
+        Ok(Value::Scalar(16))
+    ));
     for (entry, receiver, expected) in [
-        (&invoke, &old_box, 322),
+        (&invoke, &old_box, 325),
         (&bound_read, &this, 309),
         (&bound_other, &this, 12),
     ] {
@@ -471,9 +484,39 @@ fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes()
 }
 
 #[test]
+fn diagnostics_preserve_an_authored_member_in_coalesced_inherent_headers() {
+    const FIRST: &str = "impl Counter {\n    fn first(self) -> i32 { self.value }\n}\n";
+    const SECOND: &str = "impl Counter {\n    fn second(self) -> i32 { self.value }\n}\n";
+    let cancel = CancellationToken::default();
+    let uri = "compact-reload-coalesced-headers.kgr";
+    let source = format!("{INTERFACES}\n{FIRST}\n{SECOND}");
+    let old = authored(uri, &source, &cancel);
+    let definitions = &old.modules[old.root.index()].contract.named_declarations;
+    let member = |name| {
+        definitions
+            .iter()
+            .find(|record| record.declaration.name() == Some(name))
+            .unwrap()
+            .declaration
+            .clone()
+    };
+    let first = member("first");
+    let second = member("second");
+    assert_ne!(first.parent(), second.parent());
+    let initial = StagedProgram::link(verify(old), &cancel).unwrap();
+    let changed = format!("{INTERFACES}\n{FIRST}");
+    assert_eq!(
+        initial
+            .prepare_successor(&cancel, |_| Ok(authored(uri, &changed, &cancel)))
+            .unwrap_err(),
+        LinkError::IncompatibleDeclaration(second)
+    );
+}
+
+#[test]
 fn a_binding_from_a_losing_candidate_cannot_enter_the_winners_new_slot() {
     let cancel = CancellationToken::default();
-    let initial = ProgramImage::link(verify(empty_product("sibling-bindings")), &cancel).unwrap();
+    let initial = StagedProgram::link(verify(empty_product("sibling-bindings")), &cancel).unwrap();
     let shared = Arc::new(SharedProgram::new(initial));
     let prepare = |name| {
         let mut identity = None;
@@ -498,6 +541,10 @@ fn a_binding_from_a_losing_candidate_cannot_enter_the_winners_new_slot() {
     let (loser, left_slot, left) = prepare("left");
     let (winner, right_slot, right) = prepare("right");
     assert_eq!(left_slot, right_slot);
+    let mut dedicated = Vm::dedicated(winner.image.clone(), Limits::default());
+    assert!(
+        matches!(dedicated.run_named(&left, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
+    );
     shared.publish(winner).unwrap();
     assert!(matches!(shared.publish(loser), Err(Fault::StaleImage)));
     let mut vm = Vm::actor(shared, Limits::default());
@@ -522,7 +569,7 @@ fn reload_preserves_uninstantiated_private_declarations() {
             .iter()
             .any(|body| body.identity.declaration.name() == Some("dormant"))
     );
-    let initial = ProgramImage::link(
+    let initial = StagedProgram::link(
         VerifiedCompactProgram::new(product, &cancel).unwrap(),
         &cancel,
     )
@@ -554,7 +601,7 @@ fn a_compatible_alias_does_not_excuse_losing_a_canonical_namespace() {
     old.exports
         .namespaces
         .insert(original.clone(), ExportNamespace::default());
-    let initial = ProgramImage::link(verify(old.clone()), &cancel).unwrap();
+    let initial = StagedProgram::link(verify(old.clone()), &cancel).unwrap();
     assert_eq!(
         initial
             .prepare_successor(&cancel, |_| {
@@ -603,7 +650,7 @@ fn same_contract_export_retarget_preserves_existing_named_binding() {
         .functions
         .insert("alias".into(), old.declaration.clone());
     draft.exports.namespaces.insert(root.clone(), namespace);
-    let initial = ProgramImage::link(verify(draft.clone()), &cancel).unwrap();
+    let initial = StagedProgram::link(verify(draft.clone()), &cancel).unwrap();
     let retained = initial.bind_named(&old).unwrap();
     let shared = Arc::new(SharedProgram::new(initial));
     let mut actor = Vm::actor(shared.clone(), Limits::default());
@@ -633,4 +680,41 @@ fn same_contract_export_retarget_preserves_existing_named_binding() {
         actor.run_named(&fresh, &[], &cancel).unwrap(),
         Value::Scalar(22)
     ));
+}
+
+#[test]
+fn module_loss_and_ambiguous_locals_report_the_original_inventory() {
+    let cancel = CancellationToken::default();
+    let mut graph = empty_product("compact-reload-graph");
+    graph
+        .modules
+        .extend(empty_product("compact-reload-dependency").modules);
+    graph.modules[0].dependencies.push(ModuleRef::new(1));
+    let lost = graph.modules[1].identity.clone();
+    let linked = StagedProgram::link(verify(graph), &cancel).unwrap();
+    assert_eq!(
+        linked
+            .prepare_successor(&cancel, |_| Ok(empty_product("compact-reload-graph")))
+            .unwrap_err(),
+        LinkError::MissingModule(lost)
+    );
+
+    let uri = "compact-kernel-ambiguous-reload.kgr";
+    let source = include_str!("../../../tests/fixtures/compact-kernel-ambiguous-reload.kgr");
+    let draft = authored(uri, source, &cancel);
+    let local = draft.modules[draft.root.index()]
+        .contract
+        .named_declarations
+        .iter()
+        .find(|record| record.ambiguous_local_body.is_some())
+        .unwrap()
+        .declaration
+        .clone();
+    let linked = StagedProgram::link(verify(draft.clone()), &cancel).unwrap();
+    assert_eq!(
+        linked
+            .prepare_successor(&cancel, |_| Ok(draft))
+            .unwrap_err(),
+        LinkError::AmbiguousLocal(local)
+    );
 }

@@ -1,6 +1,6 @@
 use crate::{
     bytecode::lower_program_to_bytecode,
-    source::program::lower_program_to_mir,
+    source::program::lower_program_with_demands,
     tests::{common, provider, standard::capture},
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -198,7 +198,7 @@ pub(super) fn readable_sources_with(
     let snapshot = database.snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root.unwrap(), &cancel).unwrap();
     let input = common::compilation_with(&checked, providers.executable_modules());
-    let ir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let ir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     lower_program_to_bytecode(&ir, &Default::default())
         .unwrap()
         .into_unverified()

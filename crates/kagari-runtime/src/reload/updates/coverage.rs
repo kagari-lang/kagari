@@ -14,8 +14,10 @@ use kagari_exec::{
         InterfaceTableApplication,
         named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     },
-    native_import::NativeImport,
-    updates::demands::{Coverage, NativeClosure},
+    updates::{
+        NativeWitness,
+        demands::{Coverage, NativeClosure},
+    },
 };
 use kagari_types::ty::Ty;
 use std::fmt;
@@ -23,7 +25,7 @@ pub(crate) struct CoverageFacts {
     pub(super) methods: Vec<ConstructionMethod>,
     pub(super) constructions: Vec<InterfaceTableApplication>,
     pub(super) layouts: Vec<Ty>,
-    natives: Vec<NativeImport>,
+    natives: Vec<NativeWitness>,
     pub(super) proofs: ProofFacts,
 }
 
@@ -58,8 +60,12 @@ impl CoverageFacts {
             layouts: coverage.layouts.to_vec(),
             natives: modules
                 .iter()
-                .flat_map(|module| &module.native_imports)
-                .cloned()
+                .flat_map(|module| {
+                    module
+                        .native_imports
+                        .iter()
+                        .map(|import| NativeWitness::new(&module.identity, import.clone()))
+                })
                 .collect(),
             proofs: ProofFacts::from_checked(modules),
         }
@@ -68,12 +74,8 @@ impl CoverageFacts {
     pub(super) fn natives(&self) -> Vec<NativeClosure<'_>> {
         self.natives
             .iter()
-            .map(|import| NativeClosure {
-                import,
-                // Existing effects and callback lists do not prove a closed native
-                // boundary. Only future trusted registration evidence can do so.
-                callbacks: None,
-            })
+            // Existing effects and callback lists do not prove a closed native boundary.
+            .map(|witness| NativeClosure::borrowed(&witness.importer, &witness.import))
             .collect()
     }
 }

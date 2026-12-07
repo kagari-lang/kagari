@@ -8,8 +8,9 @@ use crate::kernel::heap::error_origins::ErrorTrace;
 use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, CompactProgram, Execution,
     ExecutionError, Fault, GcError, GcHeap, GcSlot, Limits, MirLoweringOptions, Opcode,
-    ProgramImage, Scratch, SemanticDb, SharedProgram, SourceFile, SourceSnapshot, TypedRoot, Value,
-    VerifiedCompactProgram, Vm, assert_idle, compact_emit, lower_program_to_mir, wire,
+    ProgramImage, Scratch, SemanticDb, SharedProgram, SourceFile, SourceSnapshot, StagedProgram,
+    TypedRoot, Value, VerifiedCompactProgram, Vm, assert_idle, compact_emit,
+    lower_program_with_demands, wire,
 };
 
 const RESULT: &str =
@@ -41,7 +42,7 @@ fn compile_draft(source: &str, cancel: &CancellationToken) -> CompactProgram {
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
-    let mir = lower_program_to_mir(&input, &MirLoweringOptions::default()).unwrap();
+    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
     let product = compact_emit::emit(&mir, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();
     wire::decode(&bytes, cancel).unwrap()
@@ -72,14 +73,14 @@ fn trace(heap: &GcHeap, slot: GcSlot) -> Option<&Arc<ErrorTrace>> {
 
 fn run_observed(
     vm: &mut Vm,
-    image: &Arc<ProgramImage>,
+    image: &StagedProgram,
     function: &ConcreteFunctionIdentity,
     cancel: &CancellationToken,
     mut observe: impl FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode),
 ) -> Result<Value, ExecutionError> {
     let mut scratch = Scratch::default();
     let value = Execution {
-        image,
+        image: &image.image,
         scratch: &mut scratch,
         heap: &mut vm.heap,
         statics: &mut vm.statics,
@@ -96,7 +97,7 @@ fn run_observed(
 }
 
 fn transfer_slots(image: &ProgramImage, frame: CallFrame) -> (usize, usize, usize) {
-    let body = image.function(frame.function).unwrap();
+    let body = image.code.body(frame.body).unwrap();
     let instruction = body.instruction(frame.word_pc());
     assert!(matches!(
         instruction.opcode,
@@ -121,9 +122,9 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
     let propagate = identity(&product, "propagate");
-    let image = ProgramImage::link(product, &cancel).unwrap();
+    let image = StagedProgram::link(product, &cancel).unwrap();
     let named = image.bind_named(&propagate).unwrap();
-    let retired = Arc::downgrade(&image);
+    let retired = Arc::downgrade(&image.image.code);
     let shared = Arc::new(SharedProgram::new(image.clone()));
     let mut vm = Vm::actor(shared.clone(), Limits::default());
     let mut first = None::<Arc<ErrorTrace>>;
@@ -137,7 +138,7 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
             &cancel,
             |heap, scratch, frame, op| {
                 if let Some((function, dst, replacement)) = pending.take() {
-                    assert_eq!(frame.function, function);
+                    assert_eq!(frame.body, function);
                     assert_eq!(scratch.refs[dst], replacement);
                     assert!(Arc::ptr_eq(
                         trace(heap, replacement).unwrap(),
@@ -145,13 +146,13 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
                     ));
                 }
                 if matches!(op, Opcode::MakeErrResidual | Opcode::ForwardErrOrigin) {
-                    let (dst, original, replacement) = transfer_slots(&image, frame);
+                    let (dst, original, replacement) = transfer_slots(&image.image, frame);
                     let original = trace(heap, scratch.refs[original]).unwrap();
                     let first = first.get_or_insert_with(|| original.clone());
                     assert!(Arc::ptr_eq(first, original));
                     let replacement = scratch.refs[replacement];
                     assert!(!Arc::ptr_eq(first, trace(heap, replacement).unwrap()));
-                    pending = Some((frame.function, dst, replacement));
+                    pending = Some((frame.body, dst, replacement));
                     transfers.push(op);
                 }
             },
@@ -173,9 +174,10 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
         first.frames[1].function.declaration.name(),
         Some("propagate")
     );
-    assert_eq!(original.epoch, image.epoch());
-    assert_eq!(original.image_id, image.image_id());
+    assert_eq!(original.epoch, image.image.epoch());
+    assert_eq!(original.image_id, image.image.image_id());
     let origin_body = image
+        .image
         .function(image.function_ref(&original.function).unwrap())
         .unwrap();
     assert_eq!(
@@ -191,6 +193,8 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
     assert_eq!(
         source.fingerprint,
         image
+            .image
+            .code
             .source_document(match origin_body.origin(original.pc).unwrap() {
                 super::Origin::Source { file, .. } => *file,
                 super::Origin::Synthetic => panic!("authored constructor must carry source"),
@@ -237,8 +241,8 @@ fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
     let propagate = identity(&product, "propagate");
-    let image = ProgramImage::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
     let named = image.bind_named(&propagate).unwrap();
     let ok = rooted(
         vm.run_named(&named, &[Argument::Scalar(0)], &cancel)
@@ -253,7 +257,7 @@ fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
             &cancel,
             |_heap, scratch, frame, op| {
                 if op == transfer {
-                    let (_, original, replacement) = transfer_slots(&image, frame);
+                    let (_, original, replacement) = transfer_slots(&image.image, frame);
                     // Substitute a valid value of the same regular Result type,
                     // not a malformed value or an impossible residual Ok(!).
                     let regular = if op == Opcode::MakeErrResidual {
@@ -275,7 +279,7 @@ fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
             }
         ));
         let location = error.location.unwrap();
-        let body = image.function(location.function).unwrap();
+        let body = image.image.code.body(location.body).unwrap();
         assert_eq!(body.instruction(location.pc).opcode, transfer);
         assert!(trace(&vm.heap, ok_slot).is_none());
     }
@@ -293,7 +297,7 @@ fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
             &cancel,
             |_heap, scratch, frame, op| {
                 if op == Opcode::MakeErrResidual {
-                    let (_, original, _) = transfer_slots(&image, frame);
+                    let (_, original, _) = transfer_slots(&image.image, frame);
                     scratch.refs[original] = absent;
                 }
             },
@@ -309,8 +313,8 @@ fn failed_allocation_and_failed_mark_leave_only_valid_weak_keys_for_the_next_gc(
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
     let origin = identity(&product, "origin");
-    let image = ProgramImage::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
     let named = image.bind_named(&origin).unwrap();
     let kept = rooted(
         vm.run_named(&named, &[Argument::Scalar(1)], &cancel)

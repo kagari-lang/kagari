@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::{GcError, GcSlot};
 
 #[derive(Clone, Debug)]
-pub(crate) struct Root(Arc<Lease>);
+pub(in crate::kernel) struct Root(Arc<Lease>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct RootId {

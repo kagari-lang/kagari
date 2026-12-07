@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use kagari_base::identity::{
-    definition::DefinitionId, references::DefinitionReferenceError,
+    ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
     references::DefinitionReferences, wire::PortableDefinitionTable,
 };
 use std::collections::{HashMap, HashSet};
@@ -82,13 +82,13 @@ pub fn validate_inventory(
 /// `direct_declarations` must come from checked named callable records and
 /// verified inherited method records, not from call edges or materialized targets.
 /// `native_imports` must enumerate the actual executable native-import inventory,
-/// including applications used only through function values. Every variant is
-/// checked against its registered declaration; explicit native edges
-/// must retain an exact supplied import.
+/// paired with the module that installed each import, including applications used
+/// only through function values. Every variant is checked against its registered
+/// declaration; explicit native edges must retain an exact importer-owned import.
 pub fn validate_semantics<'a>(
     evidence: &'a UpdateEvidence,
     direct_declarations: &HashSet<DefinitionId>,
-    native_imports: impl IntoIterator<Item = &'a NativeImport>,
+    native_imports: impl IntoIterator<Item = (&'a ModuleIdentity, &'a NativeImport)>,
     catalog: &ProofCatalog<'_>,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {

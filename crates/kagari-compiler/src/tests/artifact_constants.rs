@@ -1,4 +1,4 @@
-use crate::{source::program::lower_program_to_mir, tests::common};
+use crate::{source::program::lower_program_with_demands, tests::common};
 use kagari_bytecode::instruction::ConstantOperand;
 use kagari_mir::{
     instruction::{Constant, Instruction},
@@ -15,10 +15,13 @@ fn kbc_preserves_float_bits_and_constant_pool_identity() {
         let checked = common::bare_program(&format!(
             "fn main() -> {ty} {{ val a: {ty} = 0.0; val b: {ty} = 1.0; a + b }}"
         ));
-        let original =
-            lower_program_to_mir(&common::bare_compilation(&checked), &Default::default())
-                .unwrap()
-                .into_unverified();
+        let original = lower_program_with_demands(
+            &common::bare_compilation(&checked),
+            &Default::default(),
+            None,
+        )
+        .unwrap()
+        .into_unverified();
         for (first, second) in [(nan, nan + 1), (0, negative_zero), (nan, nan)] {
             let mut mir = original.clone();
             let module = mir

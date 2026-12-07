@@ -17,7 +17,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_exec::ids::FunctionRef;
@@ -105,9 +105,10 @@ fn compile(source_text: &str, options: &MirLoweringOptions) -> VerifiedBytecodeP
     let checked = snapshot
         .check_program(root, &Default::default())
         .expect("program analysis should succeed");
-    let ir = lower_program_to_mir(
+    let ir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         options,
+        None,
     )
     .expect("program MIR lowering should succeed");
     lower_program_to_bytecode(&ir, &Default::default())

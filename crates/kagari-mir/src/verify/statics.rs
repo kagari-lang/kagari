@@ -8,10 +8,10 @@ use kagari_exec::{
     abi::representation::semantic_representation, exec_types::PublicItem, exports::ProgramExports,
 };
 use kagari_types::visibility::Visibility;
-use std::{collections::HashSet, slice};
+use std::collections::HashSet;
 
 pub(crate) fn valid(
-    modules: &[MirModule],
+    modules: &[&MirModule],
     exports: &ProgramExports,
     cancel: &CancellationToken,
 ) -> bool {
@@ -24,10 +24,11 @@ pub(crate) fn valid(
 /// supplier bodies are checked when the enclosing program is linked, like other calls.
 pub(crate) fn valid_module(
     module: &MirModule,
-    program: Option<(&[MirModule], &ProgramExports)>,
+    program: Option<(&[&MirModule], &ProgramExports)>,
     cancel: &CancellationToken,
 ) -> bool {
-    let modules = program.map_or_else(|| slice::from_ref(module), |(modules, _)| modules);
+    let local = [module];
+    let modules = program.map_or(local.as_slice(), |(modules, _)| modules);
     let mut seen = HashSet::new();
     let mut initializers = HashSet::new();
     for descriptor in &module.module_slots {

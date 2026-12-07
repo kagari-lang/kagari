@@ -13,8 +13,9 @@ use kagari_base::{
 };
 use kagari_bytecode::compact::program::CompactProgram;
 use kagari_exec::{
+    decode_limits::MAX_TABLE_RECORDS,
     exec_types::{
-        ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem,
+        InterfaceTable, ModuleContract, PublicItem,
         named::{
             NamedContract, NamedDeclaration,
             correspondence::{
@@ -24,11 +25,10 @@ use kagari_exec::{
         },
     },
     exports::ProgramExports,
-    ids::FunctionRef,
 };
 use kagari_types::ty::TyKind;
 
-use super::{LinkError, ProgramImage, poll};
+use super::{LinkError, StagedProgram, poll, statics::StaticReloadEvidence};
 
 #[derive(Debug)]
 pub(super) struct ReloadFacts {
@@ -61,119 +61,177 @@ impl ReloadFacts {
             exports: program.exports.clone(),
         })
     }
-
-    fn scope(
-        &self,
-        bodies: Vec<ConcreteFunctionIdentity>,
-        correspondence: &mut DeclarationCorrespondence,
-        cancel: &CancellationToken,
-    ) -> Result<Scope, LinkError> {
-        let scope = Scope {
-            contracts: self
-                .modules
-                .iter()
-                .map(|(_, contract)| contract.clone())
-                .collect(),
-            bodies,
-        };
-        correspondence
-            .import(
-                &scope,
-                self.modules.iter().flat_map(|(_, contract)| {
-                    contract
-                        .named_declarations
-                        .iter()
-                        .filter(|record| {
-                            matches!(record.contract, NamedContract::Implementation(_))
-                        })
-                        .cloned()
-                }),
-                cancel,
-            )
-            .map_err(LinkError::from)
-    }
 }
 
-/// Both sides enter one comparison scope. Normalized keys are never executable
-/// identity or diagnostics; the originals remain owned by their exact image.
-struct Scope {
-    contracts: Vec<ModuleContract>,
-    bodies: Vec<ConcreteFunctionIdentity>,
-}
+/// A pair-specific projection, never an executable identity or an error ID.
+/// Only IDs are imported so every consumer can use the same mapping without
+/// retaining duplicates of the normalized contracts or re-importing headers.
+pub(super) struct Projection(HashMap<DefinitionId, DefinitionId>);
 
-impl DefinitionReferences for Scope {
+struct References(Vec<DefinitionId>);
+
+impl DefinitionReferences for References {
     fn visit_definition_ids(
         &self,
         visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        self.contracts.visit_definition_ids(visit, cancel)?;
-        self.bodies.visit_definition_ids(visit, cancel)
+        for id in &self.0 {
+            poll(cancel).map_err(|_| DefinitionReferenceError::Cancelled)?;
+            visit(id)?;
+        }
+        Ok(())
     }
 }
 
-impl NormalizeDefinitions for Scope {
+impl NormalizeDefinitions for References {
     fn normalize_definitions(
         &self,
         mapper: &mut DefinitionNormalization<'_>,
     ) -> Result<Self, DefinitionReferenceError> {
-        Ok(Self {
-            contracts: self.contracts.normalize_definitions(mapper)?,
-            bodies: self.bodies.normalize_definitions(mapper)?,
-        })
+        Ok(Self(self.0.normalize_definitions(mapper)?))
+    }
+}
+
+impl Projection {
+    fn import(
+        facts: &ReloadFacts,
+        ids: HashSet<DefinitionId>,
+        correspondence: &mut DeclarationCorrespondence,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let ids = References(ids.into_iter().collect());
+        let mapped = correspondence.import(
+            &ids,
+            facts.modules.iter().flat_map(|(_, contract)| {
+                contract
+                    .named_declarations
+                    .iter()
+                    .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
+                    .cloned()
+            }),
+            cancel,
+        )?;
+        Ok(Self(ids.0.into_iter().zip(mapped.0).collect()))
+    }
+
+    pub(super) fn normalize<T: NormalizeDefinitions>(
+        &self,
+        data: &T,
+        cancel: &CancellationToken,
+    ) -> Result<T, DefinitionReferenceError> {
+        data.normalize_definitions(&mut DefinitionNormalization::new(
+            &mut |id| {
+                self.0
+                    .get(id)
+                    .cloned()
+                    .ok_or(DefinitionReferenceError::InvalidContract)
+            },
+            cancel,
+        ))
     }
 }
 
 pub(super) struct ReloadPlan {
-    old: Vec<ModuleContract>,
-    new: Scope,
-    stable_slots: HashMap<ConcreteFunctionIdentity, FunctionRef>,
+    pub(super) previous: Projection,
+    pub(super) candidate: Projection,
+}
+
+struct Inventory<'a> {
+    ids: HashSet<DefinitionId>,
+    cancel: &'a CancellationToken,
+}
+
+impl<'a> Inventory<'a> {
+    fn new(
+        facts: &ReloadFacts,
+        recipes: &StaticReloadEvidence,
+        cancel: &'a CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let mut inventory = Self {
+            ids: HashSet::new(),
+            cancel,
+        };
+        for (_, contract) in &facts.modules {
+            inventory.add(contract)?;
+        }
+        inventory.add(recipes)?;
+        Ok(inventory)
+    }
+
+    fn add(&mut self, value: &impl DefinitionReferences) -> Result<(), LinkError> {
+        value.visit_definition_ids(
+            &mut |id| {
+                if !self.ids.contains(id) {
+                    if self.ids.len() >= MAX_TABLE_RECORDS {
+                        return Err(DefinitionReferenceError::LimitExceeded);
+                    }
+                    self.ids.insert(id.clone());
+                }
+                Ok(())
+            },
+            self.cancel,
+        )?;
+        Ok(())
+    }
 }
 
 impl ReloadPlan {
     pub(super) fn new(
-        base: &ProgramImage,
+        base: &StagedProgram,
         candidate: &ReloadFacts,
         program: &CompactProgram,
+        recipes: &StaticReloadEvidence,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut correspondence = DeclarationCorrespondence::new();
-        let mut old_ids = Vec::new();
-        let mut slots = Vec::new();
-        for (slot, body) in base.active_funcs.iter().enumerate() {
+        let mut old = Inventory::new(&base.reload.facts, &base.reload.static_evidence, cancel)?;
+        for (identity, &slot) in &base.reload.slots {
             poll(cancel)?;
-            if let Some(body) = body {
-                old_ids.push(body.identity.as_ref().clone());
-                slots.push(FunctionRef::new(slot));
-            }
+            old.add(identity)?;
+            old.add(
+                &base
+                    .image
+                    .function(slot)
+                    .expect("installed named slot")
+                    .signature,
+            )?;
         }
-        let old = base.reload.scope(old_ids, &mut correspondence, cancel)?;
-        let mut new_ids = Vec::with_capacity(program.functions.len());
+        for binding in base.image.static_bindings() {
+            old.add(&binding.contract)?;
+        }
+        old.add(&base.reload.aggregates)?;
+        old.add(&base.reload.interface_slots)?;
+
+        let mut new = Inventory::new(candidate, recipes, cancel)?;
         for body in &program.functions {
             poll(cancel)?;
-            new_ids.push(body.identity.clone());
-        }
-        let new = candidate.scope(new_ids, &mut correspondence, cancel)?;
-        let mut stable_slots = HashMap::with_capacity(slots.len());
-        for (key, slot) in old.bodies.into_iter().zip(slots) {
-            poll(cancel)?;
-            if stable_slots.insert(key, slot).is_some() {
-                return Err(LinkError::ReloadIdentity(
-                    DefinitionReferenceError::InvalidContract,
-                ));
+            if body.identity.named_declaration().is_some() {
+                new.add(&body.identity)?;
+                new.add(&body.signature)?;
             }
         }
+        for module in &program.modules {
+            poll(cancel)?;
+            new.add(&module.structures)?;
+            new.add(&module.enumerations)?;
+            for binding in &module.statics {
+                new.add(&binding.contract)?;
+            }
+        }
+        let mut correspondence = DeclarationCorrespondence::new();
         Ok(Self {
-            old: old.contracts,
-            new,
-            stable_slots,
+            previous: Projection::import(&base.reload.facts, old.ids, &mut correspondence, cancel)?,
+            candidate: Projection::import(candidate, new.ids, &mut correspondence, cancel)?,
         })
     }
 
-    pub(super) fn slot(&self, wire: FunctionRef) -> Option<FunctionRef> {
-        self.stable_slots
-            .get(&self.new.bodies[wire.index()])
-            .copied()
+    pub(super) fn equivalent<T: NormalizeDefinitions + PartialEq>(
+        &self,
+        old: &T,
+        new: &T,
+        cancel: &CancellationToken,
+    ) -> Result<bool, LinkError> {
+        Ok(self.previous.normalize(old, cancel)? == self.candidate.normalize(new, cancel)?)
     }
 
     pub(super) fn check(
@@ -183,13 +241,28 @@ impl ReloadPlan {
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
-        let old = modules(previous, &self.old);
-        let new = modules(candidate, &self.new.contracts);
-        let old_impls = trait_impls(&self.old);
-        let new_impls = trait_impls(&self.new.contracts);
+        let old_contracts = normalized_modules(previous, &self.previous, cancel)?;
+        let new_contracts = normalized_modules(candidate, &self.candidate, cancel)?;
+        let old = modules(previous, &old_contracts);
+        let new = modules(candidate, &new_contracts);
+        for (identity, prior) in &previous.modules {
+            poll(cancel)?;
+            if !new.contains_key(identity) {
+                return Err(LinkError::MissingModule(identity.clone()));
+            }
+            for record in &prior.named_declarations {
+                poll(cancel)?;
+                // Compact does not carry the indexed-body comparison seal.
+                if record.ambiguous_local_body.is_some() {
+                    return Err(LinkError::AmbiguousLocal(record.declaration.clone()));
+                }
+            }
+        }
+        let old_impls = trait_impls(&old_contracts, previous);
+        let new_impls = trait_impls(&new_contracts, candidate);
         let old_types = nominal_types(&old, cancel)?;
         let new_types = nominal_types(&new, cancel)?;
-        for (&declaration, record) in &new_impls {
+        for (&declaration, &(record, original)) in &new_impls {
             poll(cancel)?;
             if !old_impls.contains_key(declaration) {
                 let NamedContract::Implementation(header) = &record.contract else {
@@ -203,44 +276,49 @@ impl ReloadPlan {
                     _ => None,
                 };
                 if nominal.is_none_or(|id| old_types.contains(id) || !new_types.contains(id)) {
-                    return Err(LinkError::IncompatibleDeclaration(declaration.clone()));
+                    return Err(LinkError::IncompatibleDeclaration(original.clone()));
                 }
             }
         }
-        for (&identity, prior) in &old {
+        let originals: HashMap<_, _> = candidate
+            .modules
+            .iter()
+            .map(|(id, contract)| (id, contract))
+            .collect();
+        for (identity, original) in &previous.modules {
             poll(cancel)?;
-            let next = new
-                .get(identity)
-                .ok_or_else(|| LinkError::MissingModule(identity.clone()))?;
-            for record in &prior.named_declarations {
-                poll(cancel)?;
-                // Compact does not carry the legacy indexed-body comparison
-                // seal for these locals. Do not pair them by occurrence alone.
-                if record.ambiguous_local_body.is_some() {
-                    return Err(LinkError::AmbiguousLocal(record.declaration.clone()));
-                }
-            }
+            let prior = old[identity];
+            let next = new[identity];
+            let candidate_original = originals[identity];
             preserve(
                 &prior.named_declarations,
                 &next.named_declarations,
+                &original.named_declarations,
+                &candidate_original.named_declarations,
                 |record| &record.declaration,
                 cancel,
             )?;
             preserve(
                 &prior.private_types,
                 &next.private_types,
+                &original.private_types,
+                &candidate_original.private_types,
                 |record| &record.declaration,
                 cancel,
             )?;
             preserve(
                 &prior.trait_contracts,
                 &next.trait_contracts,
+                &original.trait_contracts,
+                &candidate_original.trait_contracts,
                 |record| &record.declaration,
                 cancel,
             )?;
             preserve(
                 &prior.native_declarations,
                 &next.native_declarations,
+                &original.native_declarations,
+                &candidate_original.native_declarations,
                 |record| &record.declaration,
                 cancel,
             )?;
@@ -269,10 +347,27 @@ fn modules<'a>(
         .collect()
 }
 
-fn trait_impls(contracts: &[ModuleContract]) -> HashMap<&DefinitionId, &NamedDeclaration> {
-    contracts.iter().flat_map(|contract| &contract.named_declarations).filter_map(|record| {
+fn normalized_modules(
+    facts: &ReloadFacts,
+    projection: &Projection,
+    cancel: &CancellationToken,
+) -> Result<Vec<ModuleContract>, LinkError> {
+    facts
+        .modules
+        .iter()
+        .map(|(_, contract)| Ok(projection.normalize(contract, cancel)?))
+        .collect()
+}
+
+fn trait_impls<'a>(
+    contracts: &'a [ModuleContract],
+    original: &'a ReloadFacts,
+) -> HashMap<&'a DefinitionId, (&'a NamedDeclaration, &'a DefinitionId)> {
+    contracts.iter().zip(&original.modules).flat_map(|(contract, (_, original))| {
+        contract.named_declarations.iter().zip(&original.named_declarations)
+    }).filter_map(|(record, original)| {
         matches!(&record.contract, NamedContract::Implementation(header) if header.trait_type.is_some())
-            .then_some((&record.declaration, record))
+            .then_some((&record.declaration, (record, &original.declaration)))
     }).collect()
 }
 
@@ -304,24 +399,26 @@ fn nominal_types(
 fn preserve<T: PartialEq>(
     old: &[T],
     new: &[T],
+    original_old: &[T],
+    original_new: &[T],
     id: impl Fn(&T) -> &DefinitionId,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
     let mut index = HashMap::with_capacity(new.len());
-    for record in new {
+    for (record, original) in new.iter().zip(original_new) {
         poll(cancel)?;
         let key = id(record);
         if index
             .insert(key, record)
             .is_some_and(|other| other != record)
         {
-            return Err(LinkError::IncompatibleDeclaration(key.clone()));
+            return Err(LinkError::IncompatibleDeclaration(id(original).clone()));
         }
     }
-    for record in old {
+    for (record, original) in old.iter().zip(original_old) {
         poll(cancel)?;
         if index.get(id(record)).copied() != Some(record) {
-            return Err(LinkError::IncompatibleDeclaration(id(record).clone()));
+            return Err(LinkError::IncompatibleDeclaration(id(original).clone()));
         }
     }
     Ok(())
@@ -356,9 +453,10 @@ fn preserve_public(
     for item in old {
         poll(cancel)?;
         let preserved = match item {
-            PublicItem::InterfaceTable(table) => interfaces
-                .get(&table.key)
-                .is_some_and(|next| interface_preserved(table, next)),
+            PublicItem::InterfaceTable(table) => match interfaces.get(&table.key) {
+                Some(next) => interface_preserved(table, next, cancel)?,
+                None => false,
+            },
             PublicItem::InherentTable(table) => {
                 let mut same = true;
                 for method in &table.methods {
@@ -379,17 +477,27 @@ fn preserve_public(
     Ok(())
 }
 
-fn interface_preserved(old: &InterfaceTable, new: &InterfaceTable) -> bool {
-    old.associated_type_families == new.associated_type_families
+fn interface_preserved(
+    old: &InterfaceTable,
+    new: &InterfaceTable,
+    cancel: &CancellationToken,
+) -> Result<bool, LinkError> {
+    if !(old.associated_type_families == new.associated_type_families
         && old.associated_consts == new.associated_consts
         && old.generic_params == new.generic_params
         && old.bounds == new.bounds
         && old.trait_type == new.trait_type
         && old.for_type == new.for_type
         && old.methods.len() == new.methods.len()
-        && old
-            .methods
-            .iter()
-            .all(|method| new.methods.contains(method))
-        && old.method_origins == new.method_origins
+        && old.method_origins == new.method_origins)
+    {
+        return Ok(false);
+    }
+    for method in &old.methods {
+        poll(cancel)?;
+        if !new.methods.contains(method) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

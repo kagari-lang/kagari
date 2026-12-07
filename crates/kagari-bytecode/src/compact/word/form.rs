@@ -1,10 +1,10 @@
 use self::Lane::{Data, Register, Zero};
 use super::{
-    AggregateMember, CompactOp, DecodeError, EncodeError, EncodedInstruction, Opcode, Operands,
-    ResultSlot,
+    AggregateMember, CompactOp, DecodeError, EncodeError, EncodedInstruction, MAX_INDEX24,
+    MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot,
     read::{
-        Extension, FUNCTION_FLAGS_SHIFT, INTERFACE_CONTRACT_SHIFT, Lanes, MAX_INDEX24,
-        MAX_INTERFACE_CONTRACT, REF_RESULT_FLAG, RESULT_KIND_SHIFT, result_slot,
+        Extension, FUNCTION_FLAGS_SHIFT, INTERFACE_CONTRACT_SHIFT, Lanes, REF_RESULT_FLAG,
+        RESULT_KIND_SHIFT, result_slot,
     },
 };
 

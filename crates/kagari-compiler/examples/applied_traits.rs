@@ -5,7 +5,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::exec_types::PublicItem;
 use kagari_sema::db::SemanticDb;
@@ -35,7 +35,7 @@ fn main() {
         .expect("checked applied trait implementation");
     let input = CheckedCompilation::from_program(&checked, &Default::default())
         .expect("checked compilation");
-    let ir = lower_program_to_mir(&input, &Default::default()).expect("verified IR");
+    let ir = lower_program_with_demands(&input, &Default::default(), None).expect("verified IR");
     let program = lower_program_to_bytecode(&ir, &Default::default()).expect("verified bytecode");
     let bytecode = &program.program().modules[program.program().root.index()];
     let table = bytecode

@@ -1,5 +1,5 @@
 //! Checked resume-body IR before source async syntax is enabled.
-use crate::{source::program::lower_program_to_mir, tests::common};
+use crate::{source::program::lower_program_with_demands, tests::common};
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_exec::{
@@ -19,8 +19,12 @@ use kagari_types::ty::{Ty, TyKind};
 fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     let checked =
         common::bare_program("pub struct Future<T> {} fn wait(value: Future<i32>) -> i32 { 0 }");
-    let program =
-        lower_program_to_mir(&common::bare_compilation(&checked), &Default::default()).unwrap();
+    let program = lower_program_with_demands(
+        &common::bare_compilation(&checked),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     let root = program.root().clone();
     let program = program.into_unverified();
     let mut modules = program.modules;

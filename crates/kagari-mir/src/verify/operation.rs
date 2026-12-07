@@ -5,7 +5,7 @@ use crate::{
         RuntimeHelper,
     },
     verify::{
-        Context, MirVerificationError, MirVerificationErrorKind as Error,
+        Context, MirVerificationError, MirVerificationErrorKind as Error, constant_fits,
         suspension::invalid_retained_slot,
     },
 };
@@ -16,10 +16,10 @@ use kagari_exec::{
     exec_types::{PublicItem, type_contract},
     native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
-    operations::{self, range_operands_valid},
+    operations::{self, BinaryOp, UnaryOp, range_operands_valid},
 };
 use kagari_types::{
-    callable::Signature,
+    scalar::BuiltinType,
     ty::{Ty, TyKind, validation::types_in_scope},
 };
 use std::collections::HashSet;
@@ -31,6 +31,12 @@ pub(super) fn verify(
     context: Context<'_>,
 ) -> Result<(), MirVerificationError> {
     let contract = |error| context.error(Error::Contract(error));
+    let exact = |value, ty: &Ty, reason| expect_value(function, value, ty, reason, context);
+    let value_ty = |value: MirValue| match function.temp_type(value.temp) {
+        Some(MirTy::Value(ty)) => Ok(ty),
+        _ => Err(invalid_type(context, "expected an ordinary MIR value")),
+    };
+    let call_dst = |dst, result: &Ty| exact_call_dst(function, dst, result, context);
 
     let aggregate = match instruction {
         Instruction::MakeStruct { structure, .. } => Some(structure),
@@ -152,12 +158,8 @@ pub(super) fn verify(
                     reason: "invalid numeric conversion",
                 })
             })?;
-            context.expect(src.ty, semantic_representation(&input), "conversion source")?;
-            context.expect(
-                dst.ty,
-                semantic_representation(&output),
-                "conversion destination",
-            )?;
+            exact(*src, &input, "conversion source")?;
+            exact(*dst, &output, "conversion destination")?;
         }
         Instruction::Numeric {
             dst,
@@ -174,12 +176,10 @@ pub(super) fn verify(
                     reason: "invalid numeric contract",
                 })
             })?;
-            context.expect(lhs.ty, semantic_representation(&left), "numeric input")?;
-            context.expect(dst.ty, semantic_representation(&result), "numeric output")?;
+            exact(*lhs, &left, "numeric input")?;
+            exact(*dst, &result, "numeric output")?;
             match (right, rhs) {
-                (Some(ty), Some(value)) => {
-                    context.expect(value.ty, semantic_representation(&ty), "numeric rhs")?
-                }
+                (Some(ty), Some(value)) => exact(*value, &ty, "numeric rhs")?,
                 (None, None) => {}
                 _ => {
                     return Err(contract(ContractError::InvalidOperation {
@@ -189,18 +189,24 @@ pub(super) fn verify(
             }
         }
         Instruction::LoadConst { dst, constant } => {
-            let ty = match constant {
+            let representation = match constant {
                 Constant::Unit => ValueType::Unit,
                 Constant::Bool(_) => ValueType::Bool,
                 Constant::I32(_) => ValueType::I32,
                 Constant::I64(_) => ValueType::I64,
+                Constant::U64(_) => ValueType::U64,
                 Constant::F32(_) => ValueType::F32,
                 Constant::F64(_) => ValueType::F64,
-                Constant::U64(_) => ValueType::U64,
                 Constant::Str(_) => ValueType::Str,
                 Constant::Char(_) => ValueType::Char,
             };
-            context.expect(dst.ty, ty, "constant destination")?;
+            context.expect(dst.ty, representation, "constant destination")?;
+            if !constant_fits(constant, value_ty(*dst)?) {
+                return Err(invalid_type(
+                    context,
+                    "constant does not fit its exact destination type",
+                ));
+            }
         }
         Instruction::LoadLocal { dst, local } => {
             context.expect(dst.ty, context.local(function, *local)?, "local load")?
@@ -239,28 +245,56 @@ pub(super) fn verify(
             }
         }
         Instruction::Move { dst, src } => context.expect(dst.ty, src.ty, "move destination")?,
-        Instruction::Unary { dst, op, operand } => context.expect(
-            dst.ty,
-            contracts::unary_result(*op, operand.ty).map_err(contract)?,
-            "unary destination",
-        )?,
+        Instruction::Unary { dst, op, operand } => {
+            contracts::unary_result(*op, operand.ty).map_err(contract)?;
+            let input = value_ty(*operand)?;
+            if *op == UnaryOp::Neg
+                && matches!(input.kind(), TyKind::Builtin(ty) if ty.integer_layout().is_some_and(|(_, signed)| !signed))
+            {
+                return Err(invalid_type(context, "negation requires a signed operand"));
+            }
+            exact(*dst, input, "unary destination")?;
+        }
         Instruction::Binary { dst, op, lhs, rhs } => {
             context.expect(
                 dst.ty,
                 contracts::binary_result(*op, lhs.ty, rhs.ty).map_err(contract)?,
                 "binary destination",
             )?;
-            if matches!(
-                op,
-                operations::BinaryOp::IdentityEq | operations::BinaryOp::IdentityNotEq
-            ) && [lhs, rhs].iter().any(|value| {
-                !function
-                    .semantic
-                    .registers
-                    .get(&value.temp.index())
-                    .is_some_and(operations::object_identity_type)
-            }) {
-                return Err(context.error(Error::UnsupportedCall));
+            let left = value_ty(*lhs)?;
+            let right = value_ty(*rhs)?;
+            match op {
+                BinaryOp::Numeric(operation) => {
+                    let signature = operation
+                        .contract()
+                        .ok_or_else(|| invalid_type(context, "invalid numeric binary contract"))?;
+                    exact(*lhs, &signature.left, "binary numeric lhs")?;
+                    exact(
+                        *rhs,
+                        signature
+                            .right
+                            .as_ref()
+                            .ok_or_else(|| invalid_type(context, "numeric binary requires rhs"))?,
+                        "binary numeric rhs",
+                    )?;
+                    exact(*dst, &signature.output, "binary numeric result")?;
+                }
+                BinaryOp::IdentityEq | BinaryOp::IdentityNotEq => {
+                    if !operations::object_identity_type(left)
+                        || !operations::object_identity_type(right)
+                    {
+                        return Err(context.error(Error::UnsupportedCall));
+                    }
+                    exact(*dst, &Ty::builtin(BuiltinType::Bool), "identity result")?;
+                }
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                    exact(*rhs, left, "arithmetic rhs")?;
+                    exact(*dst, left, "arithmetic result")?;
+                }
+                _ => {
+                    exact(*rhs, left, "comparison rhs")?;
+                    exact(*dst, &Ty::builtin(BuiltinType::Bool), "comparison result")?;
+                }
             }
         }
         Instruction::Call { dst, callee, args } => match callee {
@@ -284,8 +318,12 @@ pub(super) fn verify(
                         return Err(context.error(Error::InvalidCall(*target)));
                     }
                 }
-                contracts::verify_call_dst(dst.map(|v| v.ty), callee.return_type)
-                    .map_err(contract)?;
+                let result = callee
+                    .semantic
+                    .result
+                    .as_ref()
+                    .ok_or_else(|| context.error(Error::InvalidCall(*target)))?;
+                call_dst(*dst, result)?;
             }
             CallTarget::SourceFunction(callee) => {
                 if args.len() != callee.params.len() {
@@ -302,16 +340,17 @@ pub(super) fn verify(
             }
             CallTarget::InterfaceMethod(interface_call) => {
                 if interface_call.interface.declaration.module() == &module.identity {
-                    let (params, return_type) = interface_call
+                    let signature = interface_call
                         .signature_in(
                             &module.identity,
                             &module.abi.public_items,
                             &module.abi.trait_contracts,
-                            &Default::default(),
+                            context.cancel,
                         )
                         .ok()
-                        .and_then(|signature| signature.physical_types(&[], &Default::default()))
+                        .filter(|signature| signature.value_types_valid(&[], context.cancel))
                         .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
+                    let params = signature.params;
                     if args.len() != params.len() {
                         return Err(context.error(Error::CallArity {
                             expected: params.len(),
@@ -319,9 +358,9 @@ pub(super) fn verify(
                         }));
                     }
                     for (arg, param) in args.iter().zip(params) {
-                        context.expect(arg.ty, param, "interface call argument")?;
+                        exact(*arg, &param, "interface call argument")?;
                     }
-                    contracts::verify_call_dst(dst.map(|v| v.ty), return_type).map_err(contract)?;
+                    call_dst(*dst, &signature.result)?;
                 } else if interface_call.receiver.is_none() {
                     // Boxed dispatch always consumes an interface value. A bound
                     // operation's type owner does not imply a value-level `self`;
@@ -330,7 +369,11 @@ pub(super) fn verify(
                     let receiver = args
                         .first()
                         .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
-                    context.expect(receiver.ty, ValueType::HeapObject, "interface receiver")?;
+                    exact(
+                        *receiver,
+                        &Ty::interface(interface_call.interface.clone()),
+                        "interface receiver",
+                    )?;
                 }
             }
             CallTarget::RuntimePrimitive(intrinsic) => {
@@ -348,10 +391,16 @@ pub(super) fn verify(
                     &args.iter().map(|v| v.ty).collect::<Vec<_>>(),
                 )
                 .map_err(contract)?;
-                if FoundationNative::for_id(&import.binding).is_some() {
-                    verify_foundation_call(function, *dst, args, &import.signature)
-                        .map_err(contract)?;
+                if dst.is_none() && FoundationNative::for_id(&import.binding).is_some() {
+                    return Err(invalid_type(
+                        context,
+                        "invalid foundation native call types",
+                    ));
                 }
+                for (arg, param) in args.iter().zip(&import.signature.params) {
+                    exact(*arg, param, "native call argument")?;
+                }
+                call_dst(*dst, &import.signature.result)?;
             }
 
             CallTarget::Value(_) | CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall) => {
@@ -373,6 +422,22 @@ pub(super) fn verify(
                     context.expect(arg.ty, *ty, "closure argument")?;
                 }
                 contracts::verify_call_dst(dst.map(|v| v.ty), *return_type).map_err(contract)?;
+                let TyKind::Function { params, result } = value_ty(*value)?.kind() else {
+                    return Err(invalid_type(
+                        context,
+                        "closure callee must have a function type",
+                    ));
+                };
+                if params.len() != args.len() || semantic_representation(result) != *return_type {
+                    return Err(invalid_type(
+                        context,
+                        "closure signature does not match its call contract",
+                    ));
+                }
+                for (arg, param) in args.iter().zip(params) {
+                    exact(*arg, param, "closure call argument")?;
+                }
+                call_dst(*dst, result)?;
             }
         },
         Instruction::MakeRange {
@@ -395,25 +460,43 @@ pub(super) fn verify(
             count,
         } => {
             context.expect(dst.ty, ValueType::HeapObject, "repeat array destination")?;
-            context.expect(count.ty, ValueType::U64, "repeat array count")?;
-            context.expect(
-                value.ty,
-                semantic_representation(element),
-                "repeat array element",
+            exact(
+                *dst,
+                &Ty::array(Box::new(element.clone())),
+                "repeat array destination",
             )?;
+            exact(*count, &Ty::builtin(BuiltinType::U64), "repeat array count")?;
+            exact(*value, element, "repeat array element")?;
         }
         Instruction::MakeArray {
             dst,
             element,
             elements,
         } => {
-            context.expect(dst.ty, ValueType::HeapObject, "array destination")?;
+            exact(
+                *dst,
+                &Ty::array(Box::new(element.clone())),
+                "array destination",
+            )?;
             for value in elements {
-                context.expect(value.ty, semantic_representation(element), "array element")?;
+                context.check_cancel()?;
+                exact(*value, element, "array element")?;
             }
         }
-        Instruction::MakeTuple { dst, .. } => {
-            context.expect(dst.ty, ValueType::HeapObject, "aggregate destination")?
+        Instruction::MakeTuple { dst, elements } => {
+            let TyKind::Tuple(types) = value_ty(*dst)?.kind() else {
+                return Err(invalid_type(
+                    context,
+                    "tuple destination must have a tuple type",
+                ));
+            };
+            if types.len() != elements.len() {
+                return Err(invalid_type(context, "tuple initializer arity"));
+            }
+            for (value, ty) in elements.iter().zip(types) {
+                context.check_cancel()?;
+                exact(*value, ty, "tuple element")?;
+            }
         }
         Instruction::MakeClosure {
             dst,
@@ -460,8 +543,12 @@ pub(super) fn verify(
             source,
             target,
         } => {
-            context.expect(dst.ty, ValueType::HeapObject, "interface destination")?;
-            context.expect(value.ty, ValueType::HeapObject, "interface receiver")?;
+            exact(
+                *dst,
+                &Ty::interface(target.clone()),
+                "interface destination",
+            )?;
+            exact(*value, &Ty::interface(source.clone()), "interface receiver")?;
             if !types_in_scope(
                 [
                     &Ty::interface(source.clone()),
@@ -483,7 +570,9 @@ pub(super) fn verify(
                     ..
                 },
         } => {
-            context.expect(dst.ty, ValueType::HeapObject, "interface destination")?;
+            if !matches!(value_ty(*dst)?.kind(), TyKind::Trait(_)) {
+                return Err(context.error(Error::InvalidInterfaceTable));
+            }
             let table = module.abi.public_items.iter().find_map(|item| match item {
                 PublicItem::InterfaceTable(table) if &table.key == implementation => Some(table),
                 _ => None,
@@ -499,11 +588,8 @@ pub(super) fn verify(
             let table = table
                 .instantiate(arguments, &[])
                 .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
-            context.expect(
-                value.ty,
-                semantic_representation(&table.for_type),
-                "interface receiver",
-            )?;
+            exact(*value, &table.for_type, "interface receiver")?;
+            exact(*dst, &table.trait_type, "interface destination")?;
         }
 
         Instruction::MakeEnum {
@@ -512,7 +598,11 @@ pub(super) fn verify(
             variant,
             fields,
         } => {
-            context.expect(dst.ty, ValueType::HeapObject, "enum destination")?;
+            exact(
+                *dst,
+                &Ty::enumeration(enumeration.clone()),
+                "enum destination",
+            )?;
             let variant = module
                 .enumerations
                 .iter()
@@ -527,7 +617,7 @@ pub(super) fn verify(
             }
             for (value, ty) in fields.iter().zip(&variant.payload) {
                 context.check_cancel()?;
-                context.expect(value.ty, semantic_representation(ty), "enum payload")?;
+                exact(*value, ty, "enum payload")?;
             }
         }
         Instruction::TestEnumVariant {
@@ -536,8 +626,12 @@ pub(super) fn verify(
             enumeration,
             variant,
         } => {
-            context.expect(value.ty, ValueType::HeapObject, "enum pattern value")?;
-            context.expect(dst.ty, ValueType::Bool, "enum pattern result")?;
+            exact(
+                *value,
+                &Ty::enumeration(enumeration.clone()),
+                "enum pattern value",
+            )?;
+            exact(*dst, &Ty::builtin(BuiltinType::Bool), "enum pattern result")?;
             module
                 .enumerations
                 .iter()
@@ -555,7 +649,11 @@ pub(super) fn verify(
             variant,
             index,
         } => {
-            context.expect(value.ty, ValueType::HeapObject, "enum pattern value")?;
+            exact(
+                *value,
+                &Ty::enumeration(enumeration.clone()),
+                "enum pattern value",
+            )?;
             let payload = module
                 .enumerations
                 .iter()
@@ -566,18 +664,18 @@ pub(super) fn verify(
                 .and_then(|layout| layout.variants.get(*variant).cloned())
                 .and_then(|variant| variant.payload.get(*index).cloned())
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;
-            context.expect(
-                dst.ty,
-                semantic_representation(&payload),
-                "enum pattern payload",
-            )?;
+            exact(*dst, &payload, "enum pattern payload")?;
         }
         Instruction::MakeStruct {
             dst,
             structure,
             fields,
         } => {
-            context.expect(dst.ty, ValueType::HeapObject, "struct destination")?;
+            exact(
+                *dst,
+                &Ty::structure(structure.clone()),
+                "struct destination",
+            )?;
             let layout = module
                 .structure(structure)
                 .ok_or_else(|| context.error(Error::InvalidStructInitializer))?;
@@ -594,39 +692,50 @@ pub(super) fn verify(
                 if !seen.insert(field.slot) {
                     return Err(context.error(Error::InvalidStructInitializer));
                 }
-                context.expect(
-                    field.value.ty,
-                    semantic_representation(&target.ty),
-                    "struct field initializer",
-                )?;
+                exact(field.value, &target.ty, "struct field initializer")?;
             }
         }
         Instruction::ReadAggregateField { dst, base, field } => {
-            context.expect(base.ty, ValueType::HeapObject, "field base")?;
-            let target = module
+            let layout = module
                 .structure(&field.owner)
-                .and_then(|layout| layout.fields.get(field.slot).cloned())
                 .ok_or_else(|| context.error(Error::InvalidField))?;
-            context.expect(dst.ty, semantic_representation(&target.ty), "field read")?;
+            let target = layout
+                .fields
+                .get(field.slot)
+                .ok_or_else(|| context.error(Error::InvalidField))?;
+            exact(*base, &Ty::structure(field.owner.clone()), "field base")?;
+            exact(*dst, &target.ty, "field read")?;
         }
         Instruction::WriteAggregateField { base, field, value } => {
-            context.expect(base.ty, ValueType::HeapObject, "field base")?;
-            let target = module
+            let layout = module
                 .structure(&field.owner)
-                .and_then(|layout| layout.fields.get(field.slot).cloned())
                 .ok_or_else(|| context.error(Error::InvalidField))?;
+            let target = layout
+                .fields
+                .get(field.slot)
+                .ok_or_else(|| context.error(Error::InvalidField))?;
+            exact(*base, &Ty::structure(field.owner.clone()), "field base")?;
             if !target.mutable {
                 return Err(context.error(Error::ReadOnlyField));
             }
-            context.expect(value.ty, semantic_representation(&target.ty), "field write")?;
+            exact(*value, &target.ty, "field write")?;
         }
-        Instruction::ReadAggregateIndex { base, index, .. }
-        | Instruction::WriteAggregateIndex { base, index, .. } => {
-            context.expect(base.ty, ValueType::HeapObject, "index base")?;
-            if !matches!(index.ty, ValueType::I32 | ValueType::I64 | ValueType::U64) {
-                return Err(contract(ContractError::InvalidOperation {
-                    reason: "aggregate index must have integer representation",
-                }));
+        Instruction::ReadAggregateIndex { base, index, dst }
+        | Instruction::WriteAggregateIndex {
+            base,
+            index,
+            value: dst,
+        } => {
+            if !matches!(value_ty(*index)?.kind(), TyKind::Builtin(ty) if ty.integer_layout().is_some())
+            {
+                return Err(invalid_type(context, "aggregate index must be an integer"));
+            }
+            match value_ty(*base)?.kind() {
+                TyKind::Array(element) => exact(*dst, element, "array indexed value")?,
+                // Heterogeneous tuples require the SSA index definition, checked after visiting the body.
+                TyKind::Tuple(_)
+                    if matches!(instruction, Instruction::ReadAggregateIndex { .. }) => {}
+                _ => return Err(invalid_type(context, "invalid indexed aggregate")),
             }
         }
         Instruction::HostGetField {
@@ -701,22 +810,34 @@ fn verify_host_field_value(
     Ok(())
 }
 
-fn verify_foundation_call(
+pub(super) fn expect_value(
     function: &MirFunction,
-    dst: Option<MirValue>,
-    args: &[MirValue],
-    signature: &Signature,
-) -> Result<(), ContractError> {
-    let semantic = |value: MirValue| function.semantic.registers.get(&value.temp.index());
-    if args
-        .iter()
-        .zip(&signature.params)
-        .any(|(arg, expected)| semantic(*arg) != Some(expected))
-        || dst.and_then(semantic) != Some(&signature.result)
-    {
-        return Err(ContractError::InvalidOperation {
-            reason: "invalid foundation native call types",
-        });
+    value: MirValue,
+    expected: &Ty,
+    reason: &'static str,
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    context.expect(value.ty, semantic_representation(expected), reason)?;
+    if function.temp_type(value.temp) != Some(MirTy::Value(expected)) {
+        return Err(invalid_type(context, reason));
     }
     Ok(())
+}
+
+fn exact_call_dst(
+    function: &MirFunction,
+    dst: Option<MirValue>,
+    result: &Ty,
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    contracts::verify_call_dst(dst.map(|v| v.ty), semantic_representation(result))
+        .map_err(|cause| context.error(Error::Contract(cause)))?;
+    if let Some(dst) = dst {
+        expect_value(function, dst, result, "call destination", context)?;
+    }
+    Ok(())
+}
+
+pub(super) fn invalid_type(context: Context<'_>, reason: &'static str) -> MirVerificationError {
+    context.error(Error::Contract(ContractError::InvalidOperation { reason }))
 }

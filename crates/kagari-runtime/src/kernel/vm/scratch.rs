@@ -1,8 +1,8 @@
-use core::cell::UnsafeCell;
+use core::cell::Cell;
 use std::{mem, sync::Arc};
 
 use super::{CallFrame, Fault, Limits};
-use crate::kernel::{code::ProgramImage, heap::GcSlot};
+use crate::kernel::{code::CodeLease, heap::GcSlot};
 
 #[derive(Default)]
 pub(super) struct Scratch {
@@ -11,12 +11,25 @@ pub(super) struct Scratch {
     pub(super) frames: Vec<CallFrame>,
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
-    pub(super) images: Vec<Arc<ProgramImage>>,
+    pub(super) images: Vec<Arc<CodeLease>>,
     #[cfg(test)]
     pub(super) fail_frame_growth: bool,
 }
 
+const MAX_POOL_ENTRIES: usize = 8;
+const REUSE_BYTES: usize = 64 * 1024;
+
 impl Scratch {
+    pub(super) fn reusable(&self) -> bool {
+        stack_bytes(
+            self.refs.capacity(),
+            self.scalars.capacity(),
+            self.frames.capacity(),
+            self.images.capacity(),
+        )
+        .is_ok_and(|bytes| bytes <= REUSE_BYTES)
+    }
+
     pub(super) fn fits_entry(&self, bytes: usize, [refs, scalars]: [usize; 2]) -> bool {
         stack_bytes(
             self.refs.capacity().max(refs),
@@ -96,7 +109,7 @@ fn stack_bytes(refs: usize, scalars: usize, frames: usize, images: usize) -> Res
     let refs = footprint(refs, size_of::<GcSlot>())?;
     let scalars = footprint(scalars, size_of::<u64>())?;
     let frames = footprint(frames, size_of::<CallFrame>())?;
-    let images = footprint(images, size_of::<Arc<ProgramImage>>())?;
+    let images = footprint(images, size_of::<Arc<CodeLease>>())?;
     refs.checked_add(scalars)
         .and_then(|bytes| bytes.checked_add(frames))
         .and_then(|bytes| bytes.checked_add(images))
@@ -126,7 +139,7 @@ fn grow<T>(storage: &mut Vec<T>, needed: usize, headroom: &mut usize) -> Result<
 }
 
 thread_local! {
-    static POOL: UnsafeCell<Vec<Scratch>> = const { UnsafeCell::new(Vec::new()) };
+    static POOL: Cell<Vec<Scratch>> = const { Cell::new(Vec::new()) };
 }
 
 pub(super) struct Loan(Scratch);
@@ -134,13 +147,13 @@ pub(super) struct Loan(Scratch);
 impl Loan {
     pub(super) fn take(bytes: usize, banks: [usize; 2]) -> Self {
         let scratch = POOL.with(|pool| {
-            // SAFETY: thread-local, no references escape, and this block does
-            // not allocate or invoke any user code.
-            let pool = unsafe { &mut *pool.get() };
-            let index = pool
+            let mut entries = pool.take();
+            let result = entries
                 .iter()
-                .rposition(|entry| entry.fits_entry(bytes, banks))?;
-            Some(pool.swap_remove(index))
+                .rposition(|entry| entry.fits_entry(bytes, banks))
+                .map(|index| entries.swap_remove(index));
+            pool.set(entries);
+            result
         });
         Self(scratch.unwrap_or_default())
     }
@@ -154,16 +167,97 @@ impl Drop for Loan {
     fn drop(&mut self) {
         let mut scratch = mem::take(&mut self.0);
         scratch.clear();
+        if !scratch.reusable() {
+            return;
+        }
         let _ = POOL.try_with(|pool| {
-            // SAFETY: this access performs no allocation and calls no callbacks.
-            let mut entries = unsafe { mem::take(&mut *pool.get()) };
-            if entries.try_reserve(1).is_ok() {
+            let mut entries = pool.take();
+            if entries.len() < MAX_POOL_ENTRIES && entries.try_reserve(1).is_ok() {
                 entries.push(scratch);
             }
-            // SAFETY: any reentry during reservation has completed. Take its
-            // cache rather than exposing a borrow across allocator calls.
-            let reentrant = unsafe { mem::replace(&mut *pool.get(), entries) };
+            // Neither allocation nor destruction holds a borrow of TLS.
+            let reentrant = pool.replace(entries);
             drop(reentrant);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::cancellation::CancellationToken;
+
+    use crate::kernel::{
+        code::{
+            StagedProgram,
+            tests::{calling_product, i32_constant, verify},
+        },
+        vm::{Fault, Limits, Value, Vm},
+    };
+
+    use super::{Loan, MAX_POOL_ENTRIES, POOL, REUSE_BYTES, Scratch};
+
+    #[test]
+    fn thread_cache_bounds_count_and_committed_capacity() {
+        POOL.with(|pool| drop(pool.take()));
+        let loans: Vec<_> = (0..MAX_POOL_ENTRIES + 3)
+            .map(|_| Loan::take(usize::MAX, [0, 0]))
+            .collect();
+        drop(loans);
+        POOL.with(|pool| {
+            assert_eq!(pool.take().len(), MAX_POOL_ENTRIES);
+        });
+        let mut large = Loan::take(usize::MAX, [0, 0]);
+        large
+            .scratch()
+            .reserve(
+                0,
+                REUSE_BYTES / size_of::<u64>() + 1,
+                false,
+                Limits::default(),
+            )
+            .unwrap();
+        assert!(!large.scratch().reusable());
+        drop(large);
+        POOL.with(|pool| assert!(pool.take().is_empty()));
+    }
+
+    #[test]
+    fn dedicated_entry_evicts_an_oversized_idle_stack() {
+        let cancel = CancellationToken::default();
+        let image = StagedProgram::link(verify(calling_product(i32_constant(1), false)), &cancel)
+            .unwrap()
+            .image;
+        let entry = image.entry().unwrap();
+        let mut vm = Vm::dedicated(image, Limits::default());
+        let scratch = vm.dedicated.as_mut().unwrap();
+        scratch
+            .scalars
+            .try_reserve_exact(REUSE_BYTES / size_of::<u64>() + 1)
+            .unwrap();
+        assert!(!scratch.reusable());
+        assert!(matches!(vm.run(entry, &[], &cancel), Ok(Value::Unit)));
+        assert!(vm.dedicated.as_ref().unwrap().reusable());
+    }
+
+    #[test]
+    fn committed_headroom_is_checked_before_fallible_growth() {
+        let mut scratch = Scratch::default();
+        scratch.scalars.try_reserve_exact(16).unwrap();
+        let limits = Limits {
+            bytes: 16 * size_of::<u64>(),
+            ..Limits::default()
+        };
+        scratch.fail_frame_growth = true;
+        assert!(matches!(
+            scratch.reserve(0, 0, false, limits),
+            Err(Fault::StackOverflow)
+        ));
+        assert!(scratch.fail_frame_growth);
+        assert!(matches!(
+            scratch.reserve(0, 0, false, Limits::default()),
+            Err(Fault::AllocationFailure)
+        ));
+        assert!(scratch.frames.is_empty());
+        assert!(scratch.scalars.is_empty());
     }
 }

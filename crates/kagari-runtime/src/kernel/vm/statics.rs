@@ -1,23 +1,30 @@
 use std::{iter, sync::Arc};
 
 use kagari_bytecode::compact::{program::SlotBank, word::Opcode};
-use kagari_exec::ids::FunctionRef;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use thiserror::Error;
 
 use crate::kernel::{
-    code::ProgramImage,
-    heap::{GcHeap, GcSlot},
+    code::{BodyIndex, CodeLease, ProgramImage},
+    heap::GcHeap,
 };
 
-use super::{CallFrame, Execution, Fault, Location, ReturnTo, Returned, valid_scalar};
+use super::{
+    CallFrame, Execution, Fault, FaultOrigin, Location, ReturnTo, Returned,
+    call::{CallPrefix, ScriptCall},
+    valid_scalar,
+};
 
 #[derive(Default)]
-pub(super) struct StaticCells(Vec<Cell>);
+pub(super) struct StaticCells {
+    cells: Vec<Cell>,
+    #[cfg(test)]
+    pub(super) fail_root_reserve: bool,
+}
 
 struct Recipe {
-    image: Arc<ProgramImage>,
-    function: FunctionRef,
+    lease: Arc<CodeLease>,
+    body: BodyIndex,
 }
 
 enum Cell {
@@ -49,39 +56,68 @@ impl StaticCells {
     pub(super) fn install_initial(
         &mut self,
         heap: &mut GcHeap,
-        image: &Arc<ProgramImage>,
+        image: &ProgramImage,
     ) -> Result<(), Fault> {
-        self.prepare(heap, image.static_bindings().len())?;
-        self.append(image);
+        let count = image.static_bindings().len();
+        self.reserve(heap, count)?;
+        self.append_initial(image);
+        self.commit_roots(heap, count);
         Ok(())
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.cells.len()
     }
 
-    pub(super) fn prepare(&mut self, heap: &mut GcHeap, count: usize) -> Result<(), Fault> {
+    pub(super) fn reserve(&mut self, heap: &mut GcHeap, count: usize) -> Result<(), Fault> {
         let additional = count
             .checked_sub(self.len())
             .expect("stable static slot prefix");
         if additional != 0 {
-            self.0
+            self.cells
                 .try_reserve(additional)
                 .map_err(|_| Fault::AllocationFailure)?;
-            heap.prepare_static_roots(count)?;
+            #[cfg(test)]
+            if self.fail_root_reserve {
+                return Err(Fault::AllocationFailure);
+            }
+            heap.reserve_static_roots(count)?;
         }
         Ok(())
     }
 
-    /// Requires pre-reservation for the complete adopted suffix, including roots.
-    pub(super) fn append(&mut self, image: &Arc<ProgramImage>) {
-        let bindings = &image.static_bindings()[self.len()..];
-        for binding in bindings {
-            self.0.push(Cell::Cold(Recipe {
-                image: image.clone(),
-                function: binding.initializer,
-            }));
+    pub(super) fn append_initial(&mut self, image: &ProgramImage) {
+        let bindings = image.static_bindings();
+        if self.len() == 0 {
+            self.append(
+                0,
+                &image.code,
+                bindings.iter().map(|binding| binding.initializer),
+            );
+        } else {
+            assert_eq!(self.len(), bindings.len());
         }
+    }
+
+    pub(super) fn append(
+        &mut self,
+        first: usize,
+        lease: &Arc<CodeLease>,
+        initializers: impl ExactSizeIterator<Item = BodyIndex>,
+    ) {
+        assert_eq!(self.len(), first, "subscriber's introduction history");
+        assert!(initializers.len() <= self.cells.capacity() - first);
+        self.cells.extend(initializers.map(|body| {
+            Cell::Cold(Recipe {
+                lease: lease.clone(),
+                body,
+            })
+        }));
+    }
+
+    pub(super) fn commit_roots(&self, heap: &mut GcHeap, count: usize) {
+        assert_eq!(self.len(), count);
+        heap.commit_static_roots(count);
     }
 }
 
@@ -95,7 +131,7 @@ impl Execution<'_> {
         slot: u32,
         reg: u32,
     ) -> Result<bool, Fault> {
-        let cell = &mut self.statics.0[slot as usize];
+        let cell = &mut self.statics.cells[slot as usize];
         match cell {
             Cell::Cold(_) => {
                 self.admit_static(frame, slot)?;
@@ -103,8 +139,9 @@ impl Execution<'_> {
             }
             Cell::Initializing => {
                 let fault = Fault::StaticCycle(slot);
-                let failure = StaticFailure::new(&fault.to_string(), self.location());
-                self.statics.0[slot as usize] = Cell::Failed(failure);
+                let failure =
+                    StaticFailure::new(&fault.to_string(), self.location(FaultOrigin::Instruction));
+                self.statics.cells[slot as usize] = Cell::Failed(failure);
                 return Err(fault);
             }
             Cell::Failed(failure) => {
@@ -145,44 +182,33 @@ impl Execution<'_> {
 
     fn admit_static(&mut self, caller: CallFrame, slot: u32) -> Result<(), Fault> {
         self.poll()?;
-        let Cell::Cold(recipe) = &self.statics.0[slot as usize] else {
+        let Cell::Cold(recipe) = &self.statics.cells[slot as usize] else {
             unreachable!("cold recipe")
         };
-        let body = recipe
-            .image
-            .function(recipe.function)
-            .expect("linked initializer");
-        let from = self.body(caller);
-        // Verified static accesses have a clean outgoing window. Keep all of
-        // the caller's locals, including a store's already-evaluated operand.
-        let bases = [
-            caller.ref_base as usize + from.total_refs,
-            caller.scalar_base as usize + from.total_scalars,
-        ];
-        let retain = recipe.image.image_id() != self.image.image_id();
-        let image = self.scratch.image_index(retain)?;
-        let frame = CallFrame::new(
-            recipe.function,
-            body.entry_pc,
-            image,
-            bases,
+        let body = recipe.lease.body(recipe.body).expect("linked initializer");
+        let retained =
+            (recipe.lease.image_id() != self.image.image_id()).then(|| recipe.lease.clone());
+        // A static has no staged arguments; the handoff preserves all caller
+        // locals, including an already evaluated StoreStatic value.
+        let call = self.call_handoff(caller, [0, 0]).reserve(
+            self.scratch,
+            ScriptCall {
+                index: recipe.body,
+                body,
+                retained,
+                prefix: CallPrefix::None,
+            },
             ReturnTo::Static(slot),
+            self.limits,
         )?;
-        let [refs, scalars] = frame.bank_ends(body)?;
-        self.scratch.reserve(refs, scalars, retain, self.limits)?;
-        if retain {
-            self.scratch.images.push(recipe.image.clone());
-        }
-        self.scratch.refs.resize(refs, GcSlot::NULL);
-        self.scratch.refs[bases[0]..].fill(GcSlot::NULL);
-        self.scratch.scalars.resize(scalars, 0);
-        self.statics.0[slot as usize] = Cell::Initializing;
-        self.scratch.frames.push(frame);
-        self.poll()
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.statics.cells[slot as usize] = Cell::Initializing;
+        call.enter(self.scratch);
+        Ok(())
     }
 
     pub(super) fn finish_static(&mut self, slot: u32, returned: Returned) -> Result<(), Fault> {
-        let cell = &mut self.statics.0[slot as usize];
+        let cell = &mut self.statics.cells[slot as usize];
         match cell {
             Cell::Initializing => {}
             Cell::Failed(failure) => {
@@ -225,7 +251,7 @@ impl Execution<'_> {
         if let Some(first) = active.next() {
             let failure = failure();
             for slot in iter::once(first).chain(active) {
-                let cell = &mut self.statics.0[slot as usize];
+                let cell = &mut self.statics.cells[slot as usize];
                 if matches!(cell, Cell::Initializing) {
                     *cell = Cell::Failed(failure.clone());
                 }

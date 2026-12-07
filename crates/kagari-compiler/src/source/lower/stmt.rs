@@ -154,6 +154,8 @@ impl FunctionLowerer<'_, '_> {
                 Ok(())
             }
             CheckedStmtKind::Expr(expr) => {
+                let span = self.expression_span(expr);
+                self.function.debug.statement_spans.push(span);
                 let _ = self.lower_expr(expr)?;
                 Ok(())
             }

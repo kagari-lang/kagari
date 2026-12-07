@@ -8,6 +8,7 @@ use crate::{
     passes::{PassStatistics, Work},
     verify::MirVerificationError,
 };
+
 use std::{collections::HashMap, mem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,8 +77,11 @@ fn simplify_function(
         })
         .collect::<Vec<_>>();
     let semantic = &function.semantic.registers;
+    let carriers = &function.carriers.registers;
     let same = |a: MirValue, b: MirValue| {
-        a.ty == b.ty && semantic.get(&a.temp.index()) == semantic.get(&b.temp.index())
+        a.ty == b.ty
+            && semantic.get(&a.temp.index()) == semantic.get(&b.temp.index())
+            && carriers.get(&a.temp.index()) == carriers.get(&b.temp.index())
     };
 
     let order = function
@@ -180,6 +184,16 @@ fn simplify_function(
             if instruction.effects().calls {
                 work.charge(locals.len())?;
                 locals.fill(None);
+            }
+            if remove && function.debug.observes_statement(span) {
+                // Keep the observation at its original scope without rereading the local.
+                // Uses still receive the alias; DCE can coalesce identical adjacent stops.
+                let dst = instruction.output().expect("forwarded definition");
+                instruction = Instruction::Move {
+                    dst,
+                    src: aliases[dst.temp.index()],
+                };
+                remove = false;
             }
             if !remove {
                 retained.push(instruction);

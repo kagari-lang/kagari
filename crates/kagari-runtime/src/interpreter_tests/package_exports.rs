@@ -11,7 +11,7 @@ use kagari_exec::abi::native::BackendId;
 
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -33,9 +33,10 @@ fn direct_calls_use_public_paths_and_require_explicit_private_entry_selection() 
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let mir = lower_program_to_mir(
+    let mir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &Default::default(),
+        None,
     )
     .unwrap();
     let bytecode = lower_program_to_bytecode(&mir, &Default::default())

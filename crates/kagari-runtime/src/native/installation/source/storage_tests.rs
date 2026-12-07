@@ -23,7 +23,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
         admission::{AdmissionError, CheckedCompilation},
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_core_source::include_foundation;
@@ -270,7 +270,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
         &cancel,
     )
     .unwrap();
-    let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
+    let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
     let bytecode = round_trip_bytecode(
         lower_program_to_bytecode(&mir, &Default::default())
             .unwrap()

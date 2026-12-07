@@ -4,7 +4,7 @@ use crate::bytecode::compact_emit::{
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::compact::{
     program::{SlotBank, SlotType},
-    word::EncodeError,
+    word::{EncodeError, MAX_BANK},
 };
 use kagari_mir::{
     function::{MirFunction, MirTy},
@@ -15,8 +15,6 @@ use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, VecDeque},
 };
-
-pub(super) const MAX_BANK: usize = u16::MAX as usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Slot {

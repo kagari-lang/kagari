@@ -17,7 +17,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
 };
 use kagari_exec::ids::FunctionRef;
@@ -36,9 +36,10 @@ fn selected_fault_origin_survives_stripped_source_free_execution() {
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
     let options = MirLoweringOptions::default();
-    let mir = lower_program_to_mir(
+    let mir = lower_program_with_demands(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &options,
+        None,
     )
     .unwrap();
     let code = lower_program_to_bytecode(&mir, &Default::default())

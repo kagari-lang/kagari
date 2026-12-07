@@ -1,0 +1,12 @@
+struct Record {
+    val value: i32,
+}
+
+fn main() -> i32 {
+    val record = Record { value: 4 };
+    val first = record.value;
+    record.value;
+    first;
+    1 + 2;
+    first
+}

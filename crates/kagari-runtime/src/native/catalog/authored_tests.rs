@@ -20,7 +20,7 @@ use kagari_bytecode::{
 };
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
@@ -558,7 +558,7 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
         let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-        let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+        let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
         let code = lower_program_to_bytecode(&mir, &cancel).unwrap();
         let seed = DeclarationCatalog::default()
             .with_verified_modules(

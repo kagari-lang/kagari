@@ -4,6 +4,7 @@ use crate::source::{
     lower::{ModuleLoweringProducts, instances::MirLoweringOptions},
     program::{SourceProgramError, scheduler::ScheduledModule, update_requests::proof_catalog},
 };
+use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
     call_contracts::construction::ConstructionMethod,
     exec_types::ConcreteFunctionIdentity,
@@ -15,7 +16,7 @@ use kagari_exec::{
 };
 use kagari_mir::{function::MirFunction, program::updates::edges::summarize_demands};
 use kagari_types::ty::{NominalTy, Ty};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct DemandSummaries {
@@ -50,13 +51,15 @@ impl DemandSummaries {
         for (state, demands) in states.iter().zip(&mut self.modules) {
             budget.visit().map_err(error)?;
             let products = state.state.products();
-            demands.extend(&products, budget).map_err(error)?;
+            demands
+                .extend(state.identity, &products, budget)
+                .map_err(error)?;
+            let mut seen_natives = HashSet::new();
             for import in products.native_targets {
                 budget.visit().map_err(error)?;
-                natives.push(NativeClosure {
-                    import,
-                    callbacks: None,
-                });
+                if seen_natives.insert(import) {
+                    natives.push(NativeClosure::borrowed(state.identity, import));
+                }
             }
             // Match final module order. Native requirements retain the full import,
             // so distinct witness environments are not merged by application ID.
@@ -65,11 +68,10 @@ impl DemandSummaries {
                 bodies.push(body);
                 for call in &body.requirement.calls {
                     budget.visit().map_err(error)?;
-                    if let CallRequirement::Native(import) = call {
-                        natives.push(NativeClosure {
-                            import,
-                            callbacks: None,
-                        });
+                    if let CallRequirement::Native(witness) = call
+                        && seen_natives.insert(&witness.import)
+                    {
+                        natives.push(NativeClosure::borrowed(&witness.importer, &witness.import));
                     }
                 }
             }
@@ -114,6 +116,7 @@ impl DemandSummaries {
 impl ModuleDemands {
     fn extend(
         &mut self,
+        importer: &ModuleIdentity,
         products: &ModuleLoweringProducts<'_>,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
@@ -132,7 +135,13 @@ impl ModuleDemands {
             (&mut self.bridges, products.bridge_functions),
         ] {
             for function in &functions[bodies.len()..] {
-                bodies.push(summarize(function, products.functions, &classes, budget)?);
+                bodies.push(summarize(
+                    importer,
+                    function,
+                    products.functions,
+                    &classes,
+                    budget,
+                )?);
             }
         }
         Ok(())
@@ -140,6 +149,7 @@ impl ModuleDemands {
 }
 
 fn summarize(
+    importer: &ModuleIdentity,
     function: &MirFunction,
     functions: &[MirFunction],
     classes: &HashMap<&ConcreteFunctionIdentity, &BodyClassification>,
@@ -151,6 +161,7 @@ fn summarize(
     Ok(DemandBody {
         classification: (*classification).clone(),
         requirement: summarize_demands(
+            importer,
             function,
             functions,
             |body| matches!(classes.get(body), Some(BodyClassification::Named(_))),

@@ -1,14 +1,25 @@
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+    },
+};
 use kagari_bytecode::compact::{
     program::{CompactModule, SlotBank},
     word::{AggregateMember, Operands},
 };
-use kagari_exec::layout::{EnumVariantLayout, StructFieldLayout};
+use kagari_exec::{
+    exec_types::named::correspondence::normalization::{
+        DefinitionNormalization, NormalizeDefinitions,
+    },
+    layout::{EnumVariantLayout, StructFieldLayout},
+};
 use kagari_types::ty::Ty;
 
-use super::{LinkError, poll};
+use super::{LinkError, poll, reload::ReloadPlan};
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::kernel) enum AggregateSite {
@@ -47,6 +58,51 @@ enum LayoutContract {
 #[derive(Debug, Default)]
 pub(super) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
 
+impl DefinitionReferences for AggregateContracts {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        for (key, layout) in &self.0 {
+            cancel
+                .check()
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
+            visit(&key.declaration)?;
+            key.arguments.visit_definition_ids(visit, cancel)?;
+            match layout {
+                LayoutContract::Struct(fields) => fields.visit_definition_ids(visit, cancel)?,
+                LayoutContract::Enum(variants) => variants.visit_definition_ids(visit, cancel)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NormalizeDefinitions for LayoutKey {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        Ok(Self {
+            declaration: mapper.reference(&self.declaration)?,
+            arguments: self.arguments.normalize_definitions(mapper)?,
+        })
+    }
+}
+
+impl NormalizeDefinitions for LayoutContract {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        Ok(match self {
+            Self::Struct(fields) => Self::Struct(fields.normalize_definitions(mapper)?),
+            Self::Enum(variants) => Self::Enum(variants.normalize_definitions(mapper)?),
+        })
+    }
+}
+
 impl AggregateContracts {
     pub(super) fn module(
         &mut self,
@@ -61,7 +117,7 @@ impl AggregateContracts {
                 &layout.declaration,
                 &layout.arguments,
                 LayoutContract::Struct(layout.fields.clone()),
-            )?;
+            );
             structures.push(TailPlan::new(
                 layout.fields.iter().map(|field| &field.ty),
                 cancel,
@@ -73,7 +129,7 @@ impl AggregateContracts {
                 &layout.declaration,
                 &layout.arguments,
                 LayoutContract::Enum(layout.variants.clone()),
-            )?;
+            );
             let mut variants = Vec::with_capacity(layout.variants.len());
             for variant in &layout.variants {
                 poll(cancel)?;
@@ -84,38 +140,41 @@ impl AggregateContracts {
         Ok(ModuleAggregates { structures, enums })
     }
 
-    fn insert(
-        &mut self,
-        declaration: &DefinitionId,
-        arguments: &[Ty],
-        contract: LayoutContract,
-    ) -> Result<(), LinkError> {
+    fn insert(&mut self, declaration: &DefinitionId, arguments: &[Ty], contract: LayoutContract) {
         let key = LayoutKey {
             declaration: declaration.clone(),
             arguments: arguments.to_vec(),
         };
-        match self.0.entry(key) {
-            Entry::Vacant(entry) => {
-                entry.insert(contract);
-            }
-            Entry::Occupied(entry) if *entry.get() == contract => {}
-            Entry::Occupied(_) => {
-                return Err(LinkError::InconsistentAggregateLayout(declaration.clone()));
-            }
-        }
-        Ok(())
+        // Independent compact verification already reconciles repeated layouts.
+        self.0.entry(key).or_insert(contract);
     }
 
     pub(super) fn check_reload(
         &self,
         previous: &Self,
+        plan: &ReloadPlan,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
+        let mut next = HashMap::with_capacity(self.0.len());
+        for (key, layout) in &self.0 {
+            poll(cancel)?;
+            let normalized = plan.candidate.normalize(key, cancel)?;
+            if next.insert(normalized, layout).is_some() {
+                return Err(LinkError::IncompatibleAggregateLayout(
+                    key.declaration.clone(),
+                ));
+            }
+        }
         for (key, old) in &previous.0 {
             poll(cancel)?;
             // An escaped object may survive any number of publications. Don't
             // allow a missing layout to drop the baseline for a later reload.
-            if self.0.get(key) != Some(old) {
+            let normalized = plan.previous.normalize(key, cancel)?;
+            let preserved = match next.get(&normalized) {
+                Some(candidate) => plan.equivalent(old, *candidate, cancel)?,
+                None => false,
+            };
+            if !preserved {
                 return Err(LinkError::IncompatibleAggregateLayout(
                     key.declaration.clone(),
                 ));

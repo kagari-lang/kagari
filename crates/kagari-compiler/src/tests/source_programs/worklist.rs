@@ -16,7 +16,7 @@ use crate::{
     source::{
         admission::CheckedCompilation,
         lower::instances::MirLoweringOptions,
-        program::{lower_program_to_mir, lower_program_to_mir_with_demands},
+        program::lower_program_with_demands,
         work_metrics::{self, Snapshot},
     },
 };
@@ -129,7 +129,8 @@ fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) ->
     };
     let prior = retained.then(|| {
         let original =
-            lower_program_to_mir(&bare_compilation(&check(&fixture.sources)), &options).unwrap();
+            lower_program_with_demands(&bare_compilation(&check(&fixture.sources)), &options, None)
+                .unwrap();
         let prior = history(&original);
         insert(&mut fixture.sources, "root", &fixture.replacement);
         prior
@@ -140,13 +141,12 @@ fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) ->
     work_metrics::reset();
     let start = Instant::now();
     let program = match prior {
-        Some((demands, headers)) => lower_program_to_mir_with_demands(
+        Some((demands, headers)) => lower_program_with_demands(
             &bare_compilation(&source),
             &options,
-            &demands,
-            &headers,
+            Some((&demands, &headers)),
         ),
-        None => lower_program_to_mir(&bare_compilation(&source), &options),
+        None => lower_program_with_demands(&bare_compilation(&source), &options, None),
     }
     .unwrap();
     let lowering = start.elapsed();
@@ -262,8 +262,12 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
         "root",
         "use pkg::provider; fn main() -> i32 { provider::late(7) }",
     );
-    let original =
-        lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
+    let original = lower_program_with_demands(
+        &compilation(&checked(&sources, root)),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     assert!(has_late_body(&original));
     let (demands, headers) = history(&original);
 
@@ -280,7 +284,8 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
         "use pkg::provider; fn main() -> i32 { 0 }",
     );
     let source = checked(&sources, root);
-    let without_history = lower_program_to_mir(&compilation(&source), &Default::default()).unwrap();
+    let without_history =
+        lower_program_with_demands(&compilation(&source), &Default::default(), None).unwrap();
     let wrappers = wrapper_count(&without_history, "provider");
     assert!(
         wrappers > 0,
@@ -292,11 +297,10 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     // missing generic body in that same output module. The resumed planner must
     // neither regenerate the wrapper nor confuse its output slot with a body.
     work_metrics::reset();
-    let candidate = lower_program_to_mir_with_demands(
+    let candidate = lower_program_with_demands(
         &compilation(&source),
         &Default::default(),
-        &demands,
-        &headers,
+        Some((&demands, &headers)),
     )
     .unwrap();
     let counts = work_metrics::snapshot();
@@ -367,7 +371,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     };
     let source = check(&sources);
     let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
-    let original = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let original = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     assert!(has_late_body(&original));
     let (demands, headers) = history(&original);
     insert(
@@ -377,14 +381,15 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     );
     let source = check(&sources);
     let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
-    let without_history = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let without_history = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     assert_fixed_slot_box_layout(&without_history);
     assert!(!has_late_body(&without_history));
     lower_program_to_bytecode(&without_history, &Default::default())
         .expect("fixed-slot source-only control must lower to bytecode");
     work_metrics::reset();
     let candidate =
-        lower_program_to_mir_with_demands(&input, &Default::default(), &demands, &headers).unwrap();
+        lower_program_with_demands(&input, &Default::default(), Some((&demands, &headers)))
+            .unwrap();
     let counts = work_metrics::snapshot();
     assert_fixed_slot_box_layout(&candidate);
     assert!(has_late_body(&candidate));
