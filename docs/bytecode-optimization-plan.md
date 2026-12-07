@@ -1201,13 +1201,13 @@ cancellation/state predicate, numeric indirect call and checked destination writ
 This supports the observed repeated transport work, not a time share or projected
 speedup. The existing fixed before/after gate remains decisive.
 
-The current CLI emitted and source-free executed the review i64 sum probe. Its sum
-body still has 17 instructions, three locals, 12 temporary declarations and no GC
-root slots. Constants zero/one are outside the loop. Reproduce with the source in
-[the review](review.md#interpreter-instruction-and-operand-model-follow-up), then
-`kg emit`, `kg disasm --function '@18:0'` for this artifact's selected function and
-`kg run-artifact`; artifact-local selectors are not stable identities. The initial
-`cargo run -p kagari-cli -- --help` returned usage status 2; it was not a test failure.
+The baseline CLI built and source-free executed the review i64 sum probe. Its sum
+body had 17 instructions, three locals, 12 temporary declarations and no GC root
+slots. Constants zero/one were outside the loop. For current tooling, build the
+source from [the review](review.md#interpreter-instruction-and-operand-model-follow-up)
+with `kg build`, find the sum function with `kg inspect --list-functions`, and run
+the artifact with `kg run`. Artifact-local selectors and instruction counts may
+change across revisions.
 
 Evidence limits: no exact CPU cost partition or complete retained-byte accounting
 has been established; BO02/BO04 must report complete mapping/frame costs rather than
@@ -2399,8 +2399,8 @@ remaining cost to dispatch, bank checks or polling. No new optimization phase is
 activated by this inspection.
 
 Reproduction: substitute `__N__` with `50000` in the tracked arithmetic fixtures,
-then `cargo run -p kagari-cli --bin kg -- emit -o <artifact> <source>` and
-`kg disasm <artifact> --list-functions` / `--function <run-selector>`.
+then `cargo run -p kagari-cli --bin kg -- build <source.kgr> -o <artifact.kbc>` and
+`kg inspect <artifact.kbc> --list-functions` / `--function <run-selector>`.
 Count with `cargo run -p kagari-lua-benchmark -- --interpreter-only --profile=arithmetic`.
 The count run used Rust 1.99.1 / LLVM 23.1.1, Windows x64 MSVC, i9-12900K,
 workspace dev opt-level 1, existing build cache, default Cargo parallelism/target,

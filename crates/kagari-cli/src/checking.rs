@@ -26,10 +26,37 @@ use kagari_package::{
     workspace::MemberSelection,
 };
 use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
+use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
 
 pub(crate) fn source(path: &Path, format: MessageFormat) -> Result<(), CliError> {
     source_report(path, None).finish(format)
+}
+
+pub(crate) fn syntax_only(path: &Path, format: MessageFormat) -> Result<(), CliError> {
+    let mut report = Report::new("check");
+    let result = (|| {
+        let source = read_source(path)?;
+        let parsed = parse(&source, ParseOptions::default(), &Default::default())
+            .expect("fresh cancellation token");
+        let mut failed = false;
+        for diagnostic in parsed.diagnostics() {
+            failed |= diagnostic.severity == Severity::Error;
+            report.source_diagnostic(
+                source.name(),
+                DiagnosticRecord::from_diagnostic(diagnostic.clone(), &source),
+                &source,
+            );
+        }
+        if failed {
+            report.summary.failed += 1;
+        } else {
+            report.summary.succeeded += 1;
+        }
+        Ok(())
+    })();
+    request_error(&mut report, result);
+    report.finish(format)
 }
 
 pub(crate) fn lint_source(

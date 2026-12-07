@@ -51,19 +51,30 @@ fn records(output: &Output) -> Vec<JsonValue> {
 #[test]
 fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let project = Project::new();
-    project.write("output.kgr", include_str!("fixtures/std-io.kgr"));
+    project.write("single/output.kgr", include_str!("fixtures/std-io.kgr"));
 
-    let output = project.run(&["run", "output.kgr"]);
+    let output = project.run(&["run", "single/output.kgr"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, "hello 😀 from std::io\ndone".as_bytes());
 
-    let emitted = project.run(&["emit", "output.kgr", "-o", "output.kbc"]);
-    assert!(emitted.status.success(), "{emitted:?}");
+    let built = project.run(&["build", "single/output.kgr"]);
+    assert!(built.status.success(), "{built:?}");
     assert!(!project.0.join("target/kagari-declarations").exists());
-    fs::remove_file(project.0.join("output.kgr")).unwrap();
-    let artifact = project.run(&["run-artifact", "output.kbc"]);
+    fs::remove_file(project.0.join("single/output.kgr")).unwrap();
+    let artifact = project.run(&["run", "single/output.kbc"]);
     assert!(artifact.status.success(), "{artifact:?}");
     assert_eq!(artifact.stdout, output.stdout);
+
+    let inspection = project.run(&["inspect", "single/output.kbc", "--list-functions"]);
+    assert!(inspection.status.success(), "{inspection:?}");
+    let listing = String::from_utf8(inspection.stdout).unwrap();
+    assert!(listing.starts_with("artifact: "), "{listing}");
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.starts_with("fn @") && line.contains("main"))
+    );
+    assert!(!listing.contains("hello 😀 from std::io"));
 }
 
 #[test]
@@ -73,11 +84,13 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
 
     let output = project.run(&["run", "tasks.kgr"]);
     assert!(output.status.success(), "{output:?}");
-    let emitted = project.run(&["emit", "tasks.kgr", "-o", "tasks.kbc"]);
-    assert!(emitted.status.success(), "{emitted:?}");
+    let built = project.run(&["build", "tasks.kgr", "-o", "standalone.kbc"]);
+    assert!(built.status.success(), "{built:?}");
+    assert!(!project.0.join("tasks.kbc").exists());
     fs::remove_file(project.0.join("tasks.kgr")).unwrap();
-    let artifact = BytecodeArtifact::from_bytes(&fs::read(project.0.join("tasks.kbc")).unwrap())
-        .expect("decode the artifact emitted by kg");
+    let artifact =
+        BytecodeArtifact::from_bytes(&fs::read(project.0.join("standalone.kbc")).unwrap())
+            .expect("decode the artifact built by kg");
     assert!(artifact.source.is_none());
     let program = Program::from_artifact(artifact, &Default::default(), &Default::default())
         .expect("prepare the source-free program");
@@ -166,6 +179,132 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
         );
     }
     assert!(output.lock().unwrap().is_empty());
+}
+
+#[test]
+fn help_is_discoverable_and_does_not_require_a_target() {
+    let project = Project::new();
+    let help = |args: &[&str]| {
+        let output = project.run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let top = help(&["--help"]);
+    assert_eq!(help(&["-h"]), top);
+    assert_eq!(help(&["help"]), top);
+    for heading in ["Core:", "Code Quality:", "Inspection:"] {
+        assert!(top.contains(heading), "{top}");
+    }
+    for command in ["run", "build", "check", "fmt", "lint", "inspect"] {
+        let command_help = help(&["help", command]);
+        assert_eq!(help(&[command, "--help"]), command_help);
+        assert_eq!(help(&[command, "-h"]), command_help);
+        assert!(
+            command_help.contains(&format!("kg {command} ")),
+            "{command_help}"
+        );
+    }
+    let missing = project.run(&[]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(missing.stderr).unwrap().trim_end(),
+        top.trim_end()
+    );
+}
+
+#[test]
+fn retired_commands_and_bare_paths_are_unknown_subcommands() {
+    let project = Project::new();
+    project.write("sample.kgr", include_str!("fixtures/std-io.kgr"));
+    for command in [
+        "sample.kgr",
+        "sample.kbc",
+        "emit",
+        "run-artifact",
+        "build-aot",
+        "run-aot",
+        "parse",
+        "disasm",
+    ] {
+        let output = project.run(&[command]);
+        assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(&format!("unknown subcommand `{command}`")),
+            "{error}"
+        );
+        assert!(error.contains("kg run <FILE>"), "{error}");
+    }
+}
+
+#[test]
+fn run_requires_a_file_unless_explicitly_loading_aot() {
+    let project = Project::new();
+    fs::create_dir(project.0.join("bundle")).unwrap();
+    fs::create_dir(project.0.join("bundle.kbc")).unwrap();
+    project.write("script.txt", include_str!("fixtures/std-io.kgr"));
+    for target in ["bundle", "bundle.kbc", "script.txt"] {
+        let output = project.run(&["run", target]);
+        assert_eq!(output.status.code(), Some(2), "{target}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("kg run --aot <BUNDLE_DIR>"), "{error}");
+    }
+    let output = project.run(&["run", "--aot", "script.txt"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("expects a trusted native bundle directory")
+    );
+}
+
+#[test]
+fn syntax_only_reports_parse_errors_without_semantic_checking() {
+    let project = Project::new();
+    project.write(
+        "ill-typed.kgr",
+        include_str!("fixtures/ui/lint/required-error.kgr"),
+    );
+    project.write("malformed.kgr", "fn (");
+
+    let syntax = project.run(&[
+        "check",
+        "--syntax-only",
+        "ill-typed.kgr",
+        "--message-format",
+        "json",
+    ]);
+    assert_eq!(syntax.status.code(), Some(0), "{syntax:?}");
+    let json = records(&syntax);
+    assert_eq!(json.len(), 1, "{json:?}");
+    assert_eq!(json[0]["succeeded"], 1);
+
+    let semantic = project.run(&["check", "ill-typed.kgr", "--message-format", "json"]);
+    assert_eq!(semantic.status.code(), Some(1), "{semantic:?}");
+    assert_eq!(
+        records(&semantic)[0]["code"],
+        "KG_TYPE_RETURN_TYPE_MISMATCH"
+    );
+
+    let malformed = project.run(&[
+        "check",
+        "--syntax-only",
+        "malformed.kgr",
+        "--message-format",
+        "json",
+    ]);
+    assert_eq!(malformed.status.code(), Some(1), "{malformed:?}");
+    let json = records(&malformed);
+    assert!(json.iter().any(|record| {
+        record["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KG_PARSE_"))
+    }));
+    assert_eq!(json.last().unwrap()["failed"], 1);
 }
 
 #[test]
@@ -374,6 +513,13 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
             .any(|record| record["code"] == "unused_binding" && record["context"] == "broken")
     );
     assert!(!project.0.join("target/kagari/programs").exists());
+
+    let run = project.run(&["run", "-p", "app"]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(!project.0.join("target/kagari/programs").exists());
+    let built = project.run(&["build", "-p", "app", "-o", "app.kbc"]);
+    assert!(built.status.success(), "{built:?}");
+    assert!(project.0.join("app.kbc").is_file());
 }
 
 fn execute(engine: &KagariEngine, inputs: &ProgramInputs) -> i32 {

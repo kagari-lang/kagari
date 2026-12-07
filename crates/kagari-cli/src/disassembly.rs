@@ -38,7 +38,7 @@ fn prepare(path: &Path) -> Result<PreparedDisassembly, CliError> {
         if !file.metadata()?.is_file() {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "disasm requires one regular local file",
+                "inspect requires one regular local file",
             ));
         }
         read_bounded(file, MAX_ARTIFACT_BYTES)

@@ -1,4 +1,4 @@
-//! Compiler-free host for a trusted bundle built by `kg build-aot`.
+//! Compiler-free host for a trusted bundle built by `kg build --aot`.
 use kagari::{
     aot::AotBundle,
     context::{ExecutionContext, JitPolicy},

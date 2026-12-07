@@ -1926,7 +1926,7 @@ original counts below describe the pre-migration baseline, not the current produ
 
 The historical pre-migration `i64` probe initializes `s = 0`, `i = 0`, runs
 `while i < n { s = s + i; i = i + 1; }` and returns s.
-Actual `kg emit` / `kg disasm` output contains 17 instructions. Each successful
+The baseline artifact disassembly contained 17 instructions. Each successful
 iteration traverses ten bytecode positions: load i/n, compare, branch, load s,
 add, store s, add, store i and jump. Constants zero/one are already outside the
 loop in that historical hoisted image, not the current block-local implementation.

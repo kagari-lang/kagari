@@ -143,12 +143,15 @@ From the repository on Windows PowerShell:
 cargo build --locked -p kagari-cli --features aot
 $env:KAGARI_AOT_LINKER = 'C:\Program Files\LLVM\bin\lld-link.exe'
 # answer.kgr contains: fn main() -> i32 { 6 * 7 }
-.\target\debug\kg.exe build-aot answer.kgr -o release-answer
-.\target\debug\kg.exe run-aot release-answer
+.\target\debug\kg.exe build --aot answer.kgr -o release-answer
+.\target\debug\kg.exe run --aot release-answer
 ```
 
-`run-aot` is explicitly a trusted-native-code command and reports the execution
-route and returned value. The [compiler-free host example](../../crates/kagari/examples/aot_host.rs)
+`build --aot` requires an explicit output directory. `run --aot` is the only CLI
+route that loads a native bundle; it reports the execution route and returned
+value. Use it only for an authenticated, immutable deployment directory.
+`kg run <BUNDLE_DIR>` without `--aot` is a usage error (exit 2); it never probes
+or loads native libraries. The [compiler-free host example](../../crates/kagari/examples/aot_host.rs)
 loads the same bundle with SDK defaults disabled and `aot-load` enabled.
 It explicitly installs the same `std::io` output contract as the CLI producer.
 Native declarations carried by the artifact must match installed bindings before
@@ -156,8 +159,10 @@ Program publication, even if the selected entry does not call them.
 
 `uv run python scripts/check_aot.py` builds a standalone loader consumer, verifies
 its normal/build dependency graph excludes frontend/compiler/Cranelift crates,
-builds the bundle in a separate producer, removes script source, and launches the
-consumer with only System32 in its tool search path. It asserts Native and 42.
+builds the bundle in a separate producer, and removes script source. It verifies
+that `kg run` rejects the bundle directory without `--aot` and that `kg run --aot`
+executes it natively. It then launches the independent consumer with only System32
+in its tool search path and asserts Native and 42.
 Temporary outputs stay under ignored `target/`; this script is also a Windows CI
 acceptance job. Deployment-specific tests live beside the SDK loader; shared
 scalar and JIT tests remain at their existing owners. Full workspace, feature and

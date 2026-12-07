@@ -119,20 +119,28 @@ and continue executable validation.
 
 The CLI uses the same loader model as embedded hosts.
 
-The `kagari-cli` package provides the `kg` executable. Commands select source or
-project work explicitly:
+The `kagari-cli` package provides the `kg` executable. A subcommand is required;
+there is no implicit file execution. See [CLI help and source tools](toolchain-tools.md)
+for help, formatting, linting and offline inspection.
 
-- `parse <file.kgr>` parses one file.
-- `check [file.kgr]` checks a file, or the selected package closures when omitted.
-- `build` emits a complete artifact for each selected package without execution.
-- `emit [-o file.kbc] <file.kgr>` emits a standalone file's artifact.
-- `run [file.kgr]` compiles and invokes the selected root's separate `main` entry.
-- `run-artifact <file.kbc>` validates and executes an existing artifact without
-  reading package manifests or source files.
+- `kg check [FILE.kgr]` checks a file or the selected package closures;
+  `kg check --syntax-only <FILE.kgr>` parses just that file.
+- `kg build` writes a complete artifact for each selected package without running
+  it. `kg build <FILE.kgr> [-o <OUT.kbc>]` builds a standalone artifact instead.
+  Without `-o`, the standalone artifact is `<stem>.kbc` next to the source file.
+- `kg run` compiles and invokes the selected project's separate `main` entry;
+  `kg run <FILE.kgr>` compiles and runs a standalone source file.
+- `kg run <FILE.kbc>` validates and executes an existing artifact without reading
+  package manifests or source files.
+- `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a native bundle;
+  `kg run --aot <BUNDLE_DIR>` is the only route that loads one. It is an explicit
+  [trust decision](aot.md#example-and-verification), not directory auto-detection.
 
-An implicit source path runs source and an implicit `.kbc` path runs an artifact.
-`--jit` and `--no-jit` select execution policy; they are rejected for other commands.
-Project options cannot be combined with an explicit source or artifact path.
+Without `--aot`, an explicit `run` target must be a regular `.kgr` or `.kbc` file;
+unsupported extensions and directory operands are usage errors (exit 2). Missing
+or unreadable inputs and invalid artifact contents are input failures (exit 1).
+`--jit` and `--no-jit` apply only to `run` without `--aot`.
+Project options cannot be combined with an explicit target.
 
 For project commands, find the nearest `Kagari.toml` from the invoking directory,
 or use `--manifest-path <Kagari.toml>`. The package loader discovers the owning

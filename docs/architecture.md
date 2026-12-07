@@ -112,7 +112,7 @@ and [formatter architecture](architecture/syntax.md#formatting).
 
 ## Offline bytecode inspection
 
-[`kg disasm`](spec/toolchain-tools.md#kbc-disassembly) is separate from both source
+[`kg inspect`](spec/toolchain-tools.md#kbc-disassembly) is separate from both source
 tools and runtime preparation. The bytecode crate owns selection, identity/type
 presentation, reference resolution and instruction rendering; CLI owns file IO,
 arguments, buffering, final flush and diagnostics.

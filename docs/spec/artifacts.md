@@ -290,7 +290,7 @@ artifacts/caches rather than adding an old-schema reader.
 
 ## Offline disassembly validation
 
-[`kg disasm`](toolchain-tools.md#kbc-disassembly) and
+[`kg inspect`](toolchain-tools.md#kbc-disassembly) and
 `kagari_bytecode::disassembly::PreparedDisassembly::from_bytes` inspect current-format
 KBC without source files, installed native implementations or a runtime. They reuse
 the existing codec and verifier, not a permissive second decoder:

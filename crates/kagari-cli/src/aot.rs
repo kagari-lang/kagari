@@ -74,7 +74,7 @@ pub(super) fn run(directory: &Path) -> Result<(), CliError> {
         jit_policy: JitPolicy::Enabled,
         ..Default::default()
     };
-    // SAFETY: run-aot is explicitly a trusted-native-code command. Its documented
+    // SAFETY: `kg run --aot` explicitly opts in to trusted native code. Its documented
     // host contract requires an authenticated, immutable deployment directory.
     let bundle = unsafe {
         AotBundle::load(
@@ -111,7 +111,7 @@ pub(super) fn run(directory: &Path) -> Result<(), CliError> {
 pub(super) fn build(_: &Path, _: &Path) -> Result<(), CliError> {
     Err(CliError::message(
         2,
-        "build-aot requires the aot Cargo feature",
+        "`kg build --aot` requires the aot Cargo feature",
     ))
 }
 
@@ -119,6 +119,6 @@ pub(super) fn build(_: &Path, _: &Path) -> Result<(), CliError> {
 pub(super) fn run(_: &Path) -> Result<(), CliError> {
     Err(CliError::message(
         2,
-        "run-aot requires the aot Cargo feature",
+        "`kg run --aot` requires the aot Cargo feature",
     ))
 }

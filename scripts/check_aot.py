@@ -59,8 +59,14 @@ def main() -> None:
         source = work / "answer.kgr"
         source.write_text("fn main() -> i32 { 6 * 7 }", encoding="utf-8")
         bundle = work / "bundle"
-        run(str(ROOT / "target/debug/kg.exe"), "build-aot", str(source), "-o", str(bundle))
+        kg = str(ROOT / "target/debug/kg.exe")
+        run(kg, "build", "--aot", str(source), "-o", str(bundle))
         source.unlink()
+        rejected = subprocess.run([kg, "run", str(bundle)], cwd=ROOT, text=True, capture_output=True)
+        assert rejected.returncode == 2 and not rejected.stdout, rejected
+        assert "kg run --aot <BUNDLE_DIR>" in rejected.stderr, rejected.stderr
+        cli = run(kg, "run", "--aot", str(bundle), capture_output=True)
+        assert cli.stdout.strip() == "Some(Native): 42", cli.stdout
         # The launched host searches no build tool directory; its graph contains
         # neither compiler libraries nor the source frontend. Only OS tools remain.
         environment = os.environ.copy()

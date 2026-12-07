@@ -11,7 +11,7 @@ mod report;
 mod tool_config;
 
 use crate::{
-    args::{Cli, Command, usage},
+    args::{Cli, Command},
     formatting::project as format_project,
 };
 use kagari::{
@@ -37,10 +37,8 @@ use kagari_runtime::{
     native::installation::NativeInstallation,
 };
 use kagari_source::{
-    diagnostic::Diagnostic, presentation::DiagnosticRecord, source::SourceFile,
-    source_database::SourceSnapshot,
+    presentation::DiagnosticRecord, source::SourceFile, source_database::SourceSnapshot,
 };
-use kagari_syntax::parser::{ParseOptions, parse};
 
 use std::{
     env, fs,
@@ -50,7 +48,8 @@ use std::{
 };
 
 fn main() -> ExitCode {
-    match Cli::parse(env::args().skip(1)).and_then(run_cli) {
+    let cli = Cli::parse(env::args_os()).unwrap_or_else(|error| error.exit());
+    match run_cli(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "{error}");
@@ -64,9 +63,12 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
         Command::BuildAot { source, output } => aot::build(&source, &output),
-        Command::RunAot { bundle } => aot::run(&bundle),
+        Command::RunAot { bundle } => {
+            require_run_target(&bundle, true)?;
+            aot::run(&bundle)
+        }
         Command::Project { action, options } => project::run(action, options, cli.jit),
-        Command::Parse { source } => parse_source(&source),
+        Command::SyntaxOnly { source, format } => checking::syntax_only(&source, format),
         Command::Check { source, format } => checking::source(&source, format),
         Command::Lint {
             source,
@@ -86,26 +88,37 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             checking::rule_help(Some(rule));
             Ok(())
         }
-        Command::Emit { source, output } => emit_artifact(&source, &output),
-        Command::RunSource { source } => run_source(&source, cli.jit),
-        Command::RunArtifact { artifact } => run_artifact(&artifact, cli.jit),
-        Command::Disassemble { artifact, mode } => disassembly::run(&artifact, &mode),
+        Command::BuildSource { source, output } => build_source(&source, &output),
+        Command::RunSource { source } => {
+            require_run_target(&source, false)?;
+            run_source(&source, cli.jit)
+        }
+        Command::RunArtifact { artifact } => {
+            require_run_target(&artifact, false)?;
+            run_artifact(&artifact, cli.jit)
+        }
+        Command::Inspect { artifact, mode } => disassembly::run(&artifact, &mode),
     }
 }
 
-fn parse_source(path: &Path) -> Result<(), CliError> {
-    let source = read_source(path)?;
-    let parsed = parse(&source, ParseOptions::default(), &Default::default())
-        .expect("fresh cancellation token");
-    if !parsed.diagnostics().is_empty() {
-        print_common_diagnostics(parsed.diagnostics());
-        return Err(CliError::message(1, "parse failed"));
-    }
-    println!("parsed {}", path.display());
-    Ok(())
+fn require_run_target(path: &Path, directory: bool) -> Result<(), CliError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        CliError::message(
+            1,
+            format!("cannot access run target `{}`: {error}", path.display()),
+        )
+    })?;
+    let expected = if directory && !metadata.is_dir() {
+        "`kg run --aot <BUNDLE_DIR>` expects a trusted native bundle directory"
+    } else if !directory && !metadata.is_file() {
+        "`kg run <FILE>` expects a regular .kgr or .kbc file; use `kg run --aot <BUNDLE_DIR>` for a trusted native bundle"
+    } else {
+        return Ok(());
+    };
+    Err(CliError::message(2, expected))
 }
 
-fn emit_artifact(path: &Path, output: &Path) -> Result<(), CliError> {
+fn build_source(path: &Path, output: &Path) -> Result<(), CliError> {
     let source = read_source(path)?;
     let engine = cli_engine()?;
     let artifact = engine
@@ -120,7 +133,7 @@ fn emit_artifact(path: &Path, output: &Path) -> Result<(), CliError> {
             format!("failed to write artifact `{}`: {error}", output.display()),
         )
     })?;
-    println!("emitted {}", output.display());
+    println!("built {}", output.display());
     Ok(())
 }
 
@@ -276,21 +289,6 @@ fn output_bindings() -> script_io::OutputBindings {
     })
 }
 
-fn print_common_diagnostics(diagnostics: &[Diagnostic]) {
-    for diagnostic in diagnostics {
-        match diagnostic.span {
-            Some(span) => eprintln!(
-                "{}: {} at {}..{}",
-                diagnostic.kind.code(),
-                diagnostic.kind,
-                span.start,
-                span.end
-            ),
-            None => eprintln!("{}: {}", diagnostic.kind.code(), diagnostic.kind),
-        }
-    }
-}
-
 fn print_embedding_diagnostics(diagnostics: &[DiagnosticRecord], sources: Option<&SourceSnapshot>) {
     for diagnostic in diagnostics {
         let origin = diagnostic
@@ -373,10 +371,6 @@ impl CliError {
         }
     }
 
-    fn usage() -> Self {
-        Self::message(2, usage())
-    }
-
     fn exit_code(&self) -> u8 {
         self.code
     }
@@ -386,25 +380,22 @@ impl CliError {
 mod tests {
     use super::{Cli, Command, run_cli};
     use crate::{args::DisassemblyMode, disassembly};
+    use clap::error::ErrorKind;
     use kagari::BytecodeArtifact;
     use rstest::rstest;
     use std::{
-        fs,
-        path::PathBuf,
-        process,
+        fs, iter, process,
         time::{SystemTime, UNIX_EPOCH},
     };
 
     fn parse(args: &[&str]) -> Cli {
-        Cli::parse(args.iter().map(|arg| arg.to_string())).expect("args should parse")
+        Cli::parse(iter::once("kg").chain(args.iter().copied())).expect("args should parse")
     }
 
     #[rstest]
-    #[case::build_aot_output(&["build-aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {source: "main.kgr".into(), output: "release.aot".into()})]
-    #[case::run_aot_bundle(&["run-aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
-    #[case::parse_source(&["parse", "main.kgr"], Command::Parse {source: "main.kgr".into()})]
-    #[case::check_source(&["check", "main.kgr"], Command::Check {format: Default::default(), source: "main.kgr".into()})]
-    #[case::emit_output_before_source(&["emit", "-o", "main.kbc", "main.kgr"], Command::Emit {source: "main.kgr".into(), output: "main.kbc".into()})]
+    #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {source: "main.kgr".into(), output: "release.aot".into()})]
+    #[case::run_aot_bundle(&["run", "--aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
+    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {source: "main.kgr".into(), output: "main.kbc".into()})]
     fn parses_pipeline_commands(#[case] args: &[&str], #[case] command: Command) {
         assert_eq!(
             parse(args),
@@ -417,27 +408,15 @@ mod tests {
 
     #[test]
     fn rejects_jit_for_aot_bundle() {
-        assert!(Cli::parse(["run-aot", "release.aot", "--jit"].map(str::to_owned)).is_err());
-    }
-
-    #[test]
-    fn parses_leading_options_for_implicit_run() {
-        assert_eq!(
-            parse(&["main.kgr"]),
-            Cli {
-                command: Command::RunSource {
-                    source: PathBuf::from("main.kgr"),
-                },
-
-                jit: false,
-            }
-        );
+        let error = Cli::parse(["kg", "run", "--aot", "release.aot", "--jit"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        assert!(error.to_string().contains("--aot"));
+        assert!(error.to_string().contains("--jit"));
     }
 
     #[rstest]
     #[case::source_with_jit(&["run", "--jit", "main.kgr"], Command::RunSource {source: "main.kgr".into()}, true)]
-    #[case::explicit_artifact(&["run-artifact", "main.kbc"], Command::RunArtifact {artifact: "main.kbc".into()}, false)]
-    #[case::implicit_artifact(&["main.kbc"], Command::RunArtifact {artifact: "main.kbc".into()}, false)]
+    #[case::artifact(&["run", "main.kbc"], Command::RunArtifact {artifact: "main.kbc".into()}, false)]
     fn parses_source_artifact_and_jit_run_modes(
         #[case] args: &[&str],
         #[case] command: Command,
@@ -447,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn emits_and_runs_kbc_artifacts_through_cli_pipeline() {
+    fn disassembly_validates_and_selects_without_source() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system time should be valid")
@@ -459,36 +438,19 @@ mod tests {
         fs::write(&source, "fn main() -> i32 { 42 }").expect("source should be written");
 
         run_cli(Cli {
-            command: Command::Parse {
-                source: source.clone(),
-            },
-
-            jit: false,
-        })
-        .expect("parse command should succeed");
-        run_cli(Cli {
-            command: Command::Check {
-                format: Default::default(),
-                source: source.clone(),
-            },
-
-            jit: false,
-        })
-        .expect("check command should succeed");
-        run_cli(Cli {
-            command: Command::Emit {
+            command: Command::BuildSource {
                 source: source.clone(),
                 output: artifact.clone(),
             },
 
             jit: false,
         })
-        .expect("emit command should succeed");
+        .expect("build command should succeed");
 
-        let emitted =
+        let compiled =
             BytecodeArtifact::from_bytes(&fs::read(&artifact).expect("artifact should exist"))
                 .expect("artifact should decode");
-        let program = &emitted.program;
+        let program = &compiled.program;
         let root = program.root.index();
         let main = program.modules[root]
             .functions
@@ -497,15 +459,6 @@ mod tests {
             .expect("root module should contain main");
         let selector = format!("@{root}:{main}");
         let header_prefix = format!("fn {selector} ");
-
-        run_cli(Cli {
-            command: Command::RunArtifact {
-                artifact: artifact.clone(),
-            },
-
-            jit: false,
-        })
-        .expect("artifact command should run");
 
         fs::remove_file(&source).expect("disassembly must not need the source file");
         let mut listing = Vec::new();
@@ -577,7 +530,7 @@ mod tests {
         let artifact = dir.join("main.kbc");
         fs::write(&source, "fn fail()->Result<i32,String>{\n    Err(\"original\")\n}\nfn main()->Result<i32,String>{Ok(fail()?)}").unwrap();
         run_cli(Cli {
-            command: Command::Emit {
+            command: Command::BuildSource {
                 source: source.clone(),
                 output: artifact.clone(),
             },

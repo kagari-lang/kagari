@@ -815,7 +815,7 @@ and [AOT validation](aot.md#bundle-and-trust-contract).
 
 ## Disassembly output
 
-[`kg disasm`](toolchain-tools.md#kbc-disassembly) renders the complete current
+[`kg inspect`](toolchain-tools.md#kbc-disassembly) renders the complete current
 instruction model from a [fully validated artifact](artifacts.md#offline-disassembly-validation).
 It is instruction inspection, not source reconstruction. Full output contains an
 artifact summary, referenced descriptors and selected function bodies; directory

@@ -532,7 +532,7 @@ separately proposed debug/DAP modes.
 
 ## KBC disassembly
 
-The delivered [offline `kg disasm` contract](spec/toolchain-tools.md#kbc-disassembly)
+The delivered [offline `kg inspect` contract](spec/toolchain-tools.md#kbc-disassembly)
 provides full instruction rendering, a compact function directory and exact
 name/artifact-slot selection. [Bytecode output](spec/bytecode.md#disassembly-output)
 owns scoped references, entry/physical/semantic facts, recorded nontransitive

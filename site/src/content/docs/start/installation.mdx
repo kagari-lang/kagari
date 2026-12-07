@@ -49,9 +49,8 @@ cargo run --locked -p kagari-cli --bin kg -- --help
 ```
 
 Arguments after `--` go to `kg`, rather than Cargo. Help prints the available
-commands. **Currently help exits with status 2**, using the same usage path as
-invalid arguments; Cargo therefore also prints a non-success message. Seeing
-that status after the usage text does not mean the build failed.
+commands to stdout and exits successfully. Use `kg help <COMMAND>` or
+`kg <COMMAND> --help` for command-specific options.
 
 ## Check that execution works
 

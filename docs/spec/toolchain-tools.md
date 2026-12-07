@@ -1,11 +1,18 @@
 # Toolchain tools
 
-`fmt`, `check` and `lint` are source tools. `disasm` inspects a validated artifact
-without source files; see [KBC disassembly](#kbc-disassembly). None executes scripts.
-`check` and `lint` use the same sealed native environment and required language
-checks as CLI compilation;
-neither emits MIR, bytecode or native products. See [CLI loading](module-loading.md#cli-loading)
-for dependency resolution, filesystem boundaries and execution commands.
+`kg` requires one of six explicit subcommands: `run`, `build`, `check`, `fmt`,
+`lint` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list;
+`kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
+help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
+stderr and exits 2. Unknown subcommands and bare file paths are usage errors.
+Place command-specific options after the subcommand, as in `kg build --frozen`.
+
+`fmt`, `check` and `lint` are source tools. `inspect` validates and disassembles
+an artifact without source files; see [KBC disassembly](#kbc-disassembly). None
+executes scripts. Full `check` and `lint` use the same sealed native environment
+and required language checks as CLI compilation; neither emits MIR, bytecode or
+native products. See [CLI loading](module-loading.md#cli-loading) for dependency
+resolution, filesystem boundaries, output defaults and execution commands.
 
 ## Editor declaration inputs
 
@@ -36,6 +43,7 @@ kg fmt script.kgr              # standalone file; no project discovery
 kg fmt - < script.kgr > formatted.kgr
 kg check --workspace --message-format json
 kg check script.kgr
+kg check --syntax-only script.kgr
 kg lint -p app -D warnings
 kg lint script.kgr -A unused_binding
 kg lint --list-rules
@@ -66,10 +74,12 @@ A lock candidate is published only after every selected root is acquired complet
 before semantic checking. CLI source commands analyze Native registrations directly;
 check and lint do not publish generated declaration files or emit executables.
 
-Only fmt supports stdin (`-`). It writes formatted text to stdout and diagnostics
-to stderr; `--check` is rejected with stdin. Check/lint support `--message-format
-human|json`; fmt reports to stderr. Rule help loads no project or engine. Tool
-commands reject execution/JIT/output options. There is no autofix mode.
+Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
+and diagnostics to stderr; `--check` is rejected with stdin. Check/lint support
+`--message-format human|json`; fmt reports to stderr. `check --syntax-only`
+requires one `.kgr` file and reports parser diagnostics without resolving imports,
+installing providers or checking types. Rule help loads no project or engine.
+These tools reject execution/JIT/output options. There is no autofix mode.
 
 Exit codes are 0 for success (including warnings), 1 for language errors, denied
 findings, invalid source suppression, formatting differences under `--check`, or
@@ -268,13 +278,13 @@ do not imply that the analyzer implements new semantic LSP handlers.
 ## KBC disassembly
 
 ```sh
-kg disasm artifact.kbc
-kg disasm artifact.kbc --list-functions
-kg disasm artifact.kbc --function 'game::add_one'
-kg disasm artifact.kbc --function '@0:3' > function.txt
+kg inspect artifact.kbc
+kg inspect artifact.kbc --list-functions
+kg inspect artifact.kbc --function 'game::add_one'
+kg inspect artifact.kbc --function '@0:3' > function.txt
 ```
 
-`disasm` takes one explicit regular local file. It performs no source compilation,
+`inspect` takes one explicit regular local file. It performs no source compilation,
 project/configuration discovery, package resolution, directory recursion, source
 lookup, provider installation or execution. It does not accept stdin or fetch URLs.
 All modes use the same [complete offline artifact validation](artifacts.md#offline-disassembly-validation)
