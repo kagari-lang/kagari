@@ -284,9 +284,10 @@ Text output is opt-in. Source-enabled SDK hosts can pass `Some(kagari_stdlib::io
 to `install_standard_library`; source-disabled hosts pass the same bindings to
 `kagari_stdlib::portable::installation`. Passing `None` omits `std::io`. The
 `std::io::{print, println}` functions take a `String` and call the sink once with
-a protected view of the message and a suffix (`""` or `"\n"`). The sink writes
-both in order. It may stream or copy within host limits; sink errors are ordinary
-host failures. No sink runs during authoring or compilation.
+a borrowed `&str` message and a suffix (`""` or `"\n"`). The sink writes both
+in order. It may stream or copy within host limits but receives no runtime or
+reentry capability. Sink errors are ordinary Host failures. No sink runs during
+authoring or compilation.
 
 Source uses ordinary imports or qualified calls. Neither function is an implicit
 name. Standalone analysis can check the authored declarations without a sink. An executable artifact that requires

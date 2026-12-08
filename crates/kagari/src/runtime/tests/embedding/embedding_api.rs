@@ -8,8 +8,8 @@ use crate::{
     runtime::{LoadOptions, ReloadOptions},
 };
 use kagari_runtime::{
-    error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry,
-    reload::ReloadValidationError, value::carriers::RootedValue,
+    error::RuntimeErrorKind, module::entry::ProgramEntry, reload::ReloadValidationError,
+    value::carriers::RootedValue,
 };
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
@@ -236,11 +236,8 @@ fn output_requires_explicit_io_installation() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = || {
         let capture = events.clone();
-        io::bindings(move |cx, message, suffix| {
-            let message = cx
-                .read_string(message, str::to_owned)
-                .map_err(|error| HostError::new(error.to_string()))?;
-            capture.lock().unwrap().push((message, suffix));
+        io::bindings(move |message, suffix| {
+            capture.lock().unwrap().push((message.to_owned(), suffix));
             Ok(())
         })
     };

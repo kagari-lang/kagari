@@ -1,5 +1,5 @@
-use super::{OVERFLOW, emit_source, round_trip, widen_first_load};
-use crate::{CraneliftBackend, compact::compile};
+use super::{OVERFLOW, compile, emit_source, round_trip, widen_first_load};
+use crate::CraneliftBackend;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::native::{MetadataError, validate};
 use kagari_exec::{
@@ -19,10 +19,12 @@ fn compact_metadata_requires_exact_ordered_word_sites() {
     assert_eq!(id, short_id);
     let cancel = CancellationToken::default();
     let backend = CraneliftBackend::for_host().unwrap();
-    let artifact = compile(&backend, &wide, id).unwrap().artifact;
-    let check =
-        |artifact: &ExecutableFunctionArtifact| validate(&wide, id, artifact, &cancel).map(|_| ());
-    check(&artifact).unwrap();
+    let entry = compile(&backend, wide, id).unwrap();
+    let artifact = &entry.native().artifact;
+    let check = |artifact: &ExecutableFunctionArtifact| {
+        validate(entry.program(), id, artifact, &cancel).map(|_| ())
+    };
+    check(artifact).unwrap();
     let mismatch = |kind, expected, actual| {
         Err(MetadataError::PointPc {
             kind,
@@ -33,7 +35,7 @@ fn compact_metadata_requires_exact_ordered_word_sites() {
 
     // Same function slot and semantics, different encoding and word PCs.
     assert_eq!(
-        validate(&short, short_id, &artifact, &cancel).map(|_| ()),
+        validate(&short, short_id, artifact, &cancel).map(|_| ()),
         mismatch("safepoint", Some(3), Some(4))
     );
     for bad_pc in [2, 3, usize::MAX] {
@@ -69,18 +71,20 @@ fn compact_metadata_requires_exact_ordered_word_sites() {
 fn compact_metadata_checks_descriptor_claims() {
     let (program, id) = round_trip(emit_source(OVERFLOW));
     let backend = CraneliftBackend::for_host().unwrap();
-    let artifact = compile(&backend, &program, id).unwrap().artifact;
+    let entry = compile(&backend, program, id).unwrap();
+    let artifact = &entry.native().artifact;
+    let program = entry.program();
     let cancel = CancellationToken::default();
     let reject = |mutate: fn(&mut ExecutableFunctionArtifact), error| {
         let mut bad = artifact.clone();
         mutate(&mut bad);
-        assert_eq!(validate(&program, id, &bad, &cancel).unwrap_err(), error);
+        assert_eq!(validate(program, id, &bad, &cancel).unwrap_err(), error);
     };
     let wrong = FunctionRef::new(id.index() + 1);
     let mut wrong_body = artifact.clone();
     wrong_body.function = wrong;
     assert_eq!(
-        validate(&program, id, &wrong_body, &cancel).unwrap_err(),
+        validate(program, id, &wrong_body, &cancel).unwrap_err(),
         MetadataError::WrongFunction {
             expected: id,
             actual: wrong
@@ -112,7 +116,7 @@ fn compact_metadata_checks_descriptor_claims() {
     );
     cancel.cancel();
     assert_eq!(
-        validate(&program, id, &artifact, &cancel).unwrap_err(),
+        validate(program, id, artifact, &cancel).unwrap_err(),
         MetadataError::Cancelled
     );
 }
@@ -120,26 +124,59 @@ fn compact_metadata_checks_descriptor_claims() {
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 #[test]
 fn compact_metadata_admits_in_memory_aot_output() {
-    use super::{LATER_OVERFLOW, add_sites};
-    use crate::compact::lower;
-    use cranelift_module::default_libcall_names;
-    use cranelift_object::{ObjectBuilder, ObjectModule};
-    use kagari_exec::abi::{compact_native_call::overflow_status, native::ExecutableEntryPoint};
+    use super::{LATER_OVERFLOW, add_sites, project};
+    use kagari_bytecode::compact::native::bundle;
+    use kagari_exec::{
+        abi::{compact_native_call::overflow_status, native::ExecutableEntryPoint},
+        native_bundle::NativeBundleManifest,
+    };
 
     let mut draft = emit_source(LATER_OVERFLOW);
     widen_first_load(&mut draft);
     let (program, id) = round_trip(draft);
     let backend = CraneliftBackend::for_aot().unwrap();
-    let builder =
-        ObjectBuilder::new(backend.isa.clone(), "compact", default_libcall_names()).unwrap();
-    let mut object = ObjectModule::new(builder);
-    let (_, artifact) = lower(&mut object, &backend, &program, id).unwrap();
-    let bytes = object.finish().emit().unwrap();
-    assert!(!bytes.is_empty());
-    assert_eq!(
-        artifact.code.entry,
-        ExecutableEntryPoint::Symbol(format!("kagari_compact_{}", id.index()))
-    );
+    let product = backend
+        .emit_compact_object(id, |sink| project(&program, id, sink))
+        .unwrap();
+    assert!(!product.bytes.is_empty());
+    let artifact = product.artifact;
+    let ExecutableEntryPoint::Symbol(symbol) = &artifact.code.entry else {
+        panic!("relocatable AOT output must have a symbolic entry");
+    };
+    assert_eq!(symbol, &bundle::symbol(id));
+    let build_contract = "0".repeat(64);
+    let manifest = NativeBundleManifest {
+        magic: *b"KGAO",
+        format: 1,
+        build_contract: build_contract.clone(),
+        runtime_abi: artifact.code.runtime_abi_version.clone(),
+        helper_abi: artifact.code.runtime_helper_abi_version.clone(),
+        backend: artifact.code.backend.to_string(),
+        target: artifact.code.target.triple.clone(),
+        pointer_width: artifact.code.target.pointer_width,
+        cpu_features: artifact.code.target.features.clone(),
+        backend_options: backend.configuration.options.clone(),
+        // This object has not been linked into a deployment image.
+        bytecode_digest: [0; 32],
+        image_digest: [0; 32],
+        export: None,
+        module: program.owner_module(id).unwrap().index() as u32,
+        function: id.index() as u32,
+        symbol: symbol.clone(),
+        safepoints: artifact
+            .safepoints
+            .iter()
+            .map(|point| u32::try_from(point.instruction_offset).unwrap())
+            .collect(),
+        overflow_points: artifact
+            .code
+            .traps
+            .iter()
+            .map(|point| u32::try_from(point.instruction_offset).unwrap())
+            .collect(),
+    };
+    let wire = bundle::encode_manifest(&manifest, &build_contract).unwrap();
+    let decoded = bundle::decode_manifest(&wire, &build_contract).unwrap();
     let cancel = CancellationToken::default();
     let sites = add_sites(&program, id);
     assert_eq!(sites[0], 4);
@@ -152,7 +189,9 @@ fn compact_metadata_admits_in_memory_aot_output() {
             .collect::<Vec<_>>(),
         sites
     );
-    let metadata = validate(&program, id, &artifact, &cancel).unwrap();
+    let admitted = bundle::verify_entry(&decoded, &program, &cancel).unwrap();
+    assert_eq!(admitted, artifact);
+    let metadata = validate(&program, id, &admitted, &cancel).unwrap();
     for pc in sites {
         let origin = metadata
             .overflow_origin(overflow_status(pc).unwrap())
@@ -161,10 +200,18 @@ fn compact_metadata_admits_in_memory_aot_output() {
         assert_eq!(origin.pc as usize, pc);
     }
 
+    let jit = compile(&CraneliftBackend::for_host().unwrap(), program, id).unwrap();
+    let jit_artifact = &jit.native().artifact;
+    assert!(
+        matches!(&jit_artifact.code.entry, ExecutableEntryPoint::Native { symbol: name, .. } if name == symbol)
+    );
+    assert_eq!(jit_artifact.safepoints, artifact.safepoints);
+    assert_eq!(jit_artifact.code.traps, artifact.code.traps);
+
     let mut incomplete = artifact;
     incomplete.code.traps.pop().unwrap();
     assert_eq!(
-        validate(&program, id, &incomplete, &cancel).unwrap_err(),
+        validate(jit.program(), id, &incomplete, &cancel).unwrap_err(),
         MetadataError::PointPc {
             kind: "overflow trap",
             expected: Some(sites[1]),

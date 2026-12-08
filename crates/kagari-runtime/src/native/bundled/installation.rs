@@ -1,4 +1,7 @@
 //! Prepare immutable built-ins and optional providers through the same installation checks.
+
+#[doc(hidden)]
+pub mod compact;
 use super::{
     Binding,
     core::bindings,

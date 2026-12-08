@@ -4,6 +4,7 @@ use kagari_stdlib::{io as script_io, portable};
 mod aot;
 mod args;
 mod checking;
+mod compact;
 mod disassembly;
 mod formatting;
 mod project;
@@ -19,7 +20,7 @@ use kagari::{
     context::{ExecutionContext, JitPolicy},
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, PreparationOptions},
+        source::{ArtifactOptions, PreparationOptions, SourceSession},
     },
     error::EmbeddingError,
     program::{Compilation, Program, ProgramPreparationError},
@@ -59,26 +60,33 @@ fn main() -> ExitCode {
 }
 
 fn run_cli(cli: Cli) -> Result<(), CliError> {
+    // Select Compact here only when both official bytecode/map pairs and their
+    // readers switch together.
+    run_cli_with(cli, None)
+}
+
+fn run_cli_with(cli: Cli, images: Option<compact::Images<'_>>) -> Result<(), CliError> {
     match cli.command {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
-        Command::BuildAot { source, output } => aot::build(&source, &output),
+        Command::BuildAot { source, output } => aot::build(images, &source, &output),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
-            aot::run(&bundle)
+            aot::run(images, &bundle)
         }
-        Command::Project { action, options } => project::run(action, options, cli.jit),
+        Command::Project { action, options } => project::run(action, options, cli.jit, images),
         Command::SyntaxOnly { source, format } => checking::syntax_only(&source, format),
-        Command::Check { source, format } => checking::source(&source, format),
+        Command::Check { source, format } => checking::source(&source, format, images),
         Command::Lint {
             source,
             format,
             policy,
-        } => checking::lint_source(&source, format, &policy),
+        } => checking::lint_source(&source, format, &policy, images),
         Command::LintProject { project, policy } => checking::lint_project(
             &project,
             &env::current_dir().map_err(|error| CliError::message(1, error.to_string()))?,
             &policy,
+            images,
         ),
         Command::ListRules => {
             checking::rule_help(None);
@@ -88,12 +96,22 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             checking::rule_help(Some(rule));
             Ok(())
         }
-        Command::BuildSource { source, output } => build_source(&source, &output),
+        Command::BuildSource { source, output } => match images {
+            Some(images) => compact::build_source(images, &source, &output),
+            None => build_source(&source, &output),
+        },
         Command::RunSource { source } => {
             require_run_target(&source, false)?;
-            run_source(&source, cli.jit)
+            match images {
+                Some(images) => compact::run_source(images, &source, cli.jit),
+                None => run_source(&source, cli.jit),
+            }
         }
         Command::RunArtifact { artifact } => {
+            if let Some(images) = images {
+                require_run_target(&artifact, false)?;
+                return compact::run_artifact(images, &artifact, cli.jit);
+            }
             if cli.jit {
                 return Err(CliError::message(
                     2,
@@ -103,7 +121,7 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             require_run_target(&artifact, false)?;
             run_artifact(&artifact)
         }
-        Command::Inspect { artifact, mode } => disassembly::run(&artifact, &mode),
+        Command::Inspect { artifact, mode } => disassembly::run(&artifact, &mode, images.is_some()),
     }
 }
 
@@ -129,10 +147,14 @@ fn build_source(path: &Path, output: &Path) -> Result<(), CliError> {
     let engine = cli_engine()?;
     let artifact = engine
         .compile_to_artifact(source, ArtifactOptions::default())
-        .map_err(|error| print_source_error(&engine, error))?;
+        .map_err(|error| print_source_error(engine.source_session(), error))?;
     let bytes = artifact
         .to_bytes()
         .map_err(|error| CliError::message(1, error.to_string()))?;
+    write_source_artifact(output, &bytes)
+}
+
+fn write_source_artifact(output: &Path, bytes: &[u8]) -> Result<(), CliError> {
     fs::write(output, bytes).map_err(|error| {
         CliError::message(
             1,
@@ -157,7 +179,7 @@ fn run_source(path: &Path, jit: bool) -> Result<(), CliError> {
     let engine = cli_engine()?;
     let program = engine
         .compile(source, source_preparation(jit))
-        .map_err(|error| print_source_error(&engine, error))?;
+        .map_err(|error| print_source_error(engine.source_session(), error))?;
     run_prepared_program(
         engine.native_installation(),
         &program,
@@ -297,15 +319,13 @@ fn cli_engine() -> Result<KagariEngine, CliError> {
 }
 
 fn output_bindings() -> script_io::OutputBindings {
-    script_io::bindings(|cx, message, suffix| {
+    script_io::bindings(|text, suffix| {
         let mut stdout = io::stdout().lock();
-        cx.read_string(message, |text| {
-            stdout.write_all(text.as_bytes())?;
-            stdout.write_all(suffix.as_bytes())?;
-            stdout.flush()
-        })
-        .map_err(|error| HostError::new(error.to_string()))?
-        .map_err(|error| HostError::new(error.to_string()))
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.write_all(suffix.as_bytes()))
+            .and_then(|()| stdout.flush())
+            .map_err(|error| HostError::new(error.to_string()))
     })
 }
 
@@ -330,9 +350,9 @@ fn print_embedding_diagnostics(diagnostics: &[DiagnosticRecord], sources: Option
     }
 }
 
-fn print_source_error(engine: &KagariEngine, error: EmbeddingError) -> CliError {
+fn print_source_error(source: &SourceSession, error: EmbeddingError) -> CliError {
     if let EmbeddingError::Diagnostics { diagnostics } = error {
-        print_embedding_diagnostics(&diagnostics, Some(&engine.source_snapshot()));
+        print_embedding_diagnostics(&diagnostics, Some(&source.source_snapshot()));
         CliError::message(1, "diagnostics emitted")
     } else {
         print_embedding_error(error)
@@ -480,8 +500,13 @@ mod tests {
 
         fs::remove_file(&source).expect("disassembly must not need the source file");
         let mut listing = Vec::new();
-        disassembly::run_with_writer(&artifact, &DisassemblyMode::ListFunctions, &mut listing)
-            .expect("directory should succeed without source");
+        disassembly::run_with_writer(
+            &artifact,
+            &DisassemblyMode::ListFunctions,
+            false,
+            &mut listing,
+        )
+        .expect("directory should succeed without source");
         let listing = String::from_utf8(listing).unwrap();
         assert!(listing.starts_with("artifact: "));
         let header = listing
@@ -489,7 +514,7 @@ mod tests {
             .find(|line| line.starts_with(&header_prefix))
             .expect("directory should list main's artifact-local slot");
         let mut full = Vec::new();
-        disassembly::run_with_writer(&artifact, &DisassemblyMode::All, &mut full)
+        disassembly::run_with_writer(&artifact, &DisassemblyMode::All, false, &mut full)
             .expect("full disassembly should succeed without source");
         let full = String::from_utf8(full).unwrap();
         assert!(full.starts_with("artifact: "));
@@ -499,6 +524,7 @@ mod tests {
         disassembly::run_with_writer(
             &artifact,
             &DisassemblyMode::Function(selector),
+            false,
             &mut selected,
         )
         .expect("slot selection should succeed without source");
@@ -520,15 +546,20 @@ mod tests {
         let error = disassembly::run_with_writer(
             &artifact,
             &DisassemblyMode::Function("@999:0".into()),
+            false,
             &mut rejected,
         )
         .unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(rejected.is_empty(), "selection must precede normal output");
         fs::write(&artifact, b"invalid KBC").unwrap();
-        let error =
-            disassembly::run_with_writer(&artifact, &DisassemblyMode::ListFunctions, &mut rejected)
-                .unwrap_err();
+        let error = disassembly::run_with_writer(
+            &artifact,
+            &DisassemblyMode::ListFunctions,
+            false,
+            &mut rejected,
+        )
+        .unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(rejected.is_empty(), "validation must precede normal output");
 

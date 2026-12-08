@@ -361,7 +361,12 @@ fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_argumen
             host_schemas: vec![],
             host_fields: vec![],
         };
-        let input = CheckedCompilation::admit(&checked, [(&supplier, &evidence)], &cancel).unwrap();
+        let input = CheckedCompilation::from_exact_provider_evidence(
+            &checked,
+            [(&supplier, &evidence)],
+            &cancel,
+        )
+        .unwrap();
         let mir = lower_program_with_demands(&input, &Default::default(), None);
         if !valid {
             let error = mir.unwrap_err();

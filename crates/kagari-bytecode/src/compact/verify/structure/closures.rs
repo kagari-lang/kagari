@@ -34,9 +34,7 @@ impl Checker<'_, '_> {
         };
         let (dest, params, result) = self.layout.function_value(dst)?;
         require(
-            params == callee.signature.params
-                && result == &callee.signature.result
-                && !result.is_never(),
+            params == callee.signature.params && result == &callee.signature.result,
             "MakeClosure destination function signature",
         )?;
         let captures = entry.map_or(&[][..], |entry| entry.captures());
@@ -55,14 +53,16 @@ impl Checker<'_, '_> {
         receiver: u32,
         result: ResultSlot,
         bases: [u32; 2],
+        next: Option<Opcode>,
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
         let (local, params, ty) = self.layout.function_value(receiver)?;
         Ok(Effect {
             reads: [Some(local), None, None],
-            write: self.layout.result_slot(
+            write: self.layout.guarded_result_slot(
                 ty,
                 result,
+                next,
                 "closure result does not match receiver signature",
             )?,
             window: Window::Consume {

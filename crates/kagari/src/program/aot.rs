@@ -1,11 +1,12 @@
-//! Build a single-entry deployment bundle from checked source compilation.
+//! Build and publish a single-entry deployment bundle.
+mod compact;
 use crate::{
     aot::{AotError, BUILD_CONTRACT, check_cancel, read_bounded},
     program::Compilation,
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::KbcArtifact;
+use kagari_bytecode::{artifact::KbcArtifact, compact::native::bundle};
 use kagari_codegen::{BackendFunctionInput, object::ObjectBackend};
 use kagari_exec::{
     abi::{
@@ -31,6 +32,13 @@ pub struct AotBuild {
     object: Vec<u8>,
     bytecode: Vec<u8>,
     manifest: NativeBundleManifest,
+    points: Points,
+}
+
+#[derive(Debug)]
+enum Points {
+    MirOrigins,
+    CompactWords,
 }
 
 impl AotBuild {
@@ -135,6 +143,7 @@ impl AotBuild {
             object: product.bytes,
             bytecode,
             manifest,
+            points: Points::MirOrigins,
         })
     }
 
@@ -184,10 +193,12 @@ impl AotBuild {
             let mut manifest = self.manifest;
             manifest.image_digest = *hash(&image_bytes).as_bytes();
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
-            fs::write(
-                staging.join(MANIFEST_FILE),
-                manifest.encode().map_err(AotError)?,
-            )?;
+            let manifest = match self.points {
+                Points::MirOrigins => manifest.encode().map_err(AotError)?,
+                Points::CompactWords => bundle::encode_manifest(&manifest, BUILD_CONTRACT)
+                    .map_err(|error| AotError(error.to_string()))?,
+            };
+            fs::write(staging.join(MANIFEST_FILE), manifest)?;
             fs::remove_file(object)?;
             check_cancel(cancel)?;
             fs::rename(&staging, destination)?;

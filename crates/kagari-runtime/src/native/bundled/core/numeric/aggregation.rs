@@ -24,8 +24,10 @@ use kagari_types::{
 use kagari_exec::numeric_exec::NumericOperation;
 use std::{collections::BTreeMap, slice};
 
-pub(super) const OPERATIONS: [(&str, &str, Entry); 2] =
-    [("Sum", "sum", sum), ("Product", "product", product)];
+pub(super) const OPERATIONS: [(&str, &str, Entry, bool); 2] = [
+    ("Sum", "sum", sum, false),
+    ("Product", "product", product, true),
+];
 
 pub(super) fn pending(callback: Entry) -> PendingBinding {
     enums::pending(1, &[enums::OPTION], callback)

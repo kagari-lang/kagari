@@ -3,8 +3,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-// Both binding families use the same canonical bank representation.
-pub(super) trait Scalar: sealed::Sealed + Sized + 'static {
+/// A Rust scalar with an exact Compact value type and bank representation.
+pub trait Scalar: sealed::Sealed + Sized + 'static {
     const TYPE: BuiltinType;
 
     fn encode(self) -> u64;

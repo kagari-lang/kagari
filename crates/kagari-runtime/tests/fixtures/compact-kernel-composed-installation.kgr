@@ -1,0 +1,20 @@
+use alloc::string::String;
+
+pub host struct Player {
+    pub var hp: i32,
+    pub val label: String,
+}
+
+native struct Score;
+
+native fn score(seed: i32) -> Score;
+
+impl Score {
+    native fn add(self, delta: i32) -> i32;
+}
+
+pub fn update(player: Player, delta: i32) -> String {
+    val state = score(player.hp);
+    player.hp = state.add(delta);
+    player.label.slice(1, 7)
+}

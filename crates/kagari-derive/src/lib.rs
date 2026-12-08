@@ -1,8 +1,41 @@
-//! Generate finite DTO schemas and owned conversions at their defining Rust type.
+//! Derive Host and Native binding metadata, DTO schemas, and owned conversions.
+mod host;
+mod native;
 mod schema;
 mod value;
 use proc_macro::TokenStream;
 use syn::{DeriveInput, Error, parse_macro_input};
+
+/// Supply typed field adapters for an explicitly registered Kagari Host struct.
+/// Fields are writable by default; `#[kagari(readonly)]` omits the setter and
+/// `#[kagari(skip)]` omits the field entirely. The provider owns the declaration.
+#[proc_macro_derive(HostType, attributes(kagari))]
+pub fn host_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    host::expand(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Prove a nongeneric Rust struct contains only recursively supported Native
+/// data. The struct must also implement `Copy`, `Debug`, and `Send`.
+#[proc_macro_derive(NativeData)]
+pub fn native_data(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    native::expand_data(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Describe an opaque Compact Native carrier with an explicit
+/// `#[kagari(target = path::TO_NATIVE_TARGET)]` constant descriptor.
+#[proc_macro_derive(KagariType, attributes(kagari))]
+pub fn kagari_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    native::expand_type(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
 
 /// Derive ordinary named-struct or unit/tuple-enum schema and owned conversion.
 /// Fields remain independent Rust values; no methods, traits or GC-to-Rust loans

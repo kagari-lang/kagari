@@ -1,0 +1,471 @@
+//! Staged SDK source preparation and export for Compact consumers.
+
+use super::{
+    CheckedModule, SourceSession,
+    compilation::lower_mir,
+    inputs::{SourceEdit, copy_source_text},
+};
+use crate::{
+    CompileResult,
+    engine::{compact::staged_core_engine, source_providers::SourceProviders},
+    error::{CompilationPhase, EmbeddingError},
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    compact::{
+        artifact::{CompactArtifact, CompactArtifactError},
+        verify::VerifiedCompactProgram,
+    },
+    source_package::SourcePackageError,
+};
+use kagari_compiler::{
+    bytecode::compact_emit::emit_with_level,
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        provenance::collect_authored_sources,
+    },
+};
+use kagari_exec::source::{SourceDocument, SourcePackage};
+use kagari_mir::{passes::PassOptions, program::VerifiedMirProgram};
+use kagari_runtime::compact::{Engine, LinkError, SharedProgram, Update};
+#[cfg(feature = "stdlib")]
+use kagari_stdlib::{io::OutputBindings, portable::compact_installation};
+use std::{fmt::Display, sync::Arc};
+
+/// Compact export options. Executable anchors are retained even when text is stripped.
+pub struct CompactArtifactOptions {
+    pub lowering: MirLoweringOptions,
+    pub retain_source: bool,
+}
+
+impl Default for CompactArtifactOptions {
+    fn default() -> Self {
+        Self {
+            lowering: MirLoweringOptions {
+                optimization: PassOptions::default(),
+                ..MirLoweringOptions::default()
+            },
+            retain_source: false,
+        }
+    }
+}
+
+/// Compose a Core/Alloc-only source session and independent runtime engine from
+/// the same trusted staged bytecode/map pair. No Std sources or bindings are installed.
+pub fn staged_core(
+    core: (&[u8], &str),
+    source_root: Option<&str>,
+    cancel: &CancellationToken,
+) -> CompileResult<(SourceSession, Engine)> {
+    let sources = SourceProviders::stage_compact_core(core.0, cancel)?;
+    let source = SourceSession::new(source_root, Some(sources))?;
+    let engine = staged_core_engine(core, cancel)?;
+    Ok((source, engine))
+}
+
+/// Compose a source session and an independent Compact runtime engine from the same
+/// trusted, staged Core and Std bytecode/map pairs. The full Std profile needs an I/O sink.
+/// `source_root` is the optional lexical root for the session; it does not affect linking.
+#[cfg(feature = "stdlib")]
+pub fn staged_standard(
+    core: (&[u8], &str),
+    standard: (&[u8], &str),
+    output: OutputBindings,
+    source_root: Option<&str>,
+    cancel: &CancellationToken,
+) -> CompileResult<(SourceSession, Engine)> {
+    let sources = SourceProviders::stage_compact_source_libraries(core.0, standard.0, cancel)?;
+    let source = SourceSession::new(source_root, Some(sources))?;
+    let providers =
+        compact_installation(core, standard, Some(output), cancel).map_err(|error| {
+            if cancel.check().is_err() {
+                EmbeddingError::Cancelled
+            } else {
+                EmbeddingError::Registration { error }
+            }
+        })?;
+    Ok((source, providers.into_engine()))
+}
+
+/// Checked source preparation or Runtime admission failed before publication.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceUpdateError {
+    #[error(transparent)]
+    Source(#[from] EmbeddingError),
+
+    #[error(transparent)]
+    Link(#[from] LinkError),
+}
+
+impl SourceSession {
+    /// Recheck a detached whole-file replacement using the captured physical mapping,
+    /// package selection and settings. Does not edit the live session or grant
+    /// authority to publish against any particular Runtime image.
+    pub fn check_file_replacement(
+        &self,
+        capture: &CheckedModule,
+        name: String,
+        text: String,
+        cancel: &CancellationToken,
+    ) -> CompileResult<CheckedModule> {
+        self.require_compact_capture(capture)?;
+        capture
+            .inputs()
+            .with_edits(&[SourceEdit::Replace { name, text }], cancel)?
+            .recheck(cancel)
+    }
+
+    /// Stage a checked candidate from this Compact source profile against the
+    /// exact base captured by `program`. This does not publish or update the session.
+    pub fn prepare_update(
+        &self,
+        program: &SharedProgram,
+        candidate: &CheckedModule,
+        lowering: &MirLoweringOptions,
+    ) -> Result<Update, SourceUpdateError> {
+        program.prepare_update_with(&lowering.cancel, |demands, headers| {
+            self.require_compact_capture(candidate)?;
+            let compilation = candidate.compilation_input(&lowering.cancel)?;
+            let mir = lower_mir(candidate, &compilation, lowering, Some((demands, headers)))?;
+            Ok(emit_verified(mir, lowering)?)
+        })
+    }
+
+    fn require_compact_capture(&self, checked: &CheckedModule) -> CompileResult<()> {
+        let matching = self
+            .source_providers
+            .as_ref()
+            .zip(checked.inputs().source_providers.as_ref())
+            .is_some_and(|(session, checked)| {
+                session.uses_compact_foundation() && Arc::ptr_eq(session, &checked.providers)
+            });
+        if matching {
+            Ok(())
+        } else {
+            Err(EmbeddingError::MissingCompilationContext)
+        }
+    }
+}
+
+/// Prepare a verified executable directly, without constructing or encoding an artifact.
+pub fn prepare(
+    checked: &CheckedModule,
+    lowering: &MirLoweringOptions,
+) -> CompileResult<VerifiedCompactProgram> {
+    let compilation = checked.compilation_input(&lowering.cancel)?;
+    emit_verified(lower_mir(checked, &compilation, lowering, None)?, lowering)
+}
+
+/// Build a portable artifact, stripped unless source retention is requested.
+pub fn export(
+    checked: &CheckedModule,
+    options: CompactArtifactOptions,
+) -> CompileResult<CompactArtifact> {
+    let cancel = &options.lowering.cancel;
+    let compilation = checked.compilation_input(cancel)?;
+    let mir = lower_mir(checked, &compilation, &options.lowering, None)?;
+    let verified = emit_verified(mir, &options.lowering)?;
+    let artifact = CompactArtifact::from_verified(verified, cancel)
+        .map_err(|error| compact_error("artifact construction", error, cancel))?;
+    if !options.retain_source {
+        return Ok(artifact);
+    }
+    let package = source_package(&compilation, &artifact, cancel)?;
+    artifact
+        .with_source_package(package, cancel)
+        .map_err(|error| match error {
+            CompactArtifactError::Source(error) => error.into(),
+            error => compact_error("source attachment", error, cancel),
+        })
+}
+
+fn emit_verified(
+    mir: VerifiedMirProgram,
+    lowering: &MirLoweringOptions,
+) -> CompileResult<VerifiedCompactProgram> {
+    let cancel = &lowering.cancel;
+    let program = emit_with_level(&mir, lowering.optimization.level, cancel)
+        .map_err(|error| compact_error("emission", error, cancel))?;
+    drop(mir);
+    VerifiedCompactProgram::new(program, cancel)
+        .map_err(|error| compact_error("verification", error, cancel))
+}
+
+fn source_package(
+    compilation: &CheckedCompilation<'_>,
+    artifact: &CompactArtifact,
+    cancel: &CancellationToken,
+) -> CompileResult<SourcePackage> {
+    let manifest = artifact
+        .program()
+        .program()
+        .source_manifest
+        .as_ref()
+        .ok_or(SourcePackageError::MissingManifest)?;
+    // The same collector ordered the physical documents when MIR captured these
+    // anchors. Do not reconstruct them by URI: different sources can share a name.
+    let sources =
+        collect_authored_sources(compilation, cancel).map_err(SourcePackageError::from)?;
+    if sources.documents.len() != manifest.documents.len() {
+        return Err(SourcePackageError::InvalidDocument.into());
+    }
+    let documents = manifest
+        .documents
+        .iter()
+        .zip(sources.documents)
+        .map(|(anchor, source)| {
+            Ok(SourceDocument {
+                modules: anchor.modules.clone(),
+                uri: source.name().to_owned(),
+                text: copy_source_text(source.text(), cancel)?,
+                fingerprint: anchor.fingerprint,
+            })
+        })
+        .collect::<CompileResult<_>>()?;
+    Ok(SourcePackage {
+        executable_fingerprint: artifact.executable_fingerprint(),
+        documents,
+        declarations: manifest.declarations.clone(),
+        executables: artifact.executable_sources(cancel)?,
+    })
+}
+
+fn compact_error(stage: &str, error: impl Display, cancel: &CancellationToken) -> EmbeddingError {
+    if cancel.check().is_err() {
+        EmbeddingError::Cancelled
+    } else {
+        EmbeddingError::Compilation {
+            phase: CompilationPhase::BytecodeLowering,
+            message: format!("Compact {stage}: {error}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompactArtifactOptions, export};
+    use crate::engine::{KagariEngine, bundled_image::generate_compact};
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_bytecode::{
+        compact::{
+            artifact::{CompactArtifact, CompactArtifactError},
+            word::{Operands, decode_at},
+        },
+        source_package::SourcePackageError,
+    };
+    use kagari_exec::{
+        exec_types::{ClosureKind, GeneratedEntry},
+        source::ExecutableOrigin,
+        updates::CallRequirement,
+    };
+    use kagari_runtime::native::bundled::installation::compact as runtime_image;
+    use kagari_source::source::SourceFile;
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+    const URI: &str = "memory://compact-source-export.kgr";
+    const SOURCE: &str = include_str!("../../../tests/fixtures/compact-source-export.kgr");
+    const ASYNC_SOURCE: &str =
+        include_str!("../../../tests/fixtures/compact-async-source-export.kgr");
+
+    #[test]
+    fn sdk_compact_sources_keep_exact_async_owners() {
+        let cancel = CancellationToken::default();
+        let uri = "memory://compact-async-source-export.kgr";
+        let bytes = {
+            let engine = KagariEngine::default();
+            let checked = engine
+                .compile_source(SourceFile::new(uri, ASYNC_SOURCE))
+                .unwrap();
+            export(
+                &checked,
+                CompactArtifactOptions {
+                    retain_source: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap()
+        };
+        let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+        let package = artifact.source_package().unwrap();
+        let program = artifact.program().program();
+        let root = &program.modules[program.root.index()].identity;
+        let worker = root.child("worker").unwrap();
+        let [outer, authored] = [root, &worker].map(|owner| {
+            package
+                .declarations
+                .iter()
+                .find(|anchor| {
+                    anchor.declaration.module() == owner
+                        && anchor.declaration.name() == Some("work")
+                })
+                .unwrap()
+        });
+        let document = &package.documents[authored.document as usize];
+        assert_eq!(document.uri, uri);
+        assert_eq!(document.text, ASYNC_SOURCE);
+        assert!(
+            document.text[authored.range.start..authored.range.end]
+                .starts_with("pub async fn work")
+        );
+        let records = &package.executables;
+        let factory = records
+            .iter()
+            .find(|record| {
+                record.target.generated.is_none()
+                    && record.target.declaration == authored.declaration
+            })
+            .unwrap();
+        let resume_of = |factory| {
+            records.iter().find(|record| matches!(
+            record.target.generated.as_deref(),
+            Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == factory
+        )).unwrap()
+        };
+        let closure_of = |kind, creator| {
+            records.iter().position(|record| matches!(
+            record.target.generated.as_deref(),
+            Some(GeneratedEntry::Closure { kind: found, owner, .. }) if *found == kind && owner.as_ref() == creator
+        )).unwrap()
+        };
+        let resume = resume_of(&factory.target);
+        let closure = &records[closure_of(ClosureKind::AsyncFactory, &resume.target)];
+        let closure_resume = resume_of(&closure.target);
+        let block = closure_of(ClosureKind::AsyncBlock, &closure_resume.target);
+        for (record, origin) in [
+            (factory, ExecutableOrigin::Named),
+            (resume, ExecutableOrigin::Resume),
+            (closure, ExecutableOrigin::Async),
+            (closure_resume, ExecutableOrigin::Resume),
+            (&records[block], ExecutableOrigin::Async),
+        ] {
+            assert_eq!(record.origin, origin);
+            assert_eq!(record.authored.as_ref(), Some(&authored.declaration));
+        }
+
+        let mut wrong_kind = package.clone();
+        wrong_kind.executables[block].origin = ExecutableOrigin::Closure;
+        let mut wrong_scope = package.clone();
+        wrong_scope.executables[block].authored = Some(outer.declaration.clone());
+        for forged in [wrong_kind, wrong_scope] {
+            assert!(matches!(
+                CompactArtifact::from_bytes(&bytes, &cancel)
+                    .unwrap()
+                    .with_source_package(forged, &cancel),
+                Err(CompactArtifactError::Source(
+                    SourcePackageError::OriginMismatch
+                )),
+            ));
+        }
+    }
+
+    #[test]
+    fn sdk_compact_export_preserves_verified_entry_imports_and_optional_source() {
+        let cancel = CancellationToken::default();
+        let (stripped, retained) = {
+            let engine = KagariEngine::default();
+            let checked = engine.compile_source(SourceFile::new(URI, SOURCE)).unwrap();
+            let stripped = export(&checked, CompactArtifactOptions::default()).unwrap();
+            let retained = export(
+                &checked,
+                CompactArtifactOptions {
+                    retain_source: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            (
+                stripped.to_bytes(&cancel).unwrap(),
+                retained.to_bytes(&cancel).unwrap(),
+            )
+        };
+        assert_eq!(&stripped[..4], b"KBCE");
+        assert_eq!(&stripped[12..18], b"KBC2\x02\x00");
+        let artifact = CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
+        assert!(artifact.source_package().is_none());
+        let program = artifact.program().program();
+        let root = &program.modules[program.root.index()];
+        let entry = program.exports.entry.as_ref().expect("verified main entry");
+        assert_eq!(entry.module(), &root.identity);
+        assert_eq!(entry.name(), Some("main"));
+        assert_eq!(
+            program.exports.function(&root.identity, "main").as_ref(),
+            Some(entry)
+        );
+        let nested = root.identity.child("nested").unwrap();
+        let caller = program
+            .functions
+            .iter()
+            .find(|body| {
+                body.identity.module() == &nested
+                    && body.identity.declaration.name() == Some("byte_len")
+            })
+            .expect("lowered inline function");
+        let importer = program
+            .modules
+            .iter()
+            .find(|module| module.identity == nested)
+            .unwrap();
+        let mut pc = 0;
+        let import = loop {
+            let instruction =
+                decode_at(&caller.words, pc).expect("expected a verified Native call");
+            if let Operands::CallNative { import, .. } = instruction.operands {
+                break &importer.native_imports[import as usize];
+            }
+            pc = instruction.next_pc;
+        };
+        assert_eq!(import.instance.declaration.name(), Some("len"));
+        assert_eq!(
+            import.instance.declaration.module().package().as_str(),
+            "kagari-alloc"
+        );
+        assert_eq!(import.signature.result, Ty::builtin(BuiltinType::U64));
+        let body = program
+            .update_evidence
+            .bodies
+            .iter()
+            .find(|body| body.requirement.origin == caller.identity)
+            .unwrap();
+        assert!(body.requirement.calls.iter().any(|call| {
+            matches!(call, CallRequirement::Native(witness)
+                if witness.importer == nested && witness.import == *import)
+        }));
+
+        let retained = CompactArtifact::from_bytes(&retained, &cancel).unwrap();
+        let package = retained.source_package().unwrap();
+        assert_eq!(
+            package.executable_fingerprint,
+            artifact.executable_fingerprint()
+        );
+        let manifest = program.source_manifest.as_ref().unwrap();
+        assert_eq!(package.declarations, manifest.declarations);
+        let anchor = package
+            .declarations
+            .iter()
+            .find(|anchor| anchor.declaration == caller.identity.declaration)
+            .unwrap();
+        let document = &package.documents[anchor.document as usize];
+        assert_eq!(document.uri, URI);
+        assert_eq!(document.text, SOURCE);
+        assert!(document.modules.contains(&nested));
+        assert!(document.modules.contains(&root.identity));
+        let start = SOURCE.find("pub fn byte_len()").unwrap();
+        let end = start + SOURCE[start..].find('}').unwrap() + 1;
+        assert_eq!((anchor.range.start, anchor.range.end), (start, end));
+        assert_eq!(
+            retained.without_source_package().to_bytes(&cancel).unwrap(),
+            stripped
+        );
+
+        // Install from the trusted Core pair, not the application's import records.
+        let images = generate_compact(true, &cancel).unwrap();
+        let core = &images[0];
+        assert_eq!(core.stem, "core");
+        let providers = runtime_image::install((&core.bytes, &core.map), None, &cancel).unwrap();
+        providers
+            .run_units([(artifact.into_parts().0, "main")], &cancel)
+            .unwrap();
+    }
+}

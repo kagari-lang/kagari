@@ -4,7 +4,7 @@ use crate::{
     native::{
         assembly::authoring::PendingBinding,
         binding::NativeResult,
-        bundled::{Binding, Target},
+        bundled::{Binding, CompactBinding, Target},
         catalog::{DeclarationCatalog, source::check_cancel},
     },
 };
@@ -112,21 +112,68 @@ pub(super) fn conflict(message: impl Display) -> RuntimeError {
     RuntimeError::metadata_conflict(format!("bundled provider image: {message}"))
 }
 
+pub(super) struct SelectedBinding {
+    pub(super) target: Target,
+    pub(super) declaration: NativeDeclaration,
+    pub(super) pending: PendingBinding,
+    pub(super) compact: Option<CompactBinding>,
+}
+
 impl ImageMap {
     pub(super) fn omit(&mut self, owner: &ModuleIdentity) {
         self.providers.remove(owner);
         self.bindings.retain(|(module, _), _| module != owner);
     }
 
+    // An omitted optional owner grants no adapter authority, but the map must
+    // still correspond exactly to that owner's declarations in the image.
+    pub(super) fn omit_checked(
+        &mut self,
+        owner: &ModuleIdentity,
+        targets: &mut BTreeMap<DefinitionId, NativeDeclaration>,
+        cancel: &CancellationToken,
+    ) -> NativeResult<()> {
+        for ((module, _), id) in &self.bindings {
+            check_cancel(cancel)?;
+            if module == owner && targets.remove(id).is_none() {
+                return Err(conflict(format_args!(
+                    "missing or repeated omitted Native target {id:?}"
+                )));
+            }
+        }
+        if targets.keys().any(|id| id.module() == owner) {
+            return Err(conflict(format_args!(
+                "unmatched omitted Native targets for {owner}"
+            )));
+        }
+        self.omit(owner);
+        Ok(())
+    }
+
     pub(super) fn select(
+        self,
+        adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
+        targets: BTreeMap<DefinitionId, NativeDeclaration>,
+        catalog: &DeclarationCatalog,
+        cancel: &CancellationToken,
+    ) -> NativeResult<Vec<(NativeDeclaration, PendingBinding)>> {
+        Ok(self
+            .authorize(adapters, targets, catalog, cancel)?
+            .into_iter()
+            .map(|selected| (selected.declaration, selected.pending))
+            .collect())
+    }
+
+    pub(super) fn authorize(
         mut self,
         adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
         mut targets: BTreeMap<DefinitionId, NativeDeclaration>,
         catalog: &DeclarationCatalog,
         cancel: &CancellationToken,
-    ) -> NativeResult<Vec<(NativeDeclaration, PendingBinding)>> {
+    ) -> NativeResult<Vec<SelectedBinding>> {
         let mut bindings = Vec::new();
         for (owner, adapters) in adapters {
+            check_cancel(cancel)?;
             if !self.providers.contains(&owner) {
                 return Err(conflict(format!("missing provider owner {owner}")));
             }
@@ -135,6 +182,7 @@ impl ImageMap {
                 pending,
                 requirements,
                 host_policy,
+                compact,
             } in adapters
             {
                 check_cancel(cancel)?;
@@ -159,7 +207,12 @@ impl ImageMap {
                         "callable requirements mismatch for {path:?}"
                     )));
                 }
-                bindings.push((declaration, pending));
+                bindings.push(SelectedBinding {
+                    target: key.1,
+                    declaration,
+                    pending,
+                    compact,
+                });
             }
         }
         if !(self.bindings.is_empty() && targets.is_empty()) {

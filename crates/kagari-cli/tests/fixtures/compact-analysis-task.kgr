@@ -1,0 +1,9 @@
+use core::future::Future;
+
+use core::result::Result;
+
+use core::task::{SpawnError, Task, TaskScope};
+
+pub fn admit(scope: TaskScope, future: Future<i32>) -> Result<Task<i32>, SpawnError> {
+    scope.spawn(future)
+}

@@ -16,8 +16,9 @@ use super::{
 use crate::compact::{
     catalog::interfaces as interface_catalog,
     program::{CompactFunction, SlotBank, SlotType},
-    word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, Operands, ResultSlot},
+    word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot},
 };
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::exec_types::GeneratedEntry;
 use kagari_types::{
     scalar::BuiltinType,
@@ -53,6 +54,12 @@ pub(super) fn verify_function<'a>(
     let (refs, scalars) = entry.map_or((0, 0), ClosureEntry::capture_counts);
     let params = layout.verify_banks([refs, scalars], budget)?;
     let owner = product.module_index(function.identity.module())?;
+    // A verified default placement supplies local tables, but the inherited
+    // method and its generated children retain the authored lexical scope.
+    let accessor = product
+        .graph()
+        .authored_source(&function.identity)
+        .map_or(function.identity.module(), DefinitionId::module);
     let mut origins = Origins::new(product, function);
     let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
     let (decoded, starts) = scan(function, entry_pc, budget)?;
@@ -70,15 +77,17 @@ pub(super) fn verify_function<'a>(
         layout,
         entry,
         owner,
+        accessor,
         types: HashMap::new(),
         starts: &starts,
     };
     let mut steps = Vec::with_capacity(decoded.len());
     let mut used_calls = vec![false; function.interface_calls.len()];
     let mut watch = 0;
-    for instruction in &decoded {
+    for (index, instruction) in decoded.iter().enumerate() {
         budget.work(1)?;
-        let (mut step, origin_required) = checker.instruction(instruction, budget)?;
+        let next = decoded.get(index + 1).map(|op| op.opcode);
+        let (mut step, origin_required) = checker.instruction(instruction, next, budget)?;
         if let Operands::CallInterface { contract, .. } = instruction.operands {
             used_calls[contract as usize] = true;
         }
@@ -219,6 +228,7 @@ struct Checker<'a, 'b> {
     layout: Layout<'a>,
     entry: Option<&'a ClosureEntry>,
     owner: usize,
+    accessor: &'a ModuleIdentity,
     types: HashMap<SlotType, u32>,
     starts: &'b Starts,
 }
@@ -273,17 +283,30 @@ impl Checker<'_, '_> {
 }
 
 impl Layout<'_> {
-    fn result_slot(
+    fn guarded_result_slot(
         self,
         ty: &Ty,
         slot: ResultSlot,
+        next: Option<Opcode>,
         mismatch: &'static str,
     ) -> Result<Option<u32>, VerifyError> {
+        if is_never(ty) {
+            // No destination is not a Unit value. Only an impossible success
+            // reaches the physical continuation; failures propagate normally.
+            require(
+                slot == ResultSlot::Unit,
+                "Never operation has a destination",
+            )?;
+            require(
+                next == Some(Opcode::Trap),
+                "Never operation lacks its trap continuation",
+            )?;
+            return Ok(None);
+        }
         if is_unit(ty) {
             require(slot == ResultSlot::Unit, mismatch)?;
             return Ok(None);
         }
-        require(!is_never(ty), "Never instruction result is unsupported")?;
         let (bank, reg) = match slot {
             ResultSlot::Unit => return Err(VerifyError::InvalidProduct(mismatch)),
             ResultSlot::Ref(reg) => (SlotBank::Ref, reg),

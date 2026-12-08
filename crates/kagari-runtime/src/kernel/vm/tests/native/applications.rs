@@ -34,7 +34,6 @@ use super::{compile_with, declaration, function, native_import, param};
 const URI: &str = "compact-kernel-native-applications.kgr";
 const SOURCE: &str =
     include_str!("../../../../../tests/fixtures/compact-kernel-native-applications.kgr");
-const METER_TAG: u16 = 1;
 
 fn owner() -> ModuleIdentity {
     SourceFile::new(URI, "").module_identity().clone()
@@ -112,7 +111,7 @@ impl NativeFn for NewMeter {
     type Output = ManagedOutput<Meter>;
 
     fn call(cx: &mut NativeCtx<'_, '_>, (value,): Self::Args) -> Result<Self::Output, NativeFault> {
-        cx.alloc_payload(METER_TAG, Meter(value))
+        cx.alloc_payload(Meter(value))
     }
 }
 
@@ -126,7 +125,7 @@ impl NativeFn for Add {
         cx: &mut NativeCtx<'call, '_>,
         (meter, value): (NativeRef<'call, Managed<Meter>>, i32),
     ) -> Result<i32, NativeFault> {
-        let meter = cx.borrow_mut(&meter, METER_TAG)?;
+        let meter = cx.borrow_mut(&meter)?;
         meter.0 = meter.0.checked_add(value).ok_or(Fault::Overflow)?;
         Ok(meter.0)
     }
@@ -142,7 +141,7 @@ impl NativeFn for MeterStep {
         cx: &mut NativeCtx<'call, '_>,
         (meter,): (NativeRef<'call, Managed<Meter>>,),
     ) -> Result<i32, NativeFault> {
-        Ok(cx.borrow_mut(&meter, METER_TAG)?.0 + 100)
+        Ok(cx.borrow_mut(&meter)?.0 + 100)
     }
 }
 
@@ -239,6 +238,9 @@ fn bindings(provider: &ExecutableModule, with_step: bool) -> Bindings {
             .clone()
     };
     let mut bindings = NativeBindings::default();
+    bindings
+        .bind_storage::<Meter>(&provider.native_storage[0])
+        .unwrap();
     let apply = authorized("apply");
     bindings.bind::<Apply<Input>>(apply.clone()).unwrap();
     bindings.bind::<Apply<Meter>>(apply).unwrap();

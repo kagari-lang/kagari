@@ -128,6 +128,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
         let dst = repeat.lanes.a();
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            tasks: None,
             image: &image,
             scratch: &mut scratch,
             heap: &mut vm.heap,
@@ -185,6 +186,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
         };
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            tasks: None,
             image: &image,
             scratch: &mut scratch,
             heap: &mut vm.heap,

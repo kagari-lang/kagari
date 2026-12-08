@@ -1,5 +1,7 @@
 //! Authored standard library documents and their separately selected Rust implementations.
-use crate::{collections, io::OutputBindings, math, namespaces};
+#[cfg(any(feature = "authored-source", test))]
+use crate::io::OutputBindings;
+use crate::{collections, math, namespaces};
 use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::native::bundled::Binding;
 
@@ -48,17 +50,6 @@ pub fn modules() -> Vec<Module> {
     modules
 }
 
-pub(crate) fn output_bindings(bindings: OutputBindings) -> Vec<Binding> {
-    bindings
-        .into_iter()
-        .map(|(name, policy, pending)| {
-            let mut binding = Binding::function(name, pending);
-            binding.host_policy = Some(policy);
-            binding
-        })
-        .collect()
-}
-
 /// Attach the optional I/O declarations to their separately supplied sink bindings.
 #[cfg(any(feature = "authored-source", test))]
 pub fn output(bindings: OutputBindings) -> Module {
@@ -66,6 +57,6 @@ pub fn output(bindings: OutputBindings) -> Module {
     Module {
         identity: package.identity(module).expect("bundled module path fits"),
         text: module.text,
-        bindings: output_bindings(bindings),
+        bindings: Vec::from(bindings),
     }
 }

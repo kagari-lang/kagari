@@ -36,6 +36,10 @@ pub(super) struct RetainedDemands {
 }
 
 impl RetainedDemands {
+    pub(super) fn for_lowering(&self) -> (&DemandEnvelope, &[NamedDeclaration]) {
+        (&self.envelope, &self.headers)
+    }
+
     pub(super) fn import(
         &self,
         correspondence: &mut DeclarationCorrespondence,

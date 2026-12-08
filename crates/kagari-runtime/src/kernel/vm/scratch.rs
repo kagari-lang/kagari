@@ -314,6 +314,7 @@ mod tests {
         let limits = Limits {
             frames: 3,
             bytes: stack_bytes(3, 7, 3, 2).unwrap(),
+            ..Limits::default()
         };
         let mut loan = Loan::take_chain(limits.bytes, banks, 3, 2);
         let scratch = loan.scratch();

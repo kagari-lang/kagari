@@ -1,0 +1,16 @@
+use alloc::string::String;
+
+native fn record(text: String);
+
+pub fn watched() {
+    record("started");
+    record("after timeout");
+}
+
+pub async fn watched_task() {
+    watched();
+}
+
+pub async fn healthy() -> i32 {
+    42
+}

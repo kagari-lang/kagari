@@ -1,8 +1,7 @@
 # Deliberate structural exceptions only; no grandfathered findings.
 # See docs/structure-checks.md for the schema and evidence requirements.
 # Add [[exceptions]] tables when a specific design is justified in review.
-# Re-export whitelist: empty. No file location is implicitly approved.
-# Each future reexport-whitelist entry must name one exact declaration.
+# No file location is implicitly approved. Each re-export entry names an exact declaration.
 
 [[exceptions]]
 path = "crates/kagari-runtime/src/module/execution/instruction.rs"
@@ -24,6 +23,20 @@ rule = "effective-loc"
 max_loc = 2980
 reason = "One scalar dispatch loop preserves direct specialized arms and common PC/error publication."
 evidence = "docs/architecture/runtime/scalar-execution.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ host::{HostError, HostType}, kernel::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{ AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update, }, runtime::{ Outcome, Runtime, ScalarCompletion, StringCompletion, Task, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, bundled::CompactProviders, code::{LinkError, aot::AotAdmissionError}, heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace}, host::{HostFault, HostFieldBinding, HostSchema}, native::binding::{ Managed, ManagedOutput, MutableReceiver, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, SharedReceiver, storage::NativeStorageFault, }, scalar::Scalar, vm::{ ExecutionError, Limits, Location, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, }, native::{ managed::{ManagedType, NativeTarget}, payload::data::NativeData, }, };"
+reason = "RE03 embedders share the canonical actor, publication proofs and sealed Host/Native installation. Public integration tests exercise branded callbacks, edge-free managed storage and detached String completion without exposing raw bank coordinates, heap slots, or registries."
+evidence = "docs/backend-implementation-plan.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/native/bundled.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::kernel::bundled::{CompactBinding, CompactProviders};"
+reason = "Std registers the same output sink on both paths and the offline SDK proves source-free Compact execution without exposing the kernel or introducing a second Engine. Retire the probe on RE03 cutover."
+evidence = "docs/backend-implementation-plan.md"
 
 [[exceptions]]
 path = "crates/kagari/src/program.rs"
@@ -59,3 +72,17 @@ rule = "reexport-whitelist"
 declaration = "pub use views::{DiagnosticView, ModuleView, ProjectView};"
 reason = "The semantic database facade exposes the canonical project, module and diagnostics-only views to callers without exposing their storage module."
 evidence = "docs/architecture/hir.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::kernel::vm::debug::{ DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue, };"
+reason = "The source-free Compact facade observation test uses canonical debugger targets, exact sites, steps and owned Watch results without exposing the scheduler or heap."
+evidence = "docs/backend-implementation-plan.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::kernel::{ api::{ program::{StructBindError, StructFunc}, runtime::reflection::{IndexedRoot, ReflectedRoot, StructRoot}, }, code::reflection::{FunctionMetadata, TypeMetadata, TypeMetadataError}, vm::aggregate::ReflectionAccessError, };"
+reason = "The Compact facade uses the same verified declaration queries and rooted reflection types for general embedding and Watch; no parallel value or layout authority is exposed."
+evidence = "docs/backend-implementation-plan.md"

@@ -1,0 +1,32 @@
+use alloc::string::String;
+
+pub struct Collections {
+    pub val numbers: [i32],
+    pub val labels: [String],
+    pub var pair: (String, i32, String, bool),
+    val hidden: [i32],
+}
+
+pub fn fresh_with(left: String) -> Collections {
+    Collections {
+        numbers: [10, 20], labels: ["initial"], pair: (left, 9, "right", true), hidden: [7],
+    }
+}
+
+pub fn fresh() -> Collections {
+    fresh_with("left")
+}
+
+static val SAVED: Collections = fresh();
+
+pub fn saved() -> Collections {
+    SAVED
+}
+
+pub fn number() -> i32 {
+    SAVED.numbers[1]
+}
+
+pub fn label() -> String {
+    SAVED.labels[0]
+}

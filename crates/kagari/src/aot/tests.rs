@@ -79,7 +79,7 @@ fn compile(engine: &KagariEngine, source: &str, entry: ProgramEntry<'_>) -> AotB
     .unwrap()
 }
 
-fn link(object: &Path, image: &Path, symbol: &str) -> Result<(), AotError> {
+pub(super) fn link(object: &Path, image: &Path, symbol: &str) -> Result<(), AotError> {
     let linker = env::var_os("KAGARI_AOT_LINKER").unwrap_or_else(|| "lld-link".into());
     let result = Command::new(linker)
         .args([

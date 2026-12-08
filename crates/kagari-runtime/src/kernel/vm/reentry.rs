@@ -11,7 +11,7 @@ use crate::kernel::{
 };
 
 use super::{
-    Argument, Execution, ExecutionError, Fault, FaultOrigin, Value,
+    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Value,
     statics::{abandoned_initializer, initializer_failure},
 };
 
@@ -30,13 +30,13 @@ impl Execution<'_> {
         // SAFETY: the exact function-typed Native argument is still rooted in
         // the outer outgoing bank. No bank or heap borrow spans the callback.
         let target = unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
-        self.reenter_target(target, Some(receiver), arguments)
+        self.reenter_target(target, Some(receiver), EntryArguments::Ingress(arguments))
     }
 
     pub(super) fn reenter_named(
         &mut self,
         slot: FunctionRef,
-        arguments: &[Argument<'_>],
+        arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         self.reenter_target(Callable::Named(slot), None, arguments)
@@ -45,7 +45,7 @@ impl Execution<'_> {
     pub(super) fn reenter_exact(
         &mut self,
         body: BodyIndex,
-        arguments: &[Argument<'_>],
+        arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         let lease = self.image.code.clone();
@@ -64,7 +64,7 @@ impl Execution<'_> {
         &mut self,
         target: Callable,
         receiver: Option<GcSlot>,
-        arguments: &[Argument<'_>],
+        arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
         let mut suffix = Reentry::new(self)?;
         let execution = &mut suffix.execution;
@@ -90,10 +90,11 @@ impl Execution<'_> {
             let location = (execution.scratch.frames.len() > suffix.frames)
                 .then(|| execution.location(origin))
                 .flatten();
+            let error = ExecutionError::at(fault, location);
             execution.fail_initializers_from(suffix.frames, || {
-                initializer_failure(&fault, location.clone())
+                initializer_failure(&error.fault, error.location.clone())
             });
-            ExecutionError { fault, location }
+            error
         })
     }
 }

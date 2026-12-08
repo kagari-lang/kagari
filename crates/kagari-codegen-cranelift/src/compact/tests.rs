@@ -1,15 +1,23 @@
 mod metadata;
 
-use super::compile;
-use crate::{CraneliftBackend, tests::mir_with_options};
+use super::{CompactJitEntry, CompactScalarEmitter};
+use crate::{CraneliftBackend, internal_error, tests::mir_with_options};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
-    native::{OverflowStatusError, validate},
-    program::{CompactProgram, Origin},
-    verify::VerifiedCompactProgram,
-    wire,
-    word::{DecodedInstruction, Opcode, decode_at, encode},
+use kagari_bytecode::{
+    compact::{
+        native::{
+            OverflowStatusError,
+            scalar::{self, ScalarSink},
+            validate,
+        },
+        program::{CompactProgram, Origin},
+        verify::VerifiedCompactProgram,
+        wire,
+        word::{DecodedInstruction, Opcode, decode_at, encode},
+    },
+    program::ModuleRef,
 };
+use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_compiler::{
     bytecode::{compact_emit::emit_with_level, lower_program_to_bytecode},
     source::lower::instances::MirLoweringOptions,
@@ -24,14 +32,14 @@ use kagari_exec::{
         },
     },
     ids::FunctionRef,
-    native::NativeCompilationProduct,
+    native::ExecutableFunctionArtifact,
 };
 use kagari_mir::{
     passes::{OptLevel, PassOptions},
     program::VerifiedMirProgram,
 };
 use kagari_runtime::{
-    Runtime, RuntimeConfig,
+    Runtime, RuntimeConfig, compact_aot,
     error::{RuntimeError, RuntimeErrorKind},
     module::{VerifiedProgram, entry::ProgramEntry},
     session::ExecutionOptions,
@@ -153,29 +161,70 @@ unsafe extern "C" fn poll(context: *const c_void, pc: u64) -> i32 {
     status
 }
 
-fn run(
+fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
+    sink: &mut CompactScalarEmitter<'_, '_>,
+) -> Result<(usize, Option<u32>), BackendCompileError> {
+    scalar::project(
+        program,
+        id,
+        &CancellationToken::default(),
+        sink,
+        &ScalarSink {
+            slot: CompactScalarEmitter::slot,
+            poll: CompactScalarEmitter::poll,
+            constant: CompactScalarEmitter::constant,
+            copy: CompactScalarEmitter::copy,
+            binary: CompactScalarEmitter::binary_i32,
+            reject: |error| BackendCompileError::unsupported(error.to_string()),
+        },
+    )
+}
+
+type JitEntry = CompactJitEntry<VerifiedCompactProgram, ModuleRef>;
+
+fn admit(
+    program: &VerifiedCompactProgram,
+    artifact: &ExecutableFunctionArtifact,
+) -> Result<ModuleRef, BackendCompileError> {
+    let id = artifact.function;
+    validate(program, id, artifact, &CancellationToken::default())
+        .map_err(|error| internal_error(error.to_string()))?;
+    let identity = &program.function(id).expect("validated function").identity;
+    if !identity.arguments.is_empty()
+        || identity.generated.is_some()
+        || identity.named_declaration().is_none()
+    {
+        return Err(BackendCompileError::unsupported("not a closed named body"));
+    }
+    Ok(program.owner_module(id).expect("verified function owner"))
+}
+
+fn compile(
+    backend: &CraneliftBackend,
+    program: VerifiedCompactProgram,
+    id: FunctionRef,
+) -> Result<JitEntry, BackendCompileError> {
+    // SAFETY: both callbacks use the independent verifier's facts for this exact body.
+    unsafe { backend.compile_compact_entry(program, id, project, admit) }
+}
+
+fn run(
+    program: VerifiedCompactProgram,
+    id: FunctionRef,
     cancel: Cancel,
-) -> (NativeCompilationProduct, i32, JitValue, Vec<u64>) {
-    let product = {
+) -> (JitEntry, i32, JitValue, Vec<u64>) {
+    let entry = {
         let backend = CraneliftBackend::for_host().unwrap();
         compile(&backend, program, id).unwrap()
     };
-    let metadata = validate(
-        program,
-        id,
-        &product.artifact,
-        &CancellationToken::default(),
-    )
-    .unwrap();
-    let (status, result, pcs) = invoke(&product, cancel);
-    metadata.overflow_origin(status).unwrap();
-    (product, status, result, pcs)
+    let (status, result, pcs) = invoke(&entry, cancel);
+    (entry, status, result, pcs)
 }
 
-fn invoke(product: &NativeCompilationProduct, when: Cancel) -> (i32, JitValue, Vec<u64>) {
-    let ExecutableEntryPoint::Native { address, .. } = &product.artifact.code.entry else {
+fn invoke(entry: &JitEntry, when: Cancel) -> (i32, JitValue, Vec<u64>) {
+    let ExecutableEntryPoint::Native { address, .. } = &entry.native().artifact.code.entry else {
         panic!("compact lift must execute finalized native code");
     };
     assert_ne!(*address, 0);
@@ -218,15 +267,15 @@ fn compact_native_polls_before_publishing_scalar_result(
     let (program, id) = round_trip(emit_source(source));
     let return_pc = word_pc(program.instructions(id).unwrap(), Opcode::ReturnScalar);
     let expected_polls = [body_polls, &[return_pc]].concat();
-    let (product, status, result, pcs) = run(&program, id, Cancel::At(return_pc));
+    let (entry, status, result, pcs) = run(program, id, Cancel::At(return_pc));
     assert_eq!(status, JIT_STATUS_CANCELLED);
     assert_eq!(result, UNWRITTEN);
     assert_eq!(pcs, expected_polls);
-    let safepoint = product.artifact.safepoints.last().unwrap();
+    let safepoint = entry.native().artifact.safepoints.last().unwrap();
     assert_eq!(safepoint.instruction_offset as u64, return_pc);
-    assert_source_origin(&program, id, return_pc, source, source.trim_end());
+    assert_source_origin(entry.program(), id, return_pc, source, source.trim_end());
 
-    let (status, result, pcs) = invoke(&product, Cancel::Never);
+    let (status, result, pcs) = invoke(&entry, Cancel::Never);
     assert_eq!(status, JIT_STATUS_OK);
     assert_eq!(result, expected);
     assert_eq!(pcs, expected_polls);
@@ -276,24 +325,25 @@ fn compact_native_overflow_reports_word_pc_and_source_span() {
             .any(|instruction| instruction.opcode == Opcode::SubI32)
     );
 
-    let (product, status, result, pcs) = run(&program, id, Cancel::After(0));
+    let (entry, status, result, pcs) = run(program, id, Cancel::After(0));
+    let artifact = &entry.native().artifact;
     assert_eq!(overflow_word_pc(status), Some(4));
     assert_eq!(result, UNWRITTEN);
     assert_eq!(pcs, [0], "overflow must bypass the arithmetic poll");
-    let [_, add_poll, _, _] = product.artifact.safepoints.as_slice() else {
+    let [_, add_poll, _, _] = artifact.safepoints.as_slice() else {
         panic!("expected entry, both arithmetic safepoints, and return");
     };
     assert_eq!(add_poll.instruction_offset, 4);
-    let trap = &product.artifact.code.traps[0];
+    let trap = &artifact.code.traps[0];
     assert_eq!(trap.instruction_offset, 4);
-    assert_source_origin(&program, id, 4, OVERFLOW, "2147483647 + 1");
+    assert_source_origin(entry.program(), id, 4, OVERFLOW, "2147483647 + 1");
 
     let cancellation = CancellationToken::default();
     cancellation.cancel();
     let vm_fault = run_vm_i32(&mir, cancellation).unwrap_err();
     assert_eq!(vm_fault.kind(), RuntimeErrorKind::Cancelled);
     assert_eq!(
-        invoke(&product, Cancel::AlreadyPending),
+        invoke(&entry, Cancel::AlreadyPending),
         (JIT_STATUS_CANCELLED, UNWRITTEN, vec![0]),
         "the prior poll still wins when cancellation is already pending"
     );
@@ -307,18 +357,13 @@ fn compact_native_returns_the_later_overflow_site_without_polling_it() {
     let [first, later] = add_sites(&program, id);
     assert_eq!(first, 4);
     let backend = CraneliftBackend::for_host().unwrap();
-    let product = compile(&backend, &program, id).unwrap();
-    let metadata = validate(
-        &program,
-        id,
-        &product.artifact,
-        &CancellationToken::default(),
-    )
-    .unwrap();
+    let entry = compile(&backend, program, id).unwrap();
+    let cancel = CancellationToken::default();
+    let metadata = validate(entry.program(), id, &entry.native().artifact, &cancel).unwrap();
 
     // The first add succeeds and polls. Cancellation requested immediately
     // afterward must not hide the later overflow or replace its origin.
-    let (status, result, polls) = invoke(&product, Cancel::After(first as u64));
+    let (status, result, polls) = invoke(&entry, Cancel::After(first as u64));
     assert_eq!(result, UNWRITTEN);
     assert_eq!(polls, [0, first as u64]);
     let site = metadata
@@ -350,6 +395,16 @@ fn compact_native_returns_the_later_overflow_site_without_polling_it() {
         metadata.overflow_origin(JIT_STATUS_CANCELLED).unwrap(),
         None
     );
+
+    drop(backend);
+    let (program, owner, native) = entry.into_parts();
+    // SAFETY: the JIT handle retains the finalized code and its checked metadata
+    // with the exact seal used to compile it. The bridge consumes those parts.
+    let error = unsafe { compact_aot::run_trusted(program, owner, native, &cancel) }.unwrap_err();
+    assert_eq!(
+        error,
+        format!("integer overflow at Compact word PC {later}")
+    );
 }
 
 fn add_sites(program: &VerifiedCompactProgram, id: FunctionRef) -> [usize; 2] {
@@ -376,14 +431,14 @@ fn compact_native_i32_immediates_preserve_values() {
         let code = program.instructions(id).unwrap();
         let expected_polls =
             [Opcode::Poll, add, sub, mul, Opcode::ReturnScalar].map(|opcode| word_pc(code, opcode));
-        let (product, status, result, pcs) = run(&program, id, Cancel::Never);
+        let (entry, status, result, pcs) = run(program, id, Cancel::Never);
         assert_eq!(status, JIT_STATUS_OK);
         assert_eq!(result, JitValue::i32(vm_value));
         assert_eq!(pcs, expected_polls);
 
         let [entry_pc, add_pc, ..] = expected_polls;
         assert_eq!(
-            invoke(&product, Cancel::After(entry_pc)),
+            invoke(&entry, Cancel::After(entry_pc)),
             (JIT_STATUS_CANCELLED, UNWRITTEN, vec![entry_pc, add_pc]),
             "successful arithmetic still reaches its own safepoint"
         );
@@ -409,17 +464,17 @@ fn compact_native_i32_immediates_preserve_overflow_and_cancellation(
     for ((program, id), opcode) in emit_pair(&mir).into_iter().zip(opcodes) {
         let code = program.instructions(id).unwrap();
         let [entry_pc, operation_pc] = [Opcode::Poll, opcode].map(|op| word_pc(code, op));
-        let (product, status, result, pcs) = run(&program, id, Cancel::Never);
+        let (entry, status, result, pcs) = run(program, id, Cancel::Never);
         assert_eq!(overflow_word_pc(status), Some(operation_pc as usize));
         assert_eq!(result, UNWRITTEN);
         assert_eq!(pcs, [entry_pc]);
-        let trap = &product.artifact.code.traps[0];
+        let trap = &entry.native().artifact.code.traps[0];
         assert_eq!(trap.instruction_offset as u64, operation_pc);
         assert_eq!(trap.reason, "integer overflow");
-        assert_source_origin(&program, id, operation_pc, source, expression);
+        assert_source_origin(entry.program(), id, operation_pc, source, expression);
 
         assert_eq!(
-            invoke(&product, Cancel::After(entry_pc)),
+            invoke(&entry, Cancel::After(entry_pc)),
             (status, UNWRITTEN, vec![entry_pc])
         );
     }
@@ -462,7 +517,19 @@ fn assert_source_origin(
 fn compact_native_rejects_narrow_integer_despite_its_legacy_carrier() {
     let (program, id) = round_trip(emit_source(NARROW));
     let backend = CraneliftBackend::for_host().unwrap();
-    let error = compile(&backend, &program, id).unwrap_err();
+    let mut admitted = false;
+    // SAFETY: both callbacks use the independent verifier's facts for this exact body.
+    let error = unsafe {
+        backend.compile_compact_entry(program, id, project, |program, artifact| {
+            admitted = true;
+            admit(program, artifact)
+        })
+    }
+    .unwrap_err();
     assert!(error.is_unsupported());
     assert!(error.diagnostics[0].message.contains("i16"), "{error:?}");
+    assert!(
+        !admitted,
+        "ineligible input reached native descriptor admission"
+    );
 }

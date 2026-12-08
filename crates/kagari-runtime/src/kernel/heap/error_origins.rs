@@ -8,15 +8,16 @@ use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use super::{GcError, GcSlot};
 
-/// Diagnostic snapshot only: no heap roots, instructions, or execution image.
+/// Bounded constructor trace, with no heap roots or retained execution image.
 #[derive(Debug)]
-pub(in crate::kernel) struct ErrorTrace {
+pub struct ErrorTrace {
     pub(in crate::kernel) frames: Box<[ErrorFrame]>,
     pub(in crate::kernel) omitted_frames: usize,
 }
 
+/// A frame captured at a reporting `Err` constructor, innermost first.
 #[derive(Debug)]
-pub(in crate::kernel) struct ErrorFrame {
+pub struct ErrorFrame {
     pub(in crate::kernel) image_id: u64,
     pub(in crate::kernel) epoch: u64,
     pub(in crate::kernel) function: Arc<ConcreteFunctionIdentity>,
@@ -25,8 +26,9 @@ pub(in crate::kernel) struct ErrorFrame {
     pub(in crate::kernel) source: Option<ErrorSource>,
 }
 
+/// An optional source anchor with a bounded URI and a UTF-8 byte span.
 #[derive(Debug, Clone)]
-pub(in crate::kernel) struct ErrorSource {
+pub struct ErrorSource {
     pub(in crate::kernel) uri: Box<str>,
     pub(in crate::kernel) fingerprint: u64,
     pub(in crate::kernel) span: Range<u32>,

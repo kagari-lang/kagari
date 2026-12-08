@@ -103,12 +103,9 @@ fn compile(cancel: &CancellationToken) -> CompactProgram {
         host_fields: vec![],
     };
     let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&owner, &provider)],
-        cancel,
-    )
-    .unwrap();
+    let input =
+        CheckedCompilation::from_exact_provider_evidence(&checked, [(&owner, &provider)], cancel)
+            .unwrap();
     let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     emit(&mir, cancel).unwrap()
 }

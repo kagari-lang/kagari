@@ -39,7 +39,7 @@ impl Lowering<'_, '_> {
         let dst = self.slots.value(dst);
         let receiver = self.slots.value(value);
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
-            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Struct(_) | TyKind::Host(_) | TyKind::NativeObject(_)))
+            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Struct(_) | TyKind::Host(_) | TyKind::NativeObject(_) | TyKind::Trait(_)))
         {
             return Err(self.unsupported(span, "compact interface receiver or result"));
         }
@@ -100,7 +100,7 @@ impl Lowering<'_, '_> {
         if receiver.bank != SlotBank::Ref
             || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
             || !signature.has_receiver
-            || signature.result.is_never()
+            || (signature.result.is_never() && dst.is_some())
             || params.len() != args.len()
         {
             return Err(self.unsupported(span, "compact interface call signature"));
@@ -110,7 +110,7 @@ impl Lowering<'_, '_> {
             return Err(self.unsupported(span, "compact interface call result type"));
         }
         let unit = signature.result == Ty::builtin(BuiltinType::Unit);
-        let result = if unit {
+        let result = if unit || signature.result.is_never() {
             ResultSlot::Unit
         } else {
             let dst =

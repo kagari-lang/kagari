@@ -1,0 +1,58 @@
+use core::future::Future;
+
+use core::option::{Option, Some, None};
+
+use core::task::Task;
+
+pub fn input(value: i32) -> [i32] {
+    [value]
+}
+
+pub fn read_first(values: [i32]) -> i32 {
+    values[0]
+}
+
+pub async fn produce(gate: Future<i32>, value: [i32]) -> [i32] {
+    value[0] = gate.await;
+    value
+}
+
+pub async fn observe(task: Task<[i32]>, flag: [i32]) -> [i32] {
+    val value = task.await;
+    flag[0] = value[0];
+    value
+}
+
+pub async fn trap_after(gate: Future<i32>) -> i32 {
+    2147483647 + gate.await
+}
+
+pub async fn observe_scalar(task: Task<i32>) -> i32 {
+    task.await + 1
+}
+
+pub struct Link {
+    var next: Option<Task<i32>>
+}
+
+pub fn link() -> Link {
+    Link { next: None }
+}
+
+pub fn attach(link: Link, task: Task<i32>) {
+    link.next = Some(task);
+}
+
+pub async fn follow(link: Link) -> i32 {
+    match link.next {
+        Some(task) => task.await,
+        None => 20,
+    }
+}
+
+pub async fn unit() {}
+
+pub async fn observe_unit(task: Task<()>) -> i32 {
+    task.await;
+    7
+}

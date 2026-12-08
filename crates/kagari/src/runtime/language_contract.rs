@@ -395,13 +395,13 @@ fn run(
     let cancel_call = case.cancel_call;
     let cancellation = CancellationToken::default();
     let cancel = cancellation.clone();
-    let output = io::bindings(move |cx, message, suffix| {
-        let message = cx
-            .read_string(message, str::to_owned)
-            .map_err(|error| HostError::new(error.to_string()))?;
+    let output = io::bindings(move |message, suffix| {
         let mut state = capture.lock().unwrap();
         let appended = format!("{message}{suffix}");
-        state.calls.push(HostCall::Write { message, suffix });
+        state.calls.push(HostCall::Write {
+            message: message.to_owned(),
+            suffix,
+        });
         if reject_call == Some(state.calls.len()) {
             return Err(HostError::new("test host rejected append"));
         }

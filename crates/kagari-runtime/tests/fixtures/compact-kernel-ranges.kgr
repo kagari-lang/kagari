@@ -1,7 +1,15 @@
-use core::ops::{Bound, Range, RangeBounds};
+use core::ops::{Add, Bound, Range, RangeBounds};
 
 fn signed_range(start: i8, end: i16) -> Range<i8> {
     start..(end as i8)
+}
+
+fn advance<T: Add<T, Output = T>>(end: T, step: T) -> T {
+    end + step
+}
+
+pub fn stepped_end(end: i8, step: i8) -> bool {
+    excluded(upper(0i8..advance(end, step)), 127i8)
 }
 
 fn lower<R: RangeBounds<i8>>(range: R) -> Bound<i8> {

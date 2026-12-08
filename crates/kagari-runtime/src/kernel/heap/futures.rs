@@ -1,8 +1,11 @@
 use std::{collections::HashMap, sync::Arc};
 
+use kagari_bytecode::compact::program::SlotBank;
+
 use crate::kernel::{
     code::{BodyIndex, CodeLease},
-    task::PendingFuture,
+    task::{PendingFuture, pair::PairPlan, scope::ScopeCapability, script::ScriptTask},
+    vm::driver::TaskOrigin,
 };
 
 use super::{GcError, GcHeap, GcSlot, ObjectLayout};
@@ -13,19 +16,25 @@ enum ScriptAdmission {
     Queued,
 }
 
-enum ColdFuture {
+enum Awaitable {
     Script {
         lease: Arc<CodeLease>,
         body: BodyIndex,
         admission: ScriptAdmission,
     },
     Pending(PendingFuture),
+    Pair {
+        plan: Arc<PairPlan>,
+        origin: TaskOrigin,
+    },
+    Task(Arc<ScriptTask>),
+    Scope(ScopeCapability),
 }
 
-/// Weak keys own cold Future metadata, never GC edges. The managed Future
-/// itself traces any inline captures.
+/// Weak keys own awaitable metadata, never GC edges. Managed tails trace
+/// cold Future captures and cached Task reference results.
 #[derive(Default)]
-pub(super) struct FutureTable(HashMap<GcSlot, ColdFuture>);
+pub(super) struct FutureTable(HashMap<GcSlot, Awaitable>);
 
 impl FutureTable {
     fn reserve(&mut self) -> Result<(), GcError> {
@@ -34,9 +43,9 @@ impl FutureTable {
             .map_err(|_| GcError::AllocationFailure)
     }
 
-    fn insert_new(&mut self, slot: GcSlot, future: ColdFuture) {
-        let previous = self.0.insert(slot, future);
-        debug_assert!(previous.is_none(), "sweep must prune a prior Future key");
+    fn insert_new(&mut self, slot: GcSlot, awaitable: Awaitable) {
+        let previous = self.0.insert(slot, awaitable);
+        debug_assert!(previous.is_none(), "sweep must prune a prior awaitable key");
     }
 
     fn script(
@@ -45,7 +54,7 @@ impl FutureTable {
         expected: ScriptAdmission,
     ) -> Option<(Arc<CodeLease>, BodyIndex)> {
         match self.0.get(&slot)? {
-            ColdFuture::Script {
+            Awaitable::Script {
                 lease,
                 body,
                 admission,
@@ -59,11 +68,108 @@ impl FutureTable {
         // SAFETY: these keys were registered live in this heap and are pruned
         // before any sweep allows their addresses to be reused.
         self.0
-            .retain(|&slot, _| unsafe { slot.0.expect("Future allocation").is_marked() });
+            .retain(|&slot, _| unsafe { slot.0.expect("awaitable allocation").is_marked() });
     }
 }
 
 impl GcHeap {
+    pub(in crate::kernel) fn alloc_task_scope(
+        &mut self,
+        scope: ScopeCapability,
+    ) -> Result<GcSlot, GcError> {
+        self.futures.reserve()?;
+        let slot = self.alloc_leaf(0, &[])?;
+        self.futures.insert_new(slot, Awaitable::Scope(scope));
+        Ok(slot)
+    }
+
+    pub(in crate::kernel) fn task_scope_capability(
+        &self,
+        slot: GcSlot,
+    ) -> Option<&ScopeCapability> {
+        match self.futures.0.get(&slot)? {
+            Awaitable::Scope(scope) => Some(scope),
+            _ => None,
+        }
+    }
+
+    /// Mint a Task with a traced slot reserved only for a reference output.
+    /// Allocation does not collect. The caller must root the new handle.
+    pub(in crate::kernel) fn alloc_script_task(
+        &mut self,
+        task: Arc<ScriptTask>,
+    ) -> Result<GcSlot, GcError> {
+        let refs = if SlotBank::for_value(&task.output) == SlotBank::Ref {
+            &[GcSlot::NULL][..]
+        } else {
+            &[][..]
+        };
+        let layout = ObjectLayout::new(refs.len(), 0)?;
+        self.futures.reserve()?;
+        // SAFETY: the only potential edge is initially null.
+        let slot = unsafe { self.allocate_tails(layout, 0, refs, &[]) }?;
+        self.futures.insert_new(slot, Awaitable::Task(task));
+        Ok(slot)
+    }
+
+    /// Look up a live Task without claiming it. Only this heap can mint its key.
+    pub(in crate::kernel) fn script_task(&self, slot: GcSlot) -> Option<&Arc<ScriptTask>> {
+        match self.futures.0.get(&slot)? {
+            Awaitable::Task(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    /// Allocate a cold pair Future. The caller retains the verified operands
+    /// through allocation and roots the new object before collecting.
+    ///
+    /// # Safety
+    /// Both inputs are live edges in this heap with the plan's exact types.
+    pub(in crate::kernel) unsafe fn alloc_pair_future(
+        &mut self,
+        plan: Arc<PairPlan>,
+        origin: TaskOrigin,
+        refs: [GcSlot; 2],
+    ) -> Result<GcSlot, GcError> {
+        let layout = ObjectLayout::future(2, 0)?;
+        self.futures.reserve()?;
+        // SAFETY: the caller owns both live inputs and this does not collect.
+        let slot = unsafe { self.allocate_tails(layout, 0, &refs, &[]) }?;
+        self.futures
+            .insert_new(slot, Awaitable::Pair { plan, origin });
+        Ok(slot)
+    }
+
+    pub(in crate::kernel) fn pair_future(
+        &self,
+        slot: GcSlot,
+    ) -> Option<(&Arc<PairPlan>, &TaskOrigin)> {
+        match self.futures.0.get(&slot)? {
+            Awaitable::Pair { plan, origin } => Some((plan, origin)),
+            _ => None,
+        }
+    }
+
+    /// Consume the outer Future without touching either operand's admission.
+    /// Its new owner must clear the capture tail after transfer or discard.
+    ///
+    /// # Safety
+    /// `slot` is a live, rooted pair in this heap.
+    pub(in crate::kernel) unsafe fn reserve_pair_future(&mut self, slot: GcSlot) {
+        assert!(matches!(
+            self.futures.0.remove(&slot),
+            Some(Awaitable::Pair { .. })
+        ));
+    }
+
+    /// # Safety
+    /// The caller owns a reserved, rooted pair; its captures must already have
+    /// another owner if still needed. No tail loans may survive the call.
+    pub(in crate::kernel) unsafe fn clear_pair_captures(&mut self, slot: GcSlot) {
+        // SAFETY: the reserved pair has a physical Future header and inline tail.
+        unsafe { slot.0.expect("pair allocation").clear_future_captures() };
+    }
+
     /// Allocate a cold script Future with inline reference and scalar captures.
     /// This does not collect. Root the returned Future before the next safepoint.
     /// The VM owns matching the two banks to the selected body before execution.
@@ -85,7 +191,7 @@ impl GcHeap {
         let slot = unsafe { self.allocate_tails(layout, 0, refs, scalars) }?;
         self.futures.insert_new(
             slot,
-            ColdFuture::Script {
+            Awaitable::Script {
                 lease,
                 body,
                 admission: ScriptAdmission::Unqueued,
@@ -105,8 +211,15 @@ impl GcHeap {
         self.futures.reserve()?;
         // SAFETY: the fresh pending Future has no traced edges or scalar data.
         let slot = unsafe { self.allocate_tails(layout, 0, &[], &[]) }?;
-        self.futures.insert_new(slot, ColdFuture::Pending(pending));
+        self.futures.insert_new(slot, Awaitable::Pending(pending));
         Ok(slot)
+    }
+
+    pub(in crate::kernel) fn pending_future(&self, slot: GcSlot) -> Option<&PendingFuture> {
+        match self.futures.0.get(&slot)? {
+            Awaitable::Pending(pending) => Some(pending),
+            _ => None,
+        }
     }
 
     /// Transfer the pending state to the scheduler once, without allocating.
@@ -119,10 +232,10 @@ impl GcHeap {
         &mut self,
         slot: GcSlot,
     ) -> Option<PendingFuture> {
-        if !matches!(self.futures.0.get(&slot), Some(ColdFuture::Pending(_))) {
+        if !matches!(self.futures.0.get(&slot), Some(Awaitable::Pending(_))) {
             return None;
         }
-        let Some(ColdFuture::Pending(pending)) = self.futures.0.remove(&slot) else {
+        let Some(Awaitable::Pending(pending)) = self.futures.0.remove(&slot) else {
             unreachable!("pending Future checked before removal");
         };
         Some(pending)
@@ -160,7 +273,7 @@ impl GcHeap {
     /// A non-null slot must refer to its original live object. The queue must
     /// keep a successfully reserved Future reachable until entry or discard.
     pub(in crate::kernel) unsafe fn reserve_script_future(&mut self, slot: GcSlot) -> bool {
-        let Some(ColdFuture::Script { admission, .. }) = self.futures.0.get_mut(&slot) else {
+        let Some(Awaitable::Script { admission, .. }) = self.futures.0.get_mut(&slot) else {
             return false;
         };
         if *admission != ScriptAdmission::Unqueued {
@@ -195,7 +308,7 @@ impl GcHeap {
     /// reservation or claim may run between lookup and this commit. A canceled
     /// queue entry may instead discard the captures without transferring them.
     pub(in crate::kernel) unsafe fn claim_script_future(&mut self, slot: GcSlot) {
-        if !matches!(self.futures.0.get(&slot), Some(ColdFuture::Script { .. })) {
+        if !matches!(self.futures.0.get(&slot), Some(Awaitable::Script { .. })) {
             return;
         }
         let (key, _) = self

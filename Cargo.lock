@@ -653,7 +653,9 @@ dependencies = [
  "kagari",
  "kagari-base",
  "kagari-bytecode",
+ "kagari-codegen",
  "kagari-codegen-cranelift",
+ "kagari-exec",
  "kagari-format",
  "kagari-lint",
  "kagari-package",
@@ -982,6 +984,7 @@ version = "0.1.0"
 dependencies = [
  "kagari",
  "kagari-base",
+ "kagari-bytecode",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",

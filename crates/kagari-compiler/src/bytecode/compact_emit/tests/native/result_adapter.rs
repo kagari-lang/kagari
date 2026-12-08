@@ -75,9 +75,9 @@ impl Fixture {
             host_fields: vec![],
         };
         let checked = snapshot.check_program(caller, cancel).unwrap();
-        let input = CheckedCompilation::from_program_with_provider_evidence(
+        let input = CheckedCompilation::from_exact_provider_evidence(
             &checked,
-            &[(&owner, &provider)],
+            [(&owner, &provider)],
             cancel,
         )
         .unwrap();

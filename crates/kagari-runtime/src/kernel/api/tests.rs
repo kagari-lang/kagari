@@ -1,27 +1,20 @@
+mod entry;
 mod host;
 mod wake;
-
-use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+mod watchdog;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
-    artifact::CompactArtifact,
     program::{CompactProgram, SlotType},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
-use kagari_compiler::{
-    bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
-};
-use kagari_core_source::include_foundation;
 use kagari_exec::{
-    declarations::executable::ExecutableModule,
     exec_types::{PublicItem, named::NamedContract},
     exports::ExportNamespace,
 };
-use kagari_sema::db::SemanticDb;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::kernel::{
@@ -30,12 +23,16 @@ use crate::kernel::{
         tests::{add_body, calling_product, emit, i32_constant, wire_draft},
     },
     heap::GcError,
-    vm::{Fault, Limits, driver::DriveStatus},
+    vm::{Fault, Limits},
 };
 
-use super::{engine::Engine, program::BindError, value::StringRoot};
+use super::{
+    compact_fixture::{compile_fixture, stripped_product},
+    engine::Engine,
+    program::BindError,
+    value::StringRoot,
+};
 
-const BUDGET: &str = include_str!("../../../tests/fixtures/compact-kernel-async-budget.kgr");
 const INTERPOLATION: &str =
     include_str!("../../../../kagari-compiler/tests/fixtures/compact-interpolation.kgr");
 
@@ -87,7 +84,9 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
     let winner = shared.prepare_update(draft(-19), &cancel).unwrap();
     let stale = shared.prepare_update(draft(-21), &cancel).unwrap();
     shared.publish(winner).unwrap();
-    assert!(matches!(shared.publish(stale), Err(Fault::StaleImage)));
+    assert!(
+        matches!(shared.publish(stale), Err(error) if matches!(error.fault, Fault::StaleImage))
+    );
     assert_eq!(first.call(read, (), &cancel).unwrap(), -19);
     assert_eq!(sibling.call(read, (), &cancel).unwrap(), -19);
     assert_eq!(frozen.call(read, (), &cancel).unwrap(), -7);
@@ -122,7 +121,7 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let other = sibling.root_string("sibling", &cancel).unwrap();
     assert!(matches!(
         sibling.string(&result),
-        Err(Fault::Heap(GcError::InvalidSlot))
+        Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
     ));
     assert!(matches!(
         sibling.call(render, (&result, &other), &cancel),
@@ -133,74 +132,61 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
 }
 
 #[test]
-fn queued_resume_keeps_its_body_but_ordinary_calls_and_new_submissions_see_reload() {
+fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     let cancel = CancellationToken::default();
-    let uri = "compact-kernel-async-budget.kgr";
-    let draft = compile(uri, BUDGET, &cancel);
-
-    let program = Engine::default()
+    let draft = compile("compact-interpolation.kgr", INTERPOLATION, &cancel);
+    let shared = Engine::default()
         .link(stripped(draft, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let render = shared
+        .bind::<(StringRoot, StringRoot), StringRoot>("render")
         .unwrap();
-    assert!(matches!(
-        program.bind::<(i32, i32), i32>("bounded"),
-        Err(BindError::Signature)
-    ));
-    assert!(matches!(
-        program.bind_async::<(i32, i32), u32>("bounded"),
-        Err(BindError::Signature)
-    ));
-    let task_entry = program.bind_async::<(i32, i32), i32>("bounded").unwrap();
-    let shared = program.into_shared();
-    let mut first = shared.runtime(Limits::default());
-    let mut sibling = shared.runtime(Limits::default());
-    let queued = first.submit(task_entry, (2, 6), &cancel).unwrap();
-    assert!(queued.outcome().is_none());
-    assert_eq!(first.drive_bounded(0).unwrap(), DriveStatus::Runnable);
-
-    let next = BUDGET.replace("tail_add(3, subtotal) + 2", "tail_add(3, subtotal) + 20");
-    let next = next.replace(
-        "subchain(start, limit) + 1000",
-        "subchain(start, limit) + 2000",
-    );
-    let update = shared
-        .prepare_update(compile(uri, &next, &cancel), &cancel)
-        .unwrap();
-    shared.publish(update).unwrap();
-    let current_entry = shared.bind_async::<(i32, i32), i32>("bounded").unwrap();
-    let new = sibling.submit(task_entry, (2, 6), &cancel).unwrap();
-    let cancelled = sibling.submit(current_entry, (2, 6), &cancel).unwrap();
-    cancelled.cancel();
-    assert_eq!(sibling.drive_bounded(256).unwrap(), DriveStatus::Idle);
-    assert_eq!(new.outcome().unwrap().result().unwrap(), 2046);
-    assert!(matches!(
-        cancelled.outcome().unwrap().result().unwrap_err().fault,
-        Fault::Cancelled
-    ));
-    assert_eq!(first.drive_bounded(256).unwrap(), DriveStatus::Idle);
-    assert_eq!(queued.outcome().unwrap().result().unwrap(), 1046);
-
-    let wide = shared.bind::<(i32,), i32>("wide_caller").unwrap();
-    let mut small = shared.runtime(Limits {
-        frames: 1,
+    let mut limited = shared.runtime(Limits {
+        max_heap_bytes: 9000,
         ..Limits::default()
     });
+    let mut sibling = shared.runtime(Limits::default());
+    let input = "x".repeat(1500);
+    let left = limited.root_string(&input, &cancel).unwrap();
+    let right = limited.root_string("|", &cancel).unwrap();
+    let ballast = limited.root_string(&"b".repeat(4000), &cancel).unwrap();
+
+    let Err(error) = limited.call(render, (&left, &right), &cancel) else {
+        panic!("the live roots plus the pending result exceed this actor's limit");
+    };
+    assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
     assert!(
-        matches!(small.call(wide, (2,), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
+        error
+            .location
+            .and_then(|location| location.origin)
+            .is_some()
     );
-    assert_eq!(sibling.call(wide, (2,), &cancel).unwrap(), 38);
+    let other_left = sibling.root_string(&input, &cancel).unwrap();
+    let other_right = sibling.root_string("|", &cancel).unwrap();
+    let other_result = sibling
+        .call(render, (&other_left, &other_right), &cancel)
+        .unwrap();
+    assert_eq!(
+        sibling.string(&other_result).unwrap(),
+        format!("«{input}|||{input}»")
+    );
+
+    // The old failure must not quarantine the actor. The next call needs a
+    // collection to reclaim the dropped ballast before allocating its result.
+    drop(ballast);
+    let result = limited.call(render, (&left, &right), &cancel).unwrap();
+    assert_eq!(
+        limited.string(&result).unwrap(),
+        sibling.string(&other_result).unwrap()
+    );
 }
 
-fn stripped(draft: CompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
-    let product = VerifiedCompactProgram::new(wire_draft(draft), cancel).unwrap();
-    let bytes = CompactArtifact::from_verified(product, cancel)
-        .unwrap()
-        .to_bytes(cancel)
-        .unwrap();
-    let (product, attachment) = CompactArtifact::from_bytes(&bytes, cancel)
-        .unwrap()
-        .into_parts();
-    assert!(attachment.is_none());
-    product
+pub(super) fn stripped(
+    draft: CompactProgram,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    stripped_product(wire_draft(draft), cancel)
 }
 
 fn aliased_entry(value: i32, retarget: bool) -> CompactProgram {
@@ -238,46 +224,5 @@ fn aliased_entry(value: i32, retarget: bool) -> CompactProgram {
 }
 
 fn compile(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgram {
-    compile_fixture(SourceFile::new(uri, source), None, cancel)
-}
-
-fn compile_fixture(
-    file: SourceFile,
-    provider: Option<&ExecutableModule>,
-    cancel: &CancellationToken,
-) -> CompactProgram {
-    let file = Arc::new(file);
-    let root = file.id();
-    let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("future" | "cmp" | "fmt" | "option" | "default" | "ops")
-                        )
-                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
-    let checked = SemanticDb::default()
-        .snapshot(sources, cancel)
-        .unwrap()
-        .check_program(root, cancel)
-        .unwrap();
-    let evidence = provider.map(|provider| (&provider.identity, provider));
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        evidence.as_slice(),
-        cancel,
-    )
-    .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-    compact_emit::emit(&mir, cancel).unwrap()
+    compile_fixture(SourceFile::new(uri, source), None, &[], cancel)
 }

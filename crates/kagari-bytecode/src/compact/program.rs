@@ -50,7 +50,9 @@ pub struct CompactModule {
     pub host_fields: Vec<HostFieldRef>,
 }
 
-/// An exact applied interface table and its targets in method order.
+/// An exact applied interface table and its targets in method order. A caller-local
+/// entry for a foreign application carries no targets; verification resolves it to
+/// the application's supplier table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactVTable {
     pub application: InterfaceTableApplication,

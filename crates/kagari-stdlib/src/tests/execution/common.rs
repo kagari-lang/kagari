@@ -55,7 +55,7 @@ pub fn output_runtime(
     + Sync
     + 'static,
 ) -> Runtime {
-    portable::installation(Some(io::bindings(write)), &Default::default())
+    portable::installation(Some(io::legacy_test_bindings(write)), &Default::default())
         .unwrap()
         .runtime(config)
 }

@@ -77,6 +77,14 @@ impl ReadyQueue {
         Some(ticket.id)
     }
 
+    pub(in crate::kernel) fn is_closed(&self) -> bool {
+        lock(&self.0).closed
+    }
+
+    pub(in crate::kernel) fn active_count(&self) -> usize {
+        lock(&self.0).active
+    }
+
     pub(in crate::kernel) fn has_ready(&self) -> bool {
         !lock(&self.0).tasks.is_empty()
     }
@@ -111,6 +119,10 @@ impl ReadyQueue {
 }
 
 impl Ticket {
+    pub(in crate::kernel) fn id(&self) -> TaskId {
+        self.id
+    }
+
     /// A notification during a slice becomes visible only after the new task
     /// state is installed. Budget yields go to the FIFO tail even without one.
     pub(in crate::kernel) fn park(self: &Arc<Self>, runnable: bool) {

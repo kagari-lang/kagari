@@ -21,12 +21,19 @@ impl Execution<'_> {
         if len > MAX_DISPLAY_BYTES {
             return Err(Fault::StringFormatLimit);
         }
-        // The one bounded append has the formatter's pre-copy poll. Small
-        // inputs also give the kernel a safepoint when collection is due.
-        if len >= COPY_BYTES || self.heap.collection_due() {
-            self.poll()?;
-        }
-        let mut builder = StringBuilder::new(len as u32)?;
+        let mut builder = StringBuilder::new_with_poll(len as u32, |upcoming_bytes| {
+            // A small copy need not poll unless collection is due or the exact
+            // allocation would exceed this actor's live-byte limit.
+            if len >= COPY_BYTES
+                || self.heap.collection_due()
+                || self.heap.check_allocation(upcoming_bytes).is_err()
+            {
+                // SAFETY: the source is still protected in the frame; do not
+                // lend its bytes until after the collecting safepoint.
+                unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }?;
+            }
+            Ok::<(), Fault>(())
+        })?;
         builder.push(self.string_input(source)?);
         let result = self.heap.finish_string(builder)?;
         self.scratch.refs[base + dst as usize] = result;
@@ -173,6 +180,7 @@ mod tests {
         assert!(!vm.heap.collection_due());
         vm.heap.fail_mark_growth = true;
         let mut execution = Execution {
+            tasks: None,
             image: &image.image,
             scratch: &mut scratch,
             heap: &mut vm.heap,

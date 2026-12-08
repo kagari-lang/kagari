@@ -22,6 +22,10 @@ impl Readout for Substitute {
     }
 }
 
+pub fn substitute(value: i32) -> Readout {
+    Substitute { value: value }
+}
+
 pub native fn produce(value: i32) -> Readout;
 
 pub fn run(value: i32) -> i32 {

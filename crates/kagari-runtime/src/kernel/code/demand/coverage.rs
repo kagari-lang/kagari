@@ -80,6 +80,10 @@ impl CoverageFacts {
             // Verification closed the implementation's binders before admission.
             // Templates would give historical calls the wrong coverage for generic impls.
             for (table, abi) in module.vtables.iter().zip(&vtable_abis[owner]) {
+                budget.visit()?;
+                if abi.supplier.is_some() {
+                    continue;
+                }
                 budget.records(1)?;
                 coverage
                     .constructions

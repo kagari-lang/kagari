@@ -137,7 +137,7 @@ pub(crate) fn compile_with(
     options: &MirLoweringOptions,
 ) -> VerifiedBytecodeProgram {
     static WITH_OUTPUT: LazyLock<NativeInstallation> = LazyLock::new(|| {
-        portable::installation(Some(io::bindings(|_, _, _| Ok(()))), &Default::default()).unwrap()
+        portable::installation(Some(io::bindings(|_, _| Ok(()))), &Default::default()).unwrap()
     });
     let installation = if output { &*WITH_OUTPUT } else { &*STANDARD };
     let cancel = CancellationToken::default();

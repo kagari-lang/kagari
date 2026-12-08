@@ -20,6 +20,7 @@ use kagari_mir::passes::PassOptions;
 use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
 use kagari_source::{
     identity::FileId,
+    source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
@@ -125,6 +126,15 @@ impl CheckedInputs {
         SourceDatabase::new(self.environment().source_root()).map_err(Into::into)
     }
 
+    fn is_foundation_document(&self, file: &SourceFile) -> bool {
+        is_foundation_file(file)
+            || (is_foundation_package(file.module_identity().package())
+                && self
+                    .source_providers
+                    .as_ref()
+                    .is_some_and(|selection| selection.providers.uses_compact_foundation()))
+    }
+
     fn documents(&self, cancel: &CancellationToken) -> CompileResult<Vec<DocumentInput<'_>>> {
         self.sources
             .files()
@@ -140,7 +150,7 @@ impl CheckedInputs {
                     name: Cow::Borrowed(file.name()),
                     module: file.module_identity(),
                     text: file.text(),
-                    foundation: is_foundation_file(file),
+                    foundation: self.is_foundation_document(file),
                 })
             })
             .collect()
@@ -246,7 +256,10 @@ impl CheckedInputs {
             }
         }
         let documents = capture_documents(documents, cancel)?;
-        let foundation = self.sources.files().filter(|file| is_foundation_file(file));
+        let foundation = self
+            .sources
+            .files()
+            .filter(|file| self.is_foundation_document(file));
         let sources = database
             .replace_captured(documents, self.sources.packages().clone(), cancel)?
             .include_files(foundation.cloned(), cancel)?;
@@ -708,6 +721,7 @@ mod tests {
         )
         .unwrap();
         let (snapshot, providers) = engine
+            .source_session()
             .analyze_inputs(source.with_packages(packages), false, &cancel)
             .unwrap();
         let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();

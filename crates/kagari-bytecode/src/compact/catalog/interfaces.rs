@@ -1,11 +1,14 @@
-use crate::compact::{
-    catalog::{
-        check, direct_script,
-        graph::{Graph, InheritedMethod, Work},
-        ordinary_native, require, type_error,
+use crate::{
+    compact::{
+        catalog::{
+            check, direct_script,
+            graph::{Graph, InheritedMethod, Work},
+            ordinary_native, require, type_error,
+        },
+        program::{CompactFunction, CompactProgram, CompactTarget},
+        verify::{VerifiedVTableAbi, VerifyError},
     },
-    program::{CompactFunction, CompactProgram, CompactTarget},
-    verify::{VerifiedVTableAbi, VerifyError},
+    program::ModuleRef,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
@@ -54,9 +57,7 @@ pub(in crate::compact) fn call_signature(
 ) -> Result<InterfaceMethodSignature, VerifyError> {
     let signature = call.signature(abi, cancel).map_err(type_error)?;
     require(
-        signature.has_receiver
-            && !signature.result.is_never()
-            && signature.value_types_valid(&[], cancel),
+        signature.has_receiver && signature.value_types_valid(&[], cancel),
         "compact interface method value signature",
     )?;
     Ok(signature)
@@ -155,6 +156,7 @@ pub(in crate::compact) fn applied_abi(
         }
     };
     Ok(VerifiedVTableAbi {
+        supplier: None,
         declaration,
         receiver: apply(&template.for_type)?,
         interface: apply(&template.trait_type)?,
@@ -207,9 +209,11 @@ pub(super) fn verify_method_origin(
     };
     let placed = graph.method_member(&origin.placement).ok_or(invalid)?;
     let native_placement = catalog.native_declaration(origin.placement.clone());
+    // Named declarations carry the trait binders; the member ABI does not.
+    let trait_member = project_member(source, &interface.generic_params, &interface.bounds);
     match &source.implementation {
         CallableImplementation::Script
-            if interface.methods.contains(source)
+            if interface.methods.contains(&trait_member)
                 && placed.implementation == CallableImplementation::Script
                 && native_placement.is_none() =>
         {
@@ -223,7 +227,6 @@ pub(super) fn verify_method_origin(
                 &source_native.function == source,
                 "compact inherited Native authored declaration",
             )?;
-            let trait_member = project_member(source, &interface.generic_params, &interface.bounds);
             require(
                 interface.methods.contains(&trait_member),
                 "compact inherited Native trait member",
@@ -405,7 +408,7 @@ pub(super) fn verify_tables(
     catalog: &ProofCatalog<'_>,
     boxing: &BoxingProofs<'_>,
     cancel: &CancellationToken,
-) -> Result<Vec<VerifiedVTableAbi>, VerifyError> {
+) -> Result<Vec<Option<VerifiedVTableAbi>>, VerifyError> {
     let module = &graph.program.modules[owner];
     if module.vtables.is_empty() {
         return Ok(Vec::new());
@@ -431,16 +434,24 @@ pub(super) fn verify_tables(
             seen.insert(&table.application),
             "duplicate compact interface table",
         )?;
-        tables.push(applied_abi(
-            graph,
-            owner,
-            &table.application,
-            catalog,
-            cancel,
-        )?);
+        if table.application.key.module() == &module.identity {
+            tables.push(Some(applied_abi(
+                graph,
+                owner,
+                &table.application,
+                catalog,
+                cancel,
+            )?));
+        } else {
+            require(
+                table.targets.is_empty(),
+                "foreign compact interface table supplies targets",
+            )?;
+            tables.push(None);
+        }
     }
     let mut views = HashSet::new();
-    for abi in &tables {
+    for abi in tables.iter().flatten() {
         work.charge(1)?;
         require(
             views.insert((&abi.receiver, &abi.interface)),
@@ -448,6 +459,7 @@ pub(super) fn verify_tables(
         )?;
     }
     for (table, abi) in module.vtables.iter().zip(&tables) {
+        let Some(abi) = abi else { continue };
         work.charge(table.targets.len())?;
         let app = &table.application;
         let valid_receiver = match abi.receiver.kind() {
@@ -457,6 +469,9 @@ pub(super) fn verify_tables(
                     && structures.contains(&(&ty.declaration, ty.arguments.as_slice()))
             }
             TyKind::Host(declaration) => hosts.contains(declaration),
+            // Reboxing keeps the exact inner interface as a traced reference.
+            // It does not expose the inner interface's hidden receiver type.
+            TyKind::Trait(view) => graph.ancestry_trait(&view.declaration, owner).is_some(),
             TyKind::NativeObject(ty) => {
                 ty.associated_types.is_empty()
                     && graph.nominal(&ty.declaration, owner).is_some_and(|schema| {
@@ -565,7 +580,7 @@ pub(super) fn verify_tables(
             call.method_slot = slot as u32;
             let mut expected = call.signature(trait_abi, cancel).map_err(type_error)?;
             require(
-                expected.has_receiver && !expected.result.is_never(),
+                expected.has_receiver,
                 "compact interface method value signature",
             )?;
             expected.params[0] = abi.receiver.clone();
@@ -588,4 +603,58 @@ pub(super) fn verify_tables(
         }
     }
     Ok(tables)
+}
+
+pub(super) fn resolve_vtable_aliases(
+    graph: &Graph<'_>,
+    mut tables: Vec<Vec<Option<VerifiedVTableAbi>>>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Vec<VerifiedVTableAbi>>, VerifyError> {
+    let mut supplied = HashMap::new();
+    let mut work = Work::new(cancel);
+    for (owner, module) in graph.program.modules.iter().enumerate() {
+        for (index, table) in module.vtables.iter().enumerate() {
+            work.charge(1)?;
+            if tables[owner][index].is_some() {
+                supplied.insert(&table.application, (owner, index));
+            }
+        }
+    }
+    // Resolve against independently admitted supplier tables, never another
+    // alias. The importing module cannot override a target or its access scope.
+    for (owner, module) in graph.program.modules.iter().enumerate() {
+        for (index, table) in module.vtables.iter().enumerate() {
+            work.charge(1)?;
+            if tables[owner][index].is_some() {
+                continue;
+            }
+            graph.references(&table.application, owner, cancel)?;
+            let &(supplier, row) =
+                supplied
+                    .get(&table.application)
+                    .ok_or(VerifyError::InvalidProduct(
+                        "missing supplier compact interface table",
+                    ))?;
+            let abi = tables[supplier][row]
+                .as_ref()
+                .expect("admitted supplier table");
+            graph.references(&abi.receiver, owner, cancel)?;
+            graph.references(&abi.interface, owner, cancel)?;
+            tables[owner][index] = Some(VerifiedVTableAbi {
+                supplier: Some((ModuleRef::new(supplier), row)),
+                declaration: abi.declaration,
+                receiver: abi.receiver.clone(),
+                interface: abi.interface.clone(),
+            });
+        }
+    }
+    Ok(tables
+        .into_iter()
+        .map(|module| {
+            module
+                .into_iter()
+                .map(|table| table.expect("admitted or resolved table"))
+                .collect()
+        })
+        .collect())
 }

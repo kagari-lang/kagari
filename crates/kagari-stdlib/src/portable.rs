@@ -2,7 +2,15 @@
 use crate::{io::OutputBindings, namespaces, source};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::native::{
-    binding::NativeResult, bundled::installation::OptionalImage, catalog::DeclarationCatalog,
+    binding::NativeResult,
+    bundled::{
+        CompactProviders,
+        installation::{
+            OptionalImage,
+            compact::{self, StandardImage},
+        },
+    },
+    catalog::DeclarationCatalog,
     installation::NativeInstallation,
 };
 
@@ -30,9 +38,34 @@ pub fn installation(
     if output.is_none() {
         image.omit(&owner);
     }
-    let adapters =
-        source::bindings().chain(output.map(|entries| (owner, source::output_bindings(entries))));
+    let adapters = source::bindings().chain(output.map(|entries| (owner, Vec::from(entries))));
     image.install(adapters, cancel)
+}
+
+/// Cold Compact installer for the staged pairs. The legacy portable entry is unchanged.
+#[doc(hidden)]
+pub fn compact_installation(
+    core: (&[u8], &str),
+    standard: (&[u8], &str),
+    output: Option<OutputBindings>,
+    cancel: &CancellationToken,
+) -> NativeResult<CompactProviders> {
+    let omit_output = output.is_none();
+    let adapters = source::bindings().chain(output.map(|entries| {
+        (
+            namespaces::module("std", "io").expect("bundled I/O owner"),
+            Vec::from(entries),
+        )
+    }));
+    compact::install(
+        core,
+        Some(StandardImage {
+            pair: standard,
+            adapters: adapters.collect(),
+            omit_output,
+        }),
+        cancel,
+    )
 }
 
 #[cfg(test)]

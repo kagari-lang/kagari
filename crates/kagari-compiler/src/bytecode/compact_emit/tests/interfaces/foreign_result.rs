@@ -63,12 +63,9 @@ fn foreign_native_result_request_materializes_once_in_the_authored_owner() {
         host_fields: vec![],
     };
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&owner, &provider)],
-        &cancel,
-    )
-    .unwrap();
+    let input =
+        CheckedCompilation::from_exact_provider_evidence(&checked, [(&owner, &provider)], &cancel)
+            .unwrap();
     let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let importer = mir
         .modules()

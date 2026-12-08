@@ -57,7 +57,7 @@ fn authored_mir(level: OptLevel, cancel: &CancellationToken) -> VerifiedMirProgr
         .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    let input = CheckedCompilation::from_exact_provider_evidence(&checked, [], cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
     lower_program_with_demands(&input, &options, None).unwrap()

@@ -1,6 +1,7 @@
 use std::{
     any::{Any, TypeId},
     collections::{HashMap, HashSet, hash_map::Entry},
+    marker::PhantomData,
     num::NonZeroU64,
     sync::{
         Arc,
@@ -8,7 +9,7 @@ use std::{
     },
 };
 
-use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDefKind,
     host::{HostFieldRef, HostTypeOwnership},
@@ -19,7 +20,7 @@ use kagari_types::{
 };
 
 use crate::{
-    host::HostError,
+    host::{HostError, HostField},
     kernel::scalar::{self, Scalar},
 };
 
@@ -78,6 +79,14 @@ impl HostBindings {
         }
     }
 
+    pub(in crate::kernel) fn contains_type(&self, id: &DefinitionId) -> bool {
+        self.schemas.contains_key(id)
+    }
+
+    pub(in crate::kernel) fn contains_field(&self, id: &HostFieldRef) -> bool {
+        self.fields.contains_key(id.field())
+    }
+
     /// Resolve a verified schema, including fieldless Host types used at ingress.
     pub(in crate::kernel) fn schema(
         &self,
@@ -126,6 +135,21 @@ impl HostBindings {
         schema: &HostSchema,
     ) -> Result<(), HostFault> {
         schema.check_registration::<T>(self.registry)
+    }
+
+    pub(in crate::kernel) fn check_payload(
+        &self,
+        declaration: &DefinitionId,
+        expected: TypeId,
+    ) -> Result<(), HostFault> {
+        let schema = self
+            .schemas
+            .get(declaration)
+            .ok_or(HostFault::MissingSchema)?;
+        if schema.rust_type != expected {
+            return Err(HostFault::WrongRustType);
+        }
+        Ok(())
     }
 
     /// Link a verified use without executing Rust code. Visibility of the use
@@ -187,10 +211,13 @@ impl HostRefKind {
     }
 }
 
+#[allow(
+    private_bounds,
+    reason = "only built-in Host field carriers are supported"
+)]
 impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
-    pub(in crate::kernel) fn new(
-        get: impl Fn(&T) -> Result<V, HostError> + Send + Sync + 'static,
-    ) -> Self {
+    /// Create the read half of an adapter for an exact registered field.
+    pub fn new(get: impl Fn(&T) -> Result<V, HostError> + Send + Sync + 'static) -> Self {
         Self {
             get: Box::new(get),
             prepare: None,
@@ -201,7 +228,7 @@ impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
     /// commit action cannot borrow the preparation arguments. Preparation must
     /// not change the target (including via interior mutability); commit only
     /// publishes the prepared change and must not reenter or fail.
-    pub(in crate::kernel) fn with_setter<C>(
+    pub fn with_setter<C>(
         mut self,
         prepare: impl Fn(&T, V) -> Result<C, HostError> + Send + Sync + 'static,
     ) -> Self
@@ -238,6 +265,33 @@ impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
                     }) as Commit<Payload>)
                 }) as Box<ErasedPrepare>
             }),
+        }
+    }
+}
+
+impl<T: Any + Send> HostField<T> {
+    #[doc(hidden)]
+    #[allow(
+        private_bounds,
+        reason = "derive accepts only the existing Compact field carriers"
+    )]
+    pub fn new<V: FieldCarrier + Clone>(
+        name: &'static str,
+        project: fn(&T) -> &V,
+        set: Option<fn(&mut T, V)>,
+    ) -> Self {
+        Self {
+            name,
+            bind: Box::new(move |bindings, field| {
+                let adapter = HostFieldBinding::new(move |value| Ok(V::clone(project(value))));
+                let adapter = match set {
+                    Some(set) => adapter
+                        .with_setter(move |_, next| Ok(move |value: &mut T| set(value, next))),
+                    None => adapter,
+                };
+                bindings.bind_field(field, adapter)
+            }),
+            payload: PhantomData,
         }
     }
 }

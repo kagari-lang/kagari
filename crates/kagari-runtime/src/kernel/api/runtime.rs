@@ -1,62 +1,118 @@
+mod debug;
+mod diagnostics;
+pub(crate) mod entry;
+pub(crate) mod reflection;
+
 use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
 use kagari_base::cancellation::CancellationToken;
 
 use crate::kernel::{
     code::ProgramImage,
-    heap::{GcHeap, page::PagePool, storage::StringBuilder},
+    heap::{page::PagePool, storage::StringBuilder},
     scalar::Scalar,
     task::Completion,
     vm::{
         ExecutionError, Fault, Limits, TypedRoot, Value, Vm,
-        driver::{DriveStatus, TaskHandle, TaskOutcome},
+        driver::{DriveStatus, TaskHandle, TaskOutcome, TaskScope},
         poll_heap,
         publication::SharedProgram as Publication,
+        watchdog::{ExecutionCancel, Watch, Watchdog},
     },
 };
 
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{Parameter, Parameters, PendingScalar, StringRoot, ValueType},
+    value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
 };
 
 const STRING_COPY_BYTES: usize = 4096;
 
 /// One exclusively driven actor. It can only execute its installed lineage;
 /// callers get typed leases and never a borrow of the VM or generic heap access.
-pub(in crate::kernel) struct Runtime {
+pub struct Runtime {
     vm: Vm,
+    native_entry: bool,
+    watchdog: Option<Watch>,
 }
 
 impl Runtime {
     pub(super) fn dedicated(image: Arc<ProgramImage>, limits: Limits, pages: PagePool) -> Self {
-        Self::with_pages(Vm::dedicated(image, limits), pages)
+        let vm = Vm::dedicated(image, limits);
+        let native_entry = vm.has_native_entry();
+        Self::with_pages(vm, pages, native_entry)
     }
 
-    pub(super) fn actor(publication: Arc<Publication>, limits: Limits, pages: PagePool) -> Self {
-        Self::with_pages(Vm::actor(publication, limits), pages)
+    pub(super) fn actor(
+        publication: Arc<Publication>,
+        limits: Limits,
+        pages: PagePool,
+        native_entry: bool,
+    ) -> Self {
+        Self::with_pages(Vm::actor(publication, limits), pages, native_entry)
     }
 
-    fn with_pages(mut vm: Vm, pages: PagePool) -> Self {
+    fn with_pages(mut vm: Vm, pages: PagePool, native_entry: bool) -> Self {
         // Install the pool before any roots or objects exist.
-        vm.heap = GcHeap::with_page_pool(pages);
-        Self { vm }
+        vm.heap.use_page_pool(pages);
+        Self {
+            native_entry,
+            vm,
+            watchdog: None,
+        }
     }
 
-    pub(in crate::kernel) fn call<A: Parameters, R: ValueType>(
+    /// Arm the next script call or drive. The host schedules `expire` on its
+    /// own timer/worker. This replaces any unused arm; no request survives the
+    /// activation, even when it yields or finds no runnable work.
+    pub fn arm_watchdog(&mut self) -> Watchdog {
+        let (watch, endpoint) = Watch::arm();
+        self.watchdog = Some(watch);
+        endpoint
+    }
+
+    fn with_execution_cancel<T>(
+        &mut self,
+        cancel: &CancellationToken,
+        run: impl FnOnce(&mut Vm, &CancellationToken) -> T,
+    ) -> T {
+        let watch = self.watchdog.take();
+        let cancel = ExecutionCancel::new(cancel, watch.as_ref());
+        run(&mut self.vm, cancel.token())
+    }
+
+    /// Invoke a typed handle in its lineage, using the actor's selected publication.
+    pub fn call<A: Parameters, R: ValueType>(
         &mut self,
         function: TypedFunc<A, R>,
         inputs: A::Inputs<'_>,
         cancel: &CancellationToken,
     ) -> Result<R, ExecutionError> {
         let args = A::encode(inputs);
-        let result = self.vm.run_named(&function.entry, args.as_ref(), cancel)?;
+        let result = self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.run_named(&function.entry, args.as_ref(), cancel)
+        })?;
         Ok(R::read(&result))
     }
 
     /// Lend `value` as the leading parameter for one synchronous entry. The
     /// VM revokes the scoped slot on exit and rejects any attempt to retain it.
-    pub(in crate::kernel) fn scope_host<T: Any + Send, A: Parameters, R: ValueType>(
+    /// The return type is a sealed script carrier, not a borrow of the payload.
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari_base::cancellation::CancellationToken;
+    /// use kagari_runtime::compact::{Runtime, ScopedFunc};
+    ///
+    /// fn escape<'a>(
+    ///     actor: &mut Runtime,
+    ///     entry: &ScopedFunc<i32, (), &'a mut i32>,
+    ///     payload: &'a mut i32,
+    ///     cancel: &CancellationToken,
+    /// ) -> &'a mut i32 {
+    ///     actor.scope_host(entry, payload, (), cancel).unwrap()
+    /// }
+    /// ```
+    pub fn scope_host<T: Any + Send, A: Parameters, R: ValueType>(
         &mut self,
         function: &ScopedFunc<T, A, R>,
         value: &mut T,
@@ -64,56 +120,78 @@ impl Runtime {
         cancel: &CancellationToken,
     ) -> Result<R, ExecutionError> {
         let args = A::encode(inputs);
-        let result = self.vm.run_scoped_host(
-            &function.schema,
-            value,
-            &function.entry,
-            args.as_ref(),
-            cancel,
-        )?;
+        let result = self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.run_scoped_host(
+                &function.schema,
+                value,
+                &function.entry,
+                args.as_ref(),
+                cancel,
+            )
+        })?;
         Ok(R::read(&result))
     }
 
     /// Select and run the factory now, then reserve its cold Future for the
     /// scheduler. A later publication cannot replace the selected resume body.
-    pub(in crate::kernel) fn submit<A: Parameters, R: ValueType>(
+    /// `cancel` applies to factory evaluation and admission; use `Task::cancel`
+    /// to stop an admitted task.
+    pub fn submit<A: Parameters, R: ValueType>(
         &mut self,
         function: AsyncFunc<A, R>,
         inputs: A::Inputs<'_>,
         cancel: &CancellationToken,
     ) -> Result<Task<R>, ExecutionError> {
-        let args = A::encode(inputs);
-        let Value::Ref(future) = self
-            .vm
-            .run_named(&function.0.entry, args.as_ref(), cancel)?
-        else {
-            return Err(Fault::InvalidEntry.into());
-        };
+        let future = self.create_future(function, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        let handle = self.vm.start_task(&future)?;
-        Ok(Task {
-            handle,
-            result: PhantomData,
-        })
+        Ok(Task::new(self.vm.start_task(&future.root)?))
     }
 
-    pub(in crate::kernel) fn drive_bounded(&mut self, budget: usize) -> Result<DriveStatus, Fault> {
-        self.vm.drive_bounded(budget)
+    /// Evaluate the factory once in the current image, without claiming or
+    /// queueing its result. Scopes admit this value, not a deferred factory.
+    pub fn create_future<A: Parameters, R: ValueType>(
+        &mut self,
+        function: AsyncFunc<A, R>,
+        inputs: A::Inputs<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<FutureRoot<R>, ExecutionError> {
+        self.call(function.0, inputs, cancel)
+    }
+
+    /// Open a task scope owned by this actor. Dropping it requests cancellation.
+    pub fn task_scope(&mut self) -> TaskScope {
+        self.vm.open_task_scope()
+    }
+
+    /// Drive ready work with a budget for dispatches and interpreter transfers.
+    /// Zero only observes readiness. Non-yielding work may overrun the budget.
+    pub fn drive_bounded(&mut self, budget: usize) -> Result<DriveStatus, ExecutionError> {
+        self.vm
+            .drive_watched(Some(budget), self.watchdog.take().as_ref())
+            .map_err(Into::into)
+    }
+
+    /// Run ready work to quiescence without a host-yield budget. An armed
+    /// watchdog can stop the drive while leaving other queued work intact.
+    pub fn drive_ready(&mut self) -> Result<DriveStatus, ExecutionError> {
+        self.vm
+            .drive_watched(None, self.watchdog.take().as_ref())
+            .map_err(Into::into)
     }
 
     /// Arm a one-shot host wake after `Waiting` and before sleeping. Already
     /// queued readiness is rechecked; waking only requests another drive.
-    pub(in crate::kernel) fn set_task_waker(&mut self, waker: Waker) {
+    pub fn set_task_waker(&mut self, waker: Waker) {
         self.vm.set_task_waker(waker);
     }
 
     /// Create a same-actor pending input and a detached Rust completion endpoint.
-    pub(in crate::kernel) fn pending_scalar<T: Scalar>(
+    pub fn pending_scalar<T: Scalar>(
         &mut self,
-    ) -> Result<(PendingScalar<T>, ScalarCompletion<T>), Fault> {
+    ) -> Result<(FutureRoot<T>, ScalarCompletion<T>), ExecutionError> {
         let (root, endpoint) = self.vm.pending_future(T::ty())?;
         Ok((
-            PendingScalar::new(root),
+            FutureRoot::new(root),
             ScalarCompletion {
                 endpoint,
                 output: PhantomData,
@@ -121,8 +199,38 @@ impl Runtime {
         ))
     }
 
+    /// Create an actor-local, one-shot `Future<String>` and its detached producer.
+    /// Pass the input to a typed script entry; the actor materializes the
+    /// managed string when it drives the wait.
+    pub fn pending_string(
+        &mut self,
+    ) -> Result<(FutureRoot<StringRoot>, StringCompletion), ExecutionError> {
+        let (root, endpoint) = self.vm.pending_future(StringRoot::ty())?;
+        Ok((FutureRoot::new(root), StringCompletion { endpoint }))
+    }
+
+    /// Create a separate one-shot input in this actor for an existing producer.
+    /// Cancelling a wait does not cancel the producer or its other inputs.
+    /// An input created after completion observes the original Rust string.
+    pub fn pending_string_waiter(
+        &mut self,
+        producer: &StringCompletion,
+    ) -> Result<FutureRoot<StringRoot>, ExecutionError> {
+        Ok(FutureRoot::new(
+            self.vm.pending_string_waiter(&producer.endpoint)?,
+        ))
+    }
+
     /// Allocate and root a Rust string in this actor without entering script.
-    pub(in crate::kernel) fn root_string(
+    pub fn root_string(
+        &mut self,
+        text: &str,
+        cancel: &CancellationToken,
+    ) -> Result<StringRoot, ExecutionError> {
+        self.allocate_string(text, cancel).map_err(Into::into)
+    }
+
+    fn allocate_string(
         &mut self,
         mut text: &str,
         cancel: &CancellationToken,
@@ -153,46 +261,94 @@ impl Runtime {
 
     /// Read a lease from this actor. The borrow excludes collection and script
     /// execution, and the root check rejects foreign or expired heap authority.
-    pub(in crate::kernel) fn string(&self, value: &StringRoot) -> Result<&str, Fault> {
+    pub fn string(&self, value: &StringRoot) -> Result<&str, ExecutionError> {
         let heap = &self.vm.heap;
-        let slot = heap.root_slot(value.0.root())?;
+        let slot = heap.root_slot(value.0.root()).map_err(Fault::from)?;
         // SAFETY: the root resolved in this heap, and the heap borrow excludes GC.
-        Ok(unsafe { heap.string(slot) }?)
+        unsafe { heap.string(slot) }.map_err(|error| Fault::from(error).into())
+    }
+}
+
+impl TaskScope {
+    /// Root this scope as an argument for its owning actor, without transferring ownership.
+    pub fn handle(&self, actor: &mut Runtime) -> Result<TaskScopeRoot, ExecutionError> {
+        Ok(TaskScopeRoot(actor.vm.task_scope_root(self)?))
+    }
+
+    /// Claim an already evaluated Future without executing its body. A failed
+    /// admission leaves the Future available to any legitimate alias.
+    pub fn spawn<R: ValueType>(
+        &self,
+        actor: &mut Runtime,
+        future: &FutureRoot<R>,
+    ) -> Result<Task<R>, ExecutionError> {
+        Ok(Task::new(actor.vm.start_scoped_task(self, &future.root)?))
+    }
+
+    /// Close this scope and retire its active tasks on the owning actor.
+    pub fn close(&self, actor: &mut Runtime) -> Result<(), ExecutionError> {
+        actor.vm.close_task_scope(self).map_err(Into::into)
     }
 }
 
 /// A producer that can complete from another thread without touching the actor.
 /// Dropping an unfinished endpoint cancels the pending value.
-pub(in crate::kernel) struct ScalarCompletion<T> {
+pub struct ScalarCompletion<T> {
     endpoint: Completion,
     output: PhantomData<fn(T)>,
 }
 
 impl<T: Scalar> ScalarCompletion<T> {
     /// Returns false when completion or retirement already won.
-    pub(in crate::kernel) fn complete(&self, value: T) -> Result<bool, Fault> {
+    pub fn complete(&self, value: T) -> Result<bool, ExecutionError> {
         let value = if T::TYPE == <() as Scalar>::TYPE {
             Value::Unit
         } else {
             Value::Scalar(value.encode())
         };
-        self.endpoint.complete(value)
+        self.endpoint.complete(value).map_err(Into::into)
+    }
+}
+
+/// A detached producer for `Future<String>` inputs. It holds only Rust
+/// completion state, never an actor or managed root. Dropping it unfinished
+/// cancels outstanding inputs; dropping it after completion changes nothing.
+pub struct StringCompletion {
+    endpoint: Completion,
+}
+
+impl StringCompletion {
+    /// Publish an owned Rust string from any thread without driving an actor.
+    /// `Ok(true)` means the Rust value was accepted, not that any actor is
+    /// still waiting or has materialized it. A second call returns `Ok(false)`
+    /// without replacing the first value.
+    pub fn complete(&self, value: String) -> Result<bool, ExecutionError> {
+        self.endpoint.complete_string(value).map_err(Into::into)
     }
 }
 
 /// The driver owns the queued/parked state. This typed handle can only request
 /// cancellation and read the detached terminal result.
-pub(in crate::kernel) struct Task<R> {
+pub struct Task<R> {
     handle: TaskHandle,
     result: PhantomData<fn() -> R>,
 }
 
 impl<R: ValueType> Task<R> {
-    pub(in crate::kernel) fn cancel(&self) {
+    fn new(handle: TaskHandle) -> Self {
+        Self {
+            handle,
+            result: PhantomData,
+        }
+    }
+
+    /// Request cooperative cancellation without driving the actor.
+    pub fn cancel(&self) {
         self.handle.cancel();
     }
 
-    pub(in crate::kernel) fn outcome(&self) -> Option<Outcome<R>> {
+    /// Return a detached lease on the terminal result, if one has been published.
+    pub fn outcome(&self) -> Option<Outcome<R>> {
         Some(Outcome {
             outcome: self.handle.outcome()?,
             result: PhantomData,
@@ -202,13 +358,14 @@ impl<R: ValueType> Task<R> {
 
 /// Owns a lease on the cached outcome, including its root if any. Errors keep
 /// their original execution location; no actor borrow is needed to observe them.
-pub(in crate::kernel) struct Outcome<R> {
+pub struct Outcome<R> {
     outcome: Arc<TaskOutcome>,
     result: PhantomData<fn() -> R>,
 }
 
 impl<R: ValueType> Outcome<R> {
-    pub(in crate::kernel) fn result(&self) -> Result<R, &ExecutionError> {
+    /// Read the typed result or borrow the original execution failure.
+    pub fn result(&self) -> Result<R, &ExecutionError> {
         self.outcome.as_ref().as_ref().map(R::read)
     }
 }

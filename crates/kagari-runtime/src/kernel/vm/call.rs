@@ -45,6 +45,7 @@ impl Execution<'_> {
         slot: FunctionRef,
         bases: [u32; 2],
         result: ResultSlot,
+        observed: bool,
     ) -> Result<(), Fault> {
         let handoff = self.call_handoff(caller, bases);
         // Ordinary calls select current code even in a retained frame.
@@ -53,7 +54,7 @@ impl Execution<'_> {
             .body_index(slot)
             .expect("linked current dispatch");
         let body = self.image.code.body(index).expect("linked direct target");
-        if self.can_reuse_tail(caller, index, body) {
+        if !observed && self.can_reuse_tail(caller, index, body) {
             let start = handoff.arguments[1];
             let count = body.scalar_param_count;
             if count != 0 {

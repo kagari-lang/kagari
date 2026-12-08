@@ -3,8 +3,9 @@ mod host_text;
 mod option;
 mod ownership;
 mod policy;
+mod reentry;
 
-use std::{marker::PhantomData, sync::Arc};
+use std::{marker::PhantomData, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -39,7 +40,7 @@ use kagari_types::{
 };
 
 use crate::kernel::{
-    api::engine::Engine,
+    api::engine::registration::HostPackage,
     code::{Bindings, LinkError, StagedProgram},
     heap::GcHeap,
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
@@ -248,7 +249,15 @@ fn compile_with(
     provider: impl FnOnce(ModuleIdentity) -> ExecutableModule,
     cancel: &CancellationToken,
 ) -> CompactProgram {
-    let file = Arc::new(SourceFile::new(uri, source));
+    compile_file(SourceFile::new(uri, source), provider, cancel)
+}
+
+fn compile_file(
+    file: SourceFile,
+    provider: impl FnOnce(ModuleIdentity) -> ExecutableModule,
+    cancel: &CancellationToken,
+) -> CompactProgram {
+    let file = Arc::new(file);
     let root = file.id();
     let provider = provider(file.module_identity().clone());
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
@@ -293,15 +302,16 @@ fn verify(draft: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompact
 fn one_provider_installation_links_two_generic_source_free_artifacts() {
     let cancel = CancellationToken::default();
     let source = SourceFile::new(URI, SOURCE);
-    let [mix, label] = fixture_declarations(source.module_identity());
-    let mut native = NativeBindings::default();
-    native.bind::<Mix>(mix.clone()).unwrap();
-    native.bind::<Mix<u32>>(mix).unwrap();
-    native.bind::<Label>(label).unwrap();
-    let engine = Engine::new(Bindings {
-        native: Some(Arc::new(native)),
-        ..Bindings::default()
-    });
+    let provider = provider(source.module_identity().clone());
+    let [mix, label] = provider.native_declarations.as_slice() else {
+        unreachable!();
+    };
+    let (engine, ()) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        package.bind_native::<Mix>(&mix.declaration)?;
+        package.bind_native::<Mix<u32>>(&mix.declaration)?;
+        package.bind_native::<Label>(&label.declaration)
+    })
+    .unwrap();
 
     let prepare = |source: &str| {
         engine
@@ -402,6 +412,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     };
     let mut scratch = Scratch::default();
     let mut execution = Execution {
+        tasks: None,
         image: &linked.image,
         scratch: &mut scratch,
         heap: &mut vm.heap,
@@ -692,6 +703,7 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
     };
     let mut scratch = Scratch::default();
     let result = Execution {
+        tasks: None,
         image: &linked.image,
         scratch: &mut scratch,
         heap: &mut vm.heap,

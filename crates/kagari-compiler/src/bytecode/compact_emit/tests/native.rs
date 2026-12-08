@@ -81,12 +81,9 @@ fn native_callback_specialization_survives_compact_wire() {
         host_fields: vec![],
     };
     let checked = snapshot.check_program(file_id, &cancel).unwrap();
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&owner, &provider)],
-        &cancel,
-    )
-    .unwrap();
+    let input =
+        CheckedCompilation::from_exact_provider_evidence(&checked, [(&owner, &provider)], &cancel)
+            .unwrap();
     let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let draft = emit(&mir, &cancel).unwrap();
     let bytes = wire::encode(&draft, &cancel).unwrap();

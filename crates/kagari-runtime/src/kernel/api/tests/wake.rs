@@ -10,8 +10,8 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 
 use crate::kernel::{
-    api::{engine::Engine, value::PendingScalar},
-    vm::{Limits, driver::DriveStatus},
+    api::{engine::Engine, value::FutureRoot},
+    vm::{Fault, Limits, driver::DriveStatus},
 };
 
 use super::{compile, stripped};
@@ -34,12 +34,32 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
     let product = stripped(compile(URI, SOURCE, &cancel), &cancel);
     let program = Engine::default().link(product, &cancel).unwrap();
     let delayed = program
-        .bind_async::<(PendingScalar<i32>, bool), i32>("delayed")
+        .bind_async::<(FutureRoot<i32>, bool), i32>("delayed")
         .unwrap();
     let mut runtime = program.runtime(Limits::default());
     let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
-    let task = runtime.submit(delayed, (&pending, false), &cancel).unwrap();
+    let cold = runtime
+        .create_future(delayed, (&pending, false), &cancel)
+        .unwrap();
     drop(pending);
+    assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    let mut sibling = program.runtime(Limits::default());
+    let foreign = sibling.task_scope();
+    assert!(matches!(
+        foreign.spawn(&mut runtime, &cold),
+        Err(error) if matches!(error.fault, Fault::InvalidEntry)
+    ));
+    let scope = runtime.task_scope();
+    let task = scope.spawn(&mut runtime, &cold).unwrap();
+    assert!(matches!(
+        scope.close(&mut sibling),
+        Err(error) if matches!(error.fault, Fault::InvalidEntry)
+    ));
+    assert!(matches!(
+        scope.spawn(&mut runtime, &cold),
+        Err(error) if matches!(error.fault, Fault::InvalidEntry)
+    ));
+    drop(cold);
     assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Waiting);
 
     let armed = Arc::new(WakeCount::default());
@@ -60,5 +80,6 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
     runtime.set_task_waker(Waker::from(late.clone()));
     assert_eq!(late.0.load(Ordering::Relaxed), 1);
     assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    scope.close(&mut runtime).unwrap();
     assert_eq!(task.outcome().unwrap().result().unwrap(), 115);
 }

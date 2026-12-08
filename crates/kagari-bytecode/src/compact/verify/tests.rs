@@ -350,6 +350,59 @@ fn call(body: &mut CompactFunction, ref_base: u32) {
 }
 
 #[test]
+fn never_direct_call_requires_no_destination_and_a_trap_continuation() {
+    let mut program = call_fixture();
+    let never = Ty::builtin(BuiltinType::Never);
+    let callee = &mut program.functions[1];
+    callee.signature.result = never.clone();
+    let word = |opcode| encode(opcode, Operands::None).unwrap().as_words()[0];
+    callee.words[0] = word(Opcode::Trap);
+    let NamedContract::Function(declaration) =
+        &mut program.modules[0].contract.named_declarations[0].contract
+    else {
+        unreachable!()
+    };
+    declaration.signature.return_type = never;
+    let body = &mut program.functions[0];
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    let call_pc = body.words.len();
+    call(body, 0);
+    let trap_pc = with_origin(body, Opcode::Trap, Operands::None) as usize;
+    check(&program).unwrap();
+    check_body(&program, 1).unwrap();
+
+    let mut returns = program.clone();
+    returns.functions[1].words[0] = word(Opcode::ReturnUnit);
+    assert_eq!(
+        check_body(&returns, 1).unwrap_err(),
+        VerifyError::InvalidProduct("return does not match signature")
+    );
+
+    let mut falls_through = program.clone();
+    falls_through.functions[0].words[trap_pc] = word(Opcode::ReturnUnit);
+    assert_eq!(
+        check(&falls_through).unwrap_err(),
+        VerifyError::InvalidProduct("Never operation lacks its trap continuation")
+    );
+
+    let forged = encode(
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 2,
+            result: ResultSlot::Scalar(0),
+            target: 1,
+        },
+    )
+    .unwrap();
+    program.functions[0].words[call_pc..trap_pc].copy_from_slice(forged.as_words());
+    assert_eq!(
+        check(&program).unwrap_err(),
+        VerifyError::InvalidProduct("Never operation has a destination")
+    );
+}
+
+#[test]
 fn direct_local_authority_is_scoped_to_the_declaring_body() {
     let mut program = call_fixture();
     let outer = program.functions[0].identity.clone();

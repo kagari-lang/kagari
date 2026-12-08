@@ -5,12 +5,12 @@ use kagari_bytecode::compact::{
     program::{SlotBank, SlotType},
     word::{Opcode, Operands, ResultSlot},
 };
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_mir::{
     ids::InstanceId,
     instruction::{Constant, MirValue},
 };
 use kagari_types::{
-    language::binding::future_declaration,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -35,7 +35,12 @@ impl Lowering<'_, '_> {
         }
         let dst = self.slots.value(dst);
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if ty == future)
-            || payload(future) != body.semantic.result.as_ref()
+            || storage_payload(future)
+                != body
+                    .semantic
+                    .result
+                    .as_ref()
+                    .map(|output| (NativeStorageLayout::Future, output))
         {
             return Err(self.unsupported(span, "MakeFuture destination exact type"));
         }
@@ -62,29 +67,42 @@ impl Lowering<'_, '_> {
         )
     }
 
-    pub(super) fn await_future(
+    pub(super) fn await_value(
         &mut self,
         dst: MirValue,
         operand: MirValue,
-        future: &Ty,
+        awaitable: &Ty,
         span: Span,
     ) -> Result<(), EmitError> {
-        let (dst, operand) = (self.slots.value(dst), self.slots.value(operand));
-        let output = payload(future)
-            .ok_or_else(|| self.unsupported(span, "Await operand exact Future type"))?;
+        let operand = self.slots.value(operand);
+        let Some((NativeStorageLayout::Future | NativeStorageLayout::Task, output)) =
+            storage_payload(awaitable)
+        else {
+            return Err(self.unsupported(span, "Await operand exact Future or Task type"));
+        };
+        let dst = self
+            .function
+            .temp_type(dst.temp)
+            .map(|_| self.slots.value(dst));
         if !self.function.effects.may_suspend
-            || !matches!(self.slots.ty(operand), SlotType::Value(ty) if ty == future)
-            || !matches!(self.slots.ty(dst), SlotType::Value(ty) if ty == output && !ty.is_never())
+            || !matches!(self.slots.ty(operand), SlotType::Value(ty) if ty == awaitable)
+            || match dst {
+                None => !output.is_never(),
+                Some(dst) => {
+                    output.is_never()
+                        || !matches!(self.slots.ty(dst), SlotType::Value(ty) if ty == output)
+                }
+            }
         {
             return Err(self.unsupported(span, "Await resume role or exact operand/result type"));
         }
-        let result = if *output.kind() == TyKind::Builtin(BuiltinType::Unit) {
-            ResultSlot::Unit
-        } else {
-            match dst.bank {
+        let unit = *output.kind() == TyKind::Builtin(BuiltinType::Unit);
+        let result = match (unit, dst) {
+            (true, _) | (_, None) => ResultSlot::Unit,
+            (false, Some(dst)) => match dst.bank {
                 SlotBank::Ref => ResultSlot::Ref(dst.index),
                 SlotBank::Scalar => ResultSlot::Scalar(dst.index),
-            }
+            },
         };
         self.asm.op(
             Opcode::Await,
@@ -94,21 +112,22 @@ impl Lowering<'_, '_> {
             },
             span,
         )?;
-        if result == ResultSlot::Unit {
+        if unit && let Some(dst) = dst {
             self.load(dst, &Constant::Unit, span)?;
         }
         Ok(())
     }
 }
 
-fn payload(future: &Ty) -> Option<&Ty> {
-    if let TyKind::NativeObject(nominal) = future.kind()
-        && nominal.declaration == future_declaration()
-        && nominal.associated_types.is_empty()
-        && let [output] = nominal.arguments.as_slice()
-    {
-        Some(output)
-    } else {
-        None
-    }
+fn storage_payload(awaitable: &Ty) -> Option<(NativeStorageLayout, &Ty)> {
+    let TyKind::NativeObject(nominal) = awaitable.kind() else {
+        return None;
+    };
+    let output = nominal
+        .single_argument()
+        .filter(|_| nominal.associated_types.is_empty())?;
+    Some((
+        NativeStorageLayout::from_definition(&nominal.declaration),
+        output,
+    ))
 }

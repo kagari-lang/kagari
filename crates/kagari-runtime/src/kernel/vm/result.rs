@@ -28,7 +28,7 @@ impl Execution<'_> {
         counts: [usize; 2],
     ) -> Result<(), Fault> {
         debug_assert_eq!(tag, REPORTING_ERR);
-        self.poll()?;
+        self.poll_tail(counts)?;
         let trace = self.capture_error_trace()?;
         let object =
             self.allocate_tail(frame, bases, counts, TailAllocation::Reporting(tag, trace))?;
@@ -60,7 +60,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn capture_error_trace(&self) -> Result<Arc<ErrorTrace>, Fault> {
+    pub(super) fn capture_error_trace(&self) -> Result<Arc<ErrorTrace>, Fault> {
         let stack = &self.scratch.frames;
         let count = stack.len().min(MAX_TRACE_FRAMES);
         let mut frames = Vec::new();

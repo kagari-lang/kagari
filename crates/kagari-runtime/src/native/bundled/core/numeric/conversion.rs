@@ -1,5 +1,11 @@
 //! Numeric parsing and checked conversions.
-use crate::native::bundled::core::enumerations::value::{self as enums, EnumSymbols};
+use crate::native::bundled::{
+    CompactBinding,
+    core::{
+        enumerations::value::{self as enums, EnumSymbols},
+        identity,
+    },
+};
 use crate::{
     error::RuntimeError,
     native::{
@@ -9,6 +15,8 @@ use crate::{
     numeric,
     value::view::ValueView,
 };
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::abi::representation::builtin_representation;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -21,6 +29,23 @@ pub(super) fn from_str_binding() -> PendingBinding {
 
 pub(super) fn try_from_binding() -> PendingBinding {
     enums::pending(1, &[enums::RESULT, enums::CONVERSION_ERROR], try_from)
+}
+
+pub(super) fn from_str_compact(target: BuiltinType) -> CompactBinding {
+    CompactBinding::parse_scalar(
+        target,
+        identity::type_id("ParseError", DefinitionKind::Enum),
+        enums::PARSE_ERROR.1,
+        move |text| parse_bits(target, text).expect("installed numeric parse target"),
+    )
+}
+
+pub(super) fn try_from_compact(source: BuiltinType, target: BuiltinType) -> CompactBinding {
+    CompactBinding::try_integer(
+        source,
+        target,
+        identity::type_id("TryFromIntError", DefinitionKind::Enum),
+    )
 }
 
 fn invalid() -> RuntimeError {
@@ -48,15 +73,7 @@ pub(crate) fn from_str<'call>(
     result(
         symbols,
         cx,
-        parsed.map_err(|error| {
-            [
-                "Empty",
-                "InvalidDigit",
-                "OutOfRange",
-                "InvalidRadix",
-                "InvalidSyntax",
-            ][error as usize]
-        }),
+        parsed.map_err(|error| enums::PARSE_ERROR.1[usize::from(error)]),
         "ParseError",
     )
 }
@@ -107,7 +124,7 @@ pub(crate) fn try_from<'call>(
     )
 }
 
-fn integer_error(error: ParseIntError) -> u8 {
+fn integer_error(error: ParseIntError) -> u16 {
     match error.kind() {
         IntErrorKind::Empty => 0,
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => 2,
@@ -115,15 +132,28 @@ fn integer_error(error: ParseIntError) -> u8 {
     }
 }
 
-fn parse<'call>(target: BuiltinType, text: &str) -> NativeResult<Result<ValueView<'call>, u8>> {
+fn parse<'call>(target: BuiltinType, text: &str) -> NativeResult<Result<ValueView<'call>, u16>> {
+    match parse_bits(target, text).ok_or_else(invalid)? {
+        Ok(bits) => Ok(Ok(
+            numeric::decode(builtin_representation(target), bits).ok_or_else(invalid)?
+        )),
+        Err(error) => Ok(Err(error)),
+    }
+}
+
+fn parse_bits(target: BuiltinType, text: &str) -> Option<Result<u64, u16>> {
+    fn bank<T: NativeScalar>(value: T) -> u64 {
+        value.into_bank()
+    }
+
     macro_rules! integers {
         ($($kind:ident: $rust:ty),+) => {
             match target {
-                $(BuiltinType::$kind => Ok(text.parse::<$rust>().map(NativeScalar::encode).map_err(integer_error)),)+
-                BuiltinType::F32 => Ok(text.parse::<f32>().map(NativeScalar::encode).map_err(|_| if text.is_empty() {0} else {4})),
-                BuiltinType::F64 => Ok(text.parse::<f64>().map(NativeScalar::encode).map_err(|_| if text.is_empty() {0} else {4})),
-                BuiltinType::Bool => Ok(text.parse::<bool>().map(NativeScalar::encode).map_err(|_| if text.is_empty() {0} else {4})),
-                _ => Err(invalid()),
+                $(BuiltinType::$kind => Some(text.parse::<$rust>().map(bank).map_err(integer_error)),)+
+                BuiltinType::F32 => Some(text.parse::<f32>().map(bank).map_err(|_| if text.is_empty() {0} else {4})),
+                BuiltinType::F64 => Some(text.parse::<f64>().map(bank).map_err(|_| if text.is_empty() {0} else {4})),
+                BuiltinType::Bool => Some(text.parse::<bool>().map(bank).map_err(|_| if text.is_empty() {0} else {4})),
+                _ => None,
             }
         };
     }

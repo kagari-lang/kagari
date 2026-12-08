@@ -1,4 +1,5 @@
-//! Native compilation consumes verified MIR and immutable ABI/link descriptions.
+//! Native compilation consumes checked executable facts and immutable ABI/link descriptions.
+pub mod compact;
 pub mod diagnostic;
 pub mod object;
 use crate::diagnostic::BackendCompileError;

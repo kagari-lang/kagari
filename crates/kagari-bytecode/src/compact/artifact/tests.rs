@@ -10,6 +10,7 @@ use crate::{
         wire::{self, CompactCodecError},
         word::{Opcode, Operands, encode},
     },
+    disassembly::compact::{DisassemblyError, PreparedDisassembly},
     instruction::ConstantOperand,
     program::ModuleRef,
     source_package::SourcePackageError,
@@ -409,6 +410,54 @@ fn attachment_must_match_anchors_and_generated_and_native_associations() {
 }
 
 #[test]
+fn compact_inspection_selects_by_global_body_and_prints_word_pcs() {
+    let cancel = CancellationToken::default();
+    let (program, _) = fixture(&cancel);
+    let package = program.modules[0].identity.package().as_str();
+    let name = format!("{package}::run");
+    let displayed_name = format!("\"{package}\"::run");
+    let bytes = export(program, &cancel).to_bytes(&cancel).unwrap();
+    let inspection = PreparedDisassembly::from_bytes(&bytes, &cancel).unwrap();
+
+    let mut directory = Vec::new();
+    inspection.write_directory(&mut directory).unwrap();
+    let directory = String::from_utf8(directory).unwrap();
+    assert!(
+        directory.contains(&format!("fn @0 {displayed_name}() -> i32")),
+        "{directory}"
+    );
+    assert!(
+        directory.contains(&format!("fn @1 {displayed_name}::Sync@1")),
+        "{directory}"
+    );
+    assert!(!directory.contains("origin @"));
+
+    let mut by_name = Vec::new();
+    inspection
+        .write_disassembly(&mut by_name, Some(&name))
+        .unwrap();
+    let mut by_slot = Vec::new();
+    inspection
+        .write_disassembly(&mut by_slot, Some("@0"))
+        .unwrap();
+    assert_eq!(by_name, by_slot);
+    let body = String::from_utf8(by_name).unwrap();
+    assert!(body.contains("0000: MakeClosure"));
+    assert!(
+        body.contains("0002: LoadConst"),
+        "the first instruction has an extension word"
+    );
+    assert!(body.contains("origin @2: \"archive://exact-source.kgr\""));
+    assert!(!body.contains("fn @1"));
+    let mut output = Vec::new();
+    assert!(matches!(
+        inspection.write_disassembly(&mut output, Some("@0:0")),
+        Err(DisassemblyError::InvalidSelector(_))
+    ));
+    assert!(output.is_empty());
+}
+
+#[test]
 fn load_keeps_wire_bounds_and_independent_verification() {
     let cancel = CancellationToken::default();
     let (mut program, mut package) = fixture(&cancel);
@@ -452,6 +501,16 @@ fn load_keeps_wire_bounds_and_independent_verification() {
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(
             VerifyError::InvalidProduct("missing required instruction origin")
+        ))
+    ));
+    // The directory and selection of the intact body are both unavailable.
+    // Preparation rejects the invalid second body before taking a selector.
+    assert!(matches!(
+        PreparedDisassembly::from_bytes(&invalid, &cancel),
+        Err(DisassemblyError::Artifact(
+            CompactArtifactError::Verification(VerifyError::InvalidProduct(
+                "missing required instruction origin"
+            ))
         ))
     ));
     cancel.cancel();

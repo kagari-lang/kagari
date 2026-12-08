@@ -1,4 +1,6 @@
 //! Compile immutable products outside Runtime; bind native authority at installation.
+pub mod compact;
+
 use crate::{program::Compilation, runtime::Runtime};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::ModuleRef;

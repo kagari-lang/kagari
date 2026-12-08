@@ -1,0 +1,15 @@
+use alloc::string::String;
+
+pub host struct Player {
+    pub var hp: i32,
+    pub val label: String,
+}
+
+pub fn label(player: Player) -> String {
+    player.label
+}
+
+pub fn update(player: Player, next: i32) -> i32 {
+    player.hp = next;
+    player.hp
+}

@@ -33,9 +33,7 @@ use crate::kernel::{
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Limits, Location,
-        RunOutcome, TypedRoot, Value, Vm,
-        driver::DriveStatus,
-        parking::{ParkedChain, WatchValue},
+        RunOutcome, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
         scratch::Scratch,
     },
 };
@@ -441,6 +439,7 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
                 };
                 let mut scratch = Scratch::default();
                 let mut execution = Execution {
+                    tasks: None,
                     image: &vm.active,
                     scratch: &mut scratch,
                     heap: &mut vm.heap,
@@ -492,14 +491,20 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
                     ));
                 } else {
                     let chain = captured.unwrap();
-                    assert!(matches!(
-                        chain.watch(execution.heap, 0, "player").unwrap(),
-                        WatchValue::Unavailable
-                    ));
-                    assert!(matches!(
-                        chain.watch(execution.heap, 0, "marker").unwrap(),
-                        WatchValue::Scalar(37)
-                    ));
+                    assert!(
+                        chain
+                            .watch(execution.heap, 0, "player")
+                            .unwrap()
+                            .ty()
+                            .is_none()
+                    );
+                    assert_eq!(
+                        chain
+                            .watch(execution.heap, 0, "marker")
+                            .unwrap()
+                            .scalar::<i32>(),
+                        Some(37)
+                    );
                 }
             })
             .unwrap();
@@ -672,6 +677,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
     {
         let mut scratch = Scratch::default();
         let execution = Execution {
+            tasks: None,
             image: &vm.active,
             scratch: &mut scratch,
             heap: &mut vm.heap,
@@ -806,6 +812,7 @@ fn probe_storage_operand(
         }
     };
     let result = Execution {
+        tasks: None,
         image: &vm.active,
         scratch: &mut scratch,
         heap: &mut vm.heap,

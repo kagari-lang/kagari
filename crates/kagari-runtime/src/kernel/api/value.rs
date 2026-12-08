@@ -8,21 +8,34 @@ use kagari_types::{
 
 use crate::kernel::{
     scalar::Scalar,
+    task::scope::scope_type,
     vm::{Argument, TypedRoot, Value},
 };
 
 /// An immutable managed string. The lease keeps it live, but only the actor
 /// that issued the lease may resolve it or pass it to script.
-pub(in crate::kernel) struct StringRoot(pub(super) TypedRoot);
+pub struct StringRoot(pub(super) TypedRoot);
 
-/// A pending Future input rooted in its owning actor. The producer holds no
-/// VM state and cannot access this root.
-pub(in crate::kernel) struct PendingScalar<T> {
-    root: TypedRoot,
+/// Rooted permission to submit into a particular scope, not its owner.
+pub struct TaskScopeRoot(pub(super) TypedRoot);
+
+impl Clone for TaskScopeRoot {
+    fn clone(&self) -> Self {
+        Self(TypedRoot {
+            ty: self.0.ty().clone(),
+            root: self.0.root().clone(),
+        })
+    }
+}
+
+/// An evaluated Future rooted in its owning actor, not an async factory or
+/// a queued task. A detached Rust producer cannot access this root.
+pub struct FutureRoot<T> {
+    pub(super) root: TypedRoot,
     output: PhantomData<fn() -> T>,
 }
 
-impl<T: Scalar> PendingScalar<T> {
+impl<T> FutureRoot<T> {
     pub(super) fn new(root: TypedRoot) -> Self {
         Self {
             root,
@@ -31,17 +44,20 @@ impl<T: Scalar> PendingScalar<T> {
     }
 }
 
-pub(in crate::kernel) trait Parameter: sealed::Parameter {
+/// One exact, sealed argument carrier: an owned scalar or a borrowed root.
+#[allow(
+    private_bounds,
+    reason = "argument construction is private to the runtime"
+)]
+pub trait Parameter: for<'a> sealed::Parameter<Arg<'a> = Self::Input<'a>> {
     type Input<'a>;
 
     fn ty() -> Ty;
-
-    fn argument<'a>(input: Self::Input<'a>) -> Argument<'a>;
 }
 
-pub(in crate::kernel) trait ValueType: Parameter + Sized {
-    fn read(value: &Value) -> Self;
-}
+/// A sealed argument carrier that can also be returned by a typed call.
+#[allow(private_bounds, reason = "VM value decoding is private to the runtime")]
+pub trait ValueType: Parameter + sealed::ValueType + Sized + 'static {}
 
 impl<T: Scalar> Parameter for T {
     type Input<'a> = T;
@@ -49,8 +65,12 @@ impl<T: Scalar> Parameter for T {
     fn ty() -> Ty {
         Ty::builtin(T::TYPE)
     }
+}
 
-    fn argument<'a>(input: Self::Input<'a>) -> Argument<'a> {
+impl<T: Scalar> sealed::Parameter for T {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
         if T::TYPE == BuiltinType::Unit {
             Argument::Unit
         } else {
@@ -59,7 +79,9 @@ impl<T: Scalar> Parameter for T {
     }
 }
 
-impl<T: Scalar> ValueType for T {
+impl<T: Scalar> ValueType for T {}
+
+impl<T: Scalar> sealed::ValueType for T {
     fn read(value: &Value) -> T {
         match *value {
             Value::Unit if T::TYPE == BuiltinType::Unit => T::decode(0),
@@ -76,13 +98,19 @@ impl Parameter for StringRoot {
     fn ty() -> Ty {
         Ty::builtin(BuiltinType::String)
     }
+}
 
-    fn argument<'a>(input: Self::Input<'a>) -> Argument<'a> {
+impl sealed::Parameter for StringRoot {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
         Argument::Ref(&input.0)
     }
 }
 
-impl ValueType for StringRoot {
+impl ValueType for StringRoot {}
+
+impl sealed::ValueType for StringRoot {
     fn read(value: &Value) -> Self {
         let Value::Ref(root) = value else {
             unreachable!("verified String result of the bound signature");
@@ -95,63 +123,104 @@ impl ValueType for StringRoot {
     }
 }
 
-impl<T: Scalar> Parameter for PendingScalar<T> {
+impl Parameter for TaskScopeRoot {
     type Input<'a> = &'a Self;
 
     fn ty() -> Ty {
-        future_of::<T>()
+        scope_type()
     }
+}
 
-    fn argument<'a>(input: Self::Input<'a>) -> Argument<'a> {
+impl sealed::Parameter for TaskScopeRoot {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
+        Argument::Ref(&input.0)
+    }
+}
+
+impl<T: ValueType> Parameter for FutureRoot<T> {
+    type Input<'a> = &'a Self;
+
+    fn ty() -> Ty {
+        Ty::native_object(NominalTy {
+            declaration: future_declaration(),
+            arguments: vec![T::ty()],
+            associated_types: Default::default(),
+        })
+    }
+}
+
+impl<T: ValueType> sealed::Parameter for FutureRoot<T> {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
         Argument::Ref(&input.root)
     }
 }
 
-pub(super) fn future_of<R: ValueType>() -> Ty {
-    Ty::native_object(NominalTy {
-        declaration: future_declaration(),
-        arguments: vec![R::ty()],
-        associated_types: Default::default(),
-    })
+impl<T: ValueType> ValueType for FutureRoot<T> {}
+
+impl<T: ValueType> sealed::ValueType for FutureRoot<T> {
+    fn read(value: &Value) -> Self {
+        let Value::Ref(root) = value else {
+            unreachable!("verified Future result of the bound signature");
+        };
+        debug_assert_eq!(root.ty(), &Self::ty());
+        Self::new(TypedRoot {
+            ty: root.ty().clone(),
+            root: root.root().clone(),
+        })
+    }
 }
 
-/// The shape of a checked entry's arguments. Encodes directly into stack
-/// arrays; call admission does not allocate an argument vector.
-pub(in crate::kernel) trait Parameters: sealed::Parameters {
+/// The exact argument shape of a typed entry: `()` or a tuple of up to four carriers.
+/// Argument banks are constructed only during runtime admission.
+///
+/// ```compile_fail
+/// use kagari_runtime::compact::Parameters;
+///
+/// fn raw<A: Parameters>(inputs: A::Inputs<'_>) {
+///     let _ = A::encode(inputs);
+/// }
+/// ```
+#[allow(private_bounds, reason = "bank encoding is private to the runtime")]
+pub trait Parameters: for<'a> sealed::Parameters<Args<'a> = Self::Inputs<'a>> {
     type Inputs<'a>;
-    type Encoded<'a>: AsRef<[Argument<'a>]>;
-
-    fn matches(types: &[Ty]) -> bool;
-
-    fn encode<'a>(inputs: Self::Inputs<'a>) -> Self::Encoded<'a>;
 }
 
 impl Parameters for () {
     type Inputs<'a> = ();
+}
+
+impl sealed::Parameters for () {
+    type Args<'a> = <Self as Parameters>::Inputs<'a>;
     type Encoded<'a> = [Argument<'a>; 0];
 
     fn matches(types: &[Ty]) -> bool {
         types.is_empty()
     }
 
-    fn encode<'a>((): Self::Inputs<'a>) -> Self::Encoded<'a> {
+    fn encode<'a>((): ()) -> Self::Encoded<'a> {
         []
     }
 }
 
 macro_rules! parameters {
     ($count:literal; $( $name:ident : $ty:ident ),+) => {
-        impl<$($ty: Parameter),+> sealed::Parameters for ($($ty,)+) {}
-
         impl<$($ty: Parameter),+> Parameters for ($($ty,)+) {
             type Inputs<'a> = ($($ty::Input<'a>,)+);
+        }
+
+        impl<$($ty: Parameter),+> sealed::Parameters for ($($ty,)+) {
+            type Args<'a> = <Self as Parameters>::Inputs<'a>;
             type Encoded<'a> = [Argument<'a>; $count];
 
             fn matches(types: &[Ty]) -> bool {
                 types == [$($ty::ty()),+]
             }
 
-            fn encode<'a>(($($name,)+): Self::Inputs<'a>) -> Self::Encoded<'a> {
+            fn encode<'a>(($($name,)+): Self::Args<'a>) -> Self::Encoded<'a> {
                 [$($ty::argument($name)),+]
             }
         }
@@ -163,20 +232,27 @@ parameters!(2; a: A, b: B);
 parameters!(3; a: A, b: B, c: C);
 parameters!(4; a: A, b: B, c: C, d: D);
 
-mod sealed {
-    use crate::kernel::scalar::Scalar;
+pub(super) mod sealed {
+    use kagari_types::ty::Ty;
 
-    use super::{PendingScalar, StringRoot};
+    use crate::kernel::vm::{Argument, Value};
 
-    pub trait Parameter {}
+    pub(in crate::kernel::api) trait Parameter {
+        type Arg<'a>;
 
-    impl<T: Scalar> Parameter for T {}
+        fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a>;
+    }
 
-    impl Parameter for StringRoot {}
+    pub(in crate::kernel::api) trait ValueType {
+        fn read(value: &Value) -> Self;
+    }
 
-    impl<T: Scalar> Parameter for PendingScalar<T> {}
+    pub(in crate::kernel::api) trait Parameters {
+        type Args<'a>;
+        type Encoded<'a>: AsRef<[Argument<'a>]>;
 
-    pub trait Parameters {}
+        fn matches(types: &[Ty]) -> bool;
 
-    impl Parameters for () {}
+        fn encode<'a>(inputs: Self::Args<'a>) -> Self::Encoded<'a>;
+    }
 }

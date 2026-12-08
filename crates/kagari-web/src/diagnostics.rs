@@ -1,6 +1,8 @@
 //! Presentation records use retained source identities, never guessed source offsets.
 #[cfg(feature = "source")]
-use crate::protocol::{TEXT_BYTES, prefix};
+use crate::protocol::{Response, TEXT_BYTES, WebError, prefix};
+#[cfg(feature = "source")]
+use kagari::{engine::source::SourceSession, error::EmbeddingError};
 #[cfg(feature = "source")]
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, line_index::PositionEncoding,
@@ -78,7 +80,22 @@ fn location(span: FileSpan, snapshot: &SourceSnapshot) -> Option<Location> {
 }
 
 #[cfg(feature = "source")]
-pub(crate) fn convert(record: &DiagnosticRecord, snapshot: &SourceSnapshot) -> Diagnostic {
+pub(crate) fn source_error(error: &EmbeddingError, source: &SourceSession) -> Response {
+    let mut response = Response::error(WebError::sdk(error));
+    if let EmbeddingError::Diagnostics { diagnostics } = error {
+        let snapshot = source.source_snapshot();
+        response.diagnostics = diagnostics
+            .iter()
+            .take(32)
+            .map(|record| convert(record, &snapshot))
+            .collect();
+        response.diagnostics_truncated = diagnostics.len() > 32;
+    }
+    response
+}
+
+#[cfg(feature = "source")]
+fn convert(record: &DiagnosticRecord, snapshot: &SourceSnapshot) -> Diagnostic {
     let mut truncated = record.code.len() > 128
         || record.message.len() > TEXT_BYTES
         || record.labels.len() > 8

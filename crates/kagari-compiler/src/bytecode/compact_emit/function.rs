@@ -30,8 +30,10 @@ use kagari_bytecode::{
     instruction::ConstantOperand,
 };
 use kagari_exec::{
-    builtin_bridges::RuntimePrimitive, call_contracts::interface::InterfaceCallContract,
-    exec_types::ConcreteFunctionIdentity, operations::BinaryOp,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::interface::InterfaceCallContract,
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
+    operations::BinaryOp,
 };
 use kagari_mir::{
     function::MirFunction,
@@ -77,10 +79,19 @@ pub(super) fn lower<'p>(
         return Err(unsupported("closure capture arity"));
     }
     signature.params.drain(..count);
-    if signature.result.is_never() {
-        return Err(unsupported("never-returning function"));
+    if signature.result.is_never()
+        && !matches!(
+            function.instance.generated.as_deref(),
+            None | Some(GeneratedEntry::AsyncResume { .. })
+                | Some(GeneratedEntry::Closure {
+                    kind: ClosureKind::Sync | ClosureKind::AsyncBlock,
+                    ..
+                })
+        )
+    {
+        return Err(unsupported("never-returning generated body"));
     }
-    let cut = result::cut_impossible_projections(function, module, links, cancel)?;
+    let cut = result::erase_uninhabited_results(function, module, links, cancel)?;
     let (function, optimization) = match &cut {
         Some(lowered) => (lowered, Optimization::None),
         None => (function, optimization),
@@ -129,16 +140,24 @@ pub(super) fn lower<'p>(
         let points = analysis
             .block(BlockId::new(index))
             .expect("sealed block analysis");
+        let scope_at = |i| {
+            block
+                .instruction_scopes
+                .get(i)
+                .copied()
+                .or(block.terminator_scope)
+                .expect("sealed lexical scope")
+        };
         lower.asm.bind(labels[index]);
         if index == function.entry.index() {
             let entry = points.instruction(0).unwrap_or_else(|| points.terminator());
-            watches.observe(lower.asm.position(), entry, cancel)?;
+            watches.observe(lower.asm.position(), scope_at(0), entry, cancel)?;
             lower.asm.op(Opcode::Poll, Operands::None, span)?;
         }
         for (i, instruction) in fusions.instructions(index, block) {
             check_cancel(cancel)?;
             let point = points.instruction(i).expect("emitted MIR instruction");
-            watches.observe(lower.asm.position(), point, cancel)?;
+            watches.observe(lower.asm.position(), scope_at(i), point, cancel)?;
             let span = block.instruction_spans.get(i).copied().unwrap_or(span);
             match instruction {
                 Selected::Mir(instruction) => {
@@ -162,7 +181,12 @@ pub(super) fn lower<'p>(
         let tail = points
             .instruction(block.instructions.len())
             .unwrap_or_else(|| points.terminator());
-        watches.observe(lower.asm.position(), tail, cancel)?;
+        watches.observe(
+            lower.asm.position(),
+            scope_at(block.instructions.len()),
+            tail,
+            cancel,
+        )?;
         lower.terminator(
             block.terminator.as_ref().expect("sealed terminator"),
             fusions.tail(index).map(|tail| &tail.kind),
@@ -312,7 +336,7 @@ impl Lowering<'_, '_> {
                 dst,
                 value,
                 ref future,
-            } => self.await_future(dst, value, future, span),
+            } => self.await_value(dst, value, future, span),
             MirInstruction::MakeFuture {
                 dst,
                 function,
@@ -572,14 +596,15 @@ impl Lowering<'_, '_> {
         }
         let result_ty = callee.semantic.result.as_ref().expect("sealed result type");
         let unit = *result_ty.kind() == TyKind::Builtin(BuiltinType::Unit);
-        if result_ty.is_never() {
-            return Err(self.unsupported(span, "never-returning call"));
+        let diverges = result_ty.is_never();
+        if diverges && dst.is_some() {
+            return Err(self.unsupported(span, "Never call result cannot have a destination"));
         }
         let dst = dst.map(|dst| self.slots.value(dst));
         if dst.is_some_and(|dst| self.slots.ty(dst) != &SlotType::Value(result_ty.clone())) {
             return Err(self.unsupported(span, "direct call result type"));
         }
-        let result = if unit {
+        let result = if unit || diverges {
             ResultSlot::Unit
         } else {
             let dst = dst.expect("sealed call destination");

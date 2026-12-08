@@ -1,0 +1,19 @@
+mod worker {
+    pub async fn work(seed: i32) -> i32 {
+        val compute = async || {
+            val block = async {
+                seed + 1
+            };
+            block.await
+        };
+        compute().await
+    }
+}
+
+pub fn work() -> i32 {
+    0
+}
+
+pub async fn run(seed: i32) -> i32 {
+    worker::work(seed).await
+}

@@ -40,7 +40,7 @@ pub(super) fn engine(vector: bool) -> KagariEngine {
                     Err(HostError::new("compilation-only provider must not execute"))
                 })
             });
-            Mutex::new(with_bindings(io::bindings(|_, _, _| Ok(())), observer))
+            Mutex::new(with_bindings(io::bindings(|_, _| Ok(())), observer))
         })
         .lock()
         .unwrap()

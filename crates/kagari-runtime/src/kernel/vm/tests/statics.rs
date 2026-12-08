@@ -47,6 +47,7 @@ fn observed(
     let function = vm.active.resolve_named(entry).unwrap();
     let mut scratch = Scratch::default();
     let result = Execution {
+        tasks: None,
         image: &vm.active,
         scratch: &mut scratch,
         heap: &mut vm.heap,

@@ -77,6 +77,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
     };
     let mut scratch = Scratch::default();
     let Err(error) = (Execution {
+        tasks: None,
         image: &image.image,
         scratch: &mut scratch,
         heap: &mut GcHeap::new(),
@@ -275,6 +276,7 @@ fn observe_fault(
         }
     };
     let mut execution = Execution {
+        tasks: None,
         image,
         scratch: &mut scratch,
         heap: &mut vm.heap,

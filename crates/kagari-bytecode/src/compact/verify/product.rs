@@ -5,8 +5,10 @@ use crate::compact::{
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
-    declarations::{FieldDef, TypeDeclaration, host::HostFieldRef},
-    exec_types::ConcreteFunctionIdentity,
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDefKind, host::HostFieldRef, native::NativeStorageLayout,
+    },
+    exec_types::{ConcreteFunctionIdentity, PublicItem},
     source::AuthoredDeclaration,
 };
 use std::collections::{HashMap, hash_map::Entry};
@@ -18,6 +20,7 @@ pub(super) struct Product<'a> {
     vtables: &'a [Vec<VerifiedVTableAbi>],
     anchors: HashMap<&'a DefinitionId, &'a AuthoredDeclaration>,
     external_types: Vec<HashMap<&'a DefinitionId, &'a TypeDeclaration>>,
+    task_storage: Option<usize>,
     fields: HashMap<(usize, u32), (&'a HostFieldRef, &'a FieldDef)>,
 }
 
@@ -30,8 +33,21 @@ impl<'a> Product<'a> {
     ) -> Result<Self, VerifyError> {
         let program = graph.program;
         let mut external_types = Vec::with_capacity(program.modules.len());
-        for module in &program.modules {
+        let mut task_storage = None;
+        for (index, module) in program.modules.iter().enumerate() {
             budget.check()?;
+            if module.identity.package() == "kagari-core" && module.identity.path_eq(&["task"]) {
+                for item in &module.contract.public_items {
+                    budget.check()?;
+                    if matches!(item, PublicItem::Type(ty) if ty.name == "Task"
+                        && ty.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Task)
+                        && ty.generic_params.len() == 1)
+                    {
+                        task_storage = Some(index);
+                        break;
+                    }
+                }
+            }
             let mut types = HashMap::new();
             for declared in &module.external_types {
                 budget.check()?;
@@ -59,6 +75,7 @@ impl<'a> Product<'a> {
             vtables,
             anchors,
             external_types,
+            task_storage,
             fields: HashMap::new(),
         })
     }
@@ -125,6 +142,11 @@ impl<'a> Product<'a> {
             "named function value target is not local to the creator's declaration",
         )?;
         Ok(callee)
+    }
+
+    pub(super) fn has_task_storage(&self, accessor: usize) -> bool {
+        self.task_storage
+            .is_some_and(|owner| self.graph.scope(accessor).contains(&owner))
     }
 
     pub(super) fn future_body(

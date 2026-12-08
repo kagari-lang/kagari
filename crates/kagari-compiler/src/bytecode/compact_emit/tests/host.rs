@@ -98,12 +98,9 @@ fn compile_host(
             .map(|name| host_field(&declaration, name))
             .into(),
     };
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&owner, &provider)],
-        cancel,
-    )
-    .unwrap();
+    let input =
+        CheckedCompilation::from_exact_provider_evidence(&checked, [(&owner, &provider)], cancel)
+            .unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = level;
     let mir = lower_program_with_demands(&input, &options, None).unwrap();

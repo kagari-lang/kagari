@@ -102,11 +102,10 @@ fn executable_sources(
         let origin = match body.classification {
             BodyClassification::Named(_) => ExecutableOrigin::Named,
             BodyClassification::Closure(_) => ExecutableOrigin::Closure,
+            BodyClassification::Async(_) => ExecutableOrigin::Async,
             BodyClassification::Resume(_) => ExecutableOrigin::Resume,
             BodyClassification::StaticInitializer(_) => ExecutableOrigin::StaticInitializer,
-            BodyClassification::Async(_)
-            | BodyClassification::Adapter(_)
-            | BodyClassification::IntrinsicAdapter(_) => {
+            BodyClassification::Adapter(_) | BodyClassification::IntrinsicAdapter(_) => {
                 return Err(SourcePackageError::OriginMismatch);
             }
         };

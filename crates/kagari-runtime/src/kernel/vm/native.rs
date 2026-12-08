@@ -1,5 +1,8 @@
 //! Execute a linked Native with short payload loans and reentrant bank coordinates.
 
+mod collection;
+pub(in crate::kernel) mod host;
+
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
@@ -7,7 +10,6 @@ use kagari_bytecode::compact::{
     program::SlotBank,
     word::{ResultSlot, read::InstructionWords},
 };
-use kagari_types::ty::TyKind;
 
 use crate::kernel::{
     code::{ClosureTarget, aggregate::NativeOptionLayout},
@@ -16,25 +18,98 @@ use crate::kernel::{
         roots::Root,
         storage::{StringBuilder, native::NativePayload},
     },
-    native::binding::{
-        Managed, ManagedOutput, NativeFault, NativeOutput, NativeRef, NativeValue,
-        PreparedCallback, PreparedNativeCall, PreparedNativeResult, ReferenceType, Script,
+    native::{
+        array::{ArrayOperation, PreparedArray},
+        binding::{
+            Managed, ManagedOutput, NativeFault, NativeOutput, NativeRef, NativeValue,
+            PreparedCallback, PreparedNativeCall, PreparedNativeResult, PreparedRefResult,
+            ReferenceType, Script,
+        },
+        reduction::PreparedReduction,
+        task::PreparedTaskOperation,
     },
 };
 
 use super::{
-    Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value,
-    call::CallHandoff, poll_heap,
+    Argument, CallFrame, EntryArguments, Execution, ExecutionError, Fault, Returned, TypedRoot,
+    Value, call::CallHandoff, driver::TaskOrigin, numeric::scalar_fault, poll_heap,
 };
 
-pub(in crate::kernel) struct NativeCtx<'call, 'vm> {
+/// A checked, call-local view of Native arguments and managed storage.
+/// The adapter, not the provider, chooses and decodes bank coordinates.
+///
+/// ```compile_fail,E0624
+/// use kagari_runtime::compact::NativeCtx;
+///
+/// fn raw(cx: &NativeCtx<'_, '_>) -> u64 {
+///     cx.scalar_at(0)
+/// }
+/// ```
+pub struct NativeCtx<'call, 'vm> {
     execution: &'call mut Execution<'vm>,
     selected: &'call [PreparedCallback],
     displaced_edges: Vec<Root>,
 }
 
 impl<'call, 'vm> NativeCtx<'call, 'vm> {
-    pub(in crate::kernel) fn cancel(&self) -> &'vm CancellationToken {
+    pub(in crate::kernel) fn task_operation(
+        mut self,
+        operation: &PreparedTaskOperation,
+        base: usize,
+    ) -> Result<NativeOutput, NativeFault> {
+        let execution = &mut self.execution;
+        let first = execution.scratch.refs[base];
+        let value = match operation {
+            PreparedTaskOperation::Pair(plan) => {
+                let second = execution.scratch.refs[base + 1];
+                execution.check_parkable(&[first, second], false)?;
+                let frame = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+                let lease = execution.frame_lease(frame);
+                let origin = TaskOrigin {
+                    image_id: lease.image_id(),
+                    epoch: lease.epoch(),
+                    callable: execution.body(frame).identity.clone(),
+                };
+                // SAFETY: the exact linked constructor operands remain rooted
+                // in the outgoing window, with no collection before rooting.
+                let root = unsafe {
+                    let pair =
+                        execution
+                            .heap
+                            .alloc_pair_future(plan.clone(), origin, [first, second])?;
+                    execution.heap.root(pair)?
+                };
+                NativeValue::Ref(root)
+            }
+            PreparedTaskOperation::Cancel => {
+                execution.cancel_script_task(first)?;
+                NativeValue::Scalar(0)
+            }
+            PreparedTaskOperation::Spawn(output) => {
+                let future = execution.scratch.refs[base + 1];
+                let result = match execution.spawn_script_task([first, future], output)? {
+                    Ok(root) => root,
+                    Err(error) => {
+                        let trace = execution.capture_error_trace()?;
+                        let error = execution.heap.alloc_leaf(error as u16, &[])?;
+                        // SAFETY: no GC takes place between the two allocations
+                        // and rooting. Link proved the exact reporting Err layout.
+                        let result = unsafe {
+                            execution
+                                .heap
+                                .alloc_with_error_trace(1, &[error], &[], trace)
+                        }?;
+                        unsafe { execution.heap.root(result) }?
+                    }
+                };
+                NativeValue::Ref(result)
+            }
+        };
+        Ok(NativeOutput::Value(value))
+    }
+
+    /// The cooperative cancellation token for this execution.
+    pub fn cancel(&self) -> &'vm CancellationToken {
         self.execution.cancel
     }
 
@@ -42,14 +117,167 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.execution.scratch.scalars[index]
     }
 
-    pub(in crate::kernel) fn string(
-        &self,
-        value: &NativeRef<'call, str>,
-    ) -> Result<&str, NativeFault> {
-        let value = self.execution.scratch.refs[value.index()];
+    pub(in crate::kernel) fn scalar_pair(&mut self, values: [u64; 2]) -> Result<Root, NativeFault> {
+        self.execution.poll()?;
+        let heap = &mut self.execution.heap;
+        // SAFETY: this tuple has no reference edges. Allocation and rooting
+        // do not collect between creating the tuple and rooting its result.
+        Ok(unsafe {
+            let slot = heap.alloc_tuple(&[], &values)?;
+            heap.root(slot)?
+        })
+    }
+
+    /// Read a checked String argument; the view borrows this context.
+    pub fn string(&self, value: &NativeRef<'call, str>) -> Result<&str, NativeFault> {
+        self.string_at(value.index())
+    }
+
+    pub(in crate::kernel) fn string_at(&self, index: usize) -> Result<&str, NativeFault> {
+        let value = self.execution.scratch.refs[index];
         // SAFETY: this invocation's checked String argument remains in a live
         // outgoing slot, and the shared borrow of the context excludes GC.
         Ok(unsafe { self.execution.heap.string(value) }?)
+    }
+
+    pub(in crate::kernel) fn array_operation(
+        mut self,
+        prepared: PreparedArray,
+        [refs, scalars]: [usize; 2],
+    ) -> Result<NativeOutput, NativeFault> {
+        if matches!(prepared.operation, ArrayOperation::Equal) {
+            let arrays = [
+                self.execution.scratch.refs[refs],
+                self.execution.scratch.refs[refs + 1],
+            ];
+            let equal = self.equal_arrays(arrays, prepared.bank)?;
+            return Ok(NativeOutput::Value(NativeValue::Scalar(u64::from(equal))));
+        }
+        let execution = self.execution;
+        let array = execution.scratch.refs[refs];
+        let operation = prepared.operation;
+        let index = if matches!(operation, ArrayOperation::Index) {
+            u32::try_from(execution.scratch.scalars[scalars])
+                .map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize
+        } else {
+            0
+        };
+        // SAFETY: the prepared carrier proves the array and its bank. Its
+        // argument slot stays live, and no safepoint runs while borrowing it.
+        let value = match prepared.bank {
+            SlotBank::Scalar => {
+                let elements = unsafe { execution.heap.scalars(array) }?;
+                NativeValue::Scalar(match operation {
+                    ArrayOperation::Length => elements.len() as u64,
+                    ArrayOperation::IsEmpty => u64::from(elements.is_empty()),
+                    ArrayOperation::Index => {
+                        *elements.get(index).ok_or(Fault::ArrayIndexOutOfBounds)?
+                    }
+                    ArrayOperation::Equal => unreachable!("equal arrays have a selected callback"),
+                })
+            }
+            SlotBank::Ref => {
+                let elements = unsafe { execution.heap.refs(array) }?;
+                match operation {
+                    ArrayOperation::Length => NativeValue::Scalar(elements.len() as u64),
+                    ArrayOperation::IsEmpty => NativeValue::Scalar(u64::from(elements.is_empty())),
+                    ArrayOperation::Index => {
+                        let element = *elements.get(index).ok_or(Fault::ArrayIndexOutOfBounds)?;
+                        // SAFETY: the borrowed array kept this edge live until
+                        // rooting. The temporary root spans only outgoing-window
+                        // restore, not any public retention or suspension.
+                        NativeValue::Ref(unsafe { execution.heap.root(element) }?)
+                    }
+                    ArrayOperation::Equal => unreachable!("equal arrays have a selected callback"),
+                }
+            }
+        };
+        Ok(NativeOutput::Value(value))
+    }
+
+    fn equal_arrays(&mut self, [left, right]: [GcSlot; 2], bank: SlotBank) -> Result<bool, Fault> {
+        let heap = &self.execution.heap;
+        // SAFETY: the exact linked signature proves both arrays and their element
+        // bank. The live outgoing slots keep both arrays rooted across reentry.
+        let (left_len, right_len) = unsafe {
+            match bank {
+                SlotBank::Ref => (heap.refs(left)?.len(), heap.refs(right)?.len()),
+                SlotBank::Scalar => (heap.scalars(left)?.len(), heap.scalars(right)?.len()),
+            }
+        };
+        if left_len != right_len {
+            return Ok(false);
+        }
+        for index in 0..left_len {
+            self.cancel().check().map_err(|_| Fault::Cancelled)?;
+            let heap = &self.execution.heap;
+            // SAFETY: array lengths cannot change. Read each element afresh:
+            // a previous callback can mutate either array. The next entry copies
+            // both slots before its first safepoint, with no live heap borrow.
+            let equal = match bank {
+                SlotBank::Ref => {
+                    let refs = unsafe { [heap.refs(left)?[index], heap.refs(right)?[index]] };
+                    self.invoke_bound(0, &refs, &[])?
+                }
+                SlotBank::Scalar => {
+                    let scalars =
+                        unsafe { [heap.scalars(left)?[index], heap.scalars(right)?[index]] };
+                    self.invoke_bound(0, &[], &scalars)?
+                }
+            };
+            match equal {
+                Value::Scalar(0) => return Ok(false),
+                Value::Scalar(1) => {}
+                _ => unreachable!("array equality linked an exact Bool result"),
+            }
+        }
+        Ok(true)
+    }
+
+    pub(in crate::kernel) fn reduce(
+        mut self,
+        prepared: PreparedReduction,
+        [ref_base, scalar_base]: [usize; 2],
+    ) -> Result<NativeOutput, NativeFault> {
+        let cursor = match prepared.source {
+            SlotBank::Ref => {
+                let source = self.execution.scratch.refs[ref_base];
+                self.invoke_bound(0, &[source], &[])?
+            }
+            SlotBank::Scalar => {
+                let source = self.execution.scratch.scalars[scalar_base];
+                self.invoke_bound(0, &[], &[source])?
+            }
+        };
+        let Value::Ref(cursor) = cursor else {
+            unreachable!("linked Iterator result is a reference");
+        };
+        let receiver = self.execution.heap.root_slot(cursor.root())?;
+        let mut accumulator = prepared.initial;
+        loop {
+            self.cancel().check().map_err(|_| Fault::Cancelled)?;
+            let Value::Ref(step) = self.invoke_bound(1, &[receiver], &[])? else {
+                unreachable!("linked next returns an Option reference");
+            };
+            let heap = &self.execution.heap;
+            let slot = heap.root_slot(step.root())?;
+            // SAFETY: the call holds the exact Option root until the scalar
+            // payload has been copied. No loan survives the next invocation.
+            let tag = unsafe { heap.layout_tag(slot) }?;
+            if tag == prepared.next.none {
+                return Ok(NativeOutput::Value(NativeValue::Scalar(accumulator)));
+            }
+            if tag != prepared.next.some {
+                return Err(Fault::InvalidAggregateLayout.into());
+            }
+            let [item] = unsafe { heap.scalars(slot) }? else {
+                return Err(Fault::InvalidAggregateLayout.into());
+            };
+            accumulator = prepared
+                .operation
+                .evaluate(accumulator, *item)
+                .map_err(scalar_fault)?;
+        }
     }
 
     pub(in crate::kernel) fn root_argument<T: ReferenceType>(
@@ -65,7 +293,9 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(TypedRoot { ty: T::ty(), root })
     }
 
-    pub(in crate::kernel) fn return_reference<T: ReferenceType>(
+    /// Keep a managed argument live for returning it to the caller.
+    #[allow(private_bounds, reason = "external payload identities use ManagedType")]
+    pub fn return_reference<T: ReferenceType>(
         &mut self,
         value: &NativeRef<'call, Managed<T>>,
     ) -> Result<ManagedOutput<T>, NativeFault> {
@@ -73,17 +303,17 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(ManagedOutput::new(root).expect("the exact typed Native argument"))
     }
 
-    pub(in crate::kernel) fn alloc_payload<T: NativePayload + ReferenceType>(
+    /// Allocate a payload under its exact installed Native storage registration.
+    #[allow(
+        private_bounds,
+        reason = "external payloads use NativeData and ManagedType"
+    )]
+    pub fn alloc_payload<T: NativePayload + ReferenceType>(
         &mut self,
-        tag: u16,
         payload: T,
     ) -> Result<ManagedOutput<T>, NativeFault> {
         let ty = T::ty();
-        if !matches!(ty.kind(), TyKind::NativeObject(_)) {
-            return Err(NativeFault::Failed(
-                "Native payload requires a nominal Native type",
-            ));
-        }
+        let tag = self.execution.image.native_storage().tag::<T>(&ty)?;
         self.execution.poll()?;
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_native(tag, payload)?;
@@ -92,21 +322,27 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(ManagedOutput::new(TypedRoot { ty, root }).expect("the exact Native payload type"))
     }
 
-    pub(in crate::kernel) fn borrow<T: NativePayload + ReferenceType>(
+    /// Lend a managed argument with its exact registered Rust type. The loan
+    /// borrows this context, so an allocating call cannot overlap it.
+    #[allow(
+        private_bounds,
+        reason = "external payloads use NativeData and ManagedType"
+    )]
+    pub fn borrow<T: NativePayload + ReferenceType>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
-        tag: u16,
     ) -> Result<&T, NativeFault> {
         let owner = self.root_argument(owner)?;
+        let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
         Ok(self.execution.heap.borrow_native(owner.root(), tag)?)
     }
 
     pub(in crate::kernel) fn borrow_mut<T: NativePayload + ReferenceType>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
-        tag: u16,
     ) -> Result<&mut T, NativeFault> {
         let owner = self.root_argument(owner)?;
+        let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
         Ok(self.execution.heap.borrow_native_mut(owner.root(), tag)?)
     }
 
@@ -116,11 +352,11 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     pub(in crate::kernel) fn with_traced_mut<T: NativePayload + ReferenceType>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
-        tag: u16,
         index: usize,
         replacement: Option<&TypedRoot>,
     ) -> Result<(), NativeFault> {
         let owner = self.root_argument(owner)?;
+        let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
         let replacement = if let Some(replacement) = replacement {
             let root = replacement.root();
             let slot = self.execution.heap.root_slot(root)?;
@@ -146,6 +382,24 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         &mut self,
         slot: usize,
         arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        self.invoke_selected(slot, EntryArguments::Ingress(arguments))
+    }
+
+    fn invoke_bound(
+        &mut self,
+        slot: usize,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<Value, Fault> {
+        self.invoke_selected(slot, EntryArguments::Selected { refs, scalars })
+            .map_err(|error| Fault::NativeCallback(Box::new(error)))
+    }
+
+    fn invoke_selected(
+        &mut self,
+        slot: usize,
+        arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
         let target = *self.selected.get(slot).ok_or(Fault::InvalidCallable)?;
         match target {
@@ -201,7 +455,7 @@ impl Execution<'_> {
         let output = self.invoke_linked(linked, handoff.argument_bases());
         handoff.restore(self.scratch);
         let output = output?;
-        let returned = self.materialize_native_output(linked.result, &output)?;
+        let returned = self.materialize_native_output(linked, &output)?;
         match (result, returned) {
             (ResultSlot::Unit, Returned::Unit) => {}
             (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
@@ -233,7 +487,7 @@ impl Execution<'_> {
         // Post-call termination wins over a provider's error or result.
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         output.map_err(|fault| match fault {
-            NativeFault::Execution(fault) => *fault,
+            NativeFault::Execution(error) => error.fault,
             error => error.into(),
         })
     }
@@ -241,7 +495,7 @@ impl Execution<'_> {
     fn call_native_selected(
         &mut self,
         slot: u32,
-        arguments: &[Argument<'_>],
+        arguments: EntryArguments<'_>,
     ) -> Result<Value, Fault> {
         self.poll()?;
         let image = self.image;
@@ -262,7 +516,7 @@ impl Execution<'_> {
             scratch.scalars.resize(scalars, 0);
             execution.write_arguments(&linked.signature.params, arguments, bases)?;
             let output = execution.invoke_linked(linked, bases)?;
-            let slot = match execution.materialize_native_output(linked.result, &output)? {
+            let slot = match execution.materialize_native_output(linked, &output)? {
                 Returned::Unit => return Ok(Value::Unit),
                 Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),
                 Returned::Ref(slot) => slot,
@@ -280,21 +534,34 @@ impl Execution<'_> {
 
     fn materialize_native_output(
         &mut self,
-        result: PreparedNativeResult,
+        linked: &PreparedNativeCall,
         output: &NativeOutput,
     ) -> Result<Returned, Fault> {
-        Ok(match (result, output) {
+        Ok(match (linked.result, output) {
+            (PreparedNativeResult::Never, _) => {
+                return Err(NativeFault::Failed("Never provider returned a value").into());
+            }
             (PreparedNativeResult::Unit, NativeOutput::Value(NativeValue::Scalar(0))) => {
                 Returned::Unit
             }
             (PreparedNativeResult::Scalar, NativeOutput::Value(NativeValue::Scalar(bits))) => {
                 Returned::Scalar(*bits)
             }
-            (PreparedNativeResult::Ref { option, vtable }, output) => {
-                let slot = match (option, output) {
-                    (None, NativeOutput::Value(value)) => self.materialize_native_ref(value)?,
-                    (Some(layout), NativeOutput::Option(value)) => {
+            (PreparedNativeResult::Host, NativeOutput::Host(handle)) => {
+                // The closed Host call validated this capability before
+                // releasing its loans. No store operation intervenes.
+                Returned::Ref(self.heap.alloc_host_handle(*handle)?)
+            }
+            (PreparedNativeResult::Ref { encoding, vtable }, output) => {
+                let slot = match (encoding, output) {
+                    (PreparedRefResult::Direct, NativeOutput::Value(value)) => {
+                        self.materialize_native_ref(value)?
+                    }
+                    (PreparedRefResult::Option(layout), NativeOutput::Option(value)) => {
                         self.native_option(layout, value.as_ref())?
+                    }
+                    (PreparedRefResult::ScalarResult, NativeOutput::ScalarResult(value)) => {
+                        self.native_scalar_result(*value)?
                     }
                     _ => unreachable!("link proved the adapter reference carrier"),
                 };
@@ -310,7 +577,7 @@ impl Execution<'_> {
 
     fn materialize_native_ref(&mut self, value: &NativeValue) -> Result<GcSlot, Fault> {
         match value {
-            NativeValue::Ref(root) => Ok(self.heap.root_slot(root.root())?),
+            NativeValue::Ref(root) => Ok(self.heap.root_slot(root)?),
             NativeValue::String(text) => self.native_string(text),
             NativeValue::Scalar(_) => unreachable!("link proved the reference bank"),
         }
@@ -341,6 +608,21 @@ impl Execution<'_> {
         // SAFETY: there are no reference edges, and the caller publishes the
         // initialized result before a collecting safepoint.
         Ok(unsafe { self.heap.alloc(tag, &[], scalars) }?)
+    }
+
+    fn native_scalar_result(&mut self, value: Result<u64, u16>) -> Result<GcSlot, Fault> {
+        self.poll()?;
+        match value {
+            // SAFETY: link checked the canonical Ok tag and scalar payload.
+            Ok(bits) => Ok(unsafe { self.heap.alloc(0, &[], &[bits]) }?),
+            Err(variant) => {
+                let trace = self.capture_error_trace()?;
+                let error = self.heap.alloc_leaf(variant, &[])?;
+                // SAFETY: the fresh fieldless error is live and no GC runs before
+                // publication. Link checked that tag 1 is the reporting Err.
+                Ok(unsafe { self.heap.alloc_with_error_trace(1, &[error], &[], trace) }?)
+            }
+        }
     }
 
     fn native_string(&mut self, text: &str) -> Result<GcSlot, Fault> {

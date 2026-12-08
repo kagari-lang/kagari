@@ -1,0 +1,7 @@
+use alloc::string::String;
+
+pub fn slice_bytes(start: u64, end: u64) -> String {
+    "aé🙂z".slice(start, end)
+}
+
+fn main() {}

@@ -4,10 +4,11 @@ use crate::{
         assembly::authoring::PendingBinding,
         binding::{Codec, NativeBinding, NativeResult},
         bundled::{
-            Binding,
+            Binding, CompactBinding,
             core::{
                 Entry,
                 enumerations::value::{self as enums, EnumSymbols},
+                identity,
             },
         },
         context::NativeCall,
@@ -16,6 +17,7 @@ use crate::{
     },
     value::view::ValueView,
 };
+use kagari_base::identity::DefinitionKind;
 use kagari_types::scalar::BuiltinType;
 
 const CONVERSIONS: [(&str, BuiltinType, Entry); 2] = [
@@ -24,23 +26,34 @@ const CONVERSIONS: [(&str, BuiltinType, Entry); 2] = [
 ];
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    bindings.push(Binding::method(
-        "impl Default for char",
-        "default",
-        PendingBinding::implementation_send(default_binding()),
-    ));
+    bindings.push(
+        Binding::method(
+            "impl Default for char",
+            "default",
+            PendingBinding::implementation_send(default_binding()),
+        )
+        .with_compact(CompactBinding::scalars([], BuiltinType::Char, |[]| Ok(0))),
+    );
     for (receiver, target, callback) in CONVERSIONS {
-        bindings.push(Binding::method(
-            format!("impl From<char> for {receiver}"),
-            "from",
-            from_char_binding(Type::scalar(target), callback),
-        ));
+        let compact = if target == BuiltinType::String {
+            CompactBinding::char_to_string()
+        } else {
+            CompactBinding::scalars([BuiltinType::Char], BuiltinType::U32, |[value]| Ok(value))
+        };
+        bindings.push(
+            Binding::method(
+                format!("impl From<char> for {receiver}"),
+                "from",
+                from_char_binding(Type::scalar(target), callback),
+            )
+            .with_compact(compact),
+        );
     }
-    bindings.push(Binding::method(
-        "impl TryFrom<u32> for char",
-        "try_from",
-        try_from_binding(),
-    ));
+    bindings.push(
+        Binding::method("impl TryFrom<u32> for char", "try_from", try_from_binding()).with_compact(
+            CompactBinding::try_char(identity::type_id("CharTryFromError", DefinitionKind::Enum)),
+        ),
+    );
 }
 
 fn default_binding() -> NativeBinding {

@@ -10,16 +10,10 @@ use crate::kernel::{
     heap::{GcHeap, GcSlot, roots::Root},
 };
 
-use super::{CallFrame, Execution, Fault, Location, ReturnTo, result::capture_source};
-
-/// A named local at the saved PC. A reference roots the same object, not a
-/// copy of its mutable contents, and may outlive the parked task.
-#[derive(Debug)]
-pub(in crate::kernel) enum WatchValue {
-    Scalar(u64),
-    Ref(Root),
-    Unavailable,
-}
+use super::{
+    CallFrame, Execution, Fault, Location, ReturnTo,
+    debug::{WatchValue, binding},
+};
 
 pub(super) struct ParkedChain {
     frames: Vec<ParkedFrame>,
@@ -184,25 +178,14 @@ impl ParkedChain {
         name: &str,
     ) -> Result<WatchValue, Fault> {
         let Some(frame) = self.frames.iter().rev().nth(depth) else {
-            return Ok(WatchValue::Unavailable);
+            return Ok(WatchValue::UNAVAILABLE);
         };
         frame.watch(heap, name)
     }
 
-    pub(super) fn location(&self) -> Location {
-        let saved = self.frames.last().expect("parked call chain");
-        let frame = saved.frame;
-        let pc = frame.word_pc();
-        let body = saved.lease.body(frame.body).expect("retained parked body");
-        let origin = body.origin(pc);
-        Location {
-            image_id: saved.lease.image_id(),
-            body: frame.body,
-            pc,
-            tail_calls_elided: frame.tail_calls_elided(),
-            origin: origin.cloned(),
-            source: capture_source(&saved.lease, origin),
-        }
+    pub(super) fn location(&self, depth: usize) -> Option<Location> {
+        let saved = self.frames.iter().rev().nth(depth)?;
+        Some(Location::frame(&saved.lease, saved.frame))
     }
 }
 
@@ -212,30 +195,23 @@ impl ParkedFrame {
             .lease
             .body(self.frame.body)
             .expect("retained parked body");
-        let mut matches = body
-            .debug_locals()
-            .iter()
-            .filter(|local| local.name == name && local.pcs.contains(&self.frame.pc));
-        let Some(local) = matches.next() else {
-            return Ok(WatchValue::Unavailable);
+        let Some((local, ty)) = binding(body, self.frame, name) else {
+            return Ok(WatchValue::UNAVAILABLE);
         };
-        // Compact debug intervals do not carry lexical priority. Don't guess
-        // when more than one distinct binding owns this name at the savepoint.
-        if matches.any(|other| (other.bank, other.slot) != (local.bank, local.slot)) {
-            return Ok(WatchValue::Unavailable);
-        }
         let slot = usize::from(local.slot);
         match local.bank {
-            SlotBank::Scalar => Ok(WatchValue::Scalar(self.scalars[slot])),
+            SlotBank::Scalar => Ok(WatchValue::scalar_value(ty.clone(), self.scalars[slot])),
             SlotBank::Ref => {
                 let index = self.frame.ref_base as usize + slot;
                 let Some(value) = self.refs.iter().find(|value| value.index == index) else {
                     // Includes watch-only values filtered by the retention check.
-                    return Ok(WatchValue::Unavailable);
+                    return Ok(WatchValue::UNAVAILABLE);
                 };
                 // SAFETY: the snapshot's aggregate root protects this saved
                 // edge in the same actor heap until registration succeeds.
-                Ok(WatchValue::Ref(unsafe { heap.root(value.slot) }?))
+                Ok(WatchValue::reference(ty.clone(), unsafe {
+                    heap.root(value.slot)
+                }?))
             }
         }
     }

@@ -10,10 +10,11 @@ cargo-fuzz = true
 
 [features]
 fuzzing = ["dep:libfuzzer-sys"]
+compact = ["dep:kagari-bytecode"]
 
 [dependencies]
 kagari-base.workspace = true
-kagari-bytecode.workspace = true
+kagari-bytecode = { workspace = true, optional = true }
 kagari-source.workspace = true
 kagari-syntax.workspace = true
 libfuzzer-sys = { version = "0.4", optional = true }
@@ -36,4 +37,8 @@ path = "fuzz_targets/compact.rs"
 test = false
 doc = false
 bench = false
-required-features = ["fuzzing"]
+required-features = ["fuzzing", "compact"]
+
+[[example]]
+name = "compact_seed"
+required-features = ["compact"]

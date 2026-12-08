@@ -9,7 +9,10 @@ use std::{
     slice,
 };
 
-use crate::kernel::heap::{GcError, GcHeap, GcSlot, HandleScope, roots::Root};
+use crate::{
+    kernel::heap::{GcError, GcHeap, GcSlot, HandleScope, roots::Root},
+    native::payload::data::NativeData,
+};
 
 use super::{EdgeVisitor, GC_IMMORTAL, GC_LARGE, GcPtr, ObjHeader, ObjKind};
 
@@ -44,6 +47,11 @@ pub(in crate::kernel) struct NativeEdges<T> {
 /// resolve edges because their targets may already be retired.
 pub(in crate::kernel) unsafe trait NativePayload: Sized + 'static {
     const EDGES: Option<NativeEdges<Self>>;
+}
+
+// SAFETY: NativeData forbids managed edges recursively and Copy excludes Drop.
+unsafe impl<T: NativeData> NativePayload for T {
+    const EDGES: Option<NativeEdges<Self>> = None;
 }
 
 struct NativeVTable {

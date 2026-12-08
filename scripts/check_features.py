@@ -41,7 +41,7 @@ def check_library_source_boundaries(output: Path) -> None:
         "package": ([], set(), {"kagari-core-source", "kagari-std-source"}),
         "core-source": (["--all-features"], {"kagari-source"}, {"kagari-package", "kagari-std-source"}),
         "std-source": (["--all-features"], {"kagari-source"}, {"kagari-core-source"}),
-        "compiler": (["--features", "source"], {"kagari-core-source", "kagari-core-image"}, {"kagari-package", "kagari-std-source", "kagari-stdlib"}),
+        "compiler": (["--features", "source"], {"kagari-core-image"}, {"kagari-core-source", "kagari-package", "kagari-std-source", "kagari-stdlib"}),
         "analyzer": ([], {"kagari-core-source", "kagari-std-source"}, {"kagari-runtime", "kagari-stdlib"}),
         "stdlib": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
         "sdk-source": (["--features", "source"], {"kagari-core-source"}, {"kagari-std-source", "kagari-stdlib"}),
@@ -80,9 +80,10 @@ def check_shared_layer_boundaries(output: Path) -> None:
     for crate, allowed_crates in allowed.items():
         label = f"{crate}-production"
         # Optional or non-host dependencies may not be cached by host-only builds.
+        features = ("--no-default-features", "--features", "fuzzing") if crate == "syntax-fuzz" else ("--all-features",)
         packages = read_workspace_graph(
             output, label, f"kagari-{crate}", edges="normal,build",
-            features=("--all-features",), all_targets=True, offline=False,
+            features=features, all_targets=True, offline=False,
         )
         restricted = (packages & workspace) | {name for name in packages if name.startswith("kagari-")}
         if crate != "exec":
@@ -90,7 +91,14 @@ def check_shared_layer_boundaries(output: Path) -> None:
         unexpected = restricted - {f"kagari-{name}" for name in allowed_crates}
         if unexpected:
             raise SystemExit(f"{label}: forbidden dependencies: {', '.join(sorted(unexpected))}")
-    print(f"{len(allowed)} base, frontend and Exec normal/build dependency graphs pass", flush=True)
+    compact = read_workspace_graph(
+        output, "compact-fuzz-production", "kagari-syntax-fuzz", edges="normal,build",
+        features=("--no-default-features", "--features", "compact,fuzzing"), all_targets=True, offline=False,
+    )
+    permitted = {f"kagari-{name}" for name in base_layer | {"bytecode", "types", "exec"}}
+    unexpected = {name for name in compact if name.startswith("kagari-")} - permitted
+    assert "kagari-bytecode" in compact and not unexpected, ("compact-fuzz", unexpected)
+    print(f"{len(allowed) + 1} base, frontend, fuzz and Exec normal/build dependency graphs pass", flush=True)
 
 
 def check_semantic_feature_boundaries(output: Path) -> None:

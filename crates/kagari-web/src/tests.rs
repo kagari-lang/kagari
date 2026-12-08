@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-fn response(text: String) -> Value {
+pub(crate) fn response(text: String) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
@@ -45,14 +45,14 @@ fn compile(session: &mut BrowserSession, source: &str) {
 
 #[cfg(feature = "source")]
 fn finish(session: &mut BrowserSession) -> Value {
-    session.runtime.collect_garbage().unwrap();
-    let roots = session.runtime.gc_stats().root_registrations;
+    session.session.runtime.collect_garbage().unwrap();
+    let roots = session.session.runtime.gc_stats().root_registrations;
     assert_eq!(response(session.start())["status"], "runnable");
     for _ in 0..100 {
         let result = response(session.drive(1000));
         if result["status"] != "runnable" {
-            session.runtime.collect_garbage().unwrap();
-            assert_eq!(session.runtime.gc_stats().root_registrations, roots);
+            session.session.runtime.collect_garbage().unwrap();
+            assert_eq!(session.session.runtime.gc_stats().root_registrations, roots);
             return result;
         }
     }
@@ -122,7 +122,7 @@ fn source_diagnostics_retain_origin_and_utf16_ranges() {
 fn exclusive_run_cancellation_reset_and_failed_candidates_preserve_state() {
     let mut session = BrowserSession::new().unwrap();
     compile(&mut session, "fn main() { loop {} }");
-    let roots = session.runtime.gc_stats().root_registrations;
+    let roots = session.session.runtime.gc_stats().root_registrations;
     assert_eq!(response(session.start())["status"], "runnable");
     assert_eq!(response(session.drive(10))["status"], "runnable");
     assert_eq!(response(session.start())["error"]["code"], "WEB_BUSY");
@@ -137,8 +137,8 @@ fn exclusive_run_cancellation_reset_and_failed_candidates_preserve_state() {
     session.cancel();
     let result = response(session.drive(100));
     assert_eq!(result["error"]["code"], "KG_RUNTIME_CANCELLED", "{result}");
-    assert!(session.active.is_none());
-    assert_eq!(session.runtime.gc_stats().root_registrations, roots);
+    assert!(session.session.active.is_none());
+    assert_eq!(session.session.runtime.gc_stats().root_registrations, roots);
     assert_eq!(response(session.start())["status"], "runnable");
     assert_eq!(response(session.reset())["status"], "idle");
     assert_eq!(response(session.start())["error"]["code"], "WEB_NO_PROGRAM");

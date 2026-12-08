@@ -1,5 +1,5 @@
-//! Host operand preparation. Rust adapters are resolved once per used module
-//! descriptor; linked bodies retain only the adapters they actually call.
+//! Host operand preparation. Every carried descriptor must resolve at link
+//! time; linked bodies retain only the adapters they actually call.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -63,12 +63,17 @@ impl<'a> ModuleHostFields<'a> {
                 })?;
             schemas.insert(&schema.declaration, schema);
         }
-        Ok(Self {
+        let mut linked = Self {
             bindings,
             schemas,
             fields: &module.host_fields,
             linked: HashMap::new(),
-        })
+        };
+        for (wire, _) in module.host_fields.iter().enumerate() {
+            poll(cancel)?;
+            linked.field(wire as u32)?;
+        }
+        Ok(linked)
     }
 
     fn field(&mut self, wire: u32) -> Result<&Arc<BoundHostField>, LinkError> {

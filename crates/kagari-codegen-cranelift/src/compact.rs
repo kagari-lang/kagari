@@ -1,4 +1,4 @@
-//! Private native lift of verified Compact instructions.
+//! Compilation of projected Compact scalar operations.
 #[cfg(test)]
 mod tests;
 
@@ -6,77 +6,127 @@ use crate::{
     CraneliftBackend, entry, internal_error, jit,
     scalar::{LoweredValue, ScalarType, emit_binary, emit_unit},
 };
-use cranelift_frontend::{FunctionBuilder, Variable};
+use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{FuncId, Module};
-use kagari_bytecode::{
-    compact::{
-        program::{SlotType, TypedConstant},
-        verify::VerifiedCompactProgram,
-        word::{DecodedInstruction, Opcode, Operands},
-    },
-    instruction::ConstantOperand,
+use kagari_codegen::{
+    compact::{CompactEntryBackend, CompactScalarSink},
+    diagnostic::BackendCompileError,
 };
-use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::compact_native_call::overflow_status,
+    abi::{
+        compact_native_call::overflow_status,
+        native_call::{JIT_VALUE_TAG_BOOL, JIT_VALUE_TAG_I32, JIT_VALUE_TAG_UNIT, JitValue},
+        representation::ValueType,
+    },
     ids::FunctionRef,
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
     operations::BinaryOp,
 };
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
 
-fn compile(
-    backend: &CraneliftBackend,
-    program: &VerifiedCompactProgram,
-    id: FunctionRef,
-) -> Result<NativeCompilationProduct, BackendCompileError> {
-    jit::compile(backend.isa.clone(), |module| {
-        lower(module, backend, program, id)
-    })
+/// A finalized Compact entry paired with its exact verifier seal and module owner.
+/// `P` and `O` are the caller's verified program and owner index types.
+#[derive(Debug)]
+pub struct CompactJitEntry<P, O> {
+    program: P,
+    owner: O,
+    native: NativeCompilationProduct,
 }
 
-fn lower<M: Module>(
+impl<P, O> CompactJitEntry<P, O> {
+    /// The immutable verifier seal used for projection and admission.
+    pub fn program(&self) -> &P {
+        &self.program
+    }
+
+    /// The descriptor uses program-global function IDs and exact Compact word PCs.
+    pub fn native(&self) -> &NativeCompilationProduct {
+        &self.native
+    }
+
+    /// Transfer the exact seal, owner and code together to the runtime linker.
+    /// A linker must install from this seal, not attach by slot to another image.
+    pub fn into_parts(self) -> (P, O, NativeCompilationProduct) {
+        (self.program, self.owner, self.native)
+    }
+}
+
+impl CraneliftBackend {
+    /// Compile a verified Compact scalar entry to host code. `project` streams
+    /// the same checked operations as Compact AOT and returns its final return
+    /// word PC and optional scalar slot. `admit` checks the emitted descriptor
+    /// and supplies the verified module owner before the entry is finalized.
+    /// Projection and admission errors are returned without a legacy fallback.
+    ///
+    /// # Safety
+    /// `program` must be the immutable independent Compact verifier seal.
+    /// `project` must use Bytecode's `compact::native::scalar::project` on
+    /// the supplied seal and function. Before returning success, `admit` must
+    /// check the descriptor against that seal and function with
+    /// `compact::native::validate`, require a closed named body, and return its
+    /// verified owning module.
+    pub unsafe fn compile_compact_entry<P, O>(
+        &self,
+        program: P,
+        function: FunctionRef,
+        project: impl FnOnce(
+            &P,
+            FunctionRef,
+            &mut CompactScalarEmitter<'_, '_>,
+        ) -> Result<(usize, Option<u32>), BackendCompileError>,
+        admit: impl FnOnce(&P, &ExecutableFunctionArtifact) -> Result<O, BackendCompileError>,
+    ) -> Result<CompactJitEntry<P, O>, BackendCompileError> {
+        let (native, owner) = self.compile_projected(
+            function,
+            |sink| project(&program, function, sink),
+            |artifact| admit(&program, artifact),
+        )?;
+        Ok(CompactJitEntry {
+            program,
+            owner,
+            native,
+        })
+    }
+
+    fn compile_projected<T>(
+        &self,
+        function: FunctionRef,
+        project: impl FnOnce(
+            &mut CompactScalarEmitter<'_, '_>,
+        ) -> Result<(usize, Option<u32>), BackendCompileError>,
+        admit: impl FnOnce(&ExecutableFunctionArtifact) -> Result<T, BackendCompileError>,
+    ) -> Result<(NativeCompilationProduct, T), BackendCompileError> {
+        jit::compile(self.isa.clone(), |module| {
+            let (id, artifact) = lower(module, self, function, project)?;
+            let evidence = admit(&artifact)?;
+            Ok((id, artifact, evidence))
+        })
+    }
+}
+
+// SAFETY: this uses the same scalar lowering and Compact ABI as AOT. Admission
+// precedes finalization, and the product owns its pages without the compiler.
+unsafe impl CompactEntryBackend for CraneliftBackend {
+    fn compile_projected_entry(
+        &self,
+        function: FunctionRef,
+        project: impl FnOnce(
+            &mut dyn CompactScalarSink,
+        ) -> Result<(usize, Option<u32>), BackendCompileError>,
+        admit: impl FnOnce(&ExecutableFunctionArtifact) -> Result<(), BackendCompileError>,
+    ) -> Result<NativeCompilationProduct, BackendCompileError> {
+        let (native, ()) = self.compile_projected(function, |sink| project(sink), admit)?;
+        Ok(native)
+    }
+}
+
+pub(super) fn lower<M: Module>(
     module: &mut M,
     backend: &CraneliftBackend,
-    program: &VerifiedCompactProgram,
     id: FunctionRef,
+    project: impl FnOnce(
+        &mut CompactScalarEmitter<'_, '_>,
+    ) -> Result<(usize, Option<u32>), BackendCompileError>,
 ) -> Result<(FuncId, ExecutableFunctionArtifact), BackendCompileError> {
-    let function = program
-        .function(id)
-        .ok_or_else(|| internal_error("unknown compact function"))?;
-    let code = program
-        .instructions(id)
-        .expect("sealed compact instructions");
-    if function.is_async
-        || program.closure_entry(id).is_some()
-        || !function.signature.params.is_empty()
-    {
-        return Err(BackendCompileError::unsupported(
-            "compact native lift requires a synchronous zero-argument non-closure function",
-        ));
-    }
-    if !function.refs.is_empty() || function.max_out_refs != 0 || function.max_out_scalars != 0 {
-        return Err(BackendCompileError::unsupported(
-            "compact native lift does not support reference slots or outgoing windows",
-        ));
-    }
-    scalar_type(&function.signature.result)?;
-    let (terminator, body) = code
-        .split_last()
-        .expect("sealed compact body has a terminator");
-    if !matches!(terminator.opcode, Opcode::ReturnScalar | Opcode::ReturnUnit) {
-        return Err(unsupported_instruction(terminator));
-    }
-    let constants = &program
-        .program()
-        .modules
-        .iter()
-        .find(|module| &module.identity == function.identity.module())
-        .expect("sealed compact function owner")
-        .constants;
     let symbol = format!("kagari_compact_{}", id.index());
     entry::lower(
         module,
@@ -84,144 +134,160 @@ fn lower<M: Module>(
         id,
         symbol,
         |builder, abi| {
-            let slots = function
-                .scalars
-                .iter()
-                .map(|slot| {
-                    let SlotType::Value(ty) = slot else {
-                        unreachable!("sealed scalar bank contains values, not cells")
-                    };
-                    let ty = scalar_type(ty)?;
-                    Ok(ScalarSlot {
-                        ty,
-                        variable: builder.declare_var(ty.clif_type()),
-                    })
-                })
-                .collect::<Result<Vec<_>, BackendCompileError>>()?;
-            for instruction in body {
-                lower_instruction(builder, abi, &slots, constants, instruction)?;
-            }
-            abi.poll(builder, terminator.start_pc);
-            match (terminator.opcode, terminator.operands) {
-                (Opcode::ReturnScalar, Operands::A { a }) => Ok(slots[a as usize].read(builder)),
-                (Opcode::ReturnUnit, Operands::None) => Ok(emit_unit(builder)),
-                _ => unreachable!("sealed scalar return operands"),
+            let mut sink = CompactScalarEmitter {
+                builder,
+                abi,
+                slots: Vec::new(),
+            };
+            let (pc, value) = project(&mut sink)?;
+            sink.poll(pc)?;
+            match value {
+                Some(slot) => sink.read(slot),
+                None => Ok(emit_unit(sink.builder)),
             }
         },
     )
 }
 
-fn scalar_type(ty: &Ty) -> Result<ScalarType, BackendCompileError> {
-    match ty.kind() {
-        TyKind::Builtin(BuiltinType::I32) => Ok(ScalarType::I32),
-        TyKind::Builtin(BuiltinType::Bool) => Ok(ScalarType::Bool),
-        TyKind::Builtin(BuiltinType::Unit) => Ok(ScalarType::Unit),
-        _ => Err(BackendCompileError::unsupported(format!(
-            "compact native lift does not support scalar type `{}`",
-            ty.display_name()
-        ))),
-    }
+/// A receiver for scalar operations projected from one verified Compact body.
+/// Slots are declared in bank order. Callers project existing checked facts;
+/// the emitter does not authorize an object to stand in for a different body.
+pub struct CompactScalarEmitter<'a, 'f> {
+    builder: &'a mut FunctionBuilder<'f>,
+    abi: &'a mut entry::ScalarEntry,
+    slots: Vec<ScalarSlot>,
 }
 
-#[derive(Clone, Copy)]
 struct ScalarSlot {
     ty: ScalarType,
-    variable: Variable,
+    value: Option<LoweredValue>,
 }
 
-impl ScalarSlot {
-    fn read(self, builder: &mut FunctionBuilder<'_>) -> LoweredValue {
-        self.ty.value(builder.use_var(self.variable))
-    }
-
-    fn define(self, builder: &mut FunctionBuilder<'_>, value: LoweredValue) {
-        debug_assert_eq!(self.ty, value.ty);
-        builder.def_var(self.variable, value.payload);
-    }
-}
-
-fn lower_instruction(
-    builder: &mut FunctionBuilder<'_>,
-    abi: &mut entry::ScalarEntry,
-    slots: &[ScalarSlot],
-    constants: &[TypedConstant],
-    instruction: &DecodedInstruction,
-) -> Result<(), BackendCompileError> {
-    let slot = |index: u32| slots[index as usize];
-    let pc = instruction.start_pc;
-    let (dst, value) = match (instruction.opcode, instruction.operands) {
-        (Opcode::Poll, Operands::None) => {
-            abi.poll(builder, pc);
-            return Ok(());
-        }
-        (Opcode::LoadImmI, Operands::Imm { dst, imm }) => {
-            (slot(dst), slot(dst).ty.constant(builder, i64::from(imm)))
-        }
-        (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
-            let value = match constants[index as usize].value {
-                ConstantOperand::Unit => 0,
-                ConstantOperand::Bool(value) => i64::from(value),
-                ConstantOperand::I32(value) => i64::from(value),
-                _ => unreachable!("sealed constant has the supported destination's exact type"),
-            };
-            let dst = slot(reg);
-            (dst, dst.ty.constant(builder, value))
-        }
-        (Opcode::MoveScalar, Operands::Ab { a, b }) => (slot(a), slot(b).read(builder)),
-        (
-            op @ (Opcode::AddI32
-            | Opcode::SubI32
-            | Opcode::MulI32
-            | Opcode::AddI32Imm
-            | Opcode::SubI32Imm
-            | Opcode::MulI32Imm
-            | Opcode::EqI32
-            | Opcode::LtI32),
-            operands,
-        ) => {
-            let (dst, lhs, rhs) = match operands {
-                Operands::Abc { a, b, c } => (a, slot(b).read(builder), slot(c).read(builder)),
-                Operands::AluImm { dst, lhs, imm } => (
-                    dst,
-                    slot(lhs).read(builder),
-                    ScalarType::I32.constant(builder, i64::from(imm)),
-                ),
-                _ => unreachable!("sealed i32 binary operands"),
-            };
-            let op = match op {
-                Opcode::AddI32 | Opcode::AddI32Imm => BinaryOp::Add,
-                Opcode::SubI32 | Opcode::SubI32Imm => BinaryOp::Sub,
-                Opcode::MulI32 | Opcode::MulI32Imm => BinaryOp::Mul,
-                Opcode::EqI32 => BinaryOp::Eq,
-                Opcode::LtI32 => BinaryOp::Lt,
-                _ => unreachable!(),
-            };
-            let checked = matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul);
-            let overflow = if checked {
-                let status = overflow_status(pc).ok_or_else(|| {
-                    internal_error("Compact overflow word PC exceeds status range")
-                })?;
-                abi.compact_overflow_at(builder, pc, status)
-            } else {
-                abi.overflow_block().into()
-            };
-            let value = emit_binary(builder, op, lhs, rhs, overflow)?;
-            if checked {
-                // Like the Compact VM, trap before a new cancellation check can
-                // mask overflow. Poll only on the successful path, before commit.
-                abi.poll(builder, pc);
+impl CompactScalarEmitter<'_, '_> {
+    pub fn slot(&mut self, ty: ValueType) -> Result<(), BackendCompileError> {
+        let ty = match ty {
+            ValueType::Unit => ScalarType::Unit,
+            ValueType::Bool => ScalarType::Bool,
+            ValueType::I32 => ScalarType::I32,
+            _ => {
+                return Err(BackendCompileError::unsupported(format!(
+                    "unsupported Compact scalar slot: {ty:?}"
+                )));
             }
-            (slot(dst), value)
+        };
+        self.slots.push(ScalarSlot { ty, value: None });
+        Ok(())
+    }
+
+    pub fn poll(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        checked_pc(pc)?;
+        self.abi.poll(self.builder, pc);
+        Ok(())
+    }
+
+    pub fn constant(&mut self, dst: u32, value: JitValue) -> Result<(), BackendCompileError> {
+        let ty = match value.tag {
+            JIT_VALUE_TAG_UNIT if value.payload == 0 => ScalarType::Unit,
+            JIT_VALUE_TAG_BOOL if matches!(value.payload, 0 | 1) => ScalarType::Bool,
+            JIT_VALUE_TAG_I32 if i32::try_from(value.payload).is_ok() => ScalarType::I32,
+            _ => return Err(internal_error("invalid Compact scalar constant")),
+        };
+        let value = ty.constant(self.builder, value.payload);
+        self.define(dst, value)
+    }
+
+    pub fn copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
+        self.define(dst, self.read(src)?)
+    }
+
+    /// `rhs` names a scalar slot (`Ok`) or carries an i32 immediate (`Err`).
+    pub fn binary_i32(
+        &mut self,
+        pc: usize,
+        op: BinaryOp,
+        dst: u32,
+        lhs: u32,
+        rhs: Result<u32, i32>,
+    ) -> Result<(), BackendCompileError> {
+        let lhs = self.read(lhs)?;
+        let rhs = match rhs {
+            Ok(slot) => self.read(slot)?,
+            Err(value) => ScalarType::I32.constant(self.builder, i64::from(value)),
+        };
+        if lhs.ty != ScalarType::I32 || rhs.ty != ScalarType::I32 {
+            return Err(internal_error(
+                "Compact i32 binary operands require exact i32 slots",
+            ));
         }
-        _ => return Err(unsupported_instruction(instruction)),
-    };
-    dst.define(builder, value);
-    Ok(())
+        let checked = matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul);
+        let overflow = match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                let status = checked_pc(pc)?;
+                self.abi.compact_overflow_at(self.builder, pc, status)
+            }
+            BinaryOp::Eq | BinaryOp::Lt => self.abi.overflow_block().into(),
+            _ => {
+                return Err(BackendCompileError::unsupported(format!(
+                    "unsupported Compact i32 operation: {op:?}"
+                )));
+            }
+        };
+        let value = emit_binary(self.builder, op, lhs, rhs, overflow)?;
+        if checked {
+            // Overflow wins over cancellation at this arithmetic operation.
+            // Poll only on the successful path and before publishing the slot.
+            self.abi.poll(self.builder, pc);
+        }
+        self.define(dst, value)
+    }
+
+    fn read(&self, index: u32) -> Result<LoweredValue, BackendCompileError> {
+        self.slots
+            .get(index as usize)
+            .and_then(|slot| slot.value)
+            .ok_or_else(|| internal_error("read of unknown or undefined Compact scalar slot"))
+    }
+
+    fn define(&mut self, index: u32, value: LoweredValue) -> Result<(), BackendCompileError> {
+        let slot = self
+            .slots
+            .get_mut(index as usize)
+            .filter(|slot| slot.ty == value.ty)
+            .ok_or_else(|| internal_error("unknown Compact scalar slot or exact type mismatch"))?;
+        slot.value = Some(value);
+        Ok(())
+    }
 }
 
-fn unsupported_instruction(instruction: &DecodedInstruction) -> BackendCompileError {
-    BackendCompileError::unsupported(format!(
-        "compact native lift does not support {} at word PC {} in a straight-line scalar function",
-        instruction.opcode, instruction.start_pc
-    ))
+impl CompactScalarSink for CompactScalarEmitter<'_, '_> {
+    fn slot(&mut self, ty: ValueType) -> Result<(), BackendCompileError> {
+        self.slot(ty)
+    }
+
+    fn poll(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        self.poll(pc)
+    }
+
+    fn constant(&mut self, dst: u32, value: JitValue) -> Result<(), BackendCompileError> {
+        self.constant(dst, value)
+    }
+
+    fn copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
+        self.copy(dst, src)
+    }
+
+    fn binary_i32(
+        &mut self,
+        pc: usize,
+        op: BinaryOp,
+        dst: u32,
+        lhs: u32,
+        rhs: Result<u32, i32>,
+    ) -> Result<(), BackendCompileError> {
+        self.binary_i32(pc, op, dst, lhs, rhs)
+    }
+}
+
+fn checked_pc(pc: usize) -> Result<i32, BackendCompileError> {
+    overflow_status(pc).ok_or_else(|| internal_error("Compact word PC exceeds native status range"))
 }

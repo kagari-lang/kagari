@@ -1,13 +1,15 @@
-//! Internal compact interpreter kernel. Public loading still uses the legacy runtime.
+//! Compact execution kernel. Legacy entrypoints remain active until the cutover.
 
-// Until the RE03 cutover, external reachability is exercised by kernel tests only.
+// Most kernel capabilities are still private until the RE03 cutover.
 #![cfg_attr(not(test), allow(dead_code))]
 
-mod api;
-mod code;
-mod heap;
-mod host;
-mod native;
-mod scalar;
+pub(crate) mod aot;
+pub(crate) mod api;
+pub(crate) mod bundled;
+pub(crate) mod code;
+pub(crate) mod heap;
+pub(crate) mod host;
+pub(crate) mod native;
+pub(crate) mod scalar;
 mod task;
-mod vm;
+pub(crate) mod vm;

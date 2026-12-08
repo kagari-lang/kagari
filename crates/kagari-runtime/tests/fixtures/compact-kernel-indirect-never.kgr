@@ -1,0 +1,62 @@
+use core::future::Future;
+
+use core::task::Task;
+
+static var marker: i32 = 0;
+
+trait Halt {
+    fn halt(self, divisor: i32) -> !;
+}
+
+struct Stop {
+    val mark: i32
+}
+
+impl Halt for Stop {
+    fn halt(self, divisor: i32) -> ! {
+        marker = self.mark;
+        1 / divisor;
+        loop {}
+    }
+}
+
+fn invoke(value: Halt, divisor: i32) -> ! {
+    value.halt(divisor)
+}
+
+pub fn via_interface(mark: i32, divisor: i32) -> ! {
+    invoke(Stop { mark: mark }, divisor)
+}
+
+pub fn via_closure(mark: i32, divisor: i32) -> ! {
+    val stop: fn(i32) -> ! = |n: i32| {
+        marker = mark;
+        1 / n;
+        loop {}
+    };
+    stop(divisor)
+}
+
+pub async fn stop_after(gate: Future<i32>) -> ! {
+    marker = 31;
+    val divisor = gate.await;
+    marker = 32;
+    1 / divisor;
+    loop {}
+}
+
+pub async fn await_future(gate: Future<i32>, fail: bool) -> i32 {
+    if fail {
+        stop_after(gate).await
+    } else {
+        42
+    }
+}
+
+pub async fn await_task(task: Task<!>) -> ! {
+    task.await
+}
+
+pub fn get_marker() -> i32 {
+    marker
+}

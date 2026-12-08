@@ -1,11 +1,13 @@
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_derive::{KagariType, NativeData};
 use kagari_exec::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+    NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
     native::NativeStorageLayout, reference::ReferenceAccess,
 };
 use kagari_source::source::SourceFile;
@@ -15,24 +17,51 @@ use kagari_types::{
 };
 
 use crate::kernel::{
+    api::engine::{
+        Engine,
+        registration::{HostPackage, InstallError},
+    },
     code::{Bindings, LinkError, StagedProgram},
     heap::storage::native::{NativeEdge, NativeEdges, NativePayload},
     native::binding::{
-        Managed, MutableReceiver, NativeBindings, NativeFault, NativeFn, NativeLinkFault,
-        NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
+        Managed, ManagedOutput, MutableReceiver, NativeBindings, NativeFault, NativeFn,
+        NativeLinkFault, NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
+        storage::NativeStorageFault,
     },
     vm::{Argument, Limits, TypedRoot, Value, Vm, native::NativeCtx},
 };
 
-use super::{compile_with, declaration, function, native_import, param, verify};
+use super::{compile_file, declaration, function, native_import, param, verify};
 
 const URI: &str = "compact-kernel-native-policy.kgr";
 const SOURCE: &str = include_str!("../../../../../tests/fixtures/compact-kernel-native-policy.kgr");
-const COUNTER: u16 = 1;
-const HOLDER: u16 = 2;
-const CHILD: u16 = 3;
 
-struct Counter(i32);
+const PACKAGE: &str = "native-derive-test";
+const MODULE: &[&str] = &["game", "state"];
+
+mod targets {
+    use crate::native::managed::NativeTarget;
+
+    use super::{MODULE, PACKAGE};
+
+    pub(super) const COUNTER: NativeTarget = NativeTarget::new(PACKAGE, MODULE, "Counter");
+    pub(super) const FOREIGN_COUNTER: NativeTarget =
+        NativeTarget::new(PACKAGE, &["game", "other"], "Counter");
+}
+
+type HitPoints = i32;
+
+#[derive(Clone, Copy, Debug, NativeData, KagariType)]
+#[kagari(target = targets::COUNTER)]
+struct RustCounter(HitPoints);
+
+#[derive(Clone, Copy, Debug, NativeData, KagariType)]
+#[kagari(target = targets::COUNTER)]
+struct OtherCounter;
+
+#[derive(Clone, Copy, Debug, NativeData, KagariType)]
+#[kagari(target = targets::FOREIGN_COUNTER)]
+struct ForeignCounter;
 
 struct Holder(NativeEdge);
 
@@ -49,11 +78,6 @@ impl Drop for Child {
 }
 
 // SAFETY: the payload contains only a scalar.
-unsafe impl NativePayload for Counter {
-    const EDGES: Option<NativeEdges<Self>> = None;
-}
-
-// SAFETY: the payload contains only a scalar.
 unsafe impl NativePayload for Child {
     const EDGES: Option<NativeEdges<Self>> = None;
 }
@@ -66,22 +90,23 @@ unsafe impl NativePayload for Holder {
     });
 }
 
+fn owner() -> ModuleIdentity {
+    ModuleIdentity::new(PACKAGE, MODULE).unwrap()
+}
+
+fn source() -> SourceFile {
+    SourceFile::new_in_module(URI, SOURCE, owner()).unwrap()
+}
+
 fn nominal(name: &str) -> Ty {
-    let source = SourceFile::new(URI, "");
     Ty::native_object(NominalTy {
-        declaration: DefinitionId::root(source.module_identity().clone())
+        declaration: DefinitionId::root(owner())
             .unwrap()
             .child(DefinitionKind::NativeType, name, 0)
             .unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     })
-}
-
-impl ReferenceType for Counter {
-    fn ty() -> Ty {
-        nominal("Counter")
-    }
 }
 
 impl ReferenceType for Holder {
@@ -99,41 +124,48 @@ impl ReferenceType for Child {
 struct Read;
 
 impl NativeLoanFn for Read {
-    type Receiver = SharedReceiver<Counter>;
+    type Receiver = SharedReceiver<RustCounter>;
     type Args = ();
     type Output = i32;
 
-    const TAG: u16 = COUNTER;
-
-    fn call(_: &CancellationToken, counter: &Counter, (): ()) -> Result<i32, NativeFault> {
+    fn call(_: &CancellationToken, counter: &RustCounter, (): ()) -> Result<i32, NativeFault> {
         Ok(counter.0)
     }
 }
 
-impl NativeFn for Read {
-    type Args = (Managed<Counter>,);
+struct WrongRead;
+
+impl NativeLoanFn for WrongRead {
+    type Receiver = MutableReceiver<RustCounter>;
+    type Args = ();
     type Output = i32;
 
-    fn call<'call>(
-        _: &mut NativeCtx<'call, '_>,
-        _: (NativeRef<'call, Managed<Counter>>,),
-    ) -> Result<i32, NativeFault> {
-        panic!("an owned adapter must not satisfy a receiver loan")
+    fn call(_: &CancellationToken, _: &mut RustCounter, (): ()) -> Result<i32, NativeFault> {
+        panic!("a mutable Rust loan must not satisfy a shared receiver contract")
+    }
+}
+
+struct NewCounter;
+
+impl NativeFn for NewCounter {
+    type Args = (i32,);
+    type Output = ManagedOutput<RustCounter>;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (value,): Self::Args) -> Result<Self::Output, NativeFault> {
+        cx.alloc_payload(RustCounter(value))
     }
 }
 
 struct Bump;
 
 impl NativeLoanFn for Bump {
-    type Receiver = MutableReceiver<Counter>;
+    type Receiver = MutableReceiver<RustCounter>;
     type Args = (i32,);
     type Output = i32;
 
-    const TAG: u16 = COUNTER;
-
     fn call(
         _: &CancellationToken,
-        counter: &mut Counter,
+        counter: &mut RustCounter,
         (delta,): (i32,),
     ) -> Result<i32, NativeFault> {
         counter.0 += delta;
@@ -155,10 +187,10 @@ impl<const CHECK_COLLECTION: bool> NativeFn for SetEdge<CHECK_COLLECTION> {
         ),
     ) -> Result<(), NativeFault> {
         let child = cx.root_argument(&child)?;
-        cx.with_traced_mut(&holder, HOLDER, 0, Some(&child))?;
+        cx.with_traced_mut(&holder, 0, Some(&child))?;
         if CHECK_COLLECTION {
-            let _first = cx.alloc_payload(COUNTER, Counter(0))?;
-            let _second = cx.alloc_payload(COUNTER, Counter(0))?;
+            let _first = cx.alloc_payload(RustCounter(0))?;
+            let _second = cx.alloc_payload(RustCounter(0))?;
             // The unrelated witness was collected, but not the now-detached child.
             assert_eq!(DROPPED.get(), 0b100);
         }
@@ -176,7 +208,7 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
             .child(DefinitionKind::Method, name, 0)
             .unwrap();
         import.binding = import.instance.declaration.clone();
-        let mut params = vec![param("self", Counter::ty())];
+        let mut params = vec![param("self", nominal("Counter"))];
         params.extend(tail);
         let mut declaration = declaration(import, params, vec![]);
         declaration.function.method_policy.receiver_access = Some(access);
@@ -208,6 +240,11 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
     });
     ExecutableModule {
         native_declarations: vec![
+            declaration(
+                native_import(&owner, "counter", vec![], vec![], nominal("Counter")),
+                vec![param("value", Ty::builtin(BuiltinType::I32))],
+                vec![],
+            ),
             method("read", ReferenceAccess::Shared, vec![]),
             method(
                 "bump",
@@ -224,23 +261,53 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
     }
 }
 
-fn bindings(read_loan: bool) -> Bindings {
-    let owner = SourceFile::new(URI, "").module_identity().clone();
-    let provider = provider(owner);
-    let authorized = |name| {
-        provider
-            .native_declarations
-            .iter()
-            .find(|item| item.declaration.name() == Some(name))
-            .unwrap()
-            .clone()
+fn native<'a>(provider: &'a ExecutableModule, name: &str) -> &'a NativeDeclaration {
+    provider
+        .native_declarations
+        .iter()
+        .find(|item| item.declaration.name() == Some(name))
+        .unwrap()
+}
+
+fn package<T: NativePayload + ReferenceType>(
+    provider: &ExecutableModule,
+    wrong_loan: bool,
+    cancel: &CancellationToken,
+) -> Engine {
+    let [counter, holder, child] = provider.native_storage.as_slice() else {
+        unreachable!();
+    };
+    HostPackage::install(slice::from_ref(provider), cancel, |package| {
+        package.bind_native_storage::<T>(&counter.declaration)?;
+        package.bind_native_storage::<Holder>(&holder.declaration)?;
+        package.bind_native_storage::<Child>(&child.declaration)?;
+        let id = |name| &native(provider, name).declaration;
+        package.bind_native::<NewCounter>(id("counter"))?;
+        if wrong_loan {
+            package.bind_native_loan::<WrongRead>(id("read"))?;
+        } else {
+            package.bind_native_loan::<Read>(id("read"))?;
+        }
+        package.bind_native_loan::<Bump>(id("bump"))?;
+        package.bind_native::<SetEdge<false>>(id("set_edge"))?;
+        package.bind_native::<SetEdge<true>>(id("replace_edge"))
+    })
+    .unwrap()
+    .0
+}
+
+fn bindings() -> Bindings {
+    let provider = provider(owner());
+    let authorized = |name| native(&provider, name).clone();
+    let [counter, holder, child] = provider.native_storage.as_slice() else {
+        unreachable!();
     };
     let mut bindings = NativeBindings::default();
-    if read_loan {
-        bindings.bind_loan::<Read>(authorized("read")).unwrap();
-    } else {
-        bindings.bind::<Read>(authorized("read")).unwrap();
-    }
+    bindings.bind_storage::<RustCounter>(counter).unwrap();
+    bindings.bind_storage::<Holder>(holder).unwrap();
+    bindings.bind_storage::<Child>(child).unwrap();
+    bindings.bind::<NewCounter>(authorized("counter")).unwrap();
+    bindings.bind_loan::<Read>(authorized("read")).unwrap();
     bindings.bind_loan::<Bump>(authorized("bump")).unwrap();
     bindings
         .bind::<SetEdge<false>>(authorized("set_edge"))
@@ -254,47 +321,108 @@ fn bindings(read_loan: bool) -> Bindings {
     }
 }
 
-fn payload<T: ReferenceType + NativePayload>(vm: &mut Vm, tag: u16, value: T) -> TypedRoot {
+fn payload<T: ReferenceType + NativePayload>(vm: &mut Vm, value: T) -> TypedRoot {
+    let ty = T::ty();
+    let tag = vm.active.native_storage().tag::<T>(&ty).unwrap();
     let slot = vm.heap.alloc_native(tag, value).unwrap();
     // SAFETY: slot is freshly allocated in this heap.
     let root = unsafe { vm.heap.root(slot) }.unwrap();
-    TypedRoot { ty: T::ty(), root }
+    TypedRoot { ty, root }
 }
 
 #[test]
 fn receiver_policy_is_linked_to_the_typed_adapter_and_mutation_survives_the_loan() {
     let cancel = CancellationToken::default();
-    let program = compile_with(URI, SOURCE, provider, &cancel);
+    let authorized = provider(owner());
+    let counter = &authorized.native_storage[0].declaration;
     assert!(matches!(
-        StagedProgram::link_with_bindings(verify(&program, &cancel), bindings(false), &cancel),
-        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
-            if declaration.name() == Some("read")
+        HostPackage::install(slice::from_ref(&authorized), &cancel, |package| {
+            package.bind_native_storage::<ForeignCounter>(counter)
+        }),
+        Err(InstallError::NativeStorage { declaration, source: NativeStorageFault::Mismatch })
+            if &declaration == counter
     ));
-    let verified = verify(&program, &cancel);
-    let id = function(&verified, "exercise_loans").1;
-    let linked = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
-    let entry = linked.bind_named(&id).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
-    let counter = payload(&mut vm, COUNTER, Counter(3));
-    assert!(matches!(
-        vm.run_named(&entry, &[Argument::Ref(&counter)], &cancel),
-        Ok(Value::Scalar(38))
-    ));
+    let engine = package::<RustCounter>(&authorized, false, &cancel);
+    let draft = compile_file(source(), provider, &cancel);
+    let artifact = CompactArtifact::from_verified(verify(&draft, &cancel), &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let load = || {
+        let (product, attachment) = CompactArtifact::from_bytes(&artifact, &cancel)
+            .unwrap()
+            .into_parts();
+        assert!(attachment.is_none());
+        product
+    };
+    let read = &native(&authorized, "read").declaration;
+    let mismatch = || {
+        Some(LinkError::NativeImport {
+            declaration: read.clone(),
+            source: NativeLinkFault::Mismatch,
+        })
+    };
+    assert_eq!(
+        package::<RustCounter>(&authorized, true, &cancel)
+            .link(load(), &cancel)
+            .err(),
+        mismatch()
+    );
+
+    // This product verifies with mutable receiver access, but that is not the
+    // authored declaration the installation authorized for `read`.
+    let changed = compile_file(
+        source(),
+        |owner| {
+            let mut changed = provider(owner);
+            changed
+                .native_declarations
+                .iter_mut()
+                .find(|native| &native.declaration == read)
+                .unwrap()
+                .function
+                .method_policy
+                .receiver_access = Some(ReferenceAccess::Mutable);
+            changed
+        },
+        &cancel,
+    );
+    assert_eq!(
+        engine.link(verify(&changed, &cancel), &cancel).err(),
+        mismatch()
+    );
+
+    // The same nominal type cannot make a constructor for Counter return a
+    // payload allocated by an installation that registered OtherCounter.
+    assert_eq!(
+        package::<OtherCounter>(&authorized, false, &cancel)
+            .link(load(), &cancel)
+            .err(),
+        Some(LinkError::NativeImport {
+            declaration: native(&authorized, "counter").declaration.clone(),
+            source: NativeLinkFault::Mismatch,
+        })
+    );
+
+    let linked = engine.link(load(), &cancel).unwrap();
+    let entry = linked.bind::<(i32,), i32>("exercise_loans").unwrap();
+    let mut runtime = linked.runtime(Limits::default());
+    assert_eq!(runtime.call(entry, (3,), &cancel).unwrap(), 38);
 }
 
 #[test]
 fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
     DROPPED.set(0);
     let cancel = CancellationToken::default();
-    let program = compile_with(URI, SOURCE, provider, &cancel);
+    let program = compile_file(source(), provider, &cancel);
     let verified = verify(&program, &cancel);
     let [install, replace] =
         ["install_child", "replace_child"].map(|name| function(&verified, name).1);
-    let linked = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
+    let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
     let [install, replace] = [install, replace].map(|id| linked.bind_named(&id).unwrap());
     let mut vm = Vm::dedicated(linked.image, Limits::default());
-    let holder = payload(&mut vm, HOLDER, Holder(NativeEdge::EMPTY));
-    let old = payload(&mut vm, CHILD, Child(0b001));
+    let holder = payload(&mut vm, Holder(NativeEdge::EMPTY));
+    let old = payload(&mut vm, Child(0b001));
     assert!(matches!(
         vm.run_named(
             &install,
@@ -304,8 +432,8 @@ fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
         Ok(Value::Unit)
     ));
     drop(old);
-    let next = payload(&mut vm, CHILD, Child(0b010));
-    drop(payload(&mut vm, CHILD, Child(0b100)));
+    let next = payload(&mut vm, Child(0b010));
+    drop(payload(&mut vm, Child(0b100)));
     vm.heap.collect_after_next_allocation();
     assert!(matches!(
         vm.run_named(

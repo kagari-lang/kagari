@@ -1,9 +1,12 @@
-//! Source-free Compact embedding, private until the public cutover.
+//! Canonical source-free Compact embedding types.
 
-pub(super) mod engine;
-pub(super) mod program;
-pub(super) mod runtime;
-pub(super) mod value;
+pub(crate) mod engine;
+pub(crate) mod program;
+pub(crate) mod runtime;
+pub(crate) mod value;
 
+#[cfg(test)]
+#[path = "../../tests/support/compact.rs"]
+pub(super) mod compact_fixture;
 #[cfg(test)]
 mod tests;

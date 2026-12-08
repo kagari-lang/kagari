@@ -22,8 +22,8 @@
 //! Reference field adapters exchange owned String snapshots or already issued
 //! durable Host tokens, never GC pointers or loans into a Rust payload.
 
-mod binding;
-mod store;
+pub(super) mod binding;
+pub(super) mod store;
 
 #[cfg(test)]
 mod tests;
@@ -37,13 +37,16 @@ use std::{
 };
 
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::declarations::{FieldDef, TypeDeclaration};
+use kagari_exec::declarations::{FieldDef, TypeDeclaration, host::HostFieldRef};
 use kagari_types::ty::Ty;
 use thiserror::Error;
 
 use crate::host::HostError;
 
 use self::store::{ScopedPayload, Slot};
+
+pub(crate) type DerivedFieldBinder =
+    dyn FnOnce(&mut HostBindings, &HostFieldRef) -> Result<(), HostFault>;
 
 type Payload = dyn Any + Send;
 type Getter<T, V> = dyn Fn(&T) -> Result<V, HostError> + Send + Sync;
@@ -69,7 +72,7 @@ pub(super) enum FieldValue {
 }
 
 /// Identity of one installed set of exact Rust schemas and field adapters.
-pub(super) struct HostBindings {
+pub(crate) struct HostBindings {
     registry: NonZeroU64,
     schemas: HashMap<DefinitionId, Arc<HostSchema>>,
     fields: HashMap<DefinitionId, Arc<BoundHostField>>,
@@ -77,7 +80,7 @@ pub(super) struct HostBindings {
 
 /// Checked declaration and Rust payload type, owned by one installation.
 #[derive(Debug)]
-pub(super) struct HostSchema {
+pub struct HostSchema {
     registry: NonZeroU64,
     declaration: TypeDeclaration,
     ty: Ty,
@@ -86,7 +89,7 @@ pub(super) struct HostSchema {
 
 /// A nonreentrant adapter. Its only inputs are the installed Rust payload and,
 /// for write preparation, the checked field value. Neither callback receives a VM.
-pub(super) struct HostFieldBinding<T, V> {
+pub struct HostFieldBinding<T, V> {
     get: Box<Getter<T, V>>,
     prepare: Option<Box<Prepare<T, V>>>,
 }
@@ -146,7 +149,7 @@ pub(super) enum HostBorrow {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
-pub(super) enum HostFault {
+pub enum HostFault {
     #[error("invalid external Host schema")]
     InvalidSchema,
     #[error("duplicate installed Host schema")]

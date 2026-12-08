@@ -3,11 +3,13 @@ use crate::diagnostics::Diagnostic;
 use kagari::error::EmbeddingError;
 use kagari_runtime::{
     Runtime,
+    compact::ExecutionError,
     error::RuntimeError,
     host_scope::HostResourceScope,
     value::{carriers::RootedValue, kind::ObjectKind, view::ValueView},
 };
 use serde::Serialize;
+use serde_json::to_string;
 use std::fmt::{self, Write};
 
 pub(crate) const TEXT_BYTES: usize = 4096;
@@ -65,6 +67,10 @@ impl WebError {
         Self::new(error.code(), error)
     }
 
+    pub(crate) fn execution(error: &ExecutionError) -> Self {
+        Self::new(error.code(), error)
+    }
+
     pub(crate) fn sdk(error: &EmbeddingError) -> Self {
         Self::new(&error.code(), format_args!("{error:?}"))
     }
@@ -85,6 +91,13 @@ pub(crate) enum OwnedResult {
 }
 
 impl OwnedResult {
+    pub(crate) fn string(text: &str) -> Self {
+        Self::String {
+            value: prefix(text, RESULT_BYTES).to_owned(),
+            truncated: text.len() > RESULT_BYTES,
+        }
+    }
+
     pub(crate) fn rooted(root: &RootedValue, runtime: &mut Runtime) -> Result<Self, WebError> {
         let mut scope = runtime
             .host_scope(&[])
@@ -124,10 +137,7 @@ impl OwnedResult {
             .ok_or_else(|| WebError::new("WEB_RESULT_ROOT", "invalid result representation"))?;
         if kind == ObjectKind::String {
             return scope
-                .read_string(&value, |text| Self::String {
-                    value: prefix(text, RESULT_BYTES).to_owned(),
-                    truncated: text.len() > RESULT_BYTES,
-                })
+                .read_string(&value, Self::string)
                 .map_err(|error| WebError::runtime(&error));
         }
         Ok(Self::Opaque {
@@ -175,6 +185,10 @@ impl Response {
         }
     }
 
+    pub(crate) fn json(&self) -> String {
+        to_string(self).expect("bounded JSON records")
+    }
+
     pub(crate) fn error(error: WebError) -> Self {
         Self {
             error: Some(error),
@@ -219,23 +233,24 @@ mod tests {
         .unwrap();
         assert_eq!(prepared["status"], "ready");
         let owner = session
+            .session
             .runtime
-            .select_program(session.module.as_ref().unwrap())
+            .select_program(session.session.module.as_ref().unwrap())
             .unwrap();
-        session.runtime.collect_garbage().unwrap();
-        let baseline = session.runtime.gc_stats();
-        let root = ConversionContext::new(&mut session.runtime, &owner)
+        let runtime = &mut session.session.runtime;
+        runtime.collect_garbage().unwrap();
+        let baseline = runtime.gc_stats();
+        let root = ConversionContext::new(runtime, &owner)
             .unwrap()
             .encode("😀".repeat(RESULT_BYTES))
             .unwrap();
-        session.runtime.collect_garbage().unwrap();
-        let owned = OwnedResult::rooted(&root, &mut session.runtime)
-            .unwrap_or_else(|_| panic!("rooted String"));
+        runtime.collect_garbage().unwrap();
+        let owned = OwnedResult::rooted(&root, runtime).unwrap_or_else(|_| panic!("rooted String"));
         drop(root);
-        session.runtime.collect_garbage().unwrap();
-        assert_eq!(session.runtime.gc_stats().objects, baseline.objects);
+        runtime.collect_garbage().unwrap();
+        assert_eq!(runtime.gc_stats().objects, baseline.objects);
         assert_eq!(
-            session.runtime.gc_stats().root_registrations,
+            runtime.gc_stats().root_registrations,
             baseline.root_registrations
         );
         let json = serde_json::to_value(owned).unwrap();

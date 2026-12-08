@@ -1,7 +1,10 @@
-//! Private task notification and external completion. The shared completion
-//! state carries only Rust-owned data and can live in weak heap metadata.
+//! Private task notification, script outcomes and external completion.
+//! Shared metadata carries Rust-owned data, never GC roots or edges.
 
+pub(super) mod pair;
 pub(super) mod ready;
+pub(super) mod scope;
+pub(super) mod script;
 
 use std::{
     collections::HashMap,

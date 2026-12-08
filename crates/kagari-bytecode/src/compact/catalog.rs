@@ -83,6 +83,7 @@ pub(super) fn verify_product<'a>(
     }
     let full = full.ok_or(VerifyError::InvalidProduct("root module"))?;
     exports::verify(&graph, &full, cancel)?;
+    let vtables = interfaces::resolve_vtable_aliases(&graph, vtables, cancel)?;
     Ok(AdmittedCatalog {
         graph,
         proofs: full,

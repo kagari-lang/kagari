@@ -10,11 +10,14 @@ pub native struct Holder;
 
 pub native struct Child;
 
+native fn counter(value: i32) -> Counter;
+
 native fn set_edge(holder: Holder, child: Child);
 
 native fn replace_edge(holder: Holder, child: Child);
 
-pub fn exercise_loans(counter: Counter) -> i32 {
+pub fn exercise_loans(value: i32) -> i32 {
+    val counter = counter(value);
     val alias = counter;
     val before = alias.read();
     counter.bump(5);

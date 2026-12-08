@@ -25,11 +25,15 @@ impl Execution<'_> {
             NumericEvaluation::Scalar(op) => op.evaluate(lhs, rhs),
             NumericEvaluation::NegateInteger(sub) => sub.evaluate(0, lhs),
         }
-        .map_err(|error| match error {
-            ScalarError::Arithmetic(ArithmeticError::Overflow) => Fault::Overflow,
-            error => Fault::Numeric(error),
-        })?;
+        .map_err(scalar_fault)?;
         self.scratch.scalars[slot(lanes.a())] = value;
         Ok(())
+    }
+}
+
+pub(super) fn scalar_fault(error: ScalarError) -> Fault {
+    match error {
+        ScalarError::Arithmetic(ArithmeticError::Overflow) => Fault::Overflow,
+        error => Fault::Numeric(error),
     }
 }

@@ -136,16 +136,6 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
             source: HostFault::MissingSchema,
         }
     );
-    let mut bindings = HostBindings::default();
-    bindings.install_type::<i32>(schema.clone()).unwrap();
-    assert_eq!(
-        StagedProgram::link_with_bindings(load(), Bindings::host(Arc::new(bindings)), &cancel)
-            .unwrap_err(),
-        LinkError::HostField {
-            field: field.field().clone(),
-            source: HostFault::MissingFieldBinding,
-        }
-    );
 
     let mut wrong = HostBindings::default();
     let mut mismatch = schema.clone();
@@ -169,7 +159,25 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
                 .with_setter(|_, next| Ok(move |target: &mut i32| *target = next)),
         )
         .unwrap();
-    let bindings = Arc::new(bindings);
+    let unused = &draft.modules[0].host_fields[0];
+    let mut bindings = Arc::new(bindings);
+    assert_eq!(
+        StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
+            .unwrap_err(),
+        LinkError::HostField {
+            field: unused.field().clone(),
+            source: HostFault::MissingFieldBinding,
+        }
+    );
+    Arc::get_mut(&mut bindings)
+        .unwrap()
+        .bind_field(
+            unused,
+            HostFieldBinding::<i32, i32>::new(|_| {
+                panic!("linking must not call the unused getter")
+            }),
+        )
+        .unwrap();
     let first =
         StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
             .unwrap();

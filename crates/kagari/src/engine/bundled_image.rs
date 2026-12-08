@@ -2,6 +2,8 @@
 
 #[cfg(all(test, feature = "stdlib"))]
 mod candidate;
+pub(super) mod compact;
+mod map;
 
 use crate::{
     CompileResult,
@@ -13,7 +15,10 @@ use crate::{
     },
     error::EmbeddingError,
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
@@ -32,6 +37,23 @@ use kagari_runtime::native::{
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use std::{fmt::Debug, sync::Arc};
+
+/// Source-free Compact image and the selector map for its exact executable.
+#[doc(hidden)]
+pub struct CompactImage {
+    pub stem: &'static str,
+    pub bytes: Vec<u8>,
+    pub map: String,
+}
+
+/// Build the CP3 staging pairs offline. Does not read or write installed images.
+#[doc(hidden)]
+pub fn generate_compact(
+    core_only: bool,
+    cancel: &CancellationToken,
+) -> CompileResult<Vec<CompactImage>> {
+    compact::generate(core_only, cancel)
+}
 
 pub struct CoreImageSource {
     pub artifact: KbcArtifact,
@@ -86,7 +108,8 @@ fn prepare_core(cancel: &CancellationToken) -> CompileResult<PreparedCore> {
         packaged_modules().iter().map(|file| file.module_identity()),
         adapters,
         cancel,
-    )?;
+    )?
+    .evidence;
     let snapshot = analysis.snapshot(source, cancel).map_err(source_error)?;
     let checked = snapshot.check_program(root, cancel).map_err(source_error)?;
     let compilation = CheckedCompilation::from_core_image_source(&checked, &evidence, cancel)
@@ -100,13 +123,19 @@ fn prepare_core(cancel: &CancellationToken) -> CompileResult<PreparedCore> {
     })
 }
 
+struct SealedProviders {
+    evidence: Arc<[ExecutableModule]>,
+    targets: Vec<(Target, DefinitionId)>,
+}
+
 fn seal_image_providers<'a>(
     analysis: &mut SemanticDb,
     source: &SourceSnapshot,
     owners: impl IntoIterator<Item = &'a ModuleIdentity>,
     adapters: Vec<(ModuleIdentity, Vec<Binding>)>,
+
     cancel: &CancellationToken,
-) -> CompileResult<Arc<[ExecutableModule]>> {
+) -> CompileResult<SealedProviders> {
     let captured_file = |owner: &ModuleIdentity| {
         source.module(owner).ok_or_else(|| EmbeddingError::Source {
             message: format!("missing built-in image source owner: {owner}"),
@@ -119,6 +148,10 @@ fn seal_image_providers<'a>(
         declarations
             .push(ModuleDecl::from_source(owner.clone(), file.text()).map_err(source_error)?);
     }
+    let selectors = adapters
+        .iter()
+        .flat_map(|(_, entries)| entries.iter().map(|entry| entry.target.clone()))
+        .collect::<Vec<_>>();
     let bindings = declarations
         .iter()
         .zip(adapters)
@@ -149,14 +182,24 @@ fn seal_image_providers<'a>(
         cancel,
     )
     .map_err(runtime)?;
+    // The checker returns one result per submitted selector, in submission order.
+    if selectors.len() != checked.len() {
+        return Err(source_error("incomplete checked image selector inventory"));
+    }
+    let mut targets = Vec::with_capacity(selectors.len());
     let configured = checked
         .into_iter()
-        .map(|binding| {
+        .zip(selectors)
+        .map(|(binding, selector)| {
             let binding = binding.configure(&catalog, cancel).map_err(binding_error)?;
+
+            targets.push((selector, binding.declaration.declaration.clone()));
             Ok((binding.declaration, binding.preparation))
         })
         .collect::<CompileResult<Vec<_>>>()?;
-    NativeInstallation::prepare_core_image_evidence(catalog, configured, cancel).map_err(runtime)
+    let evidence = NativeInstallation::prepare_core_image_evidence(catalog, configured, cancel)
+        .map_err(runtime)?;
+    Ok(SealedProviders { evidence, targets })
 }
 
 fn source_error(error: impl Debug) -> EmbeddingError {

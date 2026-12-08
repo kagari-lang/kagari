@@ -1,5 +1,5 @@
 //! Explicit script output, copied only up to the remaining transport budget.
-use crate::protocol::prefix;
+use crate::protocol::{Response, WebError, prefix};
 #[cfg(feature = "source")]
 use kagari::engine::KagariEngine;
 use kagari::error::EmbeddingError;
@@ -72,16 +72,28 @@ pub(crate) fn installation(
         .map_err(|error| EmbeddingError::Registration { error })
 }
 
-fn bindings(output: Arc<Mutex<Output>>) -> io::OutputBindings {
-    io::bindings(move |context, text, suffix| {
-        // Lock outside the payload loan and copy only the admitted prefix.
-        let mut output = output
+pub(crate) fn bindings(output: Arc<Mutex<Output>>) -> io::OutputBindings {
+    io::bindings(move |text, suffix| {
+        output
             .lock()
-            .map_err(|_| HostError::new("output queue poisoned"))?;
-        context
-            .read_string(text, |text| output.push(text, suffix))
-            .map_err(|error| HostError::new(error.to_string()))
+            .map_err(|_| HostError::new("output queue poisoned"))?
+            .push(text, suffix);
+        Ok(())
     })
+}
+
+pub(crate) fn respond(output: &Mutex<Output>, mut response: Response) -> String {
+    match output.lock() {
+        Ok(mut output) => (response.output, response.output_truncated) = output.drain(),
+        Err(_) => {
+            response.status = "error";
+            response.error = Some(WebError::new(
+                "WEB_OUTPUT_POISONED",
+                "output queue poisoned; replace the instance",
+            ));
+        }
+    }
+    response.json()
 }
 
 #[cfg(test)]

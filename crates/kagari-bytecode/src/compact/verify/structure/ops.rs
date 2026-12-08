@@ -19,9 +19,8 @@ use Opcode::{
     MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Switch, Trap,
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_exec::exec_types::GeneratedEntry;
+use kagari_exec::{declarations::native::NativeStorageLayout, exec_types::GeneratedEntry};
 use kagari_types::{
-    language::binding::future_declaration,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -30,6 +29,7 @@ impl Checker<'_, '_> {
     pub(super) fn instruction(
         &mut self,
         instruction: &DecodedInstruction,
+        next: Option<Opcode>,
         budget: &mut Budget<'_>,
     ) -> Result<(Step, bool), VerifyError> {
         let mut effect = Effect::default();
@@ -262,9 +262,10 @@ impl Checker<'_, '_> {
                     self.owner,
                     target,
                 )?;
-                effect.write = layout.result_slot(
+                effect.write = layout.guarded_result_slot(
                     &callee.signature.result,
                     result,
+                    next,
                     "call result does not match signature",
                 )?;
                 effect.window = Window::Consume {
@@ -288,9 +289,10 @@ impl Checker<'_, '_> {
             ) => {
                 let signature =
                     &ordinary_native(self.product.graph(), self.owner, import)?.signature;
-                effect.write = layout.result_slot(
+                effect.write = layout.guarded_result_slot(
                     &signature.result,
                     result,
+                    next,
                     "native call result does not match signature",
                 )?;
                 effect.window = Window::Consume {
@@ -338,7 +340,8 @@ impl Checker<'_, '_> {
                     result,
                 },
             ) => {
-                effect = self.call_closure(receiver, result, [ref_base, scalar_base], budget)?;
+                effect =
+                    self.call_closure(receiver, result, [ref_base, scalar_base], next, budget)?;
                 origin = true;
             }
             (
@@ -356,14 +359,25 @@ impl Checker<'_, '_> {
             (Await, Operands::Await { future, result }) => {
                 require(layout.function.is_async, "Await outside a Future body")?;
                 let (local, ty) = layout.local(SlotBank::Ref, future)?;
-                let payload = future_payload(ty).ok_or(VerifyError::InvalidProduct(
-                    "Await operand must be exact Future",
-                ))?;
+                let payload = match storage_payload(ty) {
+                    Some((NativeStorageLayout::Future, payload)) => payload,
+                    Some((NativeStorageLayout::Task, payload))
+                        if self.product.has_task_storage(self.owner) =>
+                    {
+                        payload
+                    }
+                    _ => {
+                        return Err(VerifyError::InvalidProduct(
+                            "Await operand must be exact Future or Task",
+                        ));
+                    }
+                };
                 effect.reads[0] = Some(local);
-                effect.write = layout.result_slot(
+                effect.write = layout.guarded_result_slot(
                     payload,
                     result,
-                    "Await result does not match Future payload",
+                    next,
+                    "Await result does not match awaitable payload",
                 )?;
                 effect.window = Window::Clean("dirty outgoing window at Await");
                 origin = true;
@@ -386,9 +400,7 @@ impl Checker<'_, '_> {
                 require(
                     field.host_policy.is_some_and(|policy| policy.readable)
                         && (!write_field || field.mutable)
-                        && field
-                            .visibility
-                            .allows(id.owner().module(), layout.function.identity.module()),
+                        && field.visibility.allows(id.owner().module(), self.accessor),
                     "host field access",
                 )?;
                 let (local, ty) = layout.local(SlotBank::Ref, receiver)?;
@@ -549,6 +561,7 @@ impl Checker<'_, '_> {
                     [ref_base, scalar_base],
                     result,
                     contract,
+                    next,
                     budget,
                 )?;
                 origin = true;
@@ -640,7 +653,7 @@ impl Checker<'_, '_> {
         let body = self.product.future_body(creator, target)?;
         let (local, ty) = self.layout.local(SlotBank::Ref, dst)?;
         require(
-            future_payload(ty) == Some(&body.signature.result),
+            storage_payload(ty) == Some((NativeStorageLayout::Future, &body.signature.result)),
             "MakeFuture destination must be exact Future of body result",
         )?;
         let captures = self.product.closure(target as usize);
@@ -675,17 +688,18 @@ impl Checker<'_, '_> {
     }
 }
 
-fn future_payload(slot: &SlotType) -> Option<&Ty> {
+fn storage_payload(slot: &SlotType) -> Option<(NativeStorageLayout, &Ty)> {
     let SlotType::Value(value) = slot else {
         return None;
     };
-    match value.kind() {
-        TyKind::NativeObject(nominal)
-            if nominal.declaration == future_declaration()
-                && nominal.associated_types.is_empty() =>
-        {
-            nominal.single_argument()
-        }
-        _ => None,
-    }
+    let TyKind::NativeObject(nominal) = value.kind() else {
+        return None;
+    };
+    let output = nominal
+        .single_argument()
+        .filter(|_| nominal.associated_types.is_empty())?;
+    Some((
+        NativeStorageLayout::from_definition(&nominal.declaration),
+        output,
+    ))
 }

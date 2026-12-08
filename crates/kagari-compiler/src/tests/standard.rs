@@ -1,6 +1,6 @@
 use kagari_core_source::add_foundation;
 use kagari_exec::declarations::executable::ExecutableModule;
-use kagari_runtime::host::HostError;
+
 use kagari_source::source_database::SourceSnapshot;
 use kagari_std_source::{add_standard, output_modules};
 use kagari_stdlib::{io, portable};
@@ -25,14 +25,11 @@ pub(super) fn capture_with_io(source: SourceSnapshot) -> SourceSnapshot {
 pub(crate) fn evidence() -> &'static [ProviderEvidence] {
     static EVIDENCE: LazyLock<Arc<[ProviderEvidence]>> = LazyLock::new(|| {
         let output = Mutex::new(String::new());
-        let sink = io::bindings(move |context, message, suffix| {
-            context
-                .read_string(message, |text| {
-                    let mut output = output.lock().unwrap();
-                    output.push_str(text);
-                    output.push_str(suffix);
-                })
-                .map_err(|error| HostError::new(error.to_string()))
+        let sink = io::bindings(move |text, suffix| {
+            let mut output = output.lock().unwrap();
+            output.push_str(text);
+            output.push_str(suffix);
+            Ok(())
         });
         portable::installation(Some(sink), &Default::default())
             .unwrap()

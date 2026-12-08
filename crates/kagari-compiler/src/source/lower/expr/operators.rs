@@ -9,7 +9,6 @@ use crate::source::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     abi::representation::ValueType,
-    builtin_bridges::RuntimePrimitive,
     operations::{BinaryOp, UnaryOp},
 };
 use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
@@ -19,45 +18,10 @@ use kagari_mir::instruction::{
 use kagari_sema::language::semantics as traits;
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty},
 };
 
 impl FunctionLowerer<'_, '_> {
-    pub(super) fn check_integer_range(&mut self, value: MirValue, target: &Ty) {
-        let representation = value.ty;
-
-        let range = match target.kind() {
-            TyKind::Builtin(BuiltinType::I8) => Some((i64::from(i8::MIN), i64::from(i8::MAX))),
-            TyKind::Builtin(BuiltinType::I16) => Some((i64::from(i16::MIN), i64::from(i16::MAX))),
-            TyKind::Builtin(BuiltinType::U8) => Some((0, i64::from(u8::MAX))),
-            TyKind::Builtin(BuiltinType::U16) => Some((0, i64::from(u16::MAX))),
-            TyKind::Builtin(BuiltinType::U32) => Some((0, i64::from(u32::MAX))),
-            _ => None,
-        };
-        if let Some((minimum, maximum)) = range {
-            let message = self.lower_constant(
-                Constant::Str("integer overflow".into()),
-                BuiltinType::String,
-            );
-            for (limit, comparison) in [(minimum, BinaryOp::Ge), (maximum, BinaryOp::Le)] {
-                let constant = if representation == ValueType::I32 {
-                    Constant::I32(limit as i32)
-                } else {
-                    Constant::I64(limit)
-                };
-                let limit = self.lower_typed_constant(constant, target.clone());
-                let valid = self.alloc_builtin(BuiltinType::Bool);
-                self.emit(Instruction::Binary {
-                    dst: valid,
-                    op: comparison,
-                    lhs: value,
-                    rhs: limit,
-                });
-                self.emit_intrinsic(RuntimePrimitive::Assert, &[valid, message]);
-            }
-        }
-    }
-
     pub(super) fn lower_selected_operator(
         &mut self,
         call: &CheckedCall,
@@ -170,7 +134,6 @@ impl FunctionLowerer<'_, '_> {
                     lhs: args[0],
                     rhs: args[1],
                 });
-                self.check_integer_range(dst, &plan.result);
             }
             MethodOperation::Unary(op) => {
                 self.emit(Instruction::Unary {
@@ -178,7 +141,6 @@ impl FunctionLowerer<'_, '_> {
                     op,
                     operand: args[0],
                 });
-                self.check_integer_range(dst, &plan.result);
             }
             MethodOperation::Index => self.emit(Instruction::ReadAggregateIndex {
                 dst,

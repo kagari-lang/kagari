@@ -1,0 +1,5 @@
+pub use crate::math::answer;
+
+fn main() -> i32 {
+    2147483647 + 1
+}

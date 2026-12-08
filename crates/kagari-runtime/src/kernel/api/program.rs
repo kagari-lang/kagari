@@ -1,25 +1,34 @@
+#[cfg(test)]
+mod reflection_tests;
+
 use std::{any::Any, marker::PhantomData, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::program::CompactProgram;
+use kagari_bytecode::compact::{program::CompactProgram, verify::VerifiedCompactProgram};
+use kagari_exec::{
+    exec_types::named::NamedDeclaration, exports::path::PublicPathError, updates::DemandEnvelope,
+};
 use kagari_types::ty::Ty;
 use thiserror::Error;
 
 use crate::kernel::{
-    code::{LinkError, NamedEntry, ProgramImage, StagedProgram},
+    code::{
+        LinkError, NamedEntry, ProgramImage, StagedProgram,
+        reflection::{FunctionMetadata, ReflectedStruct, TypeMetadata, TypeMetadataError},
+    },
     heap::page::PagePool,
     host::{HostFault, HostSchema},
-    vm::{Fault, Limits, publication::SharedProgram as Publication},
+    vm::{ExecutionError, Limits, publication::SharedProgram as Publication},
 };
 
 use super::{
     runtime::Runtime,
-    value::{Parameters, ValueType, future_of},
+    value::{FutureRoot, Parameter, Parameters, ValueType},
 };
 
 /// Detached linked code. Dedicated runtimes keep its exact image and have no
 /// publication subscription. Conversion to shared mode preserves the lineage.
-pub(in crate::kernel) struct Program {
+pub struct Program {
     linked: StagedProgram,
     pages: PagePool,
 }
@@ -27,16 +36,19 @@ pub(in crate::kernel) struct Program {
 /// A shared publication with one canonical current image. Each runtime still
 /// owns its own heap, statics, Host store and task scheduler.
 #[derive(Clone)]
-pub(in crate::kernel) struct SharedProgram {
+pub struct SharedProgram {
     publication: Arc<Publication>,
     pages: PagePool,
+    native_entry: bool,
 }
 
 /// A prepared successor authorized for one exact base, not a new installation.
-pub(in crate::kernel) struct Update(StagedProgram);
+pub struct Update(StagedProgram);
 
+/// The selected public path, signature, or Host schema was not bindable.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub(in crate::kernel) enum BindError {
+#[non_exhaustive]
+pub enum BindError {
     #[error("no closed implementation at the verified public function path")]
     Missing,
 
@@ -48,17 +60,33 @@ pub(in crate::kernel) enum BindError {
 }
 
 /// Stable named slot with its introduction and lineage proof; owns no code.
-pub(in crate::kernel) struct TypedFunc<A, R> {
+pub struct TypedFunc<A, R> {
     pub(super) entry: NamedEntry,
     signature: PhantomData<fn(A) -> R>,
 }
 
 /// A named `Future<R>` factory, not a handle to a particular created Future.
-pub(in crate::kernel) struct AsyncFunc<A, R>(pub(super) TypedFunc<A, R>);
+pub struct AsyncFunc<A, R>(pub(super) TypedFunc<A, FutureRoot<R>>);
+
+/// A synchronous named function returning a verified public struct application.
+pub struct StructFunc<A> {
+    pub(super) entry: NamedEntry,
+    pub(super) layout: Arc<ReflectedStruct>,
+    signature: PhantomData<fn(A)>,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum StructBindError {
+    #[error(transparent)]
+    Type(#[from] TypeMetadataError),
+
+    #[error(transparent)]
+    Function(#[from] BindError),
+}
 
 /// A synchronous entry with one leading Host parameter. This binds the schema,
 /// not a Host payload or a scoped capability.
-pub(in crate::kernel) struct ScopedFunc<T, A, R> {
+pub struct ScopedFunc<T, A, R> {
     pub(super) entry: NamedEntry,
     pub(super) schema: Arc<HostSchema>,
     signature: PhantomData<fn(&mut T, A) -> R>,
@@ -95,34 +123,67 @@ impl Program {
         Self { linked, pages }
     }
 
-    pub(in crate::kernel) fn runtime(&self, limits: Limits) -> Runtime {
+    /// Create an isolated actor on this exact image with its own heap and limits.
+    pub fn runtime(&self, limits: Limits) -> Runtime {
         Runtime::dedicated(self.linked.image.clone(), limits, self.pages.clone())
     }
 
-    pub(in crate::kernel) fn into_shared(self) -> SharedProgram {
+    /// Open the lineage for publication. Existing dedicated actors stay on their image.
+    pub fn into_shared(self) -> SharedProgram {
         SharedProgram {
+            native_entry: self.linked.image.code.mounted_aot().is_some(),
             publication: Arc::new(Publication::new(self.linked)),
             pages: self.pages,
         }
     }
 
+    /// Inspect a public function declaration relative to the root, even if generic
+    /// and not executable. The result describes the target but does not bind it.
+    pub fn function_metadata(&self, path: &str) -> Result<FunctionMetadata, PublicPathError> {
+        self.linked.function_metadata(path)
+    }
+
+    /// Describe a public script struct application and its public fields. Closed
+    /// aliases take no arguments; declarations need an already linked application.
+    pub fn public_type(
+        &self,
+        path: &str,
+        arguments: &[Ty],
+    ) -> Result<TypeMetadata, TypeMetadataError> {
+        self.linked.public_type(path, arguments)
+    }
+
+    /// Bind a named function with the exact result of a verified public struct path.
+    pub fn bind_struct<A: Parameters>(
+        &self,
+        function: &str,
+        type_path: &str,
+        arguments: &[Ty],
+    ) -> Result<StructFunc<A>, StructBindError> {
+        bind_struct(&self.linked, function, type_path, arguments)
+    }
+
     /// Bind a closed callable via its exact public path relative to the root.
     /// Neither an unexported declaration nor the separate `main` is a fallback.
-    pub(in crate::kernel) fn bind<A: Parameters, R: ValueType>(
+    pub fn bind<A: Parameters, R: ValueType>(
         &self,
         path: &str,
     ) -> Result<TypedFunc<A, R>, BindError> {
         self.binding(path)?.typed(R::ty())
     }
 
-    pub(in crate::kernel) fn bind_async<A: Parameters, R: ValueType>(
+    /// Bind the public factory with the exact `Future<R>` result.
+    pub fn bind_async<A: Parameters, R: ValueType>(
         &self,
         path: &str,
     ) -> Result<AsyncFunc<A, R>, BindError> {
-        self.binding(path)?.typed(future_of::<R>()).map(AsyncFunc)
+        self.binding(path)?
+            .typed(FutureRoot::<R>::ty())
+            .map(AsyncFunc)
     }
 
-    pub(in crate::kernel) fn bind_scoped<T: Any + Send, A: Parameters, R: ValueType>(
+    /// Bind a public function whose leading argument matches the installed Host schema.
+    pub fn bind_scoped<T: Any + Send, A: Parameters, R: ValueType>(
         &self,
         path: &str,
         schema: &Arc<HostSchema>,
@@ -139,27 +200,66 @@ impl Program {
 }
 
 impl SharedProgram {
-    pub(in crate::kernel) fn runtime(&self, limits: Limits) -> Runtime {
-        Runtime::actor(self.publication.clone(), limits, self.pages.clone())
+    /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
+    pub fn runtime(&self, limits: Limits) -> Runtime {
+        Runtime::actor(
+            self.publication.clone(),
+            limits,
+            self.pages.clone(),
+            self.native_entry,
+        )
+    }
+
+    /// Inspect a declaration in the current committed publication, not an actor's epoch.
+    pub fn function_metadata(&self, path: &str) -> Result<FunctionMetadata, PublicPathError> {
+        self.publication.committed().function_metadata(path)
+    }
+
+    /// Describe a public script struct application in the current committed publication.
+    pub fn public_type(
+        &self,
+        path: &str,
+        arguments: &[Ty],
+    ) -> Result<TypeMetadata, TypeMetadataError> {
+        self.publication.committed().public_type(path, arguments)
+    }
+
+    /// Resolve both paths against the same committed publication.
+    pub fn bind_struct<A: Parameters>(
+        &self,
+        function: &str,
+        type_path: &str,
+        arguments: &[Ty],
+    ) -> Result<StructFunc<A>, StructBindError> {
+        bind_struct(
+            &self.publication.committed(),
+            function,
+            type_path,
+            arguments,
+        )
     }
 
     /// Look up the path in the current publication. A retained binding keeps
     /// its selected declaration even if a later publication retargets the path.
-    pub(in crate::kernel) fn bind<A: Parameters, R: ValueType>(
+    pub fn bind<A: Parameters, R: ValueType>(
         &self,
         path: &str,
     ) -> Result<TypedFunc<A, R>, BindError> {
         self.binding(path)?.typed(R::ty())
     }
 
-    pub(in crate::kernel) fn bind_async<A: Parameters, R: ValueType>(
+    /// Bind the public `Future<R>` factory in the current publication.
+    pub fn bind_async<A: Parameters, R: ValueType>(
         &self,
         path: &str,
     ) -> Result<AsyncFunc<A, R>, BindError> {
-        self.binding(path)?.typed(future_of::<R>()).map(AsyncFunc)
+        self.binding(path)?
+            .typed(FutureRoot::<R>::ty())
+            .map(AsyncFunc)
     }
 
-    pub(in crate::kernel) fn bind_scoped<T: Any + Send, A: Parameters, R: ValueType>(
+    /// Bind the public scoped Host function in the current publication.
+    pub fn bind_scoped<T: Any + Send, A: Parameters, R: ValueType>(
         &self,
         path: &str,
         schema: &Arc<HostSchema>,
@@ -177,7 +277,7 @@ impl SharedProgram {
 
     /// Verify and link a detached draft against a single committed snapshot.
     /// Failure leaves the current publication untouched.
-    pub(in crate::kernel) fn prepare_update(
+    pub fn prepare_update(
         &self,
         draft: CompactProgram,
         cancel: &CancellationToken,
@@ -185,9 +285,48 @@ impl SharedProgram {
         self.publication.prepare(cancel, |_| Ok(draft)).map(Update)
     }
 
-    pub(in crate::kernel) fn publish(&self, update: Update) -> Result<(), Fault> {
-        self.publication.publish(update.0)
+    /// Build verified code using the retained requirements and matching implementation
+    /// headers of one committed base. Linking uses that same base, even if a different
+    /// publication commits during `build`. No publication lock is held during the callback.
+    /// Errors from the builder are returned unchanged; cancellation and link errors
+    /// are converted into `E`. A successful preparation does not publish the update.
+    pub fn prepare_update_with<E: From<LinkError>>(
+        &self,
+        cancel: &CancellationToken,
+        build: impl FnOnce(&DemandEnvelope, &[NamedDeclaration]) -> Result<VerifiedCompactProgram, E>,
+    ) -> Result<Update, E> {
+        let base = self.publication.committed();
+        cancel.check().map_err(|_| LinkError::Cancelled)?;
+        let (demands, headers) = base.retained_requirements();
+        let verified = build(demands, headers)?;
+        Ok(Update(base.prepare_verified_successor(verified, cancel)?))
     }
+
+    /// Publish only against the exact base used to prepare the update. A stale
+    /// or foreign update is rejected without changing the current publication.
+    /// Publishing bytecode does not mount native code for the successor.
+    pub fn publish(&self, update: Update) -> Result<(), ExecutionError> {
+        self.publication.publish(update.0).map_err(Into::into)
+    }
+}
+
+fn bind_struct<A: Parameters>(
+    program: &StagedProgram,
+    function: &str,
+    type_path: &str,
+    arguments: &[Ty],
+) -> Result<StructFunc<A>, StructBindError> {
+    let layout = program.reflected_struct(type_path, arguments)?;
+    let binding = ExportBinding {
+        entry: program.bind_export(function).ok_or(BindError::Missing)?,
+        image: program.image.clone(),
+    };
+    binding.check_signature(layout.ty().clone(), A::matches)?;
+    Ok(StructFunc {
+        entry: binding.entry,
+        layout: Arc::new(layout),
+        signature: PhantomData,
+    })
 }
 
 struct ExportBinding {

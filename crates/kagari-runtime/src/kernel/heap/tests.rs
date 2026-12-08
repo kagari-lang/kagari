@@ -652,6 +652,25 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
 }
 
 #[test]
+fn heap_quota_does_not_trigger_collection_without_reclaimable_pressure() {
+    let mut zero = GcHeap::with_limit(0);
+    assert!(!zero.collection_due());
+    assert!(!zero.collection_due_for(16));
+    assert_eq!(zero.alloc_leaf(1, &[]), Err(GcError::LimitExceeded));
+
+    let mut heap = GcHeap::with_limit(32);
+    heap.alloc_leaf(1, &[]).unwrap();
+    assert!(!heap.collection_due_for(16));
+    heap.alloc_leaf(1, &[]).unwrap();
+    assert!(!heap.collection_due());
+    assert!(heap.collection_due_for(16));
+    assert!(!heap.collection_due_for(33));
+    // SAFETY: neither object is used after this safepoint.
+    unsafe { heap.collect(&[]).unwrap() };
+    assert!(heap.alloc_leaf(1, &[]).is_ok());
+}
+
+#[test]
 fn repeated_iterative_tracing_keeps_only_live_typed_edges() {
     const COUNT: usize = 384;
     let mut heap = GcHeap::new();

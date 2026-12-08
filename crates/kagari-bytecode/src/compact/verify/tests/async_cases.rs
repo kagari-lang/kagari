@@ -1,17 +1,25 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
-use crate::compact::{
-    program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank, SlotType},
-    verify::{ParkKind, VerifyError},
-    word::{Opcode, Operands, ResultSlot, encode},
+use crate::{
+    compact::{
+        program::{
+            CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank, SlotType,
+        },
+        verify::{ParkKind, VerifyError},
+        word::{Opcode, Operands, ResultSlot, encode},
+    },
+    program::ModuleRef,
 };
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::exec_types::{
-    ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract,
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    declarations::{TypeDef, TypeDefKind, native::NativeStorageLayout},
+    exec_types::{
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem, named::NamedContract,
+    },
 };
 use kagari_types::{
     language::binding::future_declaration,
-    scalar::BuiltinType::{Bool, I32, I64, String, Unit},
-    ty::{NominalTy, Ty},
+    scalar::BuiltinType::{Bool, I32, I64, Never, String, Unit},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 
 fn future(payload: Ty) -> Ty {
@@ -55,7 +63,34 @@ fn await_fixture(payload: Ty) -> CompactProgram {
 }
 
 #[test]
-fn await_requires_exact_resume_identity_and_future_result_bank() {
+fn never_await_requires_no_destination_and_a_trap_continuation() {
+    let check_await = |result, continuation, expected| {
+        let mut program = await_fixture(Ty::builtin(Never));
+        let body = &mut program.functions[0];
+        body.scalars.push(SlotType::Value(Ty::builtin(I32)));
+        await_(body, 0, result);
+        with_origin(body, continuation, Operands::None);
+        assert_eq!(check(&program).map(|_| ()), expected);
+    };
+    check_await(ResultSlot::Unit, Opcode::Trap, Ok(()));
+    check_await(
+        ResultSlot::Unit,
+        Opcode::ReturnUnit,
+        Err(VerifyError::InvalidProduct(
+            "Never operation lacks its trap continuation",
+        )),
+    );
+    check_await(
+        ResultSlot::Scalar(0),
+        Opcode::Trap,
+        Err(VerifyError::InvalidProduct(
+            "Never operation has a destination",
+        )),
+    );
+}
+
+#[test]
+fn await_requires_exact_resume_identity_and_result_bank() {
     let mut program = await_fixture(Ty::builtin(I32));
     let body = &mut program.functions[0];
     body.scalars = vec![SlotType::Value(Ty::builtin(I32))];
@@ -82,22 +117,62 @@ fn await_requires_exact_resume_identity_and_future_result_bank() {
         Err(VerifyError::InvalidProduct("Await outside a Future body"))
     );
 
+    let task = |module| {
+        Ty::native_object(NominalTy {
+            declaration: DefinitionId::root(module)
+                .unwrap()
+                .child(DefinitionKind::NativeType, "Task", 0)
+                .unwrap(),
+            arguments: vec![Ty::builtin(I32)],
+            associated_types: Default::default(),
+        })
+    };
+    let module = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
+    let operand = task(module.clone());
+    let TyKind::NativeObject(nominal) = operand.kind() else {
+        unreachable!()
+    };
+    let mut provider = program.modules[0].clone();
+    provider.identity = module;
+    let mut task_storage = TypeDef {
+        name: "Task".into(),
+        kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+        generic_params: vec![GenericParam {
+            owner: (&nominal.declaration).into(),
+            position: 0,
+        }],
+        bounds: vec![],
+        variants: vec![],
+        fields: vec![],
+    };
+    provider
+        .contract
+        .public_items
+        .push(PublicItem::Type(task_storage.clone()));
+    program.modules.push(provider);
+    program.modules[0].dependencies.push(ModuleRef::new(1));
+    let body = &mut program.functions[0];
+    body.signature.params[0] = operand.clone();
+    body.refs[0] = SlotType::Value(operand);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "Await operand must be exact Future or Task"
+        ))
+    );
+    task_storage.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Task);
+    program.modules[1].contract.public_items[0] = PublicItem::Type(task_storage);
+    assert!(check_body(&program, 0).is_ok());
+
     let mut other = program.clone();
     let body = &mut other.functions[0];
-    let fake = Ty::native_object(NominalTy {
-        declaration: DefinitionId::root(body.identity.module().clone())
-            .unwrap()
-            .child(DefinitionKind::NativeType, "Future", 0)
-            .unwrap(),
-        arguments: vec![Ty::builtin(I32)],
-        associated_types: Default::default(),
-    });
+    let fake = task(body.identity.module().clone());
     body.signature.params[0] = fake.clone();
     body.refs[0] = SlotType::Value(fake);
     assert_eq!(
         check(&other),
         Err(VerifyError::InvalidProduct(
-            "Await operand must be exact Future"
+            "Await operand must be exact Future or Task"
         ))
     );
 
@@ -119,7 +194,7 @@ fn await_requires_exact_resume_identity_and_future_result_bank() {
     assert_eq!(
         check(&program),
         Err(VerifyError::InvalidProduct(
-            "Await result does not match Future payload"
+            "Await result does not match awaitable payload"
         ))
     );
 }

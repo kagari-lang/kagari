@@ -1,8 +1,13 @@
 //! Regenerate bundled provider images; pass `--check` to compare without writing.
 //! With only the `source` feature, check or regenerate the core image alone.
+//!
+//! Before CP3, `--compact DIR` stages Compact pairs in a new directory without
+//! replacing the live legacy images. `--compact DIR --check` compares that directory.
 #[cfg(feature = "stdlib")]
 use kagari::engine::KagariEngine;
-use kagari::engine::bundled_image::{CoreImageSource, compile_core};
+use kagari::engine::bundled_image::{
+    CompactImage, CoreImageSource, compile_core, generate_compact,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
@@ -21,24 +26,45 @@ use kagari_stdlib::{
     io as script_io,
     source::{self, Module},
 };
-use std::{collections::BTreeMap, env, fmt::Write as _, fs, path::Path};
-#[cfg(feature = "stdlib")]
 use std::{
-    collections::BTreeSet,
-    io::{self, Write as _},
+    collections::BTreeMap,
+    env,
+    error::Error,
+    fmt::Write as _,
+    fs::{self, File},
+    io::Write as _,
+    path::Path,
 };
+#[cfg(feature = "stdlib")]
+use std::{collections::BTreeSet, io};
 
-fn main() {
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    let check = args.iter().any(|arg| arg == "--check");
-
-    assert!(
-        args.iter()
-            .all(|arg| matches!(arg.as_str(), "--check" | "--core-only")),
-        "usage: generate_standard_image [--check] [--core-only]"
-    );
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args_os().skip(1);
+    let (mut check, mut core_only, mut compact) = (false, false, None);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--check") if !check => check = true,
+            Some("--core-only") if !core_only => core_only = true,
+            Some("--compact") if compact.is_none() => {
+                compact = Some(
+                    args.next()
+                        .filter(|dir| !dir.as_encoded_bytes().starts_with(b"--"))
+                        .ok_or("--compact requires a staging directory")?,
+                );
+            }
+            _ => {
+                return Err(
+                    "usage: generate_standard_image [--check] [--core-only] [--compact DIR]".into(),
+                );
+            }
+        }
+    }
     let cancel = CancellationToken::default();
+    if let Some(directory) = compact {
+        let images = generate_compact(core_only || !cfg!(feature = "stdlib"), &cancel)?;
+        return stage_compact(Path::new(&directory), &images, check);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let CoreImageSource {
         artifact,
         selectors,
@@ -52,7 +78,7 @@ fn main() {
         check,
     );
     #[cfg(feature = "stdlib")]
-    if !args.iter().any(|arg| arg == "--core-only") {
+    if !core_only {
         let (bytes, map) = generate_standard(&cancel);
         write_product(
             &root.join("../kagari-stdlib/image/standard.kbc"),
@@ -65,6 +91,39 @@ fn main() {
             check,
         );
     }
+    Ok(())
+}
+
+fn stage_compact(
+    directory: &Path,
+    images: &[CompactImage],
+    check: bool,
+) -> Result<(), Box<dyn Error>> {
+    if !check {
+        // Requiring a new directory also prevents writes into a live image directory.
+        fs::create_dir(directory)
+            .map_err(|error| format!("create {}: {error}", directory.display()))?;
+    }
+    for image in images {
+        for (extension, expected) in [
+            ("kbc", image.bytes.as_slice()),
+            ("map", image.map.as_bytes()),
+        ] {
+            let path = directory.join(format!("{}.{extension}", image.stem));
+            if check {
+                let actual =
+                    fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+                if actual != expected {
+                    return Err(format!("stale {}", path.display()).into());
+                }
+            } else {
+                File::create_new(&path)
+                    .and_then(|mut file| file.write_all(expected))
+                    .map_err(|error| format!("write {}: {error}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_product(path: &Path, bytes: &[u8], check: bool) {
@@ -81,15 +140,13 @@ fn write_product(path: &Path, bytes: &[u8], check: bool) {
 
 #[cfg(feature = "stdlib")]
 fn stdout_bindings() -> script_io::OutputBindings {
-    script_io::bindings(|cx, message, suffix| {
+    script_io::bindings(|text, suffix| {
         let mut stdout = io::stdout().lock();
-        cx.read_string(message, |text| {
-            stdout.write_all(text.as_bytes())?;
-            stdout.write_all(suffix.as_bytes())?;
-            stdout.flush()
-        })
-        .map_err(|error| HostError::new(error.to_string()))?
-        .map_err(|error| HostError::new(error.to_string()))
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.write_all(suffix.as_bytes()))
+            .and_then(|()| stdout.flush())
+            .map_err(|error| HostError::new(error.to_string()))
     })
 }
 
@@ -253,8 +310,7 @@ mod tests {
     use super::{CancellationToken, SourceFile, authored_engine};
     use kagari_bytecode::artifact::KbcArtifact;
     use kagari_runtime::{
-        Runtime, error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry,
-        program::Program,
+        Runtime, error::RuntimeErrorKind, module::entry::ProgramEntry, program::Program,
     };
     use kagari_stdlib::{io, portable};
     use std::sync::{Arc, Mutex};
@@ -306,11 +362,8 @@ mod tests {
 
         let messages = Arc::new(Mutex::new(Vec::new()));
         let sink = messages.clone();
-        let output = io::bindings(move |cx, message, suffix| {
-            let line = cx
-                .read_string(message, |text| [text, suffix].concat())
-                .map_err(|error| HostError::new(error.to_string()))?;
-            sink.lock().unwrap().push(line);
+        let output = io::bindings(move |text, suffix| {
+            sink.lock().unwrap().push([text, suffix].concat());
             Ok(())
         });
         let mut runtime = portable::installation(Some(output), &cancel)

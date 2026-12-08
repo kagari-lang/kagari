@@ -1,4 +1,5 @@
 mod foreign_result;
+mod reboxing;
 
 use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};

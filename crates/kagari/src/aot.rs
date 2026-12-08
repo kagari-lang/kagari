@@ -1,4 +1,6 @@
 //! Explicit loading of trusted native bundles without compiler dependencies.
+pub mod compact;
+
 use crate::{program::Program, runtime::Runtime};
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;

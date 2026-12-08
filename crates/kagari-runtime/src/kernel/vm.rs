@@ -1,15 +1,17 @@
 //! Execution on the verified compact product, without legacy fallback.
 
-mod aggregate;
+pub(crate) mod aggregate;
+mod aot;
 mod arrays;
 mod call;
 mod closures;
 mod control;
-pub(super) mod driver;
+pub(crate) mod debug;
+pub(crate) mod driver;
 mod futures;
 mod host;
 mod interfaces;
-pub(super) mod native;
+pub(crate) mod native;
 mod numeric;
 mod parking;
 pub(super) mod publication;
@@ -19,6 +21,7 @@ mod result;
 mod scratch;
 mod statics;
 mod strings;
+pub(crate) mod watchdog;
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +42,9 @@ use kagari_bytecode::compact::{
         ResultSlot,
     },
 };
-use kagari_exec::{decode_limits::MAX_INSTRUCTIONS, ids::FunctionRef};
+use kagari_exec::{
+    decode_limits::MAX_INSTRUCTIONS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+};
 use kagari_types::{
     scalar::{BuiltinType, error::ScalarError},
     ty::{Ty, TyKind},
@@ -48,7 +53,8 @@ use thiserror::Error;
 
 use self::{
     aggregate::TailAllocation,
-    futures::Await,
+    debug::DebugDispatch,
+    futures::{Await, PendingAwait},
     interfaces::InterfaceDispatch,
     publication::{SharedProgram, Subscription},
     result::capture_source,
@@ -63,13 +69,17 @@ use super::{
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
-    task::{FutureWait, PendingFuture},
 };
 
+/// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Limits {
-    pub(super) frames: usize,
-    pub(super) bytes: usize,
+pub struct Limits {
+    /// Maximum number of live execution frames.
+    pub frames: usize,
+    /// Maximum bytes of execution stack storage.
+    pub bytes: usize,
+    /// Live managed object bytes, not Rust payload allocations or process RSS.
+    pub max_heap_bytes: usize,
 }
 
 impl Default for Limits {
@@ -77,6 +87,7 @@ impl Default for Limits {
         Self {
             frames: 4096,
             bytes: 8 * 1024 * 1024,
+            max_heap_bytes: usize::MAX,
         }
     }
 }
@@ -116,14 +127,25 @@ pub(super) enum Fault {
     #[error("repeated array length exceeds the compact layout limit")]
     ArrayTooLong,
 
-    #[error("joined UTF-8 length exceeds the string layout limit")]
+    #[error("UTF-8 length exceeds the string layout limit")]
     StringTooLong,
+
+    #[error(
+        "String slice {start}..{end} requires ordered byte offsets within bounds and on UTF-8 boundaries"
+    )]
+    StringSliceOutOfBounds { start: u64, end: u64 },
 
     #[error("String display exceeds the one MiB formatting limit")]
     StringFormatLimit,
 
     #[error("invalid compact entry or arguments")]
     InvalidEntry,
+
+    #[error("no AOT entry is mounted on the selected Compact image")]
+    AotUnavailable,
+
+    #[error("Compact AOT protocol error: {0}")]
+    AotProtocol(&'static str),
 
     #[error("invalid callable or closure signature")]
     InvalidCallable,
@@ -140,6 +162,15 @@ pub(super) enum Fault {
     #[error("Future is already claimed")]
     FutureClaimed,
 
+    #[error("Task wait would form a dependency cycle")]
+    TaskWaitCycle,
+
+    #[error("Task dependency terminated: {}", .0.fault)]
+    TaskDependency(#[source] Arc<ExecutionError>),
+
+    #[error("{}", .0.fault)]
+    PairBranch(Box<ExecutionError>),
+
     #[error("compact execution cannot suspend at this boundary")]
     SuspensionUnavailable,
 
@@ -151,6 +182,9 @@ pub(super) enum Fault {
 
     #[error(transparent)]
     Native(#[from] NativeFault),
+
+    #[error("{}", .0.fault)]
+    NativeCallback(Box<ExecutionError>),
 
     #[error("initialization cycle at static slot {0}")]
     StaticCycle(u32),
@@ -165,28 +199,76 @@ pub(super) enum Fault {
     InvalidStaticValue(u32),
 }
 
-#[derive(Debug)]
-pub(super) struct ExecutionError {
+/// A Compact execution or actor-access failure, distinct from a returned `Err`.
+#[derive(Debug, Error)]
+#[error("{}", .fault)]
+pub struct ExecutionError {
     pub(super) fault: Fault,
     pub(super) location: Option<Location>,
 }
 
+/// The exact Compact body and word PC selected for an execution failure.
 #[derive(Debug, Clone)]
-pub(super) struct Location {
+pub struct Location {
     pub(super) image_id: u64,
+    pub(super) epoch: u64,
+    pub(super) function: Arc<ConcreteFunctionIdentity>,
     pub(super) body: BodyIndex,
     pub(super) pc: usize,
     pub(super) tail_calls_elided: bool,
     pub(super) origin: Option<Origin>,
-    pub(super) source: Option<ErrorSource>,
+    pub(super) source: Option<Box<ErrorSource>>,
+}
+
+impl Location {
+    fn entry(lease: &CodeLease, index: BodyIndex) -> Self {
+        let pc = lease.body(index).expect("selected entry body").entry_pc as usize;
+        Self::at(lease, index, pc, pc, false)
+    }
+
+    fn frame(lease: &CodeLease, frame: CallFrame) -> Self {
+        let pc = frame.word_pc();
+        Self::at(lease, frame.body, pc, pc, frame.tail_calls_elided())
+    }
+
+    fn at(lease: &CodeLease, index: BodyIndex, pc: usize, origin_pc: usize, tail: bool) -> Self {
+        let body = lease.body(index).expect("selected compact body");
+        let origin = body.origin(origin_pc);
+        Self {
+            image_id: lease.image_id(),
+            epoch: lease.epoch(),
+            function: body.identity.clone(),
+            body: index,
+            pc,
+            tail_calls_elided: tail,
+            origin: origin.cloned(),
+            source: capture_source(lease, origin).map(Box::new),
+        }
+    }
+}
+
+impl ExecutionError {
+    fn at(fault: Fault, fallback: Option<Location>) -> Self {
+        match fault {
+            Fault::NativeCallback(error) | Fault::PairBranch(error) => Self {
+                fault: error.fault,
+                location: error.location.or(fallback),
+            },
+            Fault::TaskDependency(ref cause) => Self {
+                location: cause.location.clone().or(fallback),
+                fault,
+            },
+            fault => Self {
+                fault,
+                location: fallback,
+            },
+        }
+    }
 }
 
 impl From<Fault> for ExecutionError {
     fn from(fault: Fault) -> Self {
-        Self {
-            fault,
-            location: None,
-        }
+        Self::at(fault, None)
     }
 }
 
@@ -212,6 +294,26 @@ pub(super) enum Argument<'a> {
     Unit,
     Scalar(u64),
     Ref(&'a TypedRoot),
+}
+
+#[derive(Clone, Copy)]
+enum EntryArguments<'a> {
+    Ingress(&'a [Argument<'a>]),
+    /// Verified carriers copied by the provider, not loans into the heap or
+    /// running banks. The source values own the slots until entry copies them.
+    Selected {
+        refs: &'a [GcSlot],
+        scalars: &'a [u64],
+    },
+}
+
+impl EntryArguments<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Ingress(arguments) => arguments.len(),
+            Self::Selected { refs, scalars } => refs.len() + scalars.len(),
+        }
+    }
 }
 
 pub(super) enum Value {
@@ -243,7 +345,7 @@ impl Vm {
             dedicated: None,
             host,
             tasks: None,
-            heap: GcHeap::new(),
+            heap: GcHeap::with_limit(limits.max_heap_bytes),
             limits,
         }
     }
@@ -257,7 +359,7 @@ impl Vm {
             dedicated: Some(Box::default()),
             host,
             tasks: None,
-            heap: GcHeap::new(),
+            heap: GcHeap::with_limit(limits.max_heap_bytes),
             limits,
         }
     }
@@ -275,6 +377,39 @@ impl Vm {
             .resolve_named(entry)
             .ok_or(Fault::InvalidEntry)?;
         self.run_current(function, arguments, cancel)
+    }
+
+    /// Select the verified artifact entry, not a name in the export namespace.
+    fn select_entry(&mut self, cancel: &CancellationToken) -> Result<FunctionRef, ExecutionError> {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.adopt()?;
+        self.active
+            .entry()
+            .ok_or_else(|| Fault::InvalidEntry.into())
+    }
+
+    pub(super) fn run_entry(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(Ty, Value), ExecutionError> {
+        let function = self.select_entry(cancel)?;
+        let index = self.active.body_index(function).expect("linked entry slot");
+        let ty = self
+            .active
+            .code
+            .body(index)
+            .expect("linked entry body")
+            .signature
+            .result
+            .clone();
+        self.run_current(function, &[], cancel)
+            .map(|value| (ty, value))
+            .map_err(|mut error| {
+                if error.location.is_none() {
+                    error.location = Some(Location::entry(&self.active.code, index));
+                }
+                error
+            })
     }
 
     #[cfg(test)]
@@ -312,6 +447,17 @@ impl Vm {
             body.total_refs + body.max_out_refs,
             body.total_scalars + body.max_out_scalars,
         ];
+        self.with_execution(banks, cancel, |execution| {
+            execution.run(function, arguments)
+        })
+    }
+
+    fn with_execution<T>(
+        &mut self,
+        banks: [usize; 2],
+        cancel: &CancellationToken,
+        run: impl FnOnce(&mut Execution<'_>) -> T,
+    ) -> T {
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
             if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {
@@ -330,10 +476,11 @@ impl Vm {
             limits: self.limits,
             cancel,
             host: self.host.as_mut().map(HostStore::access),
+            tasks: self.tasks.as_deref_mut(),
             #[cfg(test)]
             before_instruction: None,
         };
-        execution.run(function, arguments)
+        run(&mut execution)
     }
 }
 
@@ -438,13 +585,6 @@ enum RunOutcome {
     Yielded,
 }
 
-struct PendingAwait {
-    future: GcSlot,
-    result: ResultSlot,
-    wait: FutureWait,
-    pending: PendingFuture,
-}
-
 struct Execution<'a> {
     image: &'a Arc<ProgramImage>,
     scratch: &'a mut Scratch,
@@ -453,6 +593,7 @@ struct Execution<'a> {
     limits: Limits,
     cancel: &'a CancellationToken,
     host: Option<HostAccess<'a>>,
+    tasks: Option<&'a mut driver::TaskRuntime>,
     #[cfg(test)]
     before_instruction: Option<&'a mut InstructionObserver<'a>>,
 }
@@ -468,9 +609,9 @@ impl<'a> Execution<'a> {
             .enter(function, arguments)
             .and_then(|()| self.run_loop(&mut fault_origin));
         let result = result.map_err(|fault| {
-            let location = self.location(fault_origin);
-            self.fail_initializers(|| initializer_failure(&fault, location.clone()));
-            ExecutionError { fault, location }
+            let error = ExecutionError::at(fault, self.location(fault_origin));
+            self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
+            error
         });
         // There are no script handlers in this slice: every exit releases both
         // top-level banks, after capturing the fault location or rooting the result.
@@ -482,7 +623,7 @@ impl<'a> Execution<'a> {
         debug_assert!(self.scratch.frames.is_empty());
         debug_assert!(self.scratch.refs.is_empty() && self.scratch.scalars.is_empty());
         let index = self.image.body_index(function).ok_or(Fault::InvalidEntry)?;
-        self.enter_body(index, None, None, arguments)
+        self.enter_body(index, None, None, EntryArguments::Ingress(arguments))
     }
 
     fn enter_body(
@@ -490,7 +631,7 @@ impl<'a> Execution<'a> {
         index: BodyIndex,
         retained: Option<Arc<CodeLease>>,
         closure: Option<GcSlot>,
-        arguments: &[Argument<'_>],
+        arguments: EntryArguments<'_>,
     ) -> Result<(), Fault> {
         let image = self.image;
         let lease = retained.as_ref().unwrap_or(&image.code);
@@ -537,9 +678,25 @@ impl<'a> Execution<'a> {
     fn write_arguments(
         &mut self,
         types: &[Ty],
-        arguments: &[Argument<'_>],
+        arguments: EntryArguments<'_>,
         [mut r, mut s]: [usize; 2],
     ) -> Result<(), Fault> {
+        let arguments = match arguments {
+            EntryArguments::Ingress(arguments) => arguments,
+            EntryArguments::Selected { refs, scalars } => {
+                debug_assert_eq!(types.len(), refs.len() + scalars.len());
+                debug_assert_eq!(
+                    types
+                        .iter()
+                        .filter(|ty| SlotBank::for_value(ty) == SlotBank::Ref)
+                        .count(),
+                    refs.len()
+                );
+                self.scratch.refs[r..r + refs.len()].copy_from_slice(refs);
+                self.scratch.scalars[s..s + scalars.len()].copy_from_slice(scalars);
+                return Ok(());
+            }
+        };
         if types.len() != arguments.len() {
             return Err(Fault::InvalidEntry);
         }
@@ -572,18 +729,19 @@ impl<'a> Execution<'a> {
     }
 
     fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        match self.drive_from(floor, fault_origin, &mut None)? {
+        match self.drive_from(floor, fault_origin, &mut None, None)? {
             RunOutcome::Complete(value) => Ok(value),
             RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
         }
     }
 
+    #[cfg(test)]
     fn drive_loop(
         &mut self,
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
     ) -> Result<RunOutcome, Fault> {
-        self.drive_from(0, fault_origin, budget)
+        self.drive_from(0, fault_origin, budget, None)
     }
 
     fn drive_from(
@@ -591,11 +749,15 @@ impl<'a> Execution<'a> {
         floor: usize,
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
+        mut debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome, Fault> {
         loop {
             let frame = *self.scratch.frames.last().expect("active compact frame");
             let instruction = self.body(frame).instruction(frame.pc as usize);
             let op = instruction.opcode;
+            if let Some(debug) = &mut debug {
+                debug.observe(self, op);
+            }
             #[cfg(test)]
             if let Some(observe) = &mut self.before_instruction {
                 observe(self.heap, self.scratch, frame, op);
@@ -668,7 +830,7 @@ impl<'a> Execution<'a> {
                     BodyIndex::new(ext.function_target()),
                 )?,
                 Opcode::Await => {
-                    match self.await_future(
+                    match self.await_value(
                         frame,
                         lanes.a(),
                         lanes.await_result().expect("verified Await result"),
@@ -810,6 +972,7 @@ impl<'a> Execution<'a> {
                         FunctionRef::new(ext.function_target() as usize),
                         [lanes.a(), lanes.b()],
                         ext.direct_result(lanes).expect("verified direct result"),
+                        debug.is_some(),
                     )?;
                     if self.yield_after_transfer(budget) {
                         return Ok(RunOutcome::Yielded);
@@ -963,22 +1126,19 @@ impl<'a> Execution<'a> {
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {
         let frame = *self.scratch.frames.last()?;
         let image = self.frame_lease(frame);
-        let body = self.body(frame);
         let pc = frame.word_pc();
         let origin_pc = match fault_origin {
             FaultOrigin::Instruction => pc,
             // The offset word carries the original JumpBack poll's origin.
-            FaultOrigin::ForLoopBackEdge => body.instruction(pc).next_pc - 1,
+            FaultOrigin::ForLoopBackEdge => self.body(frame).instruction(pc).next_pc - 1,
         };
-        let origin = body.origin(origin_pc);
-        Some(Location {
-            image_id: image.image_id(),
-            body: frame.body,
+        Some(Location::at(
+            image,
+            frame.body,
             pc,
-            tail_calls_elided: frame.tail_calls_elided(),
-            origin: origin.cloned(),
-            source: capture_source(image, origin),
-        })
+            origin_pc,
+            frame.tail_calls_elided(),
+        ))
     }
 }
 
@@ -1002,6 +1162,9 @@ pub(super) unsafe fn poll_heap(
     if heap.collection_due_for(upcoming_bytes) {
         // SAFETY: the caller established that this is a valid safepoint.
         unsafe { heap.collect(roots) }?;
+    }
+    if upcoming_bytes != 0 {
+        heap.check_allocation(upcoming_bytes)?;
     }
     Ok(())
 }

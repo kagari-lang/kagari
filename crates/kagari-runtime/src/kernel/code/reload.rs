@@ -63,12 +63,14 @@ impl ReloadFacts {
         })
     }
 
-    pub(super) fn exported_function(
-        &self,
-        root: &ModuleIdentity,
-        path: &str,
-    ) -> Option<DefinitionId> {
-        self.exports.function(root, path)
+    pub(super) fn exports(&self) -> &ProgramExports {
+        &self.exports
+    }
+
+    pub(super) fn module_contract(&self, owner: &ModuleIdentity) -> Option<&ModuleContract> {
+        self.modules
+            .iter()
+            .find_map(|(identity, contract)| (identity == owner).then_some(contract))
     }
 
     pub(super) fn implementation_headers(&self) -> impl Iterator<Item = &NamedDeclaration> {

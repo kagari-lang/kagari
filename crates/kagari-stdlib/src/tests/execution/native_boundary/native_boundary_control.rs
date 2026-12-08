@@ -506,7 +506,7 @@ fn cancellation_at_observed_boundaries_cleans_callback_scopes() {
     let effects = Arc::new(Mutex::new(0));
     let sink = effects.clone();
     let installation = portable::installation(
-        Some(io::bindings(move |_, _, _| {
+        Some(io::bindings(move |_, _| {
             *sink.lock().unwrap() += 1;
             Ok(())
         })),

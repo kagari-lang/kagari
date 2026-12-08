@@ -1,3 +1,5 @@
+pub(in crate::kernel) mod loans;
+
 use std::{any::Any, cell::Cell, marker::PhantomData, mem, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
@@ -226,6 +228,17 @@ impl HostAccess<'_> {
         Ok(())
     }
 
+    /// Transfer requires both a live exact-schema capability and permission to
+    /// retain it. Retention alone allows revoked durable handles.
+    pub(in crate::kernel) fn validate_transfer(
+        &self,
+        handle: HostHandle,
+        expected: &Ty,
+    ) -> Result<(), HostFault> {
+        self.validate_ingress(handle, expected)?;
+        self.check_retention(handle)
+    }
+
     pub(in crate::kernel) fn admit_scoped(
         &self,
         scoped: &ScopedHost<'_>,
@@ -340,10 +353,7 @@ impl HostAccess<'_> {
 
     fn validate_ref(&self, value: &HostRefValue, field: &BoundHostField) -> Result<(), HostFault> {
         if let HostRefValue::Handle(handle) = *value {
-            // Retention alone permits revoked handles; a transfer must also
-            // authenticate the live registration and exact nominal type.
-            self.validate_ingress(handle, field.ty())?;
-            self.check_retention(handle)?;
+            self.validate_transfer(handle, field.ty())?;
         }
         Ok(())
     }
@@ -444,35 +454,44 @@ impl StoredPayload {
     }
 }
 
+impl BorrowState {
+    fn acquire(self, handle: HostHandle, kind: HostBorrow) -> Result<Self, HostFault> {
+        Ok(match (self, kind) {
+            (_, HostBorrow::Unique) if handle.is_readonly() => return Err(HostFault::Readonly),
+            (Self::Free, HostBorrow::Unique) => Self::Unique,
+            (Self::Free, HostBorrow::Shared) => Self::Shared(1),
+            (Self::Shared(count), HostBorrow::Shared) => {
+                Self::Shared(count.checked_add(1).ok_or(HostFault::BorrowConflict)?)
+            }
+            _ => return Err(HostFault::BorrowConflict),
+        })
+    }
+
+    fn release(self, kind: HostBorrow) -> Self {
+        match (self, kind) {
+            (Self::Shared(1), HostBorrow::Shared) | (Self::Unique, HostBorrow::Unique) => {
+                Self::Free
+            }
+            (Self::Shared(count), HostBorrow::Shared) => Self::Shared(count - 1),
+            _ => unreachable!("unbalanced Host operation reservation"),
+        }
+    }
+}
+
 impl<'a> Reservation<'a> {
     fn acquire(
         state: &'a Cell<BorrowState>,
         handle: HostHandle,
         kind: HostBorrow,
     ) -> Result<Self, HostFault> {
-        let next = match (state.get(), kind) {
-            (_, HostBorrow::Unique) if handle.is_readonly() => return Err(HostFault::Readonly),
-            (BorrowState::Free, HostBorrow::Unique) => BorrowState::Unique,
-            (BorrowState::Free, HostBorrow::Shared) => BorrowState::Shared(1),
-            (BorrowState::Shared(count), HostBorrow::Shared) => {
-                BorrowState::Shared(count.checked_add(1).ok_or(HostFault::BorrowConflict)?)
-            }
-            _ => return Err(HostFault::BorrowConflict),
-        };
-        state.set(next);
+        state.set(state.get().acquire(handle, kind)?);
         Ok(Self { state, kind })
     }
 }
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        let next = match (self.state.get(), self.kind) {
-            (BorrowState::Shared(1), HostBorrow::Shared)
-            | (BorrowState::Unique, HostBorrow::Unique) => BorrowState::Free,
-            (BorrowState::Shared(count), HostBorrow::Shared) => BorrowState::Shared(count - 1),
-            _ => unreachable!("unbalanced Host operation reservation"),
-        };
-        self.state.set(next);
+        self.state.set(self.state.get().release(self.kind));
     }
 }
 

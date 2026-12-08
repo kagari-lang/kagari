@@ -111,7 +111,6 @@ pub(super) fn emit_unary(
 
 pub(super) enum OverflowEdge {
     Trap(ir::Block),
-    #[cfg(test)]
     Status(ir::Block, ir::Value),
 }
 
@@ -175,7 +174,6 @@ fn checked_i32(
     let next = builder.create_block();
     match edge {
         OverflowEdge::Trap(block) => builder.ins().brif(overflow, block, &[], next, &[]),
-        #[cfg(test)]
         OverflowEdge::Status(block, status) => {
             builder
                 .ins()

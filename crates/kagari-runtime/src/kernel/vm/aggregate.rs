@@ -1,13 +1,220 @@
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::program::SlotBank;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use thiserror::Error;
 
 use crate::kernel::{
-    code::aggregate::{AggregateSite, FieldTag},
+    code::{
+        aggregate::{AggregateSite, FieldTag},
+        reflection::ReflectedStruct,
+    },
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorTrace},
 };
 
-use super::{CallFrame, Execution, Fault};
+use super::{
+    Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
+    poll_heap, valid_scalar,
+};
+
+/// A checked reflection failure; actor, bounds and cancellation errors retain
+/// their ordinary execution diagnostics.
+#[derive(Debug, Error)]
+pub enum ReflectionAccessError {
+    #[error(transparent)]
+    Fault(#[from] ExecutionError),
+
+    #[error("no declared public field with that name")]
+    Missing,
+
+    #[error("value does not have the requested exact type")]
+    Type,
+
+    #[error("value is not an array or tuple")]
+    NotIndexed,
+
+    #[error("target is read-only")]
+    ReadOnly,
+}
+
+impl From<Fault> for ReflectionAccessError {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault.into())
+    }
+}
+
+impl Vm {
+    pub(in crate::kernel) fn owns_struct_layout(&self, layout: &ReflectedStruct) -> bool {
+        layout.lineage() == self.active.code.lineage_id()
+    }
+
+    pub(in crate::kernel) fn check_struct_root(
+        &self,
+        layout: &ReflectedStruct,
+        root: &TypedRoot,
+    ) -> Result<(), Fault> {
+        self.struct_slot(layout, root).map(|_| ())
+    }
+
+    fn struct_slot(&self, layout: &ReflectedStruct, root: &TypedRoot) -> Result<GcSlot, Fault> {
+        if !self.owns_struct_layout(layout) || root.ty() != layout.ty() {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        Ok(self.heap.root_slot(root.root())?)
+    }
+
+    pub(in crate::kernel) fn reflect_get_field(
+        &mut self,
+        layout: &ReflectedStruct,
+        root: &TypedRoot,
+        name: &str,
+        ty: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ReflectionAccessError> {
+        self.read_public_field(
+            layout,
+            root,
+            name,
+            |actual| check_reflection_type(actual, ty),
+            cancel,
+        )
+    }
+
+    pub(in crate::kernel) fn reflect_indexed_field(
+        &mut self,
+        layout: &ReflectedStruct,
+        root: &TypedRoot,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<TypedRoot, ReflectionAccessError> {
+        let value = self.read_public_field(
+            layout,
+            root,
+            name,
+            |ty| match ty.kind() {
+                TyKind::Array(_) | TyKind::Tuple(_) => Ok(()),
+                _ => Err(ReflectionAccessError::NotIndexed),
+            },
+            cancel,
+        )?;
+        match value {
+            Value::Ref(root) => Ok(root),
+            _ => Err(Fault::InvalidAggregateLayout.into()),
+        }
+    }
+
+    fn read_public_field(
+        &mut self,
+        layout: &ReflectedStruct,
+        root: &TypedRoot,
+        name: &str,
+        check: impl FnOnce(&Ty) -> Result<(), ReflectionAccessError>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ReflectionAccessError> {
+        let receiver = self.struct_slot(layout, root)?;
+        let field = layout.field(name).ok_or(ReflectionAccessError::Missing)?;
+        check(&field.ty)?;
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        // SAFETY: the typed receiver is live in this heap and the public field
+        // coordinates come from the verifier's exact layout for this application.
+        unsafe {
+            let value = read_field(
+                &self.heap,
+                receiver,
+                FieldTag::Struct,
+                field.bank,
+                field.offset,
+            )?;
+            self.reflect_value(&field.ty, value, cancel)
+        }
+    }
+
+    pub(in crate::kernel) fn reflect_set_field(
+        &mut self,
+        layout: &ReflectedStruct,
+        root: &TypedRoot,
+        name: &str,
+        (ty, value): (&Ty, Argument<'_>),
+        cancel: &CancellationToken,
+    ) -> Result<(), ReflectionAccessError> {
+        let receiver = self.struct_slot(layout, root)?;
+        let field = layout.field(name).ok_or(ReflectionAccessError::Missing)?;
+        check_reflection_type(&field.ty, ty)?;
+        if !field.mutable {
+            return Err(ReflectionAccessError::ReadOnly);
+        }
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        let value = self.reflect_argument(ty, value)?;
+        self.with_execution([0, 0], cancel, |execution| {
+            execution.check_reflected_store(value)?;
+            // SAFETY: both operands remain rooted; the exact public var and its
+            // bank/offset were checked above. The store applies ordinary Host storage rules.
+            Ok(unsafe { execution.store_struct_field(receiver, field.offset, value) }?)
+        })
+    }
+
+    pub(super) fn reflect_argument(
+        &self,
+        ty: &Ty,
+        value: Argument<'_>,
+    ) -> Result<Returned, ReflectionAccessError> {
+        match (SlotBank::for_value(ty), value) {
+            (SlotBank::Scalar, Argument::Unit) if is_unit(ty) => Ok(Returned::Scalar(0)),
+            (SlotBank::Scalar, Argument::Scalar(bits)) if valid_scalar(ty, bits) => {
+                Ok(Returned::Scalar(bits))
+            }
+            (SlotBank::Ref, Argument::Ref(root)) if root.ty() == ty => Ok(Returned::Ref(
+                self.heap.root_slot(root.root()).map_err(Fault::from)?,
+            )),
+            _ => Err(ReflectionAccessError::Type),
+        }
+    }
+
+    /// The value must have the exact type given here; a reference must stay live
+    /// in this heap (or be a leased literal) until the new root is registered.
+    pub(super) unsafe fn reflect_value(
+        &mut self,
+        ty: &Ty,
+        value: Returned,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ReflectionAccessError> {
+        match value {
+            Returned::Scalar(0) if is_unit(ty) => Ok(Value::Unit),
+            Returned::Scalar(bits) if valid_scalar(ty, bits) => Ok(Value::Scalar(bits)),
+            Returned::Ref(slot) if SlotBank::for_value(ty) == SlotBank::Ref => {
+                self.with_execution([0, 0], cancel, |execution| {
+                    execution.check_parkable(slice::from_ref(&slot), false)?;
+                    execution.cancel.check().map_err(|_| Fault::Cancelled)?;
+                    // SAFETY: retention checking cannot collect or run script.
+                    let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
+                    Ok(Value::Ref(TypedRoot {
+                        ty: ty.clone(),
+                        root,
+                    }))
+                })
+            }
+            _ => Err(Fault::InvalidAggregateLayout.into()),
+        }
+    }
+}
+
+pub(super) fn check_reflection_type(
+    actual: &Ty,
+    expected: &Ty,
+) -> Result<(), ReflectionAccessError> {
+    if actual != expected {
+        return Err(ReflectionAccessError::Type);
+    }
+    Ok(())
+}
+
+fn is_unit(ty: &Ty) -> bool {
+    matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit))
+}
 
 pub(super) enum TailAllocation {
     Ordinary(u16),
@@ -24,11 +231,16 @@ impl Execution<'_> {
         allocation: TailAllocation,
         counts: [usize; 2],
     ) -> Result<(), Fault> {
-        // The entire outgoing window is still rooted if this allocation polls GC.
-        self.poll()?;
+        self.poll_tail(counts)?;
         let object = self.allocate_tail(frame, bases, counts, allocation)?;
         self.publish_tail(frame, dst, object);
         Ok(())
+    }
+
+    pub(super) fn poll_tail(&mut self, [refs, scalars]: [usize; 2]) -> Result<(), Fault> {
+        let upcoming = self.heap.upcoming_tail_bytes(refs, scalars)?;
+        // SAFETY: the entire outgoing window is still rooted until publication.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming) }
     }
 
     pub(super) fn allocate_tail(
@@ -84,24 +296,10 @@ impl Execution<'_> {
         // No safepoint separates the tag check, tail load, and result write.
         match site {
             AggregateSite::Field { tag, bank, offset } => {
-                unsafe { check_field_tag(self.heap, receiver, tag) }?;
-                match bank {
-                    SlotBank::Ref => {
-                        // SAFETY: same live receiver as the tag read above.
-                        let value = unsafe { self.heap.refs(receiver) }?
-                            .get(offset)
-                            .copied()
-                            .ok_or(Fault::InvalidAggregateLayout)?;
-                        self.scratch.refs[ref_base + dst as usize] = value;
-                    }
-                    SlotBank::Scalar => {
-                        // SAFETY: same live receiver as the tag read above.
-                        let value = unsafe { self.heap.scalars(receiver) }?
-                            .get(offset)
-                            .copied()
-                            .ok_or(Fault::InvalidAggregateLayout)?;
-                        self.scratch.scalars[scalar_dst] = value;
-                    }
+                match unsafe { read_field(self.heap, receiver, tag, bank, offset) }? {
+                    Returned::Ref(value) => self.scratch.refs[ref_base + dst as usize] = value,
+                    Returned::Scalar(value) => self.scratch.scalars[scalar_dst] = value,
+                    Returned::Unit => unreachable!("fields always have a bank slot"),
                 }
             }
             AggregateSite::EnumTag { variants } | AggregateSite::TestVariant { variants, .. } => {
@@ -137,28 +335,88 @@ impl Execution<'_> {
         };
         let refs = frame.ref_base as usize;
         let parent = self.scratch.refs[refs + receiver as usize];
-        // SAFETY: checked entry roots enforce same-heap liveness; the verifier
-        // proves the exact mutable field and both already-evaluated local types.
-        // The image's retained layout contract fixes this offset across reloads.
-        unsafe { check_field_tag(self.heap, parent, FieldTag::Struct) }?;
-        // SAFETY: no safepoint follows the check. The child is a same-heap edge
-        // or a leased immutable literal, and the store checks its tail bounds.
-        let published = match bank {
-            SlotBank::Ref => {
-                let child = self.scratch.refs[refs + src as usize];
-                self.reject_host_storage(&[child])?;
-                unsafe { self.heap.set_ref(parent, offset, child) }
-            }
+        let value = match bank {
+            SlotBank::Ref => Returned::Ref(self.scratch.refs[refs + src as usize]),
             SlotBank::Scalar => {
-                let bits = self.scratch.scalars[frame.scalar_base as usize + src as usize];
-                unsafe { self.heap.set_scalar(parent, offset, bits) }
+                Returned::Scalar(self.scratch.scalars[frame.scalar_base as usize + src as usize])
             }
         };
-        published.map_err(|error| match error {
-            GcError::InvalidIndex => Fault::InvalidAggregateLayout,
-            error => Fault::Heap(error),
+        // SAFETY: the verifier and ingress preserve the exact mutable field,
+        // both local types and their rooted liveness across this operation.
+        unsafe { self.store_struct_field(parent, offset, value) }
+    }
+
+    pub(super) fn check_reflected_store(&self, value: Returned) -> Result<(), Fault> {
+        if let Returned::Ref(slot) = value {
+            self.check_parkable(slice::from_ref(&slot), false)?;
+        }
+        self.cancel.check().map_err(|_| Fault::Cancelled)
+    }
+
+    // Both operands must be live, and offset must name the exact mutable field
+    // of this struct in the value's bank. This operation cannot collect.
+    unsafe fn store_struct_field(
+        &mut self,
+        parent: GcSlot,
+        offset: usize,
+        value: Returned,
+    ) -> Result<(), Fault> {
+        unsafe { check_field_tag(self.heap, parent, FieldTag::Struct) }?;
+        unsafe { self.store_tail_element(parent, offset, value) }.map_err(|error| match error {
+            Fault::Heap(GcError::InvalidIndex) => Fault::InvalidAggregateLayout,
+            fault => fault,
         })
     }
+
+    // Both operands must be live in this heap or leased literals, and the
+    // caller must prove the exact mutable element type and bank.
+    pub(super) unsafe fn store_tail_element(
+        &mut self,
+        parent: GcSlot,
+        offset: usize,
+        value: Returned,
+    ) -> Result<(), Fault> {
+        match value {
+            Returned::Ref(child) => {
+                self.reject_host_storage(slice::from_ref(&child))?;
+                unsafe { self.heap.set_ref(parent, offset, child) }?;
+            }
+            Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) }?,
+            Returned::Unit => unreachable!("tail elements always have a bank slot"),
+        }
+        Ok(())
+    }
+}
+
+// The receiver must be live, and its exact layout is proven by the caller.
+pub(super) unsafe fn read_field(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    tag: FieldTag,
+    bank: SlotBank,
+    offset: usize,
+) -> Result<Returned, Fault> {
+    unsafe { check_field_tag(heap, receiver, tag) }?;
+    unsafe { read_tail_element(heap, receiver, bank, offset) }?.ok_or(Fault::InvalidAggregateLayout)
+}
+
+// The receiver is live and the caller checked the logical element's bank.
+pub(super) unsafe fn read_tail_element(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    bank: SlotBank,
+    offset: usize,
+) -> Result<Option<Returned>, GcError> {
+    Ok(match bank {
+        SlotBank::Ref => unsafe { heap.refs(receiver) }?
+            .get(offset)
+            .copied()
+            .map(Returned::Ref),
+        SlotBank::Scalar => unsafe { heap.scalars(receiver) }?
+            .get(offset)
+            .copied()
+            .map(Returned::Scalar),
+    })
 }
 
 // Caller keeps the receiver live in this heap through the check.

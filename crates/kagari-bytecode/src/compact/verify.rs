@@ -23,6 +23,10 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     call_contracts::interface::InterfaceCallContract,
+    declarations::{
+        NativeDeclaration,
+        host::{HostFunctionEffects, HostPassingStyle},
+    },
     decode_limits::MAX_INSTRUCTIONS,
     exec_types::{InterfaceTable, PublicItem},
     ids::FunctionRef,
@@ -30,8 +34,64 @@ use kagari_exec::{
     native_import::NativeImport,
     statics::StaticDescriptor,
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use thiserror::Error;
+
+/// A synchronous Host call may use direct Host handles and scalars, with
+/// payload loans only for Host arguments. Nested carriers and result conversion
+/// are not part of this contract.
+/// Both Compact admission and the Rust installer use this executable subset.
+#[doc(hidden)]
+pub fn host_handle_call(native: &NativeDeclaration) -> bool {
+    let function = &native.function;
+    let signature = &function.signature;
+    let Some(policy) = &function.host_policy else {
+        return false;
+    };
+    let types = || {
+        signature
+            .params
+            .iter()
+            .map(|param| &param.ty)
+            .chain([&signature.return_type])
+    };
+    signature.generic_params.is_empty()
+        && signature.bounds.is_empty()
+        && function.method_policy.receiver_access.is_none()
+        && native.callable_requirements.is_empty()
+        && native.concrete_result.is_none()
+        && policy.passing.len() == signature.params.len()
+        && policy
+            .passing
+            .iter()
+            .zip(&signature.params)
+            .all(|(style, param)| match style {
+                HostPassingStyle::Owned => true,
+                HostPassingStyle::SharedBorrow => matches!(param.ty.kind(), TyKind::Host(_)),
+                HostPassingStyle::UniqueBorrow => {
+                    matches!(param.ty.kind(), TyKind::Host(_))
+                        && policy.effects.may_mutate_host_state
+                }
+            })
+        && matches!(
+            policy.effects,
+            HostFunctionEffects {
+                may_allocate: false,
+                may_read_immutable_configuration: false,
+                may_suspend: false,
+                ..
+            }
+        )
+        && types().any(|ty| matches!(ty.kind(), TyKind::Host(_)))
+        && types().all(|ty| match ty.kind() {
+            TyKind::Host(_) => true,
+            TyKind::Builtin(kind) => !matches!(kind, BuiltinType::Never | BuiltinType::String),
+            _ => false,
+        })
+}
 
 /// When a parked frame resumes relative to the instruction at its savepoint PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -153,7 +213,9 @@ pub struct VerifiedCompactParts {
 /// Exact, substituted types of one independently checked module-local vtable.
 #[derive(Debug)]
 pub struct VerifiedVTableAbi {
-    /// Index of the authored implementation template in the owner's public items.
+    /// For a foreign alias, the verified supplier module and physical table index.
+    pub supplier: Option<(ModuleRef, usize)>,
+    /// Index of the authored implementation template in the supplier's public items.
     pub declaration: usize,
     /// The closed concrete receiver.
     pub receiver: Ty,
@@ -319,18 +381,20 @@ impl VerifiedCompactProgram {
             .get(index as usize)
     }
 
-    /// Resolve a `MakeInterface` table and its admitted declaration in the executing
-    /// body's module. Use the application as stable witness identity, not the local index.
+    /// Resolve a `MakeInterface` operand to its supplier's table and declaration.
+    /// Use the application as stable witness identity, not the local index.
     pub fn interface_vtable(
         &self,
         function: FunctionRef,
         index: u32,
     ) -> Option<(&CompactVTable, &InterfaceTable)> {
-        let owner = self.owner_module(function)?.index();
-        let module = &self.program.modules[owner];
-        let table = module.vtables.get(index as usize)?;
-        let item = self.vtable_abis[owner][index as usize].declaration;
-        match &module.contract.public_items[item] {
+        let owner = self.owner_module(function)?;
+        let index = index as usize;
+        let abi = self.vtable_abis[owner.index()].get(index)?;
+        let (supplier, index) = abi.supplier.unwrap_or((owner, index));
+        let module = &self.program.modules[supplier.index()];
+        let table = &module.vtables[index];
+        match &module.contract.public_items[abi.declaration] {
             PublicItem::InterfaceTable(abi) => Some((table, abi)),
             _ => unreachable!("verified interface table ABI"),
         }

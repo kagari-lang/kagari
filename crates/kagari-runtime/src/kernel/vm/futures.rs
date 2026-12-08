@@ -1,7 +1,8 @@
-//! Exact cold Future admission and the Await continuation boundary.
+//! Cold Future admission and the Future/Task continuation boundary.
 
 use std::sync::Arc;
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::word::ResultSlot;
 use kagari_types::{
     language::binding::future_declaration,
@@ -11,12 +12,17 @@ use kagari_types::{
 use crate::kernel::{
     code::{BodyIndex, CodeLease, PreparedFunc},
     heap::{GcError, GcSlot, storage::StringBuilder},
-    task::{Completion, PendingFuture, PendingOutcome},
+    task::{
+        Completion, FutureWait, PendingFuture, PendingOutcome,
+        ready::{TaskId, Ticket},
+        script::{ScriptTask, TaskResult},
+    },
 };
 
 use super::{
-    CallFrame, Execution, Fault, PendingAwait, ReturnTo, TypedRoot, Vm,
+    CallFrame, Execution, Fault, ReturnTo, TypedRoot, Value, Vm,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
+    driver::join::owned::{ColdPair, OwnedJoin},
     poll_heap,
 };
 
@@ -26,6 +32,71 @@ pub(super) enum Await {
     Ready,
     Entered,
     Pending(PendingAwait),
+}
+
+pub(super) struct PendingAwait {
+    pub(super) slot: GcSlot,
+    result: ResultSlot,
+    kind: WaitKind,
+}
+
+enum WaitKind {
+    External(PendingFuture),
+    Task(Arc<ScriptTask>),
+    ColdPair,
+    Pair(OwnedJoin),
+}
+
+impl PendingAwait {
+    pub(super) fn wait(&self) -> Option<FutureWait> {
+        match &self.kind {
+            WaitKind::External(pending) => Some(pending.wait()),
+            WaitKind::Task(task) => Some(task.wait.clone()),
+            WaitKind::ColdPair | WaitKind::Pair(_) => None,
+        }
+    }
+
+    pub(super) fn admit_pair(
+        &mut self,
+        execution: &mut Execution<'_>,
+        ticket: &Arc<Ticket>,
+        task_cancel: &CancellationToken,
+        depth: usize,
+    ) -> Result<(), Fault> {
+        if matches!(self.kind, WaitKind::ColdPair) {
+            let runtime = execution
+                .tasks
+                .as_deref_mut()
+                .ok_or(Fault::SuspensionUnavailable)?;
+            let pair = ColdPair::claim(execution.heap, self.slot)?;
+            self.kind =
+                WaitKind::Pair(pair.start(execution.heap, runtime, ticket, task_cancel, depth)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn owned_group(&self) -> Option<TaskId> {
+        match &self.kind {
+            WaitKind::Pair(wait) => Some(wait.group()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn dependency(&self) -> Option<TaskId> {
+        match &self.kind {
+            // A notified waiter may still be parked after its producer retired.
+            WaitKind::Task(task) if !task.is_terminal() => Some(task.id),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for PendingAwait {
+    fn drop(&mut self) {
+        if let WaitKind::External(pending) = &self.kind {
+            pending.retire();
+        }
+    }
 }
 
 impl Vm {
@@ -91,7 +162,7 @@ impl Execution<'_> {
         self.poll()
     }
 
-    pub(super) fn await_future(
+    pub(super) fn await_value(
         &mut self,
         frame: CallFrame,
         operand: u32,
@@ -102,23 +173,40 @@ impl Execution<'_> {
             return Err(Fault::SuspensionUnavailable);
         }
         let slot = self.scratch.refs[frame.ref_base as usize + operand as usize];
-        // SAFETY: the operand is an initialized Future ref of the active frame.
+        if let Some(task) = self.heap.script_task(slot) {
+            if let Some(outcome) = task.outcome() {
+                self.write_task_result(frame, slot, result, outcome?)?;
+                return Ok(Await::Ready);
+            }
+            return Ok(Await::Pending(PendingAwait {
+                slot,
+                result,
+                kind: WaitKind::Task(task.clone()),
+            }));
+        }
+        // SAFETY: the initialized operand is still rooted in the active frame.
         if let Some((lease, target)) = unsafe { self.heap.script_future(slot) } {
             self.call_future(Some(frame), slot, lease, target, result)?;
             return Ok(Await::Entered);
+        }
+        if self.heap.pair_future(slot).is_some() {
+            return Ok(Await::Pending(PendingAwait {
+                slot,
+                result,
+                kind: WaitKind::ColdPair,
+            }));
         }
         // SAFETY: same rooted operand, and no operation has run since lookup.
         let pending =
             unsafe { self.heap.claim_pending_future(slot) }.ok_or(Fault::FutureClaimed)?;
         if let Some(outcome) = pending.outcome() {
-            self.write_await_result(frame, result, outcome)?;
+            self.write_external_result(frame, result, outcome)?;
             return Ok(Await::Ready);
         }
         Ok(Await::Pending(PendingAwait {
-            future: slot,
+            slot,
             result,
-            wait: pending.wait(),
-            pending,
+            kind: WaitKind::External(pending),
         }))
     }
 
@@ -163,16 +251,58 @@ impl Execution<'_> {
     pub(super) fn resume_await(&mut self, pending: &PendingAwait) -> Result<(), Fault> {
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         let frame = *self.scratch.frames.last().expect("awaiting frame");
-        let outcome = pending
-            .pending
-            .outcome()
-            .ok_or(Fault::SuspensionUnavailable)?;
-        self.write_await_result(frame, pending.result, outcome)?;
+        match &pending.kind {
+            WaitKind::External(external) => {
+                let outcome = external.outcome().ok_or(Fault::SuspensionUnavailable)?;
+                self.write_external_result(frame, pending.result, outcome)?;
+            }
+            WaitKind::Task(task) => {
+                let outcome = task.outcome().ok_or(Fault::SuspensionUnavailable)??;
+                self.write_task_result(frame, pending.slot, pending.result, outcome)?;
+            }
+            WaitKind::Pair(wait) => {
+                let Value::Ref(root) = wait.result(self)? else {
+                    return Err(Fault::InvalidEntry);
+                };
+                let ResultSlot::Ref(dst) = pending.result else {
+                    return Err(Fault::InvalidEntry);
+                };
+                self.scratch.refs[frame.ref_base as usize + dst as usize] =
+                    self.heap.root_slot(root.root())?;
+            }
+            WaitKind::ColdPair => unreachable!("pair admitted before parking"),
+        }
         self.advance(self.body(frame).instruction(frame.word_pc()).next_pc);
         Ok(())
     }
 
-    fn write_await_result(
+    fn write_task_result(
+        &mut self,
+        frame: CallFrame,
+        task: GcSlot,
+        result: ResultSlot,
+        outcome: TaskResult,
+    ) -> Result<(), Fault> {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        match (result, outcome) {
+            (ResultSlot::Unit, TaskResult::Unit) => {}
+            (ResultSlot::Scalar(dst), TaskResult::Scalar(bits)) => {
+                self.scratch.scalars[frame.scalar_base as usize + dst as usize] = bits;
+            }
+            (ResultSlot::Ref(dst), TaskResult::Ref) => {
+                // SAFETY: the running bank or the parked chain owns the Task
+                // root. Publication installed the traced result before waking us.
+                let &[value] = unsafe { self.heap.refs(task) }? else {
+                    return Err(Fault::InvalidEntry);
+                };
+                self.scratch.refs[frame.ref_base as usize + dst as usize] = value;
+            }
+            _ => return Err(Fault::InvalidEntry),
+        }
+        Ok(())
+    }
+
+    fn write_external_result(
         &mut self,
         frame: CallFrame,
         result: ResultSlot,
@@ -195,7 +325,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn materialize_pending_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
+    pub(super) fn materialize_pending_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
         let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
         let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: the running (possibly just restored) banks hold all live

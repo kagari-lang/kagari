@@ -12,9 +12,10 @@ use kagari_exec::{
 use kagari_types::{language::binding::bound_declaration, range::RangeKind};
 
 use super::{
-    CancellationToken, CheckedCompilation, CompactProgram, FunctionRef, Limits, MirLoweringOptions,
-    Opcode, Operands, OptLevel, SemanticDb, SourceFile, SourceSnapshot, StagedProgram, Value,
-    VerifiedCompactProgram, Vm, compact_emit, function, lower_program_with_demands, wire,
+    Argument, CancellationToken, CheckedCompilation, CompactProgram, Fault, FunctionRef, Limits,
+    MirLoweringOptions, Opcode, Operands, OptLevel, SemanticDb, SourceFile, SourceSnapshot,
+    StagedProgram, Value, VerifiedCompactProgram, Vm, compact_emit, function,
+    lower_program_with_demands, wire,
 };
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-ranges.kgr");
@@ -131,6 +132,44 @@ fn authored_range_bounds_roundtrip_and_execute_without_providers() {
             vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
             Value::Scalar(1)
         ));
+    }
+}
+
+#[test]
+fn authored_narrow_range_step_traps_at_the_original_checked_add() {
+    let cancel = CancellationToken::default();
+    for level in [OptLevel::None, OptLevel::Release] {
+        let product = compile(level, &cancel);
+        let (add, add_id) = function(&product, "advance");
+        let (_, range) = function(&product, "stepped_end");
+        let add_pc = product
+            .instructions(add)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::NumericBinary)
+            .unwrap()
+            .start_pc;
+        let image = StagedProgram::link(product, &cancel).unwrap();
+        let range = image.function_ref(&range).unwrap();
+        let add = image.function_ref(&add_id).unwrap();
+        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let args = |step| [Argument::Scalar(126), Argument::Scalar(step)];
+        assert!(matches!(
+            vm.run(range, &args(1), &cancel),
+            Ok(Value::Scalar(1))
+        ));
+        let Err(error) = vm.run(range, &args(2), &cancel) else {
+            panic!("range end must not wrap from 127 to -128");
+        };
+        assert!(matches!(error.fault, Fault::Overflow));
+        let location = error.location.unwrap();
+        assert_eq!(location.body, image.image.body_index(add).unwrap());
+        assert_eq!(location.pc, add_pc);
+        let span = location.source.unwrap().span;
+        assert_eq!(
+            &SOURCE[span.start as usize..span.end as usize],
+            "end + step"
+        );
     }
 }
 

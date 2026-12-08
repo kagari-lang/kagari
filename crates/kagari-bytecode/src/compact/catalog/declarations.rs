@@ -7,7 +7,7 @@ use crate::compact::{
         type_error,
     },
     program::{CompactFunction, CompactProgram, SlotType},
-    verify::{VerifiedVTableAbi, VerifyError},
+    verify::{VerifiedVTableAbi, VerifyError, host_handle_call},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -104,7 +104,7 @@ pub(super) fn verify_module(
     storage: &Storage<'_>,
     boxing: &interfaces::BoxingProofs<'_>,
     cancel: &CancellationToken,
-) -> Result<Vec<VerifiedVTableAbi>, VerifyError> {
+) -> Result<Vec<Option<VerifiedVTableAbi>>, VerifyError> {
     let module = &graph.program.modules[index];
     let contract = &module.contract;
     let owner = &module.identity;
@@ -740,8 +740,11 @@ fn validate_natives(
                             }
                         )
                         && host_text_import(import)
-                }),
-                "unsupported compact Host text call policy or carrier",
+                }) || (host_handle_call(native)
+                    && import.receiver_access.is_none()
+                    && import.result_adapter.is_none()
+                    && import.callables.is_empty()),
+                "unsupported compact Host call policy or carrier",
             )?;
             require(
                 (graph.named(id).is_none() && graph.inherited_method(id).is_none())

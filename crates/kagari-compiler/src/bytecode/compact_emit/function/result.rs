@@ -10,7 +10,7 @@ use kagari_bytecode::compact::{
 use kagari_exec::native_import::{NativeImport, foundation::FoundationNative};
 use kagari_mir::{
     function::{MirFunction, MirTy},
-    instruction::{Instruction, MirValue, Terminator},
+    instruction::{CallTarget, Instruction, MirValue, Terminator},
 };
 use kagari_types::language::binding::result_declaration;
 use std::collections::HashSet;
@@ -69,10 +69,10 @@ impl Lowering<'_, '_> {
     }
 }
 
-// A checked Result<!, E>::Ok payload cannot be produced. A read from any
-// other active variant already traps. Cut at the projection, retaining its
-// origin and all preceding operations, before assigning executable slots.
-pub(super) fn cut_impossible_projections(
+// Keep diverging calls and awaits with their trap continuations, but do not
+// allocate a slot for their uninhabited output. Cut impossible Result payload
+// projections at their origin.
+pub(super) fn erase_uninhabited_results(
     function: &MirFunction,
     module: usize,
     links: &Links<'_>,
@@ -96,10 +96,9 @@ pub(super) fn cut_impossible_projections(
             }
         }
     }
-    if cuts.is_empty() {
-        return Ok(None);
-    }
-    let before = reachable(function, cancel)?;
+    let before = (!cuts.is_empty())
+        .then(|| reachable(function, cancel))
+        .transpose()?;
     let mut lowered = function.clone();
     for (index, point) in cuts {
         let block = &mut lowered.blocks[index];
@@ -111,7 +110,10 @@ pub(super) fn cut_impossible_projections(
         block.edge_arguments = Default::default();
         block.terminator = Some(Terminator::Unreachable);
     }
-    let after = reachable(&lowered, cancel)?;
+    let after = before
+        .as_ref()
+        .map(|_| reachable(&lowered, cancel))
+        .transpose()?;
     let reject = |reason| {
         function_error(
             function,
@@ -129,7 +131,10 @@ pub(super) fn cut_impossible_projections(
     };
     for (index, block) in lowered.blocks.iter_mut().enumerate() {
         check_cancel(cancel)?;
-        if before.contains(&index) && !after.contains(&index) {
+        if let (Some(before), Some(after)) = (&before, &after)
+            && before.contains(&index)
+            && !after.contains(&index)
+        {
             block.parameters.clear();
             block.instructions.clear();
             block.instruction_spans.clear();
@@ -148,12 +153,41 @@ pub(super) fn cut_impossible_projections(
                 .as_ref()
                 .and_then(Terminator::input)
                 .is_some_and(never);
-        for instruction in &block.instructions {
+        let last = block.instructions.len().checked_sub(1);
+        for (offset, instruction) in block.instructions.iter_mut().enumerate() {
             check_cancel(cancel)?;
+            let guarded =
+                Some(offset) == last && matches!(block.terminator, Some(Terminator::Unreachable));
+            let phantom_await = match instruction {
+                Instruction::Call {
+                    dst,
+                    callee:
+                        CallTarget::Function(_)
+                        | CallTarget::SourceFunction(_)
+                        | CallTarget::Native(_)
+                        | CallTarget::Closure { .. }
+                        | CallTarget::InterfaceMethod(_),
+                    ..
+                } if dst.is_some_and(never) => {
+                    if !guarded {
+                        return Err(reject("Never call requires an unreachable continuation"));
+                    }
+                    *dst = None;
+                    false
+                }
+                Instruction::Await { dst, .. } if never(*dst) => {
+                    if !guarded {
+                        return Err(reject("Never await requires an unreachable continuation"));
+                    }
+                    // Shared MIR requires a destination even when Compact has no slot.
+                    true
+                }
+                _ => false,
+            };
             live_never |= instruction
                 .inputs()
                 .into_iter()
-                .chain(instruction.output())
+                .chain(instruction.output().filter(|_| !phantom_await))
                 .any(never)
                 || matches!(instruction, Instruction::LoadLocal { local, .. } | Instruction::StoreLocal { local, .. } if function.semantic.locals.get(&local.index()).is_some_and(|ty| ty.is_never()));
         }
@@ -166,9 +200,7 @@ pub(super) fn cut_impossible_projections(
             .is_some_and(|ty| ty.is_never())
     });
     if live_never {
-        return Err(reject(
-            "surviving Never operand after Result projection cut",
-        ));
+        return Err(reject("surviving uninhabited operand"));
     }
     for block in &lowered.blocks {
         check_cancel(cancel)?;

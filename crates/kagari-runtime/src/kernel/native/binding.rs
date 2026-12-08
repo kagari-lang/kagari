@@ -1,5 +1,8 @@
 //! Typed Native adapters and link-time matching against checked imports.
 
+pub(in crate::kernel) mod host;
+pub(crate) mod storage;
+
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::compact::program::SlotBank;
 use kagari_exec::{
@@ -14,10 +17,12 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::{
+    any::TypeId,
     collections::{HashMap, hash_map::Entry},
+    convert::Infallible,
     fmt,
     marker::PhantomData,
     sync::Arc,
@@ -27,17 +32,31 @@ use thiserror::Error;
 use crate::{
     host::HostError,
     kernel::{
-        code::{ClosureTarget, aggregate::NativeOptionLayout},
-        heap::GcError,
+        code::{ClosureTarget, aggregate::NativeOptionLayout, interfaces::ViewId},
+        heap::{GcError, roots::Root},
+        host::HostHandle,
         scalar::Scalar,
-        vm::{Fault, TypedRoot, native::NativeCtx},
+        vm::{ExecutionError, Fault, TypedRoot, native::NativeCtx},
     },
+    native::{bundled::collections::Shape, managed::ManagedType},
 };
 
-use self::carrier::{Output, Parameters, ReceiverLoan};
+use self::{
+    carrier::{Output, Parameters, ReceiverLoan},
+    host::HostAdapter,
+    storage::{ManagedStorage, NativeStorageFault, StorageUse},
+};
+use super::{
+    array::{ArrayOperation, PreparedArray},
+    collection::{CollectionDebug, PreparedCollection},
+    reduction::{PreparedReduction, Reduction},
+    task::{PreparedTaskOperation, TaskOperation},
+};
 
+/// A typed Native adapter failed before producing a script value.
 #[derive(Debug, Error)]
-pub(in crate::kernel) enum NativeFault {
+#[non_exhaustive]
+pub enum NativeFault {
     #[error("native call failed: {0}")]
     Failed(&'static str),
 
@@ -51,19 +70,52 @@ pub(in crate::kernel) enum NativeFault {
     Heap(#[from] GcError),
 
     #[error(transparent)]
-    Execution(Box<Fault>),
+    Storage(#[from] NativeStorageFault),
+
+    #[error(transparent)]
+    Execution(Box<ExecutionError>),
 }
 
 impl From<Fault> for NativeFault {
     fn from(fault: Fault) -> Self {
-        Self::Execution(Box::new(fault))
+        Self::Execution(Box::new(ExecutionError {
+            fault,
+            location: None,
+        }))
     }
 }
 
-pub(in crate::kernel) trait NativeFn {
+/// A synchronous Native callback over exact built-in argument and result carriers.
+///
+/// ```
+/// use kagari_runtime::compact::{NativeCtx, NativeFault, NativeFn, NativeRef};
+///
+/// struct ByteLength;
+///
+/// impl NativeFn for ByteLength {
+///     type Args = (&'static str,);
+///     type Output = u64;
+///
+///     fn call<'call>(
+///         cx: &mut NativeCtx<'call, '_>,
+///         (text,): (NativeRef<'call, str>,),
+///     ) -> Result<u64, NativeFault> {
+///         Ok(cx.string(&text)?.len() as u64)
+///     }
+/// }
+/// ```
+#[allow(
+    private_bounds,
+    reason = "only runtime-owned Native carriers may cross the boundary"
+)]
+pub trait NativeFn {
     type Args: Parameters;
     type Output: Output;
 
+    #[allow(
+        private_interfaces,
+        reason = "the private carrier projects an exact public argument type"
+    )]
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
         args: <Self::Args as Parameters>::Decoded<'call>,
@@ -72,13 +124,19 @@ pub(in crate::kernel) trait NativeFn {
 
 /// A provider with an edge-free loan on the first script argument. Only
 /// cancellation is available while the payload is lent to Rust.
-pub(in crate::kernel) trait NativeLoanFn {
+#[allow(
+    private_bounds,
+    reason = "only runtime-owned Native carriers may cross the boundary"
+)]
+pub trait NativeLoanFn {
     type Receiver: ReceiverLoan;
     type Args: Parameters;
     type Output: Output;
 
-    const TAG: u16;
-
+    #[allow(
+        private_interfaces,
+        reason = "private carriers project exact public arguments and loans"
+    )]
     fn call<'call>(
         cancel: &CancellationToken,
         receiver: <Self::Receiver as ReceiverLoan>::Loan<'_>,
@@ -86,36 +144,76 @@ pub(in crate::kernel) trait NativeLoanFn {
     ) -> Result<Self::Output, NativeFault>;
 }
 
-pub(in crate::kernel) struct SharedReceiver<T>(PhantomData<T>);
+/// A shared Native receiver loan, checked against the authored access policy.
+pub struct SharedReceiver<T>(PhantomData<T>);
 
-pub(in crate::kernel) struct MutableReceiver<T>(PhantomData<T>);
+/// An exclusive Native receiver loan, checked against the authored access policy.
+pub struct MutableReceiver<T>(PhantomData<T>);
 
 pub(in crate::kernel) enum NativeOutput {
     Value(NativeValue),
     Option(Option<NativeValue>),
+    Host(HostHandle),
+    ScalarResult(Result<u64, u16>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::kernel) enum ResultEncoding {
+    Direct,
+    Never,
+    Option,
+    ScalarResult(&'static [&'static str]),
+}
+
+impl ResultEncoding {
+    fn typed<R: Output>() -> Self {
+        if TypeId::of::<R>() == TypeId::of::<Infallible>() {
+            Self::Never
+        } else if R::BOXED_OPTION {
+            Self::Option
+        } else {
+            Self::Direct
+        }
+    }
 }
 
 pub(in crate::kernel) enum NativeValue {
     Scalar(u64),
     String(String),
-    Ref(TypedRoot),
+    Ref(Root),
 }
 
 type NativeThunk = fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault>;
+pub(in crate::kernel) type BoundThunk =
+    dyn Fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault> + Send + Sync;
 
 type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + Send + Sync;
 
 #[derive(Clone)]
 pub(in crate::kernel) enum NativeInvoker {
     Plain(NativeThunk),
+    Bound(Arc<BoundThunk>),
     HostText(Arc<HostTextSink>),
+    HostHandles(HostAdapter),
+    Array(PreparedArray),
+    Collection(PreparedCollection),
+    CollectionDebug(ViewId),
+    Reduction(PreparedReduction),
+    Task(PreparedTaskOperation),
 }
 
 impl fmt::Debug for NativeInvoker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
+            Self::Bound(_) => "Bound",
             Self::HostText(_) => "HostText",
+            Self::HostHandles(_) => "HostHandles",
+            Self::Array(_) => "Array",
+            Self::Collection(_) => "Collection",
+            Self::CollectionDebug(_) => "CollectionDebug",
+            Self::Reduction(_) => "Reduction",
+            Self::Task(_) => "Task",
         })
     }
 }
@@ -128,6 +226,13 @@ impl NativeInvoker {
     ) -> Result<NativeOutput, NativeFault> {
         match self {
             Self::Plain(invoke) => invoke(cx, next),
+            Self::HostHandles(adapter) => adapter.invoke(cx, next),
+            Self::Bound(invoke) => invoke(cx, next),
+            Self::Array(array) => cx.array_operation(*array, next),
+            Self::Collection(collection) => cx.collection_equality(*collection, next[0]),
+            Self::CollectionDebug(view) => cx.collection_debug(*view, next[0]),
+            Self::Reduction(reduction) => cx.reduce(*reduction, next),
+            Self::Task(operation) => cx.task_operation(operation, next[0]),
             Self::HostText(sink) => {
                 let text = Arguments { cx: &cx, next }.reference();
                 sink(cx.string(&text)?, cx.cancel())?;
@@ -154,12 +259,21 @@ pub(in crate::kernel) struct PreparedNativeCall {
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::kernel) enum PreparedNativeResult {
+    Never,
     Unit,
     Scalar,
+    Host,
     Ref {
-        option: Option<NativeOptionLayout>,
+        encoding: PreparedRefResult,
         vtable: Option<u32>,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::kernel) enum PreparedRefResult {
+    Direct,
+    Option(NativeOptionLayout),
+    ScalarResult,
 }
 
 /// The exact script-side type of a provider's borrowed or returned reference.
@@ -167,12 +281,27 @@ pub(in crate::kernel) trait ReferenceType: 'static {
     fn ty() -> Ty;
 }
 
-pub(in crate::kernel) struct Managed<T>(PhantomData<T>);
+impl<T: ManagedType> ReferenceType for T {
+    fn ty() -> Ty {
+        Ty::native_object(NominalTy {
+            declaration: T::TARGET.declaration(),
+            arguments: vec![],
+            associated_types: Default::default(),
+        })
+    }
+}
 
-pub(in crate::kernel) struct ManagedOutput<T>(TypedRoot, PhantomData<T>);
+/// Parameter marker for a managed Native payload of this exact installed type.
+pub struct Managed<T>(PhantomData<T>);
 
-impl<T: ReferenceType> ManagedOutput<T> {
-    pub(in crate::kernel) fn new(root: TypedRoot) -> Option<Self> {
+/// An opaque, rooted return value created by the checked Native context.
+pub struct ManagedOutput<T>(TypedRoot, PhantomData<T>);
+
+impl<T> ManagedOutput<T> {
+    pub(in crate::kernel) fn new(root: TypedRoot) -> Option<Self>
+    where
+        T: ReferenceType,
+    {
         (root.ty() == &T::ty()).then_some(Self(root, PhantomData))
     }
 }
@@ -182,7 +311,7 @@ pub(in crate::kernel) struct Script<A, R>(PhantomData<fn(A) -> R>);
 
 /// A coordinate minted by the exact adapter decoder and branded to this call.
 /// It neither lends the bank nor retains the referenced object on its own.
-pub(in crate::kernel) struct NativeRef<'call, T: ?Sized> {
+pub struct NativeRef<'call, T: ?Sized> {
     index: usize,
     brand: PhantomData<fn(&'call T) -> &'call T>,
 }
@@ -194,7 +323,10 @@ impl<T: ?Sized> NativeRef<'_, T> {
 }
 
 #[derive(Default, Debug)]
-pub(in crate::kernel) struct NativeBindings(HashMap<DefinitionId, Provider>);
+pub(in crate::kernel) struct NativeBindings {
+    providers: HashMap<DefinitionId, Provider>,
+    storage: ManagedStorage,
+}
 
 #[derive(Debug)]
 struct Provider {
@@ -203,15 +335,128 @@ struct Provider {
 }
 
 #[derive(Debug)]
-pub(in crate::kernel) struct Adapter {
-    signature: Signature,
-    receiver_access: Option<ReferenceAccess>,
-    pub(in crate::kernel) invoker: NativeInvoker,
-    pub(in crate::kernel) boxed_option: bool,
+enum Adapter {
+    Exact {
+        signature: Signature,
+        receiver_access: Option<ReferenceAccess>,
+        invoker: NativeInvoker,
+        encoding: ResultEncoding,
+        storage: Box<[StorageUse]>,
+    },
+    Array(ArrayOperation),
+    Collection(Shape),
+    CollectionDebug(CollectionDebug),
+    Reduction(Reduction),
+    Task(TaskOperation),
+}
+
+pub(in crate::kernel) enum LinkedAdapter<'a> {
+    Ready(NativeInvoker, ResultEncoding),
+    Collection(Shape),
+    CollectionDebug(&'a NominalTy),
+}
+
+impl Adapter {
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Exact {
+                    signature,
+                    receiver_access,
+                    ..
+                },
+                Self::Exact {
+                    signature: other,
+                    receiver_access: access,
+                    ..
+                },
+            ) => signature == other && receiver_access == access,
+            _ => true,
+        }
+    }
+
+    fn prepare<'a>(
+        &self,
+        import: &'a NativeImport,
+        has_host_policy: bool,
+        storage: &ManagedStorage,
+        option_layout: &impl Fn(&Ty) -> Result<NativeOptionLayout, NativeLinkFault>,
+    ) -> Option<LinkedAdapter<'a>> {
+        if let Self::Collection(shape) = self {
+            return (!has_host_policy
+                && import.receiver_access.is_none()
+                && import.result_adapter.is_none())
+            .then_some(LinkedAdapter::Collection(*shape));
+        }
+        if let Self::CollectionDebug(preview) = self {
+            return if !has_host_policy {
+                preview.prepare(import).map(LinkedAdapter::CollectionDebug)
+            } else {
+                None
+            };
+        }
+        let provider_result = import
+            .result_adapter
+            .as_ref()
+            .map_or(&import.signature.result, |adapter| &adapter.receiver);
+        let (invoker, encoding) = match self {
+            Self::Exact {
+                signature,
+                receiver_access,
+                invoker,
+                encoding,
+                storage: uses,
+            } if *receiver_access == import.receiver_access
+                && uses.iter().all(|usage| storage.admits(usage))
+                && signature.params == import.signature.params
+                && &signature.result == provider_result
+                && matches!(
+                    invoker,
+                    NativeInvoker::HostText(_) | NativeInvoker::HostHandles(_)
+                ) == has_host_policy =>
+            {
+                Some((invoker.clone(), *encoding))
+            }
+            Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
+                Some((
+                    NativeInvoker::Array(operation.prepare(
+                        &import.signature.params,
+                        provider_result,
+                        &import.callables,
+                    )?),
+                    ResultEncoding::Direct,
+                ))
+            }
+            Self::Task(operation)
+                if !has_host_policy
+                    && import.receiver_access.is_none()
+                    && import.result_adapter.is_none()
+                    && import.callables.is_empty() =>
+            {
+                Some((
+                    NativeInvoker::Task(operation.prepare(&import.signature)?),
+                    ResultEncoding::Direct,
+                ))
+            }
+            Self::Reduction(reduction) if !has_host_policy && import.receiver_access.is_none() => {
+                Some((
+                    NativeInvoker::Reduction(reduction.prepare(
+                        &import.signature.params,
+                        provider_result,
+                        &import.callables,
+                        option_layout,
+                    )?),
+                    ResultEncoding::Direct,
+                ))
+            }
+            _ => None,
+        }?;
+        Some(LinkedAdapter::Ready(invoker, encoding))
+    }
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
-pub(in crate::kernel) enum NativeLinkFault {
+pub enum NativeLinkFault {
     #[error("native application is not installed")]
     Missing,
 
@@ -226,6 +471,14 @@ pub(in crate::kernel) enum NativeLinkFault {
 }
 
 impl NativeBindings {
+    pub(in crate::kernel) fn is_empty(&self) -> bool {
+        self.providers.is_empty() && self.storage.is_empty()
+    }
+
+    pub(in crate::kernel) fn contains_declaration(&self, id: &DefinitionId) -> bool {
+        self.providers.contains_key(id)
+    }
+
     /// Install a typed adapter under the host's authored declaration. Additional
     /// concrete Rust signatures for that same template share its authorization.
     pub(in crate::kernel) fn bind<N: NativeFn>(
@@ -234,11 +487,12 @@ impl NativeBindings {
     ) -> Result<(), NativeLinkFault> {
         self.insert(
             authorized,
-            Adapter {
+            Adapter::Exact {
                 signature: signature::<N::Args, N::Output>(),
                 receiver_access: None,
                 invoker: NativeInvoker::Plain(invoke::<N>),
-                boxed_option: <N::Output as Output>::BOXED_OPTION,
+                encoding: ResultEncoding::typed::<N::Output>(),
+                storage: typed_storage::<N::Args, N::Output>().into_boxed_slice(),
             },
         )
     }
@@ -255,13 +509,16 @@ impl NativeBindings {
         }
         let mut signature = signature::<N::Args, N::Output>();
         signature.params.insert(0, receiver);
+        let mut storage = typed_storage::<N::Args, N::Output>();
+        storage.extend(StorageUse::managed::<<N::Receiver as ReceiverLoan>::Payload>());
         self.insert(
             authorized,
-            Adapter {
+            Adapter::Exact {
                 signature,
                 receiver_access: Some(<N::Receiver as ReceiverLoan>::ACCESS),
                 invoker: NativeInvoker::Plain(invoke_loan::<N>),
-                boxed_option: <N::Output as Output>::BOXED_OPTION,
+                encoding: ResultEncoding::typed::<N::Output>(),
+                storage: storage.into_boxed_slice(),
             },
         )
     }
@@ -307,13 +564,82 @@ impl NativeBindings {
         }
         self.insert(
             authorized,
-            Adapter {
+            Adapter::Exact {
                 signature,
                 receiver_access: None,
                 invoker: NativeInvoker::HostText(Arc::new(sink)),
-                boxed_option: false,
+                encoding: ResultEncoding::Direct,
+                storage: Box::default(),
             },
         )
+    }
+
+    pub(in crate::kernel) fn bind_owned(
+        &mut self,
+        authorized: NativeDeclaration,
+        signature: Signature,
+        invoke: Arc<BoundThunk>,
+        encoding: ResultEncoding,
+    ) -> Result<(), NativeLinkFault> {
+        // Only the typed adapter can attest to an uninhabited Rust output.
+        if signature.result.is_never() || matches!(encoding, ResultEncoding::Never) {
+            return Err(NativeLinkFault::Unsupported);
+        }
+        self.insert(
+            authorized,
+            Adapter::Exact {
+                signature,
+                receiver_access: None,
+                invoker: NativeInvoker::Bound(invoke),
+                encoding,
+                storage: Box::default(),
+            },
+        )
+    }
+
+    pub(in crate::kernel) fn bind_array(
+        &mut self,
+        authorized: NativeDeclaration,
+        operation: ArrayOperation,
+    ) -> Result<(), NativeLinkFault> {
+        self.insert(authorized, Adapter::Array(operation))
+    }
+
+    pub(in crate::kernel) fn bind_collection(
+        &mut self,
+        authorized: NativeDeclaration,
+        shape: Shape,
+    ) -> Result<(), NativeLinkFault> {
+        self.insert(authorized, Adapter::Collection(shape))
+    }
+
+    pub(in crate::kernel) fn bind_collection_debug(
+        &mut self,
+        authorized: NativeDeclaration,
+        preview: CollectionDebug,
+    ) -> Result<(), NativeLinkFault> {
+        if !preview.authorizes(&authorized) {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        self.insert(authorized, Adapter::CollectionDebug(preview))
+    }
+
+    pub(in crate::kernel) fn bind_reduction(
+        &mut self,
+        authorized: NativeDeclaration,
+        reduction: Reduction,
+    ) -> Result<(), NativeLinkFault> {
+        self.insert(authorized, Adapter::Reduction(reduction))
+    }
+
+    pub(in crate::kernel) fn bind_task(
+        &mut self,
+        declaration: NativeDeclaration,
+    ) -> Result<(), NativeLinkFault> {
+        let operation = TaskOperation::for_declaration(&declaration.declaration)
+            .filter(|operation| operation.authorizes(&declaration))
+            .ok_or(NativeLinkFault::Mismatch)?;
+        self.insert(declaration, Adapter::Task(operation))
     }
 
     fn insert(
@@ -327,16 +653,13 @@ impl NativeBindings {
         ) {
             return Err(NativeLinkFault::Unsupported);
         }
-        match self.0.entry(authorized.declaration.clone()) {
+        match self.providers.entry(authorized.declaration.clone()) {
             Entry::Occupied(mut entry) => {
                 let provider = entry.get_mut();
                 if provider.authorized != authorized {
                     return Err(NativeLinkFault::Mismatch);
                 }
-                if provider.adapters.iter().any(|old| {
-                    old.signature == adapter.signature
-                        && old.receiver_access == adapter.receiver_access
-                }) {
+                if provider.adapters.iter().any(|old| old.overlaps(&adapter)) {
                     return Err(NativeLinkFault::Duplicate);
                 }
                 provider.adapters.push(adapter);
@@ -352,12 +675,14 @@ impl NativeBindings {
     }
 
     pub(in crate::kernel) fn link<'a>(
-        bindings: Option<&'a Self>,
-        import: &NativeImport,
+        bindings: Option<&Self>,
+        import: &'a NativeImport,
         authored: &NativeDeclaration,
-    ) -> Result<&'a Adapter, NativeLinkFault> {
+        storage: &ManagedStorage,
+        option_layout: impl Fn(&Ty) -> Result<NativeOptionLayout, NativeLinkFault>,
+    ) -> Result<LinkedAdapter<'a>, NativeLinkFault> {
         let provider = bindings
-            .and_then(|bindings| bindings.0.get(&authored.declaration))
+            .and_then(|bindings| bindings.providers.get(&authored.declaration))
             .ok_or(NativeLinkFault::Missing)?;
         // A verified artifact proves its own substitutions and selections, not
         // that its declaration is the one this host installed. Compare the
@@ -367,19 +692,16 @@ impl NativeBindings {
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        let provider_result = import
-            .result_adapter
-            .as_ref()
-            .map_or(&import.signature.result, |adapter| &adapter.receiver);
         provider
             .adapters
             .iter()
-            .find(|adapter| {
-                adapter.receiver_access == import.receiver_access
-                    && adapter.signature.params == import.signature.params
-                    && &adapter.signature.result == provider_result
-                    && matches!(adapter.invoker, NativeInvoker::HostText(_))
-                        == authored.function.host_policy.is_some()
+            .find_map(|adapter| {
+                adapter.prepare(
+                    import,
+                    authored.function.host_policy.is_some(),
+                    storage,
+                    &option_layout,
+                )
             })
             .ok_or(NativeLinkFault::Mismatch)
     }
@@ -390,6 +712,12 @@ fn signature<A: Parameters, R: Output>() -> Signature {
         params: A::types(),
         result: R::ty(),
     }
+}
+
+fn typed_storage<A: Parameters, R: Output>() -> Vec<StorageUse> {
+    let mut storage = A::storage();
+    storage.extend(R::storage());
+    storage
 }
 
 fn invoke<N: NativeFn>(
@@ -408,7 +736,7 @@ fn invoke_loan<N: NativeLoanFn>(
     let receiver = arguments.reference();
     let args = <N::Args as Parameters>::decode(&mut arguments)?;
     let cancel = cx.cancel();
-    let loan = <N::Receiver as ReceiverLoan>::lend(&mut cx, &receiver, N::TAG)?;
+    let loan = <N::Receiver as ReceiverLoan>::lend(&mut cx, &receiver)?;
     let output = N::call(cancel, loan, args)?;
     Ok(output.encode())
 }
@@ -437,14 +765,17 @@ impl<'call> Arguments<'_, 'call, '_> {
 }
 
 mod carrier {
+    use std::convert::Infallible;
+
     use kagari_types::language::binding;
 
     use crate::kernel::heap::storage::native::NativePayload;
 
+    use super::host::HostPassing;
     use super::{
         Arguments, BuiltinType, Managed, ManagedOutput, MutableReceiver, NativeCtx, NativeFault,
         NativeOutput, NativeRef, NativeValue, ReferenceAccess, ReferenceType, Scalar, Script,
-        SharedReceiver, SlotBank, Ty, TyKind,
+        SharedReceiver, SlotBank, StorageUse, Ty, TyKind,
     };
 
     pub(in crate::kernel) trait ReceiverLoan {
@@ -461,7 +792,6 @@ mod carrier {
         fn lend<'a, 'call>(
             cx: &'a mut NativeCtx<'call, '_>,
             receiver: &NativeRef<'call, Managed<Self::Payload>>,
-            tag: u16,
         ) -> Result<Self::Loan<'a>, NativeFault>;
     }
 
@@ -474,9 +804,8 @@ mod carrier {
         fn lend<'a, 'call>(
             cx: &'a mut NativeCtx<'call, '_>,
             receiver: &NativeRef<'call, Managed<T>>,
-            tag: u16,
         ) -> Result<&'a T, NativeFault> {
-            cx.borrow(receiver, tag)
+            cx.borrow(receiver)
         }
     }
 
@@ -489,26 +818,45 @@ mod carrier {
         fn lend<'a, 'call>(
             cx: &'a mut NativeCtx<'call, '_>,
             receiver: &NativeRef<'call, Managed<T>>,
-            tag: u16,
         ) -> Result<&'a mut T, NativeFault> {
-            cx.borrow_mut(receiver, tag)
+            cx.borrow_mut(receiver)
         }
     }
 
-    pub(in crate::kernel) trait Output {
+    pub(in crate::kernel) trait Output: 'static {
         const BOXED_OPTION: bool;
 
         fn ty() -> Ty;
 
         fn encode(self) -> NativeOutput;
+
+        fn storage() -> Option<StorageUse> {
+            None
+        }
+    }
+
+    impl Output for Infallible {
+        const BOXED_OPTION: bool = false;
+
+        fn ty() -> Ty {
+            Ty::builtin(BuiltinType::Never)
+        }
+
+        fn encode(self) -> NativeOutput {
+            match self {}
+        }
     }
 
     // The boxed Option adapter accepts the existing leaf carriers without
     // allocating a Rust-side wrapper or implying nested carrier support.
-    trait ValueOutput {
+    trait ValueOutput: 'static {
         fn ty() -> Ty;
 
         fn encode_value(self) -> NativeValue;
+
+        fn storage() -> Option<StorageUse> {
+            None
+        }
     }
 
     impl<T: ValueOutput> Output for T {
@@ -521,6 +869,10 @@ mod carrier {
         fn encode(self) -> NativeOutput {
             NativeOutput::Value(self.encode_value())
         }
+
+        fn storage() -> Option<StorageUse> {
+            T::storage()
+        }
     }
 
     impl<T: ValueOutput> Output for Option<T> {
@@ -532,6 +884,10 @@ mod carrier {
 
         fn encode(self) -> NativeOutput {
             NativeOutput::Option(self.map(T::encode_value))
+        }
+
+        fn storage() -> Option<StorageUse> {
+            T::storage()
         }
     }
 
@@ -561,7 +917,11 @@ mod carrier {
         }
 
         fn encode_value(self) -> NativeValue {
-            NativeValue::Ref(self.0)
+            NativeValue::Ref(self.0.root)
+        }
+
+        fn storage() -> Option<StorageUse> {
+            StorageUse::managed::<T>()
         }
     }
 
@@ -571,6 +931,14 @@ mod carrier {
         fn ty() -> Ty;
 
         fn decode<'a>(args: &mut Arguments<'_, 'a, '_>) -> Result<Self::Decoded<'a>, NativeFault>;
+
+        fn storage() -> Option<StorageUse> {
+            None
+        }
+
+        fn host_passing() -> HostPassing {
+            HostPassing::Owned
+        }
     }
 
     impl<T: Scalar> Parameter for T {
@@ -613,9 +981,13 @@ mod carrier {
         fn decode<'a>(args: &mut Arguments<'_, 'a, '_>) -> Result<Self::Decoded<'a>, NativeFault> {
             Ok(args.reference())
         }
+
+        fn storage() -> Option<StorageUse> {
+            StorageUse::managed::<T>()
+        }
     }
 
-    impl<A: Parameters + 'static, R: Output + 'static> Parameter for Script<A, R> {
+    impl<A: Parameters + 'static, R: Output> Parameter for Script<A, R> {
         type Decoded<'a> = NativeRef<'a, Self>;
 
         fn ty() -> Ty {
@@ -636,6 +1008,14 @@ mod carrier {
         fn types() -> Vec<Ty>;
 
         fn decode<'a>(args: &mut Arguments<'_, 'a, '_>) -> Result<Self::Decoded<'a>, NativeFault>;
+
+        fn storage() -> Vec<StorageUse> {
+            Vec::new()
+        }
+
+        fn host_passing() -> Vec<HostPassing> {
+            Vec::new()
+        }
     }
 
     impl Parameters for () {
@@ -661,6 +1041,14 @@ mod carrier {
 
                 fn decode<'a>(args: &mut Arguments<'_, 'a, '_>) -> Result<Self::Decoded<'a>, NativeFault> {
                     Ok(($($param::decode(args)?,)+))
+                }
+
+                fn storage() -> Vec<StorageUse> {
+                    [$($param::storage()),+].into_iter().flatten().collect()
+                }
+
+                fn host_passing() -> Vec<HostPassing> {
+                    vec![$($param::host_passing()),+]
                 }
             }
         };

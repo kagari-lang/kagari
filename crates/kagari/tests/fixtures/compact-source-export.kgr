@@ -1,0 +1,15 @@
+mod nested {
+    use alloc::string::String;
+    pub fn byte_len() -> u64 {
+        val text: String = "é";
+        text.len()
+    }
+}
+
+pub fn main() {
+    val bytes = nested::byte_len();
+    if bytes != 2u64 {
+        val witness = [0];
+        val _ = witness[1];
+    }
+}

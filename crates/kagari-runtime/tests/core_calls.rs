@@ -3,6 +3,9 @@
 mod authored_fixture;
 #[path = "support/bytecode.rs"]
 mod bytecode_fixture;
+mod compact_facade;
+#[path = "support/compact.rs"]
+mod compact_fixture;
 mod core_foundation;
 mod internal_calls;
 mod native_allocations_counter;

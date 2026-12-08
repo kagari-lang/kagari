@@ -4,13 +4,14 @@ use crate::{
     CliError,
     args::ProjectArgs,
     cli_engine,
+    compact::Images,
     project::locate,
     read_source,
     report::{MessageFormat, Report},
     tool_config::ToolConfig,
 };
 use kagari::{
-    engine::{KagariEngine, source::analysis::SourceAnalysis},
+    engine::source::{SourceSession, analysis::SourceAnalysis},
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -29,8 +30,12 @@ use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
 
-pub(crate) fn source(path: &Path, format: MessageFormat) -> Result<(), CliError> {
-    source_report(path, None).finish(format)
+pub(crate) fn source(
+    path: &Path,
+    format: MessageFormat,
+    images: Option<Images<'_>>,
+) -> Result<(), CliError> {
+    source_report(path, None, images).finish(format)
 }
 
 pub(crate) fn syntax_only(path: &Path, format: MessageFormat) -> Result<(), CliError> {
@@ -63,37 +68,51 @@ pub(crate) fn lint_source(
     path: &Path,
     format: MessageFormat,
     policy: &Policy,
+    images: Option<Images<'_>>,
 ) -> Result<(), CliError> {
-    source_report(path, Some(policy)).finish(format)
+    source_report(path, Some(policy), images).finish(format)
 }
 
-fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
+fn source_report(path: &Path, policy: Option<&Policy>, images: Option<Images<'_>>) -> Report {
     let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
     let result = (|| {
         let source = read_source(path)?;
-        let engine = cli_engine()?;
         let cancel = CancellationToken::default();
-        analyze(
-            &mut report,
-            &path.display().to_string(),
-            &engine,
-            engine.analyze_source(source, &cancel),
-            policy,
-            &cancel,
-        );
-        Ok(())
+        with_source_session(images, &cancel, |session| {
+            analyze(
+                &mut report,
+                &path.display().to_string(),
+                session,
+                session.analyze_source(source, &cancel),
+                policy,
+                &cancel,
+            );
+        })
     })();
     request_error(&mut report, result);
     report
+}
+
+fn with_source_session(
+    images: Option<Images<'_>>,
+    cancel: &CancellationToken,
+    analyze: impl FnOnce(&SourceSession),
+) -> Result<(), CliError> {
+    match images {
+        Some(images) => analyze(&images.source_session(cancel)?.0),
+        None => analyze(cli_engine()?.source_session()),
+    }
+    Ok(())
 }
 
 pub(crate) fn lint_project(
     args: &ProjectArgs,
     cwd: &Path,
     policy: &Policy,
+    images: Option<Images<'_>>,
 ) -> Result<(), CliError> {
     let mut report = Report::new("lint");
-    let result = project_into(args, cwd, &mut report, Some(policy));
+    let result = project_into(args, cwd, &mut report, Some(policy), images);
     request_error(&mut report, result);
     report.finish(args.message_format)
 }
@@ -120,7 +139,7 @@ pub(crate) fn rule_help(rule: Option<LintId>) {
 fn analyze(
     report: &mut Report,
     context: &str,
-    engine: &KagariEngine,
+    session: &SourceSession,
     analysis: Result<SourceAnalysis, EmbeddingError>,
     policy: Option<&Policy>,
     cancel: &CancellationToken,
@@ -132,14 +151,14 @@ fn analyze(
             if let Err(error) = analysis.check(cancel) {
                 failed = true;
                 cancelled = matches!(error, EmbeddingError::Cancelled);
-                semantic_error(report, context, engine, error);
+                semantic_error(report, context, session, error);
             }
             if let Some(policy) = policy
                 && !cancelled
             {
                 match lint(analysis.snapshot(), analysis.root(), policy, cancel) {
                     Ok(diagnostics) => {
-                        let sources = engine.source_snapshot();
+                        let sources = session.source_snapshot();
                         for diagnostic in diagnostics {
                             failed |= diagnostic.severity == Severity::Error;
                             report.diagnostic(context, diagnostic, &sources);
@@ -159,7 +178,7 @@ fn analyze(
                                 message: error.to_string(),
                             },
                         };
-                        semantic_error(report, context, engine, error);
+                        semantic_error(report, context, session, error);
                     }
                 }
             }
@@ -167,7 +186,7 @@ fn analyze(
         Err(error) => {
             failed = true;
             cancelled = matches!(error, EmbeddingError::Cancelled);
-            semantic_error(report, context, engine, error);
+            semantic_error(report, context, session, error);
         }
     }
     if failed {
@@ -178,13 +197,17 @@ fn analyze(
     cancelled
 }
 
-pub(crate) fn project(args: &ProjectArgs, cwd: &Path) -> Result<(), CliError> {
-    project_report(args, cwd).finish(args.message_format)
+pub(crate) fn project(
+    args: &ProjectArgs,
+    cwd: &Path,
+    images: Option<Images<'_>>,
+) -> Result<(), CliError> {
+    project_report(args, cwd, images).finish(args.message_format)
 }
 
-pub(crate) fn project_report(args: &ProjectArgs, cwd: &Path) -> Report {
+pub(crate) fn project_report(args: &ProjectArgs, cwd: &Path, images: Option<Images<'_>>) -> Report {
     let mut report = Report::new("check");
-    let result = project_into(args, cwd, &mut report, None);
+    let result = project_into(args, cwd, &mut report, None, images);
     request_error(&mut report, result);
     report
 }
@@ -194,6 +217,7 @@ fn project_into(
     cwd: &Path,
     report: &mut Report,
     policy: Option<&Policy>,
+    images: Option<Images<'_>>,
 ) -> Result<(), CliError> {
     let cancel = CancellationToken::default();
     let (source, directory) = locate(args, cwd)?;
@@ -234,46 +258,46 @@ fn project_into(
             )
             .map_err(|error| CliError::message(1, error.to_string()))?;
     }
-    let engine = cli_engine()?;
-    for (member, capture) in &project.roots {
-        if let Some(inputs) = &capture.program {
-            if analyze(
-                report,
-                member,
-                &engine,
-                engine.analyze_package(inputs, &cancel),
-                policy.as_ref(),
-                &cancel,
-            ) {
-                break;
-            }
-        } else {
-            report.summary.incomplete += 1;
-            for discovery in capture.discoveries.values() {
-                for (source, diagnostics) in discovery.diagnostics() {
-                    for diagnostic in diagnostics {
-                        report.source_diagnostic(
-                            member,
-                            DiagnosticRecord::from_diagnostic(diagnostic.clone(), source),
-                            source,
-                        );
+    with_source_session(images, &cancel, |session| {
+        for (member, capture) in &project.roots {
+            if let Some(inputs) = &capture.program {
+                if analyze(
+                    report,
+                    member,
+                    session,
+                    session.analyze_package(inputs, &cancel),
+                    policy.as_ref(),
+                    &cancel,
+                ) {
+                    break;
+                }
+            } else {
+                report.summary.incomplete += 1;
+                for discovery in capture.discoveries.values() {
+                    for (source, diagnostics) in discovery.diagnostics() {
+                        for diagnostic in diagnostics {
+                            report.source_diagnostic(
+                                member,
+                                DiagnosticRecord::from_diagnostic(diagnostic.clone(), source),
+                                source,
+                            );
+                        }
+                    }
+                    for error in discovery.errors() {
+                        acquisition_error(report, member, error);
                     }
                 }
-                for error in discovery.errors() {
+                for error in &capture.errors {
                     acquisition_error(report, member, error);
                 }
+                report.operational(
+                    member,
+                    "KG_INPUT_INCOMPLETE",
+                    "module discovery is incomplete; this root was not checked",
+                );
             }
-            for error in &capture.errors {
-                acquisition_error(report, member, error);
-            }
-            report.operational(
-                member,
-                "KG_INPUT_INCOMPLETE",
-                "module discovery is incomplete; this root was not checked",
-            );
         }
-    }
-    Ok(())
+    })
 }
 
 fn acquisition_error(report: &mut Report, context: &str, error: &PackageError) {
@@ -283,11 +307,11 @@ fn acquisition_error(report: &mut Report, context: &str, error: &PackageError) {
 fn semantic_error(
     report: &mut Report,
     context: &str,
-    engine: &KagariEngine,
+    session: &SourceSession,
     error: EmbeddingError,
 ) {
     if let EmbeddingError::Diagnostics { diagnostics } = error {
-        let sources = engine.source_snapshot();
+        let sources = session.source_snapshot();
         for diagnostic in diagnostics {
             report.diagnostic(context, diagnostic, &sources);
         }

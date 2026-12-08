@@ -78,6 +78,10 @@ pub mod backend;
 pub mod builtin;
 pub mod cache;
 pub mod closure;
+#[doc(hidden)]
+pub mod compact;
+#[doc(hidden)]
+pub mod compact_aot;
 pub mod context;
 pub mod debug;
 pub mod debug_protocol;

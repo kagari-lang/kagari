@@ -28,15 +28,13 @@ fn main() {
     let bundle = unsafe { AotBundle::load(&path, &context.cancellation) }.expect("trusted bundle");
     // The CLI producer installs std::io. Loading validates all carried native
     // declarations, including services unused by the selected scalar entry.
-    let output = script_io::bindings(|cx, message, suffix| {
+    let output = script_io::bindings(|text, suffix| {
         let mut stdout = io::stdout().lock();
-        cx.read_string(message, |text| {
-            stdout.write_all(text.as_bytes())?;
-            stdout.write_all(suffix.as_bytes())?;
-            stdout.flush()
-        })
-        .map_err(|error| HostError::new(error.to_string()))?
-        .map_err(|error| HostError::new(error.to_string()))
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.write_all(suffix.as_bytes()))
+            .and_then(|()| stdout.flush())
+            .map_err(|error| HostError::new(error.to_string()))
     });
     let installation = portable::installation(Some(output), &context.cancellation)
         .expect("standard provider installation");

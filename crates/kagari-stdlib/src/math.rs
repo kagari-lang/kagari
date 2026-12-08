@@ -1,10 +1,7 @@
 //! Width-matched Rust math with explicit power unit and integer-parity semantics.
-use kagari_runtime::native::{
-    assembly::authoring::PendingBinding,
-    bundled::{
-        Binding,
-        scalars::{binary, unary},
-    },
+use kagari_runtime::native::bundled::{
+    Binding,
+    scalars::{binary, unary},
 };
 
 fn powf_f32(base: f32, exponent: f32) -> f32 {
@@ -98,11 +95,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
         ),
     ] {
         for (name, binding) in operations {
-            bindings.push(Binding::method(
-                header,
-                name,
-                PendingBinding::implementation_send(binding),
-            ));
+            bindings.push(binding.method(header, name));
         }
     }
 }

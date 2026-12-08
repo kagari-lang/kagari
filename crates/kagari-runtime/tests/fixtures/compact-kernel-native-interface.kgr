@@ -6,6 +6,8 @@ pub trait Readout {
     fn score(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
 
     fn alternate(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
+
+    fn halt(self, interrupt: bool) -> !;
 }
 
 impl Readout for Meter {
@@ -14,9 +16,13 @@ impl Readout for Meter {
     native fn score(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
 
     native fn alternate(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
+
+    native fn halt(self, interrupt: bool) -> !;
 }
 
 native fn meter(value: i32) -> Meter;
+
+native fn stop(value: Meter, interrupt: bool) -> !;
 
 fn adjust(value: i32) -> i32 {
     value * 2
@@ -29,4 +35,12 @@ pub fn make(value: i32) -> Readout {
 pub fn invoke(value: Readout, delta: i32) -> i32 {
     val callback = |n: i32| adjust(n);
     value.copy().score(delta, meter(7), callback)
+}
+
+pub fn stop_direct(value: i32, interrupt: bool) -> ! {
+    stop(meter(value), interrupt)
+}
+
+pub fn stop_interface(value: Readout, interrupt: bool) -> ! {
+    value.halt(interrupt)
 }

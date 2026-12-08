@@ -1,0 +1,7 @@
+pub fn other() -> i32 {
+    7
+}
+
+fn main() -> i32 {
+    42
+}

@@ -64,6 +64,11 @@ impl SharedProgram {
         self.lock().current.image.clone()
     }
 
+    /// Capture code and its verified publication facts in the same committed epoch.
+    pub(in crate::kernel) fn committed(&self) -> StagedProgram {
+        self.lock().current.clone()
+    }
+
     pub(in crate::kernel) fn bind_named(
         &self,
         identity: &ConcreteFunctionIdentity,
@@ -89,8 +94,7 @@ impl SharedProgram {
         cancel: &CancellationToken,
         build: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
     ) -> Result<StagedProgram, LinkError> {
-        let base = self.lock().current.clone();
-        base.prepare_successor(cancel, build)
+        self.committed().prepare_successor(cancel, build)
     }
 
     pub(in crate::kernel) fn publish(&self, candidate: StagedProgram) -> Result<(), Fault> {

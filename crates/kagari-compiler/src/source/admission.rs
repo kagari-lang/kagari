@@ -187,7 +187,11 @@ impl<'a> CheckedCompilation<'a> {
                 .dependencies(&record.identity)
                 .map(|_| (&record.identity, record))
         });
-        Self::admit(program, builtins.chain(evidence.iter().copied()), cancel)
+        Self::from_exact_provider_evidence(
+            program,
+            builtins.chain(evidence.iter().copied()),
+            cancel,
+        )
     }
 
     /// Compile the checked built-in image using its freshly sealed evidence, without
@@ -222,7 +226,7 @@ impl<'a> CheckedCompilation<'a> {
                 }
             }
         }
-        Self::admit(
+        Self::from_exact_provider_evidence(
             program,
             foundation
                 .iter()
@@ -232,7 +236,10 @@ impl<'a> CheckedCompilation<'a> {
         )
     }
 
-    fn admit<'e>(
+    /// Admit against the caller's exact provider owners for this checked closure.
+    /// No bundled image is loaded; each record must match its checked declaration.
+    #[doc(hidden)]
+    pub fn from_exact_provider_evidence<'e>(
         program: &'a CheckedProgram,
         evidence: impl IntoIterator<Item = (&'e ModuleIdentity, &'e ExecutableModule)>,
         cancel: &CancellationToken,

@@ -9,7 +9,7 @@ use kagari_sema::{
 };
 use kagari_types::{
     declaration::AssociatedTypeDef,
-    language::{Protocol, operation::NativeCallableRequirement},
+    language::{Protocol, binding::member_comparison, operation::NativeCallableRequirement},
     ty::{
         NominalTy, Ty, TyKind,
         inheritance::{TraitAncestry, interface_upcast_targets},
@@ -18,7 +18,7 @@ use kagari_types::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// Select only the recursive composition that needs script-aware equality/hash.
+/// Select primitive, explicit or memberwise lowering for a checked equality/hash operation.
 pub(crate) enum ProtocolPlan {
     Primitive,
     Method {
@@ -146,7 +146,18 @@ impl InstancePlanner<'_> {
             && !dynamic
             && !self.has_custom_protocol(ty, bounds)?
         {
-            return Ok(ProtocolPlan::Primitive);
+            // Tuples and the core enums use member equality even if all their
+            // leaves are primitive. No declared protocol method is needed here.
+            let structural = match ty.kind() {
+                TyKind::Tuple(_) => true,
+                TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
+                _ => false,
+            };
+            return if protocol == Protocol::PartialEq && structural {
+                self.member_protocol_plan(ty)
+            } else {
+                Ok(ProtocolPlan::Primitive)
+            };
         }
         let interface = protocol
             .nominal(self.catalog)
@@ -167,6 +178,10 @@ impl InstancePlanner<'_> {
         {
             return Ok(ProtocolPlan::Method { interface, method });
         }
+        self.member_protocol_plan(ty)
+    }
+
+    fn member_protocol_plan(&self, ty: &Ty) -> Result<ProtocolPlan, MirLoweringError> {
         Ok(match ty.kind() {
             TyKind::Tuple(members) => ProtocolPlan::Tuple(members.clone()),
             TyKind::Enum(nominal) => {

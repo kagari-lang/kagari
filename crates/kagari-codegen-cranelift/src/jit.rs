@@ -37,12 +37,12 @@ impl Drop for CodeMemory {
     }
 }
 
-pub(super) fn compile(
+pub(super) fn compile<T>(
     isa: Arc<dyn TargetIsa>,
     lower: impl FnOnce(
         &mut JITModule,
-    ) -> Result<(FuncId, ExecutableFunctionArtifact), BackendCompileError>,
-) -> Result<NativeCompilationProduct, BackendCompileError> {
+    ) -> Result<(FuncId, ExecutableFunctionArtifact, T), BackendCompileError>,
+) -> Result<(NativeCompilationProduct, T), BackendCompileError> {
     let jit = JITBuilder::with_isa(isa, default_libcall_names());
     let mut memory = CodeMemory(Mutex::new(Some(JITModule::new(jit))));
     let module = memory
@@ -51,7 +51,7 @@ pub(super) fn compile(
         .expect("exclusive owner")
         .as_mut()
         .expect("new owner");
-    let (id, mut artifact) = lower(module)?;
+    let (id, mut artifact, evidence) = lower(module)?;
     module
         .finalize_definitions()
         .map_err(|e| internal_error(format!("finalize native entry: {e}")))?;
@@ -62,8 +62,11 @@ pub(super) fn compile(
         symbol,
         address: module.get_finalized_function(id) as usize,
     };
-    Ok(NativeCompilationProduct {
-        artifact,
-        owner: Arc::new(memory),
-    })
+    Ok((
+        NativeCompilationProduct {
+            artifact,
+            owner: Arc::new(memory),
+        },
+        evidence,
+    ))
 }

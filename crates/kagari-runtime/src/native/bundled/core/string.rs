@@ -5,7 +5,7 @@ use crate::{
         assembly::authoring::PendingBinding,
         binding::{Codec, NativeBinding, NativeResult},
         bundled::{
-            Binding,
+            Binding, CompactBinding,
             core::{arrays::operations::index_argument, identity},
         },
         context::NativeCall,
@@ -43,6 +43,7 @@ struct Method {
     parameters: &'static [BuiltinType],
     output: Output,
     entry: Entry,
+    compact: fn() -> CompactBinding,
 }
 
 impl Method {
@@ -62,71 +63,84 @@ const METHODS: &[Method] = &[
         parameters: &[],
         output: Output::Bool,
         entry: is_empty,
+        compact: CompactBinding::string_is_empty,
     },
     Method {
         name: "contains",
         parameters: PATTERN,
         output: Output::Bool,
         entry: contains,
+        compact: CompactBinding::string_contains,
     },
     Method {
         name: "starts_with",
         parameters: PATTERN,
         output: Output::Bool,
         entry: starts_with,
+        compact: CompactBinding::string_starts_with,
     },
     Method {
         name: "ends_with",
         parameters: PATTERN,
         output: Output::Bool,
         entry: ends_with,
+        compact: CompactBinding::string_ends_with,
     },
     Method {
         name: "find",
         parameters: PATTERN,
         output: Output::ByteOffset,
         entry: find,
+        compact: CompactBinding::string_find,
     },
     Method {
         name: "slice",
         parameters: &[BuiltinType::U64, BuiltinType::U64],
         output: Output::String,
         entry: slice,
+        compact: CompactBinding::string_slice,
     },
     Method {
         name: "trim",
         parameters: &[],
         output: Output::String,
         entry: trim,
+        compact: CompactBinding::string_trim,
     },
     Method {
         name: "trim_start",
         parameters: &[],
         output: Output::String,
         entry: trim_start,
+        compact: CompactBinding::string_trim_start,
     },
     Method {
         name: "trim_end",
         parameters: &[],
         output: Output::String,
         entry: trim_end,
+        compact: CompactBinding::string_trim_end,
     },
     Method {
         name: "replace",
         parameters: &[BuiltinType::String, BuiltinType::String],
         output: Output::String,
         entry: replace,
+        compact: CompactBinding::string_replace,
     },
 ];
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    bindings.push(Binding::method(
-        "impl String",
-        "len",
-        PendingBinding::implementation_send(length_binding()),
-    ));
+    bindings.push(
+        Binding::method(
+            "impl String",
+            "len",
+            PendingBinding::implementation_send(length_binding()),
+        )
+        .with_compact(CompactBinding::string_length()),
+    );
     for &method in METHODS {
-        bindings.push(Binding::method(
+        let entry = Binding::method(
             "impl String",
             method.name,
             PendingBinding::implementation_with_send(move |view| {
@@ -137,16 +151,20 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
                 })?;
                 Ok(method.binding(result))
             }),
-        ));
+        );
+        bindings.push(entry.with_compact((method.compact)()));
     }
 }
 
 pub(crate) fn source_default(bindings: &mut Vec<Binding>) {
-    bindings.push(Binding::method(
-        "impl Default for String",
-        "default",
-        PendingBinding::implementation_send(default_binding()),
-    ));
+    bindings.push(
+        Binding::method(
+            "impl Default for String",
+            "default",
+            PendingBinding::implementation_send(default_binding()),
+        )
+        .with_compact(CompactBinding::string_default()),
+    );
 }
 
 fn length_binding() -> NativeBinding {

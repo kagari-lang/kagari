@@ -1,0 +1,72 @@
+//! Drive a transferred external Future as one task without a script frame.
+
+use std::sync::Arc;
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::kernel::{
+    task::{PendingFuture, PendingOutcome, Registration, ready::Ticket},
+    vm::{Fault, TypedRoot, Value, Vm},
+};
+
+use super::{Phase, SliceOutcome, TaskOutcome};
+
+pub(super) struct Endpoint {
+    registration: Option<Registration>,
+    pending: PendingFuture,
+}
+
+impl Endpoint {
+    pub(super) fn new(pending: PendingFuture) -> Self {
+        Self {
+            registration: None,
+            pending,
+        }
+    }
+
+    pub(super) fn drive(
+        mut self,
+        vm: &mut Vm,
+        cancel: &CancellationToken,
+        ticket: &Arc<Ticket>,
+    ) -> SliceOutcome {
+        if cancel.check().is_err() {
+            return SliceOutcome::Terminal(Err(Fault::Cancelled.into()));
+        }
+        if let Some(outcome) = self.pending.outcome() {
+            return SliceOutcome::Terminal(materialize(vm, cancel, outcome));
+        }
+        if self.registration.is_none() {
+            match self.pending.wait().register(ticket) {
+                Ok(registration) => self.registration = Some(registration),
+                Err(fault) => return SliceOutcome::Terminal(Err(fault.into())),
+            }
+        }
+        SliceOutcome::Parked(Phase::Endpoint(self))
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        drop(self.registration.take());
+        self.pending.retire();
+    }
+}
+
+fn materialize(vm: &mut Vm, cancel: &CancellationToken, outcome: PendingOutcome) -> TaskOutcome {
+    match outcome {
+        PendingOutcome::Unit => Ok(Value::Unit),
+        PendingOutcome::Scalar(bits) => Ok(Value::Scalar(bits)),
+        PendingOutcome::Cancelled => Err(Fault::Cancelled.into()),
+        PendingOutcome::String(text) => vm.with_execution([0, 0], cancel, |execution| {
+            let slot = execution.materialize_pending_string(&text)?;
+            // SAFETY: the new String belongs to the actor; no collection intervenes.
+            let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
+            Ok(Value::Ref(TypedRoot {
+                ty: Ty::builtin(BuiltinType::String),
+                root,
+            }))
+        }),
+    }
+}

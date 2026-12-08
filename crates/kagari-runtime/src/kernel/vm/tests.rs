@@ -9,6 +9,7 @@ mod interfaces;
 mod interpolation;
 mod mutations;
 mod native;
+mod never;
 mod numeric;
 #[cfg(not(debug_assertions))]
 mod probes;
@@ -216,7 +217,11 @@ fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
     }
     let mut vm = Vm::actor(
         Arc::new(SharedProgram::new(image)),
-        Limits { frames: 1, bytes },
+        Limits {
+            frames: 1,
+            bytes,
+            ..Limits::default()
+        },
     );
     assert!(matches!(
         vm.run_named(&helper, &[], &cancel).unwrap(),
@@ -472,6 +477,7 @@ fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
         }
     };
     let mut execution = Execution {
+        tasks: None,
         image: &image.image,
         scratch,
         heap,
@@ -512,6 +518,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         }
     };
     let mut execution = Execution {
+        tasks: None,
         image: &image.image,
         scratch: &mut scratch,
         heap: &mut heap,
@@ -535,7 +542,13 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         assert_eq!(scratch.scalars, saved_scalars);
     };
     let call = |execution: &mut Execution<'_>| {
-        execution.call(frame, FunctionRef::new(1), [3, 2], ResultSlot::Ref(1))
+        execution.call(
+            frame,
+            FunctionRef::new(1),
+            [3, 2],
+            ResultSlot::Ref(1),
+            false,
+        )
     };
     let ref_capacity = execution.scratch.refs.capacity();
     execution.scratch.fail_frame_growth = true;
@@ -633,6 +646,7 @@ fn cancellation_stops_at_entry_call_back_edge_poll_and_callee_return() {
             }
         };
         let mut execution = Execution {
+            tasks: None,
             image: &image.image,
             scratch: &mut scratch,
             heap: &mut heap,

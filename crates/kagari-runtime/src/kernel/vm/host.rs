@@ -112,6 +112,7 @@ impl Vm {
                     limits: self.limits,
                     cancel,
                     host: Some(access),
+                    tasks: self.tasks.as_deref_mut(),
                     #[cfg(test)]
                     before_instruction: None,
                 }

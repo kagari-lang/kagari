@@ -50,16 +50,17 @@ impl Lowering<'_, '_> {
             }
         }
         let signature = &import.signature;
+        let diverges = signature.result.is_never();
+        if args.len() != signature.params.len() || (diverges && dst.is_some()) {
+            return Err(self.unsupported(span, "native call signature"));
+        }
         let dst = dst.map(|dst| self.slots.value(dst));
-        if args.len() != signature.params.len()
-            || signature.result.is_never()
-            || dst.is_some_and(|slot| {
-                self.slots.ty(slot) != &SlotType::Value(signature.result.clone())
-            })
+        if dst.is_some_and(|slot| self.slots.ty(slot) != &SlotType::Value(signature.result.clone()))
         {
             return Err(self.unsupported(span, "native call signature"));
         }
-        let result = if *signature.result.kind() == TyKind::Builtin(BuiltinType::Unit) {
+        let unit = *signature.result.kind() == TyKind::Builtin(BuiltinType::Unit);
+        let result = if unit || diverges {
             ResultSlot::Unit
         } else {
             let dst = dst.expect("sealed native result destination");
@@ -87,9 +88,7 @@ impl Lowering<'_, '_> {
             },
             span,
         )?;
-        if result == ResultSlot::Unit
-            && let Some(dst) = dst
-        {
+        if unit && let Some(dst) = dst {
             self.load(dst, &Constant::Unit, span)?;
         }
         Ok(())

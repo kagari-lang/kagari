@@ -7,7 +7,7 @@ use crate::compact::{
         flow::{Effect, Window},
         require,
     },
-    word::ResultSlot,
+    word::{Opcode, ResultSlot},
 };
 use kagari_types::ty::{NominalTy, TyKind};
 
@@ -74,6 +74,7 @@ impl Checker<'_, '_> {
         bases: [u32; 2],
         result: ResultSlot,
         index: u32,
+        next: Option<Opcode>,
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
         let (call, declaration, method) = interfaces::call(
@@ -96,9 +97,10 @@ impl Checker<'_, '_> {
         }
         Ok(Effect {
             reads: [Some(read), None, None],
-            write: self.layout.result_slot(
+            write: self.layout.guarded_result_slot(
                 &signature.result,
                 result,
+                next,
                 "interface result does not match contract",
             )?,
             window: Window::Consume {

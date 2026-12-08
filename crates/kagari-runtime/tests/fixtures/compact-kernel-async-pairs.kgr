@@ -1,0 +1,47 @@
+use alloc::string::String;
+
+use core::cmp::PartialOrd;
+
+use core::future::Future;
+
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
+pub fn make_box(value: i32) -> [i32] {
+    [value]
+}
+
+pub fn read_box(values: [i32]) -> i32 {
+    values[0]
+}
+
+pub async fn left(pending: Future<i32>, effects: [i32]) -> Result<i32, String> {
+    val value = pending.await;
+    effects[0] += 1;
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err("left")
+    }
+}
+
+pub async fn right(pending: Future<String>, values: [i32], fail: bool) -> Result<[i32], String> {
+    val text = pending.await;
+    if fail {
+        Err(text)
+    } else {
+        Ok(values)
+    }
+}
+
+pub async fn other_error() -> Result<i32, i32> {
+    Err(17)
+}
+
+pub fn inspect(value: Result<(i32, [i32]), String>) -> i32 {
+    match value {
+        Ok((number, values)) => number * 100 + values[0],
+        Err(_) => -1,
+    }
+}

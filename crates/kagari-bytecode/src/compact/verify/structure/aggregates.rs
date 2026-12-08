@@ -56,11 +56,12 @@ impl Checker<'_, '_> {
                 .get(index as usize)
                 .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
             budget.work(structure.fields.len())?;
+
             require(
                 structure.fields.iter().all(|field| {
                     field
                         .visibility
-                        .allows(structure.declaration.module(), &module.identity)
+                        .allows(structure.declaration.module(), self.accessor)
                 }),
                 "struct field construction access",
             )?;
@@ -211,7 +212,7 @@ impl Checker<'_, '_> {
         require(
             field
                 .visibility
-                .allows(structure.declaration.module(), &module.identity),
+                .allows(structure.declaration.module(), self.accessor),
             if write {
                 "struct field write access"
             } else {

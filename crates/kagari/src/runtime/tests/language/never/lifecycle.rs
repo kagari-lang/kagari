@@ -2,17 +2,14 @@ use crate::{
     BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program,
     test_support::cancellation::cancel_after,
 };
-use kagari_runtime::{error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry};
+use kagari_runtime::{error::RuntimeErrorKind, module::entry::ProgramEntry};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{io, portable};
 use std::sync::{Arc, Mutex};
 
 fn output(events: Arc<Mutex<Vec<(String, &'static str)>>>) -> io::OutputBindings {
-    io::bindings(move |cx, message, suffix| {
-        let message = cx
-            .read_string(message, str::to_owned)
-            .map_err(|error| HostError::new(error.to_string()))?;
-        events.lock().unwrap().push((message, suffix));
+    io::bindings(move |message, suffix| {
+        events.lock().unwrap().push((message.to_owned(), suffix));
         Ok(())
     })
 }

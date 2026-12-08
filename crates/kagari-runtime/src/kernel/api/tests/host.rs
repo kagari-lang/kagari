@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::slice;
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -15,9 +15,12 @@ use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::kernel::{
-    api::{engine::Engine, program::BindError},
-    code::Bindings,
-    host::{HostBindings, HostFault, HostFieldBinding},
+    api::{
+        engine::registration::{HostPackage, InstallError},
+        program::BindError,
+    },
+    code::LinkError,
+    host::{HostFault, HostFieldBinding},
     vm::{Fault, Limits},
 };
 
@@ -31,26 +34,33 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(URI, SOURCE);
     let (provider, field) = player_provider(file.module_identity());
-    let declaration = &provider.host_schemas[0];
-    let draft = compile_fixture(file, Some(&provider), &cancel);
+    let (engine, player) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        let player = package.bind_type::<i32>(field.owner())?;
+        package.bind_field(&field, hp_adapter())?;
+        Ok(player)
+    })
+    .unwrap();
 
-    let mut bindings = HostBindings::default();
-    let player = bindings.install_type::<i32>(declaration.clone()).unwrap();
-    bindings
-        .bind_field(
-            &field,
-            HostFieldBinding::new(|hp: &i32| Ok(*hp))
-                .with_setter(|_: &i32, next| Ok(move |hp: &mut i32| *hp = next)),
-        )
-        .unwrap();
-    let engine = Engine::new(Bindings {
-        host: Some(Arc::new(bindings)),
-        ..Bindings::default()
-    });
+    // The same source and field carrier can verify under another reflection
+    // policy. Shape verification alone does not authorize that Host schema.
+    let mut different = provider.clone();
+    let TypeDefKind::Host(policy) = &mut different.host_schemas[0].definition.kind else {
+        unreachable!();
+    };
+    policy.reflection = HostReflectionPolicy::Hidden;
+    let draft = compile_fixture(SourceFile::new(URI, SOURCE), Some(&different), &[], &cancel);
+    assert!(matches!(
+        engine.link(stripped(draft, &cancel), &cancel),
+        Err(LinkError::HostSchema { declaration, source: HostFault::SchemaMismatch })
+            if &declaration == field.owner()
+    ));
+
+    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let initial = engine
         .link(stripped(draft.clone(), &cancel), &cancel)
         .unwrap();
     let unrelated = engine.link(stripped(draft, &cancel), &cancel).unwrap();
+    drop(engine);
     let update = initial
         .bind_scoped::<i32, (i32, i32), i32>("update", &player)
         .unwrap();
@@ -58,9 +68,12 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
         initial.bind_scoped::<u32, (i32, i32), i32>("update", &player),
         Err(BindError::Host(HostFault::WrongRustType))
     ));
-    let impostor = HostBindings::default()
-        .install_type::<i32>(declaration.clone())
-        .unwrap();
+    let (_, impostor) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        let player = package.bind_type::<i32>(field.owner())?;
+        package.bind_field(&field, hp_adapter())?;
+        Ok(player)
+    })
+    .unwrap();
     assert!(matches!(
         initial.bind_scoped::<i32, (i32, i32), i32>("update", &impostor),
         Err(BindError::Host(HostFault::RegistryMismatch))
@@ -104,6 +117,37 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
         12
     );
     assert_eq!(hp, 12);
+}
+
+#[test]
+fn package_requires_the_authorized_host_field_slots_to_be_filled() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(URI, SOURCE);
+    let (mut provider, field) = player_provider(file.module_identity());
+    assert!(matches!(
+        HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+            package.bind_type::<i32>(field.owner())?;
+            Ok(())
+        }),
+        Err(InstallError::Host { declaration, source: HostFault::MissingFieldBinding })
+            if &declaration == field.field()
+    ));
+
+    // A readable field still exists in the authorized schema, but without a
+    // binding slot registration must not turn it into an executable field.
+    provider.host_fields.clear();
+    assert!(matches!(
+        HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+            package.bind_type::<i32>(field.owner())?;
+            package.bind_field(&field, hp_adapter())
+        }),
+        Err(InstallError::Undeclared(declaration)) if &declaration == field.field()
+    ));
+}
+
+fn hp_adapter() -> HostFieldBinding<i32, i32> {
+    HostFieldBinding::new(|hp: &i32| Ok(*hp))
+        .with_setter(|_, next| Ok(move |hp: &mut i32| *hp = next))
 }
 
 fn player_provider(identity: &ModuleIdentity) -> (ExecutableModule, HostFieldRef) {

@@ -259,7 +259,7 @@ pub fn convert<'call>(
     decode(builtin_representation(conversion.target), bits).ok_or_else(fail)
 }
 
-fn decode<'call>(representation: ValueType, bits: u64) -> Option<ValueView<'call>> {
+pub(crate) fn decode<'call>(representation: ValueType, bits: u64) -> Option<ValueView<'call>> {
     let value = scalar::decode(representation, bits)?;
     ValueView::protected(value, None).ok()
 }

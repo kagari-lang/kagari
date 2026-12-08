@@ -35,12 +35,12 @@ impl GcHeap {
         let count = usize::try_from(count).map_err(|_| GcError::LayoutOverflow)?;
         match value {
             RepeatValue::Ref(slot) if count <= SMALL_REFS => {
-                poll(self, 0)?;
+                poll(self, self.upcoming_tail_bytes(count, 0)?)?;
                 // SAFETY: the input is rooted and allocation cannot collect.
                 return Ok(unsafe { self.alloc(0, &[slot; SMALL_REFS][..count], &[]) }?);
             }
             RepeatValue::Scalar(bits) if count <= SMALL_SCALARS => {
-                poll(self, 0)?;
+                poll(self, self.upcoming_tail_bytes(0, count)?)?;
                 return Ok(self.alloc_leaf(0, &[bits; SMALL_SCALARS][..count])?);
             }
             _ => {}

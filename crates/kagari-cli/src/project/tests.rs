@@ -1,7 +1,8 @@
 use crate::{
+    CliError,
     args::{ProjectAction, ProjectArgs},
     cli_engine,
-    project::{locate, run_from},
+    project::{self, locate},
 };
 use kagari::{BytecodeArtifact, program::Program};
 use std::{
@@ -11,6 +12,15 @@ use std::{
     process,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+fn run_from(
+    action: ProjectAction,
+    args: ProjectArgs,
+    jit: bool,
+    cwd: &Path,
+) -> Result<(), CliError> {
+    project::run_from(action, args, jit, cwd, None)
+}
 
 fn fixture() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -256,7 +266,7 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
         ..Default::default()
     };
     fs::write(directory.join("app/src/lib.kgr"), "mod hidden; fn broken(").unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(
         report.summary.failed, 1,
@@ -272,12 +282,12 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
         "pub fn answer() -> i32 { rules::value() }",
     )
     .unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 0);
     assert_eq!(report.summary.failed, 1);
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     fs::remove_file(directory.join("app/src/lib.kgr")).unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(report.summary.failed, 1);
     assert_eq!(report.summary.succeeded, 1);

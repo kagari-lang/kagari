@@ -1,32 +1,48 @@
 //! Optional text output backed by an explicitly supplied host sink.
 use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::{
-    host::{HostCallContext, HostError},
-    native::{assembly::authoring::PendingBinding, host},
+    host::HostError,
+    native::{
+        assembly::authoring::PendingBinding,
+        bundled::{Binding, CompactBinding},
+        host,
+    },
     value::view::ValueView,
 };
 use std::sync::Arc;
 
-/// Ordinary Kagari declarations for the optional `std::io` module.
 /// Named callbacks and Host policies for the two optional `std::io` declarations.
-pub type OutputBindings = [(&'static str, HostCallPolicy, PendingBinding); 2];
+pub type OutputBindings = [Binding; 2];
 
-/// Return the named `print` and `println` callbacks and their Host policies for the authored I/O module.
+/// Connect `print` and `println` to one host text sink.
 ///
-/// Each invocation calls `write` once with the protected String and `""` for
-/// `print` or `"\n"` for `println`. Write the message followed by the suffix;
-/// sink errors trap through the normal host-call boundary.
+/// Each invocation lends the message as `&str` once, with `""` for `print`
+/// or `"\n"` for `println`. Write the message followed by the suffix;
+/// sink errors trap through the normal Host call boundary.
 pub fn bindings(
-    write: impl for<'call> Fn(
-        &mut HostCallContext<'call>,
-        &ValueView<'call>,
-        &'static str,
-    ) -> Result<(), HostError>
-    + Send
-    + Sync
-    + 'static,
+    write: impl Fn(&str, &'static str) -> Result<(), HostError> + Send + Sync + 'static,
 ) -> OutputBindings {
     let write = Arc::new(write);
+    entries(|suffix, policy| {
+        let legacy = write.clone();
+        let compact = write.clone();
+        (
+            PendingBinding::implementation_send(host::callback(policy, move |cx, arguments| {
+                let [message] = arguments else {
+                    return Err(HostError::new("std::io output expects one String"));
+                };
+                cx.read_string(message, |text| legacy(text, suffix))
+                    .map_err(|error| HostError::new(error.to_string()))??;
+                Ok(ValueView::unit())
+            })),
+            Some(CompactBinding::host_text(move |text| compact(text, suffix))),
+        )
+    })
+}
+
+fn entries(
+    mut adapter: impl FnMut(&'static str, HostCallPolicy) -> (PendingBinding, Option<CompactBinding>),
+) -> OutputBindings {
     [("print", ""), ("println", "\n")].map(|(name, suffix)| {
         let policy = HostCallPolicy {
             passing: vec![HostPassingStyle::SharedBorrow],
@@ -37,14 +53,36 @@ pub fn bindings(
                 ..Default::default()
             },
         };
+        let (pending, compact) = adapter(suffix, policy.clone());
+        let mut binding = Binding::function(name, pending);
+        binding.host_policy = Some(policy);
+        binding.compact = compact;
+        binding
+    })
+}
+
+// Existing legacy execution tests use an effect site to trigger GC or reentry.
+// Those capabilities are not part of the installed text sink contract.
+#[cfg(test)]
+pub(crate) fn legacy_test_bindings(
+    write: impl for<'call> Fn(
+        &mut kagari_runtime::host::HostCallContext<'call>,
+        &ValueView<'call>,
+        &'static str,
+    ) -> Result<(), HostError>
+    + Send
+    + Sync
+    + 'static,
+) -> OutputBindings {
+    let write = Arc::new(write);
+    entries(|suffix, policy| {
         let write = write.clone();
-        let binding = host::callback(policy.clone(), move |context, arguments| {
-            let [message] = arguments else {
-                return Err(HostError::new("std::io output expects one String"));
-            };
-            write(context, message, suffix)?;
-            Ok(ValueView::unit())
-        });
-        (name, policy, PendingBinding::implementation_send(binding))
+        (
+            PendingBinding::implementation_send(host::callback(policy, move |cx, arguments| {
+                write(cx, &arguments[0], suffix)?;
+                Ok(ValueView::unit())
+            })),
+            None,
+        )
     })
 }

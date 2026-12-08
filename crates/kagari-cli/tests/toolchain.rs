@@ -19,7 +19,6 @@ use kagari_package::{
 use kagari_runtime::{
     error::RuntimeErrorKind,
     execution::owned::DriveResult,
-    host::HostError,
     module::entry::ProgramEntry,
     task::{CancellationCause, drive::TaskDriveResult},
     value::carriers::RootedValue,
@@ -133,13 +132,11 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
     );
     let output = Arc::new(std::sync::Mutex::new(String::new()));
     let seen = output.clone();
-    let bindings = io::bindings(move |cx, value, suffix| {
-        cx.read_string(value, |text| {
-            let mut output = seen.lock().unwrap();
-            output.push_str(text);
-            output.push_str(suffix);
-        })
-        .map_err(|error| HostError::new(error.to_string()))
+    let bindings = io::bindings(move |text, suffix| {
+        let mut output = seen.lock().unwrap();
+        output.push_str(text);
+        output.push_str(suffix);
+        Ok(())
     });
     let installation = portable::installation(Some(bindings), &Default::default()).unwrap();
     let mut runtime = installation.runtime(Default::default());

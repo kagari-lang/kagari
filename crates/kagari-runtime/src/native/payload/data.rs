@@ -4,6 +4,14 @@ use std::fmt::Debug;
 /// Data supported by direct native editing. Prefer `native_data!` for structs.
 /// Owned strings/containers and script handles require controlled setters instead.
 ///
+/// The `NativeData` derive checks each actual field, not just the outer `Copy`
+/// bound. For example, even a copyable static reference is not plain data:
+/// ```compile_fail,E0277
+/// use kagari_derive::NativeData;
+/// #[derive(Clone, Copy, Debug, NativeData)]
+/// struct Borrowed { value: &'static u32 }
+/// ```
+///
 /// # Safety
 /// Every field, recursively, must be NativeData. Implementations must contain no
 /// runtime handles, roots, script values, callable/metadata identities, references,

@@ -1,0 +1,15 @@
+use alloc::string::String;
+
+use core::result::{Result, Ok, Err};
+
+fn produce(fail: bool, label: String) -> Result<i32, String> {
+    if fail {
+        Err("original {label}")
+    } else {
+        Ok(42)
+    }
+}
+
+fn main() -> Result<i32, String> {
+    Ok(produce(true, "error")?)
+}

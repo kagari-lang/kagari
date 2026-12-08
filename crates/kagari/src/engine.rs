@@ -1,5 +1,7 @@
 //! Engine configuration and sealed registration state.
 pub mod builder;
+#[doc(hidden)]
+pub mod compact;
 
 #[cfg(feature = "source")]
 pub mod packages;
@@ -14,7 +16,7 @@ pub mod source_bindings;
 #[cfg(feature = "source")]
 mod source_providers;
 #[cfg(feature = "source")]
-use crate::engine::source_providers::SourceProviders;
+use crate::engine::source::SourceSession;
 use crate::{
     context::ExecutionContext, engine::builder::KagariEngineBuilder, error::EmbeddingError,
     runtime::Runtime,
@@ -23,12 +25,6 @@ use kagari_runtime::{
     RuntimeConfig,
     native::{binding::NativeResult, installation::NativeInstallation},
 };
-#[cfg(feature = "source")]
-use kagari_sema::db::SemanticDb;
-#[cfg(feature = "source")]
-use kagari_source::source_database::SourceDatabase;
-#[cfg(feature = "source")]
-use std::{cell::RefCell, sync::Arc};
 
 #[derive(Debug, Clone, Default)]
 pub struct EngineConfig {
@@ -40,11 +36,7 @@ pub struct KagariEngine {
     config: EngineConfig,
     installation: NativeInstallation,
     #[cfg(feature = "source")]
-    source_providers: Option<Arc<SourceProviders>>,
-    #[cfg(feature = "source")]
-    sources: RefCell<SourceDatabase>,
-    #[cfg(feature = "source")]
-    analysis: RefCell<SemanticDb>,
+    source: SourceSession,
 }
 
 impl KagariEngine {
@@ -61,22 +53,11 @@ impl KagariEngine {
     }
 
     fn from_builder(builder: KagariEngineBuilder) -> Result<Self, EmbeddingError> {
-        #[cfg(feature = "source")]
-        let sources = match &builder.source_root {
-            Some(root) => SourceDatabase::new(root)?,
-            None => SourceDatabase::default(),
-        };
-        #[cfg(feature = "source")]
-        let analysis = SemanticDb::new(sources.root())?;
         Ok(Self {
             config: builder.config,
             installation: builder.installation,
             #[cfg(feature = "source")]
-            source_providers: builder.source_providers,
-            #[cfg(feature = "source")]
-            sources: RefCell::new(sources),
-            #[cfg(feature = "source")]
-            analysis: RefCell::new(analysis),
+            source: SourceSession::new(builder.source_root.as_deref(), builder.source_providers)?,
         })
     }
 
@@ -92,21 +73,19 @@ impl KagariEngine {
     /// Native callbacks retain their original captures; create a new builder when
     /// those captures or provider declarations must differ.
     pub fn new_session(&self, config: EngineConfig) -> Self {
-        #[cfg(feature = "source")]
-        let sources =
-            SourceDatabase::new(self.sources.borrow().root()).expect("captured source root");
-        #[cfg(feature = "source")]
-        let analysis = SemanticDb::new(sources.root()).expect("captured source root");
         Self {
             config,
             installation: self.installation.clone(),
             #[cfg(feature = "source")]
-            source_providers: self.source_providers.clone(),
-            #[cfg(feature = "source")]
-            sources: RefCell::new(sources),
-            #[cfg(feature = "source")]
-            analysis: RefCell::new(analysis),
+            source: self.source.new_session(),
         }
+    }
+
+    /// The source session owned by this pre-activation SDK engine.
+    #[cfg(feature = "source")]
+    #[doc(hidden)]
+    pub fn source_session(&self) -> &SourceSession {
+        &self.source
     }
 
     /// Native contracts and callbacks that a separate source-free runtime can install.

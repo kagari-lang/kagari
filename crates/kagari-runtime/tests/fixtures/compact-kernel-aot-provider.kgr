@@ -1,0 +1,9 @@
+native fn host_answer() -> i32;
+
+pub fn delegated() -> i32 {
+    host_answer()
+}
+
+fn main() -> i32 {
+    42
+}

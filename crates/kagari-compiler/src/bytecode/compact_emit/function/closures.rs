@@ -117,7 +117,7 @@ impl<'a> Lowering<'a, '_> {
         span: Span,
     ) -> Result<(), EmitError> {
         let (params, result_ty) = self.function_value(receiver, span)?;
-        if params.len() != args.len() || result_ty.is_never() {
+        if params.len() != args.len() || (result_ty.is_never() && dst.is_some()) {
             return Err(self.unsupported(span, "closure call signature"));
         }
         let dst = dst.map(|dst| self.slots.value(dst));
@@ -127,7 +127,7 @@ impl<'a> Lowering<'a, '_> {
             return Err(self.unsupported(span, "closure result exact type"));
         }
         let unit = *result_ty.kind() == TyKind::Builtin(BuiltinType::Unit);
-        let result = match (unit, dst) {
+        let result = match (unit || result_ty.is_never(), dst) {
             (true, _) => ResultSlot::Unit,
             (false, Some(dst)) => match dst.bank {
                 SlotBank::Scalar => ResultSlot::Scalar(dst.index),

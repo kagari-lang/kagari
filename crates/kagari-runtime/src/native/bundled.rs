@@ -1,8 +1,12 @@
 //! Adapter inventory and verified image installation for bundled providers.
+pub mod collections;
 mod core;
 mod image;
 pub mod installation;
 pub mod scalars;
+
+#[doc(hidden)]
+pub use crate::kernel::bundled::{CompactBinding, CompactProviders};
 
 use self::core::{bindings as core_adapters, identity::trait_id};
 use crate::native::{
@@ -34,6 +38,7 @@ pub struct Binding {
     pub pending: PendingBinding,
     pub requirements: Option<Requirements>,
     pub host_policy: Option<HostCallPolicy>,
+    pub compact: Option<CompactBinding>,
 }
 
 impl Binding {
@@ -61,7 +66,13 @@ impl Binding {
             pending,
             requirements: None,
             host_policy: None,
+            compact: None,
         }
+    }
+
+    pub fn with_compact(mut self, compact: CompactBinding) -> Self {
+        self.compact = Some(compact);
+        self
     }
 
     pub fn with_requirements(

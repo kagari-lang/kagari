@@ -12,7 +12,11 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, trait_contract},
     updates::CallRequirement,
 };
-use kagari_mir::{program::VerifiedMirProgram, verify::VerifiedMirModule};
+use kagari_mir::{
+    instruction::{ConstructionTarget, Instruction},
+    program::VerifiedMirProgram,
+    verify::VerifiedMirModule,
+};
 use kagari_types::ty::{
     NominalTy, Ty, TyKind, inheritance::trait_closure, substitution::TypeTransformError,
 };
@@ -130,11 +134,83 @@ impl Links<'_> {
                 }
             }
         }
-        self.mir
+        let mut tables = self
+            .mir
             .modules()
             .iter()
             .zip(requests)
             .map(|(module, apps)| self.project_module_vtables(module, apps, &required, cancel))
+            .collect::<Result<Vec<_>, _>>()?;
+        let aliases = self.vtable_aliases(&tables, cancel)?;
+        for (tables, imports) in tables.iter_mut().zip(aliases) {
+            tables.extend(imports);
+        }
+        Ok(tables)
+    }
+
+    fn vtable_aliases(
+        &self,
+        tables: &[Vec<CompactVTable>],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Vec<CompactVTable>>, EmitError> {
+        let mut supplied = HashSet::new();
+        for table in tables.iter().flatten() {
+            check_cancel(cancel)?;
+            supplied.insert(&table.application);
+        }
+        self.mir
+            .modules()
+            .iter()
+            .zip(tables)
+            .map(|(module, tables)| {
+                let mut seen = HashSet::new();
+                let mut aliases = Vec::new();
+                for op in module
+                    .functions
+                    .iter()
+                    .flat_map(|body| body.blocks.iter().flat_map(|block| &block.instructions))
+                {
+                    check_cancel(cancel)?;
+                    let Instruction::MakeInterface {
+                        target:
+                            ConstructionTarget::Declared {
+                                implementation,
+                                arguments,
+                                ..
+                            },
+                        ..
+                    } = op
+                    else {
+                        continue;
+                    };
+                    if implementation.module() == &module.identity {
+                        continue;
+                    }
+                    let application = InterfaceTableApplication {
+                        key: implementation.clone(),
+                        arguments: arguments.clone(),
+                    };
+                    let application =
+                        supplied
+                            .get(&application)
+                            .ok_or(EmitError::UnsupportedMetadata(
+                                "missing supplier interface table for foreign construction",
+                            ))?;
+                    if seen.insert(*application) {
+                        check_limit(
+                            tables.len() + aliases.len() + 1,
+                            usize::from(u16::MAX),
+                            "compact vtables",
+                        )?;
+                        // Only the supplier can provide method bodies or Native imports.
+                        aliases.push(CompactVTable {
+                            application: (*application).clone(),
+                            targets: vec![],
+                        });
+                    }
+                }
+                Ok(aliases)
+            })
             .collect()
     }
 
@@ -193,14 +269,10 @@ impl Links<'_> {
             else {
                 continue;
             };
-            // A statically selected Native method may supply a checked
-            // operation without requiring a boxed dispatch table.
-            let demanded = required.contains(app)
-                || app.arguments.is_empty()
-                    && abi
-                        .methods
-                        .iter()
-                        .all(|method| method.implementation == CallableImplementation::Script);
+            // Static selection needs the authored proof and body, not a boxed
+            // dispatch table. `PartialEq::eq` can, for example, take a second
+            // exact `Self` even when the implementation is closed and all Script.
+            let demanded = required.contains(app);
             if demanded && !parents.is_empty() {
                 required_parents
                     .entry(abi.for_type.clone())

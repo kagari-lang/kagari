@@ -9,6 +9,7 @@ use crate::{
     error_trace::ErrorTrace,
     execution::roots::ExecutionRoots,
     host_scope::HostResourceScope,
+    kernel::host::DerivedFieldBinder,
     metadata::{AbiFingerprint, TypeId},
     module::ExecutableModule,
     native::conversion::{arguments::ArgumentValues, context::ConversionContext},
@@ -24,11 +25,50 @@ use kagari_exec::declarations::host::HostTypePolicy;
 use std::{
     cell::RefCell,
     collections::HashMap,
+    marker::PhantomData,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+/// Rust field adapters for a Host payload. The installer supplies the exact
+/// script declaration and checks the adapters against its authorized fields.
+/// This trait does not declare a script type or grant access to a live payload.
+///
+/// Unsupported field types must be skipped or bound with a manual adapter:
+///
+/// ```compile_fail,E0277
+/// use kagari_derive::HostType;
+/// #[derive(HostType)]
+/// struct Player {
+///     inventory: Vec<u8>,
+/// }
+/// ```
+///
+/// A field cannot be both skipped and readonly:
+///
+/// ```compile_fail
+/// use kagari_derive::HostType;
+/// #[derive(HostType)]
+/// struct Player {
+///     #[kagari(skip)]
+///     #[kagari(readonly)]
+///     hp: i32,
+/// }
+/// ```
+pub trait HostType: Sized + Send + 'static {
+    #[doc(hidden)]
+    fn host_fields() -> Vec<HostField<Self>>;
+}
+
+/// Opaque adapter descriptor used by `#[derive(HostType)]`.
+#[doc(hidden)]
+pub struct HostField<T> {
+    pub(crate) name: &'static str,
+    pub(crate) bind: Box<DerivedFieldBinder>,
+    pub(crate) payload: PhantomData<fn(T)>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HostObjectId(pub u64);

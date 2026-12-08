@@ -1,4 +1,7 @@
 //! Independent descriptor admission for the straight-line Compact scalar ABI.
+pub mod bundle;
+pub mod scalar;
+
 use crate::compact::{
     program::{PcOrigin, SlotType},
     verify::VerifiedCompactProgram,

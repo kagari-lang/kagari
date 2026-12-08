@@ -1,0 +1,23 @@
+static var marker: i32 = 0;
+
+fn stop(divisor: i32) -> ! {
+    marker = 20;
+    1 / divisor;
+    loop {}
+}
+
+fn forward(divisor: i32) -> ! {
+    stop(divisor)
+}
+
+pub fn main(fail: bool, divisor: i32) -> i32 {
+    if fail {
+        forward(divisor)
+    } else {
+        42
+    }
+}
+
+pub fn get_marker() -> i32 {
+    marker
+}

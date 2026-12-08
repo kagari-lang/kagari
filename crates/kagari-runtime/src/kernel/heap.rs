@@ -23,7 +23,7 @@ use self::{
 };
 
 pub(super) mod callables;
-pub(super) mod error_origins;
+pub(crate) mod error_origins;
 mod futures;
 pub(super) mod page;
 pub(super) mod repeat;
@@ -54,11 +54,12 @@ impl GcSlot {
 const _: () = assert!(size_of::<GcSlot>() == size_of::<usize>());
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GcError {
+pub enum GcError {
     InvalidSlot,
     InvalidIndex,
     LayoutOverflow,
     AllocationFailure,
+    LimitExceeded,
     NativeFinalizerPanicked,
 }
 
@@ -69,6 +70,7 @@ impl fmt::Display for GcError {
             Self::InvalidIndex => "managed tail index out of bounds",
             Self::LayoutOverflow => "invalid or overflowing managed allocation layout",
             Self::AllocationFailure => "managed heap allocation failed",
+            Self::LimitExceeded => "actor managed heap limit exceeded",
             Self::NativeFinalizerPanicked => "native finalizer panicked; managed heap quarantined",
         })
     }
@@ -91,6 +93,7 @@ pub(super) struct GcHeap {
     finalizers: Vec<GcPtr>,
     quarantined: bool,
     live_bytes: usize,
+    max_live_bytes: usize,
     min_threshold: usize,
     next_threshold: usize,
     #[cfg(test)]
@@ -101,6 +104,12 @@ pub(super) struct GcHeap {
 
 impl Default for GcHeap {
     fn default() -> Self {
+        Self::with_limit(usize::MAX)
+    }
+}
+
+impl GcHeap {
+    pub(super) fn with_limit(max_live_bytes: usize) -> Self {
         Self {
             callables: CallableTable::default(),
             error_origins: ErrorOrigins::default(),
@@ -114,6 +123,7 @@ impl Default for GcHeap {
             finalizers: Vec::new(),
             quarantined: false,
             live_bytes: 0,
+            max_live_bytes,
             min_threshold: MIN_THRESHOLD,
             next_threshold: MIN_THRESHOLD,
             #[cfg(test)]
@@ -122,16 +132,20 @@ impl Default for GcHeap {
             fail_object_allocation: false,
         }
     }
-}
 
-impl GcHeap {
     pub(super) fn new() -> Self {
         Self::default()
     }
 
+    pub(super) fn use_page_pool(&mut self, pool: PagePool) {
+        debug_assert_eq!(self.live_bytes, 0);
+        self.pool = Some(pool);
+    }
+
+    #[cfg(test)]
     pub(super) fn with_page_pool(pool: PagePool) -> Self {
         let mut heap = Self::new();
-        heap.pool = Some(pool);
+        heap.use_page_pool(pool);
         heap
     }
 
@@ -356,10 +370,7 @@ impl GcHeap {
         }
         let class = Classes::class_for(layout);
         let bytes = class.map_or(layout.size(), |index| SLOT_SIZES[index]);
-        let live_bytes = self
-            .live_bytes
-            .checked_add(bytes)
-            .ok_or(GcError::AllocationFailure)?;
+        let live_bytes = self.admit_bytes(bytes)?;
         let (ptr, large) = if let Some(class) = class {
             (self.classes.allocate(class, self.pool.as_ref())?, false)
         } else {
@@ -385,10 +396,7 @@ impl GcHeap {
     // dropping the still-unpublished block releases the allocation.
     fn publish_individual(&mut self, block: Block) -> Result<GcSlot, GcError> {
         self.check_quarantine()?;
-        let live_bytes = self
-            .live_bytes
-            .checked_add(block.size())
-            .ok_or(GcError::AllocationFailure)?;
+        let live_bytes = self.admit_bytes(block.size())?;
         self.individual
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)?;
@@ -396,6 +404,29 @@ impl GcHeap {
         self.individual.push(block);
         self.live_bytes = live_bytes;
         Ok(slot)
+    }
+
+    fn admit_bytes(&self, bytes: usize) -> Result<usize, GcError> {
+        self.live_bytes
+            .checked_add(bytes)
+            .filter(|&next| next <= self.max_live_bytes)
+            .ok_or(GcError::LimitExceeded)
+    }
+
+    pub(super) fn check_allocation(&self, upcoming_bytes: usize) -> Result<(), GcError> {
+        self.admit_bytes(upcoming_bytes).map(|_| ())
+    }
+
+    pub(super) fn upcoming_tail_bytes(
+        &self,
+        refs: usize,
+        scalars: usize,
+    ) -> Result<usize, GcError> {
+        if self.max_live_bytes == usize::MAX {
+            return Ok(0);
+        }
+        let layout = ObjectLayout::new(refs, scalars)?.complete();
+        Ok(Classes::class_for(layout).map_or(layout.size(), |index| SLOT_SIZES[index]))
     }
 
     /// # Safety
@@ -554,9 +585,17 @@ impl GcHeap {
         self.collection_due_for(0)
     }
 
-    /// A soft trigger; an allocation may still proceed above the threshold.
+    /// Pace ordinary safepoints independently of the hard allocation limit.
+    /// A known allocation also triggers collection if reclamation could let it fit.
     pub(super) fn collection_due_for(&self, upcoming_bytes: usize) -> bool {
-        self.quarantined || self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
+        if self.quarantined {
+            return true;
+        }
+        if upcoming_bytes > self.max_live_bytes {
+            return false;
+        }
+        self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
+            || upcoming_bytes > self.max_live_bytes - self.live_bytes
     }
 
     /// # Safety

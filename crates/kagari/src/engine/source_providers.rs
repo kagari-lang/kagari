@@ -54,6 +54,7 @@ use std::{
     sync::Arc,
 };
 
+mod compact;
 #[cfg(any(feature = "stdlib", test))]
 mod standard;
 
@@ -244,7 +245,12 @@ impl KagariEngineBuilder {
             cancel,
         )
         .map_err(runtime)?;
-        let providers = SourceProviders::new(capture, &installation, cancel)?;
+        let providers = SourceProviders::new(
+            capture,
+            installation.executable_modules().clone(),
+            false,
+            cancel,
+        )?;
         self.installation = installation;
         self.source_providers = Some(Arc::new(providers));
         Ok(())
@@ -282,6 +288,7 @@ pub(super) struct SourceProviders {
     standalone: bool,
     bundled: Option<InstalledBundle>,
     evidence: Arc<[ExecutableModule]>,
+    compact_foundation: bool,
     fingerprint: [u8; 32],
 }
 
@@ -308,7 +315,8 @@ impl ProviderSelection {
 impl SourceProviders {
     fn new(
         capture: ProviderCapture,
-        installation: &NativeInstallation,
+        evidence: Arc<[ExecutableModule]>,
+        compact_foundation: bool,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let ProviderCapture {
@@ -317,7 +325,6 @@ impl SourceProviders {
             standalone,
             bundled,
         } = capture;
-        let evidence = installation.executable_modules().clone();
         roots.extend(
             evidence
                 .iter()
@@ -350,9 +357,14 @@ impl SourceProviders {
             standalone,
             bundled,
             evidence,
+            compact_foundation,
         };
         providers.fingerprint = fingerprint(&providers, cancel)?;
         Ok(providers)
+    }
+
+    pub(super) fn uses_compact_foundation(&self) -> bool {
+        self.compact_foundation
     }
 
     pub(super) fn fingerprint(&self) -> &[u8; 32] {
@@ -468,15 +480,16 @@ impl SourceProviders {
     ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let mut matched = BTreeSet::new();
         for file in source.files().filter(|file| {
-            selected.contains(file.module_identity().package()) && !is_foundation_file(file)
+            selected.contains(file.module_identity().package())
+                && (self.compact_foundation || !is_foundation_file(file))
         }) {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let identity = file.module_identity();
             if !matched.insert(identity)
-                || self
-                    .files
-                    .get(identity)
-                    .is_none_or(|expected| expected.text() != file.text())
+                || self.files.get(identity).is_none_or(|expected| {
+                    expected.text() != file.text()
+                        || (self.compact_foundation && expected.name() != file.name())
+                })
             {
                 return Err(binding_error(BindingError::CaptureMismatch(
                     identity.clone(),
@@ -512,12 +525,20 @@ impl SourceProviders {
                 evidence.push((owner, &self.evidence[index]));
             }
         }
-        CheckedCompilation::from_program_with_provider_evidence(program, &evidence, cancel)
+        if self.compact_foundation {
+            CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
+        } else {
+            CheckedCompilation::from_program_with_provider_evidence(program, &evidence, cancel)
+        }
     }
 }
 
 fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> CompileResult<[u8; 32]> {
-    let mut hasher = Hasher::new_derive_key("kagari authored provider capture v1");
+    let mut hasher = Hasher::new_derive_key(if providers.compact_foundation {
+        "kagari compact provider capture v1"
+    } else {
+        "kagari authored provider capture v1"
+    });
     let error = |error: &dyn Debug| {
         if cancel.check().is_err() {
             EmbeddingError::Cancelled

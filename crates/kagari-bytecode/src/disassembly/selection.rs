@@ -8,7 +8,7 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule},
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use std::fmt::Write;
 
 /// Returns selected artifact-local buffer slots, preserving stored order.
@@ -81,19 +81,23 @@ fn qualified_name(module: &BytecodeModule, function: &BytecodeFunction) -> Strin
     if let Some(identity) = &function.identity
         && identity.generated.is_none()
     {
-        let view = &identity.declaration;
-        let mut name = module_name(view.module());
-        for segment in view.segments() {
-            name.push_str("::");
-            name.push_str(segment.name);
-            if segment.occurrence != 0 {
-                write!(name, "#{}", segment.occurrence).expect("writing to a String");
-            }
-        }
-        name
+        definition_name(&identity.declaration)
     } else {
         format!("{}::{}", module_name(&module.identity), function.name)
     }
+}
+
+/// Raw qualified selector, deliberately different from escaped display names.
+pub(super) fn definition_name(id: &DefinitionId) -> String {
+    let mut name = module_name(id.module());
+    for segment in id.segments() {
+        name.push_str("::");
+        name.push_str(segment.name);
+        if segment.occurrence != 0 {
+            write!(name, "#{}", segment.occurrence).expect("writing to a String");
+        }
+    }
+    name
 }
 
 /// Formats the header shared by the compact directory and full body renderer.

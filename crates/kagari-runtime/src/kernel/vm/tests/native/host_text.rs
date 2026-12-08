@@ -26,6 +26,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::{
     host::HostError,
     kernel::{
+        api::engine::registration::HostPackage,
         code::{Bindings, LinkError, StagedProgram},
         native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef},
         vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
@@ -190,10 +191,20 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
         failure(NativeLinkFault::Mismatch),
     );
 
-    let sink = |_: &str, _: &CancellationToken| panic!("link must not execute the sink");
-    let mut bindings = NativeBindings::default();
-    bindings.bind_host_text(authorized.clone(), sink).unwrap();
-    let bindings = Arc::new(bindings);
+    let provider = ExecutableModule {
+        identity: authorized.declaration.module().clone(),
+        native_declarations: vec![authorized.clone()],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let (engine, ()) = HostPackage::install(&[provider], &cancel, |package| {
+        package.bind_host_text(&authorized.declaration, |_, _| {
+            panic!("link must not execute the sink")
+        })
+    })
+    .unwrap();
+    assert!(engine.link(verify(&draft, &cancel), &cancel).is_ok());
     let mut different = policy();
     different.effects.may_mutate_host_state = false;
     for claims in [Some(different), None] {
@@ -206,16 +217,8 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
             slice::from_ref(import)
         );
         assert_eq!(
-            StagedProgram::link_with_bindings(
-                verify(&forged, &cancel),
-                Bindings {
-                    native: Some(Arc::clone(&bindings)),
-                    ..Bindings::default()
-                },
-                &cancel,
-            )
-            .unwrap_err(),
-            failure(NativeLinkFault::Mismatch),
+            engine.link(verify(&forged, &cancel), &cancel).err(),
+            Some(failure(NativeLinkFault::Mismatch)),
         );
     }
 }
@@ -236,7 +239,7 @@ fn verifier_and_installation_reject_unsupported_host_text_passing_and_effects() 
         assert!(matches!(
             VerifiedCompactProgram::new(invalid, &cancel),
             Err(VerifyError::InvalidProduct(
-                "unsupported compact Host text call policy or carrier"
+                "unsupported compact Host call policy or carrier"
             )),
         ));
         assert_eq!(
@@ -248,7 +251,7 @@ fn verifier_and_installation_reject_unsupported_host_text_passing_and_effects() 
 }
 
 #[test]
-fn compact_text_policy_does_not_lend_host_capabilities() {
+fn compact_native_call_rejects_unique_host_loan_without_mutation_effect() {
     const URI: &str = "compact-kernel-native-host-capability.kgr";
     const SOURCE: &str =
         include_str!("../../../../../tests/fixtures/compact-kernel-native-host-capability.kgr");
@@ -266,7 +269,10 @@ fn compact_text_policy_does_not_lend_host_capabilities() {
             Ty::builtin(BuiltinType::Unit),
         );
         let mut native = declaration(import, vec![param("sink", ty)], vec![]);
-        native.function.host_policy = Some(policy());
+        native.function.host_policy = Some(HostCallPolicy {
+            passing: vec![HostPassingStyle::UniqueBorrow],
+            effects: HostFunctionEffects::default(),
+        });
         ExecutableModule {
             identity,
             native_declarations: vec![native],
@@ -294,7 +300,7 @@ fn compact_text_policy_does_not_lend_host_capabilities() {
     assert!(matches!(
         VerifiedCompactProgram::new(draft, &cancel),
         Err(VerifyError::InvalidProduct(
-            "unsupported compact Host text call policy or carrier"
+            "unsupported compact Host call policy or carrier"
         )),
     ));
 }

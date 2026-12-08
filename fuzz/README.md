@@ -123,7 +123,7 @@ Run from the repository root. If `cargo fuzz` or its sanitizer is unavailable,
 run this deterministic smoke check instead:
 
 ```text
-cargo run --locked -p kagari-syntax-fuzz --example compact_seed
+cargo run --locked -p kagari-syntax-fuzz --features compact --example compact_seed
 ```
 
 The example emits the compiler's existing
@@ -135,7 +135,7 @@ not replace coverage-guided fuzzing. To also write the raw seed and its
 zero-mask structured counterpart, pass an output directory:
 
 ```text
-cargo run --locked -p kagari-syntax-fuzz --example compact_seed -- target/fuzz-seeds/compact
+cargo run --locked -p kagari-syntax-fuzz --features compact --example compact_seed -- target/fuzz-seeds/compact
 ```
 
 ### Bounded coverage-guided run
@@ -144,7 +144,7 @@ Use the nightly, C++ and sanitizer setup above. Create an empty
 `target/fuzz-corpus/compact` directory for generated inputs, then run:
 
 ```text
-cargo +nightly fuzz run compact --features fuzzing target/fuzz-corpus/compact target/fuzz-seeds/compact -- -seed=1 -runs=10000 -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048
+cargo +nightly fuzz run compact --features fuzzing,compact target/fuzz-corpus/compact target/fuzz-seeds/compact -- -seed=1 -runs=10000 -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048
 ```
 
 The harness also caps input at 64 KiB, including the recipe if present. This

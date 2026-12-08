@@ -18,8 +18,8 @@ use kagari_base::{
 use kagari_bytecode::{
     compact::{
         program::{
-            CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotType,
-            TypedConstant,
+            CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank,
+            SlotType, TypedConstant,
         },
         verify::{
             ClosureEntry, ParkKind, ParkLiveness, SelfTailCall, VerifiedCompactParts,
@@ -34,15 +34,19 @@ use kagari_bytecode::{
     instruction::ConstantOperand,
 };
 use kagari_exec::{
-    decode_limits::MAX_FUNCTIONS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
-    source::manifest::SourceDocumentAnchor, statics::StaticDescriptor,
-    updates::limits::UpdateError,
+    decode_limits::MAX_FUNCTIONS,
+    exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
+    ids::FunctionRef,
+    source::manifest::SourceDocumentAnchor,
+    statics::StaticDescriptor,
+    updates::{DemandEnvelope, limits::UpdateError},
 };
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 use thiserror::Error;
 
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
+    aot::{LinkInput, MountedAot},
     control::PreparedSwitch,
     demand::{PublicationDemands, RetainedDemands},
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
@@ -63,11 +67,13 @@ use super::{
 };
 
 pub(super) mod aggregate;
+pub(crate) mod aot;
 mod control;
 mod demand;
 mod host;
 pub(super) mod interfaces;
 mod native;
+pub(crate) mod reflection;
 mod reload;
 mod statics;
 
@@ -85,8 +91,10 @@ enum LinkedConstant {
     String(Literal),
 }
 
+/// A verified product could not be linked to an execution image.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub(super) enum LinkError {
+#[non_exhaustive]
+pub enum LinkError {
     #[error("compact linking cancelled")]
     Cancelled,
 
@@ -174,6 +182,9 @@ pub(super) enum LinkError {
         source: NativeLinkFault,
     },
 
+    #[error("cannot link native storage {0:?}: its declaration differs from the installation")]
+    NativeStorage(DefinitionId),
+
     #[error("compact lineage native slot limit exceeded")]
     NativeSlotLimit,
 
@@ -211,6 +222,10 @@ impl BodyIndex {
     /// it in the lease containing that instruction, never in active dispatch.
     pub(super) fn new(raw: u32) -> Self {
         Self(raw)
+    }
+
+    pub(super) fn index(self) -> u32 {
+        self.0
     }
 
     fn from_wire(wire: FunctionRef) -> Self {
@@ -253,6 +268,7 @@ pub(super) struct CodeLease {
     epoch: u64,
     bodies: Box<[PreparedFunc]>,
     documents: Box<[SourceDocumentAnchor]>,
+    aot: Option<Box<MountedAot>>,
 }
 
 impl CodeLease {
@@ -435,8 +451,16 @@ impl StagedProgram {
         bindings: Bindings,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
+        Self::link_input(product.into(), bindings, cancel)
+    }
+
+    pub(super) fn link_input(
+        input: LinkInput,
+        bindings: Bindings,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
         Self::link_against(
-            product,
+            input,
             None,
             HostInstallation::new(bindings.host),
             bindings.native,
@@ -455,8 +479,20 @@ impl StagedProgram {
             VerifyError::Cancelled => LinkError::Cancelled,
             error => LinkError::CandidateVerification(error),
         })?;
+        self.prepare_verified_successor(verified, cancel)
+    }
+
+    pub(super) fn retained_requirements(&self) -> (&DemandEnvelope, &[NamedDeclaration]) {
+        self.reload.demands.for_lowering()
+    }
+
+    pub(super) fn prepare_verified_successor(
+        &self,
+        verified: VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
         Self::link_against(
-            verified,
+            verified.into(),
             Some(self),
             self.image.host.clone(),
             self.reload.native_bindings.clone(),
@@ -465,13 +501,14 @@ impl StagedProgram {
     }
 
     fn link_against(
-        product: VerifiedCompactProgram,
+        input: LinkInput,
         previous: Option<&Self>,
         host: HostInstallation,
         native_bindings: Option<Arc<NativeBindings>>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
+        let (product, aot) = input.into_parts();
         let VerifiedCompactParts {
             mut program,
             decoded,
@@ -537,6 +574,7 @@ impl StagedProgram {
             previous.map(|base| &base.reload.native_slots),
             &plan,
             &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
+            &mut interface_link,
             cancel,
         )?;
         natives.require_calls(&program, &owners, &decoded, cancel)?;
@@ -608,6 +646,7 @@ impl StagedProgram {
                     epoch,
                     bodies: bodies.into_boxed_slice(),
                     documents,
+                    aot: aot.map(|pending| pending.mount(image_id)),
                 }),
                 literals,
                 active_funcs,
@@ -661,7 +700,8 @@ impl StagedProgram {
         let declaration = self
             .reload
             .facts
-            .exported_function(&self.reload.root, path)?;
+            .exports()
+            .function(&self.reload.root, path)?;
         self.bind_named(&ConcreteFunctionIdentity {
             declaration,
             arguments: Vec::new(),
@@ -824,6 +864,7 @@ pub(super) struct PreparedFunc {
     constants: Constants,
     origins: Box<[PcOrigin]>,
     debug_locals: Box<[DebugLocal]>,
+    debug_local_types: Box<[Option<Ty>]>,
     parks: Box<[ParkLiveness]>,
     host_fields: HostFields,
 }
@@ -986,6 +1027,18 @@ impl PreparedFunc {
             tail_calls.push(candidate.call_pc as u32);
         }
         let (ref_param_count, scalar_param_count) = body.param_counts();
+        let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
+        for local in &body.debug.locals {
+            poll(cancel)?;
+            let bank = match local.bank {
+                SlotBank::Ref => &body.refs,
+                SlotBank::Scalar => &body.scalars,
+            };
+            debug_local_types.push(match &bank[usize::from(local.slot)] {
+                SlotType::Value(ty) => Some(ty.clone()),
+                SlotType::Cell(_) => None,
+            });
+        }
         Ok(Self {
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
@@ -1012,6 +1065,7 @@ impl PreparedFunc {
             constants: link.linked.constants.clone(),
             origins: body.debug.origins.into_boxed_slice(),
             debug_locals: body.debug.locals.into_boxed_slice(),
+            debug_local_types: debug_local_types.into_boxed_slice(),
             parks: facts.parks,
             host_fields: host_fields.finish(),
         })
@@ -1080,6 +1134,11 @@ impl PreparedFunc {
     /// Original watch intervals in this body's unchanged word-PC space.
     pub(super) fn debug_locals(&self) -> &[DebugLocal] {
         &self.debug_locals
+    }
+
+    /// Exact value type of a verified watch record; internal cells stay opaque.
+    pub(super) fn debug_local_type(&self, index: usize) -> Option<&Ty> {
+        self.debug_local_types[index].as_ref()
     }
 
     /// Operand of a prepared scalar Host field instruction, not a wire descriptor.

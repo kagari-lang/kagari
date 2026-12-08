@@ -27,7 +27,10 @@ use kagari_exec::{
 };
 use kagari_types::{
     callable::Signature,
-    ty::{NominalTy, Ty, TyKind, substitution::TypeTransformError},
+    ty::{
+        NominalTy, Ty, TyKind, inheritance::interface_upcast_targets,
+        substitution::TypeTransformError,
+    },
 };
 
 use crate::kernel::native::binding::NativeLinkFault;
@@ -251,12 +254,12 @@ impl<'a> InterfaceLink<'a> {
             }
             slots.method_count = old.method_count;
         }
-        let mut vtables = HashMap::new();
+        let mut physical = Vec::with_capacity(module_facts.len());
         let mut traits = HashMap::new();
         let mut receivers = HashMap::new();
         for (owner, (module, abis)) in module_facts.iter().zip(vtable_abis).enumerate() {
             poll(cancel)?;
-            let mut local = Vec::with_capacity(module.vtables.len());
+            let mut local = vec![None; module.vtables.len()];
             for item in &module.contract.public_items {
                 poll(cancel)?;
                 if let PublicItem::Trait(abi) = item {
@@ -267,8 +270,11 @@ impl<'a> InterfaceLink<'a> {
                 poll(cancel)?;
                 traits.insert((&module.identity, record.abi.name.as_str()), &record.abi);
             }
-            for (table, abi) in module.vtables.iter().zip(abis) {
+            for (index, (table, abi)) in module.vtables.iter().zip(abis).enumerate() {
                 poll(cancel)?;
+                if abi.supplier.is_some() {
+                    continue;
+                }
                 let TyKind::Trait(view) = abi.interface.kind() else {
                     unreachable!("verified interface declaration");
                 };
@@ -328,9 +334,27 @@ impl<'a> InterfaceLink<'a> {
                 if slots.applications.insert(key, slot).is_some() {
                     return Err(LinkError::IncompatibleInterface { slot });
                 }
-                local.push(slot);
+                local[index] = Some(slot);
             }
-            vtables.insert(&module.identity, local.into_boxed_slice());
+            physical.push(local);
+        }
+        // A foreign operand relocates to its supplier's canonical application.
+        // Alias count and order do not participate in lineage slot allocation.
+        let mut vtables = HashMap::new();
+        for (owner, (module, abis)) in module_facts.iter().zip(vtable_abis).enumerate() {
+            poll(cancel)?;
+            let local = abis
+                .iter()
+                .enumerate()
+                .map(|(index, abi)| {
+                    poll(cancel)?;
+                    let (supplier, row) = abi
+                        .supplier
+                        .map_or((owner, index), |(module, row)| (module.index(), row));
+                    Ok(physical[supplier][row].expect("verified supplier interface table"))
+                })
+                .collect::<Result<Box<[_]>, LinkError>>()?;
+            vtables.insert(&module.identity, local);
         }
         let mut views = vec![Vec::new(); slots.views.len()];
         let applications = applications
@@ -393,11 +417,9 @@ impl<'a> InterfaceLink<'a> {
         contract: &InterfaceCallContract,
         cancel: &CancellationToken,
     ) -> Result<InterfaceCall, LinkError> {
-        let declaration = &contract.interface.declaration;
-        let abi = self.traits[&(
-            declaration.module(),
-            declaration.name().expect("verified trait identity"),
-        )];
+        let abi = self
+            .trait_abi(&contract.interface.declaration)
+            .expect("verified trait identity");
         let signature = match contract.signature(abi, cancel) {
             Err(TypeTransformError::Cancelled) => return Err(LinkError::Cancelled),
             signature => signature.expect("verified interface call signature"),
@@ -410,6 +432,78 @@ impl<'a> InterfaceLink<'a> {
             &signature.result,
         )?;
         Ok(InterfaceCall { view, slot })
+    }
+
+    fn trait_abi(&self, declaration: &DefinitionId) -> Option<&'a TraitDef> {
+        self.traits
+            .get(&(declaration.module(), declaration.name()?))
+            .copied()
+    }
+
+    pub(super) fn native_view(&mut self, interface: &NominalTy) -> Result<ViewId, LinkError> {
+        Ok(self.slots.view(interface)?.id)
+    }
+
+    pub(super) fn native_upcast(
+        &self,
+        source: &NominalTy,
+        target: &NominalTy,
+        cancel: &CancellationToken,
+    ) -> Result<bool, LinkError> {
+        let receiver = Ty::self_type(source.declaration.clone());
+        match interface_upcast_targets(source, &receiver, cancel, &|id| {
+            self.trait_abi(id).map(TraitDef::ancestry)
+        }) {
+            Ok(targets) => Ok(targets.contains(target)),
+            Err(TypeTransformError::Cancelled) => Err(LinkError::Cancelled),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Prepare a bundled no-argument interface call using the same slot and ABI
+    /// checks as a bytecode call. Names and semantic types stay on the link side.
+    pub(super) fn native_method(
+        &mut self,
+        interface: &NominalTy,
+        name: &str,
+        result: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(ViewId, InterfaceCall)>, LinkError> {
+        let Some(abi) = self.trait_abi(&interface.declaration) else {
+            return Ok(None);
+        };
+        let mut methods = abi
+            .methods
+            .iter()
+            .enumerate()
+            .filter(|(_, method)| method.signature.name == name);
+        let Some((slot, _)) = methods.next() else {
+            return Ok(None);
+        };
+        if methods.next().is_some() {
+            return Ok(None);
+        }
+        let slot = slot as u32;
+        let contract = InterfaceCallContract {
+            constructions: vec![],
+            normalizations: vec![],
+            receiver: None,
+            operations: vec![],
+            interface: interface.clone(),
+            method_slot: slot,
+            arguments: vec![],
+        };
+        match contract.signature(abi, cancel) {
+            Ok(signature)
+                if signature.has_receiver
+                    && signature.params == [Ty::interface(interface.clone())]
+                    && signature.result == *result
+                    && signature.bounds.is_empty() => {}
+            Err(TypeTransformError::Cancelled) => return Err(LinkError::Cancelled),
+            _ => return Ok(None),
+        }
+        let view = self.slots.method(interface, slot, &[], result)?;
+        Ok(Some((view, InterfaceCall { view, slot })))
     }
 
     /// Result adapters only need the reserved application IDs during Native

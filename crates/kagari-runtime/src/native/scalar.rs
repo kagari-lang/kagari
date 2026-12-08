@@ -2,6 +2,7 @@
 //! This defines converters, never language declarations or trait implementations.
 use crate::{
     error::{RuntimeError, reason::ErrorReason},
+    kernel::scalar::Scalar as BankScalar,
     native::binding::NativeResult,
     value::view::ValueView,
 };
@@ -9,7 +10,61 @@ use crate::{
 use kagari_types::scalar::BuiltinType;
 
 mod sealed {
-    pub trait Scalar {}
+    pub trait Scalar: Sized {
+        fn from_bank(bits: u64) -> Option<Self>;
+
+        fn into_bank(self) -> u64;
+    }
+}
+
+macro_rules! bank {
+    ($($rust:ty),+ $(,)?) => {$(
+        impl sealed::Scalar for $rust {
+            fn from_bank(bits: u64) -> Option<Self> {
+                <Self as BankScalar>::decode(bits)
+            }
+
+            fn into_bank(self) -> u64 {
+                <Self as BankScalar>::encode(self)
+            }
+        }
+    )+};
+}
+
+bank!(
+    (),
+    bool,
+    char,
+    i8,
+    i16,
+    i32,
+    i64,
+    u8,
+    u16,
+    u32,
+    u64,
+    f32,
+    f64
+);
+
+impl sealed::Scalar for isize {
+    fn from_bank(bits: u64) -> Option<Self> {
+        Self::try_from(bits as i64).ok()
+    }
+
+    fn into_bank(self) -> u64 {
+        self as u64
+    }
+}
+
+impl sealed::Scalar for usize {
+    fn from_bank(bits: u64) -> Option<Self> {
+        Self::try_from(bits).ok()
+    }
+
+    fn into_bank(self) -> u64 {
+        self as u64
+    }
 }
 
 /// Converts a Rust scalar to or from its declared script type.
@@ -38,8 +93,6 @@ macro_rules! integer_scalar {
         integer_scalar!($rust, $abi, $accessor, $physical, invalid);
     };
     ($rust:ty, $abi:ident, $accessor:ident, $physical:ty, $range_error:expr) => {
-        impl sealed::Scalar for $rust {}
-
         impl NativeScalar for $rust {
             fn abi_type() -> BuiltinType {
                 BuiltinType::$abi
@@ -76,8 +129,6 @@ integer_scalar!(usize, U64, as_u64, u64, || RuntimeError::host_call_failure(
 
 macro_rules! scalar {
     ($rust:ty, $abi:ident, $accessor:ident) => {
-        impl sealed::Scalar for $rust {}
-
         impl NativeScalar for $rust {
             fn abi_type() -> BuiltinType {
                 BuiltinType::$abi
@@ -101,8 +152,6 @@ scalar!(bool, Bool, as_bool);
 scalar!(char, Char, as_char);
 scalar!(f32, F32, as_f32);
 scalar!(f64, F64, as_f64);
-
-impl sealed::Scalar for () {}
 
 impl NativeScalar for () {
     fn abi_type() -> BuiltinType {

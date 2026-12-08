@@ -5,6 +5,7 @@
 //! host linkability.
 
 mod body;
+pub mod compact;
 mod descriptors;
 mod instructions;
 mod presentation;

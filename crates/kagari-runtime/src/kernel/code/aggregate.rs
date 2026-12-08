@@ -23,7 +23,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     language::binding,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 
 use crate::kernel::native::binding::NativeLinkFault;
@@ -173,6 +173,19 @@ impl AggregateContracts {
         self.0.entry(key).or_insert(contract);
     }
 
+    pub(super) fn struct_fields(&self, application: &NominalTy) -> Option<&[StructFieldLayout]> {
+        if !application.associated_types.is_empty() {
+            return None;
+        }
+        match self.0.get(&LayoutKey {
+            declaration: application.declaration.clone(),
+            arguments: application.arguments.clone(),
+        })? {
+            LayoutContract::Struct(fields) => Some(fields),
+            LayoutContract::Enum(_) => None,
+        }
+    }
+
     pub(super) fn native_option(&self, ty: &Ty) -> Result<NativeOptionLayout, NativeLinkFault> {
         let option = binding::option_declaration();
         let TyKind::Enum(nominal) = ty.kind() else {
@@ -184,27 +197,11 @@ impl AggregateContracts {
         if nominal.declaration != option || !nominal.associated_types.is_empty() {
             return Err(NativeLinkFault::Mismatch);
         }
-        let key = LayoutKey {
-            declaration: option,
-            arguments: nominal.arguments.clone(),
-        };
-        let Some(layout) = self.0.get(&key) else {
-            return Err(NativeLinkFault::Missing);
-        };
-        let LayoutContract::Enum(variants) = layout else {
+        let [first, second] = self.variants(ty)? else {
             return Err(NativeLinkFault::Mismatch);
         };
-        let [first, second] = variants.as_slice() else {
-            return Err(NativeLinkFault::Mismatch);
-        };
-        let some_id = key
-            .declaration
-            .child(DefinitionKind::Variant, "Some", 0)
-            .unwrap();
-        let none_id = key
-            .declaration
-            .child(DefinitionKind::Variant, "None", 0)
-            .unwrap();
+        let some_id = option.child(DefinitionKind::Variant, "Some", 0).unwrap();
+        let none_id = option.child(DefinitionKind::Variant, "None", 0).unwrap();
         let ((some, some_tag), (none, none_tag)) = if first.declaration == some_id {
             ((first, 0), (second, 1))
         } else {
@@ -226,6 +223,65 @@ impl AggregateContracts {
             none: none_tag,
             payload_bank: SlotBank::for_value(payload),
         })
+    }
+
+    /// A scalar success and an empty enum error payload. These adapters emit
+    /// authored error ordinals, so validate the complete order before linking.
+    pub(super) fn check_scalar_result(
+        &self,
+        ty: &Ty,
+        names: &[&str],
+    ) -> Result<(), NativeLinkFault> {
+        let TyKind::Enum(result) = ty.kind() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        let [value, error] = result.arguments.as_slice() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        if result.declaration != binding::result_declaration()
+            || !result.associated_types.is_empty()
+            || SlotBank::for_value(value) != SlotBank::Scalar
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let [ok, err] = self.variants(ty)? else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        let member = |variant: &EnumVariantLayout, name: &str, payload: &[Ty], reporting| {
+            variant.declaration.name() == Some(name)
+                && variant.payload == payload
+                && variant.reports_failure == reporting
+                && variant.shape.labels().is_none()
+        };
+        let errors = self.variants(error)?;
+        if !member(ok, "Ok", slice::from_ref(value), false)
+            || !member(err, "Err", slice::from_ref(error), true)
+            || errors.len() != names.len()
+            || !errors
+                .iter()
+                .zip(names)
+                .all(|(variant, name)| member(variant, name, &[], false))
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        Ok(())
+    }
+
+    fn variants(&self, ty: &Ty) -> Result<&[EnumVariantLayout], NativeLinkFault> {
+        let TyKind::Enum(nominal) = ty.kind() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        if !nominal.associated_types.is_empty() {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        match self.0.get(&LayoutKey {
+            declaration: nominal.declaration.clone(),
+            arguments: nominal.arguments.clone(),
+        }) {
+            Some(LayoutContract::Enum(variants)) => Ok(variants),
+            Some(_) => Err(NativeLinkFault::Mismatch),
+            None => Err(NativeLinkFault::Missing),
+        }
     }
 
     pub(super) fn check_reload(
@@ -349,6 +405,18 @@ impl TupleSites {
     }
 }
 
+/// Advance the verified dual-bank layout by one field in declaration order.
+pub(super) fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
+    let bank = SlotBank::for_value(ty);
+    let count = &mut counts[match bank {
+        SlotBank::Ref => 0,
+        SlotBank::Scalar => 1,
+    }];
+    let offset = *count;
+    *count += 1;
+    (bank, offset)
+}
+
 struct TailPlan {
     counts: [usize; 2],
     fields: Vec<(SlotBank, usize)>,
@@ -359,23 +427,13 @@ impl TailPlan {
         types: impl ExactSizeIterator<Item = &'a Ty>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut refs = 0;
-        let mut scalars = 0;
+        let mut counts = [0; 2];
         let mut fields = Vec::with_capacity(types.len());
         for ty in types {
             poll(cancel)?;
-            let bank = SlotBank::for_value(ty);
-            let count = match bank {
-                SlotBank::Ref => &mut refs,
-                SlotBank::Scalar => &mut scalars,
-            };
-            fields.push((bank, *count));
-            *count += 1;
+            fields.push(field_position(&mut counts, ty));
         }
-        Ok(Self {
-            counts: [refs, scalars],
-            fields,
-        })
+        Ok(Self { counts, fields })
     }
 
     fn field(&self, field: u32, tag: FieldTag) -> AggregateSite {

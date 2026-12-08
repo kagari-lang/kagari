@@ -1,9 +1,7 @@
 //! Shared scalar native-call ABI; each input owns its origin coordinate system.
-#[cfg(test)]
-use crate::scalar::OverflowEdge;
 use crate::{
     internal_error,
-    scalar::{LoweredValue, emit_resource_check, emit_store_result},
+    scalar::{LoweredValue, OverflowEdge, emit_resource_check, emit_store_result},
 };
 use cranelift_codegen::{
     Context,
@@ -55,7 +53,6 @@ impl ScalarEntry {
         self.overflow
     }
 
-    #[cfg(test)]
     pub(super) fn compact_overflow_at(
         &mut self,
         builder: &mut FunctionBuilder<'_>,

@@ -2273,10 +2273,48 @@ To keep the Compact runtime fast and prevent legacy-style wrapper/dispatch spraw
   with precomputed variant tags and payload bank. Source-free tests cover both
   variants, scalar and managed payloads, cancellation, GC, and missing or
   forged layout rejection. This does not change the `Option` ABI.
-- **Remaining private coverage:** run real bundled Core/Std provider adapters
-  on these contracts, including general collection and managed carriers and
-  the applicable Host call policies. Test providers and candidate generation
-  alone do not establish old-provider parity.
+- **Partial real provider coverage:** Core `String` methods link using the real
+  declaration inventory; search, copying, whitespace trimming, and replacement
+  poll without holding a mutable heap borrow. The source-free tests cover boxed
+  `find` outcomes, managed String results, and exact UTF-8 slicing faults.
+  Core arrays link `len`, `is_empty`, indexing, and `PartialEq` by element bank.
+  Equality stages each fresh element pair before reentry, does not reread
+  types, preserves nested fault locations, and never borrows either array
+  across a callback. The candidate runs a Script comparison that mutates a
+  later array slot and allocates through the GC boundary, and a nested array
+  selecting another Native comparison. Static-only Script implementations no
+  longer request boxed dispatch tables. Core integer and float methods,
+  defaults, parsing and scalar/character conversions, and Std `FloatMath` use
+  exact linked carriers without a `ValueView` conversion. Integer policies use
+  the shared width arithmetic; checked and overflowing methods keep boxed
+  `Option` and tuple results. Numeric `Result` adapters validate complete error
+  enum ordinals and reporting layout before linking and capture the originating
+  call frame for `Err`. `Sum`/`Product` prepare the two declared iterator
+  callbacks and their exact scalar `Option` layout, then stage bank slots
+  before reentry. The stripped candidate exercises reusing a cursor through
+  exhaustion, signed narrow values, parsing at the `u64` boundary, and Std's
+  odd-exponent power behavior. This also exposed a verifier false rejection:
+  inherited trait default bodies use their verified authored lexical scope for
+  field access, while operand tables remain placement-local. The stripped
+  candidate executes an authored `List<i8>` with its own storage, including
+  linked `List::len`, inherited `Iterable::iter`, and `Iterator::next` through
+  exhaustion. Native List, Set, and Map comparisons now use that checked
+  interface dispatch from one shared comparison algorithm. A stripped fixture
+  checks declared-length mismatches, ordered List traversal, and a Map that
+  needs an augmenting path, preserving key-before-value callbacks across GC.
+  All six collection Debug adapters preserve the legacy `<interface>` preview
+  without invoking the hidden receiver. Direct `List<T>` to `Debug` reboxing
+  uses the supplier's verified table and keeps the original interface receiver.
+- Structural `Option` and tuple equality use the checked memberwise path
+  instead of the unsupported non-scalar `Binary` fallback. The focused Compact
+  test covers both optimization modes, empty `Option<!>` values, and custom
+  comparison short circuiting. Direct `Never` calls have no destination and a
+  verified trap guard if they unexpectedly return; actual callee traps retain
+  their origin. Closure, interface, Native, and script `Future<!>`/`Task<!>`
+  paths use the same no-destination contract; a Native provider must match the
+  exact uninhabited Rust output. External pending `Never` completion is not
+  supported. The stale integer-range assertion fallback is gone; exact
+  arithmetic checks trap at the overflowing operation.
 
 **Local validation (Windows x64):** `cargo test -p kagari-runtime -p
 kagari-bytecode -p kagari-compiler -p kagari-mir -p kagari-codegen-cranelift
@@ -2318,32 +2356,184 @@ Full-workspace tests and the public cutover/platform matrix were not run.
   to the authored provider while retaining the full placement witness for
   publication. Independently verified products with a substituted same-signature
   callback or an unauthorized foreign declaration reusing a binding ID are
-  rejected. The public installer and real Core/Std provider migration remain.
+  rejected. Private `HostPackage`/`ModuleLinker` now seal the registration once,
+  including scoped Host fields, typed external Host handles and policy-matched
+  loans, and Managed Native storage and receiver loans. Artifacts cannot
+  register providers. `HostType` derive feeds the exact field registration
+  path, including readonly and skipped fields. Compact `NativeData` derives
+  check edge-free fields for copyable payloads; `KagariType` uses an explicit
+  package/module/declaration target. Traced and finalizable payloads use the
+  existing private registration path. The public facade switch and live
+  `scope_host` compile-fail doctest remain.
 - The private kernel facade links verified products, shares installed bindings
   and the page pool, and creates fixed-image and subscribed actors with `Copy`
   lineage-checked typed handles. Targeted tests cover closed exported paths,
   scoped Host ingress, isolated stack limits, queued-before-reload selection,
-  and readiness notification. Public registration, derive, reflection, and
-  Watchdog/OOM isolation are not closed.
+  and readiness notification. The Compact heap enforces an actor-local live
+  managed-byte quota at allocation/publication (page slot sizes or individual
+  allocation sizes; not process RSS, page-pool retention, or Rust-owned payload
+  allocations). Known-size aggregate, repeat and String paths can collect before
+  rejecting if the allocation could fit after reclamation. Not every allocation
+  has size-aware preflight. The quota is separate from GC pacing: zero quota
+  does not collect on idle polls, and reaching the quota does not by itself
+  trigger another GC on a non-allocating poll. The shared-program interpolation
+  witness rejects over-quota allocation in one actor, lets a sibling finish, and
+  permits the limited actor to retry after its ballast root is released.
+- Cross-thread task cancellation and scope drop both interrupt an active
+  non-yielding static initializer at its loop safepoint. The same actor observes
+  sticky `StaticFailed`; a second actor on the same publication computes its own
+  initializer successfully. A private Watchdog arm is now a one-shot endpoint
+  for a host timer/worker: a timed sync call or active task stops cooperatively,
+  with no cancellation of a sibling actor, queued work, or the caller's token.
+  Unarmed activations add no atomic poll. This does not time parked work or
+  preempt a blocking Rust callback; browser timer delivery and AOT timing are
+  not yet witnessed.
 - Compact creates cold Futures from named async code, open blocks and async
   closures. Owned Rust `String` completion wakes the actor from another thread
   and is converted and rooted in the actor; cancellation of one shared waiter
-  does not cancel the producer. Private paired `join` preserves input order
-  and cleans up its sibling on failure/cancellation. Script-level `Task.await`,
-  `try_join`, evaluated-Future scope APIs, and public debugger acceptance remain.
+  does not cancel the producer. Private paired `join` and `try_join` preserve
+  input order and retire only owned branches before terminal publication.
+  The latter keeps the winning `Err` payload and error origin, and rejects
+  incompatible error types before claiming either operand. The private facade
+  can create an evaluated, typed Future without queueing it; scope admission
+  separate and rejects foreign scopes and repeat claims. On the private
+  Compact path, authored `Task.await` caches and shares the exact result;
+  cancelling a waiter does not cancel the producer. Evaluated-Future `spawn`
+  and `Task.cancel` use the same actor driver. Script pair constructors remain
+  cold until admission or await, and own only their branches. Stripped artifact
+  tests cover these paths, including nested pairs and `try_join` error origins.
+  The private debugger observes exact old-body PCs on resume, steps independent
+  roots, and preserves cross-await Watch roots. Shadowed names select the
+  innermost lexical binding without exposing an unavailable inner value as the
+  outer one. The canonical library still declares the legacy Task ABI until
+  the atomic cutover; public migration and acceptance are not claimed.
 - Host reference fields admit managed `String` snapshots and same-actor durable
   Host handles, with exact schemas and pre-commit checks. Other reference
-  carriers and general manual Host call adapters remain outside that path.
+  field carriers remain outside that path. Private Native callbacks can also
+  accept durable or scoped Host handles and return a live same-actor durable
+  handle; checked shared/unique Rust loans reject conflicts and readonly writes
+  before callback entry, and unwind cleanup preserves completed writes.
+- The private facade runs the verified artifact entry in synchronous or task
+  mode without treating `main` as an export. Queued entry selection retains the
+  admitted body, and canonical `Err` remains a rooted typed value with its
+  captured origin, not a VM fault. Private reflection reads verified declaration
+  metadata, typed public script-struct fields, and actor-checked indexed reads
+  for rooted arrays and tuples and in-place writes to arrays. It does not yet
+  replace tuple reconstruction or all existing value and method reflection
+  routes.
 - `cargo test -p kagari --lib --features stdlib offline_core_to_std_candidate`
   passed. It builds and independently verifies fresh Core and Std candidates
   in memory. Std uses Core's callback-free owner projection and separately
-  sealed Std evidence. This is not execution evidence and does not read or
-  rewrite the bundled images for the handoff.
+  sealed Std evidence. The test also executes a stripped v2 artifact with real
+  Core array/String providers and the supplied `std::io` sink, asserting the
+  exact UTF-8 message and `print` / `println` suffixes. Provider authorization
+  is collected from the checked provider source, before it is used to admit the
+  caller; no application import supplies authority. The same Rust text sink
+  is adapted for the old entry point and Compact, without lending runtime
+  access. Remove the hidden `CompactProviders::run_units` probe at cutover;
+  it does not substitute for the public installation contract. The test does
+  not use the tracked legacy images for the handoff. The staged generator creates
+  both actual Compact image/map pairs, and the source-free installer validates
+  the map fingerprints, selector/declaration correspondence and shared Core
+  contracts before link. The paired-image test runs a stripped application
+  with script Task bindings and real Std providers, and rejects stale maps or
+  missing output capability. The tracked images and legacy readers are still
+  untouched; the staged task source is replaced by the canonical source at
+  cutover.
+- `engine::source::compact` composes a source-only `SourceSession` and a
+  separate Runtime `Engine` from verified Compact image owners. Core-only and
+  Std file/project/captured-memory paths work without initializing legacy
+  Core; the old public default still uses the old reader. Verified v2 export
+  is stripped by default. Explicit source attachments preserve executable
+  identity and authenticate open async blocks and closure/resume ownership.
+  `SharedProgram::prepare_update_with` captures one exact committed base,
+  lends its retained demands and implementation headers to SDK lowering, and
+  stages against that same base. A removed current specialization still serves
+  a queued old async body, which calls the new helper; fresh work sees the new
+  entry. Stale and cancelled preparations are rejected.
+- The doc-hidden `kagari_runtime::compact` facade is exercised across crate
+  boundaries: canonical Engine/Program/Runtime, combined bundled and custom
+  providers, scoped Host, typed sync/async calls, detached String completion,
+  declared-root reflection and interpreted step/Watch. Tuple replacement returns
+  a new exact typed root; array writes retain identity. It does not expose raw
+  slots. Arbitrary aggregate arguments and field write-back, Host/Native member
+  reflection, and synchronous/AOT stepping are not claimed.
+- The staged CLI and Web consume these owners without legacy fallback on the
+  Compact route. CLI build, inspect and run share one stripped file after
+  source deletion; inspection verifies all bodies before a program-global
+  `@<function-index>` filter and reports word PCs. Stripped diagnostics use
+  verified URI/byte spans when line/column is absent. Web checks `EntryTask`
+  completion before actor readiness, preserves the result/status protocol, and
+  uses a transfer budget rather than a per-instruction count. The shipped
+  defaults have not switched.
 - Compact Cranelift reports checked overflow before the operation poll, with
   the exact trapping word PC on real native execution. The compiler-free
-  metadata validator checks that PC against the verified body. The in-memory
-  Windows AOT object tests do not install or execute a compiler-free bundle;
-  the manifest, loader/runtime handoff and deployment acceptance remain.
+  metadata validator checks that PC against the verified body. Production Compact
+  object emission and production Compact JIT share the verified scalar
+  projection and lowering. The
+  compiler-free loader checks both digests, the fully verified v2 artifact,
+  entry owner/export and exact word-PC metadata before opening the DLL. Private
+  linker tests reject same-slot mounts across different images and reloads;
+  a retained lease keeps the exact body and library alive. A separate Windows
+  `aot-load`-only process executed real DLLs through the Compact VM: one
+  returned `42`, and one trapped on overflow at word PC `4`, distinct from its
+  instruction ordinal. This route does not fall back to the interpreter. The
+  dependency check excluded the compiler/frontend/Cranelift. Both verified JIT
+  and AOT mounts can now run through the normal private Compact artifact entry
+  while preserving the verifier seal and exact owner/body. An explicit native
+  request never falls back. Public SDK and CLI activation remain part of CP3.
+- **Integrated local checks (Windows x64):** `cargo test -p kagari-runtime -p
+  kagari-bytecode -p kagari-compiler -p kagari-codegen-cranelift --lib
+  --no-fail-fast -- kernel:: compact:: compact_emit` passed (223 Runtime cases;
+  the run also passed the selected verifier, compiler and Cranelift suites).
+  Five SDK image/export/AOT preflight tests passed with `stdlib,aot-load`.
+  Read-only `generate_standard_image -- --compact <staging-directory> --check`,
+  `check_features.py --boundaries-only`, structure, Rust formatting, workspace
+  Clippy (`-D warnings`), and `git diff --check` passed. These are not a switch
+  of the live bundled images. Strict-provenance Miri passed 18 directed Native
+  heap, Host, task, and Scratch tests; the authored
+  `native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap`
+  witness did not finish within 240 seconds under Miri. The same witness
+  passed in the normal Runtime suite. Do not claim an end-to-end Miri pass.
+
+**Buildable handoff — before atomic activation:**
+
+- The selected Runtime/Bytecode/Compiler/Cranelift run above was repeated
+  during this checkpoint (224 Runtime cases). After the latest source and
+  consumer changes, the four local quality gates passed, along with 8 Runtime
+  facade, 3 SDK composition, 4 staged CLI and 5 staged Web tests. The CLI
+  Windows deployment test was ignored in that run. Artifact-only Web
+  `wasm32-unknown-unknown` and feature boundary checks passed. The staged pair
+  generator's read-only `--check` passed. Regenerate pairs on a fresh machine
+  with `generate_standard_image -- --compact <staging-directory>`; ignored
+  directories are not checkpoint inputs.
+- The directed strict-provenance Miri test
+  `native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap` passed.
+  Its verified test product forces both banks to relocate, collects while the
+  outgoing reference is the sole root, traps inside reentry, then proves that
+  the outer Native resumes and caches the initialized result. Keep the separate
+  authored source witness, which passes normally but exceeds the Miri limit.
+- An isolated rehearsal switched the canonical Task source and both real
+  image/map pairs. Default CLI source, project, stripped artifact, JIT and
+  AOT routes ran, old artifacts were rejected, and default Web loaded v2
+  with and without source support. The rehearsal did **not** retire the old
+  public SDK builder; it and ordinary compiler admission still attempted to
+  decode v1 Core. CLI Compact check/lint and selected Compact fixture builders
+  have since been detached from the v1 initialization. Open legacy dependencies
+  include `KagariEngineBuilder::empty` (`authoring_catalog`/`NativeInstallation`),
+  `CheckedCompilation::from_program_with_provider_evidence`, Task execution
+  fixtures using Alloc evidence, and CLI/Web tests that still inspect v1
+  artifacts or private legacy state. Preserve their behavioral oracles when
+  migrating them; do not keep a dual reader to get the tests green.
+- Resume at the atomic change below: replace public SDK/library composition
+  and ordinary admission with the Compact owners, migrate those test harnesses,
+  then use the Compact CLI/Web routes and switch both official pairs and the
+  canonical Task source together. Remove staging selectors/source substitution;
+  verify the live defaults, not just injected pairs. Keep RE04 deletion gated
+  on that result. Browser execution of the switched defaults, the public
+  acceptance matrix and the paired cutover benchmark remain pending. The
+  previously diagnosed withdrawn collection APIs and Cranelift lifetime fixture
+  are separate legacy failures. No full-workspace test run is claimed.
 
 #### Checkpoint 3 — Atomic Workspace Cutover & Optional Optimization Gate (`kagari`, `kagari-stdlib`, `kagari-cli`, `kagari-web`, images)
 *Exit condition: all public consumers, CLI tools, Wasm web build, and bundled images execute exclusively on Compact `.kbc` v2 with zero public fallback.*

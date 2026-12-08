@@ -1,0 +1,5 @@
+pub use crate::math::answer;
+
+fn main() -> i32 {
+    6 * 7
+}

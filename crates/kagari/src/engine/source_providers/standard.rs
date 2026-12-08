@@ -4,7 +4,7 @@ use crate::{
     CompileResult, declaration_export::ModuleDecl, engine::source_bindings::NativeBindings,
     error::EmbeddingError,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_source::package::PackageEnvironment;
 use kagari_std_source::LIBRARY;
@@ -67,15 +67,7 @@ impl KagariEngineBuilder {
             }
         }
         let packages = PackageEnvironment::from_projection(scopes).map_err(source_error)?;
-        let bundle = InstalledBundle {
-            owners: bundled,
-            aliases: LIBRARY.aliases(),
-            prelude: LIBRARY
-                .offered_preludes()
-                .next()
-                .transpose()
-                .map_err(source_error)?,
-        };
+        let bundle = InstalledBundle::with_standard_defaults(bundled)?;
         let mut declarations = Vec::with_capacity(modules.len() + authored.len());
         let mut entries = Vec::with_capacity(modules.len());
         for module in modules {
@@ -98,6 +90,20 @@ impl KagariEngineBuilder {
             Some(bundle),
             cancel,
         )
+    }
+}
+
+impl InstalledBundle {
+    pub(super) fn with_standard_defaults(owners: BTreeSet<PackageId>) -> CompileResult<Self> {
+        Ok(Self {
+            owners,
+            aliases: LIBRARY.aliases(),
+            prelude: LIBRARY
+                .offered_preludes()
+                .next()
+                .transpose()
+                .map_err(source_error)?,
+        })
     }
 }
 

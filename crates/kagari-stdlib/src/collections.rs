@@ -1,12 +1,15 @@
-//! Collection comparison contracts bind the shared algorithms by semantic operation.
-pub(super) mod operations;
-use crate::collections::operations::{self as comparison, Shape};
+//! Bind the authored collection comparison and Debug contracts.
+
 use kagari_runtime::{
     error::RuntimeError,
     native::{
         assembly::authoring::{PendingBinding, SealedPreparation},
         binding::{NativeBinding, NativeResult},
-        bundled::{Binding, partial_eq_requirements},
+        bundled::{
+            Binding, CompactBinding,
+            collections::{self as comparison, Shape},
+            partial_eq_requirements,
+        },
         interfaces::Interface,
     },
 };
@@ -15,15 +18,6 @@ const COMPARISONS: [(&str, Shape, usize); 3] = [
     ("list", Shape::List, 1),
     ("set", Shape::Set, 1),
     ("map", Shape::Map, 2),
-];
-
-const DEBUG_INTERFACES: [(&str, &[&str]); 6] = [
-    ("List", &["T"]),
-    ("MutableList", &["T"]),
-    ("Set", &["T"]),
-    ("MutableSet", &["T"]),
-    ("Map", &["K", "V"]),
-    ("MutableMap", &["K", "V"]),
 ];
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
@@ -35,6 +29,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
                     comparison::binding(shape, view.declaration())
                 }),
             )
+            .with_compact(CompactBinding::collection_equality(shape))
             .with_requirements(move |signature, catalog| {
                 let parameters = &signature.generic_params;
                 if parameters.len() != arity {
@@ -51,13 +46,19 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
             }),
         );
     }
-    for (name, parameters) in DEBUG_INTERFACES {
-        let parameters = parameters.join(", ");
-        bindings.push(Binding::method(
-            format!("impl<{parameters}> Debug for {name}<{parameters}>"),
-            "debug",
-            PendingBinding::implementation_with_send(debug_binding),
-        ));
+    for (_, shape, arity) in COMPARISONS {
+        let parameters = if arity == 2 { "K, V" } else { "T" };
+        for mutable in [false, true] {
+            let name = shape.interface_name(mutable);
+            bindings.push(
+                Binding::method(
+                    format!("impl<{parameters}> Debug for {name}<{parameters}>"),
+                    "debug",
+                    PendingBinding::implementation_with_send(debug_binding),
+                )
+                .with_compact(CompactBinding::collection_debug(shape, mutable)),
+            );
+        }
     }
 }
 

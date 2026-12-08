@@ -80,6 +80,7 @@ fn run_observed(
 ) -> Result<Value, ExecutionError> {
     let mut scratch = Scratch::default();
     let value = Execution {
+        tasks: None,
         image: &image.image,
         scratch: &mut scratch,
         heap: &mut vm.heap,

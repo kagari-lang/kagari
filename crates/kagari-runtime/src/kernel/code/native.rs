@@ -1,6 +1,12 @@
 //! Cold admission and relocation for ordinary calls; runtime indexes only the current table.
 
-use std::collections::{HashMap, HashSet};
+mod collection;
+mod storage;
+
+use std::{
+    collections::{HashMap, HashSet},
+    iter,
+};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -14,7 +20,9 @@ use kagari_bytecode::{
     program::ModuleRef,
 };
 use kagari_exec::{
-    declarations::{NativeDeclaration, callable::CallableImplementation},
+    declarations::{
+        NativeDeclaration, callable::CallableImplementation, schema::future_shape_valid,
+    },
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, named::NamedContract,
     },
@@ -26,11 +34,20 @@ use kagari_exec::{
     },
     updates::NativeWitness,
 };
-use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind};
+use kagari_types::{
+    language::binding::future_declaration, range::RangeKind, scalar::BuiltinType, ty::TyKind,
+};
 
-use crate::kernel::native::binding::{
-    NativeBindings, NativeInvoker, NativeLinkFault, PreparedCallback, PreparedNativeCall,
-    PreparedNativeResult,
+use crate::kernel::{
+    native::{
+        binding::{
+            LinkedAdapter, NativeBindings, NativeInvoker, NativeLinkFault, PreparedCallback,
+            PreparedNativeCall, PreparedNativeResult, PreparedRefResult, ResultEncoding,
+            storage::ManagedStorage,
+        },
+        task::valid_task_storage,
+    },
+    task::scope::TASK_MODULE,
 };
 
 use super::{
@@ -62,11 +79,14 @@ pub(super) enum NativeAdmission {
 }
 
 #[derive(Debug)]
-pub(super) struct NativeDispatch(Box<[Option<PreparedNativeCall>]>);
+pub(super) struct NativeDispatch {
+    calls: Box<[Option<PreparedNativeCall>]>,
+    storage: ManagedStorage,
+}
 
 impl NativeDispatch {
     pub(in crate::kernel) fn get(&self, slot: u32) -> &PreparedNativeCall {
-        self.0[slot as usize]
+        self.calls[slot as usize]
             .as_ref()
             .expect("published coverage for the exact native call site")
     }
@@ -116,20 +136,23 @@ impl AdmittedNatives {
         previous: Option<&NativeSlots>,
         plan: &ReloadPlan,
         targets: &NativeTargets<'_>,
+        interfaces: &mut InterfaceLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
+        let storage = storage::link(program, bindings.map(NativeBindings::storage), cancel)?;
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
-            pending.push(targets.prepare(bindings, import, cancel)?);
+            pending.push(targets.prepare(bindings, &storage, import, interfaces, cancel)?);
         }
         reject_unavailable(&mut pending, cancel)?;
-        Self::relocate(program, pending, previous, plan, cancel)
+        Self::relocate(program, pending, storage, previous, plan, cancel)
     }
 
     fn relocate(
         program: &CompactProgram,
         pending: Vec<PendingImport>,
+        storage: ManagedStorage,
         previous: Option<&NativeSlots>,
         plan: &ReloadPlan,
         cancel: &CancellationToken,
@@ -205,7 +228,10 @@ impl AdmittedNatives {
         Ok(Self {
             imports,
             slots,
-            dispatch: NativeDispatch(dispatch.into_boxed_slice()),
+            dispatch: NativeDispatch {
+                calls: dispatch.into_boxed_slice(),
+                storage,
+            },
         })
     }
 }
@@ -244,6 +270,7 @@ pub(super) struct NativeTargets<'a> {
     exact: HashMap<&'a ConcreteFunctionIdentity, BodyIndex>,
     tables: HashMap<&'a InterfaceTableApplication, u32>,
     native: OwnerImports<'a>,
+    task_storage: bool,
 }
 
 impl<'a> NativeTargets<'a> {
@@ -257,8 +284,22 @@ impl<'a> NativeTargets<'a> {
         let mut sources = HashMap::new();
         let mut authored = HashMap::new();
         let mut tables = HashMap::new();
+        let mut task_storage = false;
+        let mut future_storage = false;
+        let future = future_declaration();
         for module in &program.modules {
             poll(cancel)?;
+            if module.identity == *TASK_MODULE {
+                task_storage = valid_task_storage(module);
+            } else if &module.identity == future.module() {
+                for item in &module.contract.public_items {
+                    poll(cancel)?;
+                    if matches!(item, PublicItem::Type(ty) if future_shape_valid(&future, ty)) {
+                        future_storage = true;
+                        break;
+                    }
+                }
+            }
             for record in &module.contract.named_declarations {
                 poll(cancel)?;
                 if let NamedContract::Function(function) = &record.contract
@@ -324,13 +365,16 @@ impl<'a> NativeTargets<'a> {
             exact,
             tables,
             native: owner_imports(imports(program), cancel)?,
+            task_storage: task_storage && future_storage,
         })
     }
 
     fn prepare(
         &self,
         bindings: Option<&NativeBindings>,
+        storage: &ManagedStorage,
         import: &NativeImport,
+        interfaces: &mut InterfaceLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<PendingImport, LinkError> {
         match FoundationNative::for_id(&import.instance.declaration) {
@@ -347,11 +391,39 @@ impl<'a> NativeTargets<'a> {
         let Some(&authored) = self.declarations.get(&import.instance.declaration) else {
             return Ok(PendingImport::unavailable(NativeLinkFault::Unsupported));
         };
-        let adapter = match NativeBindings::link(bindings, import, authored) {
-            Ok(adapter) => adapter,
-            Err(error) => return Ok(PendingImport::unavailable(error)),
-        };
-        let result = match self.prepare_result(import, adapter.boxed_option) {
+        let (invoker, encoding) =
+            match NativeBindings::link(bindings, import, authored, storage, |ty| {
+                self.aggregates.native_option(ty)
+            }) {
+                Ok(LinkedAdapter::Ready(invoker, encoding)) => (invoker, encoding),
+                Ok(LinkedAdapter::Collection(shape)) => {
+                    let Some(prepared) =
+                        collection::prepare(shape, import, interfaces, self.aggregates, cancel)?
+                    else {
+                        return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+                    };
+                    (NativeInvoker::Collection(prepared), ResultEncoding::Direct)
+                }
+                Ok(LinkedAdapter::CollectionDebug(view)) => (
+                    NativeInvoker::CollectionDebug(interfaces.native_view(view)?),
+                    ResultEncoding::Direct,
+                ),
+                Err(error) => return Ok(PendingImport::unavailable(error)),
+            };
+        if matches!(invoker, NativeInvoker::Task(_)) && !self.task_storage {
+            return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+        }
+        if !matches!(invoker, NativeInvoker::HostHandles(_))
+            && import
+                .signature
+                .params
+                .iter()
+                .chain(iter::once(&import.signature.result))
+                .any(|ty| matches!(ty.kind(), TyKind::Host(_)))
+        {
+            return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+        }
+        let result = match self.prepare_result(import, encoding) {
             Ok(result) => result,
             Err(error) => return Ok(PendingImport::unavailable(error)),
         };
@@ -364,7 +436,7 @@ impl<'a> NativeTargets<'a> {
             }
         }
         Ok(PendingImport::Ordinary(PendingCall {
-            invoker: adapter.invoker.clone(),
+            invoker,
             selected,
             result,
         }))
@@ -373,9 +445,16 @@ impl<'a> NativeTargets<'a> {
     fn prepare_result(
         &self,
         import: &NativeImport,
-        boxed_option: bool,
+        encoding: ResultEncoding,
     ) -> Result<PreparedNativeResult, NativeLinkFault> {
         let result = &import.signature.result;
+        if result.is_never() {
+            return if matches!(encoding, ResultEncoding::Never) && import.result_adapter.is_none() {
+                Ok(PreparedNativeResult::Never)
+            } else {
+                Err(NativeLinkFault::Mismatch)
+            };
+        }
         let (provider_result, vtable) = if let Some(adapter) = &import.result_adapter {
             let table = self
                 .tables
@@ -386,11 +465,29 @@ impl<'a> NativeTargets<'a> {
         } else {
             (result, None)
         };
+        if matches!(result.kind(), TyKind::Host(_)) {
+            return if matches!(encoding, ResultEncoding::Direct) && vtable.is_none() {
+                Ok(PreparedNativeResult::Host)
+            } else {
+                Err(NativeLinkFault::Mismatch)
+            };
+        }
         if SlotBank::for_value(result) == SlotBank::Ref {
-            let option = boxed_option
-                .then(|| self.aggregates.native_option(provider_result))
-                .transpose()?;
-            Ok(PreparedNativeResult::Ref { option, vtable })
+            let encoding = match encoding {
+                ResultEncoding::Direct => PreparedRefResult::Direct,
+                ResultEncoding::Never => return Err(NativeLinkFault::Mismatch),
+                ResultEncoding::Option => {
+                    PreparedRefResult::Option(self.aggregates.native_option(provider_result)?)
+                }
+                ResultEncoding::ScalarResult(variants) => {
+                    self.aggregates
+                        .check_scalar_result(provider_result, variants)?;
+                    PreparedRefResult::ScalarResult
+                }
+            };
+            Ok(PreparedNativeResult::Ref { encoding, vtable })
+        } else if !matches!(encoding, ResultEncoding::Direct) {
+            Err(NativeLinkFault::Mismatch)
         } else if matches!(result.kind(), TyKind::Builtin(BuiltinType::Unit)) {
             Ok(PreparedNativeResult::Unit)
         } else {
@@ -705,6 +802,7 @@ mod tests {
             exact: Default::default(),
             tables: Default::default(),
             native: owner_imports([(&importer, &target)].into_iter(), &cancel).unwrap(),
+            task_storage: false,
         };
         assert!(matches!(
             targets.callback(&selected),

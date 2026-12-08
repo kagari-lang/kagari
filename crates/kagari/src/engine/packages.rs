@@ -1,6 +1,10 @@
 //! Immutable build-input snapshots and selected-root invalidation, without publication.
 
-use crate::{CompileResult, engine::KagariEngine, error::EmbeddingError};
+use crate::{
+    CompileResult,
+    engine::{KagariEngine, source::SourceSession},
+    error::EmbeddingError,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{identity::PackageFamily, project::ProjectInputs, snapshot::ProgramInputs};
 use kagari_sema::analysis::inputs::AnalysisInputs;
@@ -20,14 +24,14 @@ pub struct PackageBuildInput {
 
 impl PackageBuildInput {
     pub(super) fn capture(
-        engine: &KagariEngine,
+        session: &SourceSession,
         source: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         Ok(Self {
-            fingerprint: engine.package_fingerprint(source, cancel)?,
+            fingerprint: session.package_fingerprint(source, cancel)?,
             source: source.clone(),
-            environment: engine.analysis.borrow().inputs(),
+            environment: session.analysis_inputs(),
         })
     }
 
@@ -86,7 +90,7 @@ impl PackageBuildSet {
     ) -> CompileResult<Self> {
         let mut programs = BTreeMap::new();
         for source in project.programs().values() {
-            let input = PackageBuildInput::capture(engine, source, cancel)?;
+            let input = PackageBuildInput::capture(engine.source_session(), source, cancel)?;
             if programs
                 .insert(source.root().family.clone(), input)
                 .is_some()

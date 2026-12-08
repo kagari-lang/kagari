@@ -11,12 +11,12 @@ use crate::{
     value::view::ValueView,
 };
 use crate::{
-    native::bundled::Binding,
     native::bundled::core::identity,
     native::bundled::core::{
         enumerations::value::{self as enums, EnumSymbols},
         numeric::scalar_name,
     },
+    native::bundled::{Binding, CompactBinding},
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_exec::numeric_exec::method::IntegerMethodContract;
@@ -60,13 +60,16 @@ pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
             let Some(contract) = IntegerMethodContract::new(operation, receiver) else {
                 continue;
             };
-            bindings.push(Binding::method(
-                header.clone(),
-                name,
-                PendingBinding::implementation_with_send(move |view| {
-                    binding(view, operation, contract)
-                }),
-            ));
+            bindings.push(
+                Binding::method(
+                    header.clone(),
+                    name,
+                    PendingBinding::implementation_with_send(move |view| {
+                        binding(view, operation, contract)
+                    }),
+                )
+                .with_compact(CompactBinding::integer(contract, operation)),
+            );
         }
     }
 }

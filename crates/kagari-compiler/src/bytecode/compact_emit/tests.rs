@@ -9,6 +9,7 @@ mod arrays;
 mod async_resume;
 mod branches;
 mod closures;
+mod equality;
 mod field_writes;
 mod host;
 mod interfaces;

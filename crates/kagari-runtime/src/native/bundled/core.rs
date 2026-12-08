@@ -11,7 +11,7 @@ use crate::{
     native::{
         assembly::authoring::PendingBinding,
         binding::{Codec, NativeBinding, NativeResult},
-        bundled::Binding,
+        bundled::{Binding, CompactBinding},
         context::NativeCall,
     },
     value::view::ValueView,
@@ -53,10 +53,13 @@ fn string_bindings(bindings: &mut Vec<Binding>) {
 }
 
 fn task_bindings(bindings: &mut Vec<Binding>) {
-    bindings.extend([
-        Binding::function("join", tasks::join_binding(false)),
-        Binding::function("try_join", tasks::join_binding(true)),
-        Binding::method("impl TaskScope", "spawn", tasks::spawn_binding()),
-        Binding::method("impl<T> Task<T>", "cancel", tasks::cancel_binding()),
-    ]);
+    bindings.extend(
+        [
+            Binding::function("join", tasks::join_binding(false)),
+            Binding::function("try_join", tasks::join_binding(true)),
+            Binding::method("impl TaskScope", "spawn", tasks::spawn_binding()),
+            Binding::method("impl<T> Task<T>", "cancel", tasks::cancel_binding()),
+        ]
+        .map(|binding| binding.with_compact(CompactBinding::task())),
+    );
 }

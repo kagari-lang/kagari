@@ -1,3 +1,9 @@
+mod debug_shadowing;
+mod debugger;
+mod never;
+mod pairs;
+mod tasks;
+
 use std::{
     sync::{Arc, mpsc},
     task::{Wake, Waker},
@@ -32,8 +38,11 @@ use crate::kernel::{
     code::{NamedEntry, StagedProgram},
     vm::{
         Argument, Execution, Fault, FaultOrigin, Limits, RunOutcome, TypedRoot, Value, Vm,
-        driver::{DriveStatus, TaskHandle, join::ColdJoin},
-        parking::{ParkedChain, WatchValue},
+        driver::{
+            DriveStatus, TaskHandle,
+            join::{ColdJoin, JoinValue},
+        },
+        parking::ParkedChain,
         publication::SharedProgram,
         scratch::Scratch,
     },
@@ -163,9 +172,13 @@ fn nested_await_releases_dead_caller_refs_and_caches_the_exact_callee_result() {
     drop((dead, kept, watched, holder, pending, future));
     assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
     assert!(task.outcome().is_none());
-    let WatchValue::Ref(watch) = vm.watch_parked(&task, 1, "watched").unwrap() else {
-        panic!("the outer frame must expose its debug-only parameter");
-    };
+    let watch = vm
+        .watch_parked(&task, 1, "watched")
+        .unwrap()
+        .root()
+        .expect("the outer frame must expose its debug-only parameter")
+        .root()
+        .clone();
     assert_eq!(vm.heap.root_slot(&watch).unwrap(), watch_slot);
     drop(watch);
     // `outer` removed both boxes from the holder. Only the live callee input
@@ -281,9 +294,10 @@ fn async_resume_keeps_script_refs_across_await_and_bounded_loop() {
         assert!(completion.complete(Value::Scalar(3)).unwrap());
         // Dispatch and the first taken loop edge. No call precedes that edge.
         assert_eq!(vm.drive_bounded(2).unwrap(), DriveStatus::Runnable);
-        let WatchValue::Scalar(1) = vm.watch_parked(&task, 0, "index").unwrap() else {
-            panic!("the first back edge must commit exactly one increment");
-        };
+        assert_eq!(
+            vm.watch_parked(&task, 0, "index").unwrap().scalar::<i32>(),
+            Some(1)
+        );
         // SAFETY: the yielded task registers its live roots; Scratch is idle.
         unsafe { vm.heap.collect(&[]) }.unwrap();
         assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
@@ -398,6 +412,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let mut original = Scratch::default();
     let mut fresh = Scratch::default();
     let mut execution = Execution {
+        tasks: None,
         image: &vm.active,
         scratch: &mut original,
         heap: &mut vm.heap,
@@ -643,7 +658,9 @@ fn joined_branches_wait_independently_and_keep_results_in_input_order() {
     drop(joined);
     // SAFETY: only the cached pair owns the published results now.
     unsafe { vm.heap.collect(&[]) }.unwrap();
-    let results = cached.as_ref().as_ref().unwrap();
+    let JoinValue::Pair(results) = cached.as_ref().as_ref().unwrap() else {
+        panic!("plain join returns both branch values");
+    };
     for (result, expected) in results.iter().zip(["left", "right"]) {
         let Value::Ref(result) = result else {
             panic!("expected an owned String")
@@ -953,6 +970,7 @@ fn compile_draft(
                             module.segment(0),
                             Some(
                                 "future"
+                                    | "task"
                                     | "cmp"
                                     | "option"
                                     | "default"
