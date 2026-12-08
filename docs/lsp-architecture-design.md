@@ -171,8 +171,10 @@ zero effect on `MainLoop` or semantic modules:
   `MainLoop`, single session per run). Supports port `0` for test harnesses and
   CLion/LLDB attach debugging.
 - **TCP Connect (`--connect 127.0.0.1:<port>` or `--socket <port>`):**
-  `Connection::connect(addr)`. Connects to an editor-owned local TCP listener
-  (matching `vscode-languageclient` socket conventions).
+  Connects to an editor-owned local TCP listener (matching
+  `vscode-languageclient` socket conventions). `LSP01` uses the same owned bridge
+  as listen: `lsp-server` 0.10.0 does not expose a way to interrupt its TCP reader
+  during teardown, and its TCP I/O errors can panic instead of returning a failure.
 - **Security rule:** Reject any non-loopback `SocketAddr` (including `0.0.0.0`
   and `::`) before binding or connecting.
 - **Observability (`--trace <stderr|path>`):** Lightweight structured line
@@ -216,8 +218,12 @@ zero effect on `MainLoop` or semantic modules:
          `root` to `InFlight(id2)`), Main Loop **discards the superseded delta
          or error**—zero files registered, zero bindings mutated (any requests
          that waited on `(root, id1)` were already closed on the transition).
-       - If `result` is `Ok(delta)` for `root`'s active `InFlight(id)`, Main
-         Loop atomically registers new base files in `SourceDatabase`
+       - If `result` is `Ok(delta)` for `root`'s active `InFlight(id)`, first
+         check the frozen overlays and whether a sibling root accepted conflicting
+         disk bases after the scan began. Track base changes independently of
+         effective overlay revisions; retry the whole scan on conflict rather than
+         mixing old graph bindings and new bytes. For a valid delta, Main Loop
+         atomically registers new base files in `SourceDatabase`
          (preserving active overlays!), updates the authoritative graph, marks
          `root` as `Committed(id)`, resolves `PendingRequest.required_contexts`
          for requests bound to `(root, id)`, captures an immutable consistent

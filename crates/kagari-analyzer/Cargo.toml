@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 kagari-core-source.workspace = true
+kagari-format.workspace = true
 kagari-std-source.workspace = true
 kagari-hir.workspace = true
 kagari-sema.workspace = true
@@ -14,6 +15,7 @@ kagari-syntax.workspace = true
 kagari-types.workspace = true
 kagari-source.workspace = true
 kagari-package.workspace = true
+crossbeam-channel = "0.5"
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
 serde.workspace = true

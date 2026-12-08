@@ -1,9 +1,9 @@
 # Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
 
-**Status:** Proposed execution plan (complete LSP 3.17 feature scope; currently
-deferred in [implementation-roadmap.md](implementation-roadmap.md) until
-explicitly activated; Slice 1.2 contracts closed and safe to run on an isolated
-`git worktree` once activated).
+**Status:** Active. `LSP01` is implemented; `LSP02` is the next phase.
+See the [phase ledger](#6-progress--carried-errors-ledger) for local evidence and
+limits and the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+for editor/CI scope.
 **Design authority:** [lsp-architecture-design.md](lsp-architecture-design.md).
 **Current baseline:** [architecture.md](architecture.md#language-server-foundation).
 **Testing rules:** [testing.md](testing.md) and [AGENTS.md](../AGENTS.md).
@@ -112,7 +112,10 @@ without launching VS Code.
      and bridges it onto `Connection::memory()`'s channel pair via two I/O
      threads using `lsp_server::Message::read` and `Message::write` (zero extra
      deps, single clean LSP session to `shutdown`/`exit`).
-   - `TcpConnect(addr)` → `Connection::connect(addr)`.
+   - `TcpConnect(addr)` → connect a `TcpStream` and use the same owned bridge.
+     The locked dependency does not expose cancellation of its TCP reader and
+     may panic on I/O errors; one bridge gives both modes the same EOF, failure,
+     and shutdown behavior.
    - Add `TraceSink` writing structured single-line request/lane telemetry
      (`method`, `generation`, `elapsed_ms`, `cache`, `status`) to `stderr` or
      the requested log file (never `stdout`).
@@ -122,7 +125,7 @@ without launching VS Code.
 #### Slice 1.2 — Core Concurrency Vertical Slice: `TextState`, `SemanticCoordinator`, `MainLoop`, `DiagnosticStore`, `TestLspClient` & `didChange → definition + diagnostics`
 *Prove the hardest architectural invariants on the minimal existing feature surface (`didChange → definition + diagnostics`) before fanning out new handlers in Slice 1.3.*
 
-Owned files: `crates/kagari-analyzer/src/{main_loop.rs,coordinator.rs,state.rs,scheduler.rs,diagnostics.rs,handlers.rs,handlers/lifecycle.rs,handlers/workspace.rs,handlers/sync.rs,handlers/navigation.rs,watch.rs}` (retiring monolithic `server.rs`, `session.rs`, `documents.rs`, `language.rs`).
+Owners: `crates/kagari-analyzer/src/{main_loop.rs,coordinator.rs,state.rs,scheduler.rs,diagnostics.rs,handlers.rs,watch.rs}` and their child modules. `workspace/discovery.rs` owns detached discovery and projection; `language.rs` maps source/query results to UTF-16 protocol positions. The old `server.rs`, `session.rs`, and `documents.rs` are removed.
 1. Implement `TextState` (Main Loop — **sole writer** of `SourceDatabase` and
    authoritative `LocalGraph`, tracking per-root `RootDiscoveryState::{Committed,
    InFlight, Failed}` by per-root `DiscoveryId`; transitioning `root` from
@@ -840,8 +843,73 @@ Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crat
 
 | Phase | Status | Summary / Validation | Carried Errors / Follow-Ups |
 | :--- | :--- | :--- | :--- |
-| `LSP01` | Pending | Transport (`stdio`/loopback TCP/`--trace`), `TextState` + `SemanticCoordinator` + `MainLoop`, multi-root `WorldSnapshot`, `ServerConfig`, `RunId`-validated `DiagnosticStore`, `TestLspClient`, Slice 1.2 gate (`didChange → definition + diagnostics`), then core handlers (`typeDefinition`, `documentHighlight`, `hover`, `signatureHelp`, `completion`+`resolve`, `documentSymbol`, `foldingRange`, `selectionRange`, `formatting`) | — |
+| `LSP01` | Implemented; local gates passed | Transport, versioned multi-root analysis and diagnostics, `TestLspClient`, core semantic and syntax handlers | Full-text sync, root rediscovery and projected-input cost carry to `LSP02`; broader editor/platform CI and `LSP05` editor launch remain pending. |
 | `LSP02` | Pending | Incremental UTF-16 sync, `DiskProject` projected `Arc` reuse + LRU `SourceCache`, narrowed Body-only Firewall (with cold-DB equivalence oracle), `kagari-lint::lint_files`, `kagari-format::format_range` (`rangeFormatting`) | — |
 | `LSP03` | Pending | `LexicalIndex`, two-stage `references`/`implementation`/`rename`/`workspace/symbol`/`willRenameFiles`, `codeAction`+`resolve` (auto-import, trait stubs, lint fixes, organize imports), Lane 3 whole-workspace/external check | — |
 | `LSP04` | Pending | `semanticTokens` (`full`/`delta`/`range`), ranged `inlayHint`, `callHierarchy`, `typeHierarchy`, lazy `codeLens`+`resolve` | — |
 | `LSP05` | Pending | VS Code / Zed client integration, L4 smoke suite, 100k–300k LOC synthetic benchmarks & doc graduation | — |
+
+### LSP01 implementation evidence
+
+- `TextState` owns physical IDs, revisions, and client versions. Off-loop disk
+  discovery commits through the active root discovery ID and optimistic overlay/base
+  checks. For example, if two roots import one disk file, a later-arriving scan
+  cannot restore an older base through an otherwise valid ID; retry the complete
+  scan, including its graph. Requests pin already-known context versions and the
+  discovery IDs of involved roots independently, so waiting on one root does not
+  admit a newer view from another.
+- Main publishes an immutable `WorldSnapshot` of captured physical sources and
+  ready views. Interactive workers only retain the file and owning views they
+  actually use. Context versions are monotonic IDs assigned against structural
+  equality of revisions, bindings, and `PackageEnvironment`, rather than a digest;
+  `LSP01` uses unchanged default Sema inputs. The coordinator owns bounded Sema
+  reuse. Lane 2 prepares diagnostics once per context batch and emits stamped file
+  results. Lint and whole-workspace/external sources are added with their producers
+  in `LSP02` / `LSP03`, not as inactive variants.
+- The in-memory gate covers stale UTF-16 coordinates while the coordinator is
+  blocked, stale graph results and failures, sibling-root races, root isolation,
+  context reuse, recovery, cancellation, both shared diagnostic arrival orders,
+  stale-first diagnostic rejection, and independent syntax dispatch. Real process
+  tests cover framing, loopback directions and trace, including taking the listen
+  port from stderr before a hover round-trip. Local checks sampled these boundaries:
+  `cargo test --locked -p kagari-analyzer --bin kagari-analyzer --test stdio --no-fail-fast`,
+  analyzer library tests filtered to `ide::` and `workspace::`, `kagari-source`
+  library tests filtered to `source_database::`, and SDK library tests filtered to
+  `registration_sources`. `kg fmt --check` passed on 27 ordinary LSP fixtures
+  after extracting test-only caret markers; four incomplete/unformatted witnesses
+  retain their authored bytes. Structure, workspace fmt and Clippy, and diff
+  checks passed. Full-workspace tests, full editor-host or cross-platform
+  matrices, and the large-workspace benchmark phase did not run locally.
+
+#### Early local definition latency
+
+On Windows 11 Pro 26H2 (build 26300), Intel i9-12900K (16 cores/24 logical CPUs),
+64 GiB RAM, Balanced power, no affinity or machine isolation: Rust/Cargo 1.100.0
+(`x86_64-pc-windows-msvc`), default features and Cargo parallelism, warmed `release`
+artifacts, 8 interactive workers, 1 diagnostics worker, 1 coordinator. Build with
+`cargo build --locked --release -p kagari-analyzer --bin kagari-analyzer`; exclude
+compile/startup time. Drive stdio with tracing off and `--debounce-ms 0`, opening
+27 generated overlays (8,654 LOC / 225,045 UTF-8 bytes; cross-module imports,
+structs, generic traits, enums and matches). Disk files supply module topology
+and placeholders. Wait for initial diagnostics, warm and check exact URI/range
+responses at 96 sites twice, then time one outstanding request per site in
+rotation using client wall-clock time. No samples were removed.
+
+| Scenario | Samples (run / repeat) | RTT p95 (run / repeat) |
+| --- | ---: | ---: |
+| Warm and quiet | 288 / 288 | 0.415 / 0.566 ms |
+| Warm, identical-text `didChange` replaying diagnostics | 288 / 288 | 0.464 / 0.631 ms |
+| First navigation after editing an unresolved name in a sibling module of the same package | 288 / 96 | 63.596 / 71.753 ms |
+
+Windows `QueryThreadCycleTime` for `kagari-diagnostics-0` increased between
+request flush and response body read in 576/576 replay and 384/384 real-edit
+requests, and in 0/576 quiet requests. This establishes activity within the
+client RTT, not simultaneous handler execution or the causal cost of diagnostics.
+The real-edit sample starts the request after observing worker activity; it does
+not include the edit-to-request wait. It varied across runs and is not a warm
+latency target or a result for 300k LOC. Root discovery still rescans the selected
+root, and Main still assembles committed context projections before testing exact
+input equality (even when the ready view can be reused). A true edit can wait for
+discovery and semantic preparation; reusing a ready view during diagnostics does
+not measure those costs. Measure/invalidate these boundaries in `LSP02` before
+claiming a large-workspace win. Full editor integration remains `LSP05`.

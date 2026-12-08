@@ -1,0 +1,11 @@
+pub struct Boxed<T> {
+    pub val value: T,
+}
+
+pub host struct Handle;
+
+pub enum Mode {
+    Ready,
+}
+
+pub trait View {}

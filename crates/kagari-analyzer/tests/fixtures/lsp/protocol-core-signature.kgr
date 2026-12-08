@@ -1,0 +1,10 @@
+fn pick(first: i32, second: i32) -> i32 {
+    first
+}
+
+fn sum(left: i32, right: i32) -> i32 {
+    left + right
+}
+
+fn call() -> i32 {
+    pick($0sum(1, 2), $1

@@ -1,6 +1,6 @@
 //! Exact package nodes own semantic bindings, not editable copies of their files.
 
-use super::{display_error, path_text};
+use super::project::{display_error, path_text};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
@@ -15,40 +15,62 @@ use kagari_package::{
 };
 use kagari_source::{
     identity::FileId,
-    source_database::{CapturedSource, SourceDatabase, SourceLayer, SourceSnapshot},
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer, normalize_source_name},
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 pub(super) struct LocalGraph {
-    volume: PathBuf,
-    input: FilesystemSources,
-    pub(super) nodes: BTreeMap<PackageSelection, Node>,
-    pub(super) owners: BTreeMap<FileId, Vec<PackageSelection>>,
+    pub(super) volume: PathBuf,
+    pub(super) input: FilesystemSources,
+    pub(super) packages: PackageGraph<FileId>,
 }
 
-pub(super) struct Node {
+pub(super) struct PackageGraph<K> {
+    pub(super) nodes: BTreeMap<PackageSelection, Node<K>>,
+    pub(super) owners: BTreeMap<K, Vec<PackageSelection>>,
+}
+
+pub(super) struct Node<K> {
     root: String,
     logical_count: usize,
-    pub(super) files: BTreeMap<FileId, ModuleIdentity>,
+    pub(super) files: BTreeMap<K, ModuleIdentity>,
     pub(super) local: BTreeMap<String, PackageSelection>,
     pub(super) exported: BTreeMap<String, PackageId>,
 }
 
 /// Reads open editor overlays first, falling back to the approved disk root for closed files.
-struct EffectiveSources<'a> {
-    disk: &'a FilesystemSources,
-    volume: &'a Path,
-    sources: &'a SourceDatabase,
-    snapshot: &'a SourceSnapshot,
-    buffers: &'a BTreeSet<String>,
+pub(super) struct EffectiveSources<'a> {
+    pub(super) disk: &'a FilesystemSources,
+    pub(super) volume: &'a Path,
+    pub(super) overlays: &'a BTreeMap<String, Arc<SourceFile>>,
+    pub(super) read_error: RefCell<Option<PackageError>>,
 }
 
 impl SourceInput for EffectiveSources<'_> {
     fn read(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SourceText>, PackageError> {
+        let result = self.read_effective(path, max_bytes, cancel);
+        if let Err(error) = &result {
+            self.read_error
+                .borrow_mut()
+                .get_or_insert_with(|| error.clone());
+        }
+        result
+    }
+}
+
+impl EffectiveSources<'_> {
+    fn read_effective(
         &self,
         path: &str,
         max_bytes: usize,
@@ -61,18 +83,12 @@ impl SourceInput for EffectiveSources<'_> {
             range: None,
             message: "source path is not UTF-8".into(),
         })?;
-        let name = self
-            .sources
-            .source_name(text_path)
-            .map_err(|error| PackageError::Input {
-                origin: path.into(),
-                range: None,
-                message: error.to_string(),
-            })?;
-        if self.buffers.contains(&name)
-            && let Some(id) = self.sources.file_id(&name)
-            && let Some(file) = self.snapshot.file(id)
-        {
+        let name = normalize_source_name(text_path).map_err(|error| PackageError::Input {
+            origin: path.into(),
+            range: None,
+            message: error.to_string(),
+        })?;
+        if let Some(file) = self.overlays.get(&name) {
             let text = file.text();
             if text.len() > max_bytes {
                 return Err(PackageError::Input {
@@ -91,6 +107,11 @@ impl SourceInput for EffectiveSources<'_> {
     }
 }
 
+struct CapturedText {
+    name: String,
+    text: Arc<str>,
+}
+
 /// Acquisition data shared by all selections whose manifests specify the same root.
 struct PhysicalTree {
     modules: BTreeMap<String, Vec<String>>,
@@ -102,8 +123,7 @@ impl PhysicalTree {
         input: &impl SourceInput,
         root: &str,
         volume: &Path,
-        sources: &SourceDatabase,
-        documents: &mut BTreeMap<String, CapturedSource>,
+        documents: &mut BTreeMap<String, CapturedText>,
         limits: &mut ModuleLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, String> {
@@ -114,8 +134,7 @@ impl PhysicalTree {
             let Some(file) = discovery.files().get(&module.file) else {
                 continue;
             };
-            let name = sources
-                .source_name(path_text(&volume.join(&module.file))?)
+            let name = normalize_source_name(path_text(&volume.join(&module.file))?)
                 .map_err(display_error)?;
             if modules.insert(name.clone(), path.clone()).is_some() {
                 return Err(format!(
@@ -125,15 +144,13 @@ impl PhysicalTree {
             match documents.entry(file.key.clone()) {
                 Entry::Vacant(entry) => {
                     limits.max_total_bytes = limits.max_total_bytes.saturating_sub(file.text.len());
-                    entry.insert(CapturedSource {
-                        key: name.clone(),
-                        module: ModuleIdentity::single_file(&name),
-                        display_name: name,
-                        text: file.text.to_string(),
+                    entry.insert(CapturedText {
+                        name,
+                        text: file.text.clone(),
                     });
                 }
                 Entry::Occupied(entry)
-                    if entry.get().key != name || entry.get().text != file.text.as_ref() =>
+                    if entry.get().name != name || entry.get().text != file.text =>
                 {
                     return Err(format!(
                         "{name}: inconsistent physical source path or contents during capture"
@@ -143,9 +160,7 @@ impl PhysicalTree {
             }
         }
         // Reserve the root even when its first text arrives via an unsaved buffer.
-        let name = sources
-            .source_name(path_text(&volume.join(root))?)
-            .map_err(display_error)?;
+        let name = normalize_source_name(path_text(&volume.join(root))?).map_err(display_error)?;
         modules.entry(name).or_default();
         for error in discovery.errors() {
             eprintln!("kagari-analyzer: {error}");
@@ -157,25 +172,23 @@ impl PhysicalTree {
     }
 }
 
-impl LocalGraph {
-    pub(super) fn capture(
+impl PackageGraph<String> {
+    pub(super) fn discover(
         packages: BTreeMap<PackageSelection, ResolvedPackage>,
-        input: FilesystemSources,
-        volume: PathBuf,
-        sources: &mut SourceDatabase,
+        input: &impl SourceInput,
+        volume: &Path,
         cancel: &CancellationToken,
-    ) -> Result<Self, String> {
-        let mut documents = BTreeMap::<String, CapturedSource>::new();
+    ) -> Result<(Self, BTreeMap<String, Arc<str>>), String> {
+        let mut documents = BTreeMap::new();
         let mut roots = BTreeMap::new();
         let mut limits = ModuleLimits::default();
         for package in packages.values() {
             let root = &package.manifest().root;
             let tree = match roots.entry(root.clone()) {
                 Entry::Vacant(entry) => entry.insert(PhysicalTree::discover(
-                    &input,
+                    input,
                     root,
-                    &volume,
-                    sources,
+                    volume,
                     &mut documents,
                     &mut limits,
                     cancel,
@@ -187,13 +200,6 @@ impl LocalGraph {
                 .checked_sub(tree.logical_count)
                 .ok_or("project exceeds module binding limit")?;
         }
-        sources
-            .replace_captured(
-                documents.into_values().collect(),
-                Default::default(),
-                cancel,
-            )
-            .map_err(display_error)?;
         let mut nodes = BTreeMap::new();
         let mut owners = BTreeMap::<_, Vec<_>>::new();
         for (selection, package) in packages {
@@ -203,15 +209,12 @@ impl LocalGraph {
             let root = package.manifest().root.clone();
             let tree = &roots[&root];
             for (name, path) in &tree.modules {
-                let id = match sources.file_id(name) {
-                    Some(id) => id,
-                    None => sources
-                        .bind_module(name, ModuleIdentity::single_file(name))
-                        .map_err(display_error)?,
-                };
-                owners.entry(id).or_default().push(selection.clone());
+                owners
+                    .entry(name.clone())
+                    .or_default()
+                    .push(selection.clone());
                 files.insert(
-                    id,
+                    name.clone(),
                     ModuleIdentity::new(family.clone(), path).map_err(display_error)?,
                 );
             }
@@ -237,14 +240,45 @@ impl LocalGraph {
                 },
             );
         }
-        Ok(Self {
-            volume,
-            input,
-            nodes,
-            owners,
-        })
+        let texts = documents
+            .into_values()
+            .map(|doc| (doc.name, doc.text))
+            .collect();
+        Ok((Self { nodes, owners }, texts))
     }
 
+    pub(super) fn bind_files(self, ids: &BTreeMap<String, FileId>) -> PackageGraph<FileId> {
+        PackageGraph {
+            owners: self
+                .owners
+                .into_iter()
+                .map(|(path, owners)| (ids[&path], owners))
+                .collect(),
+            nodes: self
+                .nodes
+                .into_iter()
+                .map(|(selection, node)| {
+                    (
+                        selection,
+                        Node {
+                            root: node.root,
+                            logical_count: node.logical_count,
+                            files: node
+                                .files
+                                .into_iter()
+                                .map(|(path, module)| (ids[&path], module))
+                                .collect(),
+                            local: node.local,
+                            exported: node.exported,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+impl LocalGraph {
     /// Re-discovers only the package trees that currently own `file`, reading open
     /// overlays without replacing them or rescanning unaffected packages.
     pub(super) fn refresh_file(
@@ -254,36 +288,41 @@ impl LocalGraph {
         buffers: &BTreeSet<String>,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
-        let Some(affected) = self.owners.get(&file) else {
+        let Some(affected) = self.packages.owners.get(&file) else {
             return Ok(());
         };
         let affected_roots: BTreeSet<String> = affected
             .iter()
-            .map(|selection| self.nodes[selection].root.clone())
+            .map(|selection| self.packages.nodes[selection].root.clone())
             .collect();
         let mut limits = ModuleLimits::default();
-        for node in self.nodes.values() {
+        for node in self.packages.nodes.values() {
             if !affected_roots.contains(&node.root) {
                 limits.max_modules = limits.max_modules.saturating_sub(node.logical_count);
             }
         }
-        let mut documents = BTreeMap::<String, CapturedSource>::new();
+        let mut documents = BTreeMap::new();
         let mut trees = BTreeMap::new();
         {
             let snapshot = sources.snapshot();
+            let overlays = buffers
+                .iter()
+                .filter_map(|name| {
+                    let file = snapshot.file(sources.file_id(name)?)?;
+                    Some((name.clone(), file.clone()))
+                })
+                .collect();
             let effective = EffectiveSources {
                 disk: &self.input,
                 volume: &self.volume,
-                sources,
-                snapshot: &snapshot,
-                buffers,
+                overlays: &overlays,
+                read_error: RefCell::default(),
             };
             for root in &affected_roots {
                 let tree = PhysicalTree::discover(
                     &effective,
                     root,
                     &self.volume,
-                    sources,
                     &mut documents,
                     &mut limits,
                     cancel,
@@ -291,7 +330,7 @@ impl LocalGraph {
                 trees.insert(root.clone(), tree);
             }
         }
-        for node in self.nodes.values() {
+        for node in self.packages.nodes.values() {
             if let Some(tree) = trees.get(&node.root) {
                 limits.max_modules = limits
                     .max_modules
@@ -301,9 +340,9 @@ impl LocalGraph {
         }
         let texts_by_name: BTreeMap<String, String> = documents
             .into_values()
-            .map(|document| (document.key, document.text))
+            .map(|document| (document.name, document.text.to_string()))
             .collect();
-        for (selection, node) in &mut self.nodes {
+        for (selection, node) in &mut self.packages.nodes {
             let Some(tree) = trees.get(&node.root) else {
                 continue;
             };
@@ -338,27 +377,36 @@ impl LocalGraph {
                 );
             }
             for old_file in node.files.keys() {
-                if let Some(list) = self.owners.get_mut(old_file) {
+                if let Some(list) = self.packages.owners.get_mut(old_file) {
                     list.retain(|owner| owner != selection);
                     if list.is_empty() {
-                        self.owners.remove(old_file);
+                        self.packages.owners.remove(old_file);
                     }
                 }
             }
             for &id in files.keys() {
-                self.owners.entry(id).or_default().push(selection.clone());
+                self.packages
+                    .owners
+                    .entry(id)
+                    .or_default()
+                    .push(selection.clone());
             }
             node.logical_count = tree.logical_count;
             node.files = files;
         }
         Ok(())
     }
+}
 
+impl<K: Ord + Clone> PackageGraph<K> {
     pub(super) fn closure<'a>(
         &'a self,
         root: &'a PackageSelection,
         cancel: &CancellationToken,
     ) -> Result<BTreeSet<&'a PackageSelection>, String> {
+        if !self.nodes.contains_key(root) {
+            return Err(format!("unknown package selection: {}", root.family.name()));
+        }
         let mut seen = BTreeSet::new();
         let mut pending = vec![root];
         while let Some(node) = pending.pop() {
@@ -373,7 +421,7 @@ impl LocalGraph {
     pub(super) fn bindings<'a>(
         &'a self,
         selections: &BTreeSet<&PackageSelection>,
-    ) -> Result<BTreeMap<FileId, &'a ModuleIdentity>, String> {
+    ) -> Result<BTreeMap<K, &'a ModuleIdentity>, String> {
         let mut files = BTreeMap::new();
         let mut families = BTreeSet::new();
         for &selection in selections {
@@ -384,7 +432,7 @@ impl LocalGraph {
                 ));
             }
             for (file, module) in &self.nodes[selection].files {
-                if let Some(previous) = files.insert(*file, module) {
+                if let Some(previous) = files.insert(file.clone(), module) {
                     return Err(format!(
                         "physical source shared by {previous} and {module} in one analysis context"
                     ));

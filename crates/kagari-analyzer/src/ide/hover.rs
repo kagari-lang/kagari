@@ -1,0 +1,248 @@
+//! Hover presentation from the exact token and its checked source context.
+
+mod authored;
+#[cfg(test)]
+mod tests;
+
+use crate::{AnalyzerQueries, file::FileQueries};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::DefinitionKind,
+    span::Span,
+};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    callable::CallableSignature,
+    db::ProjectView,
+    declarations::{Declaration, DeclarationId},
+    resolver::resolved::ResolvedName,
+};
+use kagari_source::identity::{FileId, FileSpan};
+use kagari_syntax::{
+    ast::{module::ModuleSyntax, visit::NodeRef},
+    token::TokenKind,
+};
+use kagari_types::ty::Ty;
+
+/// Markdown and exact physical token range for a hover response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverInfo {
+    /// Half-open UTF-8 byte range in the queried source, not the declaration.
+    pub range: Span,
+    /// Fenced Kagari type or declaration text followed by any authored documentation.
+    pub markdown: String,
+    /// Physical declaration site when available; module hovers carry the module's content range.
+    pub declaration: Option<FileSpan>,
+    ty: Option<Ty>,
+}
+
+/// Returns hover content for a physical UTF-8 byte offset in this project view.
+/// Trivia and punctuation do not inherit the type of an enclosing expression.
+pub fn hover_at(
+    view: &ProjectView,
+    file: FileId,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<HoverInfo>, AnalysisError> {
+    cancel.check()?;
+    let queries = view.queries();
+    let Some(module) = queries.analysis_at(file, offset) else {
+        return Ok(None);
+    };
+    let syntax = module.syntax();
+    let Some(range) = token_range(&syntax, offset, cancel)? else {
+        return Ok(None);
+    };
+    let offset = range.start;
+    let declaration = queries.definition_at(file, offset, cancel)?;
+    if declaration.is_none()
+        || declaration.is_some_and(|declaration| {
+            matches!(&declaration.id, DeclarationId::Definition(id) if id.kind() == Some(DefinitionKind::Module))
+        })
+    {
+        let docs = queries.module_documentation_at(file, offset, cancel)?.or_else(|| {
+            let name = &syntax.source().text()[range.start..range.end];
+            // A module header is a declaration, not a use in the navigation index.
+            let declaration = declaration?;
+            (declaration.origin == syntax.source().span(range)?).then_some(())?;
+            queries.module_documentation(&module.identity().child(name).ok()?)
+        });
+        if let Some(docs) = docs {
+            cancel.check()?;
+            return Ok(Some(HoverInfo {
+                range,
+                markdown: markdown(Some(&format!("mod {}", docs.module)), None, &docs.documentation),
+                declaration: Some(docs.location),
+                ty: None,
+            }));
+        }
+    }
+    let file = FileQueries::new(module, cancel)?;
+    let mut declaration = declaration;
+    let mut authored = if let Some(declaration) = declaration {
+        authored::at(&queries, declaration, cancel)?
+    } else {
+        None
+    };
+    if authored.is_none()
+        && declaration.is_none_or(is_callable)
+        && let Some(function) = file.source_function_at(offset)
+        && declaration.is_none_or(|declaration| declaration.id == function.site.id)
+    {
+        if declaration.is_none() {
+            authored = authored::at(&queries, function.site, cancel)?;
+        }
+        declaration = Some(function.site);
+        authored.get_or_insert_with(|| checked_header(&file, function.signature));
+    }
+    // Unmaterialized named callees may have only the enclosing call's result
+    // type at this offset (which can itself be callable). Show their signature.
+    let ty = if declaration.is_some_and(is_callable) {
+        None
+    } else {
+        let ty = file.type_at(offset).filter(|ty| !ty.is_unresolved());
+        match declaration {
+            Some(declaration)
+                if matches!(declaration.id, DeclarationId::Binding(_))
+                    && (ty.is_none()
+                        || syntax.source().span(range) == Some(declaration.origin)) =>
+            {
+                binding_type(&file, declaration, cancel)?
+                    .filter(|ty| !ty.is_unresolved())
+                    .or(ty)
+            }
+            _ => ty,
+        }
+    };
+    let type_label = ty.as_ref().map(|ty| {
+        let label = file.facts.declarations.display_type(ty);
+        match declaration {
+            Some(declaration) if matches!(declaration.id, DeclarationId::Binding(_)) => {
+                format!("{}: {label}", declaration.name)
+            }
+            _ => label,
+        }
+    });
+    let mut header = authored.as_ref().map(|source| source.header.as_str());
+    if header.is_none() && type_label.is_none() {
+        header = declaration.map(|declaration| declaration.name.as_str());
+    }
+    cancel.check()?;
+    if header.is_none() && type_label.is_none() {
+        return Ok(None);
+    }
+    let docs = authored.as_ref().map_or("", |source| source.docs.as_str());
+    Ok(Some(HoverInfo {
+        range,
+        markdown: markdown(header, type_label.as_deref(), docs),
+        declaration: declaration.and_then(|declaration| declaration.source_location()),
+        ty,
+    }))
+}
+
+fn is_callable(declaration: &Declaration) -> bool {
+    matches!(&declaration.id, DeclarationId::Definition(id) if matches!(id.kind(), Some(DefinitionKind::Function | DefinitionKind::Method)))
+}
+
+fn checked_header(
+    file: &FileQueries<'_>,
+    signature: &impl CallableSignature,
+) -> authored::DeclarationText {
+    let types = &file.facts.declarations;
+    let params = signature
+        .parameters()
+        .map(|(name, ty)| format!("{name}: {}", types.display_type(ty)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    authored::DeclarationText {
+        header: format!(
+            "fn {}({params}) -> {}",
+            signature.name(),
+            types.display_type(signature.return_type())
+        ),
+        docs: String::new(),
+    }
+}
+
+fn binding_type(
+    file: &FileQueries<'_>,
+    declaration: &Declaration,
+    cancel: &CancellationToken,
+) -> Result<Option<Ty>, Cancelled> {
+    let facts = file.facts;
+    for binding in facts.names.bindings() {
+        cancel.check()?;
+        if facts.declarations.target(binding.resolved.clone()) != Some(declaration) {
+            continue;
+        }
+        return Ok(match binding.resolved {
+            ResolvedName::Local(id) => facts.typed.type_table().local_type(id),
+            ResolvedName::Param(id) => facts
+                .typed
+                .signatures()
+                .parameter(id)
+                .map(|param| param.ty.clone()),
+            _ => None,
+        });
+    }
+    Ok(None)
+}
+
+fn token_range(
+    syntax: &ModuleSyntax,
+    offset: usize,
+    cancel: &CancellationToken,
+) -> Result<Option<Span>, Cancelled> {
+    let root = NodeRef::ModuleBody(syntax.body());
+    let mut tokens = root.tokens();
+    // Token order is physical source order. Search indices without re-lexing
+    // the file or scanning already preceding tokens on every cursor request.
+    let mut low = 0;
+    let mut high = tokens.len();
+    while low < high {
+        cancel.check()?;
+        let middle = low + (high - low) / 2;
+        let token = root.tokens().nth(middle).expect("in-bounds lexical token");
+        if token.span().end <= offset {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let token = tokens.nth(low).filter(|token| {
+        token.span().start <= offset
+            && matches!(
+                token.lexical_kind(),
+                TokenKind::Ident
+                    | TokenKind::SelfKw
+                    | TokenKind::SelfTypeKw
+                    | TokenKind::SuperKw
+                    | TokenKind::CrateKw
+                    | TokenKind::Number
+                    | TokenKind::Float
+                    | TokenKind::TrueKw
+                    | TokenKind::FalseKw
+                    | TokenKind::String
+                    | TokenKind::FormatText
+            )
+    });
+    Ok(token.map(|token| token.span()))
+}
+
+fn markdown(header: Option<&str>, ty: Option<&str>, docs: &str) -> String {
+    let mut parts = header
+        .into_iter()
+        .chain(ty)
+        .map(code_block)
+        .collect::<Vec<_>>();
+    if !docs.is_empty() {
+        parts.push(docs.to_owned());
+    }
+    parts.join("\n\n")
+}
+
+fn code_block(source: &str) -> String {
+    let longest = source.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(3.max(longest + 1));
+    format!("{fence}kgr\n{source}\n{fence}")
+}

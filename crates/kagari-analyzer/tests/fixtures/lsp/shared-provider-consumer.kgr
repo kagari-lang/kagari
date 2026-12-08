@@ -1,0 +1,3 @@
+fn run() -> i32 {
+    public_api::answer()
+}

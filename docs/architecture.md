@@ -2403,7 +2403,7 @@ Ordinary reflection stays within declared metadata and member adapters.
 
 ### Language server foundation
 
-`kagari-analyzer` has a protocol-neutral query library and a separate stdio binary.
+`kagari-analyzer` has a protocol-neutral query library and a separate LSP binary.
 The library's `AnalyzerQueries::queries()` borrows a `ProjectView` as `SnapshotQueries`.
 Declaration, signature, selected-body and whole-module queries use that view's exact
 sources and facts at the required depth. Scope, declaration-site, reference-token
@@ -2412,25 +2412,34 @@ presentation live here, while Sema shares semantic member eligibility. No
 HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
 [query contract](architecture/hir.md#editor-query-views-and-indexes).
 
-The binary is launched over stdio with
-`cargo run --locked -p kagari-analyzer` or the built executable. Stdout contains
-only LSP frames; logs/errors use stderr. It advertises UTF-16 positions and
-open/close/full-text synchronization, not diagnostics, semantic IDE queries,
-formatting or editor server-launch integration. Syntax highlighting is a separate
-editor-grammar concern. The [editor guide](../editors/README.md) owns installation
-and validation scope; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
-owns deferred IDE features and pending CI.
+The binary defaults to stdio; TCP listen/connect are restricted to loopback.
+Stdout contains only LSP frames and trace goes to stderr or a designated file.
+It supports UTF-16 full-text synchronization, open-file push diagnostics, definition,
+type definition, document highlights, hover, signature help, completion and resolve,
+document symbols, folding and selection ranges, whole-file formatting, and live
+workspace-folder and configuration updates. The [editor guide](../editors/README.md#language-server-development)
+owns launch options; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+owns deferred features, editor integration, and pending CI.
 
-The library depends on Sema, HIR, syntax and source, not SDK/runtime execution;
-the binary owns protocol/transport and source document services. `server` drives transport;
-`session` owns lifecycle and capabilities; `protocol` validates URIs; `documents` tracks original URI, language
-ID and client version by source-owned FileId. Text, source revisions, overlays and
-retained snapshots remain in `kagari-source`. For example, opening an unsaved
-`untitled:Untitled-1` installs an overlay; a full change replaces its text without
-requiring valid syntax. Closing removes current content, retains the identity for
-reopen and leaves earlier snapshots readable. If a base was already retained,
-closing restores it instead. Document versions are independent of source revisions,
-including when a notification leaves text unchanged.
+The library depends on Sema, HIR, syntax and source, not SDK/runtime execution.
+The LSP main loop exclusively writes the shared physical `SourceDatabase`, per-root
+package graphs, request state and diagnostic buckets. Detached discovery reads the
+frozen overlays and disk and returns path-keyed observations; only the main loop
+assigns live `FileId`s. It rejects superseded root IDs and retries a scan whose disk
+observations conflict with a sibling root's newer accepted bases, even under a live
+overlay. Published package bindings and Host export identities belong to each context,
+not the shared physical file. A loose file under a root uses its exports; an
+`untitled:` or other rootless file uses only the bundled foundation.
+
+The semantic coordinator owns the mutable Sema databases and returns immutable views.
+The main loop publishes ready views alongside the captured physical snapshot. An
+interactive request retains only the source and owning views it actually uses. A
+request awaiting those views occupies no worker and cannot adopt a newer text revision
+or silently switch an already bound root/context. Syntax-only requests use a separate
+interactive worker. The open-file diagnostic lane debounces independently, merges
+contributions by context, and rejects mismatched run, context or buffer versions.
+Closing a buffer reveals any retained base without mutating older snapshots. Client
+versions can advance even when bytes, and hence source revisions, are unchanged.
 
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document
@@ -2440,9 +2449,10 @@ rejected. Non-file URI text is explicitly supplied, never disk-loaded, and retai
 opaque scheme-specific identity; source normalizes only the scheme's case.
 Single-letter prefixes are reserved for Windows drives, so analyzer rejects
 single-letter URI schemes explicitly. Source callers can use `./` to disambiguate
-URI-like relative paths. No project crawling, dependency loading or background
-analysis occurs. There is no second VFS, database or coordinate converter, and the
-library queries are not yet exposed as LSP features.
+URI-like relative paths. The LSP adapter uses the same source-owned positions and
+normalization for overlays, definitions and diagnostics. Package acquisition and
+Host export discovery occur off the main loop. The dynamic watcher maintains the
+Host export tree registration; other disk changes can be supplied by the client.
 
 ### Editor syntax adapters
 

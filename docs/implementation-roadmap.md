@@ -479,14 +479,14 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the six-rule release.
 
-The stdio analyzer and syntax adapters are implemented; current ownership belongs
-in [architecture](architecture.md#language-server-foundation), and the
-[editor guide](../editors/README.md) owns installation and selected local validation.
+The analyzer and syntax adapters are separate products. The [active LSP plan](lsp-implementation-plan.md)
+records `LSP01` transport, concurrent multi-root analysis, and the core editing and
+navigation handlers, with `LSP02` incremental sync and large-workspace work next.
+Current ownership belongs in [architecture](architecture.md#language-server-foundation);
+the [editor guide](../editors/README.md) owns launch and installation. Automatic
+editor server launch remains `LSP05`, and marketplace publication stays out of scope.
 The complete editor-tooling CI job, full syntax-example inventory, clean Linux
-installation and broader editor/platform matrix remain pending CI. Windows local
-acceptance does not establish those results. The protocol-neutral analyzer query library is
-implemented; exposing semantic IDE features over LSP, editor server-launch integration and
-marketplace publication remain deferred.
+installation and broader editor/platform matrix remain pending CI.
 
 Before the next actual-editor acceptance, reconcile the pre-existing single-quote
 oracle drift: `editors/tests/vscode-host/index.cjs` expects no apostrophe autoclose,

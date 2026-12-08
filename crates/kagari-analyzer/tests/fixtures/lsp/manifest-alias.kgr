@@ -1,0 +1,7 @@
+fn old_route() -> i32 {
+    old_api::$0answer()
+}
+
+fn new_route() -> i32 {
+    new_api::$1answer()
+}

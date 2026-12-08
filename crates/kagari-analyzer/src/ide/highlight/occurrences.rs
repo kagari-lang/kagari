@@ -1,0 +1,445 @@
+use crate::{ide::highlight::OccurrenceKind, navigation::NavigationIndex, sites::SourceSites};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    span::Span,
+};
+use kagari_hir::{
+    hir::{expr::ExprKind, place::PlaceKind, stmt::StmtKind},
+    imports::{ImportKind, NamespaceId, ResolvedTarget},
+};
+use kagari_sema::{
+    AnalyzedModule,
+    analysis::error::AnalysisError,
+    db::ModuleView,
+    declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
+    typeck::table::{CallTarget, ResolvedTypeTarget},
+};
+use kagari_source::{identity::FileSpan, source::SourceFile};
+use kagari_syntax::ast::visit::NodeRef;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Symbol {
+    Declaration(DeclarationId),
+    Namespace(ModuleIdentity),
+}
+
+impl Symbol {
+    fn definition(id: &DefinitionId) -> Self {
+        Self::Declaration(DeclarationId::Definition(id.clone()))
+    }
+
+    pub(super) fn is_binding(&self) -> bool {
+        matches!(self, Self::Declaration(DeclarationId::Binding(_)))
+    }
+}
+
+struct Site {
+    symbol: Symbol,
+    span: Span,
+    kind: OccurrenceKind,
+}
+
+#[derive(Default)]
+pub(super) struct Occurrences(Vec<Site>);
+
+impl Occurrences {
+    pub(super) fn build(
+        module: ModuleView<'_>,
+        document: &SourceFile,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        let facts = module.analyze(cancel)?.facts();
+        let syntax = module.syntax();
+        let sites = SourceSites::build(&facts.lowered, &syntax, cancel)?;
+        let mut projection = Projection {
+            facts,
+            sites,
+            document,
+            occurrences: Self::default(),
+        };
+        projection.declarations(cancel)?;
+        projection.types(cancel)?;
+        projection.expressions(cancel)?;
+        projection.places(cancel)?;
+        projection.patterns_and_aliases(module, cancel)?;
+        // Reuse settled navigation provenance for path qualifiers and import leaves.
+        for (span, hit) in NavigationIndex::build(module, cancel)?.hits() {
+            cancel.check()?;
+            let symbol = projection.path_target(&hit.target);
+            projection.push(symbol, Some(*span), OccurrenceKind::Text);
+        }
+        Ok(projection.occurrences)
+    }
+
+    pub(super) fn symbol_at(
+        &self,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&Symbol>, Cancelled> {
+        let mut best = None;
+        let mut selected = None;
+        for site in &self.0 {
+            cancel.check()?;
+            if !(site.span.start <= offset && offset < site.span.end) {
+                continue;
+            }
+            // A shorthand initializer spells two targets at the same token. Select
+            // its value use over the implicit destination. Equal-priority, distinct
+            // targets (e.g. a dual-category import) are ambiguous.
+            let priority = (
+                site.span.end - site.span.start,
+                site.kind != OccurrenceKind::Read,
+            );
+            if best.is_none_or(|best| priority < best) {
+                best = Some(priority);
+                selected = Some(&site.symbol);
+            } else if best == Some(priority) && selected != Some(&site.symbol) {
+                selected = None;
+            }
+        }
+        Ok(selected)
+    }
+
+    pub(super) fn collect(
+        &self,
+        symbol: &Symbol,
+        ranges: &mut BTreeMap<(usize, usize), OccurrenceKind>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for site in &self.0 {
+            cancel.check()?;
+            if &site.symbol == symbol {
+                ranges
+                    .entry((site.span.start, site.span.end))
+                    .and_modify(|kind| *kind = (*kind).max(site.kind))
+                    .or_insert(site.kind);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Projection<'a> {
+    facts: &'a AnalyzedModule,
+    sites: SourceSites<'a>,
+    document: &'a SourceFile,
+    occurrences: Occurrences,
+}
+
+impl Projection<'_> {
+    fn declarations(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        let facts = self.facts;
+        for declaration in facts.declarations.iter() {
+            cancel.check()?;
+            if !declaration.name.is_empty() && !declaration.name.starts_with('<') {
+                self.occurrences.push_physical(
+                    self.document,
+                    self.declared_symbol(&declaration.id),
+                    declaration.origin,
+                    OccurrenceKind::Text,
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    fn types(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        let facts = self.facts;
+        let types = facts.typed.type_table();
+        for (id, _) in facts.lowered.module.nodes.type_ref_sites() {
+            cancel.check()?;
+            let Some(target) = types.type_ref(id).and_then(|ty| ty.target.as_ref()) else {
+                continue;
+            };
+            let symbol = match target {
+                ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id) => {
+                    Symbol::definition(id)
+                }
+                ResolvedTypeTarget::Generic { owner, position } => {
+                    Symbol::Declaration(DeclarationId::GenericParameter {
+                        owner: owner.clone(),
+                        position: *position,
+                    })
+                }
+            };
+            self.push(
+                Some(symbol),
+                self.sites.type_name_span(id),
+                OccurrenceKind::Text,
+            );
+        }
+        Ok(())
+    }
+
+    fn expressions(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        let facts = self.facts;
+        let types = facts.typed.type_table();
+        for (id, expr) in facts.lowered.module.nodes.expressions() {
+            cancel.check()?;
+            let span = self.sites.expr_reference_span(id);
+            match expr.kind {
+                ExprKind::Name { .. } => {
+                    let resolved = facts
+                        .names
+                        .expr_resolution(id)
+                        .and_then(|name| self.name(name));
+                    let constant = types
+                        .associated_const(id)
+                        .map(|fact| Symbol::definition(&fact.member));
+                    let constructor = types.enum_constructor(id);
+                    let variant = constructor.and_then(|target| target.variant.as_ref());
+                    let target = constant
+                        .or_else(|| variant.map(Symbol::definition))
+                        .or(resolved);
+                    self.push(target, span, OccurrenceKind::Read);
+                    if let Some(target) = constructor {
+                        self.push(
+                            Some(Symbol::definition(&target.enumeration)),
+                            self.sites.expr_owner_span(id),
+                            OccurrenceKind::Text,
+                        );
+                    }
+                }
+                ExprKind::Field { .. } => {
+                    self.push(
+                        types.expr_field(id).map(Symbol::definition),
+                        span,
+                        OccurrenceKind::Read,
+                    );
+                }
+                ExprKind::StructInit { .. } => {
+                    if let Some(init) = types.struct_init(id) {
+                        self.push(
+                            Some(Symbol::definition(&init.structure)),
+                            span,
+                            OccurrenceKind::Text,
+                        );
+                        if let Some(spans) = self.sites.struct_field_spans(id) {
+                            for (span, id) in spans.iter().copied().zip(&init.fields) {
+                                cancel.check()?;
+                                if let Some(id) = id
+                                    && let Some(site) =
+                                        span.and_then(|span| facts.lowered.source.span(span))
+                                {
+                                    self.occurrences.push_physical(
+                                        self.document,
+                                        Symbol::definition(id),
+                                        site,
+                                        OccurrenceKind::Write,
+                                    );
+                                }
+                            }
+                        }
+                    } else if let Some(variant) = types
+                        .enum_constructor(id)
+                        .and_then(|init| init.variant.as_ref())
+                    {
+                        self.push(
+                            Some(Symbol::definition(variant)),
+                            span,
+                            OccurrenceKind::Read,
+                        );
+                    }
+                }
+                ExprKind::Call { callee, .. } => {
+                    let Some(call) = types.call_resolution(id) else {
+                        continue;
+                    };
+                    let target = match call.target {
+                        CallTarget::SourceFunction(id)
+                        | CallTarget::TraitMethod { method: id, .. } => {
+                            Some(Symbol::definition(&id))
+                        }
+                        CallTarget::Function(id) => self.name(ResolvedName::Function(id)),
+                        _ => None,
+                    };
+                    self.push(
+                        target,
+                        self.sites.expr_reference_span(callee),
+                        OccurrenceKind::Read,
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn places(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        let facts = self.facts;
+        let nodes = &facts.lowered.module.nodes;
+        let types = facts.typed.type_table();
+        let mut writes = HashSet::new();
+        for (_, stmt) in nodes.statements() {
+            cancel.check()?;
+            if let StmtKind::Assign { target, .. } = stmt.kind {
+                writes.insert(target);
+            }
+        }
+        for (id, place) in nodes.places() {
+            cancel.check()?;
+            let target = match place.kind {
+                PlaceKind::Name(_) => facts
+                    .names
+                    .place_resolution(id)
+                    .and_then(|name| self.name(name)),
+                PlaceKind::Field { .. } => types.place_field(id).map(Symbol::definition),
+                _ => None,
+            };
+            let kind = if writes.contains(&id) {
+                OccurrenceKind::Write
+            } else {
+                OccurrenceKind::Read
+            };
+            self.push(target, self.sites.place_member_span(id), kind);
+        }
+        Ok(())
+    }
+
+    fn patterns_and_aliases(
+        &mut self,
+        module: ModuleView<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let facts = self.facts;
+        let types = facts.typed.type_table();
+        let nodes = &facts.lowered.module.nodes;
+        let mut fields = HashMap::new();
+        for (id, _) in nodes.patterns() {
+            cancel.check()?;
+            self.push(
+                types.pattern_variant(id).map(Symbol::definition),
+                self.sites.pattern_reference_span(id),
+                OccurrenceKind::Read,
+            );
+            if let Some(ids) = types.pattern_fields(id) {
+                let span = nodes.pattern_span(id);
+                fields.insert((span.start, span.end), ids);
+            }
+        }
+        let mut aliases = HashMap::new();
+        for directive in &facts.names.imports.directives {
+            cancel.check()?;
+            if matches!(directive.kind, ImportKind::Named { alias: Some(_) })
+                && let Some(site) = directive.span
+                && site.file == self.document.id()
+                && site.revision == self.document.revision()
+            {
+                aliases.insert((site.range.start, site.range.end), &directive.resolution);
+            }
+        }
+        if aliases.is_empty() && fields.is_empty() {
+            return cancel.check();
+        }
+        module.syntax().visit_owned(&mut |node| {
+            if cancel.check().is_err() {
+                return false;
+            }
+            match node {
+                NodeRef::UseTree(tree) => {
+                    let span = tree.body_span();
+                    if let Some(alias) = tree.alias()
+                        && let Some(resolution) = aliases.get(&(span.start, span.end))
+                    {
+                        for target in resolution.targets() {
+                            self.push(
+                                self.path_target(target),
+                                Some(alias.body_span()),
+                                OccurrenceKind::Text,
+                            );
+                        }
+                    }
+                }
+                NodeRef::Pattern(pattern) => {
+                    let span = pattern.body_span();
+                    if let Some(ids) = fields.get(&(span.start, span.end)) {
+                        for (field, id) in pattern.fields().zip(*ids) {
+                            if cancel.check().is_err() {
+                                return false;
+                            }
+                            self.push(
+                                Some(Symbol::definition(id)),
+                                field.name().map(|name| name.body_span()),
+                                OccurrenceKind::Read,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+        cancel.check()
+    }
+
+    fn name(&self, name: ResolvedName) -> Option<Symbol> {
+        match name {
+            ResolvedName::Definition(id) => {
+                Some(Symbol::Declaration(DeclarationId::Definition(id)))
+            }
+            ResolvedName::Namespace(id) => self.path_target(&ResolvedTarget::Namespace(id)),
+            _ => Some(self.declared_symbol(&self.facts.declarations.target(name)?.id)),
+        }
+    }
+
+    fn declared_symbol(&self, id: &DeclarationId) -> Symbol {
+        // The parent-local `mod` header and qualified paths name the same child.
+        if let DeclarationId::Definition(id) = id
+            && id.kind() == Some(DefinitionKind::Module)
+            && let Some(name) = id.name()
+            && let Ok(child) = id.module().child(name)
+            && self.facts.names.catalog.source_unit(&child).is_some()
+        {
+            return Symbol::Namespace(child);
+        }
+        Symbol::Declaration(id.clone())
+    }
+
+    fn path_target(&self, target: &ResolvedTarget) -> Option<Symbol> {
+        let catalog = &self.facts.names.catalog;
+        match target {
+            ResolvedTarget::Source(source)
+            | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
+                catalog.source_definition(source).map(Symbol::definition)
+            }
+            ResolvedTarget::Namespace(id) => catalog
+                .module_for_namespace(id)
+                .cloned()
+                .map(Symbol::Namespace),
+        }
+    }
+
+    fn push(&mut self, symbol: Option<Symbol>, span: Option<Span>, kind: OccurrenceKind) {
+        if let Some(symbol) = symbol
+            && let Some(site) = span.and_then(|span| self.facts.lowered.source.span(span))
+        {
+            self.occurrences
+                .push_physical(self.document, symbol, site, kind);
+        }
+    }
+}
+
+impl Occurrences {
+    fn push_physical(
+        &mut self,
+        document: &SourceFile,
+        symbol: Symbol,
+        site: FileSpan,
+        kind: OccurrenceKind,
+    ) {
+        if site.file == document.id()
+            && site.revision == document.revision()
+            && site.range.start < site.range.end
+        {
+            self.0.push(Site {
+                symbol,
+                span: site.range,
+                kind,
+            });
+        }
+    }
+}

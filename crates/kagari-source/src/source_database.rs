@@ -3,6 +3,7 @@ mod assembly_tests;
 mod generated;
 #[cfg(test)]
 mod generated_tests;
+mod physical;
 
 use crate::{
     identity::{FileId, FileSpan, Revision},

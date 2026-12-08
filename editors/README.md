@@ -60,6 +60,27 @@ selected representative `examples/syntax/*.kgr` directly; they do not duplicate
 those sources or rerun semantic execution suites. Generated assets are checked
 by exact hashes, including when new files have not yet been added to Git.
 
+## Language server development
+
+The current adapters stay syntax-only. To run the separate language server with an
+LSP client or protocol harness, build or launch it from the repository root:
+
+```sh
+cargo run --locked -p kagari-analyzer
+cargo run --locked -p kagari-analyzer -- --listen 127.0.0.1:0 --trace stderr
+```
+
+The first command uses stdio and keeps stdout reserved for protocol frames. The
+second reports the actual bound address on stderr before accepting one client.
+`--connect 127.0.0.1:<port>` (or `--socket <port>`) connects to an editor-owned
+listener; TCP modes reject non-loopback addresses. `--trace <path>` appends JSON
+Lines to a file instead of logging them to stderr. Diagnostics default to 150 ms
+after edits; `--debounce-ms` sets the launch default and
+`workspace/didChangeConfiguration` accepts `kagari.debounceMs`.
+
+Use `cargo test --locked -p kagari-analyzer --test stdio` for real process framing,
+loopback transport and lifecycle checks without launching an editor.
+
 ## Local editor installation
 
 - **Zed:** run `npm run stage:zed`, then install the printed staged extension

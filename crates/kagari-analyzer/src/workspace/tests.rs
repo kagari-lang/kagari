@@ -116,10 +116,10 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
     }
 }
 
-struct TestProject(PathBuf);
+pub(super) struct TestProject(pub(super) PathBuf);
 
 impl TestProject {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let directory = env::temp_dir().join(format!(

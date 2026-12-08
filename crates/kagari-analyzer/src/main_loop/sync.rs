@@ -1,0 +1,118 @@
+//! Ordered LSP lifecycle and text/workspace notifications.
+
+use crate::{
+    handlers::{decode, lifecycle::Lifecycle},
+    main_loop::MainLoop,
+    protocol::source_name,
+};
+use kagari_analyzer::workspace::discovery::DeclarationScan;
+use lsp_server::{Notification, RequestId};
+use lsp_types::{
+    CancelParams, DidChangeConfigurationParams, DidChangeWatchedFilesParams,
+    DidSaveTextDocumentParams, InitializedParams, NumberOrString,
+    notification::{
+        Cancel, DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles,
+        DidChangeWorkspaceFolders, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+        Exit, Initialized, Notification as NotificationMethod,
+    },
+};
+use serde_json::Value;
+use std::{process::ExitCode, time::Duration};
+
+impl MainLoop<'_> {
+    pub(super) fn handle_notification(&mut self, notification: Notification) -> Option<ExitCode> {
+        if notification.method == Exit::METHOD {
+            let orderly =
+                self.lifecycle == Lifecycle::Shutdown && decode::<()>(notification.params).is_ok();
+            if !orderly {
+                eprintln!("kagari-analyzer: exit requires a completed shutdown and no parameters");
+            }
+            return Some(if orderly {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
+        }
+        if let Err(error) = self.notification(&notification.method, notification.params) {
+            eprintln!("kagari-analyzer: ignored {}: {error}", notification.method);
+        }
+        None
+    }
+
+    fn notification(&mut self, method: &str, params: Value) -> Result<(), String> {
+        if method == Initialized::METHOD {
+            if self.lifecycle != Lifecycle::AwaitingInitialized {
+                return Err("unexpected initialized notification".into());
+            }
+            decode::<InitializedParams>(params)?;
+            self.lifecycle = Lifecycle::Running;
+            for id in self.roots.entries.keys().copied().collect::<Vec<_>>() {
+                self.begin_discovery(id, DeclarationScan::RequireConfigured);
+            }
+            self.changed(Duration::ZERO);
+            return Ok(());
+        }
+        if self.lifecycle != Lifecycle::Running {
+            return Err("notification outside the running session".into());
+        }
+        match method {
+            DidOpenTextDocument::METHOD => {
+                let name = self.text.open(decode(params)?)?;
+                self.refresh_document(&name, Duration::ZERO);
+            }
+            DidChangeTextDocument::METHOD => {
+                let before = self.text.snapshot().revision();
+                let name = self.text.change(decode(params)?)?;
+                if before != self.text.snapshot().revision() {
+                    self.refresh_document(&name, self.config.debounce);
+                } else {
+                    // Identical source revisions can carry a new client version.
+                    self.publication.restart(self.config.debounce);
+                    self.prune_diagnostics();
+                }
+            }
+            DidCloseTextDocument::METHOD => {
+                let (name, id, uri) = self.text.close(decode(params)?)?;
+                self.close_diagnostics(id, uri);
+                self.refresh_document(&name, Duration::ZERO);
+            }
+            DidSaveTextDocument::METHOD => {
+                let params: DidSaveTextDocumentParams = decode(params)?;
+                self.refresh_document(&source_name(&params.text_document.uri)?, Duration::ZERO);
+            }
+            DidChangeWorkspaceFolders::METHOD => self.change_folders(decode(params)?),
+            DidChangeConfiguration::METHOD => {
+                let params: DidChangeConfigurationParams = decode(params)?;
+                self.config.update(params.settings)?;
+                self.publication.restart(self.config.debounce);
+            }
+            DidChangeWatchedFiles::METHOD => {
+                let params: DidChangeWatchedFilesParams = decode(params)?;
+                let paths = params
+                    .changes
+                    .iter()
+                    .map(|change| source_name(&change.uri))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.watched_paths(&paths);
+            }
+            Cancel::METHOD => {
+                let params: CancelParams = decode(params)?;
+                let id = match params.id {
+                    NumberOrString::Number(id) => RequestId::from(id),
+                    NumberOrString::String(id) => RequestId::from(id),
+                };
+                self.cancel_request(id);
+            }
+            _ if method.starts_with("$/") => {}
+            _ => return Err("unsupported notification".into()),
+        }
+        Ok(())
+    }
+
+    fn refresh_document(&mut self, name: &str, delay: Duration) {
+        for id in self.roots.relevant(name) {
+            self.begin_discovery(id, DeclarationScan::AllowMissing);
+        }
+        self.changed(delay);
+    }
+}

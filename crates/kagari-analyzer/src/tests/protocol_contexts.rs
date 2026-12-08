@@ -1,0 +1,617 @@
+//! Protocol observations of Slice 1.2 context isolation and invalidation.
+
+use super::harness::{Gate, MarkedSource, Scratch, TestLspClient, definition_at, file_uri, folder};
+use crate::{
+    handlers::REFRESH_DECLARATIONS, main_loop::Hooks, protocol::source_uri, state::ContextKey,
+};
+use crossbeam_channel::{bounded, unbounded};
+use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
+use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, load, publish};
+use kagari_std_source::STD_PACKAGE_ID;
+use lsp_server::{ErrorCode, RequestId};
+use lsp_types::{
+    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
+    FileChangeType, FileEvent, GotoDefinitionResponse, Location, NumberOrString, Position, Range,
+    Uri, WorkspaceFoldersChangeEvent,
+    notification::{DidChangeWatchedFiles, DidChangeWorkspaceFolders},
+    request::{GotoDefinition, Request},
+};
+use serde_json::from_value;
+use std::{
+    fs,
+    iter::from_fn,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+const CHILD: &str = include_str!("../../tests/fixtures/lsp/graph-child.kgr");
+const HOST_A: &str = include_str!("../../tests/fixtures/lsp/host-counter-a.kgr");
+const HOST_B: &str = include_str!("../../tests/fixtures/lsp/host-counter-b.kgr");
+const LOOSE: &str = include_str!("../../tests/fixtures/lsp/host-loose.kgr");
+const ALIAS: &str = include_str!("../../tests/fixtures/lsp/manifest-alias.kgr");
+const SHARED_CONSUMER: &str = include_str!("../../tests/fixtures/lsp/shared-provider-consumer.kgr");
+const SHARED_PROVIDER_V2: &str = include_str!("../../tests/fixtures/lsp/shared-provider-v2.kgr");
+const LIB_BEFORE: &str = include_str!("../../tests/fixtures/lsp/context-lib-before.kgr");
+const LIB_AFTER: &str = include_str!("../../tests/fixtures/lsp/context-lib-after.kgr");
+const RULES: &str = include_str!("../../tests/fixtures/lsp/context-shared-rules.kgr");
+const HEALTHY_BACKEND: &str =
+    include_str!("../../tests/fixtures/lsp/context-rules-backend-healthy.kgr");
+const MISSING_BACKEND: &str =
+    include_str!("../../tests/fixtures/lsp/context-rules-backend-missing.kgr");
+const SHARED_CALL: Position = Position {
+    line: 1,
+    character: 16,
+};
+
+#[test]
+fn oversized_inline_module_returns_recovery_diagnostics_without_stranding_definitions() {
+    let workspace = Scratch::new();
+    let healthy = MarkedSource::new(CHILD);
+    let root = workspace.package("healthy", &healthy.text);
+    let healthy_file = file_uri(&root.join("root.kgr"));
+    let wide = "untitled:wide.kgr".parse().unwrap();
+    let parent = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+    let text = format!("mod {parent} {{\n    mod child {{}}\n}}\n");
+    let mut client = TestLspClient::start(&workspace.0, &[&root], Hooks::default());
+    client.open(&healthy_file, 1, &healthy.text);
+    client.open(&wide, 2, &text);
+
+    let range = Range::new(Position::new(1, 8), Position::new(1, 13));
+    assert!(client.definition(&wide, range.start).is_none());
+    let diagnostics = client.wait_diagnostics(&wide, 2).diagnostics;
+    let limit = diagnostics
+        .iter()
+        .find(|d| d.code == Some(NumberOrString::String("KG_COMPILE_LIMIT_EXCEEDED".into())))
+        .expect("module identity recovery diagnostic");
+    assert_eq!(limit.range, range);
+    assert_eq!(limit.severity, Some(DiagnosticSeverity::ERROR));
+    assert!(
+        limit.message.contains("module identity path bytes"),
+        "{limit:?}"
+    );
+    assert_eq!(
+        client.definition(&healthy_file, healthy.caret(0)),
+        Some(Location::new(
+            healthy_file.clone(),
+            Range::new(Position::new(0, 7), Position::new(0, 13)),
+        ))
+    );
+    client.shutdown();
+}
+
+#[test]
+fn loose_documents_use_only_their_own_roots_host_exports() {
+    let workspace = Scratch::new();
+    let a = workspace.package("a", "");
+    let b = workspace.package("b", "");
+    let a_target = export_counter(&a, HOST_A, 0);
+    let b_target = export_counter(&b, HOST_B, 2);
+    let loose = MarkedSource::new(LOOSE);
+    let pos = loose.caret(0);
+    let a_loose = file_uri(&a.join("loose.kgr"));
+    let b_loose = file_uri(&b.join("loose.kgr"));
+    let untitled = "untitled:loose.kgr".parse().unwrap();
+    let (refresh, hold_refresh) = Gate::new("root A export refresh");
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&a, &b],
+        Hooks {
+            discovered: Some(Arc::new({
+                let a = a.clone();
+                move |path, id| {
+                    if path == a && id == 3 {
+                        hold_refresh();
+                    }
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    for uri in [&a_loose, &b_loose, &untitled] {
+        client.open(uri, 1, &loose.text);
+    }
+    assert_eq!(client.definition(&a_loose, pos), Some(a_target.clone()));
+    assert_eq!(client.definition(&b_loose, pos), Some(b_target.clone()));
+    assert!(client.definition(&untitled, pos).is_none());
+
+    file_changed(&client, a_target.uri.clone());
+    refresh.wait();
+    assert_eq!(client.definition(&b_loose, pos), Some(b_target.clone()));
+    refresh.release();
+    assert_eq!(client.definition(&a_loose, pos), Some(a_target));
+
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: vec![],
+            removed: vec![folder(&a)],
+        },
+    });
+    assert_eq!(client.definition(&b_loose, pos), Some(b_target));
+    assert!(client.definition(&a_loose, pos).is_none());
+    client.shutdown();
+}
+
+#[test]
+fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_document_version() {
+    let workspace = Scratch::new();
+    let provider = workspace.package("provider", &MarkedSource::new(CHILD).text);
+    let source = MarkedSource::new(ALIAS);
+    let app = workspace.package("app", &source.text);
+    let manifest = app.join("Kagari.toml");
+    let base = fs::read_to_string(&manifest).unwrap();
+    let manifest_with = |alias| {
+        format!(
+            "{base}[dependencies]\n{alias} = {{ package = 'provider', path = '../provider' }}\n"
+        )
+    };
+    fs::write(&manifest, manifest_with("old_api")).unwrap();
+
+    let target = Location::new(
+        file_uri(&provider.join("root.kgr")),
+        Range::new(Position::new(0, 7), Position::new(0, 13)),
+    );
+    let document = file_uri(&app.join("root.kgr"));
+    let mut client = TestLspClient::start(&workspace.0, &[&app], Hooks::default());
+    client.open(&document, 1, &source.text);
+    assert_eq!(
+        client.definition(&document, source.caret(0)),
+        Some(target.clone())
+    );
+    assert!(client.definition(&document, source.caret(1)).is_none());
+    let before = client.wait_diagnostics(&document, 1);
+
+    fs::write(&manifest, manifest_with("new_api")).unwrap();
+    file_changed(&client, file_uri(&manifest));
+    assert!(client.definition(&document, source.caret(0)).is_none());
+    assert_eq!(client.definition(&document, source.caret(1)), Some(target));
+    let after = client.wait_diagnostics(&document, 1);
+
+    for (publication, name, line) in [(&before, "new_api", 5), (&after, "old_api", 1)] {
+        assert_eq!(publication.diagnostics.len(), 1, "{publication:?}");
+        let diagnostic = &publication.diagnostics[0];
+        assert_eq!(
+            diagnostic.code,
+            Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
+        );
+        assert_eq!(
+            diagnostic.range,
+            Range::new(Position::new(line, 4), Position::new(line, 19))
+        );
+        assert!(diagnostic.message.contains(name), "{diagnostic:?}");
+    }
+    let transcript = client.shutdown();
+    let publications: Vec<_> = transcript
+        .into_iter()
+        .filter(|p| p.uri == document)
+        .collect();
+    assert_eq!(publications.len(), 3, "{publications:?}");
+    assert_eq!(publications[0], before);
+    assert_eq!(publications[1].version, Some(1));
+    assert!(publications[1].diagnostics.is_empty());
+    assert_eq!(publications[2], after);
+}
+
+#[test]
+fn stale_shared_provider_discovery_retries_without_rolling_back_a_sibling() {
+    let workspace = Scratch::new();
+    let provider = workspace.package("provider", &MarkedSource::new(CHILD).text);
+    let provider_path = provider.join("root.kgr");
+    let provider_file = file_uri(&provider_path);
+    let v1 = Location::new(
+        provider_file.clone(),
+        Range::new(Position::new(0, 7), Position::new(0, 13)),
+    );
+    let v2 = Location::new(
+        provider_file,
+        Range::new(Position::new(1, 7), Position::new(1, 13)),
+    );
+    let a = provider_consumer(&workspace, "a");
+    let b = provider_consumer(&workspace, "b");
+    let a_file = file_uri(&a.join("root.kgr"));
+    let b_file = file_uri(&b.join("root.kgr"));
+    // Per root: #1 is initialization and #2 is didOpen.
+    let (stale, hold_stale) = Gate::new("root B successful discovery of provider v1 (#2)");
+    let (retry, hold_retry) = Gate::new("root B retry before reading provider v2 (#3)");
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&a, &b],
+        Hooks {
+            discovered: Some(Arc::new({
+                let b = b.clone();
+                move |path, id| {
+                    if path == b && id == 2 {
+                        hold_stale();
+                    }
+                }
+            })),
+            discover: Some(Arc::new({
+                let b = b.clone();
+                move |path, id| {
+                    if path == b && id == 3 {
+                        hold_retry();
+                    }
+                    Ok(())
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    client.open(&a_file, 1, SHARED_CONSUMER);
+    assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v1));
+    client.open(&b_file, 1, SHARED_CONSUMER);
+    stale.wait();
+
+    fs::write(&provider_path, SHARED_PROVIDER_V2).unwrap();
+    file_changed(&client, file_uri(&a.join("Kagari.toml")));
+    assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v2.clone()));
+
+    stale.release();
+    // B's next scan has started, so the stale delta was processed, but the
+    // retry cannot yet repair any accidental rollback of the shared base.
+    retry.wait();
+    assert_eq!(client.definition(&a_file, SHARED_CALL), Some(v2.clone()));
+    retry.release();
+    assert_eq!(client.definition(&b_file, SHARED_CALL), Some(v2));
+    client.shutdown();
+}
+
+#[test]
+fn queued_shared_definition_rejects_a_new_epoch_of_an_already_committed_root() {
+    let workspace = Scratch::new();
+    let source = MarkedSource::new(CHILD);
+    let provider = workspace.package("provider", &source.text);
+    let provider_file = file_uri(&provider.join("root.kgr"));
+    let target = Location::new(
+        provider_file.clone(),
+        Range::new(Position::new(0, 7), Position::new(0, 13)),
+    );
+    let a = provider_consumer(&workspace, "a");
+    let b = provider_consumer(&workspace, "b");
+    let (refresh, hold_refresh) = Gate::new("root A manifest discovery (#3)");
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&a, &b],
+        Hooks {
+            discover: Some(Arc::new({
+                let a = a.clone();
+                move |path, id| {
+                    if path == a && id == 3 {
+                        hold_refresh();
+                    }
+                    Ok(())
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    for root in [&a, &b] {
+        let document = file_uri(&root.join("root.kgr"));
+        client.open(&document, 1, SHARED_CONSUMER);
+        assert_eq!(
+            client.definition(&document, SHARED_CALL),
+            Some(target.clone())
+        );
+    }
+
+    file_changed(&client, file_uri(&a.join("Kagari.toml")));
+    refresh.wait();
+    let params = definition_at(&provider_file, source.caret(0));
+    let queued = client.request::<GotoDefinition>(params);
+    client.fence(); // Admit while A is in flight and B is still committed.
+    file_changed(&client, file_uri(&b.join("Kagari.toml")));
+    assert_eq!(
+        client.response(&queued).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+
+    refresh.release();
+    assert_eq!(
+        client.definition(&provider_file, source.caret(0)),
+        Some(target)
+    );
+    client.shutdown();
+}
+
+#[test]
+fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
+    let workspace = Scratch::new();
+    let app = workspace.package("app", SHARED_CONSUMER);
+    let lib = workspace.package("lib", LIB_BEFORE);
+    fs::write(
+        app.join("Kagari.toml"),
+        "[package]\nname = 'app'\nversion = '1.0.0'\nroot = 'root.kgr'\n\
+         [dependencies]\npublic_api = { package = 'lib', path = '../lib' }\n",
+    )
+    .unwrap();
+    let tool_source = MarkedSource::new(CHILD);
+    let tool = workspace.package("tool", &tool_source.text);
+    fs::write(
+        workspace.0.join("Kagari.toml"),
+        "[workspace]\nmembers = ['app', 'lib', 'tool']\n",
+    )
+    .unwrap();
+    let app_path = app.join("root.kgr");
+    let app_file = file_uri(&app_path);
+    let lib_file = file_uri(&lib.join("root.kgr"));
+    let tool_file = file_uri(&tool.join("root.kgr"));
+    let tool_target = Location::new(
+        tool_file.clone(),
+        Range::new(Position::new(0, 7), Position::new(0, 13)),
+    );
+    let lib_target = |line| {
+        Location::new(
+            lib_file.clone(),
+            Range::new(Position::new(line, 7), Position::new(line, 13)),
+        )
+    };
+    let (observed, views) = bounded(4);
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&workspace.0],
+        Hooks {
+            request: Some(Arc::new(move |id, views| {
+                observed.try_send((id.clone(), views.to_vec())).unwrap();
+            })),
+            ..Hooks::default()
+        },
+    );
+    let probe = |client: &mut TestLspClient, id: &str, uri, position, expected| {
+        let id = RequestId::from(id.to_owned());
+        client.request_with_id::<GotoDefinition>(id.clone(), definition_at(uri, position));
+        let definition =
+            from_value::<GotoDefinitionResponse>(client.response(&id).unwrap()).unwrap();
+        assert_eq!(definition, GotoDefinitionResponse::Scalar(expected));
+        let (observed_id, views) = views.try_recv().expect("request view observation");
+        assert_eq!(observed_id, id);
+        let [view] = views.try_into().expect("one owning project view");
+        view
+    };
+
+    client.open(&lib_file, 1, LIB_BEFORE);
+    client.open(&app_file, 1, SHARED_CONSUMER);
+    let app_before = probe(
+        &mut client,
+        "app-before",
+        &app_file,
+        SHARED_CALL,
+        lib_target(0),
+    );
+    let tool_before = probe(
+        &mut client,
+        "tool-before",
+        &tool_file,
+        tool_source.caret(0),
+        tool_target.clone(),
+    );
+    let app_id = app_before
+        .physical_sources()
+        .files()
+        .find(|file| Path::new(file.name()) == app_path)
+        .expect("app source in its original view")
+        .id();
+    assert!(
+        app_before
+            .check_program(app_id, &Default::default())
+            .is_ok()
+    );
+
+    client.change(&lib_file, 2, LIB_AFTER);
+    let app_after = probe(
+        &mut client,
+        "app-after",
+        &app_file,
+        SHARED_CALL,
+        lib_target(1),
+    );
+    let tool_after = probe(
+        &mut client,
+        "tool-after",
+        &tool_file,
+        tool_source.caret(0),
+        tool_target,
+    );
+    assert!(!Arc::ptr_eq(&app_before, &app_after));
+    assert!(Arc::ptr_eq(&tool_before, &tool_after));
+    let publication = client.wait_diagnostics(&app_file, 1);
+    let [error] = publication.diagnostics.as_slice() else {
+        panic!("expected the return type error in the untouched app: {publication:?}");
+    };
+    assert_eq!(
+        error.code,
+        Some(NumberOrString::String(
+            "KG_TYPE_RETURN_TYPE_MISMATCH".into()
+        ))
+    );
+    assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(
+        error.range,
+        Range::new(Position::new(0, 0), Position::new(2, 1))
+    );
+    client.shutdown();
+}
+
+#[test]
+fn shared_source_diagnostics_survive_a_healthy_context_in_either_arrival_order() {
+    let error_first = shared_rules_publication(true);
+    let healthy_first = shared_rules_publication(false);
+    assert_eq!(error_first, healthy_first);
+}
+
+fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
+    const RULES_VERSION: i32 = 1;
+    const WITNESS_VERSION: i32 = 2;
+    const ERROR: &str = "rules-error";
+    const HEALTHY: &str = "rules-healthy";
+
+    let workspace = Scratch::new();
+    let rules_path = workspace.0.join("rules.kgr");
+    let witness_path = workspace.0.join("witness.kgr");
+    let witness = MarkedSource::new(CHILD);
+    fs::write(&rules_path, RULES).unwrap();
+    fs::write(&witness_path, &witness.text).unwrap();
+    let rules_file = file_uri(&rules_path);
+    let witness_file = file_uri(&witness_path);
+    let a = rules_root(&workspace, ERROR, MISSING_BACKEND);
+    let b = rules_root(&workspace, HEALTHY, HEALTHY_BACKEND);
+    let (first, second, late_path) = if error_first {
+        (ERROR, HEALTHY, &b)
+    } else {
+        (HEALTHY, ERROR, &a)
+    };
+    let (discovery, hold_discovery) = Gate::new("second rules context discovery after didOpen");
+    let (observed, updates) = unbounded();
+    let mut client = TestLspClient::start(
+        &workspace.0,
+        &[&a, &b],
+        Hooks {
+            discovered: Some(Arc::new({
+                let late_path = late_path.clone();
+                move |path, id| {
+                    // #1 initialization, #2 refresh, #3 witness open, #4 rules open.
+                    if path == late_path && id == 4 {
+                        hold_discovery();
+                    }
+                }
+            })),
+            publish_diagnostics: Some(Arc::new(move |update| {
+                if let ContextKey::Package(_, selection) = &update.context {
+                    observed
+                        .send((
+                            (update.run, update.file),
+                            selection.family.name().to_owned(),
+                            update.client_version,
+                            update.items.clone(),
+                        ))
+                        .unwrap();
+                }
+            })),
+            ..Hooks::default()
+        },
+    );
+    // Commit both graphs before opening files outside the two root directories.
+    client.roundtrip::<RefreshDeclarations>(()).unwrap();
+    client.open(&witness_file, WITNESS_VERSION, &witness.text);
+    client.open(&rules_file, RULES_VERSION, RULES);
+    discovery.wait();
+
+    let mut seen = from_fn(|| {
+        Some(
+            updates
+                .recv_timeout(Duration::from_secs(15))
+                .expect("rules diagnostic update"),
+        )
+    });
+    let mut next_rules = || {
+        seen.find(|(_, _, version, _)| *version == RULES_VERSION)
+            .unwrap()
+    };
+    let (stamp, first_context, _, first_items) = next_rules();
+    assert_eq!(first_context, first);
+    discovery.release();
+    let (second_stamp, second_context, _, second_items) = next_rules();
+    assert_eq!(second_context, second);
+    assert_eq!(
+        second_stamp, stamp,
+        "both contexts check the same file in one run"
+    );
+    let (errors, healthy) = if error_first {
+        (first_items, second_items)
+    } else {
+        (second_items, first_items)
+    };
+    assert!(healthy.is_empty(), "healthy rules context: {healthy:?}");
+    let [error] = errors.as_slice() else {
+        panic!("expected the unresolved backend declaration: {errors:?}");
+    };
+    assert_eq!(
+        error.code,
+        Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
+    );
+    assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(
+        error.range,
+        Range::new(Position::new(3, 4), Position::new(3, 19))
+    );
+    assert!(error.message.contains("verify"), "{error:?}");
+
+    // Physical IDs are assigned by path on initial discovery, so Lane 2 emits
+    // rules.kgr before witness.kgr. By this hook the second rules update is queued;
+    // the semantic reply then fences it on the shared main-loop event channel.
+    seen.find(|((run, _), context, version, _)| {
+        *run == stamp.0 && context == second && *version == WITNESS_VERSION
+    })
+    .unwrap();
+    assert_eq!(
+        client.definition(&rules_file, Position::new(7, 14)),
+        Some(Location::new(
+            witness_file,
+            Range::new(Position::new(0, 7), Position::new(0, 13))
+        ))
+    );
+    let publication = client
+        .shutdown()
+        .into_iter()
+        .rfind(|publication| publication.uri == rules_file)
+        .expect("shared rules publication");
+    assert_eq!(publication.version, Some(RULES_VERSION));
+    assert_eq!(publication.diagnostics, errors);
+    publication.diagnostics
+}
+
+struct RefreshDeclarations;
+
+impl Request for RefreshDeclarations {
+    type Params = ();
+    type Result = ();
+    const METHOD: &'static str = REFRESH_DECLARATIONS;
+}
+
+fn rules_root(workspace: &Scratch, name: &str, backend_source: &str) -> PathBuf {
+    let root = workspace.0.join(name);
+    let backend = root.join("backend");
+    fs::create_dir_all(&backend).unwrap();
+    fs::write(
+        root.join("Kagari.toml"),
+        format!("[package]\nname = '{name}'\nversion = '1.0.0'\nroot = '../rules.kgr'\n[dependencies]\nbackend = {{ path = 'backend' }}\n"),
+    ).unwrap();
+    fs::write(
+        backend.join("Kagari.toml"),
+        "[package]\nname = 'backend'\nversion = '1.0.0'\nroot = 'lib.kgr'\n",
+    )
+    .unwrap();
+    fs::write(backend.join("lib.kgr"), backend_source).unwrap();
+    root
+}
+
+fn provider_consumer(workspace: &Scratch, name: &str) -> PathBuf {
+    let root = workspace.package(name, SHARED_CONSUMER);
+    let manifest = root.join("Kagari.toml");
+    let base = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!(
+            "{base}[dependencies]\npublic_api = {{ package = 'provider', path = '../provider' }}\n"
+        ),
+    )
+    .unwrap();
+    root
+}
+
+fn export_counter(root: &Path, text: &str, line: u32) -> Location {
+    let directory = root.join(DEFAULT_DIRECTORY);
+    let identity = ModuleIdentity::new(STD_PACKAGE_ID, ["option"]).unwrap();
+    publish(&directory, vec![(identity, text.into())]).unwrap();
+    let documents = load(&directory, true).unwrap();
+    assert_eq!(documents.len(), 1);
+    Location::new(
+        source_uri(&documents[0].display_name).unwrap(),
+        Range::new(Position::new(line, 16), Position::new(line, 23)),
+    )
+}
+
+fn file_changed(client: &TestLspClient, uri: Uri) {
+    client.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent::new(uri, FileChangeType::CHANGED)],
+    });
+}

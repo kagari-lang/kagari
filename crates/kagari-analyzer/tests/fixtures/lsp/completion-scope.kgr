@@ -1,0 +1,9 @@
+fn inspect(argument: i32) {
+    val candidate = 0;
+    {
+        val candidate = 1;
+        candidate;
+        val later = 2;
+    }
+    // candidate.
+}

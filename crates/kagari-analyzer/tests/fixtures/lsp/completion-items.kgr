@@ -1,0 +1,32 @@
+mod store {
+    pub struct Items<T> {
+        /// The **first** stored value.
+        pub val length: T,
+        val hidden: T,
+    }
+
+    pub trait Measure {
+        fn measure(self) -> i32;
+    }
+
+    impl<T> Measure for Items<T> {
+        /// Measures the items.
+        fn measure(self) -> i32 {
+            1
+        }
+    }
+}
+
+use crate::store::{Items, Measure};
+
+struct Container {
+    val items: Items<i32>,
+}
+
+fn recover(container: Container) {
+    container.items.
+}
+
+fn edit(items: Items<i32>) {
+    val witness = "中😀"; items.length;
+}

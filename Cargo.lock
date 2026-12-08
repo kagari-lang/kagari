@@ -602,8 +602,10 @@ name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "crossbeam-channel",
  "kagari-base",
  "kagari-core-source",
+ "kagari-format",
  "kagari-hir",
  "kagari-package",
  "kagari-sema",
