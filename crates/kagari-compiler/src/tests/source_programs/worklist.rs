@@ -17,7 +17,7 @@ use crate::source::{
     work_metrics::{self, Snapshot},
 };
 use crate::tests::common::{bare_compilation, compilation};
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem},
     updates::BodyClassification,

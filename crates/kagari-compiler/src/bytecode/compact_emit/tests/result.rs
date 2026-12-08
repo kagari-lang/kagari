@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{CompactFunction, CompactProgram},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,

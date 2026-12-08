@@ -2,24 +2,17 @@
 
 use crate::{
     error::RuntimeError,
-    native::{
-        binding::NativeResult,
-        bundled::{
-            Binding, CompactProviders,
-            core::bindings as core_bindings,
-            image::{ImageMap, SelectedBinding, conflict},
-        },
-        catalog::{
-            DeclarationCatalog,
-            source::{CheckedSourceModule, check_cancel},
-        },
+    native::bundled::{
+        Binding, CompactProviders, NativeResult, RequirementCatalog,
+        core::bindings as core_bindings,
+        image::{ImageMap, SelectedBinding, check_cancel, conflict},
     },
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::{CompactArtifact, provider},
     program::CompactModule,
 };
@@ -131,7 +124,7 @@ fn authorize(
     artifact: &CompactArtifact,
     mut map: ImageMap,
     adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
-    catalog: &DeclarationCatalog,
+    catalog: &RequirementCatalog,
     omitted: Option<&ModuleIdentity>,
     cancel: &CancellationToken,
 ) -> NativeResult<Vec<SelectedBinding>> {
@@ -197,27 +190,20 @@ fn verify_foundation(
 fn requirement_catalog<'a>(
     modules: impl IntoIterator<Item = &'a CompactModule>,
     cancel: &CancellationToken,
-) -> NativeResult<DeclarationCatalog> {
+) -> NativeResult<RequirementCatalog> {
     let mut checked = Vec::new();
     for module in modules {
-        let mut traits = Vec::new();
-        // Bundled requirements resolve public protocol/member identities, not
-        // executable placements or trait references copied from dependencies.
         for item in &module.contract.public_items {
             check_cancel(cancel)?;
             if let PublicItem::Trait(trait_def) = item {
-                traits.push(trait_def.semantic());
+                let declaration = DefinitionId::root(module.identity.clone())
+                    .and_then(|root| root.child(DefinitionKind::Trait, &trait_def.name, 0))
+                    .map_err(conflict)?;
+                checked.push((declaration, trait_def.semantic()));
             }
         }
-        checked.push(CheckedSourceModule {
-            identity: module.identity.clone(),
-            traits,
-            types: vec![],
-            implementations: vec![],
-            native_signatures: vec![],
-        });
     }
-    DeclarationCatalog::from_checked_source(checked, cancel)
+    RequirementCatalog::new(checked, cancel)
 }
 
 fn insert_target(
@@ -233,14 +219,11 @@ fn insert_target(
 fn install_selected(
     providers: &mut CompactProviders,
     selected: Vec<SelectedBinding>,
-
     cancel: &CancellationToken,
 ) -> NativeResult<()> {
     for SelectedBinding {
-        target,
         declaration,
         compact,
-        ..
     } in selected
     {
         check_cancel(cancel)?;
@@ -252,13 +235,7 @@ fn install_selected(
                 declaration.declaration
             )));
         }
-        let adapter = compact.ok_or_else(|| {
-            conflict(format_args!(
-                "missing Compact adapter for {}::{target:?}",
-                declaration.declaration.module()
-            ))
-        })?;
-        providers.install(declaration, adapter)?;
+        providers.install(declaration, compact)?;
     }
     Ok(())
 }

@@ -1,13 +1,21 @@
 use super::*;
-use crate::tests::common::{compilation, program_ok};
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands},
+use crate::source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands};
+use crate::tests::common::{compilation, source_free_compact};
+use kagari_base::{
+    identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
+    span::Span,
 };
-use kagari_base::{identity::ModuleIdentity, span::Span};
-use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
+use kagari_bytecode::{
+    artifact::{CompactArtifact, CompactArtifactError},
+    source_package::SourcePackageError,
+};
 use kagari_core_source::include_foundation;
-use kagari_exec::{source::ExecutableOrigin, updates::BodyClassification};
+use kagari_exec::{
+    source::{ExecutableOrigin, SourcePackage},
+    updates::BodyClassification,
+};
+use kagari_mir::program::verify_program;
+use kagari_runtime::compact::CompactProviders;
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -29,100 +37,43 @@ fn checked(text: &str) -> CheckedProgram {
 }
 
 #[test]
-fn source_attachment_requires_an_original_manifest() {
-    let checked = checked("fn main() {}");
-    let cancel = CancellationToken::default();
-    let admitted = compilation(&checked);
-    let complete = compile_admitted(&admitted);
-    let package = build_source_package(&admitted, &complete, &cancel).unwrap();
-
-    let mut stripped = complete.program().clone();
-    stripped.update_evidence.source_manifest = None;
-    let stripped = VerifiedBytecodeProgram::new(stripped, &cancel).unwrap();
-    assert!(matches!(
-        build_source_package(&admitted, &stripped, &cancel),
-        Err(SourcePackageError::MissingManifest)
-    ));
-    let artifact = KbcArtifact::from_verified(stripped, Default::default(), &cancel).unwrap();
-    assert!(KbcArtifact::with_source_package(artifact.clone(), &package, &cancel).is_err());
-    let bytes = artifact.to_bytes().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
-        .unwrap();
-    assert!(
-        decoded
-            .bytecode()
-            .program()
-            .update_evidence
-            .source_manifest
-            .is_none()
-    );
-}
-
-#[test]
 fn executable_source_anchors_reject_same_document_definition_swaps() {
     let cancel = CancellationToken::default();
     let checked = checked(include_str!(
         "../../../tests/fixtures/source_package/declaration-swaps.kgr"
     ));
-    let bytecode = compile(&checked);
-    let package = build_source_package(&compilation(&checked), &bytecode, &cancel).unwrap();
-    let artifact =
-        KbcArtifact::from_verified(bytecode.clone(), Default::default(), &cancel).unwrap();
-    let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    assert!(artifact.debug.is_none());
-    let bytes = artifact.to_bytes().unwrap();
-    let loaded = KbcArtifact::from_bytes(&bytes)
+    let artifact = compile(&checked, &cancel);
+    let package = package(&compilation(&checked), &artifact, &cancel);
+    let bytes = attach(&artifact, package.clone(), &cancel)
         .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
+        .to_bytes(&cancel)
         .unwrap();
-    let (loaded_program, loaded_package) = loaded.into_parts();
-    let loaded_package = loaded_package.unwrap();
-    for (bytecode, package) in [(&bytecode, &package), (&loaded_program, &loaded_package)] {
-        for (left, right) in [("a", "b"), ("A", "B"), ("unused", "other")] {
-            let a = named(package, left);
-            let b = named(package, right);
-            assert_eq!(a.document, b.document);
-            let mut records = package.records().clone();
-            for record in &mut records.declarations {
-                if record.declaration == a.declaration {
-                    record.range = b.range;
-                    record.fingerprint = b.fingerprint;
-                } else if record.declaration == b.declaration {
-                    record.range = a.range;
-                    record.fingerprint = a.fingerprint;
-                }
+    let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    let package = decoded.source_package().unwrap();
+    for (left, right) in [("a", "b"), ("A", "B"), ("unused", "other")] {
+        let a = named(package, left);
+        let b = named(package, right);
+        assert_eq!(a.document, b.document);
+        let mut records = package.clone();
+        for record in &mut records.declarations {
+            if record.declaration == a.declaration {
+                record.range = b.range;
+                record.fingerprint = b.fingerprint;
+            } else if record.declaration == b.declaration {
+                record.range = a.range;
+                record.fingerprint = a.fingerprint;
             }
-            let forged = records;
-            assert!(
-                matches!(
-                    VerifiedSourcePackage::validate(forged, bytecode, &cancel),
-                    Err(SourcePackageError::DeclarationMismatch)
-                ),
-                "accepted swapped {left}/{right} source"
-            );
         }
+        assert!(
+            matches!(
+                attach(&artifact, records, &cancel),
+                Err(CompactArtifactError::Source(
+                    SourcePackageError::DeclarationMismatch
+                ))
+            ),
+            "accepted swapped {left}/{right} source"
+        );
     }
-    // An attacker can re-encode the unsealed envelope, including its payload hash.
-    // Executable-owned anchors must still reject a forged attachment on admission.
-    let mut forged = artifact.clone();
-    let a = named(&package, "a");
-    let b = named(&package, "b");
-    let declarations = &mut forged.source.as_mut().unwrap().declarations;
-    let record = declarations
-        .iter_mut()
-        .find(|record| record.declaration == a.declaration)
-        .unwrap();
-    record.range = b.range;
-    record.fingerprint = b.fingerprint;
-    let bytes = forged.to_bytes().unwrap();
-    let forged = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert!(
-        forged
-            .into_verified(&ArtifactCompatibility::default(), &cancel)
-            .is_err()
-    );
 }
 
 #[test]
@@ -187,28 +138,25 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
         .unwrap()
         .check_program(file, &cancel)
         .unwrap();
-    let bytecode = compile(&checked);
-    let package = build_source_package(&compilation(&checked), &bytecode, &cancel).unwrap();
+    let artifact = compile(&checked, &cancel);
+    let package = package(&compilation(&checked), &artifact, &cancel);
     let a_doc = package
-        .records()
         .documents
         .iter()
         .position(|doc| doc.modules.contains(&a))
         .unwrap();
     let b_doc = package
-        .records()
         .documents
         .iter()
         .position(|doc| doc.modules.contains(&b))
         .unwrap();
     assert_ne!(a_doc, b_doc);
     for index in [a_doc, b_doc] {
-        let document = &package.records().documents[index];
+        let document = &package.documents[index];
         assert_eq!(document.uri, "src/lib.kgr");
         assert_eq!(document.text, shared);
         assert_eq!(document.modules.len(), 2);
         let hidden = package
-            .records()
             .declarations
             .iter()
             .find(|record| {
@@ -219,12 +167,12 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
         assert_eq!(text(&package, hidden), "fn hidden() -> i32 { 7 }");
     }
     assert_eq!(
-        package.records().documents[a_doc].fingerprint,
-        package.records().documents[b_doc].fingerprint
+        package.documents[a_doc].fingerprint,
+        package.documents[b_doc].fingerprint
     );
-    let validate = |records| VerifiedSourcePackage::validate(records, &bytecode, &cancel);
+    let validate = |records| attach(&artifact, records, &cancel);
     // Identical bytes and valid offsets cannot transfer a declaration to another module's document.
-    let mut swapped = package.records().clone();
+    let mut swapped = package.clone();
     swapped
         .declarations
         .iter_mut()
@@ -233,137 +181,138 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
         .document = b_doc as u32;
     assert!(matches!(
         validate(swapped),
-        Err(SourcePackageError::InvalidDocument)
+        Err(CompactArtifactError::Source(
+            SourcePackageError::InvalidDocument
+        ))
     ));
     // The same module-scoped origin cannot acquire a second physical document,
     // even with distinct, internally consistent bytes and fingerprints.
-    let mut duplicate = package.records().clone();
+    let mut duplicate = package.clone();
     let mut extra = duplicate.documents[a_doc].clone();
     extra.text.push_str("// different bytes");
     extra.fingerprint = checked_text_fingerprint(&extra.text, &cancel).unwrap();
     duplicate.documents.push(extra);
     assert!(matches!(
         validate(duplicate),
-        Err(SourcePackageError::InvalidDocument)
+        Err(CompactArtifactError::Source(
+            SourcePackageError::InvalidDocument
+        ))
     ));
-    let mut duplicate = package.records().clone();
+    let mut duplicate = package.clone();
     duplicate.documents[a_doc].modules.push(a.clone());
     assert!(matches!(
         validate(duplicate),
-        Err(SourcePackageError::InvalidDocument)
+        Err(CompactArtifactError::Source(
+            SourcePackageError::InvalidDocument
+        ))
     ));
-    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
-    let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    let bytes = artifact.to_bytes().unwrap();
-    let loaded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
-        .unwrap();
+    let retained = attach(&artifact, package.clone(), &cancel).unwrap();
+    let bytes = retained.to_bytes(&cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert_eq!(
-        loaded.source_package().unwrap().records().documents,
-        package.records().documents
+        loaded.source_package().unwrap().documents,
+        package.documents
     );
 }
 
 #[test]
 fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
-    let checked = program_ok(include_str!(
-        "../../../tests/fixtures/source_package/intrinsic.kgr"
-    ));
+    let source = include_str!("../../../tests/fixtures/source_package/intrinsic.kgr");
+    let checked = checked(source);
     let cancel = CancellationToken::default();
     let admitted = compilation(&checked);
-    let bytecode = compile_admitted(&admitted);
-    let package = build_source_package(&admitted, &bytecode, &cancel).unwrap();
+    let artifact = compile_admitted(&admitted, &cancel);
+    let stripped = artifact.to_bytes(&cancel).unwrap();
+    let reopen = || CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
+    let package = package(&admitted, &artifact, &cancel);
     let intrinsic = package
-        .records()
         .executables
         .iter()
         .filter(|record| record.origin == ExecutableOrigin::Intrinsic)
         .collect::<Vec<_>>();
     assert!(!intrinsic.is_empty());
     for record in &intrinsic {
-        assert!(record.authored.is_none());
-        assert!(bytecode.program().update_evidence.bodies.iter().any(|body| matches!(&body.classification, BodyClassification::IntrinsicAdapter(target) if target == &record.target)));
+        assert!(record.authored.is_none() && record.native_binding.is_none());
+        assert!(artifact.program().program().update_evidence.bodies.iter().any(|body| matches!(&body.classification, BodyClassification::IntrinsicAdapter(target) if target == &record.target)));
     }
-    assert!(
-        package
-            .records()
-            .executables
-            .iter()
-            .any(|record| record.origin == ExecutableOrigin::Native)
-    );
-    for record in package
-        .records()
+    let native = package
         .executables
         .iter()
-        .filter(|record| record.origin == ExecutableOrigin::Native)
-    {
-        assert!(
-            bytecode
-                .program()
-                .modules
-                .iter()
-                .flat_map(|module| &module.native_imports)
-                .any(|native| native.instance == record.target
-                    && Some(native.binding.clone()) == record.native_binding)
-        );
-    }
-    let mut wrong_binding = package.records().clone();
+        .find(|record| {
+            record.origin == ExecutableOrigin::Native
+                && record.native_binding.as_ref().and_then(DefinitionId::name) == Some("trim")
+        })
+        .expect("actual Native String trim");
+    assert!(
+        artifact
+            .program()
+            .program()
+            .modules
+            .iter()
+            .flat_map(|module| &module.native_imports)
+            .any(|import| import.instance == native.target
+                && native.native_binding.as_ref() == Some(&import.binding))
+    );
+
+    let first = package
+        .declarations
+        .iter()
+        .find(|record| record.declaration.name() == Some("first"))
+        .unwrap()
+        .declaration
+        .clone();
+    let mut wrong_binding = package.clone();
     wrong_binding
         .executables
         .iter_mut()
-        .find(|record| record.origin == ExecutableOrigin::Native)
+        .find(|record| record.target == native.target)
         .unwrap()
-        .native_binding = Some(named(&package, "first").declaration.clone());
+        .native_binding = Some(first.clone());
     assert!(matches!(
-        VerifiedSourcePackage::validate(wrong_binding, &bytecode, &cancel),
-        Err(SourcePackageError::OriginMismatch)
+        reopen().with_source_package(wrong_binding, &cancel),
+        Err(CompactArtifactError::Source(
+            SourcePackageError::OriginMismatch
+        ))
     ));
-    // Intrinsic origin is checked evidence, not permission to point at the requesting
-    // function (or the unrelated first function used as the lowering context).
-    let mut forged = package.records().clone();
+
+    let mut forged = package.clone();
     forged
         .executables
         .iter_mut()
         .find(|record| record.origin == ExecutableOrigin::Intrinsic)
         .unwrap()
-        .authored = Some(named(&package, "first").declaration.clone());
+        .authored = Some(first);
     assert!(matches!(
-        VerifiedSourcePackage::validate(forged, &bytecode, &cancel),
-        Err(SourcePackageError::OriginMismatch)
+        reopen().with_source_package(forged, &cancel),
+        Err(CompactArtifactError::Source(
+            SourcePackageError::OriginMismatch
+        ))
     ));
-    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
-    let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    let bytes = artifact.to_bytes().unwrap();
-    let loaded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
+
+    let retained = artifact
+        .with_source_package(package.clone(), &cancel)
         .unwrap();
-    let (_, source) = loaded.into_parts();
-    let source = source.unwrap();
+    let bytes = retained.to_bytes(&cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert_eq!(loaded.source_package(), Some(&package));
     assert_eq!(
-        source
-            .records()
-            .executables
-            .iter()
-            .filter(
-                |record| record.origin == ExecutableOrigin::Intrinsic && record.authored.is_none()
-            )
-            .count(),
-        intrinsic.len()
+        loaded.without_source_package().to_bytes(&cancel).unwrap(),
+        stripped
     );
-    assert!(
-        source
-            .records()
-            .executables
-            .iter()
-            .filter(|record| record.origin == ExecutableOrigin::Native)
-            .all(|record| record.native_binding.is_some())
-    );
+    let main = package
+        .declarations
+        .iter()
+        .find(|record| record.declaration.name() == Some("main"))
+        .unwrap();
     assert_eq!(
-        text(&source, named(&source, "main")),
-        "fn main() -> String {\n    val view: Debug = 42;\n    view.debug()\n}"
+        &package.documents[main.document as usize].text[main.range.start..main.range.end],
+        source[source.find("fn main").unwrap()..].trim_end()
     );
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let program = engine.link(reopen().into_parts().0, &cancel).unwrap();
+    let mut actor = program.runtime(Default::default());
+    let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
+    assert_eq!(actor.string(&result).unwrap(), "witness");
 }
 
 #[test]
@@ -373,45 +322,78 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
     ));
     let cancel = CancellationToken::default();
     let admitted = compilation(&checked);
-    let bytecode = compile_admitted(&admitted);
-    let source = build_source_package(&admitted, &bytecode, &cancel).unwrap();
-    let adapter = source
-        .records()
-        .executables
+    let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
+    let evidence = mir.update_evidence();
+    let adapter = evidence
+        .bodies
         .iter()
-        .find(|record| record.origin == ExecutableOrigin::Adapter)
+        .find_map(|body| {
+            matches!(body.classification, BodyClassification::Adapter(_))
+                .then_some(&body.requirement.origin)
+        })
+        .expect("actual source-local adapter");
+    let manifest = build_source_manifest(&admitted, &cancel).unwrap();
+    let authored = manifest
+        .declarations
+        .iter()
+        .find(|record| record.declaration.name() == Some("convert"))
         .unwrap();
-    assert_eq!(
-        adapter.authored,
-        Some(named(&source, "convert").declaration.clone())
-    );
-    assert_eq!(
-        text(&source, named(&source, "convert")),
-        "fn convert() -> fn(i32) -> i32 {\n    Number { value: 2 }\n}"
-    );
-    let mut forged = source.records().clone();
-    let record = forged
-        .executables
-        .iter_mut()
-        .find(|record| record.target == adapter.target)
-        .unwrap();
-    record.origin = ExecutableOrigin::Intrinsic;
-    record.authored = None;
-    assert!(matches!(
-        VerifiedSourcePackage::validate(forged, &bytecode, &cancel),
-        Err(SourcePackageError::OriginMismatch)
+    assert!(evidence.sources.iter().any(
+        |source| source.declaration == authored.declaration && source.bodies.contains(adapter)
     ));
-    // Even editing the executable certificate cannot make a source-local helper
-    // pass the module-owned intrinsic classification proof.
-    let mut program = bytecode.program().clone();
-    program
+
+    let adapter = adapter.clone();
+    let mut forged = mir.into_unverified();
+    forged
         .update_evidence
         .bodies
         .iter_mut()
-        .find(|body| body.requirement.origin == adapter.target)
+        .find(|body| body.requirement.origin == adapter)
         .unwrap()
-        .classification = BodyClassification::IntrinsicAdapter(adapter.target.clone());
-    assert!(VerifiedBytecodeProgram::new(program, &cancel).is_err());
+        .classification = BodyClassification::IntrinsicAdapter(adapter.clone());
+    assert!(verify_program(forged, &cancel).is_err());
+}
+
+#[test]
+fn source_free_callable_closure_uses_the_shared_receiver_after_attachment() {
+    let checked = checked(include_str!(
+        "../../../tests/fixtures/source_package/explicit-callable-closure.kgr"
+    ));
+    let cancel = CancellationToken::default();
+    let artifact = compile(&checked, &cancel);
+    let stripped = artifact.to_bytes(&cancel).unwrap();
+    let records = package(&compilation(&checked), &artifact, &cancel);
+    let owner = named(&records, "convert").declaration.clone();
+    assert!(records.executables.iter().any(|record| {
+        record.origin == ExecutableOrigin::Closure && record.authored.as_ref() == Some(&owner)
+    }));
+    let retained = attach(&artifact, records, &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let decoded = CompactArtifact::from_bytes(&retained, &cancel).unwrap();
+    assert!(decoded.source_package().is_some());
+    assert_eq!(
+        decoded.without_source_package().to_bytes(&cancel).unwrap(),
+        stripped
+    );
+    let (program, source) = CompactArtifact::from_bytes(&stripped, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let linked = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(program, &cancel)
+        .unwrap();
+    assert_eq!(
+        linked
+            .runtime(Default::default())
+            .run_entry(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(42)
+    );
 }
 
 #[test]
@@ -437,61 +419,83 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let bytecode = compile(&checked);
-    let package =
-        build_source_package(&compilation(&checked), &bytecode, &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let artifact = compile(&checked, &cancel);
+    let package = package(&compilation(&checked), &artifact, &cancel);
+    attach(&artifact, package.clone(), &cancel).unwrap();
     let again = named(&package, "again");
     assert_eq!(
         text(&package, again),
         "fn again(self) -> i32 { self.read() }"
     );
-    assert!(package.records().executables.iter().any(|record| {
+    assert!(package.executables.iter().any(|record| {
         record.authored == Some(again.declaration.clone())
             && record.target.declaration.module().path_eq(&["root"])
     }));
-    assert!(
-        package
-            .records()
-            .executables
-            .iter()
-            .any(
-                |record| record.authored == Some(named(&package, "identity").declaration.clone())
-                    && !record.target.arguments.is_empty()
-            )
-    );
+    assert!(package.executables.iter().any(|record| record.authored
+        == Some(named(&package, "identity").declaration.clone())
+        && !record.target.arguments.is_empty()));
 }
 
-fn compile(checked: &CheckedProgram) -> VerifiedBytecodeProgram {
-    compile_admitted(&compilation(checked))
+fn compile(checked: &CheckedProgram, cancel: &CancellationToken) -> CompactArtifact {
+    compile_admitted(&compilation(checked), cancel)
 }
 
-fn compile_admitted(admitted: &CheckedCompilation<'_>) -> VerifiedBytecodeProgram {
-    let options = MirLoweringOptions::default();
+fn compile_admitted(
+    admitted: &CheckedCompilation<'_>,
+    cancel: &CancellationToken,
+) -> CompactArtifact {
+    let options = MirLoweringOptions {
+        cancel: cancel.clone(),
+        ..Default::default()
+    };
     let mir = lower_program_with_demands(admitted, &options, None).unwrap();
-    lower_program_to_bytecode(&mir, &options.cancel).unwrap()
+    CompactArtifact::from_verified(source_free_compact(&mir, cancel), cancel).unwrap()
 }
 
-fn named<'a>(package: &'a VerifiedSourcePackage, name: &str) -> &'a AuthoredDeclaration {
+fn package(
+    admitted: &CheckedCompilation<'_>,
+    artifact: &CompactArtifact,
+    cancel: &CancellationToken,
+) -> SourcePackage {
+    let (manifest, documents) = capture(admitted, true, cancel).unwrap();
+    SourcePackage {
+        executable_fingerprint: artifact.executable_fingerprint(),
+        documents,
+        declarations: manifest.declarations,
+        executables: artifact.executable_sources(cancel).unwrap(),
+    }
+}
+
+fn attach(
+    artifact: &CompactArtifact,
+    package: SourcePackage,
+    cancel: &CancellationToken,
+) -> Result<CompactArtifact, CompactArtifactError> {
+    let bytes = artifact.to_bytes(cancel)?;
+    CompactArtifact::from_bytes(&bytes, cancel)?.with_source_package(package, cancel)
+}
+
+fn named<'a>(package: &'a SourcePackage, name: &str) -> &'a AuthoredDeclaration {
     package
-        .records()
         .declarations
         .iter()
         .find(|record| record.declaration.name() == Some(name))
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
-fn text<'a>(package: &'a VerifiedSourcePackage, record: &AuthoredDeclaration) -> &'a str {
-    &package.records().documents[record.document as usize].text
-        [record.range.start..record.range.end]
+fn text<'a>(package: &'a SourcePackage, record: &AuthoredDeclaration) -> &'a str {
+    &package.documents[record.document as usize].text[record.range.start..record.range.end]
 }
 
 #[test]
 fn exact_definitions_keep_private_unused_generic_local_inline_unicode_and_crlf() {
     let source = "// π😀\r\nfn unused<T>(x: T) -> T { x }\r\nmod inner { fn hidden() -> i32 { 7 } }\r\nfn main() -> i32 { fn local() -> i32 { 3 } local() }\r\n";
     let checked = checked(source);
-    let bytecode = compile(&checked);
-    let package =
-        build_source_package(&compilation(&checked), &bytecode, &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let artifact = compile(&checked, &cancel);
+    let package = package(&compilation(&checked), &artifact, &cancel);
+    attach(&artifact, package.clone(), &cancel).unwrap();
     assert_eq!(
         text(&package, named(&package, "unused")),
         "fn unused<T>(x: T) -> T { x }"
@@ -505,7 +509,7 @@ fn exact_definitions_keep_private_unused_generic_local_inline_unicode_and_crlf()
         "fn local() -> i32 { 3 }"
     );
     assert!(text(&package, named(&package, "main")).contains("fn local()"));
-    let document = &package.records().documents[named(&package, "hidden").document as usize];
+    let document = &package.documents[named(&package, "hidden").document as usize];
     assert_eq!(document.text, source);
     assert_eq!(
         named(&package, "hidden").range.start,
@@ -524,9 +528,9 @@ fn generated_origins_and_source_only_artifact_round_trip() {
     let checked = checked(
         "fn closure() -> fn(i32) -> i32 { |x: i32| x } async fn work(x: i32) -> i32 { x } fn main() { val f = async { 1 }; } static val VALUE: i32 = 7;",
     );
-    let bytecode = compile(&checked);
-    let package =
-        build_source_package(&compilation(&checked), &bytecode, &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let artifact = compile(&checked, &cancel);
+    let package = package(&compilation(&checked), &artifact, &cancel);
     for (origin, owner) in [
         (ExecutableOrigin::Closure, "closure"),
         (ExecutableOrigin::Resume, "work"),
@@ -534,7 +538,6 @@ fn generated_origins_and_source_only_artifact_round_trip() {
     ] {
         assert!(
             package
-                .records()
                 .executables
                 .iter()
                 .any(|record| record.origin == origin
@@ -542,20 +545,13 @@ fn generated_origins_and_source_only_artifact_round_trip() {
             "missing {origin:?}"
         );
     }
-    let cancel = CancellationToken::default();
-    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
-    assert!(artifact.source.is_none());
-    let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
-    assert!(artifact.debug.is_none());
-    let bytes = artifact.to_bytes().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    let decoded = decoded
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
-        .unwrap();
-    let (_, retained) = decoded.into_parts();
-    let retained = retained.unwrap();
+    assert!(artifact.source_package().is_none());
+    let retained = attach(&artifact, package, &cancel).unwrap();
+    let bytes = retained.to_bytes(&cancel).unwrap();
+    let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    let retained = decoded.source_package().unwrap();
     assert_eq!(
-        text(&retained, named(&retained, "work")),
+        text(retained, named(retained, "work")),
         "async fn work(x: i32) -> i32 { x }"
     );
 }
@@ -563,56 +559,85 @@ fn generated_origins_and_source_only_artifact_round_trip() {
 #[test]
 fn rejects_mismatched_products_ranges_documents_and_origin_forgery() {
     let checked = checked("// π\r\nfn main() -> i32 { 1 }");
-    let bytecode = compile(&checked);
-    let package =
-        build_source_package(&compilation(&checked), &bytecode, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
-    let validate = |records| VerifiedSourcePackage::validate(records, &bytecode, &cancel);
-    let main = package
-        .records()
+    let artifact = compile(&checked, &cancel);
+    let records = package(&compilation(&checked), &artifact, &cancel);
+    let validate = |records| attach(&artifact, records, &cancel);
+    let main = records
         .declarations
         .iter()
-        .position(|record| record.declaration == named(&package, "main").declaration)
+        .position(|record| record.declaration == named(&records, "main").declaration)
         .unwrap();
-    let mut bad = package.records().clone();
+    let mut bad = records.clone();
     bad.executable_fingerprint ^= 1;
     assert!(matches!(
         validate(bad),
-        Err(SourcePackageError::ExecutableMismatch)
+        Err(CompactArtifactError::Source(
+            SourcePackageError::ExecutableMismatch
+        ))
     ));
-    for range in [Span::new(4, 5), Span::new(0, usize::MAX), Span::new(0, 2)] {
-        let mut bad = package.records().clone();
+    for range in [Span::new(4, 5), Span::new(0, 2)] {
+        let mut bad = records.clone();
         bad.declarations[main].range = range;
         assert!(matches!(
             validate(bad),
-            Err(SourcePackageError::InvalidDocument)
+            Err(CompactArtifactError::Source(
+                SourcePackageError::InvalidDocument
+            ))
         ));
     }
-    let mut bad = package.records().clone();
+    let mut bad = records.clone();
+    bad.declarations[main].range = Span::new(0, usize::MAX);
+    assert!(matches!(
+        validate(bad),
+        Err(CompactArtifactError::Source(SourcePackageError::Identity(
+            DefinitionReferenceError::LimitExceeded
+        )))
+    ));
+    let mut bad = records.clone();
     bad.documents[bad.declarations[main].document as usize]
         .text
         .push(' ');
     assert!(matches!(
         validate(bad),
-        Err(SourcePackageError::InvalidDocument)
+        Err(CompactArtifactError::Source(
+            SourcePackageError::InvalidDocument
+        ))
     ));
-    let mut bad = package.records().clone();
+    let mut bad = records.clone();
     bad.declarations.remove(main);
-    assert!(validate(bad).is_err());
-    let mut bad = package.records().clone();
+    assert!(matches!(
+        validate(bad),
+        Err(CompactArtifactError::Source(
+            SourcePackageError::InvalidDocument
+        ))
+    ));
+    let mut bad = records.clone();
     bad.executables[0].origin = ExecutableOrigin::Closure;
     assert!(matches!(
         validate(bad),
-        Err(SourcePackageError::OriginMismatch)
+        Err(CompactArtifactError::Source(
+            SourcePackageError::OriginMismatch
+        ))
     ));
     let other = self::checked("fn main() -> i32 { 2 }");
-    assert!(build_source_package(&compilation(&other), &bytecode, &cancel).is_err());
-    // Identical function tokens do not excuse a different private declaration contract.
+    let other = compile(&other, &cancel);
+    assert!(matches!(
+        attach(&other, records, &cancel),
+        Err(CompactArtifactError::Source(
+            SourcePackageError::ExecutableMismatch
+        ))
+    ));
+
+    // Identical function tokens cannot supply the wrong private declaration anchors.
     let original = self::checked("struct Hidden { val value: i32 } fn main() {}");
     let changed = self::checked("struct Hidden { val value: i64 } fn main() {}");
-    let bytecode = compile(&original);
+    let artifact = compile(&original, &cancel);
+    let forged = package(&compilation(&changed), &artifact, &cancel);
     assert!(matches!(
-        build_source_package(&compilation(&changed), &bytecode, &cancel),
-        Err(SourcePackageError::DeclarationMismatch)
+        attach(&artifact, forged, &cancel),
+        Err(CompactArtifactError::Source(
+            SourcePackageError::InvalidDocument
+        ))
     ));
 }

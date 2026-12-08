@@ -1,7 +1,7 @@
 //! Match scalar reads and adjacent arithmetic assignments to their frame slots.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::program::SlotBank;
+use kagari_bytecode::program::SlotBank;
 use kagari_mir::{
     function::{MirFunction, MirTy},
     ids::LocalId,

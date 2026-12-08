@@ -1,0 +1,450 @@
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    slice,
+};
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{
+        DefinitionKind,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+    },
+};
+use kagari_bytecode::{
+    program::{CompactModule, SlotBank, SlotType},
+    word::{AggregateMember, Operands},
+};
+use kagari_exec::{
+    exec_types::named::correspondence::normalization::{
+        DefinitionNormalization, NormalizeDefinitions,
+    },
+    layout::{EnumVariantLayout, StructFieldLayout},
+};
+use kagari_types::{
+    language::binding,
+    ty::{NominalTy, Ty, TyKind},
+};
+
+use crate::native::binding::NativeLinkFault;
+
+use super::{LinkError, poll, reload::ReloadPlan};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AggregateSite {
+    Construct {
+        tag: u16,
+        counts: [usize; 2],
+    },
+    Field {
+        tag: FieldTag,
+        bank: SlotBank,
+        offset: usize,
+    },
+    EnumTag {
+        variants: usize,
+    },
+    TestVariant {
+        variants: usize,
+        expected: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FieldTag {
+    Struct,
+    Enum(u16),
+    Tuple,
+}
+
+/// The exact tags and inline tail bank of a checked Core Option application.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NativeOptionLayout {
+    pub(crate) some: u16,
+    pub(crate) none: u16,
+    pub(crate) payload_bank: SlotBank,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct LayoutKey {
+    declaration: DefinitionId,
+    arguments: Vec<Ty>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LayoutContract {
+    Struct(Vec<StructFieldLayout>),
+    Enum(Vec<EnumVariantLayout>),
+}
+
+/// Retained contracts keyed by nominal application, independent of module-local
+/// wire numbering or the module in which an application was used.
+#[derive(Debug, Default)]
+pub(crate) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
+
+impl DefinitionReferences for AggregateContracts {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        for (key, layout) in &self.0 {
+            cancel
+                .check()
+                .map_err(|_| DefinitionReferenceError::Cancelled)?;
+            visit(&key.declaration)?;
+            key.arguments.visit_definition_ids(visit, cancel)?;
+            match layout {
+                LayoutContract::Struct(fields) => fields.visit_definition_ids(visit, cancel)?,
+                LayoutContract::Enum(variants) => variants.visit_definition_ids(visit, cancel)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NormalizeDefinitions for LayoutKey {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        Ok(Self {
+            declaration: mapper.reference(&self.declaration)?,
+            arguments: self.arguments.normalize_definitions(mapper)?,
+        })
+    }
+}
+
+impl NormalizeDefinitions for LayoutContract {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        Ok(match self {
+            Self::Struct(fields) => Self::Struct(fields.normalize_definitions(mapper)?),
+            Self::Enum(variants) => Self::Enum(variants.normalize_definitions(mapper)?),
+        })
+    }
+}
+
+impl AggregateContracts {
+    pub(super) fn module(
+        &mut self,
+        module: &CompactModule,
+        cancel: &CancellationToken,
+    ) -> Result<ModuleAggregates, LinkError> {
+        let mut structures = Vec::with_capacity(module.structures.len());
+        let mut enums = Vec::with_capacity(module.enumerations.len());
+        for layout in &module.structures {
+            poll(cancel)?;
+            self.insert(
+                &layout.declaration,
+                &layout.arguments,
+                LayoutContract::Struct(layout.fields.clone()),
+            );
+            structures.push(TailPlan::new(
+                layout.fields.iter().map(|field| &field.ty),
+                cancel,
+            )?);
+        }
+        for layout in &module.enumerations {
+            poll(cancel)?;
+            self.insert(
+                &layout.declaration,
+                &layout.arguments,
+                LayoutContract::Enum(layout.variants.clone()),
+            );
+            let mut variants = Vec::with_capacity(layout.variants.len());
+            for variant in &layout.variants {
+                poll(cancel)?;
+                variants.push(TailPlan::new(variant.payload.iter(), cancel)?);
+            }
+            enums.push(variants);
+        }
+        Ok(ModuleAggregates { structures, enums })
+    }
+
+    fn insert(&mut self, declaration: &DefinitionId, arguments: &[Ty], contract: LayoutContract) {
+        let key = LayoutKey {
+            declaration: declaration.clone(),
+            arguments: arguments.to_vec(),
+        };
+        // Independent compact verification already reconciles repeated layouts.
+        self.0.entry(key).or_insert(contract);
+    }
+
+    pub(super) fn struct_fields(&self, application: &NominalTy) -> Option<&[StructFieldLayout]> {
+        if !application.associated_types.is_empty() {
+            return None;
+        }
+        match self.0.get(&LayoutKey {
+            declaration: application.declaration.clone(),
+            arguments: application.arguments.clone(),
+        })? {
+            LayoutContract::Struct(fields) => Some(fields),
+            LayoutContract::Enum(_) => None,
+        }
+    }
+
+    pub(crate) fn native_option(&self, ty: &Ty) -> Result<NativeOptionLayout, NativeLinkFault> {
+        let option = binding::option_declaration();
+        let TyKind::Enum(nominal) = ty.kind() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        let [payload] = nominal.arguments.as_slice() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        if nominal.declaration != option || !nominal.associated_types.is_empty() {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let [first, second] = self.variants(ty)? else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        let some_id = option.child(DefinitionKind::Variant, "Some", 0).unwrap();
+        let none_id = option.child(DefinitionKind::Variant, "None", 0).unwrap();
+        let ((some, some_tag), (none, none_tag)) = if first.declaration == some_id {
+            ((first, 0), (second, 1))
+        } else {
+            ((second, 1), (first, 0))
+        };
+        if some.declaration != some_id
+            || none.declaration != none_id
+            || some.payload.as_slice() != slice::from_ref(payload)
+            || !none.payload.is_empty()
+            || some.reports_failure
+            || none.reports_failure
+            || some.shape.labels().is_some()
+            || none.shape.labels().is_some()
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        Ok(NativeOptionLayout {
+            some: some_tag,
+            none: none_tag,
+            payload_bank: SlotBank::for_value(payload),
+        })
+    }
+
+    /// A scalar success and either Never or an enum with fieldless errors.
+    /// These adapters emit authored error ordinals, checked here before linking.
+    pub(super) fn check_scalar_result(
+        &self,
+        ty: &Ty,
+        names: &[&str],
+    ) -> Result<(), NativeLinkFault> {
+        let TyKind::Enum(result) = ty.kind() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        let [value, error] = result.arguments.as_slice() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        if result.declaration != binding::result_declaration()
+            || !result.associated_types.is_empty()
+            || SlotBank::for_value(value) != SlotBank::Scalar
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let [ok, err] = self.variants(ty)? else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        let member = |variant: &EnumVariantLayout, name: &str, payload: &[Ty], reporting| {
+            variant.declaration.name() == Some(name)
+                && variant.payload == payload
+                && variant.reports_failure == reporting
+                && variant.shape.labels().is_none()
+        };
+        if !member(ok, "Ok", slice::from_ref(value), false)
+            || !member(err, "Err", slice::from_ref(error), true)
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let errors = if error.is_never() {
+            &[]
+        } else {
+            self.variants(error)?
+        };
+        if errors.len() != names.len()
+            || !errors
+                .iter()
+                .zip(names)
+                .all(|(variant, name)| member(variant, name, &[], false))
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn variants(&self, ty: &Ty) -> Result<&[EnumVariantLayout], NativeLinkFault> {
+        let TyKind::Enum(nominal) = ty.kind() else {
+            return Err(NativeLinkFault::Mismatch);
+        };
+        if !nominal.associated_types.is_empty() {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        match self.0.get(&LayoutKey {
+            declaration: nominal.declaration.clone(),
+            arguments: nominal.arguments.clone(),
+        }) {
+            Some(LayoutContract::Enum(variants)) => Ok(variants),
+            Some(_) => Err(NativeLinkFault::Mismatch),
+            None => Err(NativeLinkFault::Missing),
+        }
+    }
+
+    pub(super) fn check_reload(
+        &self,
+        previous: &Self,
+        plan: &ReloadPlan,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        let mut next = HashMap::with_capacity(self.0.len());
+        for (key, layout) in &self.0 {
+            poll(cancel)?;
+            let normalized = plan.candidate.normalize(key, cancel)?;
+            if next.insert(normalized, layout).is_some() {
+                return Err(LinkError::IncompatibleAggregateLayout(
+                    key.declaration.clone(),
+                ));
+            }
+        }
+        for (key, old) in &previous.0 {
+            poll(cancel)?;
+            // An escaped object may survive any number of publications. Don't
+            // allow a missing layout to drop the baseline for a later reload.
+            let normalized = plan.previous.normalize(key, cancel)?;
+            let preserved = match next.get(&normalized) {
+                Some(candidate) => plan.equivalent(old, *candidate, cancel)?,
+                None => false,
+            };
+            if !preserved {
+                return Err(LinkError::IncompatibleAggregateLayout(
+                    key.declaration.clone(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Temporary plans indexed like the verified module, shared by all its sites.
+pub(super) struct ModuleAggregates {
+    structures: Vec<TailPlan>,
+    enums: Vec<Vec<TailPlan>>,
+}
+
+impl ModuleAggregates {
+    pub(super) fn site(&self, operands: Operands) -> Option<AggregateSite> {
+        let site = match operands {
+            Operands::Construct {
+                layout, variant, ..
+            } => {
+                let index = layout as usize;
+                let (tag, tail) = match variant {
+                    None => (0, &self.structures[index]),
+                    Some(variant) => (variant as u16, &self.enums[index][variant as usize]),
+                };
+                AggregateSite::Construct {
+                    tag,
+                    counts: tail.counts,
+                }
+            }
+            Operands::StructFieldWrite { layout, field, .. } => {
+                self.structures[layout as usize].field(field, FieldTag::Struct)
+            }
+            Operands::AggregateRead { layout, member, .. } => {
+                let index = layout as usize;
+                match member {
+                    AggregateMember::Field(field) => {
+                        self.structures[index].field(field, FieldTag::Struct)
+                    }
+                    AggregateMember::Payload { variant, field } => self.enums[index]
+                        [variant as usize]
+                        .field(field, FieldTag::Enum(variant as u16)),
+                    AggregateMember::Tag => AggregateSite::EnumTag {
+                        variants: self.enums[index].len(),
+                    },
+                    AggregateMember::Variant(expected) => AggregateSite::TestVariant {
+                        variants: self.enums[index].len(),
+                        expected: expected as u16,
+                    },
+                }
+            }
+            _ => return None,
+        };
+        Some(site)
+    }
+}
+
+/// Structural layouts come from verified local types; no module layout record
+/// or retained nominal contract is needed. Share offset preparation per slot.
+#[derive(Default)]
+pub(super) struct TupleSites(HashMap<u32, TailPlan>);
+
+impl TupleSites {
+    pub(super) fn site(
+        &mut self,
+        refs: &[SlotType],
+        operands: Operands,
+        cancel: &CancellationToken,
+    ) -> Result<Option<AggregateSite>, LinkError> {
+        let receiver = match operands {
+            Operands::MakeTuple { dst, .. } => dst,
+            Operands::TupleField { receiver, .. } => receiver,
+            _ => return Ok(None),
+        };
+        let tail = match self.0.entry(receiver) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let TyKind::Tuple(fields) = refs[receiver as usize].semantic_type().kind() else {
+                    unreachable!("verified tuple value");
+                };
+                entry.insert(TailPlan::new(fields.iter(), cancel)?)
+            }
+        };
+        Ok(Some(match operands {
+            Operands::MakeTuple { .. } => AggregateSite::Construct {
+                tag: 0,
+                counts: tail.counts,
+            },
+            Operands::TupleField { field, .. } => tail.field(field, FieldTag::Tuple),
+            _ => unreachable!("tuple site"),
+        }))
+    }
+}
+
+/// Advance the verified dual-bank layout by one field in declaration order.
+pub(crate) fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
+    let bank = SlotBank::for_value(ty);
+    let count = &mut counts[match bank {
+        SlotBank::Ref => 0,
+        SlotBank::Scalar => 1,
+    }];
+    let offset = *count;
+    *count += 1;
+    (bank, offset)
+}
+
+struct TailPlan {
+    counts: [usize; 2],
+    fields: Vec<(SlotBank, usize)>,
+}
+
+impl TailPlan {
+    fn new<'a>(
+        types: impl ExactSizeIterator<Item = &'a Ty>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let mut counts = [0; 2];
+        let mut fields = Vec::with_capacity(types.len());
+        for ty in types {
+            poll(cancel)?;
+            fields.push(field_position(&mut counts, ty));
+        }
+        Ok(Self { counts, fields })
+    }
+
+    fn field(&self, field: u32, tag: FieldTag) -> AggregateSite {
+        let (bank, offset) = self.fields[field as usize];
+        AggregateSite::Field { tag, bank, offset }
+    }
+}

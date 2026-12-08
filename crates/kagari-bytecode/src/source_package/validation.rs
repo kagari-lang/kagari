@@ -1,5 +1,5 @@
 //! Reconcile complete source inventories with verified body and native origins.
-use crate::{program::BytecodeProgram, source_package::SourcePackageError};
+use crate::source_package::SourcePackageError;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -11,140 +11,9 @@ use kagari_exec::{
         AuthoredDeclaration, AuthoredKind, ExecutableOrigin, ExecutableSource, SourcePackage,
         checked_text_fingerprint, manifest::SourceManifest,
     },
-    updates::{BodyClassification, SourceRecord},
+    updates::SourceRecord,
 };
 use std::collections::{HashMap, HashSet};
-
-pub(super) fn executable_sources(
-    program: &BytecodeProgram,
-    cancel: &CancellationToken,
-) -> Result<Vec<ExecutableSource>, SourcePackageError> {
-    let evidence = &program.update_evidence;
-    let mut owners = HashMap::new();
-    let mut source_ids = HashSet::new();
-    for source in &evidence.sources {
-        check_cancel(cancel)?;
-        source_ids.insert(&source.declaration);
-        for body in &source.bodies {
-            check_cancel(cancel)?;
-            if owners
-                .insert(body, &source.declaration)
-                .is_some_and(|old| old != &source.declaration)
-            {
-                return Err(SourcePackageError::OriginMismatch);
-            }
-        }
-    }
-    let placements = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.function_origins)
-        .map(|origin| (&origin.placement, &origin.authored))
-        .collect::<HashMap<_, _>>();
-    let mut result = Vec::new();
-    let mut seen = HashSet::new();
-    for body in &evidence.bodies {
-        check_cancel(cancel)?;
-        let target = &body.requirement.origin;
-        if matches!(body.classification, BodyClassification::IntrinsicAdapter(_)) {
-            if owners.contains_key(target)
-                || !seen.insert((target.clone(), ExecutableOrigin::Intrinsic))
-            {
-                return Err(SourcePackageError::OriginMismatch);
-            }
-            result.push(ExecutableSource {
-                target: target.clone(),
-                authored: None,
-                native_binding: None,
-                origin: ExecutableOrigin::Intrinsic,
-            });
-            continue;
-        }
-        let authored = *owners
-            .get(target)
-            .ok_or(SourcePackageError::OriginMismatch)?;
-        match &body.classification {
-            BodyClassification::Named(id) => {
-                // Inherited method source ownership is checked against its table;
-                // a relocated local must match the exact executable origin record.
-                if target.relocated_local().is_some()
-                    && (id != authored || placements.get(target).copied() != Some(authored))
-                {
-                    return Err(SourcePackageError::OriginMismatch);
-                }
-            }
-            BodyClassification::Closure(parent)
-            | BodyClassification::Async(parent)
-            | BodyClassification::Resume(parent)
-            | BodyClassification::Adapter(parent) => {
-                if owners.get(parent).copied() != Some(authored) {
-                    return Err(SourcePackageError::OriginMismatch);
-                }
-            }
-            BodyClassification::StaticInitializer(_) => {}
-            BodyClassification::IntrinsicAdapter(_) => unreachable!("handled above"),
-        }
-        let origin = match &body.classification {
-            BodyClassification::Named(_) => ExecutableOrigin::Named,
-            BodyClassification::Closure(_) => ExecutableOrigin::Closure,
-            BodyClassification::Async(_) => ExecutableOrigin::Async,
-            BodyClassification::Resume(_) => ExecutableOrigin::Resume,
-            BodyClassification::Adapter(_) => ExecutableOrigin::Adapter,
-            BodyClassification::IntrinsicAdapter(_) => unreachable!("handled above"),
-            BodyClassification::StaticInitializer(id) => {
-                if id != authored {
-                    return Err(SourcePackageError::OriginMismatch);
-                }
-                ExecutableOrigin::StaticInitializer
-            }
-        };
-        if !seen.insert((target.clone(), origin)) {
-            return Err(SourcePackageError::OriginMismatch);
-        }
-        result.push(ExecutableSource {
-            target: target.clone(),
-            authored: Some(authored.clone()),
-            native_binding: None,
-            origin,
-        });
-    }
-    for module in &program.modules {
-        for native in &module.native_imports {
-            check_cancel(cancel)?;
-            if seen.insert((native.instance.clone(), ExecutableOrigin::Native)) {
-                result.push(ExecutableSource {
-                    target: native.instance.clone(),
-                    authored: source_ids
-                        .contains(&native.instance.declaration)
-                        .then(|| native.instance.declaration.clone()),
-                    native_binding: Some(native.binding.clone()),
-                    origin: ExecutableOrigin::Native,
-                });
-            }
-        }
-    }
-    Ok(result)
-}
-
-pub(super) fn validate(
-    package: &SourcePackage,
-    program: &BytecodeProgram,
-    cancel: &CancellationToken,
-) -> Result<(), SourcePackageError> {
-    let manifest = program
-        .update_evidence
-        .source_manifest
-        .as_ref()
-        .ok_or(SourcePackageError::MissingManifest)?;
-    validate_records(
-        package,
-        manifest,
-        program.modules.iter().map(|module| &module.identity),
-        &program.update_evidence.sources,
-        &executable_sources(program, cancel)?,
-        cancel,
-    )
-}
 
 /// Check common authored records and associations against backend-owned provenance.
 pub(crate) fn validate_records<'a>(

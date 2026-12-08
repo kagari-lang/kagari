@@ -5,7 +5,7 @@ use kagari::engine::{
     source::{SourceSession, export},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_source::source::SourceFile;
 
 fn main() {

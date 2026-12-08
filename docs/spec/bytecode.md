@@ -1,11 +1,9 @@
-# Kagari Bytecode
+# Kagari Compact bytecode
 
-This document specifies the Kagari bytecode execution model.
-The on-disk artifact encoding is versioned separately from the semantic bytecode model described here.
-
-Execution-model context is defined in [execution.md](execution.md).
-Backend abstraction rules are defined in [codegen-backend.md](codegen-backend.md).
-Direct Host access is defined in [host interop](host-interop.md#kagari-side-semantics).
+The verified executable uses `CompactOp(u32)` words, exact typed scalar and
+reference banks, and a bounded `.kbc` v2 wire format. [Artifact contracts](artifacts.md)
+own the file envelope, source attachment and limits. This document describes the
+current encoder, verified operands and Runtime handoff.
 
 ## Scope
 
@@ -392,18 +390,13 @@ Function metadata includes:
 - safepoint metadata
 - public ABI fingerprint, when public
 
-## Implementation Status
+## Implementation status
 
-The unified slot, semantic projection and selected instruction contracts above are
-implemented in compiler lowering, independent verification, canonical KBC encoding,
-runtime preparation, debugger/disassembly and native/AOT correspondence. The module
-and function sketches above omit declaration/layout/link details for brevity.
-There is no separate bytecode `Register`/`LocalSlot` API or local transport opcode.
-
-These are current implementation contracts, not a claim of integrated performance
-or final acceptance. BO04 performance remains blocked; its status is owned by the
-[active plan](../bytecode-optimization-plan.md). Format/ABI identifiers are unchanged
-for this unpublished replacement; obsolete development artifacts/caches are disposable.
+`kagari-bytecode` owns the [program model](../../crates/kagari-bytecode/src/program.rs),
+[word encoding](../../crates/kagari-bytecode/src/word.rs),
+[wire format](../../crates/kagari-bytecode/src/wire.rs) and
+[independent verifier](../../crates/kagari-bytecode/src/verify.rs). Compiler emission
+consumes verified MIR. Runtime links verified products to actor dispatch state.
 
 ## Operand Model
 
@@ -855,35 +848,14 @@ Logical tables:
 The binary encoding is a versioned artifact detail.
 The logical separation is reflected in the in-memory model so the artifact format can evolve without changing bytecode semantics.
 
-## Current In-Memory Shape
+## Current in-memory shape
 
-The current code shape lives in:
-
-- [bytecode/lib.rs](../../crates/kagari-bytecode/src/lib.rs)
-- [bytecode/module.rs](../../crates/kagari-bytecode/src/module.rs)
-- [bytecode/instruction.rs](../../crates/kagari-bytecode/src/instruction.rs)
-- [compiler/bytecode](../../crates/kagari-compiler/src/bytecode.rs)
-
-The current implementation defines the execution-layer boundary and wraps bytecode in versioned `.kbc` artifact metadata.
-Artifact serialization is implemented separately from bytecode semantics so the binary exchange format can evolve without changing VM behavior.
-
-The `.kbc` section directory is derived from the program, debug payload and
-signature payload in one fixed order. Loader validation rebuilds that directory
-and rejects mismatched section identifiers, record counts, fingerprints and
-source/debug name tables even when the outer content hash is consistent.
-
-The decoder rejects inputs above 64 MiB. Before verification or publication,
-artifact construction, decoding, encoding and in-memory loading also reject more
-than 1,024 modules, 65,536 functions, 1,000,000 instructions, or 1,000,000
-records in a module table or metadata table. Section-declared counts have the
-same bound independently of payload size. These are format resource limits;
-compiler instance and diagnostic budgets are separate.
-Directly nested layout fields, enum variants and payloads, host type members and
-parameters, and public ABI declaration members each have a
-4,096-record vector limit; their combined count across the program is limited
-to 1,000,000. ABI types use flat preorder nodes with limits of 4,096 nodes and
-depth 64. Encoded input size, executable operands, identity paths and metadata
-vectors have corresponding preflight limits in the artifact format.
+`CompactProgram` carries module/function tables, public exports, executable source
+anchors and update evidence. Each `CompactModule` has its own exact declaration,
+layout, constant, static, vtable, Native import and Host field tables. Each
+`CompactFunction` supplies its verified identity and semantic signature, type for
+each slot, outgoing bank sizes, Compact words and origin data. The Runtime prepares
+links and native witnesses against these independently checked facts before entry.
 
 ## Relationship to IR
 

@@ -3,7 +3,7 @@ use crate::bytecode::compact_emit::{
     slots::{Slot, Slots},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::program::DebugLocal;
+use kagari_bytecode::program::DebugLocal;
 use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_mir::{
     analysis::{PointAnalysis, SlotSet},

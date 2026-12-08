@@ -7,7 +7,6 @@ license.workspace = true
 
 [features]
 authored-source = ["dep:kagari-std-source"]
-legacy-test-support = []
 
 [dependencies]
 kagari-bytecode.workspace = true
@@ -19,12 +18,10 @@ kagari-types.workspace = true
 kagari-runtime.workspace = true
 
 [dev-dependencies]
-kagari-bytecode = { workspace = true, features = ["legacy-test-support"] }
-kagari-gc.workspace = true
 kagari-core-source.workspace = true
 kagari-std-source.workspace = true
 kagari-analyzer.workspace = true
-kagari-runtime = { workspace = true, features = ["serde", "legacy-test-support"] }
+kagari-runtime = { workspace = true, features = ["serde"] }
 serde.workspace = true
 kagari-derive.workspace = true
 kagari-mir.workspace = true
@@ -32,11 +29,7 @@ rstest.workspace = true
 kagari-sema.workspace = true
 kagari-source.workspace = true
 
-kagari-compiler = { workspace = true, features = ["source", "legacy-test-support"] }
-
-[[example]]
-name = "host_trait_table"
-required-features = ["legacy-test-support"]
+kagari-compiler = { workspace = true, features = ["source"] }
 
 [[test]]
 name = "native_schema"

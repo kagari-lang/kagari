@@ -4,14 +4,12 @@ mod tests;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    compact::{
-        native::{
-            scalar::{self, ScalarSink},
-            validate,
-        },
-        verify::VerifiedCompactProgram,
+    native::{
+        scalar::{self, ScalarSink},
+        validate,
     },
     program::ModuleRef,
+    verify::VerifiedCompactProgram,
 };
 use kagari_codegen::{
     compact::CompactEntryBackend,

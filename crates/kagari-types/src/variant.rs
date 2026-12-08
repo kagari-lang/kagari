@@ -1,7 +1,10 @@
 //! Source construction and matching shapes for enum variants.
 
-use kagari_base::{decode_limits::bounded_vec, identifier::is_identifier};
-use serde::{Deserialize, Deserializer, Serialize};
+use kagari_base::{
+    decode_limits::{bounded_slice, bounded_vec},
+    identifier::is_identifier,
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashSet;
 
 /// Maximum number of labels on a named enum variant.
@@ -12,7 +15,13 @@ pub const MAX_VARIANT_LABELS: usize = 4_096;
 pub enum VariantShape {
     #[default]
     Positional,
-    Named(#[serde(deserialize_with = "variant_labels")] Vec<String>),
+    Named(
+        #[serde(
+            deserialize_with = "variant_labels",
+            serialize_with = "write_variant_labels"
+        )]
+        Vec<String>,
+    ),
 }
 
 impl VariantShape {
@@ -37,6 +46,13 @@ impl VariantShape {
 
 fn variant_labels<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     bounded_vec(deserializer, MAX_VARIANT_LABELS, "variant label")
+}
+
+fn write_variant_labels<S: Serializer>(
+    values: &[String],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    bounded_slice(values, serializer, MAX_VARIANT_LABELS, "variant label")
 }
 
 #[cfg(test)]

@@ -1,147 +1,117 @@
-//! Fixed source fixtures paired with independently registered Runtime contracts.
-use kagari_base::identity::ModuleIdentity;
-use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
+//! Compile a fixed app with independently supplied Native provider evidence.
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
+    bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
-use kagari_runtime::native::module::NativeModule;
-use kagari_sema::{db::SemanticDb, program::CheckedProgram};
-use kagari_source::{
-    identity::FileId,
-    package::{PackageEnvironment, PackageScope},
-    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+use kagari_exec::declarations::{
+    FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
 };
-use std::collections::BTreeMap;
+use kagari_sema::db::SemanticDb;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{SourceDatabase, SourceLayer},
+};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    ty::Ty,
+};
 
-pub(crate) type ProviderSource<'a> = (&'a NativeModule, &'a str);
+use crate::compact_fixture::stripped_product;
 
-/// Capture authored text with direct dependency aliases. Nothing is rendered from registration.
-pub(crate) fn input(
-    sources: &mut SourceDatabase,
-    name: &str,
-    text: &str,
-    providers: &[ProviderSource<'_>],
-) -> (SourceSnapshot, FileId) {
-    let root = sources.set(name, text.into(), SourceLayer::Base).unwrap();
-    let client = sources
-        .snapshot()
-        .file(root)
-        .unwrap()
-        .module_identity()
-        .package()
-        .clone();
-    let mut client_scope = PackageScope::default();
-    let mut scopes = BTreeMap::new();
-    for &(provider, source) in providers {
-        let owner = &provider.declaration().identity;
-        let mut name = format!("providers/{}", owner.package().as_str());
-        for segment in owner.segments() {
-            name.push('/');
-            name.push_str(segment);
-        }
-        name.push_str(".kgr");
-        sources.bind_module(&name, owner.clone()).unwrap();
-        sources
-            .set(&name, source.into(), SourceLayer::Base)
-            .unwrap();
-        if owner.package() != &client {
-            client_scope
-                .dependency_aliases
-                .insert(owner.package().as_str().to_owned(), owner.package().clone());
-        }
-        scopes.insert(owner.package().clone(), PackageScope::default());
+pub(crate) fn native_decl(
+    id: DefinitionId,
+    params: impl IntoIterator<Item = (&'static str, Ty)>,
+    result: Ty,
+) -> NativeDeclaration {
+    NativeDeclaration {
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: id.name().unwrap().into(),
+                params: params
+                    .into_iter()
+                    .map(|(name, ty)| Param {
+                        name: name.into(),
+                        ty,
+                        mutable: false,
+                    })
+                    .collect(),
+                generic_params: vec![],
+                bounds: vec![],
+                return_type: result,
+            },
+            implementation: CallableImplementation::Native(id.clone()),
+            host_policy: None,
+            method_policy: Default::default(),
+        },
+        declaration: id,
+        concrete_result: None,
+        callable_requirements: vec![],
     }
-    scopes.insert(client, client_scope);
-    let packages = PackageEnvironment::new(scopes).unwrap();
-    let source = include_foundation(
-        sources.snapshot().with_packages(packages),
-        &Default::default(),
-    )
-    .unwrap();
-    (source, root)
 }
 
-/// Match the authored source against storage, schema and callable contracts independently
-/// supplied by the Runtime registrations. The callbacks are installed separately by the test.
-/// Trait, impl and body inputs always come from the captured text, not the registry.
-pub(crate) fn admit<'a>(
-    checked: &'a CheckedProgram,
-    providers: &[ProviderSource<'_>],
-) -> CheckedCompilation<'a> {
-    let cancel = Default::default();
-    let evidence = providers
-        .iter()
-        .map(|(provider, _)| {
-            let module = provider.declaration();
-            let mut records = ExecutableModule {
-                identity: module.identity.clone(),
-                native_declarations: module.native_declarations().unwrap(),
-                native_storage: vec![],
-                host_schemas: vec![],
-                host_fields: module.host_fields.clone(),
-            };
-            for ty in &module.types {
-                let target = match ty.kind {
-                    TypeDefKind::Host(_) => &mut records.host_schemas,
-                    TypeDefKind::NativeStorage(_) => &mut records.native_storage,
-                    _ => continue,
-                };
-                target.push(TypeDeclaration {
-                    declaration: module
-                        .definition(ty.kind.definition_kind(), &ty.name)
-                        .unwrap(),
-                    definition: ty.clone(),
-                });
-            }
-            records
-        })
-        .collect::<Vec<_>>();
-    let evidence = evidence
-        .iter()
-        .map(|records| (&records.identity, records))
-        .collect::<Vec<_>>();
-    CheckedCompilation::from_program_with_provider_evidence(checked, &evidence, &cancel).unwrap()
+pub(crate) fn function(owner: &DefinitionId, name: &str) -> DefinitionId {
+    owner.child(DefinitionKind::Function, name, 0).unwrap()
 }
 
 pub(crate) fn compile(
     name: &str,
     text: &str,
-    providers: &[ProviderSource<'_>],
-) -> VerifiedBytecodeProgram {
-    compile_in(&mut SourceDatabase::default(), name, text, providers)
-}
-
-#[allow(dead_code)] // Only unit fixtures need to author an impl in the provider package.
-pub(crate) fn compile_in_package(
-    name: &str,
-    text: &str,
-    package: &str,
-    providers: &[ProviderSource<'_>],
-) -> VerifiedBytecodeProgram {
+    provider: &ExecutableModule,
+    provider_text: &str,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
     let mut sources = SourceDatabase::default();
+    let root = sources.set(name, text.into(), SourceLayer::Base).unwrap();
+    let owner = &provider.identity;
+    let mut provider_path = format!("providers/{}", owner.package().as_str());
+    for segment in owner.segments() {
+        provider_path.push('/');
+        provider_path.push_str(segment);
+    }
+    provider_path.push_str(".kgr");
+    sources.bind_module(&provider_path, owner.clone()).unwrap();
     sources
-        .bind_module(name, ModuleIdentity::root(package))
+        .set(&provider_path, provider_text.into(), SourceLayer::Base)
         .unwrap();
-    compile_in(&mut sources, name, text, providers)
-}
 
-fn compile_in(
-    sources: &mut SourceDatabase,
-    name: &str,
-    text: &str,
-    providers: &[ProviderSource<'_>],
-) -> VerifiedBytecodeProgram {
-    let cancel = Default::default();
-    let (input, root) = input(sources, name, text, providers);
-    let checked = SemanticDb::default()
-        .snapshot(input, &cancel)
+    let snapshot = sources.snapshot();
+    let client = snapshot
+        .file(root)
         .unwrap()
-        .check_program(root, &cancel)
+        .module_identity()
+        .package()
+        .clone();
+    let mut scope = PackageScope::default();
+    scope
+        .dependency_aliases
+        .insert(owner.package().as_str().to_owned(), owner.package().clone());
+    let packages = PackageEnvironment::new(
+        [
+            (client, scope),
+            (owner.package().clone(), PackageScope::default()),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let source = include_foundation(snapshot.with_packages(packages), cancel).unwrap();
+    let checked = SemanticDb::default()
+        .snapshot(source, cancel)
+        .unwrap()
+        .check_program(root, cancel)
         .unwrap();
-    let mir =
-        lower_program_with_demands(&admit(&checked, providers), &Default::default(), None).unwrap();
-    lower_program_to_bytecode(&mir, &cancel).unwrap()
+    let checked = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(owner, provider)],
+        cancel,
+    )
+    .unwrap();
+    let mir = lower_program_with_demands(&checked, &Default::default(), None).unwrap();
+    let draft = compact_emit::emit(&mir, cancel).unwrap();
+    stripped_product(draft, cancel)
 }

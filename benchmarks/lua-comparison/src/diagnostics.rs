@@ -1,5 +1,5 @@
 //! Allocation accounting in a separate build from throughput measurements.
-use kagari_runtime::diagnostics::allocations;
+pub(super) mod allocations;
 
 #[global_allocator]
 static ALLOCATOR: allocations::Allocator = allocations::Allocator;

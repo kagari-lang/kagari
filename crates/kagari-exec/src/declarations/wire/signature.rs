@@ -65,7 +65,10 @@ impl GenericParamRecord {
 #[derive(Serialize, Deserialize)]
 pub struct GenericBoundRecord {
     ty: WireType,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     constraints: Vec<NominalTyRecord>,
 }
 
@@ -114,11 +117,20 @@ pub struct FnDeclRecord {
     method_policy: MethodPolicy,
     name: String,
     implementation: CallableImplementationRecord,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     params: Vec<ParamRecord>,
     return_type: WireType,
 }

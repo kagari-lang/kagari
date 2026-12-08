@@ -1,11 +1,11 @@
 use crate::{
-    debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
-    function::{BasicBlock, MirFunction, MirLocal, MirModule, MirTemp},
-    ids::{BlockId, InstanceId, LocalId, TempId},
+    debug::{MirFunctionDebugMetadata, MirLexicalScope},
+    function::{BasicBlock, MirFunction, MirModule, MirTemp},
+    ids::{BlockId, InstanceId, TempId},
     instruction::{
         AggregateFieldRef, CallTarget, Constant, Instruction, MirValue, StructFieldInit, Terminator,
     },
-    verify::{MirVerificationErrorKind as Error, analyze_legacy_bridge, verify_mir},
+    verify::{MirVerificationErrorKind as Error, verify_mir},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
@@ -467,71 +467,19 @@ fn an_edge_cannot_read_the_parameter_it_defines_at_the_target() {
 }
 
 #[test]
-fn legacy_analysis_checks_the_rewritten_transport_paths_without_ssa_exemption() {
+fn a_temporary_cannot_be_defined_twice() {
     let mut module = module();
-    let function = &mut module.functions[0];
-    let cancel = Default::default();
-    assert_eq!(
-        analyze_legacy_bridge(function, &cancel).unwrap_err().kind,
-        Error::InvalidBlockParameters
-    );
-
-    let local = LocalId::new(0);
-    function.locals.push(MirLocal {
-        name: "seen".into(),
-        ty: ValueType::I32,
-    });
-    function
-        .semantic
-        .locals
-        .insert(local.index(), Ty::builtin(BuiltinType::I32));
-    function.debug.locals.push(MirLocalDebugInfo {
-        local,
-        name: "seen".into(),
-        ty: ValueType::I32,
-        is_parameter: false,
-        span: Default::default(),
-    });
-    function.debug.lexical_scopes.push(MirLexicalScope {
-        parent: Some(0),
-        local: Some(local),
-    });
-    function.blocks[0].edge_arguments = Default::default();
-    function.blocks[0].terminator = Some(Terminator::Branch {
-        cond: value(0),
-        then_block: BlockId::new(2),
-        else_block: BlockId::new(3),
-    });
-    let merge = BlockId::new(1);
-    function.blocks[1].parameters.clear();
-    function.blocks[1].terminator_scope = Some(1);
-    for index in [1, 2] {
-        let src = value(index);
-        function.blocks.push(block(
-            vec![
-                Instruction::Move { dst: value(3), src },
-                Instruction::StoreLocal { local, src },
-            ],
-            Terminator::Jump(merge),
-        ));
-    }
-    let analysis = analyze_legacy_bridge(function, &cancel).unwrap();
-    let entry = analysis.block(function.entry).unwrap().terminator();
-    let transport = analysis.block(BlockId::new(3)).unwrap();
-    let merged = analysis.block(merge).unwrap().terminator();
-    assert!(entry.live().contains_temp(value(2).temp));
-    assert!(!entry.live().contains_temp(value(3).temp));
-    assert!(transport.terminator().live().contains_temp(value(3).temp));
-    assert!(merged.debug_available().contains_local(local));
-    assert_eq!(transport.start_offset(), 8);
-
-    let mut missing_move = function.clone();
-    missing_move.blocks[3] = block(vec![], Terminator::Jump(merge));
-    let error = analyze_legacy_bridge(&missing_move, &cancel).unwrap_err();
-    assert_eq!(error.block, Some(merge));
-    assert_eq!(error.kind, Error::UninitializedTemp(value(3).temp));
-
-    let error = verify_mir(module, &cancel).unwrap_err();
-    assert_eq!(error.block, Some(BlockId::new(3)));
-    assert_eq!(error.kind, Error::DuplicateTempDefinition(value(3).temp));
+    let block = &mut module.functions[0].blocks[0];
+    let duplicate = block.instructions[0].clone();
+    let value = duplicate.output().unwrap();
+    block.instructions.insert(1, duplicate);
+    block
+        .instruction_spans
+        .insert(1, block.instruction_spans[0]);
+    block
+        .instruction_scopes
+        .insert(1, block.instruction_scopes[0]);
+    let error = verify_mir(module, &Default::default()).unwrap_err();
+    assert_eq!(error.block, Some(BlockId::new(0)));
+    assert_eq!(error.kind, Error::DuplicateTempDefinition(value.temp));
 }

@@ -1,7 +1,7 @@
 use super::{function_id, mir_with_level};
 use crate::bytecode::compact_emit::emit;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::CompactTarget,
     verify::{VerifiedCompactProgram, VerifyError},
     wire,

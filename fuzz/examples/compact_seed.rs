@@ -1,7 +1,7 @@
 use std::{env, fs, io, path::PathBuf, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{verify::VerifiedCompactProgram, wire};
+use kagari_bytecode::{verify::VerifiedCompactProgram, wire};
 use kagari_compiler::{
     bytecode::compact_emit::emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},

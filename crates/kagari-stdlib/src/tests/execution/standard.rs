@@ -1,7 +1,7 @@
 use super::common::{cold_compact_artifact, compile_compact, verify_stripped_compact};
 use crate::{authored_standard, io, portable};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_core_source::include_foundation;
 use kagari_runtime::compact::{CompactProviders, LinkError, NativeLinkFault};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -14,7 +14,6 @@ fn bundled_standard_links_exact_output_and_executes_after_source_drop() {
         "portable-installation.kgr",
         include_str!("../../../tests/fixtures/portable-installation.kgr"),
         true,
-        &[],
     );
     let bytes =
         CompactArtifact::from_verified(compile_compact(source, root, true, &cancel), &cancel)
@@ -107,7 +106,6 @@ fn concrete_conversions_forward_to_intrinsic_and_native_methods() {
         "conversion-forwarding.kgr",
         include_str!("../../../tests/fixtures/execution/conversion-forwarding.kgr"),
         false,
-        &[],
     );
     let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
     let engine = portable::installation(None, &cancel).unwrap().into_engine();
@@ -129,7 +127,6 @@ fn struct_field_updates_mutate_shared_struct_handle_in_place() {
         "struct-alias.kgr",
         include_str!("../../../tests/fixtures/execution/struct-alias.kgr"),
         false,
-        &[],
     );
     let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
     let engine = portable::installation(None, &cancel).unwrap().into_engine();

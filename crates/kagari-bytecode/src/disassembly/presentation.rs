@@ -9,13 +9,9 @@ mod tests;
 
 use crate::disassembly::presentation::escaping::{name, push_quoted};
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_exec::{
-    abi::representation::ValueType,
-    effects::EffectSet,
-    exec_types::{
-        ConcreteFunctionIdentity, GeneratedEntry,
-        bridges::{InterfaceTableKey, ProtocolHelper},
-    },
+use kagari_exec::exec_types::{
+    ConcreteFunctionIdentity, GeneratedEntry,
+    bridges::{InterfaceTableKey, ProtocolHelper},
 };
 use kagari_types::ty::{Ty, binder::BinderOwner};
 use std::fmt::Write;
@@ -119,81 +115,6 @@ impl DisplayContext {
         }
         output
     }
-
-    /// Displays a diagnostic function name, escaping it as one component.
-    pub(super) fn generated_function(&self, module: &ModuleIdentity, function: &str) -> String {
-        let mut output = self.module(module);
-        output.push_str("::");
-        output.push_str(&name(function));
-        output
-    }
-}
-
-/// Names the stored physical representation, not an inferred semantic type.
-pub(crate) fn physical(ty: ValueType) -> &'static str {
-    match ty {
-        ValueType::Never => "never",
-        ValueType::Unit => "unit",
-        ValueType::Bool => "bool",
-        ValueType::I32 => "i32",
-        ValueType::I64 => "i64",
-        ValueType::U64 => "u64",
-        ValueType::F32 => "f32",
-        ValueType::F64 => "f64",
-        ValueType::Str => "str",
-        ValueType::HeapObject => "heap_object",
-        ValueType::HostHandle => "host_handle",
-        ValueType::Generic => "generic",
-        ValueType::Char => "char",
-    }
-}
-
-/// Lists set recorded effects in declaration-field order, or `[]` when none are set.
-///
-/// These are stored summary bits, not recomputed transitive effects. An absent
-/// bit, including an entirely empty summary, does not establish purity.
-pub(crate) fn effects(effects: EffectSet) -> String {
-    let EffectSet {
-        reads_local,
-        writes_local,
-        reads_module,
-        writes_module,
-        reads_aggregate,
-        writes_aggregate,
-        reads_path,
-        writes_path,
-        allocates,
-        calls,
-        touches_runtime,
-        may_trap,
-        may_suspend,
-    } = effects;
-    let fields = [
-        ("reads_local", reads_local),
-        ("writes_local", writes_local),
-        ("reads_module", reads_module),
-        ("writes_module", writes_module),
-        ("reads_aggregate", reads_aggregate),
-        ("writes_aggregate", writes_aggregate),
-        ("reads_path", reads_path),
-        ("writes_path", writes_path),
-        ("allocates", allocates),
-        ("calls", calls),
-        ("touches_runtime", touches_runtime),
-        ("may_trap", may_trap),
-        ("may_suspend", may_suspend),
-    ];
-    let mut output = String::from("[");
-    for (name, set) in fields {
-        if set {
-            if output.len() > 1 {
-                output.push_str(", ");
-            }
-            output.push_str(name);
-        }
-    }
-    output.push(']');
-    output
 }
 
 /// Quotes artifact text as one line while retaining ordinary UTF-8 characters.

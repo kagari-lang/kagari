@@ -1,94 +1,57 @@
-//! Byte spelling is gone before executable serialization; mutable arrays are not constants.
+//! Mutable byte literal arrays preserve the decoded bytes and allocation site.
 
-use std::collections::HashMap;
-
-use crate::tests::common;
-use kagari_bytecode::{
-    artifact::KbcArtifact,
-    instruction::{BytecodeInstruction, ConstantOperand},
-};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use crate::tests::common::{mir_ok, source_free_compact};
+use kagari_bytecode::word::Opcode;
+use kagari_exec::ids::FunctionRef;
+use kagari_runtime::compact::CompactProviders;
 
 #[test]
-fn byte_literals_keep_fresh_make_array_sites_in_source_free_bytecode() {
-    let bytes = {
-        let program = common::bytecode_ok(
-            r##"
-                fn main() -> ([u8], [u8], [u8], [u8], [u8], [u8], [u8], u8) {
-                    (b"\0\xFF", b"\0\xFF", b"", b"", br#"\xFF{name}"#, br"", br"", b'A')
-                }
-                "##,
-        );
-        KbcArtifact::from_program(program, Default::default(), &Default::default())
-            .unwrap()
-            .to_bytes()
-            .unwrap()
-    };
-    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert_eq!(artifact.to_bytes().unwrap(), bytes);
-    let verified = artifact
-        .into_verified(&Default::default(), &Default::default())
-        .unwrap()
-        .into_bytecode();
-    let program = verified.program();
-    let module = &program.modules[program.root.index()];
-    let main = module
-        .functions
-        .iter()
-        .find(|function| function.name == "main")
-        .unwrap();
-    let mut scalars = HashMap::new();
-    let mut arrays = Vec::new();
-    for instruction in &main.instructions {
-        match instruction {
-            BytecodeInstruction::LoadConst { dst, constant } => {
-                if let ConstantOperand::I64(value) = &module.constants[constant.index()] {
-                    scalars.insert(*dst, *value);
-                } else {
-                    scalars.remove(dst);
-                }
+fn byte_literals_keep_fresh_allocations_and_exact_bytes_after_decode() {
+    // This fixture deliberately distinguishes raw and escaped byte spellings.
+    let source = r##"
+        fn main() -> u8 {
+            val first = b"\0\xFF";
+            val second = b"\0\xFF";
+            val empty = b"";
+            val other_empty = b"";
+            val raw = br#"\xFF{name}"#;
+            first[0u64] = 42u8;
+            if second[0u64] == 0u8 && second[1u64] == 255u8
+                && raw[0u64] == 92u8 && raw[4u64] == 123u8
+                && !(empty === other_empty) {
+                b'A'
+            } else {
+                0u8
             }
-            BytecodeInstruction::Move { dst, src } => {
-                if let Some(value) = scalars.get(src).copied() {
-                    scalars.insert(*dst, value);
-                } else {
-                    scalars.remove(dst);
-                }
-            }
-            BytecodeInstruction::MakeArray {
-                element, elements, ..
-            } => {
-                assert_eq!(*element, Ty::builtin(BuiltinType::U8));
-                arrays.push(
-                    elements
-                        .iter()
-                        .map(|slot| scalars[slot])
-                        .collect::<Vec<_>>(),
-                );
-            }
-            _ => {}
         }
-    }
-    assert_eq!(
-        arrays,
-        [
-            vec![0, 255],
-            vec![0, 255],
-            vec![],
-            vec![],
-            b"\\xFF{name}"
-                .iter()
-                .map(|value| i64::from(*value))
-                .collect(),
-            vec![],
-            vec![],
-        ]
-    );
-    assert!(module.constants.contains(&ConstantOperand::I64(65)));
-    assert!(
-        !module
-            .constants
+    "##;
+    let cancel = Default::default();
+    let verified = source_free_compact(&mir_ok(source), &cancel);
+    let main = FunctionRef::new(
+        verified
+            .program()
+            .functions
             .iter()
-            .any(|value| matches!(value, ConstantOperand::Str(_) | ConstantOperand::Char(_)))
+            .position(|body| body.identity.declaration.name() == Some("main"))
+            .unwrap(),
     );
+    assert_eq!(
+        verified
+            .instructions(main)
+            .unwrap()
+            .iter()
+            .filter(|op| op.opcode == Opcode::MakeArrayScalar)
+            .count(),
+        5
+    );
+    let linked = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(verified, &cancel)
+        .unwrap();
+    let result = linked
+        .runtime(Default::default())
+        .run_entry(&cancel)
+        .unwrap();
+    assert_eq!(result.scalar::<u8>(), Some(b'A'));
 }

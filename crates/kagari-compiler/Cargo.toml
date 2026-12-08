@@ -7,7 +7,6 @@ license.workspace = true
 [features]
 default = ["source"]
 source = ["dep:kagari-source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-core-image"]
-legacy-test-support = ["kagari-bytecode/legacy-test-support"]
 
 [dependencies]
 kagari-types.workspace = true
@@ -26,16 +25,15 @@ bincode.workspace = true
 
 [[example]]
 name = "applied_traits"
-required-features = ["source", "legacy-test-support"]
+required-features = ["source"]
 
 [[example]]
 name = "layouts"
-required-features = ["source", "legacy-test-support"]
+required-features = ["source"]
 
 [dev-dependencies]
 kagari-core-source.workspace = true
 kagari-std-source.workspace = true
-kagari-bytecode = { workspace = true, features = ["legacy-test-support"] }
-kagari-runtime = { workspace = true, features = ["legacy-test-support"] }
+kagari-runtime.workspace = true
 kagari-stdlib.workspace = true
 rstest.workspace = true

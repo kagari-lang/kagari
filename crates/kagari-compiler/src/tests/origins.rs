@@ -2,9 +2,12 @@ use crate::{
     source::program::lower_program_with_demands,
     tests::common::{self, lower_root},
 };
-use kagari_mir::{debug::SourcePosition, verify::MirVerificationErrorKind};
+use kagari_base::span::Span;
+use kagari_bytecode::program::Origin;
+use kagari_mir::{
+    debug::SourcePosition, program::verify_program, verify::MirVerificationErrorKind,
+};
 use std::sync::Arc;
-use {kagari_base::span::Span, kagari_source::line_index::PositionEncoding};
 
 #[test]
 fn kbc_origins_preserve_utf8_positions_after_dropping_source() {
@@ -22,54 +25,27 @@ fn kbc_origins_preserve_utf8_positions_after_dropping_source() {
             None,
         )
         .unwrap();
-        let root = verified
-            .modules()
-            .iter()
-            .find(|module| &module.identity == verified.root())
-            .unwrap();
-        let expected = root.functions[0]
-            .blocks
-            .iter()
-            .flat_map(|block| {
-                block
-                    .instruction_spans
-                    .iter()
-                    .copied()
-                    .chain(Some(block.terminator_span.unwrap_or_default()))
-            })
-            .map(|span| {
-                let position = checked
-                    .root()
-                    .lowered
-                    .source
-                    .position(span.start, PositionEncoding::Utf8)
-                    .unwrap();
-                (
-                    span.start,
-                    Some((position.line + 1) as u32),
-                    Some((position.character + 1) as u32),
-                )
-            })
-            .collect::<Vec<_>>();
+        let source_span = text.find('7').unwrap() as u32;
         drop(checked);
         assert!(
             weak_source.upgrade().is_none(),
             "MIR must not retain source text"
         );
-        let decoded = common::source_free_bytecode(&verified, &cancel);
-        let bytecode = decoded.program();
-        let debug = &bytecode.modules[bytecode.root.index()].functions[0]
-            .metadata
-            .debug;
-        assert_eq!(debug.source_uri.as_deref(), Some(expected_uri.as_str()));
-        assert_eq!(
-            debug
-                .line_table
-                .iter()
-                .map(|entry| (entry.source_offset, entry.line, entry.column))
-                .collect::<Vec<_>>(),
-            expected
-        );
+        let decoded = common::source_free_compact(&verified, &cancel);
+        let product = decoded.program();
+        let documents = &product.source_manifest.as_ref().unwrap().documents;
+        let body = product
+            .functions
+            .iter()
+            .find(|body| body.identity.declaration.name() == Some("main"))
+            .unwrap();
+        assert!(body.debug.origins.iter().any(|point| matches!(
+            &point.origin,
+            Origin::Source { file, span }
+                if span.contains(&source_span)
+                    && documents[*file as usize].uri == expected_uri
+                    && documents[*file as usize].byte_length == text.len() as u64
+        )));
     }
 }
 
@@ -140,21 +116,25 @@ fn origin_free_mir_keeps_spans_but_does_not_invent_source_coordinates() {
         function.debug.source = None;
     }
     let verified = common::verify_edited(raw).unwrap();
-    let bytecode = common::bytecode_with_edited_root(&checked, &verified);
-    let debug = &bytecode.modules[bytecode.root.index()].functions[0]
-        .metadata
-        .debug;
-    assert!(debug.source_uri.is_none());
+    let function = &verified.functions[0];
+    assert!(function.debug.source.is_none());
+    assert!(function.debug.source_span != Span::default());
+    let cancel = Default::default();
+    let mut mir = common::mir_with_edited_root(&checked, &verified).into_unverified();
+    mir.update_evidence.source_manifest = None;
+    let mir = verify_program(mir, &cancel).unwrap();
+    let bytecode = common::source_free_compact(&mir, &cancel);
+    let body = bytecode
+        .program()
+        .functions
+        .iter()
+        .find(|body| body.identity.declaration.name() == Some("main"))
+        .unwrap();
+    assert!(!body.debug.origins.is_empty());
     assert!(
-        debug
-            .line_table
+        body.debug
+            .origins
             .iter()
-            .all(|entry| entry.line.is_none() && entry.column.is_none())
-    );
-    assert!(
-        debug
-            .source_spans
-            .iter()
-            .any(|entry| entry.span != Span::default())
+            .all(|origin| origin.origin == Origin::Synthetic)
     );
 }

@@ -1,13 +1,17 @@
 //! Canonical identity-only portable records. No process-local table ID is encoded.
 use crate::{
-    decode_limits::bounded_vec,
+    cancellation::{CancellationToken, Cancelled},
+    decode_limits::{bounded_slice, bounded_vec},
     identity::{
         DefinitionKind, ModuleIdentity,
         definition::{DefinitionId, DefinitionIdError},
     },
 };
-use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    mem::size_of,
+};
 use thiserror::Error;
 
 pub const MAX_PORTABLE_IDENTITY_RECORDS: usize = 1_000_000;
@@ -19,6 +23,18 @@ where
 {
     bounded_vec(
         deserializer,
+        MAX_PORTABLE_IDENTITY_RECORDS,
+        "portable identity record",
+    )
+}
+
+fn write_records<S: Serializer, T: Serialize>(
+    values: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    bounded_slice(
+        values,
+        serializer,
         MAX_PORTABLE_IDENTITY_RECORDS,
         "portable identity record",
     )
@@ -48,11 +64,11 @@ enum PortableNode {
 /// Portable definition names and their dictionaries, with parents before children.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortableDefinitionTable {
-    #[serde(deserialize_with = "records")]
+    #[serde(deserialize_with = "records", serialize_with = "write_records")]
     modules: Vec<ModuleIdentity>,
-    #[serde(deserialize_with = "records")]
+    #[serde(deserialize_with = "records", serialize_with = "write_records")]
     symbols: Vec<String>,
-    #[serde(deserialize_with = "records")]
+    #[serde(deserialize_with = "records", serialize_with = "write_records")]
     nodes: Vec<PortableNode>,
 }
 
@@ -180,6 +196,35 @@ impl PortableDefinitionTable {
         })
     }
 
+    /// Bound copied definition names before materializing context-free IDs.
+    /// For Compact's fixed-integer bincode framing, the table byte length
+    /// less UTF-8 payloads counts the fixed fields, including every node's
+    /// u32 tag. That conservatively bounds the number of symbol copies.
+    pub fn within_expanded_name_limit(
+        &self,
+        encoded_bytes: usize,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        let mut text_bytes: usize = 0;
+        for module in &self.modules {
+            cancel.check()?;
+            let path_bytes = module.segments().map(str::len).sum::<usize>();
+            text_bytes = text_bytes
+                .saturating_add(module.package().as_str().len())
+                .saturating_add(path_bytes);
+        }
+        let mut longest = 0;
+        for symbol in &self.symbols {
+            cancel.check()?;
+            text_bytes = text_bytes.saturating_add(symbol.len());
+            longest = longest.max(symbol.len());
+        }
+        Ok(encoded_bytes
+            .checked_sub(text_bytes)
+            .is_some_and(|fixed| (fixed / size_of::<u32>()).saturating_mul(longest) <= limit))
+    }
+
     /// Check structure and build shared context-free IDs.
     /// This does not validate declaration membership, ABI semantics, or authority.
     pub fn decode(&self) -> Result<DefinitionDecoding, PortableDefinitionError> {
@@ -266,6 +311,37 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn expanded_name_bound_excludes_utf8_payloads_and_keeps_fixed_fields() {
+        let mut table = valid_table();
+        table.modules[0] = ModuleIdentity::new("包", ["path", "é"]).unwrap();
+        let encoded = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .serialize(&table)
+            .unwrap();
+        // Three table lengths, four string/sequence lengths in the module,
+        // two symbol lengths, a two-word root and two five-word children.
+        let fixed_words = ((3 + 4 + 2) * 8 + (2 + 2 * 5) * 4) / 4;
+        let limit = fixed_words * "Player".len();
+        let cancel = CancellationToken::default();
+        assert!(
+            table
+                .within_expanded_name_limit(encoded.len(), limit, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !table
+                .within_expanded_name_limit(encoded.len(), limit - 1, &cancel)
+                .unwrap()
+        );
+        cancel.cancel();
+        assert!(
+            table
+                .within_expanded_name_limit(encoded.len(), limit, &cancel)
+                .is_err()
+        );
     }
 
     #[test]

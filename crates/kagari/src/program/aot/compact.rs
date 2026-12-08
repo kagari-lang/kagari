@@ -1,8 +1,8 @@
-use super::{AotBuild, Points};
+use super::AotBuild;
 use crate::aot::{AotError, BUILD_CONTRACT, check_cancel};
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, native::bundle};
+use kagari_bytecode::{artifact::CompactArtifact, native::bundle};
 use kagari_codegen::{BackendConfiguration, object::NativeObjectProduct};
 use kagari_exec::{abi::native::ExecutableEntryPoint, native_bundle::NativeBundleManifest};
 
@@ -80,7 +80,6 @@ impl AotBuild {
             object: product.bytes,
             bytecode,
             manifest,
-            points: Points::CompactWords,
         })
     }
 }

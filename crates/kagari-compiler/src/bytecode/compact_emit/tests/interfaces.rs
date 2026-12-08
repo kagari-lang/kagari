@@ -4,7 +4,7 @@ mod reboxing;
 use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{CompactProgram, CompactTarget},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,

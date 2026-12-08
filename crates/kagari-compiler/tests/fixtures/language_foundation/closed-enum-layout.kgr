@@ -7,7 +7,7 @@ enum Packet<T> {
     Empty
 }
 
-fn main(flag: bool) -> i32 {
+pub fn classify(flag: bool) -> i32 {
     val packet = if flag {
         Packet::Data(Cell { value: 42 })
     } else {

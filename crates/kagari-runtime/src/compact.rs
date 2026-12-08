@@ -1,59 +1,52 @@
 //! Source-free embedding and execution for verified Compact products.
 
 pub use crate::{
-    host::{HostError, HostType},
-    kernel::{
-        api::{
-            engine::{
-                Engine,
-                registration::{HostPackage, InstallError},
-            },
-            program::{
-                AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update,
-            },
-            runtime::{
-                Outcome, Runtime, ScalarCompletion, StringCompletion, Task,
-                entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
-            },
-            value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+    api::{
+        engine::{
+            Engine,
+            registration::{HostPackage, InstallError},
         },
-        bundled::CompactProviders,
-        code::{LinkError, aot::AotAdmissionError},
-        heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
-        host::{HostFault, HostFieldBinding, HostSchema},
-        native::binding::{
+        program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update},
+        runtime::{
+            Outcome, Runtime, ScalarCompletion, StringCompletion, Task,
+            entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
+        },
+        value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+    },
+    code::{LinkError, aot::AotAdmissionError},
+    heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
+    host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType},
+    native::{
+        binding::{
             Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn,
             NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver,
             storage::NativeStorageFault,
         },
-        scalar::Scalar,
-        vm::{
-            ExecutionError, Limits, Location,
-            driver::{DriveStatus, TaskScope},
-            native::NativeCtx,
-            watchdog::Watchdog,
-        },
-    },
-    native::{
+        bundled::CompactProviders,
         managed::{ManagedType, NativeTarget},
-        payload::data::NativeData,
+        payload::NativeData,
+    },
+    scalar::Scalar,
+    vm::{
+        ExecutionError, Limits, Location,
+        driver::{DriveStatus, TaskScope},
+        native::NativeCtx,
+        watchdog::Watchdog,
     },
 };
 
-pub use crate::kernel::vm::debug::{
-    DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue,
-};
+pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 
-pub use crate::kernel::{
+pub use crate::{
     api::value::{HostRoot, NativeRoot, RegisteredHost},
     native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost},
     vm::native::host::HostCtx,
 };
 
 #[cfg(feature = "serde")]
-pub use crate::kernel::vm::dto::serde::SerdeDto;
+pub use crate::vm::dto::serde::SerdeDto;
 
-pub use crate::kernel::{
+pub use crate::{
     api::{
         program::{StructBindError, StructFunc},
         runtime::reflection::{
@@ -64,7 +57,7 @@ pub use crate::kernel::{
     vm::aggregate::ReflectionAccessError,
 };
 
-pub use crate::kernel::{
+pub use crate::{
     api::value::DtoRoot,
     vm::dto::{
         derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
@@ -74,33 +67,31 @@ pub use crate::kernel::{
 };
 
 #[cfg(feature = "serde")]
-pub use crate::kernel::vm::dto::derive::SerdeFieldType;
+pub use crate::vm::dto::derive::SerdeFieldType;
 
-pub use crate::kernel::api::value::ArrayRoot;
+pub use crate::api::value::ArrayRoot;
 
-pub use crate::kernel::{
+pub use crate::{
     native::binding::{NativeEnum, NativeNominalSchema, NativeStruct},
     vm::native::enumeration::{NativeEnumField, NativeEnumVariant},
 };
 
-pub use crate::kernel::vm::async_failure::{AsyncBoundary, TaskCancellation};
+pub use crate::vm::async_failure::{AsyncBoundary, TaskCancellation};
 
-pub use crate::kernel::vm::driver::{
+pub use crate::vm::driver::{
     TaskOrigin,
     events::{TaskEvent, TaskFailureEvent},
 };
 
-pub use crate::kernel::vm::native::traced::typed::TracedNative;
+pub use crate::vm::native::traced::typed::TracedNative;
 
-pub use crate::kernel::api::program::inherent::{
-    AsyncStructMethod, InherentBindError, StructMethod,
-};
+pub use crate::api::program::inherent::{AsyncStructMethod, InherentBindError, StructMethod};
 
-pub use crate::kernel::api::{
+pub use crate::api::{
     program::interface::{AsyncInterfaceMethod, InterfaceFunc, InterfaceMethod},
     runtime::reflection::InterfaceRoot,
 };
 
-pub use crate::kernel::api::program::native_members::{
+pub use crate::api::program::native_members::{
     NativeAssociatedFunction, NativeMemberBindError, NativeMemberSelector, NativeMethod,
 };

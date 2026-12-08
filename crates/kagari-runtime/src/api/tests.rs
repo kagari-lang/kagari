@@ -1,0 +1,228 @@
+mod entry;
+mod host;
+mod wake;
+#[cfg(not(target_family = "wasm"))]
+mod watchdog;
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    program::{CompactProgram, SlotType},
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
+use kagari_exec::{
+    exec_types::{PublicItem, named::NamedContract},
+    exports::ExportNamespace,
+};
+use kagari_source::source::SourceFile;
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+
+use crate::{
+    code::{
+        Bindings, LinkError,
+        tests::{add_body, calling_product, emit, i32_constant, wire_draft},
+    },
+    heap::GcError,
+    vm::{Fault, Limits},
+};
+
+use super::{
+    compact_fixture::{compile_fixture, stripped_product},
+    engine::Engine,
+    program::BindError,
+    value::StringRoot,
+};
+
+const INTERPOLATION: &str =
+    include_str!("../../../kagari-compiler/tests/fixtures/compact-interpolation.kgr");
+
+#[test]
+fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() {
+    let cancel = CancellationToken::default();
+    let draft = aliased_entry(-7, false);
+    let engine = Engine::new(Bindings::default());
+    let program = engine
+        .link(stripped(draft.clone(), &cancel), &cancel)
+        .unwrap();
+    let unrelated = engine.link(stripped(draft, &cancel), &cancel).unwrap();
+    drop(engine);
+
+    assert!(matches!(
+        program.bind::<(), u32>("status"),
+        Err(BindError::Signature)
+    ));
+    assert!(matches!(
+        program.bind::<(), i32>("helper"),
+        Err(BindError::Missing)
+    ));
+    assert!(matches!(
+        program.bind::<(), ()>("main"),
+        Err(BindError::Missing)
+    ));
+    assert!(matches!(
+        program.bind::<(), i32>("status::"),
+        Err(BindError::Missing)
+    ));
+    let read = program.bind::<(), i32>("status").unwrap();
+    let mut frozen = program.runtime(Limits::default());
+    let shared = program.into_shared();
+    let mut first = shared.runtime(Limits::default());
+    let mut sibling = shared.runtime(Limits::default());
+    let mut foreign = unrelated.runtime(Limits::default());
+    assert_eq!(first.call(read, (), &cancel).unwrap(), -7);
+    assert!(
+        matches!(foreign.call(read, (), &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
+    );
+
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert!(matches!(
+        shared.prepare_update(aliased_entry(-11, true), &cancelled),
+        Err(LinkError::Cancelled)
+    ));
+    let draft = |value| wire_draft(aliased_entry(value, true));
+    let winner = shared.prepare_update(draft(-19), &cancel).unwrap();
+    let stale = shared.prepare_update(draft(-21), &cancel).unwrap();
+    shared.publish(winner).unwrap();
+    assert!(
+        matches!(shared.publish(stale), Err(error) if matches!(error.fault, Fault::StaleImage))
+    );
+    assert_eq!(first.call(read, (), &cancel).unwrap(), -19);
+    assert_eq!(sibling.call(read, (), &cancel).unwrap(), -19);
+    assert_eq!(frozen.call(read, (), &cancel).unwrap(), -7);
+    let latest = shared.bind::<(), i32>("status").unwrap();
+    assert_eq!(sibling.call(latest, (), &cancel).unwrap(), 77);
+}
+
+#[test]
+fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
+    let cancel = CancellationToken::default();
+    let draft = compile("compact-interpolation.kgr", INTERPOLATION, &cancel);
+    let shared = Engine::default()
+        .link(stripped(draft, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let render = shared
+        .bind::<(StringRoot, StringRoot), StringRoot>("render")
+        .unwrap();
+    let mut first = shared.runtime(Limits::default());
+    let mut sibling = shared.runtime(Limits::default());
+    let text = "a".repeat(4094) + "🦀";
+    let left = first.root_string(&text, &cancel).unwrap();
+    assert_eq!(first.string(&left).unwrap(), text);
+    let right = first.root_string("κ", &cancel).unwrap();
+    let result = first.call(render, (&left, &right), &cancel).unwrap();
+    drop((left, right));
+
+    // Host allocation crosses the minimum threshold before copying. The
+    // returned String is live through its external lease alone.
+    drop(first.root_string(&" ".repeat(512 * 1024), &cancel).unwrap());
+    assert_eq!(first.string(&result).unwrap(), format!("«{text}|κ|{text}»"));
+    let other = sibling.root_string("sibling", &cancel).unwrap();
+    assert!(matches!(
+        sibling.string(&result),
+        Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
+    ));
+    assert!(matches!(
+        sibling.call(render, (&result, &other), &cancel),
+        Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
+    ));
+    let ok = sibling.call(render, (&other, &other), &cancel).unwrap();
+    assert_eq!(sibling.string(&ok).unwrap(), "«sibling|sibling|sibling»");
+}
+
+#[test]
+fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
+    let cancel = CancellationToken::default();
+    let draft = compile("compact-interpolation.kgr", INTERPOLATION, &cancel);
+    let shared = Engine::default()
+        .link(stripped(draft, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let render = shared
+        .bind::<(StringRoot, StringRoot), StringRoot>("render")
+        .unwrap();
+    let mut limited = shared.runtime(Limits {
+        max_heap_bytes: 9000,
+        ..Limits::default()
+    });
+    let mut sibling = shared.runtime(Limits::default());
+    let input = "x".repeat(1500);
+    let left = limited.root_string(&input, &cancel).unwrap();
+    let right = limited.root_string("|", &cancel).unwrap();
+    let ballast = limited.root_string(&"b".repeat(4000), &cancel).unwrap();
+
+    let Err(error) = limited.call(render, (&left, &right), &cancel) else {
+        panic!("the live roots plus the pending result exceed this actor's limit");
+    };
+    assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
+    assert!(
+        error
+            .location
+            .and_then(|location| location.origin)
+            .is_some()
+    );
+    let other_left = sibling.root_string(&input, &cancel).unwrap();
+    let other_right = sibling.root_string("|", &cancel).unwrap();
+    let other_result = sibling
+        .call(render, (&other_left, &other_right), &cancel)
+        .unwrap();
+    assert_eq!(
+        sibling.string(&other_result).unwrap(),
+        format!("«{input}|||{input}»")
+    );
+
+    // The old failure must not quarantine the actor. The next call needs a
+    // collection to reclaim the dropped ballast before allocating its result.
+    drop(ballast);
+    let result = limited.call(render, (&left, &right), &cancel).unwrap();
+    assert_eq!(
+        limited.string(&result).unwrap(),
+        sibling.string(&other_result).unwrap()
+    );
+}
+
+pub(super) fn stripped(
+    draft: CompactProgram,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    stripped_product(wire_draft(draft), cancel)
+}
+
+fn aliased_entry(value: i32, retarget: bool) -> CompactProgram {
+    let mut draft = calling_product(i32_constant(value), retarget);
+    let helper = usize::from(!retarget);
+    let ty = Ty::builtin(BuiltinType::I32);
+    let alternate = add_body(&mut draft, "alternate", ty.clone());
+    let body = &mut draft.functions[alternate];
+    body.scalars.push(SlotType::Value(ty));
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 77 });
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    let module = &mut draft.modules[0];
+    for index in [helper, alternate] {
+        let record = &mut module.contract.named_declarations[index];
+        record.visibility = Visibility::Public;
+        let NamedContract::Function(declaration) = &record.contract else {
+            unreachable!();
+        };
+        module
+            .contract
+            .public_items
+            .push(PublicItem::Function(declaration.clone()));
+    }
+    let target = if retarget { alternate } else { helper };
+    let mut namespace = ExportNamespace::default();
+    namespace.functions.insert(
+        "status".into(),
+        draft.functions[target].identity.declaration.clone(),
+    );
+    draft
+        .exports
+        .namespaces
+        .insert(module.identity.clone(), namespace);
+    draft
+}
+
+fn compile(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgram {
+    compile_fixture(SourceFile::new(uri, source), None, &[], cancel)
+}

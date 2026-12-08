@@ -1,14 +1,12 @@
 use crate::bytecode::compact_emit::{EmitError, check_cancel, check_limit, function_error};
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
-    compact::{
-        program::{Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant},
-        word::{
-            CompactOp, EncodedInstruction, Opcode, Operands, check_function_word_count, encode,
-            is_back_edge_offset, needs_long_jump, needs_wide_register, read::InstructionWords,
-        },
+    program::ConstantOperand,
+    program::{Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant},
+    word::{
+        CompactOp, EncodedInstruction, Opcode, Operands, check_function_word_count, encode,
+        is_back_edge_offset, needs_long_jump, needs_wide_register, read::InstructionWords,
     },
-    instruction::ConstantOperand,
 };
 use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_mir::function::MirFunction;

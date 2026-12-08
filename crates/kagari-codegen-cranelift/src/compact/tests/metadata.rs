@@ -1,7 +1,7 @@
 use super::{OVERFLOW, compile, emit_source, round_trip, widen_first_load};
 use crate::CraneliftBackend;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::native::{MetadataError, validate};
+use kagari_bytecode::native::{MetadataError, validate};
 use kagari_exec::{
     ids::FunctionRef,
     native::{
@@ -125,7 +125,7 @@ fn compact_metadata_checks_descriptor_claims() {
 #[test]
 fn compact_metadata_admits_in_memory_aot_output() {
     use super::{LATER_OVERFLOW, add_sites, project};
-    use kagari_bytecode::compact::native::bundle;
+    use kagari_bytecode::native::bundle;
     use kagari_exec::{
         abi::{compact_native_call::overflow_status, native::ExecutableEntryPoint},
         native_bundle::NativeBundleManifest,

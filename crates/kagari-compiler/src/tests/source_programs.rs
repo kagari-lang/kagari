@@ -20,7 +20,7 @@ use crate::{
     tests::common,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact,
     program::{CompactProgram, Origin, SlotBank},
     verify::{VerifiedCompactProgram, VerifyError},

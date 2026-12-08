@@ -1,10 +1,10 @@
 //! Wire guards for executable collections and reserved fields.
 
 use kagari_base::{
-    decode_limits::{bounded_unique_map, bounded_vec},
+    decode_limits::{bounded_map, bounded_slice, bounded_unique_map, bounded_vec},
     identity::wire::PortableDefinitionRef,
 };
-use serde::{Deserialize, Deserializer, Serialize, de::Error};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::collections::BTreeMap;
 
 pub const MAX_MODULES: usize = 1_024;
@@ -12,6 +12,33 @@ pub const MAX_FUNCTIONS: usize = 65_536;
 pub const MAX_INSTRUCTIONS: usize = 1_000_000;
 pub const MAX_TABLE_RECORDS: usize = 1_000_000;
 pub const MAX_NESTED_RECORDS: usize = 4_096;
+
+macro_rules! bounded_sequence_writers {
+    ($(($name:ident, $limit:ident, $label:literal)),* $(,)?) => {
+        $(
+            pub(crate) fn $name<S: Serializer, T: Serialize>(
+                values: &[T],
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                bounded_slice(values, serializer, $limit, $label)
+            }
+        )*
+    };
+}
+
+bounded_sequence_writers!(
+    (write_functions, MAX_FUNCTIONS, "function"),
+    (write_instructions, MAX_INSTRUCTIONS, "instruction"),
+    (write_table, MAX_TABLE_RECORDS, "artifact table"),
+    (write_nested, MAX_NESTED_RECORDS, "nested declaration"),
+);
+
+pub(crate) fn write_associated_type_map<S: Serializer, V: Serialize>(
+    values: &BTreeMap<PortableDefinitionRef, V>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    bounded_map(values, serializer, MAX_NESTED_RECORDS, "associated type")
+}
 
 /// A reserved wire byte. It always encodes as zero; nonzero values are invalid.
 #[derive(Default, Serialize)]
@@ -24,14 +51,6 @@ impl<'de> Deserialize<'de> for ReservedZero {
             _ => Err(Error::custom("nonzero reserved wire byte")),
         }
     }
-}
-
-pub fn modules<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    bounded_vec(deserializer, MAX_MODULES, "module")
 }
 
 pub fn functions<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
@@ -66,14 +85,6 @@ where
     bounded_vec(deserializer, MAX_NESTED_RECORDS, "nested declaration")
 }
 
-pub fn operands<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    bounded_vec(deserializer, MAX_NESTED_RECORDS, "instruction operand")
-}
-
 /// Decode up to [`MAX_NESTED_RECORDS`] unique portable associated-type references.
 pub fn associated_type_map<'de, D, V>(
     deserializer: D,
@@ -85,15 +96,6 @@ where
     bounded_unique_map(deserializer, MAX_NESTED_RECORDS, "associated type")
 }
 
-/// Decode up to [`MAX_NESTED_RECORDS`] unique numeric slot indices.
-pub fn slot_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<usize, V>, D::Error>
-where
-    D: Deserializer<'de>,
-    V: Deserialize<'de>,
-{
-    bounded_unique_map(deserializer, MAX_NESTED_RECORDS, "slot")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,8 +105,6 @@ mod tests {
     fn declared_sequence_counts_preflight_before_elements() {
         #[derive(Debug, Deserialize)]
         struct Counts {
-            #[serde(deserialize_with = "modules")]
-            _modules: Vec<u8>,
             #[serde(deserialize_with = "functions")]
             _functions: Vec<u8>,
             #[serde(deserialize_with = "instructions")]
@@ -113,17 +113,13 @@ mod tests {
             _table: Vec<u8>,
             #[serde(deserialize_with = "nested")]
             _nested: Vec<u8>,
-            #[serde(deserialize_with = "operands")]
-            _operands: Vec<u8>,
         }
 
         for (index, (count, expected)) in [
-            (1_025_u64, "module count limit exceeded"),
-            (65_537, "function count limit exceeded"),
+            (65_537_u64, "function count limit exceeded"),
             (1_000_001, "instruction count limit exceeded"),
             (1_000_001, "artifact table count limit exceeded"),
             (4_097, "nested declaration count limit exceeded"),
-            (4_097, "instruction operand count limit exceeded"),
         ]
         .into_iter()
         .enumerate()
@@ -139,37 +135,37 @@ mod tests {
     }
 
     #[test]
-    fn map_hooks_keep_wire_key_layout_and_count_bounds() {
-        #[derive(Debug, Deserialize)]
-        struct Maps {
-            #[serde(deserialize_with = "associated_type_map")]
-            associated: BTreeMap<PortableDefinitionRef, u8>,
-            #[serde(deserialize_with = "slot_map")]
-            slots: BTreeMap<usize, u8>,
-        }
+    fn associated_type_map_keeps_key_layout_and_bounds_both_directions() {
+        #[derive(Debug, Deserialize, Serialize)]
+        struct Associated(
+            #[serde(
+                deserialize_with = "associated_type_map",
+                serialize_with = "write_associated_type_map"
+            )]
+            BTreeMap<PortableDefinitionRef, u8>,
+        );
 
         let options = bincode::DefaultOptions::new().with_fixint_encoding();
-        // Both maps have one entry; their keys encode as u32 and u64 respectively.
-        let bytes = options
-            .serialize(&(
-                BTreeMap::from([(3_u32, 7_u8)]),
-                BTreeMap::from([(5_u64, 9_u8)]),
-            ))
-            .unwrap();
-        let maps: Maps = options.deserialize(&bytes).unwrap();
-        assert_eq!(maps.associated.len(), 1);
-        let (key, value) = maps.associated.first_key_value().unwrap();
+        let bytes = options.serialize(&BTreeMap::from([(3_u32, 7_u8)])).unwrap();
+        let map: Associated = options.deserialize(&bytes).unwrap();
+        assert_eq!(map.0.len(), 1);
+        let (key, value) = map.0.first_key_value().unwrap();
         assert_eq!((key.index(), *value), (3, 7));
-        assert_eq!(maps.slots, BTreeMap::from([(5, 9)]));
+        assert_eq!(options.serialize(&map).unwrap(), bytes);
 
-        let oversized = 4_097_u64;
+        let oversized = (MAX_NESTED_RECORDS + 1) as u64;
         let error = options
-            .deserialize::<Maps>(&oversized.to_le_bytes())
+            .deserialize::<Associated>(&oversized.to_le_bytes())
             .unwrap_err();
         assert_eq!(error.to_string(), "associated type count limit exceeded");
-        let bytes = options.serialize(&(0_u64, oversized)).unwrap();
-        let error = options.deserialize::<Maps>(&bytes).unwrap_err();
-        assert_eq!(error.to_string(), "slot count limit exceeded");
+
+        let map = Associated(
+            (0..oversized as u32)
+                .map(|key| (options.deserialize(&key.to_le_bytes()).unwrap(), 7))
+                .collect(),
+        );
+        let error = options.serialize(&map).unwrap_err();
+        assert_eq!(error.to_string(), "associated type count limit exceeded");
     }
 
     #[test]

@@ -1,56 +1,48 @@
-use super::engine_sessions::check_with_provider;
 use crate::{
-    BytecodeArtifact,
-    declaration_export::ModuleDecl as SourceModuleDecl,
-    engine::{KagariEngine, source::LegacyArtifactOptions},
+    engine::{
+        core_engine,
+        source::{SourceSession, export, prepare},
+    },
     error::EmbeddingError,
-    program::Program,
 };
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
+    executable::ExecutableModule,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
-use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_sema::typeck::const_budget::ConstLimits;
 use kagari_source::package::{PackageEnvironment, PackageScope};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source::SourceFile,
-    source_database::{SourceLayer, SourceSnapshot},
+    source_database::{CapturedSource, SourceDatabase, SourceLayer, SourceSnapshot},
 };
-use kagari_std_source::{LIBRARY, add_standard};
+#[cfg(feature = "stdlib")]
+use kagari_std_source::{LIBRARY, add_standard, output_modules, packaged_modules};
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::ty::Ty;
-use std::{
-    slice,
-    sync::Arc,
-    sync::{Mutex, OnceLock},
-};
+use std::sync::Arc;
 
-pub(super) fn standard_session() -> KagariEngine {
-    static STANDARD: OnceLock<Mutex<KagariEngine>> = OnceLock::new();
-    STANDARD
-        .get_or_init(|| {
-            let mut builder = KagariEngine::builder().unwrap();
-            builder
-                .install_standard_library(None, &Default::default())
-                .unwrap();
-            Mutex::new(builder.build().unwrap())
-        })
-        .lock()
-        .unwrap()
-        .new_session(Default::default())
+fn core_session() -> SourceSession {
+    SourceSession::core(None, &Default::default()).unwrap()
 }
 
+#[cfg(feature = "stdlib")]
+pub(super) fn standard_session() -> SourceSession {
+    SourceSession::standard(None, &Default::default()).unwrap()
+}
+
+#[cfg(feature = "stdlib")]
 #[test]
 fn prelude_selection_is_source_input_without_rust_installation() {
     let cancel = CancellationToken::default();
-    let engine = KagariEngine::new(Default::default());
+    let engine = core_session();
     let client = Arc::new(SourceFile::new(
         "memory://explicit-prelude.kgr",
         include_str!("../../../tests/fixtures/embedding/source-modules/explicit-prelude.kgr"),
@@ -66,9 +58,9 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     );
 
     let mut available_assembly = raw.clone().assembly();
-    available_assembly.add_files(LIBRARY.documents().unwrap());
+    available_assembly.add_files(packaged_modules().iter().chain(output_modules()).cloned());
     let available = available_assembly.finish(&cancel).unwrap();
-    for engine in [KagariEngine::new(Default::default()), standard_session()] {
+    for engine in [core_session(), standard_session()] {
         let result = engine.analyze(available.clone(), &cancel).unwrap();
         assert!(result.check_program(client.id(), &cancel).is_err());
         let scope = result
@@ -91,11 +83,11 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     );
     let mut custom_assembly = raw.clone().assembly();
     custom_assembly
-        .add_files(LIBRARY.documents().unwrap())
+        .add_files(packaged_modules().iter().chain(output_modules()).cloned())
         .add_files([custom_doc])
         .add_prelude([&package], &custom_prelude);
     let custom = custom_assembly.finish(&cancel).unwrap();
-    for engine in [KagariEngine::new(Default::default()), standard_session()] {
+    for engine in [core_session(), standard_session()] {
         let result = engine.analyze(custom.clone(), &cancel).unwrap();
         result.check_program(client.id(), &cancel).unwrap();
         let scope = result
@@ -111,57 +103,70 @@ fn prelude_selection_is_source_input_without_rust_installation() {
     let mut source_assembly = raw.assembly();
     add_standard(&mut source_assembly, [&package]);
     let source = source_assembly.finish(&cancel).unwrap();
-    for engine in [engine, standard_session()] {
-        let result = engine.analyze(source.clone(), &cancel).unwrap();
-        result.check_program(client.id(), &cancel).unwrap();
-        let packages = result.physical_sources().packages();
-        let scope = packages.scope(&package).unwrap();
-        assert_eq!(scope.prelude.as_ref(), Some(&prelude));
-        assert_eq!(&scope.dependency_aliases["std"], prelude.package());
-        assert!(packages.scope(prelude.package()).unwrap().prelude.is_none());
-    }
+    let result = engine.analyze(source.clone(), &cancel).unwrap();
+    result.check_program(client.id(), &cancel).unwrap();
+    let packages = result.physical_sources().packages();
+    let scope = packages.scope(&package).unwrap();
+    assert_eq!(scope.prelude.as_ref(), Some(&prelude));
+    assert_eq!(&scope.dependency_aliases["std"], prelude.package());
+    assert!(packages.scope(prelude.package()).unwrap().prelude.is_none());
 }
 
 #[test]
 fn static_source_prepares_and_roundtrips_unused_initializer_descriptors() {
-    let engine = standard_session();
+    let engine = core_session();
     let text = "mod nested { static val UNUSED: i32 = seed(); fn seed() -> i32 { 42 } } static var COUNT: i32 = 0; fn main() -> i32 { COUNT += 1; COUNT }";
     let checked = engine
         .compile_source(SourceFile::new("memory://statics.kgr", text))
         .unwrap();
-    engine.prepare(&checked, Default::default()).unwrap();
-    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let bytes = artifact.to_bytes().unwrap();
-    let decoded = BytecodeArtifact::from_bytes(&bytes).unwrap();
-    for artifact in [artifact, decoded] {
-        let modules = &artifact.program.modules;
-        let owned: Vec<_> = modules
+    let cancel = CancellationToken::default();
+    let direct = prepare(&checked, &Default::default()).unwrap();
+    let artifact = export(&checked, Default::default()).unwrap();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    let (decoded, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    for product in [direct, decoded] {
+        let program = product.program();
+        let owned: Vec<_> = program
+            .modules
             .iter()
             .flat_map(|module| {
                 module
-                    .module_slots
+                    .statics
                     .iter()
                     .filter(|slot| slot.contract.supplier == module.identity)
-                    .map(move |slot| (module, slot))
             })
             .collect();
         assert_eq!(owned.len(), 2);
-        assert!(owned.iter().any(|(_, slot)| slot.contract.name == "UNUSED"));
-        for (module, slot) in owned {
+        assert!(owned.iter().any(|slot| slot.contract.name == "UNUSED"));
+        for slot in owned {
             assert!(
-                module.functions[slot.initializer.index()]
-                    .metadata
+                program.functions[slot.initializer.index()]
+                    .signature
                     .params
                     .is_empty()
             );
         }
-        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let linked = core_engine(&cancel)
+            .unwrap()
+            .link(product, &cancel)
+            .unwrap();
+        assert_eq!(
+            linked
+                .runtime(Default::default())
+                .run_entry(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(1)
+        );
     }
 }
 
 #[test]
 fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
-    let engine = standard_session();
+    let engine = core_session();
     let first = ModuleIdentity::new("a", ["main"]).unwrap();
     let second = ModuleIdentity::new("b", ["main"]).unwrap();
     let name = "memory://identity.kgr";
@@ -181,15 +186,11 @@ fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
         .unwrap();
     assert_eq!(old.module_identity(), &first);
     assert_eq!(new.module_identity(), &second);
-    let artifact = engine.emit_artifact(&new, Default::default()).unwrap();
-    assert_eq!(
-        artifact.program.modules[artifact.program.root.index()].identity,
-        second
-    );
-    assert_eq!(
-        artifact.header.module_identity,
-        artifact.program.modules[artifact.program.root.index()].identity
-    );
+    let artifact = export(&new, Default::default()).unwrap();
+    let bytes = artifact.to_bytes(&token).unwrap();
+    let decoded = CompactArtifact::from_bytes(&bytes, &token).unwrap();
+    let image = decoded.program().program();
+    assert_eq!(image.modules[image.root.index()].identity, second);
     let old_again = engine.compile_snapshot(old_source, id, &token).unwrap();
     assert_eq!(old_again.module_identity(), &first);
     let current_again = engine.analyze(current_source, &token).unwrap();
@@ -209,13 +210,13 @@ fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
 
 #[test]
 fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
-    let engine = standard_session();
+    let engine = core_session();
     let token = CancellationToken::default();
     let unchanged = include_str!("../../../tests/fixtures/embedding/source-modules/reuse.kgr");
     let id = engine
         .set_source(
             "memory://reuse.kgr",
-            format!("fn a() -> i32 {{ 1 }} {unchanged}"),
+            format!("use core::array as _; fn a() -> i32 {{ 1 }} {unchanged}"),
             SourceLayer::Base,
         )
         .unwrap();
@@ -223,39 +224,38 @@ fn edited_snapshot_emits_the_same_artifact_as_fresh_analysis() {
         .analyze(engine.prepare_session_snapshot(&token).unwrap(), &token)
         .unwrap();
     let edited = format!(
-        "fn a() -> i32 {{ val shifted: (i32, [i32]) = (10, [20]); shifted[0] + shifted[1][0] + 30 }} {unchanged}"
+        "use core::array as _; fn a() -> i32 {{ val shifted: (i32, [i32]) = (10, [20]); shifted[0] + shifted[1][0] + 30 }} {unchanged}"
     );
     engine
         .set_source("memory://reuse.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
     let snapshot = engine.prepare_session_snapshot(&token).unwrap();
     let updated = engine.compile_snapshot(snapshot, id, &token).unwrap();
-    let fresh_engine = standard_session();
+    let fresh_engine = core_session();
     let fresh = fresh_engine
         .compile_source(SourceFile::new("memory://reuse.kgr", edited))
         .unwrap();
-    let updated = engine.emit_artifact(&updated, Default::default()).unwrap();
-    let fresh = fresh_engine
-        .emit_artifact(&fresh, Default::default())
-        .unwrap();
-    assert_eq!(updated.to_bytes().unwrap(), fresh.to_bytes().unwrap());
+    let updated = export(&updated, Default::default()).unwrap();
+    let fresh = export(&fresh, Default::default()).unwrap();
+    assert_eq!(
+        updated.to_bytes(&token).unwrap(),
+        fresh.to_bytes(&token).unwrap()
+    );
 }
 
 #[test]
 fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
     let cancel = CancellationToken::default();
     let package = PackageId::new("demo");
-    let provider = SourceModuleDecl::from_source(
-        ModuleIdentity::root(package.clone()),
-        include_str!("../../../tests/fixtures/embedding/source-modules/host-order-provider.kgr"),
-    )
-    .unwrap();
+    let provider = ModuleIdentity::root(package.clone());
+    let text =
+        include_str!("../../../tests/fixtures/embedding/source-modules/host-order-provider.kgr");
     let policy = HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
     };
     let artifacts = [["A", "B"], ["B", "A"]].map(|order| {
-        let root = DefinitionId::root(provider.identity().clone()).unwrap();
+        let root = DefinitionId::root(provider.clone()).unwrap();
         // Keep submitted schema order fixed while constructing the actual names in
         // opposite orders, so allocation history cannot affect encoding.
         let mut types = order.map(|name| {
@@ -273,31 +273,67 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
             }
         });
         types.sort_by(|left, right| left.declaration.cmp(&right.declaration));
-        let packages =
-            PackageEnvironment::new([(package.clone(), PackageScope::default())].into()).unwrap();
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_source_providers(
-                slice::from_ref(&provider),
-                packages,
-                vec![],
-                HostRegistrations {
-                    types: types.into(),
-                    fields: vec![],
-                },
+        let client = ModuleIdentity::root("host-order-client");
+        let packages = PackageEnvironment::new(
+            [
+                (package.clone(), PackageScope::default()),
+                (
+                    client.package().clone(),
+                    PackageScope {
+                        dependency_aliases: [("demo".into(), package.clone())].into(),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let snapshot = SourceDatabase::default()
+            .replace_captured(
+                vec![CapturedSource {
+                    key: "host://demo".into(),
+                    display_name: "demo.kgr".into(),
+                    module: provider.clone(),
+                    text: text.into(),
+                }],
+                packages.clone(),
                 &cancel,
             )
             .unwrap();
-        let engine = builder.build().unwrap();
-        let checked = check_with_provider(
-            &engine,
-            "host-order.kgr",
-            include_str!("../../../tests/fixtures/embedding/source-modules/host-order-caller.kgr"),
-            "demo",
-            &package,
-        );
-        let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-        artifact.to_bytes().unwrap()
+        let session = core_session()
+            .with_providers(
+                snapshot,
+                vec![ExecutableModule {
+                    identity: provider.clone(),
+                    native_declarations: Vec::new(),
+                    native_storage: Vec::new(),
+                    host_schemas: types.into(),
+                    host_fields: Vec::new(),
+                }],
+                &cancel,
+            )
+            .unwrap();
+        let snapshot = SourceDatabase::default()
+            .replace_captured(
+                vec![CapturedSource {
+                    key: "host://caller".into(),
+                    display_name: "host-order.kgr".into(),
+                    module: client.clone(),
+                    text: include_str!(
+                        "../../../tests/fixtures/embedding/source-modules/host-order-caller.kgr"
+                    )
+                    .into(),
+                }],
+                packages,
+                &cancel,
+            )
+            .unwrap();
+        let root = snapshot.module(&client).unwrap().id();
+        let checked = session.compile_snapshot(snapshot, root, &cancel).unwrap();
+        export(&checked, Default::default())
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap()
     });
     assert!(
         artifacts[0] == artifacts[1],
@@ -307,7 +343,7 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
 
 #[test]
 fn compilation_and_tools_share_overlay_revision_and_profile() {
-    let engine = standard_session();
+    let engine = core_session();
     let token = CancellationToken::default();
     let id = engine
         .set_source(
@@ -344,18 +380,14 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
             "fn main() -> i32 { 3 }",
         ))
         .unwrap();
-    let artifact = engine
-        .emit_artifact(&checked, LegacyArtifactOptions::default())
-        .unwrap();
+    let artifact = export(&checked, Default::default()).unwrap();
     let from_snapshot = engine
         .compile_snapshot(engine.prepare_session_snapshot(&token).unwrap(), id, &token)
         .unwrap();
-    let from_snapshot = engine
-        .emit_artifact(&from_snapshot, LegacyArtifactOptions::default())
-        .unwrap();
+    let from_snapshot = export(&from_snapshot, Default::default()).unwrap();
     assert_eq!(
-        artifact.to_bytes().unwrap(),
-        from_snapshot.to_bytes().unwrap()
+        artifact.to_bytes(&token).unwrap(),
+        from_snapshot.to_bytes(&token).unwrap()
     );
     assert!(
         engine
@@ -385,7 +417,7 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
 
 #[test]
 fn diagnostics_preserve_source_revisions() {
-    let engine = standard_session();
+    let engine = core_session();
     let id = engine
         .set_source(
             "memory://bad.kgr",
@@ -420,7 +452,7 @@ fn diagnostics_preserve_source_revisions() {
 
 #[test]
 fn parser_budget_reports_revision_owned_limits_before_codegen() {
-    let engine = standard_session();
+    let engine = core_session();
     engine.set_parse_limits(ParseLimits {
         max_diagnostics: 0,
         ..Default::default()
@@ -465,7 +497,7 @@ fn parser_budget_reports_revision_owned_limits_before_codegen() {
 
 #[test]
 fn nesting_budget_changes_invalidate_same_revision_analysis() {
-    let engine = standard_session();
+    let engine = core_session();
     let id = engine
         .set_source(
             "memory://nested.kgr",
@@ -504,7 +536,7 @@ fn nesting_budget_changes_invalidate_same_revision_analysis() {
 #[test]
 fn deep_iterative_source_is_rejected_with_queryable_prefix() {
     for max_tree_depth in [24, ParseLimits::default().max_tree_depth] {
-        let engine = standard_session();
+        let engine = core_session();
         engine.set_parse_limits(ParseLimits {
             max_tree_depth,
             ..Default::default()
@@ -593,7 +625,7 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
         ),
     ];
     for (index, suffix) in cases.into_iter().enumerate() {
-        let engine = standard_session();
+        let engine = core_session();
         let text = format!("fn good(value: i32) -> i32 {{ value }} {suffix}");
         let id = engine
             .set_source("memory://deep.kgr", text, SourceLayer::Base)
@@ -644,7 +676,7 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
 
 #[test]
 fn const_budgets_share_validation_and_evaluation_across_query_routes() {
-    let engine = standard_session();
+    let engine = core_session();
     let id = engine
         .set_source(
             "memory://const-budget.kgr",
@@ -750,7 +782,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
 
 #[test]
 fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
-    let engine = standard_session();
+    let engine = core_session();
     engine.set_const_limits(ConstLimits {
         max_steps: 5,
         max_depth: 2,
@@ -769,7 +801,7 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
             ))
             .is_err()
     );
-    let engine = standard_session();
+    let engine = core_session();
     let mut text = String::from("fn good(value: i32) -> i32 { value } ");
     for i in 0..1_000 {
         text.push_str(&format!("const C{i}: i32 = C{}; ", i + 1));
@@ -809,7 +841,7 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
 
 #[test]
 fn zero_const_budget_accepts_no_consts_and_cancellation_remains_distinct() {
-    let engine = standard_session();
+    let engine = core_session();
     engine.set_const_limits(ConstLimits {
         max_steps: 0,
         max_depth: 0,
@@ -843,7 +875,7 @@ fn zero_const_budget_accepts_no_consts_and_cancellation_remains_distinct() {
 fn invalid_const_types_cannot_bypass_validation_budget() {
     use kagari_source::diagnostic::DiagnosticKind;
     for max_steps in [0, 1, 3] {
-        let engine = standard_session();
+        let engine = core_session();
         engine.set_const_limits(ConstLimits {
             max_steps,
             max_depth: 64,

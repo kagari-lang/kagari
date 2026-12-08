@@ -1,7 +1,7 @@
 //! Artifact-only entrypoint selected by scripts/check_features.py --numeric-only.
 //! Kept outside the workspace test targets so a disposable product is never optional.
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::Limits;
 use kagari_stdlib::portable;
 use std::{env, fs};

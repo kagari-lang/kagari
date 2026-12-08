@@ -2,7 +2,7 @@
 
 use crate::{
     disassembly::presentation::{DisplayContext, quoted},
-    instruction::ConstantOperand,
+    program::ConstantOperand,
 };
 use kagari_exec::layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout};
 use kagari_types::visibility::Visibility;

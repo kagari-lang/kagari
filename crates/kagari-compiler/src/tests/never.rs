@@ -1,10 +1,5 @@
 use crate::source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands};
 use crate::tests::common::{self, lower_root};
-use kagari_bytecode::{
-    instruction::{BytecodeInstruction, Slot},
-    program::verify_program,
-    verifier::BytecodeVerificationError,
-};
 use kagari_exec::{abi::representation::ValueType, contracts::ContractError};
 use kagari_mir::{
     ids::TempId,
@@ -17,7 +12,6 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 fn never_functions_reject_even_never_typed_return_operands() {
     let input = common::program_ok("fn impossible(value: !) -> ! { value }");
     let mir = lower_root(&input, &Default::default()).unwrap();
-    let mut bytecode = common::bytecode_with_edited_root(&input, &mir);
     let mut raw = mir.into_unverified();
     let function = raw
         .functions
@@ -39,31 +33,6 @@ fn never_functions_reject_even_never_typed_return_operands() {
             reason: "Never function cannot return"
         })
     ));
-
-    let function = bytecode.modules[bytecode.root.index()]
-        .functions
-        .iter_mut()
-        .find(|f| f.name == "impossible")
-        .unwrap();
-    let register = function
-        .metadata
-        .slots
-        .iter()
-        .position(|t| *t == ValueType::Never)
-        .unwrap();
-    let point = function
-        .instructions
-        .iter_mut()
-        .find(|i| matches!(i, BytecodeInstruction::Unreachable))
-        .unwrap();
-    *point = BytecodeInstruction::Return(Some(Slot::new(register)));
-    assert!(matches!(
-        verify_program(&bytecode, &Default::default()).unwrap_err(),
-        BytecodeVerificationError::InvalidOperation {
-            reason: "Never function cannot return",
-            ..
-        }
-    ));
 }
 
 #[test]
@@ -78,8 +47,7 @@ fn never_calls_terminate_without_emitting_following_effects() {
             .iter()
             .all(|block| !matches!(block.terminator, Some(Terminator::Return(_))))
     );
-    let bytecode = common::bytecode_with_edited_root(&input, &mir);
-    verify_program(&bytecode, &Default::default()).unwrap();
+    common::compact_with_edited_root(&input, &mir);
 }
 
 #[test]

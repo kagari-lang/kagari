@@ -4,7 +4,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::compact::program::{CompactTarget, CompactVTable};
+use kagari_bytecode::program::{CompactTarget, CompactVTable};
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
     declarations::{TraitDef, callable::CallableImplementation},

@@ -7,7 +7,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,

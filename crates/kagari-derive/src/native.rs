@@ -23,7 +23,7 @@ pub(super) fn expand_data(input: &DeriveInput) -> Result<TokenStream> {
     } else {
         quote! {
             const _: () = {
-                fn require_edge_free<T: ::kagari_runtime::native::payload::data::NativeData>(_: &T) {}
+                fn require_edge_free<T: ::kagari_runtime::native::payload::NativeData>(_: &T) {}
                 fn check(value: &#ident) {
                     #(require_edge_free(&value.#members);)*
                 }
@@ -36,7 +36,7 @@ pub(super) fn expand_data(input: &DeriveInput) -> Result<TokenStream> {
     // The trait's Copy supertrait also rules out a user-defined destructor.
     Ok(quote! {
         #proof
-        unsafe impl ::kagari_runtime::native::payload::data::NativeData for #ident {}
+        unsafe impl ::kagari_runtime::native::payload::NativeData for #ident {}
     })
 }
 

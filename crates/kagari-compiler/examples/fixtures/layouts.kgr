@@ -42,5 +42,6 @@ fn main() -> i32 {
     if p.enabled {
         p.number += 1;
     };
-    p.number
+    val boxed: Number = p;
+    boxed.get()
 }

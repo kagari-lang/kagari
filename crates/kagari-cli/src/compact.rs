@@ -7,9 +7,12 @@ use crate::{
     CliError, disassembly::read_artifact, output_bindings, print_embedding_error,
     print_source_error, read_source, write_source_artifact,
 };
-use kagari::engine::source::{self, ArtifactOptions, CheckedModule, SourceSession};
+use kagari::{
+    engine::source::{self, ArtifactOptions, CheckedModule, SourceSession},
+    error::EmbeddingError,
+};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact, verify::VerifiedCompactProgram, wire::MAX_FILE_BYTES,
 };
 use kagari_runtime::compact::{Engine, Program};
@@ -27,7 +30,7 @@ pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
     portable::installation(Some(output_bindings()), cancel)
         .map(|providers| providers.into_engine())
-        .map_err(print_embedding_error)
+        .map_err(|error| print_embedding_error(EmbeddingError::Registration { error }))
 }
 
 pub(crate) fn build_source(path: &Path, output: &Path) -> Result<(), CliError> {

@@ -3,7 +3,7 @@
 use super::{CompactImage, SealedProviders, map, seal_image_providers, source_error};
 use crate::{CompileResult, engine::source::assembly_error, error::EmbeddingError};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::{CompactArtifact, provider},
     verify::VerifiedCompactProgram,
 };

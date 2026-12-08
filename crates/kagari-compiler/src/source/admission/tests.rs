@@ -1,6 +1,5 @@
 use super::{AdmissionError, CheckedCompilation};
 use crate::{
-    bytecode::lower_program_to_bytecode,
     source::{
         lower::MirLoweringError,
         program::{SourceProgramError, lower_program_with_demands},
@@ -16,7 +15,6 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::module::CallableTarget;
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -28,7 +26,10 @@ use kagari_exec::declarations::{
     verify::validate_native_declarations,
 };
 use kagari_hir::hir::item::function::FunctionImplementation;
-use kagari_mir::program::construction::methods::{ConstructionModule, construction_methods};
+use kagari_mir::{
+    instruction::{CallTarget, ConstructionTarget, Instruction},
+    program::construction::methods::{ConstructionModule, construction_methods},
+};
 use kagari_sema::{db::SemanticDb, resolver::resolved::ResolvedName};
 use kagari_source::{
     source::SourceFile,
@@ -387,44 +388,79 @@ fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_argumen
             .map(|module| ConstructionModule::from(&**module))
             .collect::<Vec<_>>();
         let methods = construction_methods(&modules, &cancel).unwrap();
-        let bytecode = lower_program_to_bytecode(&mir, &cancel)
-            .unwrap()
-            .into_unverified();
-        let supplier_code = bytecode
-            .modules
+        let supplier_code = mir
+            .modules()
             .iter()
             .find(|module| module.identity == supplier)
             .unwrap();
-        let slot = supplier_code
-            .interface_tables
+        let caller = mir
+            .modules()
             .iter()
-            .flat_map(|table| &table.methods)
-            .find(|slot| slot.method.name() == Some("read"))
+            .find(|module| module.identity == root)
             .unwrap();
-        let CallableTarget::Native(id) = slot.target else {
-            panic!("read must link to the supplier's concrete Native target");
-        };
+        let main = caller
+            .functions
+            .iter()
+            .find(|body| body.instance.declaration.name() == Some("main"))
+            .unwrap();
+        let instructions = || main.blocks.iter().flat_map(|block| &block.instructions);
+        let (implementation, arguments) = instructions()
+            .find_map(|op| match op {
+                Instruction::MakeInterface {
+                    target:
+                        ConstructionTarget::Declared {
+                            implementation,
+                            arguments,
+                            ..
+                        },
+                    ..
+                } => Some((implementation, arguments)),
+                _ => None,
+            })
+            .unwrap();
+        let owner = implementation.authored().unwrap();
+        assert_eq!(owner.module(), &supplier);
         let integer = Ty::builtin(BuiltinType::I32);
         let boolean = Ty::builtin(BuiltinType::Bool);
-        let target = &supplier_code.native_imports[id.index()];
+        assert_eq!(arguments, slice::from_ref(&integer));
+        let read = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+        let target = supplier_code
+            .native_targets
+            .iter()
+            .find(|target| target.instance.declaration == read)
+            .unwrap();
         assert_eq!(target.instance.arguments, slice::from_ref(&integer));
         assert_eq!(target.signature.result, integer);
-        assert!(methods.iter().any(|method| method.body == target.instance
-            && method.parameters.is_empty()
-            && method.arguments.is_empty()));
-        assert!(
-            !supplier_code
-                .interface_tables
-                .iter()
-                .flat_map(|table| &table.methods)
-                .any(|slot| slot.method.name() == Some("echo"))
-        );
-        let caller = &bytecode.modules[bytecode.root.index()];
-        let target = caller
-            .native_imports
-            .iter()
-            .find(|import| import.instance.declaration.name() == Some("echo"))
-            .unwrap();
+        let [bound] = target.requirements.as_slice() else {
+            panic!("Read's selected Native body requires one closed bound");
+        };
+        assert_eq!(bound.ty, integer);
+        let [constraint] = bound.constraints.as_slice() else {
+            panic!("Read's selected Native body requires Enabled");
+        };
+        assert_eq!(constraint.declaration.module(), &supplier);
+        assert_eq!(constraint.declaration.name(), Some("Enabled"));
+        let [method] = methods.as_slice() else {
+            panic!("only Read selects a dynamic slot");
+        };
+        assert_eq!(method.body, target.instance);
+        assert_eq!(method.interface.declaration.name(), Some("Read"));
+        assert_eq!(method.interface.arguments, slice::from_ref(&integer));
+        assert_eq!(method.slot, 0);
+        assert!(method.parameters.is_empty() && method.arguments.is_empty());
+        let calls = instructions()
+            .filter_map(|op| match op {
+                Instruction::Call {
+                    callee: CallTarget::Native(import),
+                    ..
+                } => Some(import),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [target] = calls.as_slice() else {
+            panic!("the static Echo call has one direct Native import");
+        };
+        assert_eq!(target.instance.declaration.name(), Some("echo"));
         assert_eq!(target.instance.arguments, slice::from_ref(&boolean));
         assert_eq!(target.signature.result, boolean);
     }

@@ -1,0 +1,187 @@
+use std::slice;
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    executable::ExecutableModule,
+    host::{
+        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+    },
+};
+use kagari_source::source::SourceFile;
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+
+use crate::{
+    api::{
+        engine::registration::{HostPackage, InstallError},
+        program::BindError,
+    },
+    code::LinkError,
+    host::{HostFault, HostFieldBinding},
+    vm::{Fault, Limits},
+};
+
+use super::{compile_fixture, stripped};
+
+const URI: &str = "compact-kernel-host.kgr";
+const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-host.kgr");
+
+#[test]
+fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(URI, SOURCE);
+    let (provider, field) = player_provider(file.module_identity());
+    let (engine, player) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        let player = package.bind_type::<i32>(field.owner())?;
+        package.bind_field(&field, hp_adapter())?;
+        Ok(player)
+    })
+    .unwrap();
+
+    // The same source and field carrier can verify under another reflection
+    // policy. Shape verification alone does not authorize that Host schema.
+    let mut different = provider.clone();
+    let TypeDefKind::Host(policy) = &mut different.host_schemas[0].definition.kind else {
+        unreachable!();
+    };
+    policy.reflection = HostReflectionPolicy::Hidden;
+    let draft = compile_fixture(SourceFile::new(URI, SOURCE), Some(&different), &[], &cancel);
+    assert!(matches!(
+        engine.link(stripped(draft, &cancel), &cancel),
+        Err(LinkError::HostSchema { declaration, source: HostFault::SchemaMismatch })
+            if &declaration == field.owner()
+    ));
+
+    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
+    let initial = engine
+        .link(stripped(draft.clone(), &cancel), &cancel)
+        .unwrap();
+    let unrelated = engine.link(stripped(draft, &cancel), &cancel).unwrap();
+    drop(engine);
+    let update = initial
+        .bind_scoped::<i32, (i32, i32), i32>("update", &player)
+        .unwrap();
+    assert!(matches!(
+        initial.bind_scoped::<u32, (i32, i32), i32>("update", &player),
+        Err(BindError::Host(HostFault::WrongRustType))
+    ));
+    let (_, impostor) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        let player = package.bind_type::<i32>(field.owner())?;
+        package.bind_field(&field, hp_adapter())?;
+        Ok(player)
+    })
+    .unwrap();
+    assert!(matches!(
+        initial.bind_scoped::<i32, (i32, i32), i32>("update", &impostor),
+        Err(BindError::Host(HostFault::RegistryMismatch))
+    ));
+
+    let mut hp = 3;
+    let mut foreign = unrelated.runtime(Limits::default());
+    assert!(matches!(
+        foreign.scope_host(&update, &mut hp, (7, 8), &cancel),
+        Err(error) if matches!(error.fault, Fault::InvalidEntry) && error.location.is_none()
+    ));
+    assert_eq!(hp, 3);
+
+    let shared = initial.into_shared();
+    let mut runtime = shared.runtime(Limits::default());
+    assert_eq!(
+        runtime
+            .scope_host(&update, &mut hp, (7, 8), &cancel)
+            .unwrap(),
+        8
+    );
+    assert_eq!(hp, 8);
+    // The entry returns a scalar. Its intermediate interface must still reject
+    // the scoped capability at boxing, rather than letting it escape to GC.
+    let boxed = shared
+        .bind_scoped::<i32, (), i32>("read_boxed", &player)
+        .unwrap();
+    let error = runtime
+        .scope_host(&boxed, &mut hp, (), &cancel)
+        .unwrap_err();
+    assert!(matches!(
+        error.fault,
+        Fault::Host(HostFault::ScopedRetention)
+    ));
+    assert!(error.location.is_some());
+    assert_eq!(hp, 8);
+    assert_eq!(
+        runtime
+            .scope_host(&update, &mut hp, (11, 12), &cancel)
+            .unwrap(),
+        12
+    );
+    assert_eq!(hp, 12);
+}
+
+#[test]
+fn package_requires_the_authorized_host_field_slots_to_be_filled() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(URI, SOURCE);
+    let (mut provider, field) = player_provider(file.module_identity());
+    assert!(matches!(
+        HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+            package.bind_type::<i32>(field.owner())?;
+            Ok(())
+        }),
+        Err(InstallError::Host { declaration, source: HostFault::MissingFieldBinding })
+            if &declaration == field.field()
+    ));
+
+    // A readable field still exists in the authorized schema, but without a
+    // binding slot registration must not turn it into an executable field.
+    provider.host_fields.clear();
+    assert!(matches!(
+        HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+            package.bind_type::<i32>(field.owner())?;
+            package.bind_field(&field, hp_adapter())
+        }),
+        Err(InstallError::Undeclared(declaration)) if &declaration == field.field()
+    ));
+}
+
+fn hp_adapter() -> HostFieldBinding<i32, i32> {
+    HostFieldBinding::new(|hp: &i32| Ok(*hp))
+        .with_setter(|_, next| Ok(move |hp: &mut i32| *hp = next))
+}
+
+fn player_provider(identity: &ModuleIdentity) -> (ExecutableModule, HostFieldRef) {
+    let player = DefinitionId::root(identity.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let field = HostFieldRef::new(player.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
+    let schema = TypeDeclaration {
+        declaration: player,
+        definition: TypeDef {
+            name: "Player".into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::HostRoot,
+                reflection: HostReflectionPolicy::Metadata,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![FieldDef {
+                name: "hp".into(),
+                ty: Ty::builtin(BuiltinType::I32),
+                visibility: Visibility::Public,
+                mutable: true,
+                host_policy: Some(HostFieldPolicy { readable: true }),
+            }],
+            variants: vec![],
+        },
+    };
+    let provider = ExecutableModule {
+        identity: identity.clone(),
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: vec![schema],
+        host_fields: vec![field.clone()],
+    };
+    (provider, field)
+}

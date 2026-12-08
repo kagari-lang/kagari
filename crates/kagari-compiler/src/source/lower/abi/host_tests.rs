@@ -3,34 +3,27 @@ use crate::source::{
     lower::{MirLoweringError, module_contract},
     program::{SourceProgramError, lower_program_with_demands},
 };
-use crate::tests::{common::source_free_bytecode, provider};
+use crate::tests::{common::source_free_compact, provider};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
-    instruction::{BytecodeInstruction, HostFieldId},
-    program::verify_program,
-    verifier::BytecodeVerificationError,
+    verify::{VerifiedCompactProgram, VerifyError},
+    word::{Opcode, Operands, encode},
 };
 use kagari_exec::{
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
         host::{
             HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
     },
     exec_types::{PublicItem, verify},
+    ids::FunctionRef,
 };
 use kagari_mir::{
     function::{MirFunction, MirModule},
     instruction::{CallTarget, Instruction, Terminator},
     verify::{MirVerificationErrorKind, verify_mir},
-};
-use kagari_runtime::{
-    host::{
-        HostError,
-        fields::{HostFieldBinding, PreparedHostFieldWrite},
-    },
-    native::installation::{NativeInstallation, source::HostRegistrations},
-    value::view::ValueView,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -59,7 +52,6 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
         .find(|file| file.source().module_identity().path_eq(&["game"]))
         .unwrap()
         .source();
-    let catalog = provider::catalog(&signatures, [game.id()]);
     let owner = DefinitionId::root(game.module_identity().clone()).unwrap();
     let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
     let schema = TypeDeclaration {
@@ -76,26 +68,19 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
             variants: vec![],
         },
     };
-    let installation = NativeInstallation::prepare_checked_source(
-        &[],
-        catalog,
-        [],
-        HostRegistrations {
-            types: vec![schema],
-            fields: vec![],
-        },
-        &cancel,
-    )
-    .unwrap();
+    let evidence = ExecutableModule {
+        identity: game.module_identity().clone(),
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: vec![schema],
+        host_fields: vec![],
+    };
     let snapshot = database.snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let Err(AdmissionError::MissingNativeEvidence(entry)) =
         CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            &[(
-                game.module_identity(),
-                &installation.executable_modules()[0],
-            )],
+            &[(game.module_identity(), &evidence)],
             &cancel,
         )
     else {
@@ -116,7 +101,7 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
         &caller_owner,
         include_str!("../../../../tests/fixtures/registered-host-fields.kgr"),
     );
-    let api = provider::document(
+    provider::document(
         &mut sources,
         "roots.kgr",
         &provider_owner,
@@ -129,7 +114,6 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
         &provider_owner,
     );
     let mut database = SemanticDb::default();
-    let signatures = database.snapshot(source.clone(), &cancel).unwrap();
     let owner = DefinitionId::root(provider_owner.clone()).unwrap();
     let host = |name| owner.child(DefinitionKind::HostType, name, 0).unwrap();
     let player = host("Player");
@@ -205,50 +189,24 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
         // Audit never appears in the client’s slot types or field operands.
         schema(&audit, vec![]),
     ];
-    let install = |bind_baseline| {
-        let not_executed =
-            HostFieldBinding::new(|_, _| Err(HostError::new("compiler-only fixture")));
-        let mut fields = vec![
-            (
-                hp.clone(),
-                HostFieldBinding::new(|_, _| Ok(ValueView::from(0_i32))).with_setter(
-                    |_, _, value| {
-                        value
-                            .as_i32()
-                            .ok_or_else(|| HostError::new("expected i32"))?;
-                        Ok(PreparedHostFieldWrite::new(|| {}))
-                    },
-                ),
-            ),
-            (boxed.clone(), not_executed.clone()),
-        ];
-        if bind_baseline {
-            fields.push((baseline.clone(), not_executed));
-        }
-        NativeInstallation::prepare_checked_source(
-            &[],
-            provider::catalog(&signatures, [api]),
-            [],
-            HostRegistrations {
-                types: schemas.clone(),
-                fields,
-            },
-            &cancel,
-        )
-        .unwrap()
+    let evidence = ExecutableModule {
+        identity: provider_owner.clone(),
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: schemas.clone(),
+        host_fields: vec![hp.clone(), boxed.clone(), baseline.clone()],
     };
-    let installation = install(true);
     let snapshot = database.snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let admit = |installation: &NativeInstallation| {
+    let admit = |evidence: &ExecutableModule| {
         CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            &[(&provider_owner, &installation.executable_modules()[0])],
+            &[(&provider_owner, evidence)],
             &cancel,
         )
         .unwrap()
     };
-    let input = admit(&installation);
+    let input = admit(&evidence);
     let provider = input.module(&provider_owner).unwrap();
     let abi = module_contract(provider, &Default::default()).unwrap();
     for schema in &schemas {
@@ -272,30 +230,39 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     );
     assert_relay_order(caller, &baseline, &hp);
 
-    let bytecode = source_free_bytecode(&mir, &cancel);
-    let mut decoded = bytecode.into_unverified();
-    let root_index = decoded.root.index();
-    let caller_bytecode = &decoded.modules[root_index];
+    let bytecode = source_free_compact(&mir, &cancel);
+    let decoded = bytecode.program();
+    let root = decoded.root;
+    let caller_bytecode = &decoded.modules[root.index()];
     assert_eq!(caller_bytecode.host_fields.len(), 3);
     assert!(
         [&baseline, &hp, &boxed]
             .into_iter()
             .all(|field| caller_bytecode.host_fields.contains(field))
     );
-    let update = caller_bytecode
-        .functions
-        .iter()
-        .find(|f| f.name == "update_boxed")
-        .unwrap();
+    let caller_body = |name| {
+        decoded
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(index, body)| {
+                let id = FunctionRef::new(index);
+                (bytecode.owner_module(id) == Some(root)
+                    && body.identity.declaration.name() == Some(name))
+                .then_some(id)
+            })
+            .unwrap()
+    };
+    let update = caller_body("update_boxed");
     let mut operations = Vec::new();
-    for instruction in &update.instructions {
-        match *instruction {
-            BytecodeInstruction::HostGetField { field, .. } => {
-                assert_eq!(caller_bytecode.host_field(field).unwrap().0, &boxed);
+    for instruction in bytecode.instructions(update).unwrap() {
+        match (instruction.opcode, instruction.operands) {
+            (Opcode::HostGetFieldRef, Operands::Field { field, .. }) => {
+                assert_eq!(caller_bytecode.host_fields[field as usize], boxed);
                 operations.push("get boxed");
             }
-            BytecodeInstruction::WriteAggregateField { .. } => operations.push("write count"),
-            BytecodeInstruction::HostSetField { .. } => {
+            (Opcode::SetStructFieldScalar, _) => operations.push("write count"),
+            (Opcode::HostSetFieldScalar | Opcode::HostSetFieldRef, _) => {
                 panic!("GC field assignment must not copy back to Host")
             }
             _ => (),
@@ -303,53 +270,52 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     }
     assert_eq!(operations, ["get boxed", "write count", "get boxed"]);
 
-    // Edit a valid source-free function so the rejection reaches the field operand,
-    // not a placeholder receiver or a broken origin/parameter table.
-    let child_schema = caller_bytecode
+    // A caller's copied field policy must agree with the defining module.
+    let mut wrong_schema = decoded.clone();
+    wrong_schema.modules[root.index()]
         .external_types
-        .iter()
-        .position(|schema| schema.declaration == child)
-        .unwrap();
-    let relay_id = caller_bytecode
-        .functions
-        .iter()
-        .find(|f| f.name == "relay")
+        .iter_mut()
+        .find(|schema| schema.declaration == child)
         .unwrap()
-        .id;
-    decoded.modules[root_index].external_types[child_schema]
         .definition
         .fields[0]
         .mutable = false;
     assert_eq!(
-        verify_program(&decoded, &cancel),
-        Err(BytecodeVerificationError::InvalidOperation {
-            function: relay_id,
-            reason: "Host field is not writable"
-        })
+        VerifiedCompactProgram::new(wrong_schema, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("external type differs from its owner")
     );
-    let caller_bytecode = &mut decoded.modules[root_index];
-    caller_bytecode.external_types[child_schema]
-        .definition
-        .fields[0]
-        .mutable = true;
-    let relay = &mut caller_bytecode.functions[relay_id.index()];
-    let invalid = HostFieldId::new(caller_bytecode.host_fields.len());
-    let field = relay
-        .instructions
-        .iter_mut()
-        .find_map(|instruction| match instruction {
-            BytecodeInstruction::HostSetField { field, .. } => Some(field),
-            _ => None,
-        })
+    let relay = caller_body("relay");
+    let invalid = u32::try_from(caller_bytecode.host_fields.len()).unwrap();
+    let setter = bytecode
+        .instructions(relay)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::HostSetFieldScalar)
         .unwrap();
-    assert_eq!(caller_bytecode.host_fields[field.index()], hp);
-    *field = invalid;
+    let Operands::Field {
+        receiver,
+        value,
+        field,
+    } = setter.operands
+    else {
+        panic!("Host setter requires a field operand");
+    };
+    assert_eq!(caller_bytecode.host_fields[field as usize], hp);
+    let replacement = encode(
+        setter.opcode,
+        Operands::Field {
+            receiver,
+            value,
+            field: invalid,
+        },
+    )
+    .unwrap();
+    let mut wrong_field = decoded.clone();
+    wrong_field.functions[relay.index()].words[setter.start_pc..setter.next_pc]
+        .copy_from_slice(replacement.as_words());
     assert_eq!(
-        verify_program(&decoded, &cancel),
-        Err(BytecodeVerificationError::InvalidHostFieldId {
-            function: relay_id,
-            field: invalid
-        })
+        VerifiedCompactProgram::new(wrong_field, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("host field descriptor")
     );
 
     let mut forged = caller.clone().into_unverified();
@@ -367,7 +333,10 @@ fn host_field_lowering_preserves_current_location_and_external_schema() {
     );
 
     // A binding for the writable leaf is not authority to read its intermediate receiver.
-    let incomplete = install(false);
+    let incomplete = ExecutableModule {
+        host_fields: vec![hp, boxed],
+        ..evidence
+    };
     assert!(matches!(
         lower_program_with_demands(&admit(&incomplete), &Default::default(), None),
         Err(SourceProgramError::Lowering {

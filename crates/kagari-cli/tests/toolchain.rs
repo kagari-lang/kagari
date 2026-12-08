@@ -5,7 +5,7 @@ use kagari::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_BYTES};
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},

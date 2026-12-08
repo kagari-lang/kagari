@@ -1,7 +1,7 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::{EmitError, slots::slot_type};
 use kagari_base::span::Span;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{SlotBank, SlotType},
     word::{Opcode, Operands, ResultSlot},
 };

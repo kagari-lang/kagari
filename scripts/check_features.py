@@ -191,28 +191,6 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     print(f"{len(constraints)} production crate boundaries pass", flush=True)
 
 
-def check_legacy_fixture_feature_boundary(output: Path) -> None:
-    cases = [
-        ("runtime", "kagari-runtime", ()),
-        ("compiler-source", "kagari-compiler", ("--features", "source")),
-        ("sdk-artifact", "kagari", ()),
-        ("sdk-source", "kagari", ("--features", "source,native,stdlib,aot-load")),
-        ("stdlib", "kagari-stdlib", ()),
-        ("cli", "kagari-cli", ("--features", "jit,aot")),
-        ("web-artifact", "kagari-web", ()),
-        ("web-source", "kagari-web", ("--features", "source")),
-    ]
-    for label, package, features in cases:
-        graph = subprocess.check_output([
-            "cargo", "tree", "--locked", "--offline", "-p", package,
-            "--edges", "normal,build", "--prefix", "none", "--format", "{p} {f}",
-            "--no-default-features", *features,
-        ], cwd=ROOT, text=True)
-        (output / f"{label}-legacy-fixture-feature-graph.log").write_text(graph)
-        assert "legacy-test-support" not in graph, (label, "legacy feature on a normal/build edge")
-    print("Public compilation and execution graphs exclude legacy fixture entrypoints", flush=True)
-
-
 def write_consumer_manifest(output: Path, mode: str) -> Path:
     lines = [
         '[workspace]', '[package]', 'name = "kagari-feature-consumer"',
@@ -241,7 +219,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         dependencies.append("kagari-exec")
     if not minimal:
         dependencies += [
-            "kagari-source", "kagari-exec", "kagari-types", "kagari-gc",
+            "kagari-source", "kagari-exec", "kagari-types",
             "kagari-codegen", "kagari-mir", "kagari-codegen-cranelift",
         ]
     for name in dependencies:
@@ -309,7 +287,6 @@ def run(mode: str) -> None:
     output.mkdir(parents=True, exist_ok=True)
     if mode in {"boundaries", "matrix", "async"}:
         check_crate_boundaries(output)
-        check_legacy_fixture_feature_boundary(output)
     if mode == "boundaries":
         return
     manifest = write_consumer_manifest(output, mode)

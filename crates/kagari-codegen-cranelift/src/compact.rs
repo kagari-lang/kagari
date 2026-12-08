@@ -23,86 +23,6 @@ use kagari_exec::{
     operations::BinaryOp,
 };
 
-/// A finalized Compact entry paired with its exact verifier seal and module owner.
-/// `P` and `O` are the caller's verified program and owner index types.
-#[derive(Debug)]
-pub struct CompactJitEntry<P, O> {
-    program: P,
-    owner: O,
-    native: NativeCompilationProduct,
-}
-
-impl<P, O> CompactJitEntry<P, O> {
-    /// The immutable verifier seal used for projection and admission.
-    pub fn program(&self) -> &P {
-        &self.program
-    }
-
-    /// The descriptor uses program-global function IDs and exact Compact word PCs.
-    pub fn native(&self) -> &NativeCompilationProduct {
-        &self.native
-    }
-
-    /// Transfer the exact seal, owner and code together to the runtime linker.
-    /// A linker must install from this seal, not attach by slot to another image.
-    pub fn into_parts(self) -> (P, O, NativeCompilationProduct) {
-        (self.program, self.owner, self.native)
-    }
-}
-
-impl CraneliftBackend {
-    /// Compile a verified Compact scalar entry to host code. `project` streams
-    /// the same checked operations as Compact AOT and returns its final return
-    /// word PC and optional scalar slot. `admit` checks the emitted descriptor
-    /// and supplies the verified module owner before the entry is finalized.
-    /// Projection and admission errors are returned without a legacy fallback.
-    ///
-    /// # Safety
-    /// `program` must be the immutable independent Compact verifier seal.
-    /// `project` must use Bytecode's `compact::native::scalar::project` on
-    /// the supplied seal and function. Before returning success, `admit` must
-    /// check the descriptor against that seal and function with
-    /// `compact::native::validate`, require a closed named body, and return its
-    /// verified owning module.
-    pub unsafe fn compile_compact_entry<P, O>(
-        &self,
-        program: P,
-        function: FunctionRef,
-        project: impl FnOnce(
-            &P,
-            FunctionRef,
-            &mut CompactScalarEmitter<'_, '_>,
-        ) -> Result<(usize, Option<u32>), BackendCompileError>,
-        admit: impl FnOnce(&P, &ExecutableFunctionArtifact) -> Result<O, BackendCompileError>,
-    ) -> Result<CompactJitEntry<P, O>, BackendCompileError> {
-        let (native, owner) = self.compile_projected(
-            function,
-            |sink| project(&program, function, sink),
-            |artifact| admit(&program, artifact),
-        )?;
-        Ok(CompactJitEntry {
-            program,
-            owner,
-            native,
-        })
-    }
-
-    fn compile_projected<T>(
-        &self,
-        function: FunctionRef,
-        project: impl FnOnce(
-            &mut CompactScalarEmitter<'_, '_>,
-        ) -> Result<(usize, Option<u32>), BackendCompileError>,
-        admit: impl FnOnce(&ExecutableFunctionArtifact) -> Result<T, BackendCompileError>,
-    ) -> Result<(NativeCompilationProduct, T), BackendCompileError> {
-        jit::compile(self.isa.clone(), |module| {
-            let (id, artifact) = lower(module, self, function, project)?;
-            let evidence = admit(&artifact)?;
-            Ok((id, artifact, evidence))
-        })
-    }
-}
-
 // SAFETY: this uses the same scalar lowering and Compact ABI as AOT. Admission
 // precedes finalization, and the product owns its pages without the compiler.
 unsafe impl CompactEntryBackend for CraneliftBackend {
@@ -114,7 +34,11 @@ unsafe impl CompactEntryBackend for CraneliftBackend {
         ) -> Result<(usize, Option<u32>), BackendCompileError>,
         admit: impl FnOnce(&ExecutableFunctionArtifact) -> Result<(), BackendCompileError>,
     ) -> Result<NativeCompilationProduct, BackendCompileError> {
-        let (native, ()) = self.compile_projected(function, |sink| project(sink), admit)?;
+        let (native, ()) = jit::compile(self.isa.clone(), |module| {
+            let (id, artifact) = lower(module, self, function, |sink| project(sink))?;
+            admit(&artifact)?;
+            Ok((id, artifact, ()))
+        })?;
         Ok(native)
     }
 }
@@ -223,9 +147,9 @@ impl CompactScalarEmitter<'_, '_> {
         let overflow = match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 let status = checked_pc(pc)?;
-                self.abi.compact_overflow_at(self.builder, pc, status)
+                Some(self.abi.compact_overflow_at(self.builder, pc, status))
             }
-            BinaryOp::Eq | BinaryOp::Lt => self.abi.overflow_block().into(),
+            BinaryOp::Eq | BinaryOp::Lt => None,
             _ => {
                 return Err(BackendCompileError::unsupported(format!(
                     "unsupported Compact i32 operation: {op:?}"

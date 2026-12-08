@@ -18,7 +18,7 @@ use crate::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    decode_limits::bounded_vec,
+    decode_limits::{bounded_slice, bounded_vec},
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, check_cancel},
@@ -26,25 +26,46 @@ use kagari_base::{
     },
 };
 use kagari_types::{language::Protocol, ty::Ty};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
 /// File-local ModuleContract facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct ModuleContractRecord {
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     native_declarations: Vec<NativeDeclarationRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     public_items: Vec<PublicItemRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     private_types: Vec<TypeDeclarationRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     named_declarations: Vec<NamedDeclarationRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     function_origins: Vec<FunctionOriginRecord<ConcreteFunctionIdentityRecord>>,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     trait_references: Vec<TraitContractRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     trait_contracts: Vec<TraitContractRecord>,
 }
 
@@ -186,14 +207,20 @@ impl TraitContractRecord {
 /// a terminal helper is a single node with no parent.
 #[derive(Serialize, Deserialize)]
 pub struct ConcreteFunctionIdentityRecord {
-    #[serde(deserialize_with = "deserialize_identity_nodes")]
+    #[serde(
+        deserialize_with = "deserialize_identity_nodes",
+        serialize_with = "serialize_identity_nodes"
+    )]
     nodes: Vec<FunctionIdentityNode>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct FunctionIdentityNode {
     declaration: PortableDefinitionRef,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     arguments: Vec<WireType>,
     generated: Option<GeneratedEntryRecord>,
 }
@@ -430,11 +457,26 @@ fn deserialize_identity_nodes<'de, D: Deserializer<'de>>(
     )
 }
 
+fn serialize_identity_nodes<S: Serializer>(
+    values: &[FunctionIdentityNode],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    bounded_slice(
+        values,
+        serializer,
+        MAX_EXECUTABLE_NESTING,
+        "function identity node",
+    )
+}
+
 /// File-local interface table application; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct InterfaceTableApplicationRecord {
     key: InterfaceTableKeyRecord,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     arguments: Vec<WireType>,
 }
 

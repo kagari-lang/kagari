@@ -263,7 +263,23 @@ fn definition_kind_wire_tags_preserve_existing_order() {
 }
 
 #[test]
-fn module_path_length_is_checked_before_decoding_segments() {
+fn module_path_length_is_bounded_in_both_wire_directions() {
+    let limit = ModuleIdentity::new("main", ["segment"; MAX_IDENTITY_PATH_SEGMENTS]).unwrap();
+    assert_eq!(
+        codec()
+            .deserialize::<ModuleIdentity>(&codec().serialize(&limit).unwrap())
+            .unwrap(),
+        limit
+    );
+    assert_eq!(
+        codec()
+            .serialize(&limit.child("overflow").unwrap())
+            .unwrap_err()
+            .to_string(),
+        "module identity path segment count limit exceeded"
+    );
+
+    // The reader's oracle has a malformed raw count without any element bytes.
     let module = ModuleIdentity::single_file("main.kgr");
     let package_bytes = codec().serialize(module.package()).unwrap();
     for count in [MAX_IDENTITY_PATH_SEGMENTS as u64 + 1, u64::MAX] {

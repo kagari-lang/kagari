@@ -1,7 +1,7 @@
 //! Bounded local artifact input and fallible buffered output for offline inspection.
 
 use crate::{CliError, args::DisassemblyMode};
-use kagari_bytecode::{compact::wire::MAX_FILE_BYTES, disassembly::compact::PreparedDisassembly};
+use kagari_bytecode::{disassembly::PreparedDisassembly, wire::MAX_FILE_BYTES};
 use std::{
     fs::File,
     io::{self, BufWriter, Error, ErrorKind, Read, Write},

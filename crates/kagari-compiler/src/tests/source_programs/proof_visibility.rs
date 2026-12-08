@@ -3,8 +3,8 @@ use crate::source::program::lower_program_with_demands;
 use crate::tests::common::compilation;
 use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::{
-    compact::verify::{VerifiedCompactProgram, VerifyError},
     program::ModuleRef,
+    verify::{VerifiedCompactProgram, VerifyError},
 };
 use kagari_exec::exec_types::named::correspondence::validate_inventory;
 use kagari_source::source_database::SourceDatabase;

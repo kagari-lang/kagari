@@ -1,14 +1,11 @@
 //! Tuple bridges and retained products are materialized in their exact supplying module.
 
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        admission::CheckedCompilation,
-        lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{
-            SourceProgramError, lower_program_with_demands, scheduler::Scheduler,
-            update_requests::RequestQueue,
-        },
+use crate::source::{
+    admission::CheckedCompilation,
+    lower::{MirLoweringError, instances::MirLoweringOptions},
+    program::{
+        SourceProgramError, lower_program_with_demands, scheduler::Scheduler,
+        update_requests::RequestQueue,
     },
 };
 use kagari_types::{
@@ -17,8 +14,8 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 
+use crate::tests::common::source_free_compact;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
-use kagari_bytecode::artifact::KbcArtifact;
 use kagari_core_source::{CORE_PACKAGE_ID, add_foundation, packaged_modules};
 use kagari_exec::{
     exec_types::{
@@ -82,19 +79,7 @@ fn removed_iterator_reductions_retain_native_witnesses_in_the_original_importer(
         .iter()
         .flat_map(|module| module.abi.named_declarations.iter().cloned())
         .collect::<Vec<_>>();
-    let bytes = KbcArtifact::from_verified(
-        lower_program_to_bytecode(&live, cancel).unwrap(),
-        Default::default(),
-        cancel,
-    )
-    .unwrap()
-    .to_bytes()
-    .unwrap();
-    let live = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .into_verified(&Default::default(), cancel)
-        .unwrap()
-        .into_bytecode();
+    let live = source_free_compact(&live, cancel);
     let retained = publication_demands(
         &live.program().update_evidence,
         &mut Budget::new(Default::default(), cancel).unwrap(),
@@ -222,14 +207,7 @@ fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
         CheckedCompilation::from_core_image_source(&checked, &[], &Default::default()).unwrap();
     let cancel = &Default::default();
     let program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-    let bytecode = lower_program_to_bytecode(&program, cancel).unwrap();
-    let bytes = KbcArtifact::from_verified(bytecode, Default::default(), cancel)
-        .unwrap()
-        .to_bytes()
-        .unwrap();
-    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert!(artifact.source.is_none());
-    artifact.into_verified(&Default::default(), cancel).unwrap();
+    source_free_compact(&program, cancel);
 
     let root = program
         .modules()

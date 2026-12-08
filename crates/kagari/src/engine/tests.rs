@@ -1,20 +1,7 @@
-#[cfg(feature = "source")]
-mod authored_providers;
-
-#[cfg(feature = "source")]
-mod engine_sessions;
-
-#[cfg(feature = "source")]
-mod package_inputs;
-
-#[cfg(feature = "source")]
-mod registration_sources;
-
-#[cfg(all(feature = "source", feature = "native"))]
-mod source_modules;
-
-#[cfg(feature = "source")]
+mod async_diagnostics;
+mod async_static_values;
+mod generic_reload;
 mod source_snapshots;
 
-#[cfg(feature = "source")]
+#[cfg(feature = "stdlib")]
 mod standard_declarations;

@@ -7,4 +7,3 @@ license.workspace = true
 [dependencies]
 kagari-exec.workspace = true
 kagari-base.workspace = true
-kagari-mir.workspace = true

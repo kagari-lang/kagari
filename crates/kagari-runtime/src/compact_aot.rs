@@ -1,11 +1,11 @@
 //! Internal bridge to the Compact Runtime artifact entry. Not a public execution-selection policy.
-use crate::kernel::aot;
+use crate::aot;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{compact::verify::VerifiedCompactProgram, program::ModuleRef};
+use kagari_bytecode::{program::ModuleRef, verify::VerifiedCompactProgram};
 use kagari_exec::{abi::native_call::JitValue, native::NativeCompilationProduct};
 
 /// Link a self-contained verified product and run its normal artifact entry
-/// through the private Compact Runtime. This explicitly requires native code
+/// through the Runtime. This explicitly requires native code
 /// for that entry and never falls back to interpretation.
 ///
 /// # Safety

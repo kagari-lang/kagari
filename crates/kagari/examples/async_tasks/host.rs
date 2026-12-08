@@ -9,7 +9,7 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::{
     compact::{DriveStatus, HostError, Runtime, TaskScopeRoot},
     error::RuntimeErrorKind,

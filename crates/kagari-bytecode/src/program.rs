@@ -1,42 +1,32 @@
-use crate::instruction::ConstructionTarget;
-use crate::{
-    artifact::{ArtifactFingerprint, DependencyFingerprint},
-    instruction::{BytecodeInstruction, CallTarget},
-    module::BytecodeModule,
-    program::verified::ProgramVerification,
-    suspension::FlowBudget,
-    trait_bounds::{self, preparation::VerificationResources},
-    verifier,
-    verifier::BytecodeVerificationError,
-};
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind, references::DefinitionReferenceError, wire::MAX_PORTABLE_IDENTITY_RECORDS,
-    },
-};
+//! Editable compact products. Neither construction nor wire decoding verifies execution.
+
+use crate::word::CompactOp;
+use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
-    declarations::TypeDefKind,
-    exec_types as abi,
-    exec_types::{PublicItem, materialization, named::correspondence::validate_inventory, verify},
+    call_contracts::interface::InterfaceCallContract,
+    declarations::{TypeDeclaration, host::HostFieldRef},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     exports::ProgramExports,
-    host::external::bindings_match as external_bindings_match,
-    layout,
-    updates::{UpdateEvidence, limits::UpdateError},
+    ids::FunctionRef,
+    layout::{EnumLayout, StructLayout},
+    native_import::NativeImport,
+    source::manifest::SourceManifest,
+    statics::StaticDescriptor,
+    updates::UpdateEvidence,
 };
-use kagari_types::{language::Protocol, ty::TyKind};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
-    slice,
+    hash::{Hash, Hasher},
+    mem,
+    ops::Range,
 };
 
-mod construction;
-pub mod exports;
-pub(crate) mod identity;
-pub mod updates;
-pub mod verified;
-
+/// A module index in one verified executable graph.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModuleRef(u32);
 
@@ -50,420 +40,287 @@ impl ModuleRef {
     }
 }
 
-/// Editable executable dependency records with portable declaration identities.
-/// Module and function slots are program-local; module references may form cycles.
-/// Verification produces separately owned immutable evidence.
+/// The program-wide module graph, body table, and source-free executable facts.
 #[derive(Debug, Clone)]
-pub struct BytecodeProgram {
+pub struct CompactProgram {
     pub root: ModuleRef,
-    pub modules: Vec<BytecodeModule>,
+    pub modules: Vec<CompactModule>,
+    /// Each `FunctionRef` indexes this table, independent of the calling module.
+    pub functions: Vec<CompactFunction>,
     pub exports: ProgramExports,
+    /// Executable debug documents and authored ranges. No source text is required.
+    pub source_manifest: Option<SourceManifest>,
     pub update_evidence: UpdateEvidence,
 }
 
-/// Check a complete graph, including each module’s exact declaration and dependency scope.
-pub fn verify_program(
-    program: &BytecodeProgram,
-    cancel: &CancellationToken,
-) -> Result<(), BytecodeVerificationError> {
-    verify_graph(program, cancel).map(|_| ())
+#[derive(Debug, Clone)]
+pub struct CompactModule {
+    pub identity: ModuleIdentity,
+    pub dependencies: Vec<ModuleRef>,
+    pub contract: ModuleContract,
+    pub external_types: Vec<TypeDeclaration>,
+    pub structures: Vec<StructLayout>,
+    pub enumerations: Vec<EnumLayout>,
+    pub constants: Vec<TypedConstant>,
+    pub statics: Vec<StaticDescriptor<FunctionRef>>,
+    pub vtables: Vec<CompactVTable>,
+    pub native_imports: Vec<NativeImport>,
+    pub host_fields: Vec<HostFieldRef>,
 }
 
-pub(crate) fn verify_graph(
-    program: &BytecodeProgram,
-    cancel: &CancellationToken,
-) -> Result<ProgramVerification, BytecodeVerificationError> {
-    let result = verify_graph_inner(program, MAX_PORTABLE_IDENTITY_RECORDS, cancel);
-    cancel
-        .check()
-        .map_err(|_| BytecodeVerificationError::Cancelled)?;
-    result
+/// An exact applied interface table and its targets in method order. A caller-local
+/// entry for a foreign application carries no targets; verification resolves it to
+/// the application's supplier table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactVTable {
+    pub application: InterfaceTableApplication,
+    pub targets: Vec<CompactTarget>,
 }
 
-fn verify_graph_inner(
-    program: &BytecodeProgram,
-    mut declaration_budget: usize,
-    cancel: &CancellationToken,
-) -> Result<ProgramVerification, BytecodeVerificationError> {
-    cancel
-        .check()
-        .map_err(|_| BytecodeVerificationError::Cancelled)?;
-    let mut flow_budget = FlowBudget::new(cancel);
-    let mut suspensions = Vec::with_capacity(program.modules.len());
-    let invalid = || BytecodeVerificationError::InvalidProgramGraph;
-    if program.modules.len() > u32::MAX as usize || program.root.index() >= program.modules.len() {
-        return Err(invalid());
-    }
-    for module in &program.modules {
-        let mut dependencies = HashSet::new();
-        if module.dependencies.iter().any(|dependency| {
-            dependency.index() >= program.modules.len() || !dependencies.insert(*dependency)
-        }) {
-            return Err(invalid());
-        }
-    }
-    let mut identities = HashSet::new();
-    let mut declarations = Vec::with_capacity(program.modules.len());
-    for module in &program.modules {
-        cancel
-            .check()
-            .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        if !identities.insert(&module.identity) {
-            return Err(invalid());
-        }
-        suspensions.push(verifier::verify_module_with_program(
-            module,
-            Some(program),
-            &mut flow_budget,
-        )?);
-        declarations.push(identity::collect(module, &mut declaration_budget, cancel)?);
-        #[cfg(test)]
-        tests::after_module(cancel);
-    }
-    validate_inventory(
-        program
-            .modules
-            .iter()
-            .flat_map(|module| &module.named_declarations),
-        cancel,
-    )
-    .map_err(|error| match error {
-        DefinitionReferenceError::Cancelled => BytecodeVerificationError::Cancelled,
-        _ => BytecodeVerificationError::InvalidPublicAbi,
-    })?;
-    let mut resources = VerificationResources::new(program.modules.iter().collect(), cancel)?;
-    let mut evidence_scopes = Vec::with_capacity(program.modules.len());
-    let mut layouts = HashMap::new();
-    let mut enum_layouts = HashMap::new();
-    for (index, module) in program.modules.iter().enumerate() {
-        cancel
-            .check()
-            .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        for layout in &module.structures {
-            if let Some(previous) = layouts.insert((&layout.declaration, &layout.arguments), layout)
-                && previous != layout
-            {
-                return Err(BytecodeVerificationError::InvalidStructLayout);
-            }
-        }
-        for layout in &module.structures {
-            let Some(owner) = resources
-                .module_indices
-                .get(layout.declaration.module())
-                .map(|index| &program.modules[*index])
-            else {
-                continue;
-            };
-            let Some(template) = owner.public_items.iter().find(|item| {
-                matches!(item, PublicItem::Type(ty) if ty.kind == TypeDefKind::Struct && layout.declaration.name() == Some(ty.name.as_str()))
-            }) else { continue; };
-            if !layout::struct_abi_matches(
-                slice::from_ref(layout),
-                &owner.identity,
-                slice::from_ref(template),
-                cancel,
-            )
-            .map_err(|_| BytecodeVerificationError::Cancelled)?
-            {
-                return Err(BytecodeVerificationError::InvalidStructLayout);
-            }
-        }
-        for layout in &module.enumerations {
-            if let Some(previous) =
-                enum_layouts.insert((&layout.declaration, &layout.arguments), layout)
-                && previous != layout
-            {
-                return Err(BytecodeVerificationError::InvalidEnumLayout);
-            }
-        }
-
-        for layout in &module.enumerations {
-            let Some(owner) = resources
-                .module_indices
-                .get(layout.declaration.module())
-                .map(|index| &program.modules[*index])
-            else {
-                continue;
-            };
-            let Some(template) = owner.public_items.iter().find(|item| {
-                matches!(item, PublicItem::Type(ty) if ty.kind == TypeDefKind::Enum && layout.declaration.name() == Some(ty.name.as_str()))
-            }) else { continue; };
-            if !layout::enum_abi_matches(
-                slice::from_ref(layout),
-                &owner.identity,
-                slice::from_ref(template),
-                cancel,
-            )
-            .map_err(|_| BytecodeVerificationError::Cancelled)?
-            {
-                return Err(BytecodeVerificationError::InvalidEnumLayout);
-            }
-        }
-        let mut reachable = HashSet::new();
-        let mut pending = module.dependencies.clone();
-        while let Some(dependency) = pending.pop() {
-            cancel
-                .check()
-                .map_err(|_| BytecodeVerificationError::Cancelled)?;
-            if reachable.insert(dependency) {
-                pending.extend_from_slice(&program.modules[dependency.index()].dependencies);
-            }
-        }
-        let mut indices = reachable
-            .iter()
-            .map(|module| module.index())
-            .collect::<Vec<_>>();
-        if !reachable.contains(&ModuleRef::new(index)) {
-            indices.push(index);
-        }
-        indices.sort_unstable();
-        let visible_modules = indices
-            .iter()
-            .map(|index| &program.modules[*index])
-            .collect::<Vec<_>>();
-        let closure = &visible_modules;
-
-        if !external_bindings_match(
-            &module.external_types,
-            |id| {
-                closure
-                    .iter()
-                    .find_map(|owner| abi::type_contract(&owner.identity, &owner.public_items, &id))
-            },
-            cancel,
-        )
-        .map_err(|_| BytecodeVerificationError::InvalidProgramGraph)?
-        {
-            return Err(BytecodeVerificationError::InvalidHostInterface(
-                "external type dependency disagrees with its defining module".into(),
-            ));
-        }
-        if !verify::trait_references_match(
-            &module.trait_references,
-            |id| {
-                closure.iter().find_map(|owner| {
-                    abi::trait_contract(
-                        &owner.identity,
-                        &owner.public_items,
-                        &owner.trait_contracts,
-                        &id,
-                    )
-                })
-            },
-            cancel,
-        )
-        .map_err(|_| BytecodeVerificationError::InvalidInterfaceTable)?
-        {
-            return Err(BytecodeVerificationError::InvalidInterfaceTable);
-        }
-        for item in &module.public_items {
-            let PublicItem::InterfaceTable(table) = item else {
-                continue;
-            };
-            let TyKind::Trait(instance) = table.trait_type.kind() else {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            };
-            let trait_id = &instance.declaration;
-
-            if let Some(kind) = Protocol::from_definition(&instance.declaration)
-                && !table.key.is_bridge()
-                && !kind.host_implementable()
-                && matches!((table.for_type).kind(), TyKind::Host(_))
-            {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            }
-            if trait_id.module() == &module.identity {
-                continue;
-            }
-            if trait_id.depth() != 1
-                || trait_id.kind() != Some(DefinitionKind::Trait)
-                || trait_id.occurrence() != Some(0)
-            {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            }
-            let Some((owner_index, owner)) = resources
-                .module_indices
-                .get(trait_id.module())
-                .map(|index| (*index, &program.modules[*index]))
-            else {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            };
-            if !reachable.contains(&ModuleRef::new(owner_index)) {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            }
-            let Some(trait_name) = trait_id.name() else {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            };
-            let interface = owner
-                .public_items
-                .iter()
-                .find_map(|item| match item {
-                    PublicItem::Trait(interface) if interface.name == trait_name => Some(interface),
-                    _ => None,
-                })
-                .or_else(|| {
-                    module
-                        .trait_references
-                        .iter()
-                        .find(|reference| reference.declaration == instance.declaration)
-                        .and_then(|reference| {
-                            owner.trait_contracts.iter().find(|actual| {
-                                actual.declaration == reference.declaration
-                                    && actual.abi == reference.abi
-                            })
-                        })
-                        .map(|actual| &actual.abi)
-                });
-            let Some(interface) = interface else {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            };
-            if !verify::interface_contract_matches(table, interface, cancel) {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            }
-        }
-        identity::validate_linked(
-            module,
-            &declarations,
-            &resources.module_indices,
-            |owner| owner == index || reachable.contains(&ModuleRef::new(owner)),
-            cancel,
-        )
-        .map_err(identity::verification_error)?;
-        let scope = resources.scope(&indices, cancel)?;
-        evidence_scopes.push(scope.positions.clone());
-        trait_bounds::verify_trait_bounds(index, Some(program), &resources, &scope, cancel)?;
-        for instruction in module
-            .functions
-            .iter()
-            .flat_map(|function| &function.instructions)
-        {
-            let target = match instruction {
-                BytecodeInstruction::Call {
-                    callee: CallTarget::ModuleFunction { module: target, .. },
-                    ..
-                }
-                | BytecodeInstruction::Call {
-                    callee: CallTarget::InterfaceMethod { module: target, .. },
-                    ..
-                }
-                | BytecodeInstruction::MakeInterface {
-                    target: ConstructionTarget::Declared { module: target, .. },
-                    ..
-                } => Some(target),
-                _ => None,
-            };
-            if let Some(target) = target
-                && *target != ModuleRef::new(index)
-                && !reachable.contains(target)
-            {
-                return Err(invalid());
-            }
-        }
-        if module.functions.iter().any(|function| {
-            function.metadata.debug.source_module.is_some_and(|origin| {
-                origin != ModuleRef::new(index) && !reachable.contains(&origin)
-            })
-        }) {
-            return Err(invalid());
-        }
-    }
-    let mut reachable = HashSet::new();
-    let mut pending = vec![program.root];
-    while let Some(module) = pending.pop() {
-        cancel
-            .check()
-            .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        if reachable.insert(module) {
-            pending.extend_from_slice(&program.modules[module.index()].dependencies);
-        }
-    }
-    if reachable.len() != program.modules.len() {
-        return Err(invalid());
-    }
-    let update_coverage = construction::verify(program, cancel)?;
-    let scope = resources.scope(&(0..program.modules.len()).collect::<Vec<_>>(), cancel)?;
-    let exports = exports::verify(program, &scope.catalog, cancel)?;
-    updates::verify(
-        &program.modules.iter().collect::<Vec<_>>(),
-        &program.update_evidence,
-        &scope.catalog,
-        cancel,
-    )
-    .map_err(|cause| {
-        if cause == UpdateError::Cancelled {
-            BytecodeVerificationError::Cancelled
-        } else {
-            BytecodeVerificationError::UpdateEvidence(cause)
-        }
-    })?;
-    identity::validate_evidence(
-        &program.update_evidence,
-        &declarations,
-        &resources.module_indices,
-        &evidence_scopes,
-        cancel,
-    )
-    .map_err(|error| match error {
-        DefinitionReferenceError::Cancelled => BytecodeVerificationError::Cancelled,
-        DefinitionReferenceError::LimitExceeded => {
-            BytecodeVerificationError::UpdateEvidence(UpdateError::LimitExceeded)
-        }
-        DefinitionReferenceError::InvalidContract => {
-            BytecodeVerificationError::UpdateEvidence(UpdateError::InvalidEvidence)
-        }
-    })?;
-    materialization::script_bodies(
-        program
-            .modules
-            .iter()
-            .flat_map(|module| &module.public_items)
-            .filter_map(|item| match item {
-                PublicItem::InterfaceTable(table) => Some(table.as_ref()),
-                _ => None,
-            }),
-        program
-            .modules
-            .iter()
-            .flat_map(|module| &module.functions)
-            .filter_map(|function| function.identity.as_ref()),
-        &program.update_evidence.sources,
-        cancel,
-    )
-    .map_err(|_| {
-        if cancel.check().is_err() {
-            BytecodeVerificationError::Cancelled
-        } else {
-            BytecodeVerificationError::InvalidProgramGraph
-        }
-    })?;
-    Ok(ProgramVerification {
-        suspensions,
-        exports,
-        update_coverage,
-    })
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompactTarget {
+    Function(FunctionRef),
+    /// Index into the owning module's `native_imports`.
+    Native(u16),
 }
 
-impl BytecodeProgram {
-    pub fn dependency_fingerprints(
-        &self,
-    ) -> Result<Vec<DependencyFingerprint>, DefinitionReferenceError> {
-        self.modules
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *index != self.root.index())
-            .map(|(_, module)| {
-                Ok(DependencyFingerprint {
-                    module_id: module.identity.clone(),
-                    fingerprint: ArtifactFingerprint::of_module(module)?,
-                })
-            })
-            .collect()
+#[derive(Debug, Clone)]
+pub struct CompactFunction {
+    /// `declaration.module()` identifies the owning module and its local tables.
+    pub identity: ConcreteFunctionIdentity,
+    /// User parameters remain in source ABI order, including interleaved banks.
+    /// Generated closure captures are declared by the leading `Capture*` words.
+    pub signature: Signature,
+    /// Exact local slot types; the outgoing window starts at the vector length.
+    pub refs: Vec<SlotType>,
+    pub scalars: Vec<SlotType>,
+    pub max_out_refs: u16,
+    pub max_out_scalars: u16,
+    pub is_async: bool,
+    /// Raw words, including prefixes and extensions.
+    pub words: Vec<CompactOp>,
+    pub switches: Vec<SwitchTable>,
+    /// Body-local contracts addressed by `CallInterface` operands.
+    pub interface_calls: Vec<InterfaceCallContract>,
+    pub debug: FuncDebugInfo,
+}
+
+impl CompactFunction {
+    /// Materialized user parameter counts `(refs, scalars)`.
+    /// Uninhabited parameters and captured carriers occupy no user slots.
+    /// Generated closures place the user parameters after each bank's capture prefix.
+    pub fn param_counts(&self) -> (usize, usize) {
+        let mut counts = (0, 0);
+        for ty in &self.signature.params {
+            if ty.is_never() {
+                continue;
+            }
+            match SlotBank::for_value(ty) {
+                SlotBank::Ref => counts.0 += 1,
+                SlotBank::Scalar => counts.1 += 1,
+            }
+        }
+        counts
     }
 }
 
-mod references;
+/// Local value or heap cell with its exact semantic value/payload type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SlotType {
+    Value(Ty),
+    Cell(Ty),
+}
 
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod type_exports;
+impl SlotType {
+    pub fn semantic_type(&self) -> &Ty {
+        match self {
+            Self::Value(ty) | Self::Cell(ty) => ty,
+        }
+    }
+
+    pub(super) fn array_element(&self) -> Option<&Ty> {
+        match self {
+            Self::Value(ty) if let TyKind::Array(element) = ty.kind() => Some(element),
+            _ => None,
+        }
+    }
+
+    pub fn bank(&self) -> SlotBank {
+        match self {
+            Self::Value(ty) => SlotBank::for_value(ty),
+            Self::Cell(_) => SlotBank::Ref,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlotBank {
+    Ref,
+    Scalar,
+}
+
+impl SlotBank {
+    /// Classifies semantic values for the dual-bank frame ABI. Unit can occupy
+    /// a scalar slot even though a Unit return has no destination. Non-builtin
+    /// values (including boxed Option) are references: no unboxed niches are
+    /// realized by this schema. Classification does not establish executability.
+    pub fn for_value(ty: &Ty) -> Self {
+        match ty.kind() {
+            TyKind::Builtin(builtin) if *builtin != BuiltinType::String => Self::Scalar,
+            _ => Self::Ref,
+        }
+    }
+}
+
+/// A constant whose exact builtin type is independent of its payload carrier.
+/// Floating-point equality here preserves bits, not script equality.
+/// Bit-exact payload in the executable constant table.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ConstantOperand {
+    Unit,
+    Bool(bool),
+    I32(i32),
+    I64(i64),
+    U64(u64),
+    F32(f32),
+    F64(f64),
+    Str(String),
+    Char(char),
+}
+
+impl ConstantOperand {
+    /// Admit canonical numeric constants against their complete semantic width.
+    /// Float payloads are preserved bit-for-bit, including NaNs and signed zero.
+    pub fn numeric_payload(&self, ty: BuiltinType) -> Option<u64> {
+        let (number, bits) = match (self, ty) {
+            (Self::F32(value), BuiltinType::F32) => return Some(u64::from(value.to_bits())),
+            (Self::F64(value), BuiltinType::F64) => return Some(value.to_bits()),
+            (Self::I32(value), BuiltinType::I8 | BuiltinType::I16 | BuiltinType::I32) => {
+                (i128::from(*value), *value as i64 as u64)
+            }
+            (
+                Self::I64(value),
+                BuiltinType::I64 | BuiltinType::U8 | BuiltinType::U16 | BuiltinType::U32,
+            ) => (i128::from(*value), *value as u64),
+            (Self::U64(value), BuiltinType::U64) => (i128::from(*value), *value),
+            _ => return None,
+        };
+        let (min, max) = ty.integer_bounds()?;
+        (min..=max).contains(&number).then_some(bits)
+    }
+}
+
+// Constant-table identity is representation equality, not script equality:
+// retain NaN payloads and distinguish signed zero during pooling and validation.
+impl PartialEq for ConstantOperand {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unit, Self::Unit) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::I32(a), Self::I32(b)) => a == b,
+            (Self::I64(a), Self::I64(b)) => a == b,
+            (Self::U64(a), Self::U64(b)) => a == b,
+            (Self::F32(a), Self::F32(b)) => a.to_bits() == b.to_bits(),
+            (Self::F64(a), Self::F64(b)) => a.to_bits() == b.to_bits(),
+            (Self::Str(a), Self::Str(b)) => a == b,
+            (Self::Char(a), Self::Char(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ConstantOperand {}
+
+impl Hash for ConstantOperand {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        mem::discriminant(self).hash(state);
+        match self {
+            Self::Unit => {}
+            Self::Bool(value) => value.hash(state),
+            Self::I32(value) => value.hash(state),
+            Self::I64(value) => value.hash(state),
+            Self::U64(value) => value.hash(state),
+            Self::F32(value) => value.to_bits().hash(state),
+            Self::F64(value) => value.to_bits().hash(state),
+            Self::Str(value) => value.hash(state),
+            Self::Char(value) => value.hash(state),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TypedConstant {
+    pub ty: BuiltinType,
+    pub value: ConstantOperand,
+}
+
+impl TypedConstant {
+    pub(super) fn string(&self) -> Option<&str> {
+        match (&self.value, self.ty) {
+            (ConstantOperand::Str(text), BuiltinType::String) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn is_canonical(&self) -> bool {
+        matches!(
+            (&self.value, self.ty),
+            (ConstantOperand::Unit, BuiltinType::Unit)
+                | (ConstantOperand::Bool(_), BuiltinType::Bool)
+                | (ConstantOperand::Char(_), BuiltinType::Char)
+                | (ConstantOperand::Str(_), BuiltinType::String)
+        ) || self.value.numeric_payload(self.ty).is_some()
+    }
+}
+
+/// Offsets are in words, signed, and relative to the instruction start (the
+/// prefix PC when wide), not to the next instruction or to a table position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchTable {
+    pub cases: Vec<SwitchCase>,
+    pub default: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchCase {
+    pub choice: TypedConstant,
+    pub offset: i32,
+}
+
+/// Diagnostic origins are required separately from optional watch information.
+/// No derived parking or liveness information is part of this product.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FuncDebugInfo {
+    /// Strictly increasing origin keys: instruction starts and `ForLoop`
+    /// offset extensions (the taken back-edge polls). Extensions are not executable.
+    pub origins: Vec<PcOrigin>,
+    /// Empty when watch information is not retained.
+    pub locals: Vec<DebugLocal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcOrigin {
+    pub pc: u32,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    Synthetic,
+    Source {
+        /// Index into `CompactProgram::source_manifest`'s documents.
+        file: u32,
+        /// Half-open byte span in that document; no source text is required.
+        span: Range<u32>,
+    },
+}
+
+/// A named local's half-open visibility interval in function word PCs.
+/// Multiple intervals may describe a name that changes slots or goes out of scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugLocal {
+    pub name: String,
+    pub bank: SlotBank,
+    pub slot: u16,
+    pub pcs: Range<u32>,
+}

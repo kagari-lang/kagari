@@ -1,35 +1,29 @@
 //! Public-path evidence survives source-free KBC loading.
 
+use crate::source::program::lower_program_with_demands;
 use crate::tests::{
-    common::{compilation_with, source_free_bytecode},
+    common::{compact_from_mir, compilation_with, source_free_compact},
     provider,
 };
-use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_with_demands};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{
-    program::verify_program as verify_bytecode, verifier::BytecodeVerificationError,
-};
+use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
 use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+        native::NativeStorageLayout,
     },
     exec_types::PublicItem,
     exports::{ExportNamespace, TypeExport},
+    ids::FunctionRef,
 };
 use kagari_mir::{
     program::{ProgramErrorKind, VerifiedMirProgram, records::MirProgram, verify_program},
     verify::{MirVerificationError, MirVerificationErrorKind},
-};
-use kagari_runtime::native::{
-    installation::{
-        NativeInstallation,
-        source::{HostRegistrations, NativeStorageRegistrations, SourceRegistrations},
-    },
-    storage::NativeStorage,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
@@ -49,7 +43,7 @@ fn compiled() -> VerifiedMirProgram {
         &application,
         include_str!("../../tests/fixtures/package-exports.kgr"),
     );
-    let api = provider::document(
+    provider::document(
         &mut sources,
         "exports-provider.kgr",
         &owner,
@@ -57,10 +51,8 @@ fn compiled() -> VerifiedMirProgram {
     );
     let source = provider::with_dependency(sources.snapshot(), &application, "host", &owner);
     let mut analysis = SemanticDb::default();
-    let signatures = analysis.snapshot(source.clone(), &cancel).unwrap();
-    let catalog = provider::catalog(&signatures, [api]);
-    let token = DefinitionId::root(owner.clone())
-        .unwrap()
+    let declaration = DefinitionId::root(owner.clone()).unwrap();
+    let token = declaration
         .child(DefinitionKind::HostType, "Token", 0)
         .unwrap();
     let schema = TypeDeclaration {
@@ -77,29 +69,31 @@ fn compiled() -> VerifiedMirProgram {
             variants: vec![],
         },
     };
-    let payload = catalog.checked_named_type(&owner, "Payload").unwrap();
-    let installation = NativeInstallation::prepare_checked_source(
-        &[],
-        catalog,
-        [],
-        SourceRegistrations {
-            host: HostRegistrations {
-                types: vec![schema],
+    let evidence = [ExecutableModule {
+        identity: owner,
+        native_declarations: vec![],
+        native_storage: vec![TypeDeclaration {
+            declaration: declaration
+                .child(DefinitionKind::NativeType, "Payload", 0)
+                .unwrap(),
+            definition: TypeDef {
+                name: "Payload".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
                 fields: vec![],
+                variants: vec![],
             },
-            storage: NativeStorageRegistrations {
-                types: vec![(payload, NativeStorage::data::<i32>())],
-            },
-        },
-        &cancel,
-    )
-    .unwrap();
+        }],
+        host_schemas: vec![schema],
+        host_fields: vec![],
+    }];
     let checked = analysis
         .snapshot(source, &cancel)
         .unwrap()
         .check_program(root, &cancel)
         .unwrap();
-    let admitted = compilation_with(&checked, installation.executable_modules());
+    let admitted = compilation_with(&checked, &evidence);
     lower_program_with_demands(&admitted, &Default::default(), None).unwrap()
 }
 
@@ -216,7 +210,7 @@ fn assert_type_exports(namespace: &ExportNamespace) {
 #[test]
 fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     let mir = compiled();
-    let verified = source_free_bytecode(&mir, &Default::default());
+    let verified = source_free_compact(&mir, &Default::default());
     assert_eq!(verified.program().exports, *mir.exports());
     let program = verified.program();
     let root = &program.modules[program.root.index()].identity;
@@ -227,7 +221,13 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         .find(|module| module.identity.path_eq(&["hidden"]))
         .unwrap();
     for name in ["User", "Packet", "Marker"] {
-        assert!(hidden.public_items.iter().any(|item| item.name() == name));
+        assert!(
+            hidden
+                .contract
+                .public_items
+                .iter()
+                .any(|item| item.name() == name)
+        );
     }
     assert!(!program.exports.namespaces.contains_key(&hidden.identity));
     let opaque = program
@@ -235,7 +235,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         .iter()
         .find(|module| module.identity.package().as_str() == "host")
         .unwrap();
-    assert!(opaque.public_items.iter().any(|item| matches!(item, PublicItem::Type(ty) if ty.name == "Token" && matches!(ty.kind, TypeDefKind::Host(_)))));
+    assert!(opaque.contract.public_items.iter().any(|item| matches!(item, PublicItem::Type(ty) if ty.name == "Token" && matches!(ty.kind, TypeDefKind::Host(_)))));
     for (path, name) in [
         ("damage", "calculate"),
         ("again::again::damage", "calculate"),
@@ -244,17 +244,30 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         ("wrapper", "wrapper"),
     ] {
         let id = program.exports.function(root, path).unwrap();
-        let target = verified.export_targets()[&id];
-        let body = &program.modules[target.module.index()].functions[target.function.index()];
-        assert_eq!(body.name, name);
-        assert_eq!(body.identity.as_ref().unwrap().declaration, id);
-        assert!(body.identity.as_ref().unwrap().arguments.is_empty());
+        let bodies = program
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| {
+                body.identity.declaration == id && body.identity.arguments.is_empty()
+            })
+            .collect::<Vec<_>>();
+        let [(index, body)] = bodies.as_slice() else {
+            panic!("expected one concrete callable body for {path}");
+        };
+        assert_eq!(body.identity.declaration.name(), Some(name));
+        let owner = verified.owner_module(FunctionRef::new(*index)).unwrap();
+        assert_eq!(&program.modules[owner.index()].identity, id.module());
     }
     for name in ["generic", "unused"] {
         let declaration = program.exports.function(root, name).unwrap();
         assert_eq!(declaration.name().unwrap(), name);
         assert!(
-            !verified.export_targets().contains_key(&declaration),
+            !program
+                .functions
+                .iter()
+                .any(|body| body.identity.declaration == declaration
+                    && body.identity.arguments.is_empty()),
             "a declaration export must not fabricate a concrete callable slot"
         );
     }
@@ -278,11 +291,14 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
             .function(root, &format!("{}damage", "again::".repeat(64))),
         None
     );
-    let entry = verified.export_targets()[program.exports.entry.as_ref().unwrap()];
-    assert_eq!(entry.module, program.root);
-    assert_eq!(
-        program.modules[entry.module.index()].functions[entry.function.index()].name,
-        "main"
+    let entry = program.exports.entry.as_ref().unwrap();
+    assert_eq!(entry.module(), root);
+    assert_eq!(entry.name(), Some("main"));
+    assert!(
+        program
+            .functions
+            .iter()
+            .any(|body| &body.identity.declaration == entry)
     );
 }
 
@@ -290,10 +306,8 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
 fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
     let program = compiled();
 
-    let bytecode = lower_program_to_bytecode(&program, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    verify_bytecode(&bytecode, &Default::default()).unwrap();
+    let bytecode = compact_from_mir(&program);
+    VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
     let raw = program.into_unverified();
     for corruption in 0..10 {
         let mut forged = raw.clone();
@@ -405,6 +419,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 .find(|module| module.identity.path_eq(&["hidden"]))
                 .unwrap();
             let item = module
+                .contract
                 .public_items
                 .iter_mut()
                 .find_map(|item| match item {
@@ -417,39 +432,19 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
             item.return_type = Ty::builtin(BuiltinType::Bool);
         }
         if corruption == 7 {
-            forged_bytecode.modules[forged_bytecode.root.index()]
+            let entry = forged_bytecode.exports.entry.as_ref().unwrap();
+            let body = forged_bytecode
                 .functions
                 .iter_mut()
-                .find(|function| function.name == "main")
-                .unwrap()
-                .metadata
-                .semantic
-                .result = None;
+                .find(|function| &function.identity.declaration == entry)
+                .unwrap();
+            body.signature.result = Ty::builtin(BuiltinType::Bool);
         }
-        let error = verify_bytecode(&forged_bytecode, &Default::default()).unwrap_err();
-        if corruption == 6 {
-            // The named inventory now rejects disagreement with public ABI before
-            // executable flow or export binding can confer callable authority.
-            assert_eq!(error, BytecodeVerificationError::InvalidPublicAbi);
-        } else if corruption == 7 {
-            // Missing executable result metadata is rejected before export binding.
-            assert!(
-                matches!(
-                    error,
-                    BytecodeVerificationError::InvalidOperation {
-                        reason: "invalid collection access flow",
-                        ..
-                    }
-                ),
-                "bytecode corruption {corruption}: {error:?}"
-            );
-        } else {
-            assert_eq!(
-                error,
-                BytecodeVerificationError::InvalidProgramExports,
-                "bytecode corruption {corruption}"
-            );
-        }
+        let error = VerifiedCompactProgram::new(forged_bytecode, &Default::default()).unwrap_err();
+        assert!(
+            matches!(error, VerifyError::InvalidProduct(_)),
+            "Compact corruption {corruption}: {error:?}"
+        );
         let error = verify_program(forged, &Default::default()).unwrap_err();
         let expected = match corruption {
             6 => matches!(

@@ -1,6 +1,7 @@
 use crate::tests::common::lower_root;
 use crate::{source::lower::instances::MirLoweringOptions, tests::common};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::program::Origin;
 use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     instruction::{CallTarget, Constant, Instruction, Terminator},
@@ -20,7 +21,7 @@ fn optimized(module: VerifiedMirModule) -> PassResult {
 fn scalar_folding_removes_dead_paths_and_rebuilds_verified_metadata() {
     let input = common::program_ok("fn main() -> i32 { if 1 + 2 == 3 { 42 } else { 0 } }");
     let original = lower_root(&input, &Default::default()).unwrap();
-    let before = common::bytecode_with_edited_root(&input, &original);
+    let before = common::compact_with_edited_root(&input, &original);
     let result = optimized(original.clone());
     assert!(result.statistics.constants_folded >= 2);
     assert_eq!(result.statistics.branches_simplified, 1);
@@ -43,15 +44,8 @@ fn scalar_folding_removes_dead_paths_and_rebuilds_verified_metadata() {
         function.blocks.len() + 1,
         original.functions[0].blocks.len()
     );
-    let after = common::bytecode_with_edited_root(&input, &result.module);
-    assert!(
-        after.modules[after.root.index()].functions[0]
-            .instructions
-            .len()
-            < before.modules[before.root.index()].functions[0]
-                .instructions
-                .len()
-    );
+    let after = common::compact_with_edited_root(&input, &result.module);
+    assert!(after.functions[0].words.len() < before.functions[0].words.len());
     for block in &function.blocks {
         assert_eq!(block.instructions.len(), block.instruction_spans.len());
         assert_eq!(block.instructions.len(), block.instruction_scopes.len());
@@ -79,16 +73,15 @@ fn optimized_statement_breakpoints_survive_without_redundant_field_loads() {
             &Default::default(),
         )
         .unwrap();
-        let bytecode = common::bytecode_with_edited_root(&input, &result.module);
-        let entry = &bytecode.modules[bytecode.root.index()].functions[0];
+        let bytecode = common::compact_with_edited_root(&input, &result.module);
+        let entry = &bytecode.functions[0];
         for offset in offsets {
             assert!(
                 entry
-                    .metadata
                     .debug
-                    .safe_debug_points
+                    .origins
                     .iter()
-                    .any(|point| point.span.start <= offset && offset < point.span.end),
+                    .any(|point| matches!(&point.origin, Origin::Source { span, .. } if span.contains(&(offset as u32)))),
                 "{level:?} lost breakpoint at {offset}"
             );
         }
@@ -116,11 +109,10 @@ fn checked_traps_calls_and_allocations_are_not_discarded() {
         let input = common::program_ok(source);
         let original = lower_root(&input, &Default::default()).unwrap();
         let result = optimized(original.clone());
-        let before = common::bytecode_with_edited_root(&input, &original);
-        let after = common::bytecode_with_edited_root(&input, &result.module);
+        let before = common::compact_with_edited_root(&input, &original);
+        let after = common::compact_with_edited_root(&input, &result.module);
         assert_eq!(
-            before.modules[before.root.index()].functions[0].instructions,
-            after.modules[after.root.index()].functions[0].instructions,
+            before.functions[0].words, after.functions[0].words,
             "{source}"
         );
     }
@@ -378,7 +370,7 @@ fn compiler_options_apply_the_public_frontend_free_pass_pipeline() {
             ))
     );
     assert_eq!(module.functions[0].blocks[0].instructions.len(), 1);
-    common::bytecode_with_edited_root(&source, &module);
+    common::compact_with_edited_root(&source, &module);
 }
 
 #[test]
@@ -405,7 +397,7 @@ fn folded_integers_respect_width_signedness_and_shift_rules() {
             )),
             "{source}"
         );
-        common::bytecode_with_edited_root(&input, &result.module);
+        common::compact_with_edited_root(&input, &result.module);
     }
 }
 
@@ -456,11 +448,10 @@ fn live_float_arithmetic_and_potentially_trapping_casts_are_preserved() {
         let input = common::program_ok(source);
         let original = lower_root(&input, &Default::default()).unwrap();
         let result = optimized(original.clone());
-        let before = common::bytecode_with_edited_root(&input, &original);
-        let after = common::bytecode_with_edited_root(&input, &result.module);
+        let before = common::compact_with_edited_root(&input, &original);
+        let after = common::compact_with_edited_root(&input, &result.module);
         assert_eq!(
-            before.modules[before.root.index()].functions[0].instructions,
-            after.modules[after.root.index()].functions[0].instructions,
+            before.functions[0].words, after.functions[0].words,
             "{source}"
         );
     }

@@ -1,6 +1,6 @@
 use super::{CompactJitError, link_entry};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level,

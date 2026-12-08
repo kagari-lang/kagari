@@ -1,7 +1,5 @@
 //! Detached compilation inputs; neither engine state nor executable evidence.
 
-#[cfg(test)]
-use crate::engine::source::PreparationOptions;
 use crate::{
     CompileResult,
     engine::{
@@ -15,12 +13,8 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
-#[cfg(test)]
-use kagari_compiler::source::lower::instances::MirLoweringOptions;
+use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_exec::source::MAX_SOURCE_BYTES;
-#[cfg(test)]
-use kagari_mir::passes::PassOptions;
 use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
 use kagari_source::{
     identity::FileId,
@@ -36,7 +30,7 @@ use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
 pub(crate) struct CheckedInputs {
     sources: SourceSnapshot,
     environment: Arc<AnalysisInputs>,
-    pub(super) source_providers: Option<ProviderSelection>,
+    pub(super) source_providers: ProviderSelection,
     root: ModuleIdentity,
     provenance: Option<PackageBuildInput>,
     edited: bool,
@@ -77,7 +71,7 @@ impl CheckedInputs {
         snapshot: &ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        source_providers: Option<ProviderSelection>,
+        source_providers: ProviderSelection,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
             .module(root)
@@ -89,7 +83,7 @@ impl CheckedInputs {
             root: root.source().module_identity().clone(),
             provenance,
             edited: false,
-            compiler_contract: KAGARI_COMPILER_FINGERPRINT,
+            compiler_contract: COMPILER_FINGERPRINT,
         }))
     }
 
@@ -117,32 +111,13 @@ impl CheckedInputs {
             .flatten()
     }
 
-    #[cfg(test)]
-    pub(crate) fn compiler_contract(&self) -> &str {
-        self.compiler_contract
-    }
-
-    #[cfg(test)]
-    pub(crate) fn document_name(
-        &self,
-        name: &str,
-        cancel: &CancellationToken,
-    ) -> CompileResult<String> {
-        self.database(cancel)?.source_name(name).map_err(Into::into)
-    }
-
     fn database(&self, cancel: &CancellationToken) -> CompileResult<SourceDatabase> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         SourceDatabase::new(self.environment().source_root()).map_err(Into::into)
     }
 
     fn is_foundation_document(&self, file: &SourceFile) -> bool {
-        is_foundation_file(file)
-            || (is_foundation_package(file.module_identity().package())
-                && self
-                    .source_providers
-                    .as_ref()
-                    .is_some_and(|selection| selection.providers.uses_compact_foundation()))
+        is_foundation_file(file) || is_foundation_package(file.module_identity().package())
     }
 
     fn documents(&self, cancel: &CancellationToken) -> CompileResult<Vec<DocumentInput<'_>>> {
@@ -303,9 +278,7 @@ impl CheckedInputs {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        if let Some(providers) = &self.source_providers {
-            providers.validate(&self.sources, cancel)?;
-        }
+        self.source_providers.validate(&self.sources, cancel)?;
         let mut database = self.environment.database()?;
         let snapshot = database
             .snapshot(self.sources.clone(), cancel)
@@ -454,100 +427,6 @@ fn source_text_chunks<'a>(
     })
 }
 
-/// Semantic lowering settings intentionally have no request cancellation token.
-#[cfg(test)]
-#[derive(Debug, Clone)]
-struct LoweringSettings {
-    optimization: PassOptions,
-    max_generic_instances: usize,
-    max_type_nodes: usize,
-    max_type_depth: usize,
-    max_instructions: usize,
-}
-
-/// Immutable Send + Sync source inputs retained by the shared Program product.
-#[cfg(test)]
-#[derive(Debug, Clone)]
-pub(crate) struct CompilationInputs {
-    checked: Arc<CheckedInputs>,
-    lowering: LoweringSettings,
-    #[cfg(feature = "native")]
-    retain_native_input: bool,
-}
-
-#[cfg(test)]
-impl CompilationInputs {
-    pub(crate) fn capture(checked: Arc<CheckedInputs>, options: &MirLoweringOptions) -> Self {
-        let MirLoweringOptions {
-            optimization,
-            max_generic_instances,
-            max_type_nodes,
-            max_type_depth,
-            max_instructions,
-            cancel: _,
-        } = options;
-        Self {
-            checked,
-            #[cfg(feature = "native")]
-            retain_native_input: false,
-            lowering: LoweringSettings {
-                optimization: optimization.clone(),
-                max_generic_instances: *max_generic_instances,
-                max_type_nodes: *max_type_nodes,
-                max_type_depth: *max_type_depth,
-                max_instructions: *max_instructions,
-            },
-        }
-    }
-
-    pub(crate) fn with_preparation(&self, options: &PreparationOptions) -> Self {
-        #[cfg(not(feature = "native"))]
-        let _ = options;
-        Self {
-            #[cfg(feature = "native")]
-            retain_native_input: options.retain_native_input,
-            ..self.clone()
-        }
-    }
-
-    pub(crate) fn preparation_options(&self, cancel: CancellationToken) -> PreparationOptions {
-        PreparationOptions {
-            lowering: self.lowering(cancel),
-            #[cfg(feature = "native")]
-            retain_native_input: self.retain_native_input,
-        }
-    }
-
-    pub(crate) fn checked(&self) -> &Arc<CheckedInputs> {
-        &self.checked
-    }
-
-    /// Supplies cancellation for this request, never the original preparation's token.
-    pub(crate) fn lowering(&self, cancel: CancellationToken) -> MirLoweringOptions {
-        MirLoweringOptions {
-            optimization: self.lowering.optimization.clone(),
-            max_generic_instances: self.lowering.max_generic_instances,
-            max_type_nodes: self.lowering.max_type_nodes,
-            max_type_depth: self.lowering.max_type_depth,
-            max_instructions: self.lowering.max_instructions,
-            cancel,
-        }
-    }
-
-    pub(crate) fn with_edits(
-        &self,
-        edits: &[SourceEdit],
-        cancel: &CancellationToken,
-    ) -> CompileResult<Self> {
-        Ok(Self {
-            checked: self.checked.with_edits(edits, cancel)?,
-            lowering: self.lowering.clone(),
-            #[cfg(feature = "native")]
-            retain_native_input: self.retain_native_input,
-        })
-    }
-}
-
 fn source_error(message: impl Into<String>) -> EmbeddingError {
     EmbeddingError::Source {
         message: message.into(),
@@ -557,36 +436,22 @@ fn source_error(message: impl Into<String>) -> EmbeddingError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        declaration_export::ModuleDecl,
-        engine::{
-            KagariEngine,
-            source::{PreparationOptions, compilation::Compilation},
-            source_bindings::{NativeBindings, NativeTarget},
-        },
+    use crate::engine::{
+        core_engine,
+        source::{SourceSession, prepare},
     };
-
     use kagari_core_source::packaged_modules;
+    #[cfg(feature = "stdlib")]
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
-    use kagari_runtime::native::typed::NativeContext;
     use kagari_sema::typeck::const_budget::ConstLimits;
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
-        source::SourceFile,
         source_database::SourceLayer,
     };
     use kagari_syntax::parser::ParseLimits;
-    use std::{
-        slice,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
 
-    fn standard_engine() -> KagariEngine {
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_standard_library(None, &Default::default())
-            .unwrap();
-        builder.build().unwrap()
+    fn core_session() -> SourceSession {
+        SourceSession::core(None, &Default::default()).unwrap()
     }
 
     #[test]
@@ -649,56 +514,26 @@ mod tests {
         ));
     }
 
-    fn execute(engine: &KagariEngine, checked: &CheckedModule) -> i32 {
-        let prepared = engine
-            .prepare(checked, PreparationOptions::default())
+    fn execute(checked: &CheckedModule) -> i32 {
+        let cancel = CancellationToken::default();
+        let product = prepare(checked, &Default::default()).unwrap();
+        let program = core_engine(&cancel)
+            .unwrap()
+            .link(product, &cancel)
             .unwrap();
-        let mut runtime = engine.runtime(Default::default());
-        let program = runtime
-            .load_program(prepared.program(), Default::default())
-            .unwrap();
-        runtime
-            .execute_typed::<(), i32>(&program, "answer", (), &Default::default())
+        let answer = program.bind::<(), i32>("answer").unwrap();
+        program
+            .runtime(Default::default())
+            .call(answer, (), &cancel)
             .unwrap()
     }
 
     #[test]
-    fn capsule_is_send_sync_and_detaches_settings_declarations_and_callbacks() {
+    fn detached_inputs_keep_source_settings_after_the_session_is_dropped() {
         fn send_sync<T: Send + Sync>() {}
         send_sync::<CheckedInputs>();
-        send_sync::<CompilationInputs>();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let weak = Arc::downgrade(&calls);
-        let mut builder = KagariEngine::builder().unwrap();
-        builder.source_root("/capsule").unwrap();
-        let declaration = ModuleDecl::from_source(
-            ModuleIdentity::root("host"),
-            include_str!("../../../tests/fixtures/embedding/installation/capsule-provider.kgr"),
-        )
-        .unwrap();
-        let mut bindings = NativeBindings::new(&declaration);
-        bindings
-            .bind(
-                NativeTarget::Function { name: "number" },
-                move |_: &mut NativeContext<'_>, (): ()| {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(42i32)
-                },
-            )
-            .unwrap();
-        let host = declaration.identity().package().clone();
-        let provider_packages =
-            PackageEnvironment::new([(host.clone(), PackageScope::default())].into()).unwrap();
-        builder
-            .install_source_providers(
-                slice::from_ref(&declaration),
-                provider_packages,
-                vec![bindings],
-                Default::default(),
-                &Default::default(),
-            )
-            .unwrap();
-        let engine = builder.build().unwrap();
+        let cancel = CancellationToken::default();
+        let session = SourceSession::core(Some("/capsule"), &cancel).unwrap();
         let const_limits = ConstLimits {
             max_steps: 1234,
             max_depth: 31,
@@ -707,124 +542,55 @@ mod tests {
             max_nesting: 50,
             ..Default::default()
         };
-        engine.set_const_limits(const_limits);
-        engine.set_parse_limits(parse_limits);
-        engine.set_max_semantic_diagnostics(23);
-        let cancel = CancellationToken::default();
-        let file = engine
+        session.set_const_limits(const_limits);
+        session.set_parse_limits(parse_limits);
+        session.set_max_semantic_diagnostics(23);
+        let file = session
             .set_source(
                 "main.kgr",
-                "pub fn answer() -> i32 { host::number() }".into(),
+                "pub fn answer() -> i32 { 42 }".into(),
                 SourceLayer::Base,
             )
             .unwrap();
-        let source = engine.source_snapshot();
-        let caller = source
-            .file(file)
-            .unwrap()
-            .module_identity()
-            .package()
-            .clone();
-        let packages = PackageEnvironment::new(
-            [
-                (host.clone(), PackageScope::default()),
-                (
-                    caller,
-                    PackageScope {
-                        dependency_aliases: [("host".into(), host)].into(),
-                        ..Default::default()
-                    },
-                ),
-            ]
-            .into(),
-        )
-        .unwrap();
-        let (snapshot, providers) = engine
-            .source_session()
-            .analyze_inputs(source.with_packages(packages), false, &cancel)
+        let (snapshot, providers) = session
+            .analyze_inputs(session.source_snapshot(), false, &cancel)
             .unwrap();
         let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
         let environment = analysis.inputs().environment().clone();
-        // Change the host session between analysis and its strict checked-program gate.
-        engine.set_const_limits(Default::default());
-        engine.set_parse_limits(Default::default());
-        engine.set_max_semantic_diagnostics(1);
-
+        session.set_const_limits(Default::default());
+        session.set_parse_limits(Default::default());
+        session.set_max_semantic_diagnostics(1);
         let checked = analysis.check(&cancel).unwrap();
-        assert!(Arc::ptr_eq(checked.inputs().environment(), &environment));
-        let options = MirLoweringOptions {
-            max_generic_instances: 1025,
-            max_type_nodes: 8193,
-            max_type_depth: 65,
-            max_instructions: 1_000_001,
-            cancel: cancel.clone(),
-            optimization: PassOptions {
-                max_work: 1_000_001,
-                ..PassOptions::default()
-            },
-        };
-        let compilation = Compilation::lower(&checked, &options).unwrap();
-        let capsule = compilation.inputs().clone();
+        let capture = checked.inputs();
+        assert!(Arc::ptr_eq(capture.environment(), &environment));
         cancel.cancel();
-        drop(engine);
-        assert!(
-            weak.upgrade().is_none(),
-            "capsule must not retain callback captures"
-        );
-        assert_eq!(capsule.checked().environment().const_limits(), const_limits);
-        assert_eq!(capsule.checked().environment().parse_limits(), parse_limits);
-        assert_eq!(
-            capsule.checked().environment().max_semantic_diagnostics(),
-            23
-        );
-        assert_eq!(capsule.checked().environment().source_root(), "/capsule");
-        assert_eq!(
-            capsule.checked().compiler_contract(),
-            KAGARI_COMPILER_FINGERPRINT
-        );
-        let request = CancellationToken::default();
-        let lowering = capsule.lowering(request.clone());
-        assert!(lowering.cancel.check().is_ok());
-        assert_eq!(
-            (
-                lowering.max_generic_instances,
-                lowering.max_type_nodes,
-                lowering.max_type_depth,
-                lowering.max_instructions
-            ),
-            (1025, 8193, 65, 1_000_001)
-        );
-        assert_eq!(lowering.optimization.max_work, 1_000_001);
-        let rebuilt = capsule.checked().recheck(&request).unwrap();
-        assert_eq!(
-            rebuilt
-                .inputs()
-                .sources()
-                .module(declaration.identity())
-                .unwrap()
-                .text(),
-            declaration.text(),
-        );
-        Compilation::lower(&rebuilt, &lowering).unwrap();
+        drop(session);
+        assert_eq!(capture.environment().const_limits(), const_limits);
+        assert_eq!(capture.environment().parse_limits(), parse_limits);
+        assert_eq!(capture.environment().max_semantic_diagnostics(), 23);
+        assert_eq!(capture.environment().source_root(), "/capsule");
+        assert_eq!(capture.compiler_contract, COMPILER_FINGERPRINT);
+        let rebuilt = capture.recheck(&CancellationToken::default()).unwrap();
+        assert_eq!(execute(&rebuilt), 42);
         assert!(matches!(
-            capsule.checked().recheck(&cancel),
+            capture.recheck(&cancel),
             Err(EmbeddingError::Cancelled)
         ));
     }
 
     #[test]
     fn direct_candidates_recheck_whole_inputs_without_changing_the_engine() {
-        let engine = standard_engine();
+        let engine = core_session();
         let checked = engine
             .compile_source(SourceFile::new(
                 "main.kgr",
-                "pub fn answer() -> i32 { [0, 0].len() as i32 + 40 }",
+                "use core::array as _; pub fn answer() -> i32 { [0, 0].len() as i32 + 40 }",
             ))
             .unwrap();
-        let capsule = CompilationInputs::capture(checked.inputs().clone(), &Default::default());
+        let capsule = checked.inputs();
         let cancel = CancellationToken::default();
-        let rebuilt = capsule.checked().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &rebuilt), 42);
+        let rebuilt = capsule.recheck(&cancel).unwrap();
+        assert_eq!(execute(&rebuilt), 42);
         for builtin in packaged_modules() {
             let captured = rebuilt.inputs().sources().file(builtin.id()).unwrap();
             assert!(Arc::ptr_eq(captured, builtin));
@@ -839,9 +605,9 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        let changed = candidate.checked().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &changed), 43);
-        assert_eq!(execute(&engine, &checked), 42);
+        let changed = candidate.recheck(&cancel).unwrap();
+        assert_eq!(execute(&changed), 43);
+        assert_eq!(execute(&checked), 42);
         assert!(
             engine
                 .source_snapshot()
@@ -851,8 +617,8 @@ mod tests {
                 .text()
                 .contains("[0, 0].len()")
         );
-        assert_eq!(candidate.checked().root(), checked.module_identity());
-        assert!(candidate.checked().provenance().is_none());
+        assert_eq!(candidate.root(), checked.module_identity());
+        assert!(candidate.provenance().is_none());
         let builtin = &packaged_modules()[0];
         let captured = changed.inputs().sources().file(builtin.id()).unwrap();
         assert!(Arc::ptr_eq(captured, builtin));
@@ -896,7 +662,7 @@ mod tests {
                     &cancel,
                 )
                 .unwrap();
-            let error = invalid.checked().recheck(&cancel).unwrap_err();
+            let error = invalid.recheck(&cancel).unwrap_err();
             let direct = engine
                 .compile_source(SourceFile::new(&name, text))
                 .unwrap_err();
@@ -972,6 +738,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "stdlib")]
     #[test]
     fn package_candidates_keep_aliases_mappings_and_acquisition_provenance() {
         let cancel = CancellationToken::default();
@@ -983,7 +750,7 @@ mod tests {
         ], &cancel).unwrap().with_source_id("tests/capsule").unwrap();
         let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
         let package = project.programs().values().next().unwrap();
-        let engine = standard_engine();
+        let engine = SourceSession::standard(None, &cancel).unwrap();
         let checked = engine.compile_package(package, &cancel).unwrap();
         let capture = checked.inputs();
         let packages = capture.sources().packages();
@@ -1011,7 +778,7 @@ mod tests {
         assert_eq!(prelude.package().as_str(), "kagari-std");
         assert!(prelude.path_eq(&["prelude"]));
         let rebuilt = capture.recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
+        assert_eq!(execute(&checked), execute(&rebuilt));
         assert_eq!(checked.package_fingerprint(), rebuilt.package_fingerprint());
         let root = capture.sources().module(capture.root()).unwrap();
         let added = capture.root().child("extra").unwrap();
@@ -1036,7 +803,7 @@ mod tests {
         assert_eq!(candidate.sources().packages(), capture.sources().packages());
         assert!(candidate.sources().module(&added).is_some());
         let changed = candidate.recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &changed), 43);
+        assert_eq!(execute(&changed), 43);
         assert_eq!(
             changed.package_inputs().unwrap().fingerprint(),
             package.fingerprint()
@@ -1045,12 +812,12 @@ mod tests {
             changed.package_fingerprint().is_none(),
             "old acquisition fingerprint must not identify edited bytes"
         );
-        assert_eq!(execute(&engine, &checked), 42);
+        assert_eq!(execute(&checked), 42);
     }
 
     #[test]
     fn explicit_snapshot_replay_does_not_collapse_equal_display_origins() {
-        let engine = standard_engine();
+        let engine = core_session();
         let cancel = CancellationToken::default();
         let root = ModuleIdentity::root("app");
         let dep = ModuleIdentity::root("rules");
@@ -1100,7 +867,7 @@ mod tests {
         let file = snapshot.module(&root).unwrap().id();
         let checked = engine.compile_snapshot(snapshot, file, &cancel).unwrap();
         let rebuilt = checked.inputs().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &rebuilt), 42);
+        assert_eq!(execute(&rebuilt), 42);
         assert_eq!(
             rebuilt
                 .inputs()

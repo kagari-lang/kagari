@@ -1,260 +1,219 @@
-//! RR00 internal calls: one warmed Host activation runs a complete script loop.
-use crate::authored_fixture as authored;
-use crate::{bytecode_fixture::load_bytecode, native_allocations_counter::measured};
-use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_core_image as core_image;
-use kagari_exec::declarations::reference::ReferenceAccess;
+//! Script and Native calls from one warmed actor, including an exact Native loan.
+use std::{cell::Cell, hint::black_box, slice, time::Instant};
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+    native::NativeStorageLayout, reference::ReferenceAccess,
+};
 use kagari_runtime::{
-    Runtime,
-    native::{
-        binding::{Codec, NativeBinding, NativeResult},
-        builder::ModuleBuilder,
-        catalog::DeclarationCatalog,
-        context::NativeCall,
-        declarations::{FunctionDecl, MethodDecl},
-        module::NativeModule,
-        payload::Opaque,
-        storage::NativeStorage,
-        typed::{NativeContext, loans::LoanContext},
-        types::Type,
+    compact::{
+        HostPackage, ManagedOutput, ManagedType, NativeCtx, NativeFault, NativeFn, NativeLoanFn,
+        NativeRef, NativeRoot, NativeTarget, Parameter, Program, SharedReceiver,
     },
-    value::view::ValueView,
+    native_data,
 };
-use kagari_types::{language::constructors::NativeTypeConstructor, scalar::BuiltinType};
-use std::{
-    hint::black_box,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Instant,
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::{
+    authored_fixture::{compile, function, native_decl},
+    native_allocations_counter::measured,
 };
 
-#[cfg(feature = "execution-diagnostics")]
-use std::sync::atomic::AtomicBool;
-
-#[cfg(feature = "execution-diagnostics")]
-static SNAPSHOT: AtomicBool = AtomicBool::new(false);
-
-kagari_runtime::native_data! { struct Point { value: i32 } }
-
-pub(super) fn string_catalog() -> DeclarationCatalog {
-    DeclarationCatalog::default()
-        .with_verified_modules(
-            &core_image::verified().unwrap().program,
-            [NativeTypeConstructor::String.declaration().module()],
-        )
-        .unwrap()
+thread_local! {
+    static CALLBACKS: Cell<usize> = const { Cell::new(0) };
 }
 
-fn provider(count: &Arc<AtomicUsize>) -> NativeModule {
-    let mut builder = ModuleBuilder::new("example::internal", &string_catalog()).unwrap();
-    for scalar in [false, true] {
-        let declaration = if scalar {
-            FunctionDecl::new("raw_scalar")
-                .parameter("value", Type::i32())
-                .returns(Type::i32())
-        } else {
-            FunctionDecl::new("raw_empty")
-        };
-        let function = builder.define_function(declaration).unwrap();
-        let count = count.clone();
-        builder
-            .bind(
-                function,
-                NativeBinding::new(
-                    if scalar {
-                        vec![Codec::Exact(Type::i32())]
-                    } else {
-                        vec![]
-                    },
-                    Codec::Exact(if scalar { Type::i32() } else { Type::unit() }),
-                    move |cx: &mut NativeCall<'_>| {
-                        count.fetch_add(1, Ordering::Relaxed);
-                        if scalar {
-                            cx.argument(0)
-                        } else {
-                            Ok(ValueView::unit())
-                        }
-                    },
-                ),
-            )
-            .unwrap();
+native_data! { struct Point { value: i32 } }
+
+impl ManagedType for Point {
+    const TARGET: NativeTarget = NativeTarget::new("example", &["internal"], "Point");
+}
+
+struct Empty;
+
+impl NativeFn for Empty {
+    type Args = ();
+    type Output = ();
+
+    fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<(), NativeFault> {
+        callback();
+        Ok(())
     }
-    let empty = builder
-        .define_function(FunctionDecl::new("typed_empty"))
-        .unwrap();
-    let empty_count = count.clone();
-    builder
-        .bind(
-            empty,
-            move |_cx: &mut NativeContext<'_>, (): ()| -> NativeResult<()> {
-                #[cfg(feature = "execution-diagnostics")]
-                if SNAPSHOT.swap(false, Ordering::Relaxed) {
-                    println!(
-                        "internal active_storage={:?}",
-                        kagari_runtime::diagnostics::storage::execution_usage(_cx.runtime())
-                    );
-                }
-                empty_count.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            },
-        )
-        .unwrap();
-    let scalar = builder
-        .define_function(
-            FunctionDecl::new("typed_scalar")
-                .parameter("value", Type::i32())
-                .returns(Type::i32()),
-        )
-        .unwrap();
-    let scalar_count = count.clone();
-    builder
-        .bind(
-            scalar,
-            move |_: &mut NativeContext<'_>, (value,): (i32,)| -> NativeResult<i32> {
-                scalar_count.fetch_add(1, Ordering::Relaxed);
-                Ok(value)
-            },
-        )
-        .unwrap();
-    let owned = builder
-        .define_function(
-            FunctionDecl::new("owned")
-                .parameter("value", Type::scalar(BuiltinType::String))
-                .returns(Type::i32()),
-        )
-        .unwrap();
-    let owned_count = count.clone();
-    builder
-        .bind(
-            owned,
-            move |_: &mut NativeContext<'_>, (value,): (String,)| -> NativeResult<i32> {
-                owned_count.fetch_add(1, Ordering::Relaxed);
-                assert_eq!(value, "runtime");
-                Ok(value.len() as i32)
-            },
-        )
-        .unwrap();
-    let mut point = builder.define_type("Point").unwrap();
-    point
-        .native_storage(NativeStorage::data::<Point>())
-        .unwrap();
-    let point = point.finish().unwrap();
-    let new = builder
-        .define_function(FunctionDecl::new("point").returns(point.apply([]).unwrap()))
-        .unwrap();
-    builder
-        .bind(
-            new,
-            |cx: &mut NativeContext<'_>, (): ()| -> NativeResult<Opaque<Point>> {
-                cx.create_opaque(Point { value: 7 })
-            },
-        )
-        .unwrap();
-    let borrowed_count = count.clone();
-    builder
-        .implement(point, |implementation| {
-            implementation.inherent_impl(|methods| {
-                let read = methods.define_method(
-                    MethodDecl::instance("read")
-                        .receiver_access(ReferenceAccess::Shared)
-                        .returns(Type::i32()),
-                )?;
-                methods.bind(
-                    read,
-                    move |_: &mut LoanContext<'_>, (point,): (&Point,)| -> NativeResult<i32> {
-                        borrowed_count.fetch_add(1, Ordering::Relaxed);
-                        Ok(point.value)
-                    },
-                )
-            })
-        })
-        .unwrap();
-    builder.finish().unwrap()
 }
 
-fn compile_fixture(provider: &NativeModule) -> VerifiedBytecodeProgram {
-    authored::compile(
+struct Scalar;
+
+impl NativeFn for Scalar {
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (value,): (i32,)) -> Result<i32, NativeFault> {
+        callback();
+        Ok(value)
+    }
+}
+
+struct Owned;
+
+impl NativeFn for Owned {
+    type Args = (&'static str,);
+    type Output = i32;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (value,): (NativeRef<'call, str>,),
+    ) -> Result<i32, NativeFault> {
+        callback();
+        let value = cx.string(&value)?.to_owned();
+        assert_eq!(value, "runtime");
+        Ok(black_box(value).len() as i32)
+    }
+}
+
+struct Create;
+
+impl NativeFn for Create {
+    type Args = ();
+    type Output = ManagedOutput<Point>;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (): ()) -> Result<Self::Output, NativeFault> {
+        cx.alloc_payload(Point { value: 7 })
+    }
+}
+
+struct Read;
+
+impl NativeLoanFn for Read {
+    type Receiver = SharedReceiver<Point>;
+    type Args = ();
+    type Output = i32;
+
+    fn call(_: &CancellationToken, point: &Point, (): ()) -> Result<i32, NativeFault> {
+        callback();
+        Ok(point.value)
+    }
+}
+
+fn callback() {
+    CALLBACKS.set(CALLBACKS.get() + 1);
+}
+
+fn program(cancel: &CancellationToken) -> Program {
+    let identity = ModuleIdentity::new("example", ["internal"]).unwrap();
+    let owner = DefinitionId::root(identity.clone()).unwrap();
+    let raw_empty = function(&owner, "raw_empty");
+    let raw_scalar = function(&owner, "raw_scalar");
+    let typed_empty = function(&owner, "typed_empty");
+    let typed_scalar = function(&owner, "typed_scalar");
+    let owned = function(&owner, "owned");
+    let point = function(&owner, "point");
+    let storage = owner.child(DefinitionKind::NativeType, "Point", 0).unwrap();
+    let implementation = owner.child(DefinitionKind::Impl, "", 0).unwrap();
+    let read = implementation
+        .child(DefinitionKind::Method, "read", 0)
+        .unwrap();
+    let int = Ty::builtin(BuiltinType::I32);
+    let unit = Ty::builtin(BuiltinType::Unit);
+    let string = Ty::builtin(BuiltinType::String);
+    let point_ty = NativeRoot::<Point>::ty();
+    let mut read_contract = native_decl(read.clone(), [("self", point_ty.clone())], int.clone());
+    read_contract.function.method_policy.receiver_access = Some(ReferenceAccess::Shared);
+    let provider = ExecutableModule {
+        identity,
+        native_declarations: vec![
+            native_decl(raw_empty.clone(), [], unit.clone()),
+            native_decl(raw_scalar.clone(), [("value", int.clone())], int.clone()),
+            native_decl(typed_empty.clone(), [], unit),
+            native_decl(typed_scalar.clone(), [("value", int.clone())], int.clone()),
+            native_decl(owned.clone(), [("value", string)], int),
+            native_decl(point.clone(), [], point_ty),
+            read_contract,
+        ],
+        native_storage: vec![TypeDeclaration {
+            declaration: storage.clone(),
+            definition: TypeDef {
+                name: "Point".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let product = compile(
         "internal_calls.kgr",
         include_str!("fixtures/internal_calls.kgr"),
-        &[(provider, include_str!("fixtures/providers/internal.kgr"))],
-    )
+        &provider,
+        include_str!("fixtures/providers/internal.kgr"),
+        cancel,
+    );
+    let engine = HostPackage::install(slice::from_ref(&provider), cancel, |package| {
+        package.bind_native::<Empty>(&raw_empty)?;
+        package.bind_native::<Scalar>(&raw_scalar)?;
+        package.bind_native::<Empty>(&typed_empty)?;
+        package.bind_native::<Scalar>(&typed_scalar)?;
+        package.bind_native::<Owned>(&owned)?;
+        package.bind_native_storage::<Point>(&storage)?;
+        package.bind_native::<Create>(&point)?;
+        package.bind_native_loan::<Read>(&read)
+    })
+    .unwrap()
+    .0;
+    engine.link(product, cancel).unwrap()
 }
 
 #[test]
-fn scoped_entry_invokes_shared_opaque_receiver() {
-    let count = Arc::new(AtomicUsize::new(0));
-    let provider = provider(&count);
-    let code = compile_fixture(&provider);
-    let mut runtime = Runtime::default();
-    provider.install(&mut runtime).unwrap();
-    let program = load_bytecode(&mut runtime, "opaque-receiver", code.into_unverified()).unwrap();
-    runtime.collect_garbage().unwrap();
-    let baseline = runtime.gc_stats().root_registrations;
-    runtime
-        .with_host_scope(|scope| {
-            let value = Runtime::execute_scoped(
-                scope,
-                &program,
-                "borrowed",
-                &[ValueView::from(2i32)],
-                &Default::default(),
-            )?;
-            assert_eq!(value.as_i32(), Some(14));
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(count.load(Ordering::Relaxed), 2);
-    runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().root_registrations, baseline);
+fn source_free_entry_invokes_a_shared_native_payload_loan() {
+    let cancel = CancellationToken::default();
+    let program = program(&cancel);
+    let mut actor = program.runtime(Default::default());
+    let entry = program.bind::<(i32,), i32>("borrowed").unwrap();
+    let previous = CALLBACKS.get();
+    assert_eq!(actor.call(entry, (2,), &cancel).unwrap(), 14);
+    assert_eq!(CALLBACKS.get() - previous, 2);
 }
 
 #[test]
 #[ignore = "manual internal-call baseline; prepare outside timing; run release serially"]
 fn internal_script_and_native_calls() {
+    let cancel = CancellationToken::default();
     let preparation = Instant::now();
-    let count = Arc::new(AtomicUsize::new(0));
-    let provider = provider(&count);
-    let code = compile_fixture(&provider);
-    let compilation = preparation.elapsed();
-    let installation = Instant::now();
-    let mut runtime = Runtime::default();
-    provider.install(&mut runtime).unwrap();
-    let program = load_bytecode(&mut runtime, "internal", code.into_unverified()).unwrap();
+    let program = program(&cancel);
     println!(
-        "internal preparation compilation_ns={} installation_ns={}",
-        compilation.as_nanos(),
-        installation.elapsed().as_nanos()
+        "internal preparation ns={}",
+        preparation.elapsed().as_nanos()
     );
+    let mut actor = program.runtime(Default::default());
     const CALLS: i32 = 10_000;
-    for (name, expected, callbacks) in [
-        ("script", CALLS * 7, 0),
-        ("raw_empty", 0, CALLS),
-        ("raw_scalar", CALLS * 7, CALLS),
-        ("typed_empty", 0, CALLS),
-        ("typed_scalar", CALLS * 7, CALLS),
-        ("borrowed", CALLS * 7, CALLS),
-        ("owned", CALLS * 7, CALLS),
+    for (name, value, callbacks) in [
+        ("script", 7, 0),
+        ("raw_empty", 0, 1),
+        ("raw_scalar", 7, 1),
+        ("typed_empty", 0, 1),
+        ("typed_scalar", 7, 1),
+        ("borrowed", 7, 1),
+        ("owned", 7, 1),
     ] {
         let binding = Instant::now();
-        let function = runtime
-            .bind_function::<(i32,), i32>(&program.root(), name)
-            .unwrap();
+        let function = program.bind::<(i32,), i32>(name).unwrap();
         println!(
             "internal case={name} binding_ns={}",
             binding.elapsed().as_nanos()
         );
         let mut call = |calls| {
-            let before = count.load(Ordering::Relaxed);
+            let before = CALLBACKS.get();
             assert_eq!(
-                black_box(runtime.call(&function, (calls,)).unwrap()),
-                expected / CALLS * calls
+                black_box(actor.call(function, (calls,), &cancel).unwrap()),
+                value * calls
             );
-            assert_eq!(
-                count.load(Ordering::Relaxed) - before,
-                (callbacks / CALLS * calls) as usize
-            );
+            assert_eq!(CALLBACKS.get() - before, (callbacks * calls) as usize);
         };
         for sample in 0..14 {
             let start = Instant::now();
@@ -267,22 +226,9 @@ fn internal_script_and_native_calls() {
                 );
             }
         }
-        let (allocations, _) = measured(|| call(CALLS));
-        println!("internal case={name} allocations={allocations:?}");
-        for calls in [0, 1] {
+        for calls in [0, 1, CALLS] {
             let (allocations, _) = measured(|| call(calls));
             println!("internal case={name} calls={calls} allocations={allocations:?}");
         }
-        #[cfg(feature = "execution-diagnostics")]
-        {
-            SNAPSHOT.store(name == "typed_empty", Ordering::Relaxed);
-            let (_, counts) = kagari_runtime::diagnostics::measure(|| call(CALLS));
-            println!("internal case={name} execution={counts:?}");
-            println!(
-                "internal case={name} storage={:?}",
-                kagari_runtime::diagnostics::storage::execution_usage(&runtime)
-            );
-        }
-        runtime.collect_garbage().unwrap();
     }
 }

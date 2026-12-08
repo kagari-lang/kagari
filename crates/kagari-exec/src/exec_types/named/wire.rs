@@ -107,9 +107,15 @@ enum ContractRecord {
 
 #[derive(Serialize, Deserialize)]
 struct Binders {
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     parameters: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
 }
 

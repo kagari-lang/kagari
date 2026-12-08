@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{CompactProgram, SlotBank, SlotType},
     verify::{ParkKind, VerifiedCompactProgram},
     wire,

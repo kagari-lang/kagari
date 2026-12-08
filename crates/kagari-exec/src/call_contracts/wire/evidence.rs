@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 /// independently; a construction node cannot occupy a method-operation position.
 #[derive(Serialize, Deserialize)]
 pub struct EvidenceRecord {
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     nodes: Vec<Node>,
 }
 

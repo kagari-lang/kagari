@@ -3,7 +3,7 @@ use kagari::engine::{
     source::{ArtifactOptions, CheckedModule, SourceSession, export},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, word::Opcode};
+use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
     compact::{DebugPoint, DriveStatus, FutureRoot, Program, Runtime, Step, StepMode, StringRoot},

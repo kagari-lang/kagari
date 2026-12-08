@@ -62,7 +62,7 @@ impl WebError {
 
     #[cfg(not(feature = "source"))]
     pub(crate) fn runtime(error: &RuntimeError) -> Self {
-        Self::new(error.code(), error)
+        Self::new(error.kind().code(), error)
     }
 
     pub(crate) fn execution(error: &ExecutionError) -> Self {

@@ -1,28 +1,16 @@
-use super::{
-    BindingError, CapturedModuleDecl, NativeBindings, NativeCallableContract, NativeTarget,
-    check_bindings,
-};
+use super::{BindingError, CapturedModuleDecl, NativeSelectors, NativeTarget, check_bindings};
 use crate::declaration_export::ModuleDecl;
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity},
-};
-use kagari_exec::declarations::callable::CallableImplementation;
-use kagari_runtime::native::{
-    assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
-    typed::NativeContext,
-};
+use kagari_base::identity::ModuleIdentity;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_types::{
-    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, TyKind},
+    ty::{GenericParam, Ty, TyKind},
 };
-use std::{cell::Cell, rc::Rc, slice, sync::Arc};
+use std::{slice, sync::Arc};
 
 const TARGETS: &str = include_str!("../../../tests/fixtures/source_bindings/targets.kgr");
 const OVERRIDE: NativeTarget<'_> = NativeTarget::ImplMethod {
@@ -48,15 +36,11 @@ fn capture(declaration: &ModuleDecl) -> SourceSnapshot {
     SourceSnapshot::single_file(Arc::new(file))
 }
 
-fn adapter(_: &mut NativeContext<'_>, (): ()) -> NativeResult<i32> {
-    Ok(1)
-}
-
 #[test]
 fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     let declaration = declaration(TARGETS);
     let source = capture(&declaration);
-    let mut pending = NativeBindings::new(&declaration);
+    let mut pending = NativeSelectors::new(&declaration);
     for target in [
         NativeTarget::Function { name: "number" },
         NativeTarget::TraitDefault {
@@ -69,16 +53,13 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
             method: "read",
         },
     ] {
-        pending.bind(target, adapter).unwrap();
+        pending.push(target).unwrap();
     }
     assert!(matches!(
-        pending.bind(
-            NativeTarget::ImplMethod {
-                header: "impl<T> Read for Packet<T> where T: Marker",
-                method: "read"
-            },
-            adapter,
-        ),
+        pending.push(NativeTarget::ImplMethod {
+            header: "impl<T> Read for Packet<T> where T: Marker",
+            method: "read"
+        },),
         Err(BindingError::DuplicateTarget { .. })
     ));
 
@@ -164,8 +145,8 @@ fn missing_member_and_non_native_body_are_not_binding_targets() {
             false,
         ),
     ] {
-        let mut pending = NativeBindings::new(&declaration);
-        pending.bind(target, adapter).unwrap();
+        let mut pending = NativeSelectors::new(&declaration);
+        pending.push(target).unwrap();
         let result = check_bindings(
             &mut analysis,
             source.clone(),
@@ -190,15 +171,12 @@ fn missing_member_and_non_native_body_are_not_binding_targets() {
 fn repeated_impl_header_is_ambiguous_even_when_only_one_has_the_method() {
     let declaration =
         declaration("struct P {} impl P { native fn one(self); } impl P { native fn two(self); }");
-    let mut bindings = NativeBindings::new(&declaration);
+    let mut bindings = NativeSelectors::new(&declaration);
     bindings
-        .bind(
-            NativeTarget::ImplMethod {
-                header: "impl P",
-                method: "one",
-            },
-            adapter,
-        )
+        .push(NativeTarget::ImplMethod {
+            header: "impl P",
+            method: "one",
+        })
         .unwrap();
     let result = check_bindings(
         &mut SemanticDb::default(),
@@ -253,90 +231,26 @@ fn checked_capture_rejects_same_file_after_text_changes_and_reverts() {
 }
 
 #[test]
-fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slots() {
+fn checked_selectors_cannot_repeat_an_authored_target_across_groups() {
     let declaration = declaration(TARGETS);
     let source = capture(&declaration);
-    let target = NativeTarget::TraitDefault {
-        trait_name: "Read",
-        method: "read",
-    };
-    let mut analysis = SemanticDb::default();
-    let stages = Rc::new(Cell::new(0));
-    let bind = || {
-        let configured = stages.clone();
-        let prepared = stages.clone();
-        let mut bindings = NativeBindings::new(&declaration);
+    let selectors = || {
+        let mut bindings = NativeSelectors::new(&declaration);
         bindings
-            .bind_contract(
-                target,
-                move |signature, _| {
-                    configured.set(configured.get() + 1);
-                    let TyKind::SelfType(owner) = signature.params[0].ty.kind() else {
-                        panic!("expected trait receiver")
-                    };
-                    let operation = NativeCallableRequirement {
-                        receiver: Ty::self_type(owner.clone()),
-                        interface: NominalTy {
-                            declaration: owner.clone(),
-                            arguments: vec![],
-                            associated_types: Default::default(),
-                        },
-                        member: owner.child(DefinitionKind::Method, "read", 0).unwrap(),
-                        arguments: vec![],
-                    };
-                    Ok(NativeCallableContract {
-                        callable_requirements: vec![operation.clone(), operation],
-                        ..Default::default()
-                    })
-                },
-                PendingBinding::implementation_with(move |_| {
-                    prepared.set(prepared.get() + 10);
-                    Ok(adapter)
-                }),
-            )
+            .push(NativeTarget::TraitDefault {
+                trait_name: "Read",
+                method: "read",
+            })
             .unwrap();
         bindings
     };
     assert!(matches!(
         check_bindings(
-            &mut analysis,
-            source.clone(),
-            vec![bind(), bind()],
-            &Default::default()
+            &mut SemanticDb::default(),
+            source,
+            vec![selectors(), selectors()],
+            &Default::default(),
         ),
         Err(BindingError::DuplicateTarget { .. })
     ));
-    assert_eq!(stages.get(), 0);
-
-    let (_, mut checked) =
-        check_bindings(&mut analysis, source, vec![bind()], &Default::default()).unwrap();
-    let checked = checked.pop().unwrap();
-    let exact_id = checked.id.clone();
-    let signature = checked.signature.clone();
-    let configured = checked
-        .configure(
-            &DeclarationCatalog::default(),
-            &CancellationToken::default(),
-        )
-        .unwrap();
-    assert_eq!(stages.get(), 1);
-
-    let record = &configured.declaration;
-    assert_eq!(record.declaration, exact_id);
-    assert_eq!(
-        record.function.implementation,
-        CallableImplementation::Native(exact_id)
-    );
-    assert_eq!(record.function.signature, signature);
-    assert_eq!(record.callable_requirements.len(), 2);
-    assert_eq!(
-        record.callable_requirements[0],
-        record.callable_requirements[1]
-    );
-    assert_eq!(record.callable_requirements[0].member, record.declaration);
-    assert_eq!(
-        record.callable_requirements[0].receiver,
-        record.function.signature.params[0].ty
-    );
-    drop(configured.preparation);
 }

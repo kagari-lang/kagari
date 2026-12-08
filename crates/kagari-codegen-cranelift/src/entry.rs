@@ -13,7 +13,7 @@ use kagari_codegen::{BackendConfiguration, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::{
         native::{ExecutableEntryPoint, ExecutableTrap},
-        native_call::{JIT_POLL_EXECUTION_SYMBOL, JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK},
+        native_call::{JIT_POLL_EXECUTION_SYMBOL, JIT_STATUS_OK},
     },
     ids::FunctionRef,
     native::{
@@ -27,7 +27,6 @@ pub(super) struct ScalarEntry {
     runtime_ptr: ir::Value,
     poll: (ir::SigRef, ir::Value),
     helper_error: ir::Block,
-    overflow: ir::Block,
 }
 
 impl ScalarEntry {
@@ -48,11 +47,6 @@ impl ScalarEntry {
         });
     }
 
-    pub(super) fn overflow_at(&mut self, offset: usize) -> ir::Block {
-        self.record_overflow(offset);
-        self.overflow
-    }
-
     pub(super) fn compact_overflow_at(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -61,7 +55,7 @@ impl ScalarEntry {
     ) -> OverflowEdge {
         self.record_overflow(offset);
         let status = builder.ins().iconst(types::I32, i64::from(status));
-        OverflowEdge::Status(self.helper_error, status)
+        OverflowEdge(self.helper_error, status)
     }
 
     fn record_overflow(&mut self, offset: usize) {
@@ -69,10 +63,6 @@ impl ScalarEntry {
             instruction_offset: offset,
             reason: "integer overflow".into(),
         });
-    }
-
-    pub(super) fn overflow_block(&self) -> ir::Block {
-        self.overflow
     }
 }
 
@@ -109,7 +99,6 @@ pub(super) fn lower<M: Module>(
     let entry = builder.create_block();
     let helper_error = builder.create_block();
     builder.append_block_param(helper_error, types::I32);
-    let overflow = builder.create_block();
     builder.switch_to_block(entry);
     builder.append_block_params_for_function_params(entry);
     let context_ptr = builder.block_params(entry)[0];
@@ -137,7 +126,6 @@ pub(super) fn lower<M: Module>(
         runtime_ptr,
         poll,
         helper_error,
-        overflow,
     };
     let result = build(&mut builder, &mut abi)?;
     emit_store_result(&mut builder, result_ptr, result);
@@ -145,11 +133,6 @@ pub(super) fn lower<M: Module>(
     builder.ins().return_(&[ok]);
     builder.switch_to_block(helper_error);
     let status = builder.block_params(helper_error)[0];
-    builder.ins().return_(&[status]);
-    builder.switch_to_block(overflow);
-    let status = builder
-        .ins()
-        .iconst(types::I32, i64::from(JIT_STATUS_INTEGER_OVERFLOW));
     builder.ins().return_(&[status]);
     builder.seal_all_blocks();
     builder.finalize(target);

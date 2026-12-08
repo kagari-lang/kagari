@@ -10,7 +10,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::compact::{verify::VerifiedCompactProgram, wire, word::Operands};
+use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Operands};
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,

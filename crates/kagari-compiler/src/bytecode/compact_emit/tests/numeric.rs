@@ -1,7 +1,7 @@
 use super::source::mir;
 use crate::bytecode::compact_emit::{EmitError, emit};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     word::{
         Opcode, Operands, encode,

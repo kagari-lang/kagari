@@ -2,7 +2,7 @@ use crate::{
     analysis::FunctionAnalysis,
     function::{MirFunction, MirModule},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{Constant, MirValue, Terminator},
     program::bridges,
     verify::{
         analysis::Budget,
@@ -216,31 +216,6 @@ pub(crate) fn verify_local_with_budget(
     let checked = verify_with_budget(module, cancel, budget)?;
     ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok(checked.seal())
-}
-
-/// Derive slot liveness, roots and debugger availability for the compiler's
-/// transient legacy bridge body after edge copies and transport blocks are inserted.
-///
-/// Unlike SSA MIR, this body has no block parameters or edge arguments and may
-/// assign a transport slot more than once. Malformed frame/CFG metadata,
-/// invalid slot references and reachable uninitialized uses are errors.
-/// This does not authenticate declarations or verify executable operations;
-/// the emitted bytecode must still pass independent bytecode verification.
-pub fn analyze_legacy_bridge(
-    function: &MirFunction,
-    cancel: &CancellationToken,
-) -> Result<FunctionAnalysis, MirVerificationError> {
-    let context = Context {
-        function: Some(function.id),
-        block: None,
-        instruction: None,
-        span: Some(function.debug.source_span),
-        cancel,
-    };
-    let mut budget = Budget::default();
-    verify_frame(function, context)?;
-    verify_body(function, None, context, &mut budget)?;
-    derive_analysis(function, context, &mut budget)
 }
 
 /// Program verification shares this budget across every retained module seal.
@@ -489,7 +464,7 @@ fn verify_function(
     }
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
-    let tuple_fields = verify_body(function, Some(module), context, budget)?;
+    let tuple_fields = verify_body(function, module, context, budget)?;
     let mut analysis = derive_analysis(function, context, budget)?;
     for (block, point, field) in tuple_fields {
         context.check_cancel()?;
@@ -579,13 +554,11 @@ fn verify_frame(function: &MirFunction, context: Context<'_>) -> Result<(), MirV
 
 fn verify_body(
     function: &MirFunction,
-    module: Option<&MirModule>,
+    module: &MirModule,
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<TupleFields, MirVerificationError> {
-    let mut definitions = module
-        .map(|_| Definitions::new(function, context, budget))
-        .transpose()?;
+    let mut definitions = Definitions::new(function, context, budget)?;
     let mut effects = EffectSet::default();
     let mut count = 0usize;
     for (index, block) in function.blocks.iter().enumerate() {
@@ -622,10 +595,9 @@ fn verify_body(
                     .or(block.terminator_span),
                 ..context
             };
-            let definitions = definitions
-                .as_mut()
-                .filter(|_| index != function.entry.index())
-                .ok_or_else(|| context.error(MirVerificationErrorKind::InvalidBlockParameters))?;
+            if index == function.entry.index() {
+                return Err(context.error(MirVerificationErrorKind::InvalidBlockParameters));
+            }
             definitions.parameters(function, &block.parameters, context, budget)?;
         }
         for (index, instruction) in block.instructions.iter().enumerate() {
@@ -642,44 +614,28 @@ fn verify_body(
             let output = instruction.output();
             if let Some(dst) = output {
                 context.value(function, dst)?;
-                if let Some(definitions) = &mut definitions {
-                    definitions.instruction(function, instruction, dst, context, budget)?;
-                }
+                definitions.instruction(function, instruction, dst, context, budget)?;
             }
-            if let Some(module) = module {
-                operation::verify(module, function, instruction, context)?;
-                types::verify_instruction(function, instruction, &operands, output, context)?;
-                effects = effects.union(instruction.effects());
-            } else if let Instruction::LoadLocal { local, dst: value }
-            | Instruction::StoreLocal { local, src: value } = instruction
-            {
-                context.expect(value.ty, context.local(function, *local)?, "local slot")?;
-            }
+            operation::verify(module, function, instruction, context)?;
+            types::verify_instruction(function, instruction, &operands, output, context)?;
+            effects = effects.union(instruction.effects());
         }
         let context = Context {
             span: block.terminator_span,
             ..context
         };
-        if module.is_none() && block.edge_arguments.iter().any(|args| !args.is_empty()) {
-            return Err(context.error(MirVerificationErrorKind::InvalidBlockParameters));
-        }
         ssa::verify_edges(function, terminator, &block.edge_arguments, context, budget)?;
         verify_terminator(function, terminator, context)?;
-        if module.is_some()
-            && let Some(value) = terminator.input()
-        {
+        if let Some(value) = terminator.input() {
             types::value(function, value, context)?;
             types::verify_terminator(function, terminator, value, context)?;
         }
         effects = effects.union(terminator.effects());
     }
-    if module.is_some() && function.effects.union(effects) != function.effects {
+    if function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));
     }
-    definitions.map_or_else(
-        || Ok(Vec::new()),
-        |definitions| definitions.verify_tuple_reads(function, context, budget),
-    )
+    definitions.verify_tuple_reads(function, context, budget)
 }
 
 fn verify_terminator(

@@ -5,7 +5,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact,
     program::CompactModule,
     verify::{VerifiedCompactProgram, VerifyError},

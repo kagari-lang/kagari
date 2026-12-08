@@ -1,6 +1,4 @@
 use kagari_base::identity::ModuleIdentity;
-use kagari_runtime::native::catalog::{DeclarationCatalog, source::CheckedSourceModule};
-use kagari_sema::{compile_input::provider::project_provider_modules, db::ProjectView};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -38,23 +36,4 @@ pub(crate) fn with_dependency(
     )
     .unwrap();
     source.with_packages(packages)
-}
-
-pub(crate) fn catalog(
-    signatures: &ProjectView,
-    files: impl IntoIterator<Item = FileId>,
-) -> DeclarationCatalog {
-    let cancel = Default::default();
-    let providers = project_provider_modules(signatures, files, &cancel).unwrap();
-    DeclarationCatalog::from_checked_source(
-        providers.into_iter().map(|provider| CheckedSourceModule {
-            identity: provider.identity,
-            types: provider.types,
-            traits: provider.traits,
-            implementations: provider.implementations,
-            native_signatures: provider.native_signatures,
-        }),
-        &cancel,
-    )
-    .unwrap()
 }

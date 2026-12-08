@@ -1,247 +1,166 @@
-//! Actual Native scopes keep one state value and retire per-step scratch.
-use crate::authored_fixture as authored;
-use crate::{bytecode_fixture::load_bytecode, internal_calls::string_catalog};
-use kagari_runtime::{
-    Runtime,
-    context::ExecutionContext,
-    error::{RuntimeError, RuntimeErrorKind},
-    frame::{ExecutionStack, cursor::kernel::RegionExit, driver::ReturnAction},
-    native::{
-        binding::{Codec, NativeBinding, NativeResult},
-        builder::ModuleBuilder,
-        conversion::context::ConversionContext,
-        declarations::FunctionDecl,
-        scalar::NativeScalar,
-        types::Type,
-    },
-    value::carriers::RootedValue,
-};
-use kagari_types::scalar::BuiltinType;
-use std::{
-    ops::ControlFlow,
-    panic::{AssertUnwindSafe, catch_unwind},
-    thread,
-};
+//! Native temporaries retire under pressure while queued calls retain their String input.
+use std::slice;
 
-#[test]
-fn native_scratch_replaces_managed_state_and_retires_on_all_exits() {
-    let cancelled = ExecutionContext::default();
-    let cancellation = cancelled.cancellation.clone();
-    let mut builder = ModuleBuilder::new("example::scratch", &string_catalog()).unwrap();
-    let string = Type::scalar(BuiltinType::String);
-    let reduce = builder
-        .define_function(
-            FunctionDecl::new("reduce")
-                .parameter("value", string.clone())
-                .parameter("count", Type::u64())
-                .returns(string),
-        )
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+    native::NativeStorageLayout,
+};
+use kagari_runtime::{
+    compact::{
+        DriveStatus, HostPackage, Limits, ManagedType, NativeCtx, NativeFault, NativeFn, NativeRef,
+        NativeTarget, Program, StringRoot,
+    },
+    error::RuntimeErrorKind,
+    native_data,
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::authored_fixture::{compile, function, native_decl};
+
+native_data! { struct Scratch { state: [u64; 96] } }
+
+impl ManagedType for Scratch {
+    const TARGET: NativeTarget = NativeTarget::new("example", &["scratch"], "Scratch");
+}
+
+struct Reduce;
+
+impl NativeFn for Reduce {
+    type Args = (&'static str, u64);
+    type Output = String;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (input, count): (NativeRef<'call, str>, u64),
+    ) -> Result<String, NativeFault> {
+        let mut result = cx.string(&input)?.to_owned();
+        for round in 0..count.max(1) {
+            drop(cx.alloc_payload(Scratch { state: [round; 96] })?);
+            drop(cx.alloc_payload(Scratch {
+                state: [round + 1; 96],
+            })?);
+            if count == 0 {
+                return Err(NativeFault::Failed("deliberate scratch trap"));
+            }
+            result.push('x');
+            if count == 64 && round == 2 {
+                cx.cancel().cancel();
+                return Ok(result);
+            }
+        }
+        assert_eq!(cx.string(&input)?, "a");
+        Ok(result)
+    }
+}
+
+fn program(cancel: &CancellationToken) -> Program {
+    let identity = ModuleIdentity::new("example", ["scratch"]).unwrap();
+    let owner = DefinitionId::root(identity.clone()).unwrap();
+    let reduce = function(&owner, "reduce");
+    let storage = owner
+        .child(DefinitionKind::NativeType, "Scratch", 0)
         .unwrap();
-    builder
-        .bind(
-            reduce,
-            NativeBinding::scoped(vec![Codec::Value; 2], Codec::Value, move |cx| {
-                let initial = cx.argument(0)?;
-                let count = u64::decode(cx.argument(1)?)?;
-                assert!(count > 0);
-                let element = cx.argument_type_argument(0)?;
-                let array = cx.allocate_array(element, &[initial])?;
-                assert_eq!(cx.array_len(&array)?, 1);
-                assert!(cx.array_element(&array, u128::MAX)?.is_none());
-                let child = cx
-                    .array_element(&array, 0usize)?
-                    .expect("present array child");
-                assert!(cx.read_strings(&[initial, child], |[left, right]| left == right)?);
-                let error: NativeResult<()> = cx.with_temporaries(|temporary| {
-                    temporary.allocate_string("failed temporary".into())?;
-                    Err(RuntimeError::host_call_failure("deliberate scope failure"))
-                });
-                assert_eq!(error.unwrap_err().kind(), RuntimeErrorKind::HostCallFailure);
-                assert!(cx.collect_garbage()?.retired_owners >= 1);
-                let unwind = catch_unwind(AssertUnwindSafe(|| {
-                    cx.with_temporaries::<()>(|temporary| {
-                        temporary.allocate_string("unwound temporary".into())?;
-                        panic!("deliberate scope unwind");
-                    })
-                }));
-                assert!(unwind.is_err());
-                assert!(cx.collect_garbage()?.retired_owners >= 1);
-                let absent = cx.with_optional_value_temporaries(|temporary| {
-                    temporary.allocate_string("discarded temporary".into())?;
-                    Ok(None)
-                })?;
-                assert!(absent.is_none());
-                assert!(cx.collect_garbage()?.retired_owners >= 1);
-                let mut round = 0;
-                let result = cx.with_value_loop(&initial, |temporary, value| {
-                    let collected = temporary.collect_garbage()?;
-                    if round != 0 {
-                        // Both discarded payloads from the preceding step must be dead.
-                        // Keeping every callback result until Native return fails here.
-                        assert!(collected.retired_owners >= 2);
-                    }
-                    let next = temporary.read_strings(&[value, value], |[left, right]| {
-                        assert_eq!(left, right);
-                        format!("{left}x")
-                    })?;
-                    temporary.allocate_string("first discarded payload".into())?;
-                    temporary.allocate_string("second discarded payload".into())?;
-                    let next = temporary.allocate_string(next)?;
-                    round += 1;
-                    if count == 64 && round == 3 {
-                        cancellation.cancel();
-                    }
-                    Ok(if round == count {
-                        ControlFlow::Break(next)
-                    } else {
-                        ControlFlow::Continue(next)
-                    })
-                })?;
-                cx.collect_garbage()?;
-                assert_eq!(cx.read_strings(&[initial], |[text]| text.to_owned())?, "a");
-                // Staging through a short lend updates the original pending cell. Its
-                // owner must survive that lend's retirement and later collection.
-                cx.with_temporaries(|temporary| temporary.set_result(result))?;
-                cx.collect_garbage()?;
-                Ok(())
-            }),
-        )
-        .unwrap();
-    let provider = builder.finish().unwrap();
-    let bytecode = authored::compile(
+    let string = Ty::builtin(BuiltinType::String);
+    let provider = ExecutableModule {
+        identity,
+        native_declarations: vec![native_decl(
+            reduce.clone(),
+            [
+                ("value", string.clone()),
+                ("count", Ty::builtin(BuiltinType::U64)),
+            ],
+            string,
+        )],
+        native_storage: vec![TypeDeclaration {
+            declaration: storage.clone(),
+            definition: TypeDef {
+                name: "Scratch".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let product = compile(
         "native_scope.kgr",
         include_str!("fixtures/native_scope.kgr"),
-        &[(&provider, include_str!("fixtures/providers/scratch.kgr"))],
-    )
-    .into_unverified();
-    let mut runtime = Runtime::default();
+        &provider,
+        include_str!("fixtures/providers/scratch.kgr"),
+        cancel,
+    );
+    let engine = HostPackage::install(slice::from_ref(&provider), cancel, |package| {
+        package.bind_native_storage::<Scratch>(&storage)?;
+        package.bind_native::<Reduce>(&reduce)
+    })
+    .unwrap()
+    .0;
+    engine.link(product, cancel).unwrap()
+}
 
-    provider.install(&mut runtime).unwrap();
-    let program = load_bytecode(&mut runtime, "native-scope", bytecode.clone()).unwrap();
-    let function = runtime
-        .bind_function::<(String, u64), String>(&program.root(), "run")
+#[test]
+fn native_scratch_retires_on_completion_trap_and_cancellation() {
+    let cancel = CancellationToken::default();
+    let program = program(&cancel);
+    let run = program
+        .bind::<(StringRoot, u64), StringRoot>("run")
         .unwrap();
-    runtime.collect_garbage().unwrap();
-    let baseline = runtime.gc_stats();
-    // The public frame entry accepts source-bound views from Rust. A valid view
-    // supplied by a different Runtime must reject without poisoning this one.
-    let mut foreign = Runtime::default();
-
-    provider.install(&mut foreign).unwrap();
-    let foreign_program = load_bytecode(&mut foreign, "foreign-source", bytecode).unwrap();
-    let foreign_owner = foreign.select_program(&foreign_program).unwrap();
-    let mut source = ConversionContext::new(&mut foreign, &foreign_owner).unwrap();
-    let string = source.type_for::<String>().unwrap();
-    let foreign_view = source.encode_value(&string, "foreign".to_owned()).unwrap();
-    let owner = runtime.select_program(&program).unwrap();
-    let entry = owner
-        .bytecode
-        .functions
-        .iter()
-        .find(|body| body.name == "run")
-        .unwrap()
-        .id;
-    let mut activation = runtime.enter_execution_stack(&owner).unwrap();
-    activation
-        .with(|runtime, stack| {
-            let arguments = [foreign_view, 1u64.encode()];
-            let error = stack
-                .push(runtime, owner.slot(), entry, &arguments, None)
-                .unwrap_err();
-            assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
-            assert!(stack.is_empty(runtime)?);
-            assert!(!runtime.is_quarantined());
-            assert_eq!(runtime.resources().counters().current_call_depth, 0);
-            Ok(())
-        })
+    let queued = program
+        .bind_async::<(StringRoot, u64), StringRoot>("run_queued")
         .unwrap();
-    drop(activation);
-    // Two actual owned roots share the incoming string after its Host lease
-    // retires. Parking one and retiring the other must keep the survivor intact.
-    let arguments = {
-        let mut source = ConversionContext::new(&mut runtime, &owner).unwrap();
-        let string = source.type_for::<String>().unwrap();
-        let value = source.encode_value(&string, "a".to_owned()).unwrap();
-        [source.retain(&value).unwrap(), RootedValue::from(1u64)]
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 8 * 1024,
+        ..Limits::default()
+    });
+    let mut foreign = program.runtime(Limits::default());
+    let foreign_input = foreign.root_string("a", &cancel).unwrap();
+    let Err(error) = actor.call(run, (&foreign_input, 1), &cancel) else {
+        panic!("foreign input entered the Native callback");
     };
-    let first = runtime
-        .start_owned_execution(&owner, entry, &arguments, Default::default())
-        .unwrap();
-    let second = runtime
-        .start_owned_execution(&owner, entry, &arguments, Default::default())
-        .unwrap();
-    drop(arguments);
-    for execution in [&first, &second] {
-        let mut active = Some(runtime.resume_owned_execution(execution).unwrap());
-        assert!(ExecutionStack::try_park_ready(&mut active).unwrap());
-        assert!(active.is_none());
-        assert!(execution.is_ready());
-    }
-    runtime.collect_garbage().unwrap();
-    assert_eq!(
-        runtime.gc_stats().root_registrations,
-        baseline.root_registrations
+    assert!(
+        error.to_string().contains("root owned by this heap"),
+        "{error}"
     );
-    assert_eq!(runtime.drain_retired_executions().unwrap(), 0);
-    thread::spawn(move || drop(first)).join().unwrap();
-    assert_eq!(runtime.drain_retired_executions().unwrap(), 1);
-    assert_eq!(runtime.drain_retired_executions().unwrap(), 0);
-    runtime.collect_garbage().unwrap();
-    assert!(second.is_ready());
-    let mut active = runtime.resume_owned_execution(&second).unwrap();
-    let output = active
-        .with(|runtime, stack| {
-            assert!(matches!(
-                stack
-                    .execute_region(runtime, &mut None, |_, _, _, _, _| unreachable!())
-                    .unwrap(),
-                RegionExit::Safepoint
-            ));
-            let RegionExit::Return(value) = stack
-                .execute_region(runtime, &mut None, |_, _, _, _, _| unreachable!())
-                .unwrap()
-            else {
-                panic!("the resumed scratch caller must return its string");
-            };
-            let ReturnAction::Complete(value) = stack.finish_return(runtime, value)? else {
-                panic!("the owned caller is the root frame");
-            };
-            stack.retain_result(runtime, value)
-        })
-        .unwrap();
-    drop(active);
-    runtime.finish_owned_execution(&second).unwrap();
-    assert_eq!(
-        ConversionContext::new(&mut runtime, &owner)
-            .unwrap()
-            .decode::<String>(&output)
-            .unwrap(),
-        "ax"
-    );
-    drop(output);
-    runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, baseline.objects);
-    assert_eq!(
-        runtime.gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-    for count in [1, 32, 64, 1] {
-        if count == 64 {
-            let error = runtime
-                .call_with_context(&function, ("a".into(), count), &cancelled)
-                .unwrap_err();
-            assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
-        } else {
-            assert_eq!(
-                runtime.call(&function, ("a".into(), count)).unwrap(),
-                format!("a{}", "x".repeat(count as usize))
-            );
-        }
-        runtime.collect_garbage().unwrap();
-        let current = runtime.gc_stats();
-        assert_eq!(current.objects, baseline.objects);
-        assert_eq!(current.root_registrations, baseline.root_registrations);
-        assert_eq!(runtime.resources().counters().current_call_depth, 0);
-        assert!(runtime.execution_id().is_none());
+
+    let input = actor.root_string("a", &cancel).unwrap();
+    let cancelled = actor.submit(queued, (&input, 64), &cancel).unwrap();
+    let surviving = actor.submit(queued, (&input, 1), &cancel).unwrap();
+    drop(input);
+    cancelled.cancel();
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    let cancelled = cancelled.outcome().unwrap();
+    let Err(error) = cancelled.result() else {
+        panic!("cancelled task produced a String");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    let surviving = surviving.outcome().unwrap().result().unwrap();
+    assert_eq!(actor.string(&surviving).unwrap(), "ax");
+    drop(surviving);
+
+    let input = actor.root_string("a", &cancel).unwrap();
+    let Err(trapped) = actor.call(run, (&input, 0), &cancel) else {
+        panic!("Native trap produced a String");
+    };
+    assert_eq!(trapped.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(trapped.to_string().contains("deliberate scratch trap"));
+    let in_native = CancellationToken::default();
+    let Err(error) = actor.call(run, (&input, 64), &in_native) else {
+        panic!("Native return overrode its cancellation");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    assert_eq!(actor.string(&input).unwrap(), "a");
+    for count in [1, 32, 1] {
+        let result = actor.call(run, (&input, count), &cancel).unwrap();
+        assert_eq!(
+            actor.string(&result).unwrap(),
+            format!("a{}", "x".repeat(count as usize))
+        );
     }
 }

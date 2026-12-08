@@ -1,6 +1,6 @@
 use crate::bytecode::compact_emit::assembly::Assembly;
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::Origin,
     word::{Opcode, Operands, decode_at},
 };
@@ -35,13 +35,11 @@ mod source {
     };
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        compact::{
-            program::{CompactFunction, Origin, SlotType},
-            verify::{VerifiedCompactProgram, VerifyError},
-            wire,
-            word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
-        },
-        instruction::ConstantOperand,
+        program::ConstantOperand,
+        program::{CompactFunction, Origin, SlotType},
+        verify::{VerifiedCompactProgram, VerifyError},
+        wire,
+        word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
     };
     use kagari_exec::{
         abi::representation::builtin_representation, ids::FunctionRef, operations::BinaryOp,

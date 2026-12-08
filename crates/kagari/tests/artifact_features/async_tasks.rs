@@ -20,7 +20,7 @@ use std::{
 #[cfg(feature = "source")]
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 #[cfg(feature = "source")]
 use kagari_runtime::compact::CompactProviders;
 use kagari_runtime::compact::DriveStatus;

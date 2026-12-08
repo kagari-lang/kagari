@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact, program::CompactProgram, verify::VerifiedCompactProgram,
 };
 use kagari_compiler::{

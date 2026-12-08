@@ -2,7 +2,7 @@
 //! Run release binaries on a quiet host when collecting timing samples.
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::{Engine, Program, Runtime};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;

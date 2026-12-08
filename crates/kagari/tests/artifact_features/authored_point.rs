@@ -1,7 +1,7 @@
 //! Standalone consumer: a stripped Compact artifact is the only program input.
 use kagari::engine::core_engine;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use std::{env, fs};
 
 #[test]

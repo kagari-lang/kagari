@@ -14,7 +14,7 @@ use kagari::{
     program::native::{CompactJitError, link_entry},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_runtime::compact::{Engine, Runtime};
 use kagari_source::source::SourceFile;

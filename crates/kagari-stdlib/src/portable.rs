@@ -1,24 +1,14 @@
 //! Source-free installation of the optional standard providers.
 use crate::{io::OutputBindings, namespaces, source};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::{CompactArtifact, provider};
+use kagari_bytecode::artifact::{CompactArtifact, provider};
 use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_exec::declarations::executable::ExecutableModule;
-#[cfg(test)]
-use kagari_runtime::native::{
-    bundled::installation::OptionalImage, installation::NativeInstallation,
-};
 use kagari_runtime::{
-    error::{
-        RuntimeError,
-        reason::{CancellationReason, ErrorReason},
-    },
-    native::{
-        binding::NativeResult,
-        bundled::{
-            CompactProviders,
-            installation::compact::{self, StandardImage},
-        },
+    error::RuntimeError,
+    native::bundled::{
+        CompactProviders, NativeResult,
+        installation::compact::{self, StandardImage},
     },
 };
 use std::sync::LazyLock;
@@ -52,13 +42,7 @@ pub fn evidence(cancel: &CancellationToken) -> NativeResult<&'static [Executable
         provider::project(verified, owners, &cancel)
             .map_err(|error| RuntimeError::module_validation(error.to_string()))
     });
-    let check_cancel = || {
-        cancel.check().map_err(|_| {
-            RuntimeError::new(ErrorReason::Cancelled(
-                CancellationReason::DeclarationCorrespondenceCancelled,
-            ))
-        })
-    };
+    let check_cancel = || cancel.check().map_err(|_| RuntimeError::cancelled());
     check_cancel()?;
     let evidence = EVIDENCE.as_ref().map_err(Clone::clone)?;
     check_cancel()?;
@@ -72,20 +56,6 @@ pub fn installation(
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
     compact_installation(CORE_PAIR, PAIR, output, cancel)
-}
-
-#[cfg(test)]
-pub(crate) fn legacy_installation(
-    output: Option<OutputBindings>,
-    cancel: &CancellationToken,
-) -> NativeResult<NativeInstallation> {
-    let mut image = OptionalImage::load(IMAGE, BINDING_MAP, cancel)?;
-    let owner = namespaces::module("std", "io").expect("bundled I/O owner");
-    if output.is_none() {
-        image.omit(&owner);
-    }
-    let adapters = source::bindings().chain(output.map(|entries| (owner, Vec::from(entries))));
-    image.install(adapters, cancel)
 }
 
 /// Install independently supplied provider pairs for image generation tests.

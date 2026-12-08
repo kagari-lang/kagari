@@ -1,23 +1,23 @@
 use super::*;
-use crate::tests::common::{compilation, source_free_bytecode};
-use crate::tests::standard::capture;
 use crate::{
-    bytecode::lower_program_to_bytecode,
     source::{
         lower::{
             ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, optimize_module,
         },
         program::lower_program_with_demands,
     },
+    tests::{
+        common::{compilation, program_ok, source_free_compact},
+        standard::capture,
+    },
 };
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    artifact::{ArtifactCompatibility, KbcArtifact},
-    program::{verified::VerifiedBytecodeProgram, verify_program as verify_bytecode_program},
-    verifier::BytecodeVerificationError,
-};
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{
-    exec_types::{ClosureKind, GeneratedEntry, named::correspondence::DeclarationCorrespondence},
+    exec_types::{
+        ClosureKind, GeneratedEntry,
+        named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
+    },
     updates::{
         BodyClassification, CallRequirement, UpdateEvidence,
         correspondence::import_verified_evidence,
@@ -170,42 +170,53 @@ fn lexical_program(text: &str) -> VerifiedMirProgram {
         .check_program(root, &Default::default())
         .unwrap();
 
-    crate::source::program::lower_program_with_demands(
-        &compilation(&checked),
-        &Default::default(),
-        None,
-    )
-    .unwrap()
+    lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap()
 }
 
-fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
+fn initializer_program(text: &str) -> VerifiedCompactProgram {
     let mir = lexical_program(text);
     // The loaded artifact carries both the preserved MIR recipes and the
     // independently checked bytecode recipes used for update comparison.
-    source_free_bytecode(&mir, &Default::default())
+    source_free_compact(&mir, &Default::default())
+}
+
+fn compare_compact_initializers(
+    previous: &VerifiedCompactProgram,
+    candidate: &VerifiedCompactProgram,
+) -> Result<(), UpdateError> {
+    compare_static_programs([previous, candidate].map(|program| {
+        let program = program.program();
+        let inventory = program
+            .modules
+            .iter()
+            .flat_map(|module| module.contract.named_declarations.iter().cloned())
+            .collect();
+        (&program.update_evidence, inventory)
+    }))
+}
+
+fn compare_mir_initializers(
+    previous: &VerifiedMirProgram,
+    candidate: &VerifiedMirProgram,
+) -> Result<(), UpdateError> {
+    compare_static_programs([previous, candidate].map(|program| {
+        let inventory = program
+            .modules()
+            .iter()
+            .flat_map(|module| module.abi.named_declarations.iter().cloned())
+            .collect();
+        (program.update_evidence(), inventory)
+    }))
 }
 
 fn compare_static_programs(
-    previous: &VerifiedBytecodeProgram,
-    candidate: &VerifiedBytecodeProgram,
+    [previous, candidate]: [(&UpdateEvidence, Vec<NamedDeclaration>); 2],
 ) -> Result<(), UpdateError> {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let mut correspondence = DeclarationCorrespondence::new();
-    let mut import = |program: &VerifiedBytecodeProgram| {
-        let inventory = program
-            .program()
-            .modules
-            .iter()
-            .flat_map(|module| module.named_declarations.iter().cloned())
-            .collect::<Vec<_>>();
-        import_verified_evidence(
-            &mut correspondence,
-            &program.program().update_evidence,
-            &inventory,
-            &mut budget,
-        )
-        .unwrap()
+    let mut import = |(evidence, inventory): (_, Vec<_>)| {
+        import_verified_evidence(&mut correspondence, evidence, &inventory, &mut budget).unwrap()
     };
     let old = import(previous);
     let new = import(candidate);
@@ -238,11 +249,11 @@ static val ASYNC: fn() -> Future<i32> = async || { (async { helper() }).await };
         ),
     ] {
         let candidate = initializer_program(&candidate);
-        assert_eq!(compare_static_programs(&previous, &candidate), Ok(()));
+        assert_eq!(compare_compact_initializers(&previous, &candidate), Ok(()));
     }
     let changed = initializer_program(&source.replace("(|| helper())", "(|| helper() + 0)"));
     assert!(matches!(
-        compare_static_programs(&previous, &changed),
+        compare_compact_initializers(&previous, &changed),
         Err(UpdateError::InitializerChange { .. })
     ));
 }
@@ -263,7 +274,7 @@ static val SIBLINGS: fn(i32) -> i32 = {
     |value: i32| first(value) + second(value)
 };
 "#;
-    let previous = initializer_program(source);
+    let previous = lexical_program(source);
     for candidate in [
         format!("/* preceding trivia */{source}"),
         source.replace("self.value + args[0]", "self.value + args[0] + 1"),
@@ -271,12 +282,12 @@ static val SIBLINGS: fn(i32) -> i32 = {
             .replace("(Number", "( /* π adapter trivia */ Number")
             .replace("value: 3", "value: /* local trivia */ 3"),
     ] {
-        let candidate = initializer_program(&candidate);
-        assert_eq!(compare_static_programs(&previous, &candidate), Ok(()));
+        let candidate = lexical_program(&candidate);
+        assert_eq!(compare_mir_initializers(&previous, &candidate), Ok(()));
     }
-    let changed = initializer_program(&source.replace("value: 3", "value: 4"));
+    let changed = lexical_program(&source.replace("value: 3", "value: 4"));
     assert!(matches!(
-        compare_static_programs(&previous, &changed),
+        compare_mir_initializers(&previous, &changed),
         Err(UpdateError::InitializerChange { .. })
     ));
 }
@@ -465,31 +476,11 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
         assert_eq!(&function.instance, identity);
         assert_eq!(function.debug.source_span, span);
     }
-
-    let bytecode = lower_program_to_bytecode(&mir, &cancel).unwrap();
-    let mut forged_bytecode = bytecode.to_unverified();
-    swap_parent(&mut forged_bytecode.update_evidence);
-    assert_eq!(
-        verify_bytecode_program(&forged_bytecode, &cancel),
-        Err(BytecodeVerificationError::UpdateEvidence(
-            UpdateError::InvalidEvidence
-        ))
-    );
-    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
-    let kbc_bytes = artifact.to_bytes().unwrap();
-    let loaded = KbcArtifact::from_bytes(&kbc_bytes)
-        .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
-        .unwrap();
-    assert_eq!(
-        adapters(&loaded.bytecode().program().update_evidence),
-        expected
-    );
 }
 
 #[test]
 fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodies() {
-    let checked = crate::tests::common::program_ok(include_str!(
+    let checked = program_ok(include_str!(
         "../../../../tests/fixtures/updates/body-classification.kgr"
     ));
     let input = compilation(&checked);
@@ -616,16 +607,8 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     let cancel = &options.cancel;
     let mir = lower_program_with_demands(&input, &options, None).unwrap();
 
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), cancel).unwrap();
-    let loaded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
-        .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), cancel)
-        .unwrap();
-    for evidence in [
-        mir.update_evidence(),
-        &loaded.bytecode().program().update_evidence,
-    ] {
+    let loaded = source_free_compact(&mir, cancel);
+    for evidence in [mir.update_evidence(), &loaded.program().update_evidence] {
         for pair in chain.windows(2) {
             let creator = evidence
                 .bodies

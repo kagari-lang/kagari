@@ -4,7 +4,7 @@ use super::{
 };
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::word::Opcode;
+use kagari_bytecode::word::Opcode;
 use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},

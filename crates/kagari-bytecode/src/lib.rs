@@ -1,13 +1,15 @@
-mod access;
+//! Compact bytecode words, verified executable records and the portable artifact codec.
+//!
+//! Decoding word streams and wire records does not grant execution authority.
+//! Only independent verification seals a complete executable contract.
 
 pub mod artifact;
-pub mod availability;
-pub mod compact;
+mod catalog;
 pub mod disassembly;
-pub mod instruction;
-pub mod module;
+pub mod evidence;
+pub mod native;
 pub mod program;
 pub mod source_package;
-pub mod suspension;
-pub mod trait_bounds;
-pub mod verifier;
+pub mod verify;
+pub mod wire;
+pub mod word;

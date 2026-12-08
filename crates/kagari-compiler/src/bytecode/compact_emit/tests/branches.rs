@@ -11,13 +11,11 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    compact::{
-        program::{CompactProgram, Origin},
-        verify::{VerifiedCompactProgram, VerifyError},
-        wire,
-        word::{DecodedInstruction, Opcode, Operands},
-    },
-    instruction::ConstantOperand,
+    program::ConstantOperand,
+    program::{CompactProgram, Origin},
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire,
+    word::{DecodedInstruction, Opcode, Operands},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::ids::FunctionRef;

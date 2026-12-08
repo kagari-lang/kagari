@@ -1,24 +1,11 @@
 # Runtime Execution, GC Integration, and Native Call Architecture Design
 
-> **Status: Design reference** — The [active implementation plan](backend-implementation-plan.md)
-> owns phase scope and acceptance. The sketches below include future Native,
-> Host, and async work; they are not the current private kernel's API.
-
-The compact kernel separates current dispatch (`ProgramImage`), exact-epoch
-bodies and origins (`CodeLease`), and publication-only compatibility facts
-(`LineageReloadState`). Current calls use lineage-stable dispatch slots; generated
-bodies and static initializers use lease-local body indices. Actors adopt one
-committed snapshot at entry, without chasing a newer publication. Introduction
-batches carry the exact static recipes an actor needs when skipping a generation.
-The active image still inherits literal leases: an escaped string does not pin
-its old code lease, and `LoadString` stays non-allocating. These ownership rules
-supersede older whole-image retention sketches below; see the
-[pre-RE02 gate](pre-re02-remediation-plan.md#checkpoint-4-code-leases-addressing-separation-and-coherent-reload-linking-kernelcode).
-Likewise, older sketches below referencing `retained_images`, `spawn_func`,
-`RawTrace`, unrestricted `&mut Runtime` `scope_host` callbacks, or immediate
-public `scope.spawn(Future)` cutover are historical design drafts superseded by
-the authoritative `RE02` contract in
-[backend-implementation-plan.md](backend-implementation-plan.md#entry-gate-pre-re02-remediation).
+This design reference records the starting tradeoffs and primary-source research
+for the Compact migration. The [Runtime architecture](architecture/runtime.md)
+describes implemented ownership. [Remaining implementation work](implementation-roadmap.md#compact-runtime-follow-ups)
+and the speculative modular archive in §11 have separate scope. Historical
+benchmarks and implementation checkpoints are recorded in Git and the
+[performance baseline](performance-baseline.md).
 
 ## 1. Problem Statement and Root-Cause Diagnosis
 
@@ -42,7 +29,7 @@ three separate local bugs — they are symptoms of the same underlying execution
 model**:
 
 1. **Closure-scoped GC tears the VM into a multi-layer state machine.**
-   [`kagari-gc`](../crates/kagari-gc/src/object.rs) exposes `Gc<'gc, T>` handles
+   [`kagari-gc`](gc-implementation-design.md) exposes `Gc<'gc, T>` handles
    branded to a `Heap::scope(|cx| ...)` closure. Whenever any operation may
    allocate, trigger GC, or call Native/Host code, the interpreter must unwind
    out of `ScalarCursor::execute_slice` → `ExecutionCursor::execute_region` →
@@ -973,7 +960,7 @@ routing everything through one heavy activation path:
 
 ## 5. GC Architecture Design (`heap/`): Keep vs. Replace, Memory Layout, and Evolution
 
-Inspecting [`crates/kagari-gc/src/`](../crates/kagari-gc/src/heap.rs) shows a
+Inspecting [`crates/kagari-gc/src/`](gc-implementation-design.md) shows a
 sharp split between **sound underlying collector ideas** and **over-engineered
 outer abstractions**:
 
@@ -2135,46 +2122,13 @@ boundaries:
    runtime helpers serve as the shared ABI for future native backends, avoiding
    duplicate object/call models between interpreter and JIT.
 
-## 10. Staged Evolution Plan and Open Detail-Design Topics
+## 10. Implementation owners
 
-The **authoritative execution sequence, per-phase scope, slices, and acceptance
-criteria** live exclusively in
-[Backend & Runtime Implementation Plan (`RE00`–`RE04`)](backend-implementation-plan.md#1-strategic-order-target-footprint-and-non-negotiable-rules)
-(8 sequential phases: `RE00` → `MC01` → `MC02` → `MC03` → `RE01` → `RE02` →
-`RE03` → `RE04`). Do not duplicate or diverge from that schedule here:
-- **`RE01`** owns `kernel/{heap,code,vm}` (drop-free 128B-header paged GC +
-  Miri, `ProgramImage` + `retained_images`, Dual-Bank `VmScratch` + sync
-  `run_loop`, and dedicated zero-fallback new-kernel benchmarks); see the
-  [implementation evidence](backend-implementation-plan.md#re01-implementation-and-local-evidence)
-  for the current packed code, mutex-protected publication coordinator and
-  supported synchronous interface profile.
-- **`RE02`** owns `kernel/{task,host}` (`FutureObj` async suspension,
-  `drive_bounded`, `HostStore`);
-- **`RE03`** owns `kernel/native` (Three-Tier Native, `NativeObj` finalizers,
-  `ModuleLinker`, `kagari-derive`, public SDK/CLI `.kbc` v2 + JIT cutover, and
-  deferred call-rewrite publication/admission);
-- **`RE04`** owns legacy deletion (`kagari-gc`, legacy runtime, `.kbc` v1,
-  `kagari-exec` POD slimming) and final paired benchmarks.
-
-### Remaining Implementation-Level Details (Deferred to Per-Stage Specs)
-
-All core runtime data structures and execution/GC/Native/async models are now
-fixed in §3–§7. Only low-level encoding and secondary feature details remain to
-be specified when activating `RE01`–`RE04`:
-
-1. **Exact opcode numbering & `Op::Wide` bit encoding:** Concrete byte
-   assignment for the ~108 `CompactOp(u32)` instructions defined in §4 Pillar 2
-   and `Op::Wide` escape decoding rules.
-2. **GC `unsafe` kernel invariants & Miri suite:** Exact pointer provenance
-   contracts inside `kagari-runtime::heap` and deterministic GC stress tests.
-3. **Debugger single-step hooks:** Exact breakpoint/inspection protocol toggled
-   via `DEBUG_STEP` in `safepoint_flag` without slowing non-debug execution.
-4. **Advanced Native bindings:** Closure arguments (`fn(T) -> U`),
-   `#[derive(KagariEnum)]`, unified `#[kagari::export]` declaration+linker
-   proc-macro sugar, and optional sandbox step/memory budgets.
-5. **JIT ABI alignment:** Sharing `ObjHeader`, `StructLayout`, `VTable`,
-   `safepoint_flag`, and Tier-0/1/2 runtime helpers with Cranelift/LLVM
-   ([native expansion gates](review.md#native-expansion-gates)).
+The phase checkpoint history lives with the implementation commits. Current
+runtime, verifier, provider registration and typed execution contracts are
+maintained in [Runtime architecture](architecture/runtime.md) and the
+[execution specification](spec/execution.md). Deferred feature ownership is in
+the [roadmap](implementation-roadmap.md#compact-runtime-follow-ups).
 
 ## 11. Post-RE04 Follow-Up: Modular `.kbc` Archive and Delta Reload
 

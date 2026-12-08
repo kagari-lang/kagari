@@ -1,7 +1,4 @@
-use crate::abi::{
-    native_call::NATIVE_HELPER_SIGNATURES,
-    version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-};
+use crate::abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -82,40 +79,3 @@ pub struct ExecutableTrap {
 /// possibly on a different thread from compilation. Published code is immutable;
 /// sharing an owner grants no permission to enter a runtime concurrently.
 pub trait NativeCodeOwner: fmt::Debug + Send + Sync {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeType {
-    Pointer,
-    I32,
-    I64,
-}
-
-/// Portable requirement; actual process bindings live in NativeHelperTable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeHelperDeclaration {
-    pub symbol: String,
-    pub parameters: Vec<NativeType>,
-    pub results: Vec<NativeType>,
-}
-
-/// Explicit physical requirements consumed by either compilation mode.
-#[derive(Debug, Clone, Default)]
-pub struct NativeLinkDescription {
-    pub helpers: Vec<NativeHelperDeclaration>,
-}
-
-impl NativeLinkDescription {
-    /// The scalar invocation ABI's complete helper requirements.
-    pub fn scalar() -> Self {
-        Self {
-            helpers: NATIVE_HELPER_SIGNATURES
-                .iter()
-                .map(|signature| NativeHelperDeclaration {
-                    symbol: signature.symbol.into(),
-                    parameters: signature.parameters.to_vec(),
-                    results: signature.results.to_vec(),
-                })
-                .collect(),
-        }
-    }
-}

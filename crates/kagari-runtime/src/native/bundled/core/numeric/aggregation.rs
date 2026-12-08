@@ -1,48 +1,26 @@
-//! Numeric reductions use checked iterator calls and source-width arithmetic.
+//! Resolve ordered callable requirements for checked numeric reductions.
+use std::collections::BTreeMap;
+
 use crate::{
     error::RuntimeError,
-    native::{
-        assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
-        context::NativeCall,
-    },
-    numeric,
-    value::view::ValueView,
+    native::bundled::{NativeResult, RequirementCatalog, core::identity},
 };
-use crate::{
-    native::bundled::core::enumerations::value::{self as enums, Entry, EnumSymbols},
-    native::bundled::core::identity,
-};
-use kagari_bytecode::instruction::BinaryOp;
 use kagari_types::{
     declaration::FnSignatureCore,
-    integer::IntegerOp,
     language::operation::NativeCallableRequirement,
-    scalar::BuiltinType,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty},
 };
-
-use kagari_exec::numeric_exec::NumericOperation;
-use std::{collections::BTreeMap, slice};
-
-pub(super) const OPERATIONS: [(&str, &str, Entry, bool); 2] = [
-    ("Sum", "sum", sum, false),
-    ("Product", "product", product, true),
-];
-
-pub(super) fn pending(callback: Entry) -> PendingBinding {
-    enums::pending(1, &[enums::OPTION], callback)
-}
 
 pub(super) fn requirements(
     function: &FnSignatureCore,
-    catalog: &DeclarationCatalog,
+    catalog: &RequirementCatalog,
 ) -> NativeResult<Vec<NativeCallableRequirement>> {
     let [source] = function.params.as_slice() else {
         return Err(invalid());
     };
     let item = &function.return_type;
-    let iterable = catalog.checked_trait_reference(&identity::trait_id("Iterable"))?;
-    let iterator = catalog.checked_trait_reference(&identity::trait_id("Iterator"))?;
+    let iterable = catalog.trait_reference(&identity::trait_id("Iterable"))?;
+    let iterator = catalog.trait_reference(&identity::trait_id("Iterator"))?;
     let iterable_id = iterable.id();
     let iterator_id = iterator.id();
     let iterable_item = iterable.associated_type("Item")?;
@@ -85,89 +63,4 @@ pub(super) fn requirements(
 
 fn invalid() -> RuntimeError {
     RuntimeError::module_validation("foundation construction contract")
-}
-
-fn sum<'call>(symbols: &EnumSymbols, cx: &mut NativeCall<'call>) -> NativeResult<ValueView<'call>> {
-    aggregate(symbols, cx, false)
-}
-
-fn product<'call>(
-    symbols: &EnumSymbols,
-    cx: &mut NativeCall<'call>,
-) -> NativeResult<ValueView<'call>> {
-    aggregate(symbols, cx, true)
-}
-
-fn aggregate<'call>(
-    symbols: &EnumSymbols,
-    cx: &mut NativeCall<'call>,
-    product: bool,
-) -> NativeResult<ValueView<'call>> {
-    let TyKind::Builtin(kind) = cx.result_type().kind() else {
-        return Err(invalid());
-    };
-    let kind = *kind;
-
-    let identity = i32::from(product);
-    let mut result = match kind {
-        BuiltinType::I8 | BuiltinType::I16 | BuiltinType::I32 => ValueView::from(identity),
-        BuiltinType::U64 => ValueView::from(identity as u64),
-        BuiltinType::F32 => ValueView::from(identity as f32),
-        BuiltinType::F64 => ValueView::from(identity as f64),
-        _ => ValueView::from(i64::from(identity)),
-    };
-    for_each(symbols, cx, |item| {
-        result = if kind.integer_layout().is_some() {
-            numeric::fixed_integer(
-                NumericOperation {
-                    op: if product {
-                        IntegerOp::CheckedMul
-                    } else {
-                        IntegerOp::CheckedAdd
-                    },
-                    input: kind,
-                    rhs: Some(kind),
-                },
-                result,
-                Some(item),
-            )?
-        } else {
-            numeric::binary(
-                if product {
-                    BinaryOp::Mul
-                } else {
-                    BinaryOp::Add
-                },
-                result,
-                item,
-            )?
-        };
-        Ok(())
-    })?;
-    Ok(result)
-}
-
-fn for_each(
-    symbols: &EnumSymbols,
-    cx: &mut NativeCall<'_>,
-    mut visit: impl FnMut(ValueView<'_>) -> NativeResult<()>,
-) -> NativeResult<()> {
-    let source = cx.argument(0)?;
-
-    let iter = cx.selected_at(0)?;
-    let next = cx.selected_at(1)?;
-    let cursor = cx.call_values(iter, &[source])?;
-    loop {
-        let done = cx.with_temporaries(|cx| {
-            let value = cx.call_values(next, slice::from_ref(&cursor))?;
-            let Some(item) = enums::read_option(symbols, cx, &value)? else {
-                return Ok(true);
-            };
-            visit(item)?;
-            Ok(false)
-        })?;
-        if done {
-            return Ok(());
-        }
-    }
 }

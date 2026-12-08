@@ -158,7 +158,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
 fn adapter_completion_navigates_to_its_authored_next_method() {
     let text =
         "fn inspect(source: Iterator<Item = i32>) { val cursor = source.map(|x| x); cursor. }";
-    let (input, file) = authored_standard::capture("completion.kgr", text, false, &[]);
+    let (input, file) = authored_standard::capture("completion.kgr", text, false);
     let snapshot = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap();

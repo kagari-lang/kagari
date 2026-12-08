@@ -7,7 +7,7 @@ use kagari_exec::exec_types::PublicItem;
 
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::Runtime;
 use kagari_stdlib::portable;
 

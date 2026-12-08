@@ -1,7 +1,7 @@
 mod defaults;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},

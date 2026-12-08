@@ -13,7 +13,7 @@ use crate::{SOURCE_BYTES, diagnostics};
 #[cfg(feature = "source")]
 use kagari::engine::source::{SourceSession, prepare, standard};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
     verify::VerifiedCompactProgram,
 };

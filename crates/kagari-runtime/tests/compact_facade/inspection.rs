@@ -1,5 +1,5 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::word::Opcode;
+use kagari_bytecode::word::Opcode;
 use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef};
 use kagari_runtime::compact::{
     CompactProviders, DebugPoint, DriveStatus, FutureRoot, Limits, Location, ReflectionAccessError,

@@ -1,6 +1,6 @@
 //! Execution-only profiling windows and an independent opcode observation pass.
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::word::{CompactOp, Opcode};
+use kagari_bytecode::word::{CompactOp, Opcode};
 use kagari_runtime::compact::{DebugPoint, DriveStatus, Runtime};
 use mlua::{Function, HookTriggers, Lua, VmState};
 use std::{

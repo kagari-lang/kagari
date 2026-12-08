@@ -1,8 +1,7 @@
 //! Contract tests for source-free presentation vocabulary and portable names.
 
-use crate::disassembly::presentation::{DisplayContext, effects, physical, quoted};
+use crate::disassembly::presentation::{DisplayContext, quoted};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
 use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
@@ -147,7 +146,7 @@ fn containers_functions_and_ranges_keep_all_type_facts() {
 }
 
 #[test]
-fn semantic_builtins_and_physical_representations_use_separate_vocabularies() {
+fn semantic_builtins_use_their_declared_vocabulary() {
     let display = DisplayContext;
     for (builtin, expected) in [
         (BuiltinType::Never, "!"),
@@ -168,54 +167,6 @@ fn semantic_builtins_and_physical_representations_use_separate_vocabularies() {
     ] {
         assert_eq!(display.ty(&Ty::builtin(builtin)), expected);
     }
-    for (ty, expected) in [
-        (ValueType::Never, "never"),
-        (ValueType::Unit, "unit"),
-        (ValueType::Bool, "bool"),
-        (ValueType::I32, "i32"),
-        (ValueType::I64, "i64"),
-        (ValueType::U64, "u64"),
-        (ValueType::F32, "f32"),
-        (ValueType::F64, "f64"),
-        (ValueType::Str, "str"),
-        (ValueType::HeapObject, "heap_object"),
-        (ValueType::HostHandle, "host_handle"),
-        (ValueType::Generic, "generic"),
-        (ValueType::Char, "char"),
-    ] {
-        assert_eq!(physical(ty), expected);
-    }
-}
-
-#[test]
-fn recorded_effects_have_fixed_order_and_an_explicit_empty_set() {
-    assert_eq!(effects(EffectSet::default()), "[]");
-    assert_eq!(
-        effects(EffectSet {
-            reads_local: true,
-            writes_local: true,
-            reads_module: true,
-            writes_module: true,
-            reads_aggregate: true,
-            writes_aggregate: true,
-            reads_path: true,
-            writes_path: true,
-            allocates: true,
-            calls: true,
-            touches_runtime: true,
-            may_trap: true,
-            may_suspend: true,
-        }),
-        "[reads_local, writes_local, reads_module, writes_module, reads_aggregate, writes_aggregate, reads_path, writes_path, allocates, calls, touches_runtime, may_trap, may_suspend]"
-    );
-    assert_eq!(
-        effects(EffectSet {
-            writes_local: true,
-            may_suspend: true,
-            ..EffectSet::default()
-        }),
-        "[writes_local, may_suspend]"
-    );
 }
 
 #[test]

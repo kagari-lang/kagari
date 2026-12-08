@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
-diagnostics = ["kagari-runtime/execution-diagnostics"]
+diagnostics = []
 
 [dependencies]
 kagari-base.workspace = true

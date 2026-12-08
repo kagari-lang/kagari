@@ -3060,35 +3060,50 @@ activated by this record.
 
 ## GC library redesign
 
-The [implementation design](gc-implementation-design.md) and [crate guide](../crates/kagari-gc/README.md)
-own implemented typed/dynamic providers, branded access, Root/Edge/RootDriver,
-resumable mutation/scanning, metadata reclamation and incremental service.
-Runtime uses that library as its sole collector and complete execution source.
-[Measurements](performance-baseline.md#rr05-parked-root-admission-and-collector-characterization-macos-2026-11-14)
-retain actual integration/standalone results and their different denominators.
-The [benchmark guide](../crates/kagari-gc/BENCHMARKS.md#acceptance-requirements)
-owns inherited PG00 numerical mappings, exact finite recipes and paired estimation.
+The [actor heap](spec/runtime.md#gc-heap) and
+[Runtime architecture](architecture/runtime.md) own the implemented paged
+collector, tracing, Host capability and allocation boundaries. Historical GC
+measurements refer to the previous standalone collector and keep that scope.
+The current collector's allocation, pressure and page reuse measurements use
+its own workload and denominators.
 
-The remaining finite work is:
+The [collections plan](native-collections-plan.md) owns any restoration of
+concrete public collection providers and their integrated access, mutation, root
+and allocation recipes. Remaining collector characterization includes sparse
+and mixed pages, destructor tails and sustained pressure with equivalent roots.
+Any broader managed payload authoring needs explicit tracing, source protection,
+accounting and unwind evidence before becoming a safe public interface.
 
-- NC01-NC06 restores missing public collection providers and original Vec/Map/
-  graph consumers, then executes their inherited integrated construction/access/
-  mutation/collection/normal-step/memory gates. Those recipes currently fail source
-  admission; standalone or fixed-array measurements do not replace them.
-- Collector performance follow-up characterizes first-white-target barriers,
-  mixed/sparse pages and retained-high-water scanning, real destructor tails,
-  complete allocator/RSS and longer sustained service under equivalent pressure.
-  RR05's repeated-target publication regressions and allocation/collection code-
-  layout diagnosis remain in the performance owner; no unfrozen row is a gate pass.
-- Provider authoring retains unsafe GcObject/raw initialization/mutation obligations.
-  A future builder/derive or erased registration surface must prove field-complete
-  tracing, source protection, publish/repair/accounting and unwind behavior before
-  becoming safe. It must not add blanket mutable access or payload extraction.
-- Verification owns broader coverage-guided fuzzing/reduction, sanitizer and full
-  CI/platform/backend/Miri acceptance. Existing deterministic graph and scoped
-  provenance witnesses establish only their executed paths. Longer tail streams
-  need at least 10,000 events per process before acceptance percentiles.
+## Compact Runtime follow-ups
 
-R13 remains at review.md. New GC pacing policy, generations, backend deoptimization
-and enum layouts are separate scope decisions. The superseded GCR/PG migration
-ledgers are not additional integration phases; completed history stays in Git.
+The Runtime links source-free Compact v2 using independently sealed Core/Alloc
+and optional Std providers. Current contracts live in the
+[Runtime architecture](architecture/runtime.md), [execution](spec/execution.md),
+[Host interop](spec/host-interop.md) and [module activation](spec/module-activation.md).
+
+The public Compact path historically rejects implicit callable-object adaptation,
+open Native vtable applications and generic associated implementation type
+families. Independently verified MIR retains their checked distinctions where
+implemented. Explicit closures, closed typed dynamic applications and exact
+associated outputs have active Compact execution tests. Support for more generated
+roles or dynamic applications requires producer, full verifier, retained-demand,
+attachment and execution evidence together. Concrete collection restoration remains
+in its own plan.
+
+The shared `kagari-exec` crate retains production validators at distinct declaration,
+ABI, named identity, proof, and publication boundaries. Future simplification
+needs evidence of an actual duplicate owner. Broader native codegen, modular
+bytecode archive/delta reload, persistent on-disk incremental builds and optional
+Option representation changes retain separate acceptance and migration boundaries.
+
+Full workspace tests, platform/sanitizer matrices and Windows x64 AOT deployment
+remain CI acceptance. See the [measurements](performance-baseline.md) for the
+matched release workloads, explicit historical differences and local gate scope.
+
+RE03 public cutover and RE04 legacy retirement passed their local acceptance.
+Release throughput retained the RE03 behavior and comparison envelope across
+all 16 paired workloads. Both Wasm products and their Chromium/Worker harnesses
+passed locally, with source-free rejection of an actual earlier artifact also
+checked. The [Compact retirement measurements](performance-baseline.md#compact-runtime-retirement-on-macos-2026-12-09)
+retain the direct gates, five matched cumulative comparisons, old source-forms
+failure, heap/density checks and package verification measurements.

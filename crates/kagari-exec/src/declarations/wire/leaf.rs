@@ -18,9 +18,15 @@ use std::collections::BTreeMap;
 #[derive(Serialize, Deserialize)]
 pub struct NominalTyRecord {
     declaration: PortableDefinitionRef,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     arguments: Vec<WireType>,
-    #[serde(deserialize_with = "decode_limits::associated_type_map")]
+    #[serde(
+        deserialize_with = "decode_limits::associated_type_map",
+        serialize_with = "decode_limits::write_associated_type_map"
+    )]
     associated_types: BTreeMap<PortableDefinitionRef, WireType>,
 }
 

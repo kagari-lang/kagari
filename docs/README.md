@@ -78,12 +78,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   9G removes script reference wrappers without replacing them; checked direct Host access and Opaque
   loans remain. New field execution and reflection are not implied.
 
-- [Runtime architecture](architecture/runtime.md), [call walkthrough](architecture/runtime/calls.md)
-  and [reload walkthrough](architecture/runtime/reload.md): implemented exclusive
-  services, prepared Native calls, source-backed compact storage, kagari-gc,
-  VM-byte/Native-stack limits and verified scalar self-tail replacement. Selected
-  local tests/Miri and frozen call/root/memory gates pass; exhaustive CI and
-  NC-dependent collection fixtures remain at their roadmap owners.
+- [Compact Runtime architecture](architecture/runtime.md), [call walkthrough](architecture/runtime/calls.md)
+  and [publication](architecture/runtime/reload.md) describe the single linked program
+  and actor execution model. [Runtime follow-ups](implementation-roadmap.md#compact-runtime-follow-ups)
+  track remaining capability and CI work.
 
 - [Enum layouts](enum-layout-design.md): deferred pending Runtime execution and
   ownership review. EL00 baseline/models are retained; EL01-EL04 remain unstarted.
@@ -91,11 +89,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   require review before reactivation. Production storage remains unchanged and
   value structs remain separately deferred.
 
-- [GC implementation](gc-implementation-design.md) and [crate guide](../crates/kagari-gc/README.md):
-  actual standalone and Runtime provider/root/access/collection contracts.
-  [Comparative acceptance](../crates/kagari-gc/BENCHMARKS.md#acceptance-requirements)
-  retains original numerical gates and measurement rules;
-  [remaining work](implementation-roadmap.md#gc-library-redesign) has named owners.
+- [Actor heap and GC](spec/runtime.md#gc-heap) owns the current heap and traced
+  storage contract. [Collector characterization](implementation-roadmap.md#gc-library-redesign)
+  owns remaining performance work and distinguishes the historical collector.
 
 - [Async Runtime CI acceptance](implementation-roadmap.md#async-blocks-structured-concurrency-and-runtime-api):
   async blocks, structured pair composition and the typed Runtime facade are
@@ -104,11 +100,6 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   [async execution](async-execution-design.md) and [task scopes](host-task-scope-design.md).
   Complete workspace/feature/backend/platform acceptance remains pending CI.
 
-- [Runtime CI acceptance](implementation-roadmap.md#runtime-execution-model-review):
-  immutable products, detached preparation, final call bindings and exclusive
-  publication are implemented; actual-native/player lifetime and frozen sharing/
-  performance gates pass locally. Complete workspace/feature/platform matrices
-  remain CI-only. Current behavior is in the [Runtime map](architecture/runtime.md).
 - [Compilation latency follow-up](implementation-roadmap.md#fast-compilation-and-eager-startup):
   the source-preparation implementation is closed with the 500 ms compile/load
   goal explicitly unmet. Further frontend preparation work is deferred; the

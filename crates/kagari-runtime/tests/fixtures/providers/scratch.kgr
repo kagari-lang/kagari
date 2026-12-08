@@ -1,3 +1,5 @@
 use alloc::string::String;
 
 pub native fn reduce(value: String, count: u64) -> String;
+
+pub native struct Scratch;

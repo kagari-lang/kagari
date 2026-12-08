@@ -3,7 +3,7 @@ use crate::{
         admission::{AdmissionError, CheckedCompilation},
         program::lower_program_with_demands,
     },
-    tests::common::source_free_bytecode,
+    tests::common::source_free_compact,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -218,7 +218,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
     .unwrap();
     let mir = lower_program_with_demands(&admitted, &Default::default(), None).unwrap();
 
-    let decoded = source_free_bytecode(&mir, &cancel);
+    let decoded = source_free_compact(&mir, &cancel);
     let program = decoded.program();
     let caller = &program.modules[program.root.index()];
     assert_eq!(caller.host_fields, [field]);

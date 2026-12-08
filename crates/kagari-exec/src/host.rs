@@ -107,14 +107,7 @@ pub fn validate(
     cancel
         .check()
         .map_err(|_| LayoutValidationError::Cancelled)?;
-    let mut ids = BTreeSet::new();
-    external::validate(external_types, cancel)?;
-    if external_types
-        .iter()
-        .any(|ty| !ids.insert(ty.declaration.clone()))
-    {
-        return Err(LayoutValidationError::Invalid);
-    }
+    let ids = external::validate(external_types, cancel)?;
     let mut required = references(items, structures, enums, cancel)
         .map_err(|_| LayoutValidationError::Cancelled)?;
     required.extend(

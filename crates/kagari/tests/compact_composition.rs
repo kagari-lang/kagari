@@ -1,6 +1,10 @@
 #![cfg(feature = "source")]
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/language.rs"]
+mod language;
+
+#[cfg(feature = "stdlib")]
 use kagari::engine::source::standard;
 use kagari::{
     Runtime,
@@ -14,7 +18,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,

@@ -3,7 +3,7 @@ use crate::{
     compact::runtime_engine,
     project::{locate, run_from},
 };
-use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_bytecode::artifact::CompactArtifact;
 use std::{
     collections::BTreeSet,
     fs,

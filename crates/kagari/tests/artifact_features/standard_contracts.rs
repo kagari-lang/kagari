@@ -1,6 +1,6 @@
 //! Stripped Std product and engine installation, built in a frontend-free consumer.
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact, evidence::project_evidence, verify::VerifiedCompactProgram,
 };
 use kagari_exec::{

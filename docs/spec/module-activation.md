@@ -6,32 +6,25 @@ immutable products, Runtime-owned current state and prepared final call bindings
 
 Import resolution is a compile-time and link-time operation. It does not execute script code. Cyclic imports are allowed when their declarations and linked contracts are valid.
 
-Each runtime owns its mutable module instances, heap, cancellation state, host bindings, and installation handles. Verified code, layouts, and native compilation products may be shared by an immutable prepared program; its native compilation cache is not duplicated per runtime. There is no cached module result or eager module initialization pass. A function executes through an explicit call or the internal lazy-static initializer entry described below.
-
-Artifact preparation validates the entire executable closure and any supplied native compiler input before runtime linking. Loading preserves that prepared program identity while linking installation-owned runtime state. Compatible reload preserves existing static cells and stages new generation bindings, so native compilation results can be reused without sharing state or host bindings between installations. Loading validates runtime bindings before publishing a handle. Reload prepares and stages a candidate, checks its schema, ABI, host bindings, expected base version, and candidate-owned object references, then publishes. Ordinary reload does not run any candidate function. The current entry is unchanged if a check fails. Staged candidates are discarded when dropped.
-
-An embedding host may explicitly call functions during a restricted candidate session. That session can mutate candidate-owned nonstatic objects, perform pure computation, and read explicitly immutable configuration; external modifications are denied. All static access is denied, including reads of Ready cells, access to newly staged cells, and indirect or host-reentrant access. Switching candidate/session context cannot escape this restriction. Termination and resource errors invalidate the candidate. Publication rechecks the base version and candidate references after the session ends. Publication is per runtime; coordination across actors belongs to the host.
+An `Engine` links the complete verified executable closure against its sealed
+providers before returning a `Program`. `Program::runtime` creates independent
+actors, and `Program::into_shared` provisions a live installation whose actors
+observe compatible publication. Each actor owns its heap, Host capabilities,
+static cells, tasks and limits. Import resolution performs no initialization.
 
 ## Live installations and call selection
 
-Each load creates an independent installation, even for the same prepared code or
-diagnostic label. `InstalledProgram` and its `Module` handles identify a live installation;
-`ExecutableModule` is an exact executable-version owner. Detached source preparation returns an immutable `Program` candidate; SDK
-`Runtime::replace_program` returns `Result<(), ReloadValidationError>`, advancing the installation
-rather than returning replacement handles. Runtime ownership, installation identity and
-retirement checks remain mandatory; neither labels nor equal `DefinitionId` names
-confer installation or generation authority. Runtime owns the
-installation: dropping InstalledProgram/Module handles does not unload it, cancel tasks or
-reset statics. Independently retained callable handles remain usable while it is
-live. Runtime close/drop clears live metadata and ends execution/object-access
-authority; a retained exact descriptor cannot revive it. `root()` can still construct
-an identity handle after close, but subsequent lookup/binding rejects it. Explicit
-unload remains separate from compatible publication.
+One linked program establishes the installation identity. `SharedProgram`
+publishes an `Update` while preserving that identity. Typed binding records the
+checked declaration and can be used by sibling actors of the same installation.
+A nominal value, root, continuation or external Host capability also requires its
+own actor and generation checks. Equal names and identical executable bytes give
+an independently linked program a separate identity domain.
 
 Ordinary direct, recursive, fixed-slot interface and native-callback calls
 select the current implementation of their already checked declaration/application.
-Typed `Function` replaces `PinnedFunction`. Named function values and live callable
-bindings do not lease obsolete executable code. Public path lookup happens at
+Typed function handles and named function values
+select current bodies. Public path lookup happens at
 binding: changing an alias does not retarget a retained binding to another declaration.
 Implementation selection does not repeat trait inference or erase lexical type,
 receiver, argument, result or host-borrow checks.
@@ -93,9 +86,8 @@ script publication does not replace arbitrary Rust code.
 Compatible publication preserves each previously public canonical namespace as a
 reachable query start, including namespaces retained through an earlier alias.
 Equivalent root path spellings alone do not justify removing a namespace held by
-an existing `Module`. Live queries require the supplying Runtime; identity handles own no mutable
-current pointer. Explicit snapshots retain immutable publication metadata. Every
-query captures one latest publication; declaration
+a retained public selection. Explicit snapshots retain immutable publication metadata.
+Every query captures one latest publication; declaration
 lookup and executable-target lookup cannot mix publications. Failed publication
 leaves the same handles observing the old contents; success exposes additions
 without reacquisition.
@@ -120,21 +112,14 @@ can prove layout/bound validity but grants no public name or private-member acce
 
 ## Publication boundary
 
-Publication is serialized at a host-top-level boundary with no active synchronous
-execution or driver scope anywhere in the runtime. Observers, native callbacks,
-synchronous reentry and their cleanup still count as active scopes even if the
-active-session pointer is temporarily hidden. Parked frames, waiting tasks and
-producer-side completion notifications do not prevent publication.
-
-Detached SDK source preparation finishes before publication admission.
-`Runtime::begin_publication` requires `&mut Runtime` and retains its exclusive
-borrow through the guard.
-While held, script entry/resumption, driver consumption and another publication
-reject. Staging and commit are metadata-only: no initializers, callbacks or GC-driven
-host destruction run as preparation effects. Commit rechecks installation/base
-identity, bindings and admission. Rejection or cancellation before commit preserves
-both the executable and authoritative source baseline. Explicit candidate execution
-is separate and cannot run under the publication guard.
+Preparation captures the expected live publication and independently verifies and
+links the candidate against its providers, compatible declarations and retained
+demands. `SharedProgram::publish` serializes the single publication, rechecks the
+expected base and atomically installs the candidate. A stale or cancelled
+preparation leaves the current code unchanged. Preparation and publication are
+metadata operations and execute no candidate entries, initializers, callbacks or
+Host mutations. A running or parked activation retains its selected body; its next
+ordinary call can observe the new publication.
 
 One publication covers one complete installation, including affected imported
 modules. It is not a global update of every installation using a package. Code
@@ -168,9 +153,8 @@ A first read after B publishes enters A's recipe, whose ordinary call selects B'
 publishing B neither reruns the recipe nor resets it. Failed cells remain Failed;
 changing a helper does not retry a failed initializer.
 
-The first executing access admits an initializer frame in the existing execution
-session. It uses the recipe's loaded module, not the caller's module slot or
-current generation. Completion validates and commits the result before retrying
+The first executing access admits an initializer frame in its caller's execution.
+It uses the exact recipe from the generation that introduced the cell. Completion validates and commits the result before retrying
 the accessing instruction; already evaluated arguments, indexes and RHS values
 are not evaluated again. A store cannot substitute its operand for the
 initializer's result or rebind a `val`: a cold access must complete the recipe
@@ -193,8 +177,7 @@ installation cells, while additions remain private until commit. No initializer
 runs during staging or commit. Commit rechecks the expected base and publication
 authority and publishes atomically without callbacks. Dropping a candidate or
 rejecting a stale or invalid publication does not change existing cell states,
-values, or active bindings. A candidate cannot be transferred to another runtime
-as a way to acquire its installation state.
+values, or active bindings. A candidate carries its originating shared installation and expected base.
 
 | Change | Compatible publication |
 | --- | --- |
@@ -280,16 +263,13 @@ compiler, verifier and runtime rather than independently reimplemented solvers.
 
 ## Async activation
 
-The implemented [async executable contracts](../async-execution-design.md#executable-contracts)
+The implemented [async executable contracts](execution.md#structured-two-input-composition)
 define the checked handoff.
 
 Cold Futures and waiting executions retain their original body, types and native
 provider contracts across compatible publication; ordinary calls made by those
-bodies select current implementations. Candidate
-execution rejects Future creation, spawn and await; candidate output graphs
-cannot contain Future, Task or scope capabilities through aggregates or aliases.
-These checks apply to source-free execution and actual mutable graph state.
-State replacement and suspended-state migration are outside this implementation.
+bodies select current implementations. Publication preserves parked computations
+and does not migrate actor state.
 
 While any static initializer is active in a session, cold Future creation (script
 or native), spawn, creation of an async scope and await are rejected before their

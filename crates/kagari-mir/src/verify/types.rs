@@ -1,4 +1,4 @@
-//! Exact MIR slot types are independent of the legacy frame representation.
+//! Exact MIR slot types are independent of their physical value carriers.
 use crate::{
     function::{MirFunction, MirTy},
     ids::{LocalId, TempId},

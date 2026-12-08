@@ -191,7 +191,10 @@ pub(crate) fn validate_fields<'a>(
 /// reserves the Player identity before the callback. It does not create &mut Player.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCallPolicy {
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     pub passing: Vec<HostPassingStyle>,
     pub effects: HostFunctionEffects,
 }

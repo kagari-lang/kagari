@@ -9,7 +9,7 @@ use kagari::{
     program::native::link_entry,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
 use kagari_mir::verify::verify_mir;

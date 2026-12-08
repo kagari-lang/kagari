@@ -10,11 +10,12 @@ use kagari_base::{cancellation::CancellationToken, identity::definition::Definit
 use std::{collections::BTreeSet, slice};
 
 /// Check the same TypeDef schema validator used by public declarations, including
-/// private field policy. Reject duplicate, foreign, nonexternal and renamed facts.
-pub fn validate(
+/// private field policy. Return the exact unique IDs checked here for dependency
+/// membership validation.
+pub(super) fn validate(
     types: &[TypeDeclaration],
     cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
+) -> Result<BTreeSet<DefinitionId>, LayoutValidationError> {
     let mut ids = BTreeSet::new();
     for ty in types {
         cancel
@@ -40,7 +41,7 @@ pub fn validate(
             cancel,
         )?;
     }
-    Ok(())
+    Ok(ids)
 }
 
 /// Require each carried schema to equal its reachable defining module's common

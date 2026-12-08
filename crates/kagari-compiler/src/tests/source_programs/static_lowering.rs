@@ -2,7 +2,7 @@ use super::{checked, insert, stripped};
 use crate::source::{lower::module_contract, program::lower_program_with_demands};
 use crate::tests::common::compilation;
 use kagari_base::identity::DefinitionKind;
-use kagari_bytecode::compact::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
 use kagari_exec::{
     abi::representation::ValueType, builtin_bridges::RuntimePrimitive, exec_types::PublicItem,
 };

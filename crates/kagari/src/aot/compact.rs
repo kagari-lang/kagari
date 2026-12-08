@@ -3,8 +3,7 @@ use super::{AotError, BUILD_CONTRACT, LibraryOwner, check_cancel, load_library, 
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    compact::{artifact::CompactArtifact, native::bundle, wire::MAX_FILE_BYTES},
-    program::ModuleRef,
+    artifact::CompactArtifact, native::bundle, program::ModuleRef, wire::MAX_FILE_BYTES,
 };
 use kagari_exec::{
     abi::{native::ExecutableEntryPoint, native_call::JitCompiledFunction},

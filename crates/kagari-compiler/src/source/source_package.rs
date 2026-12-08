@@ -7,43 +7,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_bytecode::{
-    artifact::ArtifactFingerprint,
-    program::verified::VerifiedBytecodeProgram,
-    source_package::{SourcePackageError, VerifiedSourcePackage, executable_sources},
-};
 use kagari_exec::source::{
-    AuthoredDeclaration, AuthoredKind, SourceDocument, SourcePackage, checked_text_fingerprint,
+    AuthoredDeclaration, AuthoredKind, SourceDocument, checked_text_fingerprint,
     manifest::{SourceDocumentAnchor, SourceManifest},
 };
-
-mod correspondence;
-
-/// Retain exact definitions for a bytecode product of this checked source closure.
-///
-/// Includes unused/private/generic/named-local declarations. Generated bodies reuse
-/// compiler-produced authored-owner edges, including foreign default placements.
-/// Exact anchors captured before executable verification must match: equivalent
-/// tokens alone cannot establish definition extents. No HIR is retained.
-pub fn build_source_package(
-    checked: &CheckedCompilation<'_>,
-    bytecode: &VerifiedBytecodeProgram,
-    cancel: &CancellationToken,
-) -> Result<VerifiedSourcePackage, SourcePackageError> {
-    check_cancel(cancel)?;
-    if bytecode.program().update_evidence.source_manifest.is_none() {
-        return Err(SourcePackageError::MissingManifest);
-    }
-    correspondence::validate(checked, bytecode, cancel)?;
-    let (manifest, documents) = capture(checked, true, cancel)?;
-    let package = SourcePackage {
-        executable_fingerprint: ArtifactFingerprint::of_program(bytecode.program())?.0,
-        documents,
-        declarations: manifest.declarations,
-        executables: executable_sources(bytecode, cancel)?,
-    };
-    VerifiedSourcePackage::validate(package, bytecode, cancel)
-}
 
 /// Capture complete anchors without copying source text.
 ///

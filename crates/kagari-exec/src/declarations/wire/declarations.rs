@@ -70,13 +70,25 @@ impl ConstDefRecord {
 pub struct TypeDefRecord {
     name: String,
     kind: TypeDefKind,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     fields: Vec<FieldDefRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     variants: Vec<VariantDefRecord>,
 }
 
@@ -202,7 +214,10 @@ struct VariantDefRecord {
     reports_failure: bool,
     shape: VariantShape,
     name: String,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     payload: Vec<WireType>,
 }
 
@@ -251,18 +266,36 @@ impl VariantDefRecord {
 /// Codec record for the scoped TraitDef declaration; identity fields are file-local references.
 #[derive(Serialize, Deserialize)]
 pub struct TraitDefRecord {
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     associated_consts: Vec<AssociatedConstDefRecord>,
     name: String,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     supertraits: Vec<NominalTyRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     methods: Vec<FnDeclRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     associated_types: Vec<AssociatedTypeDefRecord>,
     conversion_adapter: Option<ConversionAdapterRecord>,
 }
@@ -407,12 +440,21 @@ impl AssociatedConstDefRecord {
 /// Codec record for the scoped AssociatedTypeDef declaration; identity fields are file-local references.
 #[derive(Serialize, Deserialize)]
 struct AssociatedTypeDefRecord {
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     parameter_bounds: Vec<GenericBoundRecord>,
     declaration: PortableDefinitionRef,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<NominalTyRecord>,
 }
 
@@ -478,9 +520,15 @@ impl AssociatedTypeDefRecord {
 #[derive(Serialize, Deserialize)]
 pub struct AssociatedTypeFamilyRecord {
     declaration: PortableDefinitionRef,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
     value: WireType,
 }

@@ -1,14 +1,50 @@
 //! Serde preflight for bounded collections.
 
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as DecodeError, MapAccess, SeqAccess, Visitor},
+    ser::Error as EncodeError,
 };
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fmt,
     marker::PhantomData,
 };
+
+/// Check a sequence's limit before the serializer writes its length or elements.
+pub fn bounded_slice<S, T>(
+    values: &[T],
+    serializer: S,
+    limit: usize,
+    label: &'static str,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+    T: Serialize,
+{
+    if values.len() > limit {
+        return Err(EncodeError::custom(format!("{label} count limit exceeded")));
+    }
+    values.serialize(serializer)
+}
+
+/// A sorted map already has unique keys. Check the shared wire count before writing it.
+pub fn bounded_map<S, K, V>(
+    values: &BTreeMap<K, V>,
+    serializer: S,
+    limit: usize,
+    label: &'static str,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+    K: Serialize,
+    V: Serialize,
+{
+    if values.len() > limit {
+        return Err(EncodeError::custom(format!("{label} count limit exceeded")));
+    }
+    values.serialize(serializer)
+}
 
 /// Decode at most `limit` elements, using `label` in count errors.
 ///

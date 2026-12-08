@@ -1,6 +1,7 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
-use kagari_exec::abi::representation::ValueType;
+use kagari_bytecode::word::Opcode;
+use kagari_exec::{abi::representation::ValueType, ids::FunctionRef};
 use kagari_mir::{
     analysis::SafepointKind,
     function::{MirModule, MirTemp},
@@ -150,20 +151,35 @@ fn debugger_availability_requires_initialization_on_every_incoming_edge() {
             .debug_available()
             .contains_local(local)
     );
-    let bytecode = common::bytecode_with_edited_root(&input, &module);
-    let offset = module.functions[0].blocks[..join]
+    let mir = common::mir_with_edited_root(&input, &module);
+    let product = common::source_free_compact(&mir, &Default::default());
+    let index = product
+        .program()
+        .functions
         .iter()
-        .map(|block| block.instructions.len() + 1)
-        .sum::<usize>()
-        + module.functions[0].blocks[join].instructions.len();
+        .position(|body| body.identity.declaration.name() == Some("main"))
+        .unwrap();
+    let main = FunctionRef::new(index);
+    let return_pc = product
+        .instructions(main)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnUnit)
+        .unwrap()
+        .start_pc as u32;
+    let main = product.function(main).unwrap();
     assert!(
-        bytecode.modules[bytecode.root.index()].functions[0]
-            .metadata
-            .debug
-            .local_live_ranges
+        main.debug
+            .locals
             .iter()
-            .filter(|range| range.slot.index() == local.index())
-            .all(|range| !(range.start <= offset && offset < range.end))
+            .filter(|range| range.name == "branch_only")
+            .all(|range| !range.pcs.contains(&return_pc))
+    );
+    assert!(
+        main.debug
+            .locals
+            .iter()
+            .any(|range| { range.name == "flag" && range.pcs.contains(&return_pc) })
     );
 }
 

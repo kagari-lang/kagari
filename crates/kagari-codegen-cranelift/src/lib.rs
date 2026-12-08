@@ -1,6 +1,5 @@
 //! Host-native compilation of checked executable facts. Execution belongs to the runtime.
 pub mod compact;
-mod emit;
 mod entry;
 mod jit;
 mod object;
@@ -15,14 +14,11 @@ use cranelift_codegen::{
 };
 use cranelift_native::builder_with_options;
 use kagari_codegen::{
-    BackendConfiguration, BackendFunctionInput, CodegenBackend,
+    BackendConfiguration,
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
+use kagari_exec::abi::native::{BackendId, BackendTarget};
 use std::{fmt, sync::Arc};
-use {
-    kagari_exec::abi::native::{BackendId, BackendTarget},
-    kagari_exec::native::NativeCompilationProduct,
-};
 
 pub struct CraneliftBackend {
     isa: Arc<dyn TargetIsa>,
@@ -38,6 +34,11 @@ impl fmt::Debug for CraneliftBackend {
 }
 
 impl CraneliftBackend {
+    /// Complete host or baseline-object code generation configuration.
+    pub fn configuration(&self) -> BackendConfiguration {
+        self.configuration.clone()
+    }
+
     pub fn for_host() -> Result<Self, CraneliftBackendError> {
         Self::from_isa(host_isa(true)?)
     }
@@ -95,28 +96,6 @@ impl CraneliftBackend {
             ],
         };
         Ok(Self { isa, configuration })
-    }
-}
-
-// SAFETY: emission accepts only the verified straight-line scalar subset, uses
-// sealed logical offsets for every helper boundary, and implements the native ABI.
-// Each product owns a finalized module and its pages independently of this backend.
-// Helper requirements use the explicit ABI description and invocation context; compilation
-// invokes no script code. Configuration includes the host ISA and all codegen flags.
-unsafe impl CodegenBackend for CraneliftBackend {
-    fn configuration(&self) -> BackendConfiguration {
-        self.configuration.clone()
-    }
-
-    fn compile_function(
-        &mut self,
-        input: BackendFunctionInput<'_>,
-    ) -> Result<NativeCompilationProduct, BackendCompileError> {
-        let (native, ()) = jit::compile(self.isa.clone(), |module| {
-            let (id, artifact) = emit::lower(module, &self.configuration, input)?;
-            Ok((id, artifact, ()))
-        })?;
-        Ok(native)
     }
 }
 

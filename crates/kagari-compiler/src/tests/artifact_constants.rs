@@ -1,9 +1,14 @@
 use crate::{source::program::lower_program_with_demands, tests::common};
-use kagari_bytecode::instruction::ConstantOperand;
+use kagari_bytecode::{
+    program::{ConstantOperand, TypedConstant},
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire::{self, CompactCodecError},
+};
 use kagari_mir::{
     instruction::{Constant, Instruction},
     program::{updates, verify_program},
 };
+use kagari_types::scalar::BuiltinType;
 
 #[test]
 fn kbc_preserves_float_bits_and_constant_pool_identity() {
@@ -51,12 +56,12 @@ fn kbc_preserves_float_bits_and_constant_pool_identity() {
             mir.update_evidence =
                 updates::refresh(&mir.modules, &mir.update_evidence, &cancel).unwrap();
             let verified = verify_program(mir, &cancel).unwrap();
-            let decoded = common::source_free_bytecode(&verified, &cancel);
+            let decoded = common::source_free_compact(&verified, &cancel);
             let program = decoded.program();
             let constants = &program.modules[program.root.index()].constants;
             let mut actual: Vec<_> = constants
                 .iter()
-                .map(|operand| match (ty, operand) {
+                .map(|operand| match (ty, &operand.value) {
                     ("f32", ConstantOperand::F32(value)) => u64::from(value.to_bits()),
                     ("f64", ConstantOperand::F64(value)) => value.to_bits(),
                     _ => panic!("expected {ty} constant, got {operand:?}"),
@@ -69,4 +74,40 @@ fn kbc_preserves_float_bits_and_constant_pool_identity() {
             assert_eq!(actual, expected);
         }
     }
+}
+
+#[test]
+fn char_payloads_cannot_be_replaced_by_the_same_numeric_code_point() {
+    let cancel = Default::default();
+    let mir = common::mir_ok("fn main() -> (char, char, u32, String) { ('A', 'A', 65u32, \"A\") }");
+    let verified = common::source_free_compact(&mir, &cancel);
+    let mut product = verified.into_parts().program;
+    let constants = &mut product.modules[product.root.index()].constants;
+    let typed_constant = |ty, value| TypedConstant { ty, value };
+    let char_value = typed_constant(BuiltinType::Char, ConstantOperand::Char('A'));
+    assert_eq!(
+        constants
+            .iter()
+            .filter(|entry| **entry == char_value)
+            .count(),
+        1
+    );
+    assert!(constants.contains(&typed_constant(BuiltinType::U32, ConstantOperand::I64(65))));
+    assert!(constants.contains(&typed_constant(
+        BuiltinType::String,
+        ConstantOperand::Str("A".into())
+    )));
+    constants
+        .iter_mut()
+        .find(|entry| **entry == char_value)
+        .unwrap()
+        .value = ConstantOperand::I64(65);
+    assert!(matches!(
+        wire::encode(&product, &cancel),
+        Err(CompactCodecError::Invalid("typed constant payload"))
+    ));
+    assert!(matches!(
+        VerifiedCompactProgram::new(product, &cancel),
+        Err(VerifyError::InvalidProduct(_))
+    ));
 }

@@ -1,21 +1,8 @@
 //! Acquire and pin authored provider sources separately from Rust implementations.
 
-#[cfg(test)]
-use crate::engine::{
-    builder::KagariEngineBuilder,
-    source::{
-        assembly_error,
-        inputs::{SourceTextBudget, copy_source_text},
-    },
-    source_bindings::check_bindings,
-};
 use crate::{
     CompileResult,
-    declaration_export::ModuleDecl,
-    engine::{
-        source::{analysis_error, is_foundation_file},
-        source_bindings::{BindingError, NativeBindings},
-    },
+    engine::{source::analysis_error, source_bindings::BindingError},
     error::EmbeddingError,
 };
 use bincode::serialize_into;
@@ -27,35 +14,17 @@ use kagari_base::{
     },
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
-#[cfg(test)]
-use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
     executable::ExecutableModule,
     wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
-};
-#[cfg(test)]
-use kagari_package::snapshot::ProgramInputs;
-#[cfg(test)]
-use kagari_runtime::native::{
-    catalog::{DeclarationCatalog, source::CheckedSourceModule},
-    installation::{
-        NativeInstallation,
-        source::{HostRegistrations, NativeStorageRegistrations, SourceRegistrations},
-    },
 };
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
     program::CheckedProgram,
 };
-#[cfg(test)]
-use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
-#[cfg(test)]
-use kagari_source::source_database::{CapturedSource, SourceDatabase};
 use kagari_source::{
     package::PackageEnvironment, source::SourceFile, source_database::SourceSnapshot,
 };
-#[cfg(test)]
-use std::iter;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt::Debug,
@@ -63,210 +32,9 @@ use std::{
 };
 
 mod compact;
-#[cfg(any(feature = "stdlib", test))]
+#[cfg(feature = "stdlib")]
 mod standard;
 
-use crate::engine::source_bindings::{NativeCallableContract, NativeTarget};
-use kagari_runtime::native::bundled::{Binding, Target};
-
-#[cfg(test)]
-impl KagariEngineBuilder {
-    /// Check a manifest-free provider closure and prepare its Rust adapters once.
-    ///
-    /// Supply one package scope for every document's package, including dependencies
-    /// with no outgoing edges. Scripts select providers through their own snapshot's
-    /// package graph; installing a provider does not introduce a global import name.
-    pub fn install_source_providers(
-        &mut self,
-        declarations: &[ModuleDecl],
-        packages: PackageEnvironment,
-        bindings: Vec<NativeBindings<'_>>,
-        host: HostRegistrations,
-        cancel: &CancellationToken,
-    ) -> CompileResult<()> {
-        self.install_provider_documents(declarations, packages, bindings, host, None, cancel)
-    }
-
-    fn install_provider_documents(
-        &mut self,
-        declarations: &[ModuleDecl],
-        packages: PackageEnvironment,
-        bindings: Vec<NativeBindings<'_>>,
-        host: HostRegistrations,
-        bundled: Option<InstalledBundle>,
-        cancel: &CancellationToken,
-    ) -> CompileResult<()> {
-        self.check_source_provider_mode()?;
-        let mut database = self.provider_database()?;
-        let mut budget = SourceTextBudget::default();
-        for declaration in declarations {
-            budget.add_document(declaration.text().len())?;
-        }
-        let documents = declarations
-            .iter()
-            .enumerate()
-            .map(|(index, declaration)| {
-                let identity = declaration.identity();
-                if packages.scope(identity.package()).is_none() {
-                    return Err(EmbeddingError::Source {
-                        message: format!("missing provider package scope for {identity}"),
-                    });
-                }
-                Ok(CapturedSource {
-                    key: format!("provider://document/{index}"),
-                    display_name: format!("{identity}.kgr"),
-                    module: identity.clone(),
-                    text: copy_source_text(declaration.text(), cancel)?,
-                })
-            })
-            .collect::<CompileResult<Vec<_>>>()?;
-        let source = database.replace_captured(documents, packages, cancel)?;
-        let roots = source
-            .files()
-            .map(|file| file.module_identity().package().clone())
-            .collect();
-        self.seal_source_providers(
-            database.root(),
-            ProviderCapture {
-                source,
-                roots,
-                standalone: true,
-                bundled,
-            },
-            bindings,
-            host,
-            cancel,
-        )
-    }
-
-    /// Prepare providers from one strictly resolved package closure.
-    ///
-    /// `bindings` must borrow text that matches the selected package documents exactly.
-    /// Compilation of another strict project must select those same provider inputs
-    /// through its own capture; the engine never injects or replaces a manifest source.
-    pub fn install_package_providers(
-        &mut self,
-        inputs: &ProgramInputs,
-        bindings: Vec<NativeBindings<'_>>,
-        host: HostRegistrations,
-        cancel: &CancellationToken,
-    ) -> CompileResult<()> {
-        self.check_source_provider_mode()?;
-        let mut database = self.provider_database()?;
-        let source = inputs.source_snapshot(&mut database, cancel)?;
-        let roots = bindings
-            .iter()
-            .map(|binding| binding.declaration().identity().package().clone())
-            .chain(iter::once(inputs.root().family.package_id()))
-            .collect();
-        self.seal_source_providers(
-            database.root(),
-            ProviderCapture {
-                source,
-                roots,
-                standalone: false,
-                bundled: None,
-            },
-            bindings,
-            host,
-            cancel,
-        )
-    }
-
-    fn provider_database(&self) -> CompileResult<SourceDatabase> {
-        match &self.source_root {
-            Some(root) => Ok(SourceDatabase::new(root)?),
-            None => Ok(SourceDatabase::default()),
-        }
-    }
-
-    fn check_source_provider_mode(&self) -> CompileResult<()> {
-        if self.source_providers.is_some() || !self.modules.is_empty() {
-            return Err(EmbeddingError::Source {
-                message: "source providers require one batch without execution-only registrations"
-                    .into(),
-            });
-        }
-        Ok(())
-    }
-
-    fn seal_source_providers(
-        &mut self,
-        source_root: &str,
-        capture: ProviderCapture,
-        mut bindings: Vec<NativeBindings<'_>>,
-        host: HostRegistrations,
-        cancel: &CancellationToken,
-    ) -> CompileResult<()> {
-        let storage = bindings
-            .iter_mut()
-            .flat_map(NativeBindings::take_storage)
-            .collect::<Vec<_>>();
-        let mut analysis = SemanticDb::new(source_root)?;
-        let source = include_foundation(capture.source.clone(), cancel).map_err(assembly_error)?;
-        let (signatures, checked) =
-            check_bindings(&mut analysis, source, bindings, cancel).map_err(binding_error)?;
-        let owners = signatures
-            .modules()
-            .filter(|file| capture.source.file(file.source().origin_id()).is_some())
-            .map(|file| file.source().id());
-        let modules = project_provider_modules(&signatures, owners, cancel)
-            .map_err(provider_projection_error)?;
-        let runtime = |error| EmbeddingError::Registration { error };
-        let catalog = DeclarationCatalog::from_checked_source(
-            modules.into_iter().map(|module| CheckedSourceModule {
-                identity: module.identity,
-                types: module.types,
-                traits: module.traits,
-                implementations: module.implementations,
-                native_signatures: module.native_signatures,
-            }),
-            cancel,
-        )
-        .map_err(runtime)?;
-        let configuration_catalog = catalog.clone().with_builtin_core(cancel).map_err(runtime)?;
-        let configured = checked
-            .into_iter()
-            .map(|binding| {
-                let binding = binding
-                    .configure(&configuration_catalog, cancel)
-                    .map_err(binding_error)?;
-                Ok((binding.declaration, binding.preparation))
-            })
-            .collect::<CompileResult<Vec<_>>>()?;
-        let storage = NativeStorageRegistrations {
-            types: storage
-                .into_iter()
-                .map(|(target, storage)| {
-                    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                    Ok((
-                        catalog.checked_type_reference(&target).map_err(runtime)?,
-                        storage,
-                    ))
-                })
-                .collect::<CompileResult<Vec<_>>>()?,
-        };
-        let installation = NativeInstallation::prepare_checked_source(
-            &[],
-            catalog,
-            configured,
-            SourceRegistrations { host, storage },
-            cancel,
-        )
-        .map_err(runtime)?;
-        let providers = SourceProviders::new(
-            capture,
-            installation.executable_modules().clone(),
-            false,
-            cancel,
-        )?;
-        self.installation = installation;
-        self.source_providers = Some(Arc::new(providers));
-        Ok(())
-    }
-}
-
-/// Source-side selection made by the convenience SDK bundle entry point.
 #[derive(Debug, Clone)]
 pub(super) struct InstalledBundle {
     owners: BTreeSet<PackageId>,
@@ -283,7 +51,7 @@ struct ProviderCapture {
     source: SourceSnapshot,
     roots: BTreeSet<PackageId>,
     standalone: bool,
-    bundled: Option<InstalledBundle>,
+    bundled: InstalledBundle,
 }
 
 /// Pins the selected provider closure and shares only callback-free contracts with
@@ -295,9 +63,8 @@ pub(super) struct SourceProviders {
     provider_packages: BTreeSet<PackageId>,
     files: BTreeMap<ModuleIdentity, Arc<SourceFile>>,
     standalone: bool,
-    bundled: Option<InstalledBundle>,
+    bundled: InstalledBundle,
     evidence: Arc<[ExecutableModule]>,
-    compact_foundation: bool,
     fingerprint: [u8; 32],
 }
 
@@ -393,13 +160,12 @@ impl SourceProviders {
             standalone: true,
             bundled: self.bundled.clone(),
         };
-        Self::new(capture, evidence.into(), true, cancel).map(Arc::new)
+        Self::new(capture, evidence.into(), cancel).map(Arc::new)
     }
 
     fn new(
         capture: ProviderCapture,
         evidence: Arc<[ExecutableModule]>,
-        compact_foundation: bool,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let ProviderCapture {
@@ -414,10 +180,7 @@ impl SourceProviders {
                 .map(|module| module.identity.package().clone()),
         );
         let mut provider_packages = BTreeSet::new();
-        let mut pending: Vec<&PackageId> = roots.iter().collect();
-        if let Some(bundle) = &bundled {
-            pending.extend(bundle.owners.iter());
-        }
+        let mut pending = roots.iter().chain(&bundled.owners).collect::<Vec<_>>();
         while let Some(package) = pending.pop() {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             if !provider_packages.insert(package.clone()) {
@@ -440,14 +203,9 @@ impl SourceProviders {
             standalone,
             bundled,
             evidence,
-            compact_foundation,
         };
         providers.fingerprint = fingerprint(&providers, cancel)?;
         Ok(providers)
-    }
-
-    pub(super) fn uses_compact_foundation(&self) -> bool {
-        self.compact_foundation
     }
 
     pub(super) fn fingerprint(&self) -> &[u8; 32] {
@@ -462,11 +220,9 @@ impl SourceProviders {
         &self,
         source: &SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<Option<CapturedBundle<'_>>> {
+    ) -> CompileResult<CapturedBundle<'_>> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        let Some(bundle) = &self.bundled else {
-            return Ok(None);
-        };
+        let bundle = &self.bundled;
         for package in &bundle.owners {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             if let Some(expected) = self.packages.scope(package)
@@ -482,7 +238,7 @@ impl SourceProviders {
             }
         }
         let documents = self.check_documents(source, &bundle.owners, |_| true, cancel)?;
-        Ok(Some(CapturedBundle { documents, bundle }))
+        Ok(CapturedBundle { documents, bundle })
     }
 
     pub(super) fn capture(
@@ -508,9 +264,7 @@ impl SourceProviders {
     }
 
     fn is_bundled(&self, package: &PackageId) -> bool {
-        self.bundled
-            .as_ref()
-            .is_some_and(|bundle| bundle.owners.contains(package))
+        self.bundled.owners.contains(package)
     }
 
     fn select(
@@ -562,18 +316,16 @@ impl SourceProviders {
         cancel: &CancellationToken,
     ) -> CompileResult<Vec<Arc<SourceFile>>> {
         let mut matched = BTreeSet::new();
-        for file in source.files().filter(|file| {
-            selected.contains(file.module_identity().package())
-                && (self.compact_foundation || !is_foundation_file(file))
-        }) {
+        for file in source
+            .files()
+            .filter(|file| selected.contains(file.module_identity().package()))
+        {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let identity = file.module_identity();
             if !matched.insert(identity)
                 || self.files.get(identity).is_none_or(|expected| {
                     expected.text() != file.text()
-                        || (self.compact_foundation
-                            && self.is_bundled(identity.package())
-                            && expected.name() != file.name())
+                        || (self.is_bundled(identity.package()) && expected.name() != file.name())
                 })
             {
                 return Err(binding_error(BindingError::CaptureMismatch(
@@ -610,22 +362,12 @@ impl SourceProviders {
                 evidence.push((owner, &self.evidence[index]));
             }
         }
-        #[cfg(test)]
-        if !self.compact_foundation {
-            return CheckedCompilation::from_program_with_provider_evidence(
-                program, &evidence, cancel,
-            );
-        }
         CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
     }
 }
 
 fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> CompileResult<[u8; 32]> {
-    let mut hasher = Hasher::new_derive_key(if providers.compact_foundation {
-        "kagari compact provider capture v1"
-    } else {
-        "kagari authored provider capture v1"
-    });
+    let mut hasher = Hasher::new_derive_key("kagari compact provider capture v1");
     let error = |error: &dyn Debug| {
         if cancel.check().is_err() {
             EmbeddingError::Cancelled
@@ -640,10 +382,11 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
         &(
             providers.standalone,
             &providers.roots,
-            providers
-                .bundled
-                .as_ref()
-                .map(|bundle| (&bundle.owners, &bundle.aliases, &bundle.prelude)),
+            Some((
+                &providers.bundled.owners,
+                &providers.bundled.aliases,
+                &providers.bundled.prelude,
+            )),
             providers.packages.scopes().len(),
             providers.files.len(),
             providers.evidence.len(),
@@ -742,35 +485,4 @@ pub(super) fn provider_projection_error(error: SourceInputError) -> EmbeddingErr
             message: format!("cannot project checked provider signatures: {error:?}"),
         },
     }
-}
-
-pub(super) fn bundled_bindings(
-    declaration: &ModuleDecl,
-    entries: Vec<Binding>,
-) -> CompileResult<NativeBindings<'_>> {
-    let mut bindings = NativeBindings::new(declaration);
-    for entry in entries {
-        let target = match &entry.target {
-            Target::Function(name) => NativeTarget::Function { name },
-            Target::Method { header, method } => NativeTarget::ImplMethod { header, method },
-        };
-        bindings
-            .bind_contract(
-                target,
-                move |signature, catalog| {
-                    let callable_requirements = match entry.requirements {
-                        Some(requirements) => requirements(signature, catalog)?,
-                        None => Vec::new(),
-                    };
-                    Ok(NativeCallableContract {
-                        host_policy: entry.host_policy,
-                        callable_requirements,
-                        ..Default::default()
-                    })
-                },
-                entry.pending,
-            )
-            .map_err(binding_error)?;
-    }
-    Ok(bindings)
 }

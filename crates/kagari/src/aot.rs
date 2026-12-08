@@ -68,13 +68,3 @@ unsafe fn load_library(path: &Path) -> Result<Library, AotError> {
 unsafe fn load_library(_: &Path) -> Result<Library, AotError> {
     Err(AotError("unsupported AOT platform".into()))
 }
-
-#[cfg(all(
-    test,
-    feature = "source",
-    feature = "aot-build",
-    target_arch = "x86_64",
-    target_os = "windows",
-    target_env = "msvc"
-))]
-mod tests;

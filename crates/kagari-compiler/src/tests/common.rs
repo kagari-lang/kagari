@@ -1,6 +1,6 @@
 use crate::tests::standard::{self, ProviderEvidence};
 use crate::{
-    bytecode::lower_program_to_bytecode,
+    bytecode::compact_emit,
     source::{
         admission::CheckedCompilation,
         lower::{MirLoweringError, instances::MirLoweringOptions},
@@ -15,8 +15,7 @@ use kagari_base::{
     },
 };
 use kagari_bytecode::{
-    artifact::KbcArtifact,
-    program::{BytecodeProgram, updates as bytecode_updates, verified::VerifiedBytecodeProgram},
+    artifact::CompactArtifact, program::CompactProgram, verify::VerifiedCompactProgram,
 };
 use kagari_mir::{
     function::MirModule,
@@ -42,15 +41,6 @@ pub(crate) fn bare_program(text: &str) -> CheckedProgram {
 
 pub(crate) fn bare_compilation(program: &CheckedProgram) -> CheckedCompilation<'_> {
     CheckedCompilation::from_core_image_source(program, &[], &Default::default()).unwrap()
-}
-
-pub(crate) fn bare_bytecode(text: &str) -> BytecodeProgram {
-    let program = bare_program(text);
-    let mir =
-        lower_program_with_demands(&bare_compilation(&program), &Default::default(), None).unwrap();
-    lower_program_to_bytecode(&mir, &Default::default())
-        .unwrap()
-        .into_unverified()
 }
 
 fn checked_source(
@@ -128,40 +118,48 @@ fn mir_from_checked(checked: &CheckedProgram) -> VerifiedMirProgram {
         .expect("program IR lowering should succeed")
 }
 
-pub fn bytecode_ok(text: &str) -> BytecodeProgram {
-    bytecode_from_mir(&mir_ok(text))
+pub(crate) fn compact_ok(text: &str) -> CompactProgram {
+    compact_from_mir(&mir_ok(text))
 }
 
-pub fn bytecode_ok_with_io(text: &str) -> BytecodeProgram {
-    bytecode_from_mir(&mir_ok_with_io(text))
+pub(crate) fn compact_from_mir(program: &VerifiedMirProgram) -> CompactProgram {
+    compact_emit::emit(program, &Default::default()).expect("Compact emission")
 }
 
-fn bytecode_from_mir(mir: &VerifiedMirProgram) -> BytecodeProgram {
-    lower_program_to_bytecode(mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .expect("program bytecode lowering should succeed")
-}
-
-/// Import the bytecode with no source attachment or retained compiler input.
-pub(crate) fn source_free_bytecode(
+/// Decode and independently verify a stripped product.
+pub(crate) fn source_free_compact(
     mir: &VerifiedMirProgram,
     cancel: &CancellationToken,
-) -> VerifiedBytecodeProgram {
-    let code = lower_program_to_bytecode(mir, cancel).unwrap();
-    let artifact = KbcArtifact::from_verified(code, Default::default(), cancel).unwrap();
-    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
+) -> VerifiedCompactProgram {
+    let emitted = compact_emit::emit(mir, cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(emitted, cancel).unwrap();
+    let bytes = CompactArtifact::from_verified(verified, cancel)
         .unwrap()
-        .into_verified(&Default::default(), cancel)
+        .to_bytes(cancel)
+        .unwrap();
+    let (verified, attachment) = CompactArtifact::from_bytes(&bytes, cancel)
         .unwrap()
-        .into_bytecode()
+        .into_parts();
+    assert!(attachment.is_none());
+    verified
 }
 
 /// Module transformation tests revalidate the edited root within its original
 /// checked dependency closure, including cross-module contracts and native proofs.
-pub fn bytecode_with_edited_root(
+pub(crate) fn compact_with_edited_root(
     checked: &CheckedProgram,
     edited: &VerifiedMirModule,
-) -> BytecodeProgram {
+) -> CompactProgram {
+    let mir = mir_with_edited_root(checked, edited);
+    source_free_compact(&mir, &Default::default())
+        .into_parts()
+        .program
+}
+
+pub(crate) fn mir_with_edited_root(
+    checked: &CheckedProgram,
+    edited: &VerifiedMirModule,
+) -> VerifiedMirProgram {
     let original = lower_program_with_demands(&compilation(checked), &Default::default(), None)
         .expect("program MIR lowering should succeed");
     assert_eq!(original.root(), &edited.identity);
@@ -179,9 +177,7 @@ pub fn bytecode_with_edited_root(
         &Default::default(),
     )
     .expect("edited executable evidence should project");
-    let verified =
-        verify_program(members, &Default::default()).expect("edited program should verify");
-    bytecode_from_mir(&verified)
+    verify_program(members, &Default::default()).expect("edited program should verify")
 }
 
 /// Build a deliberately altered authoring identity for verifier rejection fixtures.
@@ -194,16 +190,6 @@ pub fn edit_definition(
     let mut segments = id.segments().into_vec();
     edit(&mut module, &mut segments);
     *id = DefinitionId::from_segments(module, segments).unwrap();
-}
-
-/// Project deliberate executable edits before testing an independent boundary.
-pub fn project_bytecode(program: &mut BytecodeProgram) {
-    program.update_evidence = bytecode_updates::project(
-        &program.modules,
-        &program.update_evidence,
-        &Default::default(),
-    )
-    .expect("edited fixture evidence");
 }
 
 /// Recheck an edited standalone MIR fixture.

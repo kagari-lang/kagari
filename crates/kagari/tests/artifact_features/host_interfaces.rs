@@ -8,7 +8,7 @@ mod reentry;
 
 use compact::{CLIENT, COUNTER, Counter, READER, Read, ReadWide, Trace};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{CompactProgram, CompactTarget},
     verify::{VerifiedCompactProgram, VerifyError},
 };

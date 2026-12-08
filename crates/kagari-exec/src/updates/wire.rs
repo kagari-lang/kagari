@@ -132,35 +132,35 @@ macro_rules! variants {
 
 record!(UpdateEvidence => UpdateEvidenceRecord {
     source_manifest: Option<SourceManifest>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     sources: Vec<SourceRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::functions")]
+    #[serde(deserialize_with = "crate::decode_limits::functions", serialize_with = "crate::decode_limits::write_functions")]
     bodies: Vec<BodyRecord> => MAX_APPLICATIONS,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     initializers: Vec<StaticInitializer>,
-    #[serde(deserialize_with = "crate::decode_limits::functions")]
+    #[serde(deserialize_with = "crate::decode_limits::functions", serialize_with = "crate::decode_limits::write_functions")]
     targets: Vec<CurrentTarget> => MAX_APPLICATIONS,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     selections: Vec<CallRequirement>,
 });
 record!(DemandEnvelope => DemandEnvelopeRecord {
-    #[serde(deserialize_with = "crate::decode_limits::functions")]
+    #[serde(deserialize_with = "crate::decode_limits::functions", serialize_with = "crate::decode_limits::write_functions")]
     applications: Vec<ConcreteFunctionIdentity> => MAX_APPLICATIONS,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     bodies: Vec<BodyRequirement>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     requirements: Vec<CallRequirement>,
 });
 record!(SourceRecord => SourceRecordWire {
     declaration: DefinitionId,
 
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     tokens: Vec<SourceToken>,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     inputs: Vec<CanonicalOperand> => MAX_NESTED,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     calls: Vec<CallRequirement> => MAX_NESTED,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     bodies: Vec<ConcreteFunctionIdentity> => MAX_NESTED,
 });
 record!(SourceToken => SourceTokenWire { kind: u32, text: String });
@@ -169,24 +169,24 @@ record!(BodyRecord => BodyRecordWire {
     requirement: BodyRequirement,
     classification: BodyClassification,
     signature: Signature,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     captures: Vec<Ty> => MAX_NESTED,
     format: u32,
-    #[serde(deserialize_with = "crate::decode_limits::instructions")]
+    #[serde(deserialize_with = "crate::decode_limits::instructions", serialize_with = "crate::decode_limits::write_instructions")]
     instructions: Vec<CanonicalInstruction>,
     actual_format: u32,
-    #[serde(deserialize_with = "crate::decode_limits::instructions")]
+    #[serde(deserialize_with = "crate::decode_limits::instructions", serialize_with = "crate::decode_limits::write_instructions")]
     actual_instructions: Vec<CanonicalInstruction>,
 });
 record!(BodyRequirement => BodyRequirementWire {
     origin: ConcreteFunctionIdentity,
 
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     calls: Vec<CallRequirement> => MAX_NESTED,
 });
 record!(CanonicalInstruction => CanonicalInstructionWire {
     opcode: u32,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     operands: Vec<CanonicalOperand> => MAX_NESTED,
 });
 record!(StaticInitializer => StaticInitializerRecord {
@@ -203,7 +203,7 @@ variants!(BodyClassification => BodyClassificationWire {
 });
 variants!(CanonicalOperand => CanonicalOperandWire {
     Local: u32, Block: u32, Unsigned: u64, Signed: i64,
-        #[serde(deserialize_with = "crate::decode_limits::nested")]
+        #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
         Bytes: Vec<u8> => MAX_NESTED,
     Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32, Table: InterfaceTableApplication,
 });

@@ -2,15 +2,11 @@
 use crate::{
     CraneliftBackend,
     compact::{self, CompactScalarEmitter},
-    emit, internal_error,
+    internal_error,
 };
 use cranelift_module::{FuncId, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use kagari_codegen::{
-    BackendConfiguration, BackendFunctionInput,
-    diagnostic::BackendCompileError,
-    object::{NativeObjectProduct, ObjectBackend},
-};
+use kagari_codegen::{diagnostic::BackendCompileError, object::NativeObjectProduct};
 use kagari_exec::{ids::FunctionRef, native::ExecutableFunctionArtifact, native_bundle::TARGET};
 
 impl CraneliftBackend {
@@ -33,23 +29,6 @@ impl CraneliftBackend {
         }
         emit_object(self, |module| {
             compact::lower(module, self, function, project)
-        })
-    }
-}
-
-// SAFETY: shared lowering preserves checked scalar semantics and runtime polling.
-// ObjectModule emits relocations; helper addresses are supplied only at invocation.
-unsafe impl ObjectBackend for CraneliftBackend {
-    fn configuration(&self) -> BackendConfiguration {
-        self.configuration.clone()
-    }
-
-    fn emit_object(
-        &mut self,
-        input: BackendFunctionInput<'_>,
-    ) -> Result<NativeObjectProduct, BackendCompileError> {
-        emit_object(self, |module| {
-            emit::lower(module, &self.configuration, input)
         })
     }
 }

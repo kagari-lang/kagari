@@ -1,7 +1,6 @@
 //! Checked resume-body IR before source async syntax is enabled.
 use crate::{source::program::lower_program_with_demands, tests::common};
 use kagari_base::identity::DefinitionKind;
-use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_exec::{
     abi::representation::ValueType,
     declarations::{TypeDefKind, native::NativeStorageLayout},
@@ -134,17 +133,7 @@ fn verified(modules: Vec<MirModule>, root: usize, original: UpdateEvidence) -> V
 #[test]
 fn async_mir_suspension_contract() {
     let (modules, root, evidence) = program();
-    let verified = verified(modules.clone(), root, evidence);
-    let bytecode = common::source_free_bytecode(&verified, &Default::default());
-    assert!(
-        bytecode
-            .program()
-            .modules
-            .iter()
-            .flat_map(|module| &module.functions)
-            .flat_map(|function| &function.instructions)
-            .any(|instruction| matches!(instruction, BytecodeInstruction::Await { .. }))
-    );
+    verified(modules.clone(), root, evidence);
 
     for mutation in 0..3 {
         let mut module = modules[root].clone();

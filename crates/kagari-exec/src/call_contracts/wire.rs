@@ -20,12 +20,21 @@ use evidence::EvidenceRecord;
 /// File-local InterfaceCallContract facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct InterfaceCallContractRecord {
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     normalizations: Vec<TypeNormalizationRecord>,
 
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     operations: Vec<NativeCallableApplicationRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     constructions: Vec<EvidenceRecord>,
     interface: NominalTyRecord,
     method_slot: u32,

@@ -6,7 +6,9 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_hir::hir::{ids::FunctionId, item::Item};
-use kagari_sema::{db::ModuleView, resolver::resolved::ResolvedName};
+use kagari_sema::db::ModuleView;
+#[cfg(test)]
+use kagari_sema::resolver::resolved::ResolvedName;
 use kagari_syntax::{
     ast::{borrow::Ast, item::ImplBlock, views::ItemView, visit::NodeRef},
     lexer::lex,
@@ -17,8 +19,15 @@ use std::fmt;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum OwnedTarget {
     Function(String),
-    TraitDefault { trait_name: String, method: String },
-    ImplMethod { header: Vec<String>, method: String },
+    #[cfg(test)]
+    TraitDefault {
+        trait_name: String,
+        method: String,
+    },
+    ImplMethod {
+        header: Vec<String>,
+        method: String,
+    },
 }
 
 pub(super) struct SelectedTarget {
@@ -30,6 +39,7 @@ impl OwnedTarget {
     pub(super) fn new(target: NativeTarget<'_>) -> Result<Self, BindingError> {
         Ok(match target {
             NativeTarget::Function { name } => Self::Function(name.to_owned()),
+            #[cfg(test)]
             NativeTarget::TraitDefault { trait_name, method } => Self::TraitDefault {
                 trait_name: trait_name.to_owned(),
                 method: method.to_owned(),
@@ -84,6 +94,7 @@ impl OwnedTarget {
                     parent: declarations.root().ok_or_else(invalid)?.clone(),
                 })
             }
+            #[cfg(test)]
             Self::TraitDefault { trait_name, method } => {
                 let trait_ = self.unique(
                     owner,
@@ -199,6 +210,7 @@ impl fmt::Display for OwnedTarget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Function(name) => write!(formatter, "function `{name}`"),
+            #[cfg(test)]
             Self::TraitDefault { trait_name, method } => {
                 write!(formatter, "trait default `{trait_name}::{method}`")
             }

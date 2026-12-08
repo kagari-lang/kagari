@@ -3,7 +3,7 @@ use crate::{
     tests::{PRINT, artifact, assert_printed, finish, response},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
     wire,
     word::CompactOp,

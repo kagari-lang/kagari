@@ -3,7 +3,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_core_source::include_foundation;
 use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};

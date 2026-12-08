@@ -2,12 +2,9 @@ use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::ArtifactFingerprint,
-    instruction::{
-        BinaryOp as KagaribytecodeBinaryOp, BytecodeInstruction, ConstantOperand, EnumId,
-    },
-    program::{ModuleRef, verify_program},
-    verifier::BytecodeVerificationError,
+    program::ConstantOperand,
+    verify::{VerifiedCompactProgram, VerifyError},
+    word::{Opcode, Operands, encode},
 };
 use kagari_exec::{
     abi::representation::ValueType,
@@ -15,6 +12,7 @@ use kagari_exec::{
     declarations::{FieldDef, TypeDefKind},
     effects::EffectSet,
     exec_types::PublicItem,
+    ids::FunctionRef,
     layout::{enum_abi_matches, struct_abi_matches},
     operations::BinaryOp,
     type_wire::identity::PortableTypes,
@@ -48,20 +46,14 @@ fn integer_constants_must_match_semantic_range_and_representation() {
         ("fn main() -> u8 { 1u8 }", ConstantOperand::I64(-1)),
         ("fn main() -> u64 { 1u64 }", ConstantOperand::I64(1)),
     ] {
-        let mut bytecode = common::bytecode_ok(source);
-        let mut replaced = false;
-        let module = &mut bytecode.modules[bytecode.root.index()];
-        for function in &mut module.functions {
-            for instruction in &mut function.instructions {
-                if let BytecodeInstruction::LoadConst { constant, .. } = instruction {
-                    module.constants[constant.index()] = invalid.clone();
-                    replaced = true;
-                }
-            }
-        }
-        assert!(replaced, "{source}");
+        let mut product = common::compact_ok(source);
+        let constant = &mut product.modules[product.root.index()].constants[0];
+        constant.value = invalid;
         assert!(
-            verify_program(&bytecode, &Default::default()).is_err(),
+            matches!(
+                VerifiedCompactProgram::new(product, &Default::default()),
+                Err(VerifyError::InvalidProduct(_))
+            ),
             "{source}"
         );
     }
@@ -69,9 +61,9 @@ fn integer_constants_must_match_semantic_range_and_representation() {
 
 #[test]
 fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
-    let mut original = common::bytecode_ok("pub enum Packet<T> { Data(T) } fn main() {}");
+    let mut original = common::compact_ok("pub enum Packet<T> { Data(T) } fn main() {}");
     let module = &mut original.modules[original.root.index()];
-    let PublicItem::Type(template) = &module.public_items[0] else {
+    let PublicItem::Type(template) = &module.contract.public_items[0] else {
         unreachable!()
     };
     let declaration = template.generic_params[0]
@@ -83,11 +75,12 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
     module
         .enumerations
         .retain(|layout| layout.declaration != declaration);
-    verify_program(&original, &Default::default()).unwrap();
+    VerifiedCompactProgram::new(original.clone(), &Default::default()).unwrap();
     for foreign_owner in [false, true] {
         let mut bytecode = original.clone();
-        let PublicItem::Type(template) =
-            &mut bytecode.modules[bytecode.root.index()].public_items[0]
+        let PublicItem::Type(template) = &mut bytecode.modules[bytecode.root.index()]
+            .contract
+            .public_items[0]
         else {
             unreachable!()
         };
@@ -105,10 +98,10 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
             *position = 1;
         }
         template.variants[0].payload[0] = Ty::new(kind);
-        assert_eq!(
-            verify_program(&bytecode, &Default::default()),
-            Err(BytecodeVerificationError::InvalidPublicAbi)
-        );
+        assert!(matches!(
+            VerifiedCompactProgram::new(bytecode, &Default::default()),
+            Err(VerifyError::InvalidProduct(_))
+        ));
     }
 }
 
@@ -118,59 +111,29 @@ fn layout_templates_require_scoped_instruction_arguments() {
         "struct Cell<T> { val value: T } fn main() { val c = Cell { value: 1 }; }",
         "enum Packet<T> { Data(T) } fn main() { val p = Packet::Data(1); }",
     ] {
-        let mut bytecode = common::bytecode_ok(source);
-        if let Some(layout) = bytecode.modules[bytecode.root.index()]
-            .structures
-            .first_mut()
-        {
-            layout.arguments[0] = Ty::parameter(GenericParam {
-                owner: (&layout.declaration).into(),
-                position: 0,
-            });
+        let mut product = common::compact_ok(source);
+        let module = &mut product.modules[product.root.index()];
+        let (declaration, arguments) = if let Some(layout) = module.structures.first_mut() {
+            (&layout.declaration, &mut layout.arguments)
         } else {
-            let member = &mut bytecode.modules[bytecode.root.index()];
-            let layout = member
+            let layout = module
                 .enumerations
                 .iter_mut()
-                .find(|layout| *layout.declaration.module() == member.identity)
+                .find(|layout| layout.declaration.module() == &module.identity)
                 .unwrap();
-            layout.arguments[0] = Ty::parameter(GenericParam {
-                owner: (&layout.declaration).into(),
-                position: 0,
-            });
-        }
-        let member = &mut bytecode.modules[bytecode.root.index()];
-        let argument = member
-            .structures
-            .first()
-            .map(|layout| layout.arguments[0].clone())
-            .or_else(|| {
-                member
-                    .enumerations
-                    .iter()
-                    .find(|layout| *layout.declaration.module() == member.identity)
-                    .map(|layout| layout.arguments[0].clone())
-            })
-            .unwrap();
-        let mut changed = false;
-        for instruction in member
-            .functions
-            .iter_mut()
-            .flat_map(|function| &mut function.instructions)
-        {
-            match instruction {
-                BytecodeInstruction::MakeStruct { arguments, .. }
-                | BytecodeInstruction::MakeEnum { arguments, .. }
-                    if !arguments.is_empty() =>
-                {
-                    arguments[0] = argument.clone();
-                    changed = true;
-                }
-                _ => {}
-            }
-        }
-        assert!(changed);
-        assert!(verify_program(&bytecode, &Default::default()).is_err());
+            (&layout.declaration, &mut layout.arguments)
+        };
+        arguments[0] = Ty::parameter(GenericParam {
+            owner: declaration.into(),
+            position: 0,
+        });
+        assert!(
+            matches!(
+                VerifiedCompactProgram::new(product, &Default::default()),
+                Err(VerifyError::InvalidProduct(_))
+            ),
+            "{source}"
+        );
     }
 }
 
@@ -205,42 +168,43 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
     assert_eq!(decoded.as_slice(), slice::from_ref(&encoded));
     let bare = &module.enumerations[enumeration].variants[0].payload[0];
     assert_ne!(
-        ArtifactFingerprint::of_serialized(&portable),
-        ArtifactFingerprint::of_serialized(
+        bytes,
+        bincode::serialize(
             &PortableTypes::encode(slice::from_ref(bare), &Default::default()).unwrap()
         )
+        .unwrap()
     );
     module.enumerations[enumeration].variants[0].payload[0] = encoded.clone();
     assert_eq!(reject(module), Error::InvalidEnumLayout);
-    let mut bytecode = common::bytecode_ok(source);
-    let member = &mut bytecode.modules[bytecode.root.index()];
+    let mut product = common::compact_ok(source);
+    let member = &mut product.modules[product.root.index()];
     member
         .enumerations
         .iter_mut()
-        .find(|layout| *layout.declaration.module() == member.identity)
+        .find(|layout| layout.declaration.module() == &member.identity)
         .unwrap()
         .variants[0]
         .payload[0] = encoded;
-    assert_eq!(
-        verify_program(&bytecode, &Default::default()).unwrap_err(),
-        BytecodeVerificationError::InvalidEnumLayout
-    );
+    assert!(matches!(
+        VerifiedCompactProgram::new(product, &Default::default()),
+        Err(VerifyError::InvalidProduct(_))
+    ));
 }
 
 #[test]
 fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
     let source = "enum Event { Data(i32), Unused(i32) } fn main() -> Event { Event::Data(7) }";
-    let mut public = common::bytecode_ok(&format!("pub {source}"));
+    let mut public = common::compact_ok(&format!("pub {source}"));
     let kagari_exec::exec_types::PublicItem::Type(ty) =
-        &mut public.modules[public.root.index()].public_items[0]
+        &mut public.modules[public.root.index()].contract.public_items[0]
     else {
         panic!("enum ABI")
     };
     ty.variants[0].payload.clear();
-    assert_eq!(
-        verify_program(&public, &Default::default()).unwrap_err(),
-        BytecodeVerificationError::InvalidEnumLayout
-    );
+    assert!(matches!(
+        VerifiedCompactProgram::new(public, &Default::default()),
+        Err(VerifyError::InvalidProduct(_))
+    ));
     let mut module = raw(&format!("pub {source}"));
     let enumeration = module
         .enumerations
@@ -274,50 +238,63 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
         }
     }
     assert_eq!(reject(module), Error::InvalidEnumInitializer);
-    let good = common::bytecode_ok(source);
-    for mode in 0..3 {
-        let mut bad = good.clone();
-        for instruction in &mut bad.modules[bad.root.index()].functions[0].instructions {
-            if let BytecodeInstruction::MakeEnum {
-                enumeration,
-                variant,
-                fields,
-                ..
-            } = instruction
-            {
-                match mode {
-                    0 => *enumeration = EnumId::new(99),
-                    1 => *variant = 99,
-                    _ => fields.clear(),
-                }
-            }
-        }
-        assert!(verify_program(&bad, &Default::default()).is_err());
-    }
-    let second = kagari_bytecode::module::BytecodeModule {
-        identity: kagari_base::identity::ModuleIdentity::single_file("second.kgr"),
-        enumerations: good.modules[good.root.index()].enumerations.clone(),
-        dependencies: vec![good.root],
-        ..Default::default()
-    };
-    let mut program = good;
-    let second_slot = program.modules.len();
-    program.modules[program.root.index()]
-        .dependencies
-        .push(ModuleRef::new(second_slot));
-    program.modules.push(second);
-    verify_program(&program, &Default::default()).unwrap();
-    // Keep local constructor operands valid so the conflicting dependency layout
-    // reaches shared proof preparation, even for a never-constructed variant.
-    program.modules[second_slot].enumerations[enumeration].variants[1]
-        .payload
-        .clear();
-    assert_eq!(
-        verify_program(&program, &Default::default()).unwrap_err(),
-        BytecodeVerificationError::InvalidHostInterface(
-            "trait output or host bound has no unique valid implementation".into()
-        )
+    let cancel = Default::default();
+    let good = common::source_free_compact(&common::mir_ok(source), &cancel);
+    let id = FunctionRef::new(
+        good.program()
+            .functions
+            .iter()
+            .position(|function| function.identity.declaration.name() == Some("main"))
+            .unwrap(),
     );
+    let site = good
+        .instructions(id)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::MakeEnum)
+        .unwrap();
+    let Operands::Construct {
+        ref_base,
+        scalar_base,
+        dst,
+        layout,
+        variant,
+    } = site.operands
+    else {
+        unreachable!()
+    };
+    for operands in [
+        Operands::Construct {
+            ref_base,
+            scalar_base,
+            dst,
+            layout: 99,
+            variant,
+        },
+        Operands::Construct {
+            ref_base,
+            scalar_base,
+            dst,
+            layout,
+            variant: Some(99),
+        },
+        Operands::Construct {
+            ref_base,
+            scalar_base: 0,
+            dst,
+            layout,
+            variant,
+        },
+    ] {
+        let mut forged = good.program().clone();
+        let code = encode(site.opcode, operands).unwrap();
+        forged.functions[id.index()].words[site.start_pc..site.next_pc]
+            .copy_from_slice(code.as_words());
+        assert!(matches!(
+            VerifiedCompactProgram::new(forged, &cancel),
+            Err(VerifyError::InvalidProduct(_))
+        ));
+    }
 }
 
 #[test]
@@ -662,7 +639,7 @@ fn validates_effects_parameter_layout_and_encoding_limits() {
 }
 
 #[test]
-fn ir_and_bytecode_share_numeric_operation_contracts() {
+fn mir_checks_numeric_operation_contracts() {
     let mut module = raw("fn main() -> bool { true == false }");
     for instruction in &mut module.functions[0].blocks[0].instructions {
         if let Instruction::Binary { op, .. } = instruction {
@@ -672,16 +649,6 @@ fn ir_and_bytecode_share_numeric_operation_contracts() {
     assert!(matches!(
         reject(module),
         Error::Contract(ContractError::InvalidOperation { .. })
-    ));
-    let mut bytecode = common::bytecode_ok("fn main() -> bool { true == false }");
-    for instruction in &mut bytecode.modules[bytecode.root.index()].functions[0].instructions {
-        if let BytecodeInstruction::Binary { op, .. } = instruction {
-            *op = KagaribytecodeBinaryOp::Add;
-        }
-    }
-    assert!(matches!(
-        verify_program(&bytecode, &Default::default()),
-        Err(BytecodeVerificationError::InvalidOperation { .. })
     ));
 }
 
@@ -771,11 +738,11 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
             .enumerations
             .retain(|layout| layout.declaration != declaration);
         common::verify_edited(original.clone()).unwrap();
-        let mut bytecode = common::bytecode_ok(source);
+        let mut bytecode = common::compact_ok(source);
         bytecode.modules[bytecode.root.index()]
             .enumerations
             .retain(|layout| layout.declaration != declaration);
-        verify_program(&bytecode, &Default::default()).unwrap();
+        VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
         for mutation in 0..5 {
             let mut invalid = original.clone();
             let PublicItem::Type(template) = &mut invalid.abi.public_items[0] else {
@@ -808,16 +775,17 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
                 }
             }
             let mut invalid_bytecode = bytecode.clone();
-            invalid_bytecode.modules[invalid_bytecode.root.index()].public_items =
-                invalid.abi.public_items.clone();
+            invalid_bytecode.modules[invalid_bytecode.root.index()]
+                .contract
+                .public_items = invalid.abi.public_items.clone();
             assert_eq!(
                 common::verify_edited(invalid).unwrap_err().kind,
                 Error::InvalidPublicAbi
             );
-            assert_eq!(
-                verify_program(&invalid_bytecode, &Default::default()),
-                Err(BytecodeVerificationError::InvalidPublicAbi)
-            );
+            assert!(matches!(
+                VerifiedCompactProgram::new(invalid_bytecode, &Default::default()),
+                Err(VerifyError::InvalidProduct(_))
+            ));
         }
     }
 }

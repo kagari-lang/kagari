@@ -108,21 +108,39 @@ impl PublicItemRecord {
 /// Codec record for the InterfaceTable declaration; fields contain only file references.
 #[derive(Serialize, Deserialize)]
 struct InterfaceTableRecord {
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     method_origins: Vec<FunctionOriginRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     associated_type_families: Vec<AssociatedTypeFamilyRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     associated_consts: Vec<ConstDefRecord>,
     key: InterfaceTableKeyRecord,
     name: String,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
     trait_type: WireType,
     for_type: WireType,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     methods: Vec<FnDeclRecord>,
 }
 
@@ -225,12 +243,21 @@ impl InterfaceTableRecord {
 struct InherentTableRecord {
     declaration: PortableDefinitionRef,
     name: String,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     generic_params: Vec<GenericParamRecord>,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     bounds: Vec<GenericBoundRecord>,
     for_type: WireType,
-    #[serde(deserialize_with = "decode_limits::nested")]
+    #[serde(
+        deserialize_with = "decode_limits::nested",
+        serialize_with = "decode_limits::write_nested"
+    )]
     methods: Vec<FnDeclRecord>,
 }
 

@@ -16,7 +16,7 @@ use self::{
     metadata::{Links, ModuleTables, Origins},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     evidence::project_evidence, program::CompactProgram, verify::VerifyError, word::EncodeError,
 };
 use kagari_exec::exec_types::ConcreteFunctionIdentity;

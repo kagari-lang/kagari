@@ -24,11 +24,9 @@ use crate::bytecode::compact_emit::{
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
-    compact::{
-        program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
-        word::{AggregateMember, MAX_BANK, Opcode, Operands, ResultSlot, numeric::NumericOp},
-    },
-    instruction::ConstantOperand,
+    program::ConstantOperand,
+    program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
+    word::{AggregateMember, MAX_BANK, Opcode, Operands, ResultSlot, numeric::NumericOp},
 };
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,

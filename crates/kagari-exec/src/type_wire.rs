@@ -46,14 +46,21 @@ enum Node {
     Trait(
         PortableDefinitionRef,
         u32,
-        #[serde(deserialize_with = "crate::decode_limits::nested")] Vec<PortableDefinitionRef>,
+        #[serde(
+            deserialize_with = "crate::decode_limits::nested",
+            serialize_with = "crate::decode_limits::write_nested"
+        )]
+        Vec<PortableDefinitionRef>,
     ),
     Projection {
         member_arguments: u32,
         member: PortableDefinitionRef,
         owner: PortableDefinitionRef,
         arguments: u32,
-        #[serde(deserialize_with = "crate::decode_limits::nested")]
+        #[serde(
+            deserialize_with = "crate::decode_limits::nested",
+            serialize_with = "crate::decode_limits::write_nested"
+        )]
         bindings: Vec<PortableDefinitionRef>,
     },
     // The retired reference node occupied tag 13. Leave it unassigned.
@@ -65,7 +72,10 @@ enum Node {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WireType {
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     nodes: Vec<Node>,
 }
 
@@ -398,7 +408,17 @@ mod tests {
             ));
         }
         let oversized = vec![Node::Trait(owner, 0, vec![item; MAX_NESTED_RECORDS + 1])];
-        let bytes = codec().serialize(&oversized).unwrap();
+        assert_eq!(
+            codec().serialize(&oversized).unwrap_err().to_string(),
+            "nested declaration count limit exceeded"
+        );
+        // Supply the reader with a raw excessive count even though the
+        // ordinary writer now refuses to emit one.
+        let mut bytes = codec()
+            .serialize(&vec![Node::Trait(owner, 0, vec![])])
+            .unwrap();
+        let count = bytes.len() - size_of::<u64>();
+        bytes[count..].copy_from_slice(&((MAX_NESTED_RECORDS + 1) as u64).to_le_bytes());
         let error = codec().deserialize::<WireType>(&bytes).unwrap_err();
         assert!(
             error

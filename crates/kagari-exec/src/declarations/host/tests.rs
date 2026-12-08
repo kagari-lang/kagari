@@ -259,16 +259,12 @@ fn host_policy_records_round_trip_without_second_signatures() {
         .unwrap()
         .readable = false;
     changed.validate(&|_| None).unwrap();
-    // The source type is unchanged, but exact executable schemas and cache inputs are not.
+    // Read policy is part of the executable schema and its fingerprint.
     assert_eq!(changed.types[0].semantic(), schema.definition.semantic());
     assert_ne!(changed.types[0], schema.definition);
     assert_ne!(
         fingerprint::schema(&player, &changed.types[0], &cancel).unwrap(),
         fingerprint::schema(&player, &schema.definition, &cancel).unwrap(),
-    );
-    assert_ne!(
-        changed.compiler_input_bytes(&cancel).unwrap(),
-        module.compiler_input_bytes(&cancel).unwrap()
     );
 }
 
@@ -280,9 +276,7 @@ fn registered_host_fields_require_local_checked_schema_access() {
         .unwrap();
     let hp = HostFieldRef::new(player.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
     let cancel = Default::default();
-    let unregistered = module.compiler_input_bytes(&cancel).unwrap();
     module.host_fields.push(hp.clone());
-    assert_ne!(unregistered, module.compiler_input_bytes(&cancel).unwrap());
 
     let provider = |module: &ModuleDecl| ExecutableModule {
         identity: module.identity.clone(),

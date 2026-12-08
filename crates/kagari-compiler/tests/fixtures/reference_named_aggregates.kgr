@@ -6,7 +6,11 @@ struct RefMut<T> {
     var value: T,
 }
 
-fn main(input: RefMut<Ref<i32>>) -> i32 {
+fn update(input: RefMut<Ref<i32>>) -> i32 {
     input.value = Ref { value: 42 };
     input.value.value
+}
+
+fn main() -> i32 {
+    update(RefMut { value: Ref { value: 0 } })
 }

@@ -4,6 +4,7 @@ use crate::declarations::{
     callable::{CallableImplementation, MethodPolicy},
     host::HostCallPolicy,
 };
+use crate::decode_limits::MAX_NESTED_RECORDS;
 use crate::exec_types::{
     InterfaceTable, PublicItem, inherent::InherentTable, wire::PublicItemRecord,
 };
@@ -287,4 +288,47 @@ fn public_abi_reader_bounds_declarations_before_reading_elements() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn public_abi_writer_enforces_nested_signature_counts() {
+    let mut function = items(false)
+        .into_iter()
+        .find_map(|item| match item {
+            PublicItem::Function(function) => Some(function),
+            _ => None,
+        })
+        .unwrap();
+    let parameter = function.signature.params[0].clone();
+    function
+        .signature
+        .params
+        .resize(MAX_NESTED_RECORDS, parameter.clone());
+    let value = PublicItem::Function(function.clone());
+    let bytes = encode(&value);
+    let (wire, table): (PublicItemRecord, PortableDefinitionTable) =
+        codec().deserialize(&bytes).unwrap();
+    assert_eq!(
+        wire.decode(&table.decode().unwrap(), &Default::default())
+            .unwrap(),
+        value
+    );
+
+    function.signature.params.push(parameter);
+    let value = PublicItem::Function(function);
+    let cancel = CancellationToken::default();
+    let mut ids = HashSet::new();
+    value
+        .visit_definition_ids(
+            &mut |id| {
+                ids.insert(id.clone());
+                Ok(())
+            },
+            &cancel,
+        )
+        .unwrap();
+    let encoding = PortableDefinitionTable::encode(&ids).unwrap();
+    let wire = PublicItemRecord::encode(&value, &encoding, &cancel).unwrap();
+    let error = codec().serialize(&wire).unwrap_err();
+    assert_eq!(error.to_string(), "nested declaration count limit exceeded");
 }

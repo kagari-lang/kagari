@@ -1,12 +1,12 @@
 use super::{Directory, OVERFLOW, ROOT, emit, widen_first_load};
 use crate::{aot::tests::link, program::aot::AotBuild};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact,
     native::scalar::{self, ScalarSink},
     verify::VerifiedCompactProgram,
 };
-use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBackend};
+use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::ids::FunctionRef;
 use std::{

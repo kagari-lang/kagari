@@ -9,7 +9,7 @@ use super::{
     generate_compact,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::artifact::{CompactArtifact, provider};
+use kagari_bytecode::artifact::{CompactArtifact, provider};
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_runtime::{
     error::RuntimeErrorKind, native::bundled::installation::compact as runtime_image,

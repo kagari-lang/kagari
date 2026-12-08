@@ -1,7 +1,7 @@
 //! The same portable artifact is consumed with source, native, or neither feature.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::CompactArtifact,
     verify::{VerifiedCompactProgram, VerifyError},
 };

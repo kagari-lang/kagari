@@ -3,13 +3,12 @@ use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_mir::{ids::TempId, instruction::Constant};
 use std::mem::offset_of;
 use {
     kagari_exec::abi::native_call::{
         JIT_STATUS_OK, JIT_VALUE_TAG_BOOL, JIT_VALUE_TAG_I32, JIT_VALUE_TAG_UNIT, JitValue,
     },
-    kagari_exec::operations::{BinaryOp, UnaryOp},
+    kagari_exec::operations::BinaryOp,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,64 +67,18 @@ pub(super) fn emit_resource_check(
     builder.switch_to_block(continue_block);
 }
 
-pub(super) fn emit_constant(
-    builder: &mut FunctionBuilder<'_>,
-    constant: &Constant,
-) -> Result<LoweredValue, BackendCompileError> {
-    match constant {
-        Constant::Unit => Ok(emit_unit(builder)),
-        Constant::Bool(value) => Ok(ScalarType::Bool.constant(builder, i64::from(*value))),
-        Constant::I32(value) => Ok(ScalarType::I32.constant(builder, i64::from(*value))),
-        unsupported => Err(BackendCompileError::unsupported(format!(
-            "Cranelift baseline does not support constant `{unsupported:?}`"
-        ))),
-    }
-}
-
 pub(super) fn emit_unit(builder: &mut FunctionBuilder<'_>) -> LoweredValue {
     ScalarType::Unit.constant(builder, 0)
 }
 
-pub(super) fn emit_unary(
-    builder: &mut FunctionBuilder<'_>,
-    op: UnaryOp,
-    operand: LoweredValue,
-    overflow_block: ir::Block,
-) -> Result<LoweredValue, BackendCompileError> {
-    match (op, operand.ty) {
-        (UnaryOp::Neg, ScalarType::I32) => {
-            let operand = builder.ins().sextend(types::I64, operand.payload);
-            let payload = builder.ins().ineg(operand);
-            Ok(checked_i32(builder, payload, overflow_block.into()))
-        }
-        (UnaryOp::Not, ScalarType::Bool) => {
-            let is_false = builder.ins().icmp_imm_s(IntCC::Equal, operand.payload, 0);
-            Ok(ScalarType::Bool.value(is_false))
-        }
-        _ => Err(BackendCompileError::unsupported(format!(
-            "Cranelift baseline does not support unary `{op:?}` for {:?}",
-            operand.ty
-        ))),
-    }
-}
-
-pub(super) enum OverflowEdge {
-    Trap(ir::Block),
-    Status(ir::Block, ir::Value),
-}
-
-impl From<ir::Block> for OverflowEdge {
-    fn from(block: ir::Block) -> Self {
-        Self::Trap(block)
-    }
-}
+pub(super) struct OverflowEdge(pub(super) ir::Block, pub(super) ir::Value);
 
 pub(super) fn emit_binary(
     builder: &mut FunctionBuilder<'_>,
     op: BinaryOp,
     lhs: LoweredValue,
     rhs: LoweredValue,
-    overflow: impl Into<OverflowEdge>,
+    overflow: Option<OverflowEdge>,
 ) -> Result<LoweredValue, BackendCompileError> {
     let both_i32 = lhs.ty == ScalarType::I32 && rhs.ty == ScalarType::I32;
     let condition = match op {
@@ -138,14 +91,11 @@ pub(super) fn emit_binary(
                 BinaryOp::Mul => builder.ins().imul(lhs, rhs),
                 _ => unreachable!(),
             };
-            return Ok(checked_i32(builder, payload, overflow.into()));
+            let edge = overflow.ok_or_else(|| internal_error("missing scalar overflow status"))?;
+            return Ok(checked_i32(builder, payload, edge));
         }
         BinaryOp::Eq if lhs.ty == rhs.ty => IntCC::Equal,
-        BinaryOp::NotEq if lhs.ty == rhs.ty => IntCC::NotEqual,
         BinaryOp::Lt if both_i32 => IntCC::SignedLessThan,
-        BinaryOp::Gt if both_i32 => IntCC::SignedGreaterThan,
-        BinaryOp::Le if both_i32 => IntCC::SignedLessThanOrEqual,
-        BinaryOp::Ge if both_i32 => IntCC::SignedGreaterThanOrEqual,
         _ => {
             return Err(BackendCompileError::unsupported(format!(
                 "Cranelift baseline does not support binary `{op:?}` for {:?} and {:?}",
@@ -172,14 +122,10 @@ fn checked_i32(
         .icmp_imm_s(IntCC::SignedGreaterThan, value, i64::from(i32::MAX));
     let overflow = builder.ins().bor(below, above);
     let next = builder.create_block();
-    match edge {
-        OverflowEdge::Trap(block) => builder.ins().brif(overflow, block, &[], next, &[]),
-        OverflowEdge::Status(block, status) => {
-            builder
-                .ins()
-                .brif(overflow, block, &[status.into()], next, &[])
-        }
-    };
+    let OverflowEdge(block, status) = edge;
+    builder
+        .ins()
+        .brif(overflow, block, &[status.into()], next, &[]);
     builder.switch_to_block(next);
     ScalarType::I32.value(builder.ins().ireduce(types::I32, value))
 }
@@ -214,31 +160,4 @@ pub(super) fn emit_store_result(
         result_ptr,
         offset_of!(JitValue, payload) as i32,
     );
-}
-
-pub(super) fn read_value(
-    values: &[Option<LoweredValue>],
-    id: TempId,
-) -> Result<LoweredValue, BackendCompileError> {
-    values
-        .get(id.index())
-        .and_then(|value| *value)
-        .ok_or_else(|| internal_error(format!("missing lowered SSA value {}", id.index())))
-}
-
-pub(super) fn define_value(
-    values: &mut [Option<LoweredValue>],
-    id: TempId,
-    value: LoweredValue,
-) -> Result<(), BackendCompileError> {
-    match values.get_mut(id.index()) {
-        Some(slot @ None) => {
-            *slot = Some(value);
-            Ok(())
-        }
-        _ => Err(internal_error(format!(
-            "invalid SSA definition {}",
-            id.index()
-        ))),
-    }
 }

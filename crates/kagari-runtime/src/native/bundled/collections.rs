@@ -1,11 +1,6 @@
-//! Collection comparison over the legacy and Compact Native carriers.
-mod readers;
+//! Collection comparison over the linked Native carriers.
 
 use std::iter;
-
-use kagari_exec::declarations::NativeDeclaration;
-
-use crate::native::binding::{NativeBinding, NativeResult};
 
 /// The authored Std collection interface and traversal policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +26,6 @@ impl Shape {
     pub(crate) fn components(self) -> usize {
         if self == Self::Map { 2 } else { 1 }
     }
-}
-
-/// Bind the legacy reader without changing the image's callable requirements.
-pub fn binding(shape: Shape, declaration: &NativeDeclaration) -> NativeResult<NativeBinding> {
-    readers::binding(shape, declaration)
 }
 
 pub(crate) const INCONSISTENT_LENGTH: &str =

@@ -11,6 +11,4 @@ pub mod source;
 #[cfg(test)]
 mod authored_standard;
 #[cfg(test)]
-mod test_library;
-#[cfg(test)]
 mod tests;

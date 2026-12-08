@@ -1,7 +1,7 @@
 //! Exercise the compact file decoder and independent admission, without execution.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{program::CompactProgram, verify::VerifiedCompactProgram, wire};
+use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram, wire};
 
 /// Campaign cap for both raw input and structured input including its recipe.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;

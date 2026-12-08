@@ -1,6 +1,6 @@
 //! Install the independently emitted enum provider in a frontend-free process.
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,

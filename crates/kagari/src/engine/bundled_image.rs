@@ -9,26 +9,34 @@ use crate::{
     CompileResult,
     declaration_export::ModuleDecl,
     engine::{
-        source_bindings::check_bindings,
-        source_providers::{binding_error, bundled_bindings, provider_projection_error},
+        source_bindings::{NativeSelectors, NativeTarget, check_bindings},
+        source_providers::{binding_error, provider_projection_error},
     },
     error::EmbeddingError,
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
-    declarations::executable::ExecutableModule, native_import::foundation::FoundationNative,
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        executable::ExecutableModule,
+        native::NativeStorageLayout,
+        verify::{type_definition_valid, validate_native_declarations},
+    },
+    native_import::foundation::FoundationNative,
 };
-use kagari_runtime::native::{
-    bundled::{Binding, Target},
-    catalog::{DeclarationCatalog, source::CheckedSourceModule},
-    installation::NativeInstallation,
-};
+use kagari_runtime::native::bundled::{Binding, RequirementCatalog, Target};
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::SourceSnapshot;
-use std::{fmt::Debug, sync::Arc};
+use kagari_types::{declaration::TypeKind, language::binding::future_declaration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    sync::Arc,
+};
 
 /// Source-free Compact image and the selector map for its exact executable.
 #[doc(hidden)]
@@ -72,17 +80,25 @@ fn seal_image_providers<'a>(
         declarations
             .push(ModuleDecl::from_source(owner.clone(), file.text()).map_err(source_error)?);
     }
-    let selectors = adapters
+    let selectors = declarations
         .iter()
-        .flat_map(|(_, entries)| entries.iter().map(|entry| entry.target.clone()))
-        .collect::<Vec<_>>();
-    let bindings = declarations
-        .iter()
-        .zip(adapters)
-        .map(|(decl, (_, entries))| bundled_bindings(decl, entries))
+        .zip(&adapters)
+        .map(|(declaration, (_, bindings))| {
+            let mut selectors = NativeSelectors::new(declaration);
+            for binding in bindings {
+                let target = match &binding.target {
+                    Target::Function(name) => NativeTarget::Function { name },
+                    Target::Method { header, method } => {
+                        NativeTarget::ImplMethod { header, method }
+                    }
+                };
+                selectors.push(target).map_err(binding_error)?;
+            }
+            Ok(selectors)
+        })
         .collect::<CompileResult<Vec<_>>>()?;
     let (signatures, checked) =
-        check_bindings(analysis, source.clone(), bindings, cancel).map_err(binding_error)?;
+        check_bindings(analysis, source.clone(), selectors, cancel).map_err(binding_error)?;
     let mut files = Vec::new();
     for owner in owners {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -90,40 +106,156 @@ fn seal_image_providers<'a>(
     }
     let modules =
         project_provider_modules(&signatures, files, cancel).map_err(provider_projection_error)?;
-    let runtime = |error| EmbeddingError::Registration { error };
-    let catalog = DeclarationCatalog::from_checked_source(
-        modules.into_iter().map(|module| CheckedSourceModule {
-            identity: module.identity,
-            types: module.types,
-            traits: module.traits,
-            implementations: module.implementations,
-            native_signatures: module
-                .native_signatures
-                .into_iter()
-                .filter(|(id, _)| FoundationNative::for_id(id).is_none())
-                .collect(),
-        }),
-        cancel,
-    )
-    .map_err(runtime)?;
-    // The checker returns one result per submitted selector, in submission order.
-    if selectors.len() != checked.len() {
-        return Err(source_error("incomplete checked image selector inventory"));
-    }
-    let mut targets = Vec::with_capacity(selectors.len());
-    let configured = checked
-        .into_iter()
-        .zip(selectors)
-        .map(|(binding, selector)| {
-            let binding = binding.configure(&catalog, cancel).map_err(binding_error)?;
 
-            targets.push((selector, binding.declaration.declaration.clone()));
-            Ok((binding.declaration, binding.preparation))
+    let mut evidence = BTreeMap::new();
+    let mut trait_headers = Vec::new();
+    let mut native_signatures = BTreeMap::new();
+    let task_owner = ModuleIdentity::new("kagari-core", ["task"]).expect("bundled task owner");
+    let task_root = DefinitionId::root(task_owner).map_err(source_error)?;
+    let mut storage = ["Task", "TaskScope"]
+        .map(|name| task_root.child(DefinitionKind::NativeType, name, 0))
+        .into_iter()
+        .collect::<Result<BTreeSet<_>, _>>()
+        .map_err(source_error)?;
+    let future = future_declaration();
+    for module in modules {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let root = DefinitionId::root(module.identity).map_err(source_error)?;
+        for header in module.traits {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            let id = root
+                .child(DefinitionKind::Trait, &header.name, 0)
+                .map_err(source_error)?;
+            trait_headers.push((id, header));
+        }
+        for (id, header) in module.native_signatures {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if FoundationNative::for_id(&id).is_none()
+                && native_signatures.insert(id, header.signature).is_some()
+            {
+                return Err(source_error("duplicate checked Native declaration"));
+            }
+        }
+        for header in module.types {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            match header.kind {
+                TypeKind::NativeStorage => {
+                    let id = root
+                        .child(DefinitionKind::NativeType, &header.name, 0)
+                        .map_err(source_error)?;
+                    if id == future {
+                        continue;
+                    }
+                    if !storage.remove(&id) || !header.fields.is_empty() {
+                        return Err(source_error(format_args!(
+                            "unexpected Native storage {id:?}"
+                        )));
+                    }
+                    let definition = TypeDef {
+                        name: header.name,
+                        kind: TypeDefKind::NativeStorage(NativeStorageLayout::from_definition(&id)),
+                        generic_params: header.generic_params,
+                        bounds: header.bounds,
+                        fields: Vec::new(),
+                        variants: header.variants,
+                    };
+                    if !type_definition_valid(&definition, &id, cancel) {
+                        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                        return Err(source_error(format_args!("invalid Native storage {id:?}")));
+                    }
+                    executable_module(&mut evidence, id.module())
+                        .native_storage
+                        .push(TypeDeclaration {
+                            declaration: id,
+                            definition,
+                        });
+                }
+                TypeKind::Host => return Err(source_error("unexpected bundled Host schema")),
+                _ => {}
+            }
+        }
+    }
+    if !storage.is_empty() {
+        return Err(source_error("missing checked Task storage declarations"));
+    }
+
+    let registration_error = |error| {
+        if cancel.check().is_err() {
+            EmbeddingError::Cancelled
+        } else {
+            EmbeddingError::Registration { error }
+        }
+    };
+    let requirements =
+        RequirementCatalog::new(trait_headers, cancel).map_err(registration_error)?;
+    let bindings = adapters.into_iter().flat_map(|(_, entries)| entries);
+    let mut targets = Vec::with_capacity(checked.len());
+    // The checker returns one exact result per submitted selector, in submission order.
+    for (selected, binding) in checked.into_iter().zip(bindings) {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let id = selected.id;
+        if native_signatures.remove(&id).as_ref() != Some(&selected.signature) {
+            return Err(source_error(format_args!(
+                "unmatched checked Native declaration {id:?}"
+            )));
+        }
+        let callable_requirements = match binding.requirements {
+            Some(configure) => {
+                configure(&selected.signature, &requirements).map_err(registration_error)?
+            }
+            None => Vec::new(),
+        };
+        targets.push((binding.target, id.clone()));
+        let module = executable_module(&mut evidence, id.module());
+        module.native_declarations.push(NativeDeclaration {
+            function: FnDecl {
+                signature: selected.signature,
+                implementation: CallableImplementation::Native(id.clone()),
+                host_policy: binding.host_policy,
+                method_policy: Default::default(),
+            },
+            declaration: id,
+            concrete_result: None,
+            callable_requirements,
+        });
+    }
+    if !native_signatures.is_empty() {
+        return Err(source_error(
+            "missing selectors for checked Native declarations",
+        ));
+    }
+    for module in evidence.values_mut() {
+        module
+            .native_storage
+            .sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
+        validate_native_declarations(&module.native_declarations, &module.identity, cancel)
+            .map_err(|error| {
+                if cancel.check().is_err() {
+                    EmbeddingError::Cancelled
+                } else {
+                    source_error(error)
+                }
+            })?;
+    }
+    Ok(SealedProviders {
+        evidence: evidence.into_values().collect(),
+        targets,
+    })
+}
+
+fn executable_module<'a>(
+    evidence: &'a mut BTreeMap<ModuleIdentity, ExecutableModule>,
+    owner: &ModuleIdentity,
+) -> &'a mut ExecutableModule {
+    evidence
+        .entry(owner.clone())
+        .or_insert_with(|| ExecutableModule {
+            identity: owner.clone(),
+            native_declarations: Vec::new(),
+            native_storage: Vec::new(),
+            host_schemas: Vec::new(),
+            host_fields: Vec::new(),
         })
-        .collect::<CompileResult<Vec<_>>>()?;
-    let evidence = NativeInstallation::prepare_core_image_evidence(catalog, configured, cancel)
-        .map_err(runtime)?;
-    Ok(SealedProviders { evidence, targets })
 }
 
 fn source_error(error: impl Debug) -> EmbeddingError {

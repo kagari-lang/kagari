@@ -1,9 +1,7 @@
 //! Repeated dispatch must not copy metadata for unused interface methods.
 use super::native_allocations_counter::{measured, verify_counter};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
-    artifact::CompactArtifact, verify::VerifiedCompactProgram, word::Opcode,
-};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram, word::Opcode};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},

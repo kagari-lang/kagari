@@ -1,4 +1,4 @@
-//! Bind Rust implementations to authored Native declarations in a checked source capture.
+//! Match bundled adapter selectors to authored Native declarations in a checked source capture.
 
 mod signature;
 mod target;
@@ -9,23 +9,11 @@ use crate::declaration_export::ModuleDecl;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
-        DefinitionKind, ModuleIdentity,
+        ModuleIdentity,
         definition::{DefinitionId, DefinitionIdError},
     },
 };
-use kagari_exec::declarations::{
-    FnDecl, NativeDeclaration,
-    callable::{CallableImplementation, MethodPolicy},
-    host::HostCallPolicy,
-    reference::ReferenceAccess,
-};
-use kagari_runtime::{
-    error::RuntimeError,
-    native::{
-        adapter::NativeAdapter, assembly::authoring::PendingBinding, binding::NativeResult,
-        catalog::DeclarationCatalog, storage::NativeStorage,
-    },
-};
+use kagari_runtime::error::RuntimeError;
 use kagari_sema::{
     analysis::error::AnalysisError,
     compile_input::program::SourceInputError,
@@ -37,21 +25,18 @@ use kagari_source::{
     source::SourceFile,
     source_database::SourceSnapshot,
 };
-use kagari_types::{
-    declaration::FnSignatureCore, language::operation::NativeCallableRequirement, ty::Ty,
-};
-#[cfg(test)]
-use std::mem;
-use std::{collections::HashSet, fmt};
+use kagari_types::declaration::FnSignatureCore;
+use std::collections::HashSet;
 use target::OwnedTarget;
 use thiserror::Error;
 
 /// An authored, local implementation, independent of its signature and Rust adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NativeTarget<'a> {
+pub(super) enum NativeTarget<'a> {
     /// A top-level `native fn`, not an imported or re-exported name.
     Function { name: &'a str },
     /// A `native fn` in a trait, not a required method or a Script default.
+    #[cfg(test)]
     TraitDefault {
         trait_name: &'a str,
         method: &'a str,
@@ -62,141 +47,31 @@ pub enum NativeTarget<'a> {
     ImplMethod { header: &'a str, method: &'a str },
 }
 
-/// A one-shot set of Rust implementations for the exact borrowed declaration.
-///
-/// Registering an adapter neither checks the source nor runs the adapter. The
-/// SDK consumes this set when it prepares the provider installation.
-pub struct NativeBindings<'a> {
+/// Selectors for the exact borrowed declaration, in adapter order.
+pub(super) struct NativeSelectors<'a> {
     declaration: &'a ModuleDecl,
-    entries: Vec<PendingTarget>,
-    storage: Vec<(DefinitionId, NativeStorage)>,
+    targets: Vec<OwnedTarget>,
 }
 
-impl fmt::Debug for NativeBindings<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("NativeBindings")
-            .field("module", self.declaration.identity())
-            .field(
-                "targets",
-                &self
-                    .entries
-                    .iter()
-                    .map(|entry| &entry.target)
-                    .collect::<Vec<_>>(),
-            )
-            .finish()
-    }
-}
-
-type Configure =
-    Box<dyn FnOnce(&FnSignatureCore, &DeclarationCatalog) -> NativeResult<NativeCallableContract>>;
-
-struct PendingTarget {
-    target: OwnedTarget,
-    configure: Option<Configure>,
-    preparation: PendingBinding,
-}
-
-impl<'a> NativeBindings<'a> {
-    pub fn new(declaration: &'a ModuleDecl) -> Self {
+impl<'a> NativeSelectors<'a> {
+    pub(super) fn new(declaration: &'a ModuleDecl) -> Self {
         Self {
             declaration,
-            entries: Vec::new(),
-            storage: Vec::new(),
+            targets: Vec::new(),
         }
     }
 
-    /// Borrows the source document that acquisition must select for these bindings.
-    pub fn declaration(&self) -> &'a ModuleDecl {
-        self.declaration
-    }
-
-    /// Register a real storage descriptor for a locally declared `native struct`.
-    /// The descriptor supplies no names, signatures, or permission to run code.
-    pub fn bind_storage(&mut self, name: &str, storage: NativeStorage) -> Result<(), BindingError> {
-        let target = DefinitionId::root(self.declaration.identity().clone())?.child(
-            DefinitionKind::NativeType,
-            name,
-            0,
-        )?;
-        if self.storage.iter().any(|(existing, _)| existing == &target) {
-            return Err(BindingError::DuplicateTarget {
-                module: target.module().clone(),
-                target: name.into(),
-            });
-        }
-        self.storage.push((target, storage));
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn take_storage(&mut self) -> Vec<(DefinitionId, NativeStorage)> {
-        mem::take(&mut self.storage)
-    }
-
-    /// Record an adapter without supplying a second Kagari signature.
-    ///
-    /// Returns an error for a duplicate selector or an invalid impl header.
-    pub fn bind<M, R>(
-        &mut self,
-        target: NativeTarget<'_>,
-        adapter: impl NativeAdapter<M, R> + 'static,
-    ) -> Result<(), BindingError> {
-        self.push(target, None, PendingBinding::implementation(adapter))
-    }
-
-    /// Defer configuration and preparation until the target has a checked signature.
-    ///
-    /// The configurator receives the policy-free signature and supplies additional
-    /// Host facts. Runtime validates those facts against the provider closure before
-    /// running the pending factory.
-    /// Returns an error for a duplicate selector or an invalid impl header.
-    pub fn bind_contract(
-        &mut self,
-        target: NativeTarget<'_>,
-        configure: impl FnOnce(
-            &FnSignatureCore,
-            &DeclarationCatalog,
-        ) -> NativeResult<NativeCallableContract>
-        + 'static,
-        preparation: PendingBinding,
-    ) -> Result<(), BindingError> {
-        self.push(target, Some(Box::new(configure)), preparation)
-    }
-
-    fn push(
-        &mut self,
-        target: NativeTarget<'_>,
-        configure: Option<Configure>,
-        preparation: PendingBinding,
-    ) -> Result<(), BindingError> {
+    pub(super) fn push(&mut self, target: NativeTarget<'_>) -> Result<(), BindingError> {
         let target = OwnedTarget::new(target)?;
-        if self.entries.iter().any(|entry| entry.target == target) {
+        if self.targets.contains(&target) {
             return Err(BindingError::DuplicateTarget {
                 module: self.declaration.identity().clone(),
                 target: target.to_string(),
             });
         }
-        self.entries.push(PendingTarget {
-            target,
-            configure,
-            preparation,
-        });
+        self.targets.push(target);
         Ok(())
     }
-}
-
-/// Host facts supplied independently of the checked Kagari signature.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct NativeCallableContract {
-    pub host_policy: Option<HostCallPolicy>,
-    /// Short Rust payload access required by a checked Native method.
-    pub receiver_access: Option<ReferenceAccess>,
-
-    /// Ordered operation slots. Repeating a requirement retains both slots.
-    pub callable_requirements: Vec<NativeCallableRequirement>,
-    pub concrete_result: Option<Ty>,
 }
 
 /// A pending binding could not be associated with a checked provider declaration.
@@ -264,7 +139,7 @@ impl From<Cancelled> for BindingError {
 pub(super) fn check_bindings(
     analysis: &mut SemanticDb,
     source: SourceSnapshot,
-    bindings: Vec<NativeBindings<'_>>,
+    bindings: Vec<NativeSelectors<'_>>,
     cancel: &CancellationToken,
 ) -> Result<(ProjectView, Vec<CheckedNativeBinding>), BindingError> {
     let captured = bindings
@@ -294,22 +169,17 @@ pub(super) fn check_bindings(
     for (captured, bindings) in captured.into_iter().zip(bindings) {
         cancel.check()?;
         let file = captured.checked_file(&providers)?;
-        for entry in bindings.entries {
+        for target in bindings.targets {
             cancel.check()?;
-            let selected = entry.target.select(file, cancel)?;
-            let (id, signature) = signature::project(file, &entry.target, &selected, cancel)?;
+            let selected = target.select(file, cancel)?;
+            let (id, signature) = signature::project(file, &target, &selected, cancel)?;
             if !seen.insert(id.clone()) {
                 return Err(BindingError::DuplicateTarget {
                     module: captured.declaration.identity().clone(),
-                    target: entry.target.to_string(),
+                    target: target.to_string(),
                 });
             }
-            checked.push(CheckedNativeBinding {
-                id,
-                signature,
-                configure: entry.configure,
-                preparation: entry.preparation,
-            });
+            checked.push(CheckedNativeBinding { id, signature });
         }
     }
     cancel.check()?;
@@ -355,54 +225,8 @@ fn matches_declaration(file: &SourceFile, declaration: &ModuleDecl) -> bool {
         && file.text() == declaration.text()
 }
 
-/// A checked source target. No Host metadata has been configured and no factory has run.
+/// A checked authored target and its policy-free signature.
 pub(super) struct CheckedNativeBinding {
-    id: DefinitionId,
-    signature: FnSignatureCore,
-    configure: Option<Configure>,
-    preparation: PendingBinding,
-}
-
-impl CheckedNativeBinding {
-    /// Configure Host facts against the selected provider catalog. The result is
-    /// input to Runtime sealing, not authority to run a factory or install a callback.
-    pub(super) fn configure(
-        self,
-        catalog: &DeclarationCatalog,
-        cancel: &CancellationToken,
-    ) -> Result<ConfiguredNativeBinding, BindingError> {
-        cancel.check()?;
-        let signature = self.signature;
-        let contract = match self.configure {
-            Some(configure) => configure(&signature, catalog).map_err(Box::new)?,
-            None => NativeCallableContract::default(),
-        };
-        cancel.check()?;
-        let declaration = NativeDeclaration {
-            function: FnDecl {
-                host_policy: contract.host_policy,
-                method_policy: MethodPolicy {
-                    receiver_access: contract.receiver_access,
-                },
-                implementation: CallableImplementation::Native(self.id.clone()),
-                signature,
-            },
-            declaration: self.id,
-
-            concrete_result: contract.concrete_result,
-            callable_requirements: contract.callable_requirements,
-        };
-        Ok(ConfiguredNativeBinding {
-            declaration,
-            preparation: self.preparation,
-        })
-    }
-}
-
-/// The authored target and Host facts, still awaiting Runtime's sealed preparation.
-/// Inherited defaults are not additional bindings. Runtime can lower a private
-/// default template while passing the original authored signature to its adapter.
-pub(super) struct ConfiguredNativeBinding {
-    pub(super) declaration: NativeDeclaration,
-    pub(super) preparation: PendingBinding,
+    pub(super) id: DefinitionId,
+    pub(super) signature: FnSignatureCore,
 }

@@ -81,11 +81,6 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Check scalar source generation
-        run: |
-          uv run python -m unittest discover -s scripts/tests -p test_scalar_generation.py
-          uv run python scripts/generate_scalar_execution.py --check
-
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -137,17 +132,14 @@ jobs:
       - name: Prepare Miri sysroot
         run: cargo +nightly-2026-10-22 miri setup --target x86_64-unknown-linux-gnu
 
-      - name: Check graph operations against independent reachability
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --test graph_model
+      - name: Check paged heap roots, layouts, and finalization
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- heap::tests
 
-      - name: Check layouts and failure cleanup
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --test failures --test layouts --no-fail-fast
+      - name: Check traced Native mutation and synchronous reentry
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- traced_native_edit_roots native_reentry_rebases
 
-      - name: Check typed access panic and quarantine contracts
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --lib access::fields::tests
-
-      - name: Check shared access, erased layouts, thread transfer and execution roots
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --test ownership --test dynamic --test root_source --no-fail-fast -- shared_scope_reads following_an_edge_borrowed owning_handles layout_tokens scalar_domains frame_reuse_new_frontiers
+      - name: Check Host scopes and parked execution roots
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests
 
   editor-tooling:
     runs-on: ubuntu-latest

@@ -3,7 +3,7 @@ use crate::bytecode::compact_emit::{
     EmitError, FunctionError, check_cancel, check_limit, function_error, metadata::Links,
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{SlotBank, SlotType},
     word::{Opcode, Operands},
 };

@@ -10,9 +10,9 @@ use kagari::{
 #[cfg(feature = "aot")]
 use kagari_base::cancellation::CancellationToken;
 #[cfg(feature = "aot")]
-use kagari_bytecode::compact::native::scalar::{self, ScalarSink};
+use kagari_bytecode::native::scalar::{self, ScalarSink};
 #[cfg(feature = "aot")]
-use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBackend};
+use kagari_codegen::diagnostic::BackendCompileError;
 #[cfg(feature = "aot")]
 use kagari_codegen_cranelift::CraneliftBackend;
 #[cfg(feature = "aot")]

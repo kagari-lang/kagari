@@ -38,7 +38,10 @@ pub struct NativeDeclarationRecord {
     concrete_result: Option<WireType>,
     declaration: PortableDefinitionRef,
     function: FnDeclRecord,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     callable_requirements: Vec<NativeCallableRequirementRecord>,
 }
 
@@ -100,7 +103,10 @@ pub struct NativeCallableRequirementRecord {
     receiver: WireType,
     interface: NominalTyRecord,
     member: PortableDefinitionRef,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     arguments: Vec<WireType>,
 }
 
@@ -151,7 +157,10 @@ impl NativeCallableRequirementRecord {
 /// File-local Signature facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct SignatureRecord {
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::nested",
+        serialize_with = "crate::decode_limits::write_nested"
+    )]
     params: Vec<WireType>,
     result: WireType,
 }

@@ -1,42 +1,18 @@
 //! Ordinary source captures paired with independently verified standard provider evidence.
 
-use super::{io, namespaces, portable};
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
-    },
-};
+use crate::namespaces;
+use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::include_foundation;
-use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
-use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
-use kagari_sema::db::SemanticDb;
 use kagari_source::{
     identity::FileId,
-    package::{PackageEnvironment, PackageScope},
+    package::PackageEnvironment,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_std_source::{LIBRARY, OUTPUT, add_standard_defaults};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::collections::BTreeMap;
 
-pub(crate) type Provider<'a> = (&'a NativeModule, &'a str);
-
-pub(crate) static STANDARD: LazyLock<NativeInstallation> =
-    LazyLock::new(|| portable::legacy_installation(None, &Default::default()).unwrap());
-
-pub(crate) fn capture(
-    name: &str,
-    text: &str,
-    output: bool,
-    providers: &[Provider<'_>],
-) -> (SourceSnapshot, FileId) {
-    let (input, root) = capture_authored(name, text, output, providers);
+pub(crate) fn capture(name: &str, text: &str, output: bool) -> (SourceSnapshot, FileId) {
+    let (input, root) = capture_authored(name, text, output);
     (
         include_foundation(input, &Default::default()).unwrap(),
         root,
@@ -44,12 +20,7 @@ pub(crate) fn capture(
 }
 
 // Tests that add a package must do so before projecting foundation imports.
-pub(crate) fn capture_authored(
-    name: &str,
-    text: &str,
-    output: bool,
-    providers: &[Provider<'_>],
-) -> (SourceSnapshot, FileId) {
+fn capture_authored(name: &str, text: &str, output: bool) -> (SourceSnapshot, FileId) {
     let modules = LIBRARY.modules().chain(OUTPUT.modules().filter(|_| output));
     let mut packages = BTreeMap::new();
     let mut documents: Vec<_> = modules
@@ -69,39 +40,7 @@ pub(crate) fn capture_authored(
         })
         .collect();
     let client = ModuleIdentity::single_file(name);
-    // The fixture batch permits lookup of its named packages. As in ordinary source,
-    // a package participates only once the client or provider references it.
-    let custom: BTreeSet<_> = providers
-        .iter()
-        .map(|(module, _)| module.declaration().identity.package())
-        .collect();
-    let importers = custom.iter().copied().chain([client.package()]);
-    for package in importers.clone() {
-        let scope: &mut PackageScope = packages.entry(package.clone()).or_default();
-        for &dependency in &custom {
-            if dependency != package
-                && dependency.as_str() != "kagari-core"
-                && dependency.as_str() != "kagari-alloc"
-            {
-                scope
-                    .dependency_aliases
-                    .insert(dependency.as_str().to_owned(), dependency.clone());
-            }
-        }
-    }
-    for &(provider, text) in providers {
-        let module = provider.declaration().identity.clone();
-        let name = format!(
-            "providers/{}.kgr",
-            namespaces::source_module(&module).replace("::", "/")
-        );
-        documents.push(CapturedSource {
-            key: name.clone(),
-            display_name: name,
-            module,
-            text: text.into(),
-        });
-    }
+    packages.entry(client.package().clone()).or_default();
     documents.push(CapturedSource {
         key: name.into(),
         display_name: name.into(),
@@ -114,90 +53,8 @@ pub(crate) fn capture_authored(
         .replace_captured(documents, packages, &Default::default())
         .unwrap();
     let mut assembly = input.assembly();
-    add_standard_defaults(&mut assembly, importers);
+    add_standard_defaults(&mut assembly, [client.package()]);
     let input = assembly.finish(&Default::default()).unwrap();
     let root = input.module(&client).unwrap().id();
     (input, root)
-}
-
-pub(crate) fn compile(
-    name: &str,
-    text: &str,
-    output: bool,
-    options: &MirLoweringOptions,
-) -> VerifiedBytecodeProgram {
-    compile_with(name, text, output, &[], options)
-}
-
-pub(crate) fn compile_with(
-    name: &str,
-    text: &str,
-    output: bool,
-    providers: &[Provider<'_>],
-    options: &MirLoweringOptions,
-) -> VerifiedBytecodeProgram {
-    static WITH_OUTPUT: LazyLock<NativeInstallation> = LazyLock::new(|| {
-        portable::legacy_installation(Some(io::bindings(|_, _| Ok(()))), &Default::default())
-            .unwrap()
-    });
-    let installation = if output { &*WITH_OUTPUT } else { &*STANDARD };
-    let cancel = CancellationToken::default();
-    let (input, root) = capture(name, text, output, providers);
-    compile_capture(input, root, installation, providers, options, &cancel)
-}
-
-pub(crate) fn compile_capture(
-    input: SourceSnapshot,
-    root: FileId,
-    installation: &NativeInstallation,
-    providers: &[Provider<'_>],
-    options: &MirLoweringOptions,
-    cancel: &CancellationToken,
-) -> VerifiedBytecodeProgram {
-    let name = input.file(root).unwrap().name().to_owned();
-    let snapshot = SemanticDb::default().snapshot(input, cancel).unwrap();
-    let checked = snapshot
-        .check_program(root, cancel)
-        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-    let custom: Vec<_> = providers
-        .iter()
-        .map(|(module, _)| registered_evidence(module))
-        .collect();
-    let mut evidence = Vec::new();
-    for record in installation.executable_modules().iter().chain(&custom) {
-        let owner = &record.identity;
-        if checked.dependencies(owner).is_some() {
-            evidence.push((owner, record));
-        }
-    }
-    let compilation =
-        CheckedCompilation::from_program_with_provider_evidence(&checked, &evidence, cancel)
-            .unwrap();
-    let mir = lower_program_with_demands(&compilation, options, None).unwrap();
-    lower_program_to_bytecode(&mir, &Default::default()).unwrap()
-}
-
-fn registered_evidence(module: &NativeModule) -> ExecutableModule {
-    let declarations = module.declaration();
-    let mut evidence = ExecutableModule {
-        identity: declarations.identity.clone(),
-        native_declarations: declarations.native_declarations().unwrap(),
-        native_storage: vec![],
-        host_schemas: vec![],
-        host_fields: declarations.host_fields.clone(),
-    };
-    for ty in &declarations.types {
-        let target = match ty.kind {
-            TypeDefKind::Host(_) => &mut evidence.host_schemas,
-            TypeDefKind::NativeStorage(_) => &mut evidence.native_storage,
-            _ => continue,
-        };
-        target.push(TypeDeclaration {
-            declaration: declarations
-                .definition(ty.kind.definition_kind(), &ty.name)
-                .unwrap(),
-            definition: ty.clone(),
-        });
-    }
-    evidence
 }

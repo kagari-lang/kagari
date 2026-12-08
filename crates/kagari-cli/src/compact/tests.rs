@@ -1,6 +1,6 @@
 use crate::{Cli, CliError, args::DisassemblyMode, disassembly, run_cli};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     artifact::{CompactArtifact, CompactArtifactError},
     wire,
     word::CompactOp,

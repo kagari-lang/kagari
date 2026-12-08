@@ -16,7 +16,7 @@ kagari-base.workspace = true
 kagari-bytecode.workspace = true
 kagari-stdlib.workspace = true
 kagari = { workspace = true, default-features = false, optional = true }
-kagari-runtime = { workspace = true, features = ["web"] }
+kagari-runtime.workspace = true
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
 serde.workspace = true

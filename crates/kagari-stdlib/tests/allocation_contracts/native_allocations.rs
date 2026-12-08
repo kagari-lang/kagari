@@ -1,9 +1,7 @@
 //! Warmed Compact invocations must reuse the outgoing argument banks.
 use super::native_allocations_counter::{Counts, measured, verify_counter};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::compact::{
-    artifact::CompactArtifact, verify::VerifiedCompactProgram, word::Opcode,
-};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram, word::Opcode};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{

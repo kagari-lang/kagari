@@ -9,7 +9,7 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::compact::artifact::{CompactArtifact, provider};
+use kagari_bytecode::artifact::{CompactArtifact, provider};
 use kagari_exec::{declarations::executable::ExecutableModule, source::checked_text_fingerprint};
 use kagari_source::{package::PackageEnvironment, source_database::SourceSnapshot};
 use std::{collections::BTreeSet, fmt::Display, sync::Arc};
@@ -72,9 +72,9 @@ impl SourceProviders {
             source: source.with_packages(packages),
             roots,
             standalone: false,
-            bundled: Some(bundled),
+            bundled,
         };
-        Self::new(capture, evidence.into(), true, cancel).map(Arc::new)
+        Self::new(capture, evidence.into(), cancel).map(Arc::new)
     }
 }
 
@@ -224,7 +224,7 @@ mod tests {
         error::EmbeddingError,
     };
     use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-    use kagari_bytecode::compact::artifact::CompactArtifact;
+    use kagari_bytecode::artifact::CompactArtifact;
     use kagari_core_source::packaged_modules;
     use kagari_source::source::SourceFile;
     use kagari_stdlib::{io, portable::compact_installation};
@@ -250,16 +250,22 @@ mod tests {
             let providers =
                 SourceProviders::load_standard(&core.bytes, &standard.bytes, &cancel).unwrap();
             let checked = {
-                let engine = SourceSession::new(None, Some(providers)).unwrap();
+                let engine = SourceSession::new(None, providers).unwrap();
                 let checked = engine.compile_source(SourceFile::new(URI, SOURCE)).unwrap();
-                let legacy_task = packaged_modules()
+                let task_source = packaged_modules()
                     .iter()
                     .find(|file| file.module_identity() == &task_owner)
                     .unwrap();
+                let impostor = SourceFile::new_in_module(
+                    "memory://substituted-task.kgr",
+                    task_source.text(),
+                    task_owner.clone(),
+                )
+                .unwrap();
                 let snapshot = engine.source_snapshot();
                 let root = snapshot.module(checked.module_identity()).unwrap().id();
                 let substituted = snapshot
-                    .include_files([Arc::clone(legacy_task)], &cancel)
+                    .include_files([Arc::new(impostor)], &cancel)
                     .unwrap();
                 assert!(matches!(
                     engine.compile_snapshot(substituted, root, &cancel),

@@ -7,7 +7,7 @@ use crate::bytecode::compact_emit::{
     slots::{Slots, slot_type},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::{SlotBank, SlotType},
     word::{Opcode, Operands, ResultSlot},
 };

@@ -33,20 +33,11 @@ pub struct SourceAnalysis {
 }
 
 impl SourceAnalysis {
-    #[cfg(test)]
-    pub(crate) fn new(
-        snapshot: ProjectView,
-        root: FileId,
-        provenance: Option<PackageBuildInput>,
-    ) -> CompileResult<Self> {
-        Self::capture(snapshot, root, provenance, None)
-    }
-
     pub(super) fn capture(
         snapshot: ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
-        source_providers: Option<ProviderSelection>,
+        source_providers: ProviderSelection,
     ) -> CompileResult<Self> {
         let inputs = CheckedInputs::capture(&snapshot, root, provenance, source_providers)?;
         Ok(Self {

@@ -22,20 +22,35 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct SourcePackageRecord {
     executable_fingerprint: u64,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     documents: Vec<SourceDocument>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     declarations: Vec<DeclarationRecord>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     executables: Vec<ExecutableRecord>,
 }
 
 /// File-local anchors embedded in the executable evidence, not the optional package.
 #[derive(Serialize, Deserialize)]
 pub struct SourceManifestRecord {
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     documents: Vec<SourceDocumentAnchor>,
-    #[serde(deserialize_with = "crate::decode_limits::table")]
+    #[serde(
+        deserialize_with = "crate::decode_limits::table",
+        serialize_with = "crate::decode_limits::write_table"
+    )]
     declarations: Vec<DeclarationRecord>,
 }
 

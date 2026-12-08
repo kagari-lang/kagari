@@ -3,7 +3,7 @@
 > **Status:** Deferred architectural design. No implementation, dependency
 > addition, or schedule activation is authorized by this document.
 > Aligns with [spec/reflection.md](spec/reflection.md),
-> [Backend Implementation Plan (`RE00`–`RE04`)](backend-implementation-plan.md),
+> [Compact Runtime follow-ups](implementation-roadmap.md#compact-runtime-follow-ups),
 > [Compiler & MIR Architecture (`MC01`–`MC03`)](compiler-mir-architecture-design.md),
 > and [Runtime Execution Architecture](runtime-execution-architecture-design.md).
 

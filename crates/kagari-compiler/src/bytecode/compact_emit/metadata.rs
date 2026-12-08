@@ -7,11 +7,9 @@ use kagari_base::{
     span::Span,
 };
 use kagari_bytecode::{
-    compact::{
-        program::{CompactModule, CompactVTable, Origin, TypedConstant},
-        word::EncodeError,
-    },
     program::ModuleRef,
+    program::{CompactModule, CompactVTable, Origin, TypedConstant},
+    word::EncodeError,
 };
 use kagari_exec::{
     declarations::{FieldDef, TypeDeclaration, host::HostFieldRef},

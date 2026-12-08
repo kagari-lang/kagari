@@ -696,6 +696,5 @@ fn supported_constraint(constraint: &NominalTy) -> Result<(), DeclarationError> 
 
 mod identity;
 mod implementation;
-mod input;
 mod references;
 mod source_names;

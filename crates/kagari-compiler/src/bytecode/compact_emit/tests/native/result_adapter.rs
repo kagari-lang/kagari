@@ -8,13 +8,11 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    compact::{
-        program::{CompactModule, CompactProgram, SlotType},
-        verify::{VerifiedCompactProgram, VerifyError},
-        wire,
-        word::{Operands, ResultSlot},
-    },
     program::ModuleRef,
+    program::{CompactModule, CompactProgram, SlotType},
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire,
+    word::{Operands, ResultSlot},
 };
 use kagari_exec::{
     declarations::{

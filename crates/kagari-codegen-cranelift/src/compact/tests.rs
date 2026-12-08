@@ -1,23 +1,22 @@
 mod metadata;
 
-use super::{CompactJitEntry, CompactScalarEmitter};
 use crate::{CraneliftBackend, internal_error, tests::mir_with_options};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    compact::{
-        native::{
-            OverflowStatusError,
-            scalar::{self, ScalarSink},
-            validate,
-        },
-        program::{CompactProgram, Origin},
-        verify::VerifiedCompactProgram,
-        wire,
-        word::{DecodedInstruction, Opcode, decode_at, encode},
+    native::{
+        OverflowStatusError,
+        scalar::{self, ScalarSink},
+        validate,
     },
-    program::ModuleRef,
+    program::{CompactProgram, ModuleRef, Origin},
+    verify::VerifiedCompactProgram,
+    wire,
+    word::{DecodedInstruction, Opcode, decode_at, encode},
 };
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{
+    compact::{CompactEntryBackend, CompactScalarSink},
+    diagnostic::BackendCompileError,
+};
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level, source::lower::instances::MirLoweringOptions,
 };
@@ -31,18 +30,18 @@ use kagari_exec::{
         },
     },
     ids::FunctionRef,
-    native::ExecutableFunctionArtifact,
+    native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
 use kagari_mir::{
     passes::{OptLevel, PassOptions},
     program::VerifiedMirProgram,
 };
 use kagari_runtime::{
-    compact::{Engine, ExecutionError},
+    compact::{Engine, ExecutionError, Runtime},
     error::RuntimeErrorKind,
 };
 use rstest::rstest;
-use std::{cell::RefCell, ffi::c_void, mem, ptr};
+use std::{cell::RefCell, ffi::c_void, mem, ptr, sync::Arc, thread};
 
 const ADD: &str = include_str!("../../tests/fixtures/scalar-add.kgr");
 const BOOL: &str = include_str!("../../tests/fixtures/scalar-bool.kgr");
@@ -155,25 +154,43 @@ unsafe extern "C" fn poll(context: *const c_void, pc: u64) -> i32 {
 fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
-    sink: &mut CompactScalarEmitter<'_, '_>,
+    mut sink: &mut dyn CompactScalarSink,
 ) -> Result<(usize, Option<u32>), BackendCompileError> {
     scalar::project(
         program,
         id,
         &CancellationToken::default(),
-        sink,
+        &mut sink,
         &ScalarSink {
-            slot: CompactScalarEmitter::slot,
-            poll: CompactScalarEmitter::poll,
-            constant: CompactScalarEmitter::constant,
-            copy: CompactScalarEmitter::copy,
-            binary: CompactScalarEmitter::binary_i32,
+            slot: |sink, ty| sink.slot(ty),
+            poll: |sink, pc| sink.poll(pc),
+            constant: |sink, dst, value| sink.constant(dst, value),
+            copy: |sink, dst, src| sink.copy(dst, src),
+            binary: |sink, pc, op, dst, lhs, rhs| sink.binary_i32(pc, op, dst, lhs, rhs),
             reject: |error| BackendCompileError::unsupported(error.to_string()),
         },
     )
 }
 
-type JitEntry = CompactJitEntry<VerifiedCompactProgram, ModuleRef>;
+struct JitEntry {
+    program: VerifiedCompactProgram,
+    owner: ModuleRef,
+    native: NativeCompilationProduct,
+}
+
+impl JitEntry {
+    fn program(&self) -> &VerifiedCompactProgram {
+        &self.program
+    }
+
+    fn native(&self) -> &NativeCompilationProduct {
+        &self.native
+    }
+
+    fn into_parts(self) -> (VerifiedCompactProgram, ModuleRef, NativeCompilationProduct) {
+        (self.program, self.owner, self.native)
+    }
+}
 
 fn admit(
     program: &VerifiedCompactProgram,
@@ -197,8 +214,20 @@ fn compile(
     program: VerifiedCompactProgram,
     id: FunctionRef,
 ) -> Result<JitEntry, BackendCompileError> {
-    // SAFETY: both callbacks use the independent verifier's facts for this exact body.
-    unsafe { backend.compile_compact_entry(program, id, project, admit) }
+    let mut owner = None;
+    let native = backend.compile_projected_entry(
+        id,
+        |sink| project(&program, id, sink),
+        |artifact| {
+            owner = Some(admit(&program, artifact)?);
+            Ok(())
+        },
+    )?;
+    Ok(JitEntry {
+        program,
+        owner: owner.expect("compiler admitted the descriptor before finalization"),
+        native,
+    })
 }
 
 fn run(
@@ -516,23 +545,80 @@ fn assert_source_origin(
     );
 }
 
-#[test]
-fn compact_native_rejects_narrow_integer_despite_its_legacy_carrier() {
-    let (program, id) = round_trip(emit_source(NARROW));
+#[rstest]
+#[case::narrow_integer(NARROW, "i16")]
+#[case::parameters(
+    include_str!("../../tests/fixtures/scalar-parameters.kgr"),
+    "zero-argument"
+)]
+#[case::reference_result(
+    include_str!("../../tests/fixtures/scalar-reference-result.kgr"),
+    "no reference slots"
+)]
+fn compact_native_rejects_ineligible_bodies_before_descriptor_admission(
+    #[case] source: &str,
+    #[case] diagnostic: &str,
+) {
+    let (program, id) = round_trip(emit_source(source));
     let backend = CraneliftBackend::for_host().unwrap();
     let mut admitted = false;
-    // SAFETY: both callbacks use the independent verifier's facts for this exact body.
-    let error = unsafe {
-        backend.compile_compact_entry(program, id, project, |program, artifact| {
-            admitted = true;
-            admit(program, artifact)
-        })
-    }
-    .unwrap_err();
+    let error = backend
+        .compile_projected_entry(
+            id,
+            |sink| project(&program, id, sink),
+            |artifact| {
+                admitted = true;
+                admit(&program, artifact).map(|_| ())
+            },
+        )
+        .unwrap_err();
     assert!(error.is_unsupported());
-    assert!(error.diagnostics[0].message.contains("i16"), "{error:?}");
+    assert!(
+        error.diagnostics[0].message.contains(diagnostic),
+        "{error:?}"
+    );
     assert!(
         !admitted,
         "ineligible input reached native descriptor admission"
+    );
+}
+
+#[test]
+fn finalized_code_moves_with_independent_actors_and_releases_on_the_last_thread() {
+    fn shareable<T: Send + Sync>() {}
+    shareable::<NativeCompilationProduct>();
+
+    let (program, id) = round_trip(emit_source(ADD));
+    let backend = CraneliftBackend::for_host().unwrap();
+    let entry = compile(&backend, program, id).unwrap();
+    let (second, second_id) = round_trip(emit_source(BOOL));
+    drop(compile(&backend, second, second_id).unwrap());
+    drop(backend);
+
+    let cancel = CancellationToken::default();
+    let (program, owner, native) = entry.into_parts();
+    let lifetime = Arc::downgrade(&native.owner);
+    // SAFETY: the projected code, descriptor and verifier seal were admitted together.
+    let linked =
+        unsafe { Engine::default().link_native_entry(program, owner, native, &cancel) }.unwrap();
+    let first = linked.runtime(Default::default());
+    let second = linked.runtime(Default::default());
+    drop(linked);
+
+    let run = |mut actor: Runtime| {
+        thread::spawn(move || {
+            let result = actor.run_entry(&CancellationToken::default()).unwrap();
+            assert_eq!(result.scalar::<i32>(), Some(42));
+        })
+    };
+    run(first).join().unwrap();
+    assert!(
+        lifetime.upgrade().is_some(),
+        "second actor keeps the code live"
+    );
+    run(second).join().unwrap();
+    assert!(
+        lifetime.upgrade().is_none(),
+        "last receiving thread releases the code"
     );
 }

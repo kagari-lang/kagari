@@ -1,7 +1,7 @@
 use super::{checked, compilation, insert, stripped};
 use crate::source::program::lower_program_with_demands;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::CompactTarget,
     verify::{VerifiedCompactProgram, VerifyError},
     word::Opcode,

@@ -11,8 +11,6 @@ use crate::{
     },
     tests::common,
 };
-use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -77,12 +75,12 @@ fn generic_interface_instances_share_the_instantiation_budget() {
         },
     )
     .unwrap();
-    let bytecode = common::bytecode_with_edited_root(&checked, &ir);
+    let bytecode = common::compact_with_edited_root(&checked, &ir);
     assert_eq!(
         bytecode.modules[bytecode.root.index()]
-            .interface_tables
+            .vtables
             .iter()
-            .filter(|table| !table.arguments.is_empty())
+            .filter(|table| !table.application.arguments.is_empty())
             .count(),
         1
     );
@@ -129,7 +127,7 @@ fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
     assert_eq!(templates.len(), 1);
     assert_eq!(instances[0].declaration, templates[0].declaration);
     assert_eq!(ir.functions.len(), 2);
-    common::bytecode_with_edited_root(&checked, &ir);
+    common::compact_with_edited_root(&checked, &ir);
     let Err(MirLoweringError::Diagnostic(d)) = lower_budgeted_root(
         &checked,
         &MirLoweringOptions {
@@ -314,7 +312,7 @@ fn monomorphizes_reachable_arguments_and_deduplicates_instances() {
         .collect::<Vec<_>>();
     assert!(representations.contains(&ValueType::I32));
     assert!(representations.contains(&ValueType::Str));
-    common::bytecode_with_edited_root(&analyzed, &ir);
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
@@ -330,7 +328,7 @@ fn unreachable_calls_after_return_do_not_create_instances() {
     )
     .unwrap();
     assert_eq!(ir.functions.len(), 1);
-    common::bytecode_with_edited_root(&analyzed, &ir);
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
@@ -370,7 +368,7 @@ fn irrefutable_match_arms_stop_unreachable_instantiation() {
         }
         let ir = result.unwrap_or_else(|error| panic!("{first_arm}: {error:?}"));
         assert_eq!(ir.functions.len(), 1);
-        common::bytecode_with_edited_root(&analyzed, &ir);
+        common::compact_with_edited_root(&analyzed, &ir);
     }
 }
 
@@ -388,7 +386,7 @@ fn returning_call_argument_stops_later_arguments_and_instantiation() {
     )
     .unwrap();
     assert_eq!(ir.functions.len(), 1);
-    common::bytecode_with_edited_root(&analyzed, &ir);
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
@@ -434,7 +432,7 @@ fn returning_aggregate_member_stops_later_members() {
                 .all(|block| block.instructions.is_empty()),
             "{expression}"
         );
-        common::bytecode_with_edited_root(&analyzed, &ir);
+        common::compact_with_edited_root(&analyzed, &ir);
     }
 }
 
@@ -459,7 +457,7 @@ fn terminating_equality_operand_prevents_later_calls() {
             .filter(|block| matches!(block.terminator, Some(Terminator::Unreachable)))
             .all(|block| block.instructions.is_empty())
     );
-    common::bytecode_with_edited_root(&analyzed, &ir);
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
@@ -497,7 +495,7 @@ fn terminating_place_components_stop_remaining_indexes_and_rhs() {
                 .all(|block| block.instructions.is_empty()),
             "{target}"
         );
-        common::bytecode_with_edited_root(&analyzed, &ir);
+        common::compact_with_edited_root(&analyzed, &ir);
     }
 }
 
@@ -515,7 +513,7 @@ fn recursive_instantiation_reuses_the_current_instance() {
     )
     .unwrap();
     assert_eq!(ir.functions.len(), 2);
-    common::bytecode_with_edited_root(&analyzed, &ir);
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
@@ -649,14 +647,6 @@ fn integer_operations_expose_traps_to_downstream_backends() {
             common::program_ok(&format!("fn main(value: i32) -> i32 {{ {expression} }}"));
         let ir = lower_root(&analyzed, &Default::default()).unwrap();
         assert!(ir.functions[0].effects.may_trap, "{expression}");
-        let bytecode = common::bytecode_with_edited_root(&analyzed, &ir);
-        assert!(
-            bytecode.modules[bytecode.root.index()].functions[0]
-                .metadata
-                .effects
-                .may_trap,
-            "{expression}"
-        );
     }
 }
 
@@ -1054,19 +1044,8 @@ fn verified_interface_instruction_lowers_to_a_linked_table_slot() {
     let original = lower_root(&checked, &Default::default()).unwrap();
     let mut module = original.into_unverified();
     let verified = common::verify_edited(module.clone()).unwrap();
-    let bytecode = common::bytecode_with_edited_root(&checked, &verified);
-    assert!(
-        bytecode.modules[bytecode.root.index()]
-            .functions
-            .iter()
-            .flat_map(|function| &function.instructions)
-            .any(
-                |instruction| matches!(instruction, BytecodeInstruction::MakeInterface {
-        target: BytecodeConstruction::Declared { implementation, .. },
-        ..
-} if implementation.index() == 0)
-            )
-    );
+    let product = common::compact_with_edited_root(&checked, &verified);
+    assert_eq!(product.modules[product.root.index()].vtables.len(), 1);
 
     let function = module
         .functions

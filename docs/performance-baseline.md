@@ -9373,3 +9373,106 @@ These preceded metadata and field changes and require refreshing before a curren
 performance gate. Peak managed bytes exclude metadata and source ring capacity.
 There is no matched sustained gc-arena policy result. Lower burst amortized cost
 does not imply better tails. Actual Runtime safepoint frequency remains unmeasured.
+
+## Compact Runtime retirement on macOS 2026-12-09
+
+Environment was Apple M1 Max arm64, macOS 26.6.2, rustc 1.100.0
+(`0ef1bc386`), and the workspace release profile, default Cargo target and
+parallelism. The benchmark uses `kagari` with source/native/stdlib and
+vendored Lua 5.4. The selected normal/build graphs of the candidate and both
+baselines resolve the same 86 external package identities and checksums.
+The full workspace lock differs because retirement removes unrelated legacy
+packages. The carried `kagari-runtime-abi-v139` and helper v6 remain unchanged.
+
+### Interpreter throughput
+
+Frozen baselines are the accepted cutover `328797b10` and cumulative
+`2faa82413`. Each line below is the median of seven alternating fresh-process
+pairs. Each process does three warmups and eleven timed repeats. Separate
+preparation phases are excluded from execution. The benchmark binaries, frozen
+inputs, expected samples and fresh Kagari/Lua checksums were validated. Original
+source inputs match both baselines. Source forms match RE03, including exact
+fixture bytes reported by each executable. The cumulative source-forms fixture
+differs and fails its own source checking on implicit `String` and removed
+`Vec<u8>` declarations. Its forms suite does not supply a numerical pair.
+
+| Original workload | RE04 / RE03 time | RE04 / cumulative time |
+| --- | ---: | ---: |
+| entry | 0.9933 | 0.0428 |
+| arithmetic | 0.9985 | 1.1650 |
+| branches | 0.9913 | 1.0830 |
+| calls | 0.9926 | 0.2587 |
+| fibonacci | 0.9966 | 0.1168 |
+
+The eleven source-form ratios versus RE03 range from 0.9760 to 1.0124. The
+sixteen direct pairs pass the 1.05 execution review ceiling. Both higher
+cumulative scalar times were already present at the public cutover, as shown by
+the unchanged RE03 comparison. Core/Std image bytes and selector maps are
+unchanged from RE03. The cumulative image sizes were 357,178 and 407,477 bytes,
+versus 353,948 and 401,543 bytes for the current pair. The size change on these
+library images is small because both generations retain complete checked
+provider contracts and source anchors.
+
+### Heap allocation and idle actor footprint
+
+Run the ignored Runtime release probes independently with one test thread.
+`heap_stress` allocates 100 chains of 4,096 nodes, traces a surviving half-chain
+per round, checks its content and clears all nodes on the last sweep.
+`idle_actor_rss` creates 50,000 actors of one shared immutable program with no
+allocated dedicated VM scratch and measures the RSS delta with `ps`.
+The same macOS measurement adapter was applied to the detached RE03 test only.
+The measurements below are the medians of seven alternating fresh processes.
+
+| Metric | RE03 | RE04 |
+| --- | ---: | ---: |
+| Allocation across 100 rounds | 3.620 ms | 3.628 ms |
+| Collection across 100 rounds | 1.030 ms | 1.038 ms |
+| Idle actor RSS increase | 36,126,720 B | 36,126,720 B |
+| Inline VM size | 720 B | 720 B |
+
+The separate historical `2faa82413` actor experiment clones one verified code
+product, links each of 50,000 old Runtime instances without running their entry,
+and retains the instances for the RSS read. That run grew RSS by 3,414,753,280 B.
+Legacy entry creation includes per-runtime linking, and this single observation
+has a different ownership model from the seven shared-program pairs. The old
+standalone collector's `collection` and `sustained` recipes were run separately
+at the same historical revision, with seven processes each. Its sustained leaf
+and cycle estimates are 76.404 and 116.326 ns/object and include that allocator's
+own service. The Compact chain exercise has a different operation mix and live
+fraction. It checks page reuse and actor ownership through the corresponding heap
+tests and supports a matched GC comparison with RE03.
+
+### Cold package build, artifact size, and verification
+
+Each generated package has one root and 1, 8 or 32 source modules. Each module
+contains its own trait, two nominal implementations and both concrete calls of
+one generic helper. The root checks the expected sum before returning `42`.
+The harness uses identical sources on all revisions. It runs the real release
+CLI, discards one process per configuration and alternates seven measured ones.
+`build --offline` includes cold-process SDK and package preparation, lowering,
+verification and writing. Offline inspect includes process startup, decoding,
+verification and rendering the function list. The old CLI names these two
+artifact routes `disasm` and `run-artifact`.
+
+| User modules | Selected generic instances | Cold build ms cumulative / RE03 / RE04 | Artifact size B cumulative / RE03 / RE04 | Offline inspect ms cumulative / RE03 / RE04 |
+| ---: | ---: | --- | --- | --- |
+| 1 | 2 | 218.34 / 150.13 / 146.62 | 853,704 / 416,337 / 416,337 | 35.85 / 25.04 / 24.10 |
+| 8 | 16 | 256.88 / 182.63 / 178.63 | 1,121,011 / 512,384 / 512,384 | 41.55 / 28.47 / 27.41 |
+| 32 | 64 | 463.59 / 364.84 / 354.63 | 2,281,154 / 925,214 / 925,214 | 71.04 / 43.31 / 41.48 |
+
+Full inspected function counts match across all three revisions at 6, 41 and
+161. These user artifacts shrink by about 2.05–2.47× versus the cumulative
+baseline. The compact owner retains typed identities, publication evidence and
+origins in addition to the word stream, and RE04 preserves the accepted RE03
+wire bytes. The separate `entry` benchmark's prepared product median under the
+RE03 pair is 20.05 → 19.44 ms for decode/verification and 3.13 → 3.18 ms for
+program linking. The earlier sub-millisecond load aspiration is unmet.
+
+An isolated release verifier also preloads each artifact's bytes, then times the
+public decode and exact program verification in memory. The cumulative probe
+uses `KbcArtifact::from_bytes` and `validate_for_loader`. Both Compact probes use
+`CompactArtifact::from_bytes`. With three warmups and eleven measured decodes in
+each of seven alternating fresh processes, the process-median estimates for
+1, 8 and 32 modules are 28.13/33.10/58.58 ms at the cumulative baseline,
+20.18/23.53/37.48 ms at RE03, and 19.38/22.60/35.83 ms at RE04. File I/O, rendering,
+Runtime provider linking and application execution are outside this estimate.

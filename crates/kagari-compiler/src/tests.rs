@@ -18,8 +18,6 @@ pub(crate) mod standard;
 mod verify;
 mod visibility;
 
-mod language_foundation;
-
 mod package_exports;
 
 mod source_programs;

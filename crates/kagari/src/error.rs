@@ -3,22 +3,13 @@
 use crate::engine::source_bindings::BindingError;
 #[cfg(feature = "source")]
 use kagari_base::identity::references::DefinitionReferenceError;
-use kagari_bytecode::artifact::ArtifactValidationError;
 #[cfg(feature = "source")]
 use kagari_bytecode::source_package::SourcePackageError;
-#[cfg(all(test, feature = "source"))]
-use kagari_compiler::bytecode::BytecodeLoweringError;
 #[cfg(feature = "source")]
 use kagari_compiler::source::lower::MirLoweringError;
 #[cfg(feature = "source")]
 use kagari_package::error::PackageError;
-use kagari_runtime::{
-    error::{RuntimeError, RuntimeErrorKind},
-    error_trace::ErrorTrace,
-    program::ProgramPreparationError,
-    reload::ReloadValidationError as RuntimeReloadValidationError,
-    task::TaskFailureOrigin,
-};
+use kagari_runtime::error::RuntimeError;
 #[cfg(feature = "source")]
 use kagari_source::{
     diagnostic::Diagnostic,
@@ -103,38 +94,12 @@ pub enum EmbeddingError {
         phase: CompilationPhase,
         message: String,
     },
-    #[error("{error}")]
-    ArtifactValidation {
-        #[source]
-        error: ArtifactValidationError,
-    },
-    #[error("{error}")]
-    Runtime {
-        #[source]
-        error: RuntimeError,
-    },
-    #[error("{message}")]
-    ReloadValidation { code: String, message: String },
 }
 
 impl EmbeddingError {
-    pub fn task_origin(&self) -> Option<TaskFailureOrigin> {
-        match self {
-            Self::Runtime { error } => error.task_origin(),
-            _ => None,
-        }
-    }
-
-    pub fn error_trace(&self) -> Option<&ErrorTrace> {
-        match self {
-            Self::Runtime { error } => error.trace().map(AsRef::as_ref),
-            _ => None,
-        }
-    }
-
     pub fn code(&self) -> String {
         match self {
-            Self::Registration { error } => error.code().to_owned(),
+            Self::Registration { error } => error.kind().code().to_owned(),
             Self::Source { .. } => "KG_SOURCE_INPUT".to_owned(),
             #[cfg(feature = "source")]
             Self::SourceName { .. }
@@ -154,9 +119,6 @@ impl EmbeddingError {
                 .map(|diagnostic| diagnostic.code.clone())
                 .unwrap_or_else(|| "KG_DIAGNOSTIC_EMPTY".to_owned()),
             Self::Compilation { phase, .. } => phase.code().to_owned(),
-            Self::ArtifactValidation { error } => error.code().to_owned(),
-            Self::Runtime { error } => error.code().to_owned(),
-            Self::ReloadValidation { code, .. } => code.clone(),
         }
     }
 
@@ -187,26 +149,6 @@ impl EmbeddingError {
             message: format!("{error:?}"),
         }
     }
-
-    #[cfg(all(test, feature = "source"))]
-    pub(crate) fn bytecode_lowering(error: BytecodeLoweringError) -> Self {
-        Self::Compilation {
-            phase: CompilationPhase::BytecodeLowering,
-            message: format!("{error:?}"),
-        }
-    }
-
-    #[cfg(all(test, feature = "source"))]
-    pub(crate) fn artifact_validation(error: ArtifactValidationError) -> Self {
-        Self::ArtifactValidation { error }
-    }
-
-    pub(crate) fn reload_validation(error: RuntimeReloadValidationError) -> Self {
-        Self::ReloadValidation {
-            code: error.code().to_owned(),
-            message: error.to_string(),
-        }
-    }
 }
 
 #[cfg(feature = "source")]
@@ -235,39 +177,6 @@ impl From<SourcePackageError> for EmbeddingError {
         match error {
             SourcePackageError::Identity(DefinitionReferenceError::Cancelled) => Self::Cancelled,
             error => Self::SourcePackage { error },
-        }
-    }
-}
-
-impl From<RuntimeError> for EmbeddingError {
-    fn from(error: RuntimeError) -> Self {
-        Self::Runtime { error }
-    }
-}
-
-impl From<ProgramPreparationError> for EmbeddingError {
-    fn from(error: ProgramPreparationError) -> Self {
-        match error {
-            ProgramPreparationError::Cancelled => Self::Cancelled,
-            ProgramPreparationError::Artifact(error) => Self::ArtifactValidation { error },
-            ProgramPreparationError::SourcePackage(error) => error.into(),
-            ProgramPreparationError::History(error) => Self::reload_validation(error),
-            ProgramPreparationError::Identity(error) => Self::Source {
-                message: error.to_string(),
-            },
-        }
-    }
-}
-
-impl From<RuntimeReloadValidationError> for EmbeddingError {
-    fn from(error: RuntimeReloadValidationError) -> Self {
-        match error {
-            RuntimeReloadValidationError::Runtime(error)
-                if error.kind() == RuntimeErrorKind::Cancelled =>
-            {
-                Self::Cancelled
-            }
-            error => Self::reload_validation(error),
         }
     }
 }

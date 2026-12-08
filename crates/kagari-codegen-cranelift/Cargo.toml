@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 kagari-codegen.workspace = true
-kagari-mir.workspace = true
 kagari-exec.workspace = true
 kagari-base.workspace = true
 thiserror.workspace = true
@@ -21,7 +20,8 @@ cranelift-object.workspace = true
 rstest.workspace = true
 kagari-sema.workspace = true
 kagari-source.workspace = true
-kagari-bytecode = { workspace = true, features = ["legacy-test-support"] }
-kagari-compiler = { workspace = true, features = ["source", "legacy-test-support"] }
-kagari-runtime = { workspace = true, features = ["legacy-test-support"] }
+kagari-bytecode.workspace = true
+kagari-compiler = { workspace = true, features = ["source"] }
+kagari-mir.workspace = true
+kagari-runtime.workspace = true
 kagari-types.workspace = true

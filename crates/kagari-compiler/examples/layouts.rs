@@ -5,21 +5,24 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
+use kagari_bytecode::{
+    program::CompactTarget,
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
 use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
+    bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
-use kagari_exec::exec_types::PublicItem;
-use kagari_mir::verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir};
-use kagari_runtime::native::{
-    catalog::{DeclarationCatalog, source::CheckedSourceModule},
-    installation::{
-        NativeInstallation,
-        source::{NativeStorageRegistrations, SourceRegistrations},
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+        native::NativeStorageLayout,
     },
-    storage::NativeStorage,
+    exec_types::PublicItem,
+    ids::FunctionRef,
 };
+use kagari_mir::verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir};
 use kagari_sema::{
     compile_input::provider::{ProviderModule, project_provider_modules},
     db::SemanticDb,
@@ -29,6 +32,7 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase},
 };
 use kagari_types::{
+    declaration::TypeKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -89,16 +93,16 @@ fn main() {
         .unwrap()
         .try_into()
         .unwrap();
-    // Executable admission needs the storage contract even though no code runs here.
-    let installation = install_storage(provider, &cancel);
-    let [evidence] = installation.executable_modules().as_ref() else {
-        panic!("expected the storage provider contract");
-    };
+    let samples = DefinitionId::root(storage.clone())
+        .unwrap()
+        .child(DefinitionKind::NativeType, "Samples", 0)
+        .unwrap();
+    let evidence = storage_contract(provider, samples.clone());
     let snapshot = analysis.snapshot(sources, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
-        &[(&storage, evidence)],
+        &[(&storage, &evidence)],
         &cancel,
     )
     .unwrap();
@@ -107,10 +111,6 @@ fn main() {
         .modules()
         .iter()
         .find(|module| &module.identity == mir_program.root())
-        .unwrap();
-    let samples = DefinitionId::root(storage.clone())
-        .unwrap()
-        .child(DefinitionKind::NativeType, "Samples", 0)
         .unwrap();
     assert_eq!(ir.structures.len(), 3);
     inspect_layout(
@@ -146,134 +146,115 @@ fn main() {
             .kind,
         MirVerificationErrorKind::Cancelled,
     );
-    let program = lower_program_to_bytecode(&mir_program, &cancel).unwrap();
-    let bytecode = &program.program().modules[program.program().root.index()];
-    assert!(bytecode.functions.iter().all(|function| {
-        function.identity.as_ref().is_some_and(|identity| {
-            identity.declaration.module() == &bytecode.identity
-                && bytecode.function_table[function.id.index()].identity == function.identity
-        })
-    }));
-    let interface = bytecode
-        .public_items
+    let emitted = compact_emit::emit(&mir_program, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(emitted, &cancel).unwrap();
+    let program = verified.program();
+    let bytecode = &program.modules[program.root.index()];
+    let mut tables = bytecode
+        .vtables
         .iter()
-        .find_map(|item| match item {
-            PublicItem::InterfaceTable(table) => Some(table),
-            _ => None,
-        })
-        .expect("checked interface declaration");
-    let identity = &interface.key.authored().unwrap();
-    assert_eq!(identity.module(), &bytecode.identity);
-    assert_eq!(
-        identity.segments().first().unwrap().kind,
-        DefinitionKind::Impl
-    );
-    let executable_table = bytecode
-        .interface_tables
-        .iter()
-        .find(|table| table.key == interface.key)
-        .expect("executable interface table");
-    assert_eq!(executable_table.methods.len(), 1);
-    let method = &executable_table.methods[0];
-    assert_eq!(method.method.name().unwrap(), "get");
-    let CallableTarget::Script(function) = method.target else {
-        panic!("script implementation")
-    };
-    assert_eq!(
-        bytecode.functions[function.index()]
-            .identity
-            .as_ref()
-            .unwrap()
-            .declaration
-            .name()
-            .unwrap(),
-        "get"
-    );
-    // Static generic calls need no boxed table; the explicit Number value above
-    // requests the concrete dynamic instance inspected here.
-    let generic_table = bytecode
-        .interface_tables
-        .iter()
-        .find(|table| table.key != interface.key && table.arguments == [i32_ty()])
-        .expect("specialized generic interface table");
-    assert_eq!(generic_table.methods.len(), 1);
-    let CallableTarget::Script(function) = generic_table.methods[0].target else {
-        panic!("script implementation")
-    };
-    assert_eq!(
-        bytecode.functions[function.index()]
-            .identity
-            .as_ref()
-            .unwrap()
-            .arguments,
-        [i32_ty()]
-    );
-    println!(
-        "interface {} has a stable declaration identity and executable method slot",
-        interface.name
-    );
-    println!(
-        "{} executable functions retain their declaration identities",
-        bytecode.functions.len()
-    );
-    let (structure, fields) = bytecode
+        .filter(|table| !table.targets.is_empty());
+    let plain = tables
+        .clone()
+        .find(|table| table.application.arguments.is_empty())
+        .expect("boxed Number from Pair");
+    let generic = tables
+        .find(|table| table.application.arguments == [i32_ty()])
+        .expect("boxed Number from Deferred<i32>");
+    assert_ne!(plain.application.key, generic.application.key);
+    for table in [plain, generic] {
+        let declaration = table.application.key.authored().unwrap();
+        assert_eq!(declaration.module(), &bytecode.identity);
+        assert_eq!(
+            declaration.segments().first().unwrap().kind,
+            DefinitionKind::Impl
+        );
+        let interface = bytecode
+            .contract
+            .public_items
+            .iter()
+            .find_map(|item| match item {
+                PublicItem::InterfaceTable(interface) if interface.key == table.application.key => {
+                    Some(interface)
+                }
+                _ => None,
+            })
+            .expect("checked interface declaration");
+        assert_eq!(interface.methods.len(), 1);
+        let [CompactTarget::Function(function)] = table.targets.as_slice() else {
+            panic!("one script implementation")
+        };
+        let function = verified.function(*function).unwrap();
+        assert_eq!(function.identity.declaration.name(), Some("get"));
+        assert_eq!(function.identity.arguments, table.application.arguments);
+        println!("interface {} has one verified method slot", interface.name);
+    }
+    for (index, function) in program.functions.iter().enumerate() {
+        assert_eq!(
+            &program.modules[verified
+                .owner_module(FunctionRef::new(index))
+                .unwrap()
+                .index()]
+            .identity,
+            function.identity.declaration.module()
+        );
+    }
+    let main = program
         .functions
         .iter()
-        .flat_map(|f| &f.instructions)
-        .find_map(|instruction| {
-            if let BytecodeInstruction::MakeStruct {
-                structure, fields, ..
-            } = instruction
-                && bytecode.structures[structure.index()].name() == Some("Pair")
+        .position(|function| function.identity.declaration.name() == Some("main"))
+        .unwrap();
+    let layout = verified
+        .instructions(FunctionRef::new(main))
+        .unwrap()
+        .iter()
+        .find_map(|op| {
+            if let Operands::Construct { layout, .. } = op.operands
+                && op.opcode == Opcode::MakeStruct
+                && bytecode.structures[layout as usize].name() == Some("Pair")
             {
-                Some((structure, fields))
+                Some(&bytecode.structures[layout as usize])
             } else {
                 None
             }
         })
-        .unwrap();
+        .expect("Pair construction selects its exact layout");
     assert_eq!(
-        bytecode.structures[structure.index()]
+        layout
             .fields
             .iter()
             .map(|field| field.name.as_str())
             .collect::<Vec<_>>(),
         ["number", "enabled", "samples"]
     );
-    assert_eq!(
-        fields.len(),
-        bytecode.structures[structure.index()].fields.len()
-    );
 }
 
-fn install_storage(provider: ProviderModule, cancel: &CancellationToken) -> NativeInstallation {
-    let catalog = DeclarationCatalog::from_checked_source(
-        [CheckedSourceModule {
-            identity: provider.identity.clone(),
-            types: provider.types,
-            traits: provider.traits,
-            implementations: provider.implementations,
-            native_signatures: provider.native_signatures,
-        }],
-        cancel,
-    )
-    .unwrap();
-    let samples = catalog
-        .checked_named_type(&provider.identity, "Samples")
+fn storage_contract(provider: ProviderModule, samples: DefinitionId) -> ExecutableModule {
+    let definition = provider
+        .types
+        .into_iter()
+        .find(|ty| ty.name == "Samples")
         .unwrap();
-    NativeInstallation::prepare_checked_source(
-        &[],
-        catalog,
-        [],
-        SourceRegistrations {
-            storage: NativeStorageRegistrations {
-                types: vec![(samples, NativeStorage::data::<[i32; 2]>())],
+    assert_eq!(definition.kind, TypeKind::NativeStorage);
+    assert!(definition.fields.is_empty() && definition.variants.is_empty());
+    assert!(definition.bounds.is_empty());
+    ExecutableModule {
+        identity: provider.identity,
+        native_declarations: Vec::new(),
+        native_storage: vec![TypeDeclaration {
+            declaration: samples,
+            definition: TypeDef {
+                name: definition.name,
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: definition.generic_params,
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
             },
-            ..Default::default()
-        },
-        cancel,
-    )
-    .unwrap()
+        }],
+        host_schemas: Vec::new(),
+        host_fields: Vec::new(),
+    }
 }
 
 fn inspect_layout(

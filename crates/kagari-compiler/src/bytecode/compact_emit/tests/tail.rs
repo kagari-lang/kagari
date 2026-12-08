@@ -1,7 +1,7 @@
 use super::source::{function_index, mir_with_level};
 use crate::bytecode::compact_emit::emit_with_level;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::compact::{
+use kagari_bytecode::{
     program::Origin,
     verify::VerifiedCompactProgram,
     wire,

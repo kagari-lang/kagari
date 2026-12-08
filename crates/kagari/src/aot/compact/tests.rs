@@ -14,16 +14,14 @@ use bincode::{DefaultOptions, Options};
 use blake3::hash;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
-    compact::{
-        artifact::CompactArtifact,
-        evidence::project_evidence,
-        native::bundle,
-        program::CompactProgram,
-        verify::VerifiedCompactProgram,
-        wire,
-        word::{Opcode, decode_at, encode},
-    },
-    instruction::ConstantOperand,
+    artifact::CompactArtifact,
+    evidence::project_evidence,
+    native::bundle,
+    program::CompactProgram,
+    program::ConstantOperand,
+    verify::VerifiedCompactProgram,
+    wire,
+    word::{Opcode, decode_at, encode},
 };
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level,

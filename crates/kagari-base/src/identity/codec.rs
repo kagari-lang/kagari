@@ -2,7 +2,7 @@ use super::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, PackageId, PackedPath, S
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{DeserializeSeed, Error as DecodeError, SeqAccess, Unexpected, Visitor},
-    ser::SerializeStruct,
+    ser::{Error as EncodeError, SerializeStruct},
 };
 use std::fmt;
 
@@ -54,6 +54,9 @@ impl Serialize for SegmentList<'_> {
 
 impl Serialize for ModuleIdentity {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !self.within_path_limit() {
+            return Err(EncodeError::custom(COUNT_ERROR));
+        }
         let mut fields = serializer.serialize_struct("ModuleIdentity", 2)?;
         fields.serialize_field("package", self.package())?;
         fields.serialize_field("path", &SegmentList(self.segments()))?;

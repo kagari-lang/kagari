@@ -10,7 +10,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_derive::KagariValue;
 use kagari_runtime::compact::{
     DriveStatus, DtoRoot, DtoSchema, Limits, LinkError, NamedDto, Parameter, ReflectionAccessError,

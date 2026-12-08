@@ -5,3 +5,7 @@ use example::scratch::reduce;
 pub fn run(value: String, count: u64) -> String {
     reduce(value, count)
 }
+
+pub async fn run_queued(value: String, count: u64) -> String {
+    reduce(value, count)
+}

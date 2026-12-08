@@ -1,13 +1,7 @@
 //! Exact selector correspondence for one independently verified bundled image.
-#[cfg(any(test, feature = "legacy-test-support"))]
-use crate::native::assembly::authoring::PendingBinding;
 use crate::{
     error::RuntimeError,
-    native::{
-        binding::NativeResult,
-        bundled::{Binding, CompactBinding, Target},
-        catalog::{DeclarationCatalog, source::check_cancel},
-    },
+    native::bundled::{Binding, CompactBinding, NativeResult, RequirementCatalog, Target},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -113,12 +107,13 @@ pub(super) fn conflict(message: impl Display) -> RuntimeError {
     RuntimeError::metadata_conflict(format!("bundled provider image: {message}"))
 }
 
+pub(super) fn check_cancel(cancel: &CancellationToken) -> NativeResult<()> {
+    cancel.check().map_err(|_| RuntimeError::cancelled())
+}
+
 pub(super) struct SelectedBinding {
-    pub(super) target: Target,
     pub(super) declaration: NativeDeclaration,
-    #[cfg(any(test, feature = "legacy-test-support"))]
-    pub(super) pending: PendingBinding,
-    pub(super) compact: Option<CompactBinding>,
+    pub(super) compact: CompactBinding,
 }
 
 impl ImageMap {
@@ -152,26 +147,11 @@ impl ImageMap {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "legacy-test-support"))]
-    pub(super) fn select(
-        self,
-        adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
-        targets: BTreeMap<DefinitionId, NativeDeclaration>,
-        catalog: &DeclarationCatalog,
-        cancel: &CancellationToken,
-    ) -> NativeResult<Vec<(NativeDeclaration, PendingBinding)>> {
-        Ok(self
-            .authorize(adapters, targets, catalog, cancel)?
-            .into_iter()
-            .map(|selected| (selected.declaration, selected.pending))
-            .collect())
-    }
-
     pub(super) fn authorize(
         mut self,
         adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
         mut targets: BTreeMap<DefinitionId, NativeDeclaration>,
-        catalog: &DeclarationCatalog,
+        catalog: &RequirementCatalog,
         cancel: &CancellationToken,
     ) -> NativeResult<Vec<SelectedBinding>> {
         let mut bindings = Vec::new();
@@ -182,7 +162,6 @@ impl ImageMap {
             }
             for Binding {
                 target,
-                pending,
                 requirements,
                 host_policy,
                 compact,
@@ -210,13 +189,8 @@ impl ImageMap {
                         "callable requirements mismatch for {path:?}"
                     )));
                 }
-                #[cfg(not(any(test, feature = "legacy-test-support")))]
-                drop(pending);
                 bindings.push(SelectedBinding {
-                    target: key.1,
                     declaration,
-                    #[cfg(any(test, feature = "legacy-test-support"))]
-                    pending,
                     compact,
                 });
             }

@@ -12,11 +12,9 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    compact::{
-        artifact::{CompactArtifact, CompactArtifactError},
-        verify::VerifiedCompactProgram,
-    },
+    artifact::{CompactArtifact, CompactArtifactError},
     source_package::SourcePackageError,
+    verify::VerifiedCompactProgram,
 };
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level,
@@ -59,7 +57,7 @@ impl SourceSession {
     /// Check source with the bundled Core and Alloc providers.
     pub fn core(source_root: Option<&str>, cancel: &CancellationToken) -> CompileResult<Self> {
         let providers = SourceProviders::load_core(CORE_PAIR.0, cancel)?;
-        Self::new(source_root, Some(providers))
+        Self::new(source_root, providers)
     }
 
     /// Check source with the bundled Core, Alloc and Std declarations, including
@@ -67,7 +65,7 @@ impl SourceSession {
     #[cfg(feature = "stdlib")]
     pub fn standard(source_root: Option<&str>, cancel: &CancellationToken) -> CompileResult<Self> {
         let providers = SourceProviders::load_standard(CORE_PAIR.0, portable::PAIR.0, cancel)?;
-        Self::new(source_root, Some(providers))
+        Self::new(source_root, providers)
     }
 
     /// Pin separately supplied provider documents and executable contracts for
@@ -79,11 +77,7 @@ impl SourceSession {
         evidence: Vec<ExecutableModule>,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
-        let providers = self
-            .source_providers
-            .as_ref()
-            .ok_or(EmbeddingError::MissingCompilationContext)?;
-        self.source_providers = Some(providers.extend(sources, evidence, cancel)?);
+        self.source_providers = self.source_providers.extend(sources, evidence, cancel)?;
         Ok(self)
     }
 }
@@ -128,7 +122,7 @@ impl SourceSession {
         text: String,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        self.require_compact_capture(capture)?;
+        self.require_shared_capture(capture)?;
         capture
             .inputs()
             .with_edits(&[SourceEdit::Replace { name, text }], cancel)?
@@ -144,22 +138,18 @@ impl SourceSession {
         lowering: &MirLoweringOptions,
     ) -> Result<Update, SourceUpdateError> {
         program.prepare_update_with(&lowering.cancel, |demands, headers| {
-            self.require_compact_capture(candidate)?;
+            self.require_shared_capture(candidate)?;
             let compilation = candidate.compilation_input(&lowering.cancel)?;
             let mir = lower_mir(candidate, &compilation, lowering, Some((demands, headers)))?;
             Ok(emit_verified(mir, lowering)?)
         })
     }
 
-    fn require_compact_capture(&self, checked: &CheckedModule) -> CompileResult<()> {
-        let matching = self
-            .source_providers
-            .as_ref()
-            .zip(checked.inputs().source_providers.as_ref())
-            .is_some_and(|(session, checked)| {
-                session.uses_compact_foundation() && Arc::ptr_eq(session, &checked.providers)
-            });
-        if matching {
+    fn require_shared_capture(&self, checked: &CheckedModule) -> CompileResult<()> {
+        if Arc::ptr_eq(
+            &self.source_providers,
+            &checked.inputs().source_providers.providers,
+        ) {
             Ok(())
         } else {
             Err(EmbeddingError::MissingCompilationContext)
@@ -264,11 +254,9 @@ mod tests {
     use crate::engine::{core_engine, source::SourceSession};
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        compact::{
-            artifact::{CompactArtifact, CompactArtifactError},
-            word::{Operands, decode_at},
-        },
+        artifact::{CompactArtifact, CompactArtifactError},
         source_package::SourcePackageError,
+        word::{Operands, decode_at},
     };
     use kagari_exec::{
         exec_types::{ClosureKind, GeneratedEntry},

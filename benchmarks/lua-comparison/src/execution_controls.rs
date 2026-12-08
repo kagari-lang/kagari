@@ -9,7 +9,7 @@ use kagari_source::source::SourceFile;
 use std::{hint::black_box, time::Instant};
 
 #[cfg(feature = "diagnostics")]
-use kagari_runtime::diagnostics::allocations;
+use crate::diagnostics::allocations;
 
 const SOURCE: &str = include_str!("../workloads/execution_controls.kgr");
 const CASES: [(usize, &str); 4] = [(1, "tail"), (32, "tail"), (256, "forward"), (256, "random")];

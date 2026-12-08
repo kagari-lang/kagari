@@ -165,8 +165,6 @@ pub fn protocol_adapter_valid(
 mod references;
 
 #[doc(hidden)]
-pub mod wire;
-
 /// Borrowed callable/type facts independent of a backend's value numbering.
 pub trait FunctionTypeFacts {
     fn protocol_adapter(&self) -> Option<&NativeCallableRequirement>;

@@ -391,7 +391,7 @@ parameters. The compact type/slot encoding in §6 is a separate `MC03` concern.
 
 ### 5.2 Pure-Interpreter High-ROI Optimization Pipeline (`MC02` Slice 2)
 
-See the [backend plan](backend-implementation-plan.md#mc02-implementation-and-local-evidence)
+See the [backend plan](implementation-roadmap.md#compact-runtime-follow-ups)
 for the measured results and local scope. Each pass must run in `O(N)` or
 `O(N log N)` per function and respect `CancellationToken`, bounded work limits,
 and the **frozen-inventory invariant** (no deleted function bodies, no changed
@@ -689,7 +689,7 @@ These are planned, not enabled in `MC02`. The compact compiler/artifact path in
 rewrites may be enabled only after both the immutable publication and method
 admission contracts are established, including for source-free loading. No
 legacy bytecode or old-runtime bridge. See the
-[implementation plan](backend-implementation-plan.md#deferred-call-rewrites-mc03re03)
+[implementation plan](implementation-roadmap.md#compact-runtime-follow-ups)
 for ownership and acceptance.
 
 - **Sealed-foundation leaf inlining:** Small non-recursive, non-async routines
@@ -752,7 +752,7 @@ All optimizations MUST preserve Kagari's observable semantics:
    `None` controls with the same successful results. Passing enum evidence
    does not prove struct elision, and `Option::unwrap_or` is not an allocation
    witness for this gate. The deferred rewrites have separate
-   [`MC03`/`RE03` acceptance](backend-implementation-plan.md#deferred-call-rewrites-mc03re03).
+   [`MC03`/`RE03` acceptance](implementation-roadmap.md#compact-runtime-follow-ups).
 3. **Gate 3 — Trap-Order & Diamond-Alias Negative Tests:** Targeted tests for
    (a) diamond CFG where `bb0` reads `obj.f`, only `bb1` mutates `alias.f`
    (including via readonly-view alias), `bb2` does not write, and join `bb3`
