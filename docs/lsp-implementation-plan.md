@@ -1,0 +1,847 @@
+# Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
+
+**Status:** Proposed execution plan (complete LSP 3.17 feature scope; currently
+deferred in [implementation-roadmap.md](implementation-roadmap.md) until
+explicitly activated; Slice 1.2 contracts closed and safe to run on an isolated
+`git worktree` once activated).
+**Design authority:** [lsp-architecture-design.md](lsp-architecture-design.md).
+**Current baseline:** [architecture.md](architecture.md#language-server-foundation).
+**Testing rules:** [testing.md](testing.md) and [AGENTS.md](../AGENTS.md).
+
+---
+
+## 0. Scope, Parallel Isolation & Cross-Phase Rules
+
+### Full Capability Scope
+This plan delivers a complete production LSP for Kagari across five incremental
+phases (`LSP01`–`LSP05`), covering:
+- **Transport & Observability:** `stdio` (default), loopback-only TCP
+  (`--listen`, `--connect`, `--socket`), and structured `--trace` telemetry.
+- **Concurrency & Workspace Management:** Non-blocking `MainLoop`, three-lane
+  scheduler, immutable multi-root `WorldSnapshot`, `$/cancelRequest`,
+  `$/progress`, `workspace/didChangeConfiguration`,
+  `workspace/didChangeWorkspaceFolders`, and `kagari/refreshDeclarations`.
+- **Large-Workspace Engine Performance:** Incremental UTF-16 `didChange`,
+  workspace-pinned LRU `SourceCache`, `kagari-sema` Body-only Firewall,
+  in-process open-file `kagari-lint::lint_files`, and two-stage `LexicalIndex`.
+- **Complete Editing, Navigation, Refactoring & Presentation Suite:**
+  `definition`, `typeDefinition`, `implementation`, `references`,
+  `documentHighlight`, `hover`, `signatureHelp`, `completion` +
+  `completionItem/resolve` (with auto-import), `documentSymbol`,
+  `workspace/symbol`, `foldingRange`, `selectionRange`, `formatting`,
+  `rangeFormatting`, `prepareRename` + `rename`, `workspace/willRenameFiles`,
+  `codeAction` + `codeAction/resolve` (auto-import, missing trait members, lint
+  quick fixes, import organization), `semanticTokens/full`,
+  `semanticTokens/full/delta`, `semanticTokens/range`, `inlayHint`,
+  `callHierarchy` (`incomingCalls`/`outgoingCalls`), `typeHierarchy`
+  (`supertypes`/`subtypes`), `codeLens` + `codeLens/resolve`, and save-triggered
+  Lane 3 whole-workspace / external check.
+
+### Execution & Parallelism Rules
+- **Safe to run in parallel with `RE03` / `RE04`:** Use a dedicated `git worktree`
+  and branch so Cargo build locks, `target/`, and working-tree edits do not
+  collide with backend work.
+- **Strict crate dependency boundary:** `kagari-analyzer` may add workspace
+  dependencies on `kagari-format` and `kagari-lint` (both frontend-only). It
+  must **never** depend on `kagari-mir`, `kagari-bytecode`, `kagari-exec`,
+  `kagari-compiler`, `kagari-codegen*`, `kagari-runtime`, `kagari-stdlib`,
+  `kagari-gc`, or `crates/kagari`.
+- **Zero root workspace churn:** Do not add or remove workspace members in root
+  `Cargo.toml` (avoiding merge conflicts with `RE04` deleting `kagari-gc`).
+- **Avoid Std signature coupling in tests:** LSP tests exercise general
+  language semantics (local/cross-module definitions, generics, traits, imports,
+  Host declaration exports, incomplete recovery) without hardcoding Std function
+  signatures currently shifting in `RE03` (e.g., `scope.spawn`).
+- **Code structure discipline:** Every Rust file stays strictly under 1,200
+  effective LOC; use `foo.rs` + `foo/` (never `mod.rs`); no production glob
+  imports; every `pub use` requires an explicit whitelist entry in
+  `scripts/structure-exceptions.toml`.
+
+### Explicit Non-Goals (Out of Scope for `LSP01`–`LSP05`)
+- **Intra-file incremental parsing:** Not added unless `LSP05` benchmarks
+  demonstrate single-file parse latency > 15 ms on realistic large files.
+- **Persistent on-disk symbol cache:** Keep `LexicalIndex` in-memory first;
+  measure cold startup in `LSP05` before adding disk persistence.
+- **`kg test` runtime execution:** `codeLens` provides the reference/
+  implementation lens and reserves a clean config-gated hook for `#[test]`
+  lenses once `kg test` is implemented separately.
+- **Pull diagnostics (`textDocument/diagnostic`) and marketplace publishing:**
+  Push diagnostics (`publishDiagnostics`) fit the streaming 3-lane model cleanly
+  and remain universally supported by VS Code / Zed.
+
+### Local Quality Gate (Required at Every Phase Checkpoint)
+```text
+uv run --locked scripts/check_structure.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+git diff --check
+```
+*(Full workspace test runs and full editor/Linux CI matrices remain CI-only per
+[AGENTS.md](../AGENTS.md).)*
+
+---
+
+## 1. Phase `LSP01` — Transport, Concurrent MainLoop, Multi-Root Config, Test Harness & Core Handlers
+
+### Objective & Exit Condition
+Replace the synchronous single-threaded stdio loop in `kagari-analyzer` with the
+non-blocking `MainLoop` + immutable multi-root `WorldSnapshot` + Lane 1/Lane 2
+concurrency architecture, add loopback TCP debugging transport and `--trace`,
+support live configuration & multi-root workspace folders, build the fast
+in-process `TestLspClient` (`Connection::memory()`), and expose the core
+single-file and navigation LSP handlers.
+
+*Exit condition:* Interactive requests never block on diagnostics, `$/cancelRequest`
+cancels in-flight Lane 1 work, `--listen`/`--connect` loopback TCP works, live
+config & multi-root folder updates work, and L1/L2/L3 tests pass in seconds
+without launching VS Code.
+
+### Internal Slices & Owned Files
+
+#### Slice 1.1 — Transport CLI, Loopback TCP & Trace (`crates/kagari-analyzer/src/{main.rs,cli.rs,transport.rs}`)
+1. Create `cli.rs` parsing `LaunchConfig` (`TransportMode::{Stdio, TcpListen(SocketAddr), TcpConnect(SocketAddr)}`, `--socket <port>` alias for `127.0.0.1:<port>`, `--trace <stderr|path>`, `--debounce-ms <u64>`, `--max-check-threads <usize>`).
+   - Reject any non-loopback `SocketAddr` (`!addr.ip().is_loopback()`) with a
+     clear error and non-zero exit code before binding or connecting.
+2. Create `transport.rs` constructing `lsp_server::Connection`:
+   - `Stdio` → `Connection::stdio()`
+   - `TcpListen(addr)` → because locked `lsp-server 0.10.0`'s `Connection::listen`
+     blocks on `accept()` internally without exposing `local_addr()` and has no
+     public `TcpStream` constructor, `transport.rs` calls
+     `TcpListener::bind(addr)`, flushes `kagari-analyzer: listening on <addr>`
+     to `stderr` **before** calling `accept()`, accepts one client `TcpStream`,
+     and bridges it onto `Connection::memory()`'s channel pair via two I/O
+     threads using `lsp_server::Message::read` and `Message::write` (zero extra
+     deps, single clean LSP session to `shutdown`/`exit`).
+   - `TcpConnect(addr)` → `Connection::connect(addr)`.
+   - Add `TraceSink` writing structured single-line request/lane telemetry
+     (`method`, `generation`, `elapsed_ms`, `cache`, `status`) to `stderr` or
+     the requested log file (never `stdout`).
+3. Keep `main.rs` thin (< 50 LOC): parse CLI → open transport → run `MainLoop` →
+   return LSP-mandated exit code (`0` after `shutdown` + `exit`, `1` otherwise).
+
+#### Slice 1.2 — Core Concurrency Vertical Slice: `TextState`, `SemanticCoordinator`, `MainLoop`, `DiagnosticStore`, `TestLspClient` & `didChange → definition + diagnostics`
+*Prove the hardest architectural invariants on the minimal existing feature surface (`didChange → definition + diagnostics`) before fanning out new handlers in Slice 1.3.*
+
+Owned files: `crates/kagari-analyzer/src/{main_loop.rs,coordinator.rs,state.rs,scheduler.rs,diagnostics.rs,handlers.rs,handlers/lifecycle.rs,handlers/workspace.rs,handlers/sync.rs,handlers/navigation.rs,watch.rs}` (retiring monolithic `server.rs`, `session.rs`, `documents.rs`, `language.rs`).
+1. Implement `TextState` (Main Loop — **sole writer** of `SourceDatabase` and
+   authoritative `LocalGraph`, tracking per-root `RootDiscoveryState::{Committed,
+   InFlight, Failed}` by per-root `DiscoveryId`; transitioning `root` from
+   `InFlight(id1) → InFlight(id2)` immediately drains every `PendingRequest`
+   bound to `(root, id1)` and replies once with `ContentModified` (`-32801`)), read-only background discovery
+   returning `GraphDiscovered { root, discovery_id, result:
+   Result<DiscoveredGraphDelta, String> }` (same error-handling contract for
+   `DiskReloadFinished { root, discovery_id, result }`: committed only by Main
+   Loop when `discovery_id` matches `root`'s active `InFlight(id)`, preserving
+   active overlays; on `Err`, preserves previously committed inputs untouched,
+   retains `RootDiscoveryState::Failed` until `root`'s next refresh so later
+   arrivals fail immediately, and terminates pending requests bound to
+   `(root, discovery_id)` with `RequestFailed`), `SemanticCoordinator` (1
+   dedicated builder thread owning `&mut SemanticDb` and projected-`Arc` caches,
+   zero `&mut SourceDatabase` access, emitting terminal `ContextOutcome::{Ready,
+   RecoveryDiagnostics, Failed, Superseded}` per `(ContextKey, WorldGeneration)`
+   so one broken context never blocks siblings or strands requests),
+   unified **`ContextVersion`** (covering `ContextKey`, `PackageEnvironment`
+   aliases/prelude/selection fingerprint, effective module bindings, source
+   revisions, and `AnalysisInputs`, paired with `LiveContextState::PendingDiscovery`
+   while graph refresh is in-flight), `PendingRequest` queue (storing exact
+   `(waiting_discovery: Option<(WorkspaceRootId, DiscoveryId)>, target_file,
+   target_revision, required_contexts)` — bound to the target root's active
+   `DiscoveryId`, NOT global `WorldGeneration`! — occupying zero Lane 1 worker
+   threads, guaranteed **exactly-once reply**), `WorldGeneration`,
+   `WorkspaceRootId`, `ContextKey::{Rootless, RootLoose { root }, Package { root,
+   selection }}` (isolating per-root loose-file Host export environments from
+   truly rootless/`untitled:` buffers), `ServerConfig`, `ContextSnapshot`,
+   `WorldSnapshot`, `RunId`, `DiagnosticInputStamp`, and `CancelRegistry` per
+   [lsp-architecture-design.md §5.2–§5.3](lsp-architecture-design.md#52-immutable-world-snapshot--package-context-isolation-staters).
+   - Main Loop updates overlays + `TextGeneration` synchronously (< 1 ms) and
+     **never** runs disk scans, parsing, or `SemanticDb::snapshot`.
+   - Semantic requests bind exact `(target_file, target_revision,
+     required_contexts)` (never mistaking an old `ContextVersion` for current
+     while discovery is `PendingDiscovery`). On `ContextCompleted`: all required
+     contexts `Ready` at exact versions → dispatch to Lane 1;
+     `RecoveryDiagnostics` (e.g., `AnalysisError::ModuleIdentity`) → reply
+     promptly while publishing recovered diagnostics; `Failed` → reply
+     `RequestFailed`; superseded with changed revision or `ContextVersion` →
+     reply `ContentModified` (`-32801`).
+   - Shared-file importer-free navigation retains
+     `ContextAnalysis::common_definition` agreement rules.
+   - Support multi-root workspaces (`initialize.workspace_folders` +
+     `workspace/didChangeWorkspaceFolders`), hot `didChangeConfiguration`, and
+     standalone/untitled single-file diagnostics + navigation.
+2. Implement `DiagnosticSource::{Sema, Lint, WorkspaceCheck, ExternalCheck}`,
+   `SourceBucket`, and **`DiagnosticStore` keyed by `(FileId, DiagnosticSource,
+   ContextKey)`** in `diagnostics.rs` per
+   [lsp-architecture-design.md §5.4](lsp-architecture-design.md#54-multi-source-multi-context-diagnostic-store--stale-result-guard-diagnosticsrs):
+   - Merge all valid `(source, context)` buckets on publish so shared physical
+     files never suffer last-arrival-wins overwrites across importing contexts.
+   - Validate publication, bucket clearing, AND re-merge of existing buckets
+     against `active_run_id`, `LiveContextState::Known(context_version)`, and
+     live open-document `(revision, client_version)` (dropping late `G1` results
+     even before any `G2` bucket exists).
+3. Implement `Scheduler` (`scheduler.rs`) with Lane 1 (interactive pool; pure
+   syntax/text requests dispatch immediately without waiting behind queued
+   semantic requests) and Lane 2 (single-flight debounced open-file diagnostics
+   by `RunId`), plus `#[cfg(test)]` deterministic barrier hooks.
+4. Build **`TestLspClient` (`crates/kagari-analyzer/src/tests/harness.rs`)** over
+   `lsp_server::Connection::memory()` running the real `MainLoop` + discovery +
+   `SemanticCoordinator` + `Scheduler` with `debounce_ms = 0`, caret-marker
+   (`$0`, `$1`, ...) extraction via `kagari-source::LineIndex`
+   (`PositionEncoding::Utf16`), and `wait_diagnostics(uri, version)` (defensive
+   timeout, zero fixed sleeps).
+5. **Slice 1.2 gate (before starting Slice 1.3):** pass deterministic L2 tests
+   proving:
+   - `G1` `definition` on `foo` → `G2` shifts characters so `G1`'s position now
+     points at `bar` → coordinator coalesces `G1` and publishes only `G2` →
+     `G1` request returns `ContentModified` (`-32801`), never `bar`'s
+     definition;
+   - previously unregistered `child.kgr` on disk: `G1` adds `mod child;` on
+     `root.kgr` (`InFlight(id1)`) → enqueue `definition` on untouched `use.kgr`
+     in the same root (bound to `(root, id1)`) → `G2` withdraws `mod child;`
+     (`InFlight(id1) → InFlight(id2)`) before `id1` finishes → assert `use.kgr`'s
+     request immediately receives `ContentModified` (`-32801`) AND late `id1`
+     delta is discarded without registering or binding `child.kgr`;
+   - `mod child;` retained → `definition` sees the newly committed module;
+   - **shared physical file multi-context diagnostics:** file owned by context
+     `A` (error) and context `B` (empty) arriving in both orders (`A` then `B`,
+     and `B` then `A`) yields the exact same published diagnostics;
+   - **graph discovery failure terminal reply (with interleaved sibling-root edit):**
+     edit root `A` starting `InFlight(id_a)` → edit independent root `B`
+     advancing global `WorldGeneration` → enqueue `definition` on `A` (bound to
+     `(A, id_a)`) → `A`'s discovery fails (`GraphDiscovered(Err)` /
+     `DiskReloadFinished(Err)`) with no further edit or cancel → assert `A`'s
+     queued request receives **exactly one** `RequestFailed` reply, previously
+     committed inputs remain unmodified, the old graph is not served as the new
+     edit's result, AND a subsequent request arriving on `A` while `A` remains
+     in `RootDiscoveryState::Failed` fails immediately without hanging;
+   - **multi-root loose-file isolation (`RootLoose { root }` vs. `Rootless`):**
+     workspace roots `A` and `B` with distinct Host export declarations each
+     open a loose `.kgr` file → each jumps (`definition`) to its own root's
+     exported declaration; refreshing or removing root `A` leaves root `B`'s
+     loose-file result and `ContextSnapshot` unchanged (and `untitled:` buffers
+     stay `Rootless` with bundled foundation only);
+   - **snapshot failure / `AnalysisError::ModuleIdentity` terminal reply:**
+     trigger `ModuleIdentity` failure → issue `definition` with no further edit
+     or cancellation → assert both an immediate `definition` reply AND
+     published recovery diagnostics (and sibling healthy contexts still serve);
+   - **manifest-only dependency alias change:** change only a manifest
+     dependency alias while `.kgr` files and revisions stay unchanged → assert
+     `ContextVersion` changes, old view and old diagnostics are invalidated, and
+     updated resolution is observed;
+   - `app → lib` invalidates `app` while unrelated `tool` keeps `Arc::ptr_eq`
+     (plus shared-file `common_definition` agreement);
+   - late `G1` diagnostic arriving before any `G2` bucket exists is dropped;
+   - `$/cancelRequest` cancels in-flight `definition` with `-32800`;
+   - record an early local baseline of foreground `definition` p95 while
+     background diagnostics are running.
+
+#### Slice 1.3 — Core Single-File & Navigation LSP Handlers
+Owned files:
+- `crates/kagari-analyzer/Cargo.toml` (add `kagari-format.workspace = true`)
+- `crates/kagari-analyzer/src/ide/{hover.rs,completion.rs,signature.rs,symbols.rs,highlight.rs,structure.rs}`
+- `crates/kagari-analyzer/src/handlers/{navigation.rs,hover.rs,completion.rs,signature.rs,symbols.rs,formatting.rs}`
+
+1. **`textDocument/typeDefinition` (`navigation.rs`):**
+   - Jump from inferred `Ty` (`file.type_at(offset)`) to its nominal struct/enum/
+     trait/Host declaration (building on Slice 1.2's `definition`).
+2. **`textDocument/documentHighlight` (`ide/highlight.rs`, `handlers/navigation.rs`):**
+   - Single-file read/write/text highlights for all occurrences of the resolved
+     symbol at cursor within the active document (zero cross-file work).
+3. **`textDocument/hover` (`ide/hover.rs`, `handlers/hover.rs`):**
+   - Combine `type_at`, `definition_at`, `source_function_at`, and
+     `documentation_at`/`module_documentation_at` into fenced-code Markdown +
+     doc text with exact highlight `range`.
+4. **`textDocument/signatureHelp` (`ide/signature.rs`, `handlers/signature.rs`):**
+   - Split syntactic call-site recovery from semantic signature lookup: the
+     syntax layer locates the active enclosing call expression—including
+     incomplete typing states like `f(` and nested calls like
+     `outer(inner(a, b), |`—and computes `activeParameter` across balanced
+     nested delimiters; the semantic layer (`calls::call_signature_at` / callee
+     signature resolution) supplies the signature, parameter label spans, and
+     documentation. Trigger characters `(` and `,`.
+5. **`textDocument/completion` & `completionItem/resolve` (`ide/completion.rs`, `handlers/completion.rs`):**
+   - Fast completion returning lightweight items (members/fields via
+     `method_completions` + receiver fields, lexical/scope bindings via
+     `visible_bindings`, keywords, trigger characters `.` and `:`) with opaque
+     `CompletionResolveData` in `item.data`.
+   - `completionItem/resolve` lazily hydrates full Markdown documentation on
+     demand (auto-import candidates plug into this same resolve pipeline in
+     `LSP03`).
+6. **`textDocument/documentSymbol`, `foldingRange` & `selectionRange` (`ide/{symbols,structure}.rs`, `handlers/symbols.rs`):**
+   - Hierarchical `DocumentSymbol` outline (`range` + `selectionRange`).
+   - Lossless AST `foldingRange` (functions, structs, enums, traits, impls,
+     blocks, `match` arms, import groups, multi-line comments).
+   - Enclosing AST span chain `selectionRange` from innermost token to module
+     root.
+7. **`textDocument/formatting` (`handlers/formatting.rs`):**
+   - Call `kagari_format::format(&source, options, &cancel)` on the snapshot's
+     exact `SourceFile`; return minimal edit on change, empty on no-op, clean
+     non-fatal refusal on syntax errors, and `-32800` on cancellation.
+
+### Local Acceptance (`LSP01`)
+- **L1 (lib unit):** `ide::{hover,completion,signature,symbols,highlight,structure}`
+  covering generics, traits, fields, doc comments, associated types, incomplete
+  `items.` dot-completion, incomplete/nested `signatureHelp` (`f(|` and
+  `outer(inner(a, b), |` asserting exact `activeParameter`), folding/selection
+  nesting, and standalone files.
+- **L2 (`TestLspClient` over `Connection::memory()`):**
+  1. Lifecycle (`initialize`, `initialized`, `shutdown`, `exit`, rejections),
+     `didChangeConfiguration`, and `didChangeWorkspaceFolders` (add/remove root).
+  2. Round-trips for `definition`, `typeDefinition`, `documentHighlight`,
+     `hover`, `signatureHelp` (including `f(|` and `outer(inner(a, b), |`),
+     `completion` + `completionItem/resolve`, `documentSymbol`, `foldingRange`,
+     `selectionRange`, `formatting`, and standalone diagnostics.
+  3. UTF-16 coordinate witness tests with CJK + 4-byte emoji surrogate pairs.
+  4. Deterministic barrier proofs (Slice 1.2 gate):
+     - `G1` `definition` on `foo` → `G2` shifts characters so `G1`'s UTF-16
+       position points at `bar` → coordinator coalesces `G1` and publishes only
+       `G2` → `G1` request returns `ContentModified` (`-32801`), never `bar`'s
+       definition (and queued requests never block Lane 1 `formatting`);
+     - unregistered `child.kgr` on disk: `G1` adds `mod child;` (`InFlight(id1)`)
+       → enqueue `definition` on untouched `use.kgr` in the same root → `G2`
+       withdraws `mod child;` (`InFlight(id1) → InFlight(id2)`) before `id1`
+       returns → `use.kgr`'s request immediately receives `ContentModified`
+       (`-32801`) AND late `id1` delta is dropped without registering/binding
+       `child.kgr`;
+     - `mod child;` retained → `definition` resolves the committed module;
+     - shared physical file owned by context `A` (error) and context `B`
+       (empty) arriving in both orders (`A` then `B`, and `B` then `A`) yields
+       identical published diagnostics;
+     - graph discovery failure with interleaved sibling-root edit: edit root
+       `A` (`InFlight(id_a)`), edit independent root `B` (advancing global
+       generation), enqueue `definition` on `A`, then fail `A`'s discovery (no
+       further edit or cancel) → `A`'s request receives exactly one
+       `RequestFailed` reply, previously committed inputs remain unmodified,
+       and a subsequent request arriving on `A` while `Failed` fails
+       immediately;
+     - multi-root loose-file isolation: loose `.kgr` files under roots `A` and
+       `B` (`RootLoose { root }`) resolve their respective root's exported
+       declarations; refreshing or removing `A` leaves `B` unchanged, while
+       `untitled:` buffers remain `Rootless`;
+     - `AnalysisError::ModuleIdentity` build failure: `definition` receives an
+       immediate terminal reply AND recovery diagnostics are published with no
+       further edit or cancellation (while sibling healthy contexts continue);
+     - manifest-only dependency alias edit (`.kgr` files and revisions
+       unchanged) changes `ContextVersion`, invalidates old views/diagnostics,
+       and reflects the updated resolution;
+     - 3-package graph (`app → lib` + independent `tool`): editing `lib`'s
+       public signature invalidates `app` so `app` sees the new signature, while
+       `tool` preserves `Arc::ptr_eq` (plus shared-file `common_definition`
+       agreement test);
+     - Late `G1` diagnostic arriving in the channel **before any `G2` bucket
+       exists** is dropped and never published onto `G2`;
+     - `$/cancelRequest` cancels in-flight Lane 1 work with `-32800`;
+     - Early local baseline measuring foreground `definition` p95 while
+       background diagnostics run.
+- **L3 (real binary, 5 focused tests):** `stdio` clean framing, `--listen
+  127.0.0.1:0` (strict order: read the bound port from `stderr` **before**
+  connecting, then connect and complete `initialize → hover → shutdown → exit`),
+  `--connect 127.0.0.1:<port>`, non-loopback rejection (`0.0.0.0` /
+  non-loopback IP), and `--trace` output.
+- Required local quality gates.
+
+---
+
+## 2. Phase `LSP02` — Incremental Sync, Large-Workspace Cache Hardening, In-Process Lint & Range Formatting
+
+### Objective & Exit Condition
+Eliminate the 100k–500k LOC thrashing and cache-invalidation cliffs in
+`kagari-sema`, switch document sync to incremental UTF-16 edits via
+`kagari-source`, add single-file `kagari-lint::lint_files` on Lane 2's shared
+`ProjectView`, and add scoped `kagari-format::format_range` for
+`textDocument/rangeFormatting`.
+
+*Exit condition:* Editing a function body (including with temporary syntax
+errors like `items.`) inside a >128-file workspace keeps 100% `SourceCache` hits
+on untouched files and hits `PureSignatures` in `SemanticCache`, while Lane 2
+publishes merged `Sema` + `Lint` diagnostics for open files only and
+`rangeFormatting` formats selected AST ranges cleanly.
+
+### Internal Slices & Owned Files
+
+#### Slice 2.1 — Incremental UTF-16 Text Edits (`kagari-source`, `kagari-analyzer`)
+Owned files: `crates/kagari-source/src/{line_index.rs,source_database.rs}`, `crates/kagari-analyzer/src/{protocol.rs,handlers/sync.rs,workspace.rs}`.
+1. Add `apply_utf16_edits` in `kagari-source` applying ordered LSP
+   incremental/full change batches reusing `LineIndex`:
+   - Clamp `character` past line end to line end per LSP 3.17; reject
+     out-of-range lines, reversed ranges, or mid-surrogate offsets cleanly.
+   - Preserve CRLF/LF behavior across line-spanning replacements.
+2. Advertise `TextDocumentSyncKind::INCREMENTAL` and apply incremental changes
+   directly onto `SourceLayer::Overlay`.
+
+#### Slice 2.2 — Projected `Arc<SourceFile>` Reuse, Non-Thrashing `SourceCache` & Narrowed Body-Only Firewall (`kagari-analyzer`, `kagari-sema`)
+Owned files: `crates/kagari-analyzer/src/workspace/disk_project.rs`, `crates/kagari-sema/src/db/{source_cache.rs,semantic_cache.rs,declarations.rs,source_preparation.rs,views.rs}`, `crates/kagari-sema/src/db.rs`.
+1. **Reuse projected `Arc<SourceFile>` views in `DiskProject` + upgrade `SourceCache` ([source_database.rs](../crates/kagari-source/src/source_database.rs), [source_cache.rs](../crates/kagari-sema/src/db/source_cache.rs)):**
+   - Keep `SourceCache::DocumentKey`'s strict `Arc::ptr_eq` + `ParseLimits`
+     provenance check (never weakening the key to a bare `FileId`).
+   - Cache projected `Arc<SourceFile>` views inside `DiskProject` keyed by exact
+     `(physical_source_ptr_and_revision, ModuleIdentity)` so consecutive real
+     disk-project projections reuse identical `Arc<SourceFile>` allocations for
+     unchanged files instead of calling `Arc::new(file.with_module(module))`.
+   - Replace `SourceCache`'s fixed `DOCUMENT_CAPACITY = 128` FIFO with an **LRU
+     cache** scaling to at least `max(4096, active_snapshot_files + 256)`
+     (pinning active snapshot files during `prepare()`), exposing hit/miss
+     counters for tests and `--trace`.
+2. **Implement the Narrowed Body-Only Firewall ([semantic_cache.rs](../crates/kagari-sema/src/db/semantic_cache.rs), [declarations.rs](../crates/kagari-sema/src/db/declarations.rs)):**
+   - Classify per-file parse and lowering diagnostics into **header-affecting**
+     (`has_header_errors: bool`: any error outside balanced delimited
+     **executable function/method bodies**, including `const`/`static`
+     initializers, malformed headers, or unbalanced delimiters escaping a body)
+     vs. **function-body-contained** (confined strictly within a balanced
+     executable `{ ... }` function/method body whose `items_fingerprint()` and
+     `participation_fingerprint()` remain intact).
+   - Update `workspace_key()` to return `Ok(None)` when `has_header_errors` is
+     true, allowing `PureSignatures` cache reuse when recovered declarations and
+     participating packages are equivalent.
+   - Preserve existing `BodyReuse::new` (`const` owner fingerprints +
+     `ConstLimits`, keeping `constant_owner_changes_and_budget_invalidate_importing_bodies`)
+     and `CachedBody.diagnostic_geometry` without loosening their keys.
+3. **Configurable `SemanticCacheLimits` & per-file header digest reuse:**
+   - Make signature/constant/body cache capacities configurable on `SemanticDb`
+     with LRU eviction (LSP defaults: signatures `16`, constants `512`, bodies
+     `4096`).
+
+#### Slice 2.3 — Open-File In-Process `kagari-lint` & Scoped `rangeFormatting`
+Owned files: `crates/kagari-lint/src/lib.rs`, `crates/kagari-format/src/lib.rs` (+ range helper), `crates/kagari-analyzer/Cargo.toml`, `crates/kagari-analyzer/src/{scheduler.rs,diagnostics.rs,handlers/formatting.rs}`.
+1. **`kagari_lint::lint_files(snapshot, files, policy, cancel)`:**
+   - Analyzes and lints **only** the requested authored files' bodies (never
+     running whole-package body checking during Lane 2 typing), while still
+     reading **ancestor module declaration policies** (e.g., parent
+     `#[tool::allow("unused_parameter")] mod child;` overridden by child
+     `warn`) from the shared `ProjectView` so effective lint policy matches
+     full-package `lint`. Publishes into `DiagnosticSource::Lint`
+     (`"kagari-lint"`), dynamically toggled by `ServerConfig.lint_enabled`.
+2. **`kagari_format::format_range(source, byte_range, options, cancel)` & `textDocument/rangeFormatting`:**
+   - Locate the minimal enclosing complete AST item or statement sequence
+     covering `byte_range` on a valid parse, format that subtree with its
+     existing enclosing indentation level while preserving trailing comments
+     and comment attachment (e.g., `val x=1; // note` when selection ends at
+     `;`), and return the exact replacement `TextEdit` (refusing malformed
+     syntax cleanly without partial corruption).
+
+### Local Acceptance (`LSP02`)
+- **L1 (`kagari-source`):** Incremental UTF-16 edit suite (batched edits, mixed
+  incremental+full, CRLF line-spanning, CJK + emoji surrogate pairs, line-end
+  clamping, malformed-range rejection).
+- **L1 (`kagari-sema` & real `DiskProject` projection):**
+  1. **Real 200-file `DiskProject` two-projection witness:** project a real
+     multi-module disk project (200 authored files + bundled foundation, where
+     projected module identities differ from physical defaults), edit 1 project
+     file, project again → assert **exactly 1 `SourceCache` miss (the edited
+     file), 0 evictions, and cache hits on every other projected file in the
+     snapshot** (equivalently 199/200 hits over the authored project set), and
+     record an early real-projection baseline.
+  2. **Body-only Firewall positive + fresh-DB equivalence oracle:** edit an
+     executable function body to `let x = items.` → assert `workspace_key` is
+     `Some(...)`, `PureSignatures` hits cache, AND assert full semantic &
+     diagnostic equivalence against a **fresh cold `SemanticDb`** on the exact
+     same recovered input (not just `CacheHits > 0`).
+  3. **Body-only Firewall negative & `const` preservation:** break a top-level
+     signature, `use` import, `const` initializer, or insert an unbalanced `{`
+     escaping a function body → assert `has_header_errors == true` /
+     `workspace_key == None` (or `const`-dependent body invalidation per
+     existing `constant_owner_changes_and_budget_invalidate_importing_bodies`).
+- **L1 (`kagari-lint` & `kagari-format`):**
+  1. Reuse the existing `quiet`/`loud` ancestor-policy scenario opening only
+     `child.kgr`: assert `lint_files` matches full-package `lint` filtered to
+     `child.kgr` without analyzing sibling bodies.
+  2. Apply `format_range`'s returned `TextEdit` back onto the original document
+     (including selection ending at `;` before a trailing `// note`) and assert:
+     trailing comment stays on the same line, bytes outside the edit range are
+     unchanged, full-file reparse preserves token and typed AST equivalence,
+     and malformed syntax is refused cleanly.
+- **L2 (`TestLspClient`):** Incremental edit flow, merged `"kagari"` +
+  `"kagari-lint"` diagnostics (and live toggle via `didChangeConfiguration`),
+  and `textDocument/rangeFormatting` UTF-16 round-trip.
+- Required local quality gates.
+
+---
+
+## 3. Phase `LSP03` — Two-Stage `LexicalIndex`, Cross-File Refactoring, Code Actions & Lane 3 Check
+
+### Objective & Exit Condition
+Build the lightweight per-file `LexicalIndex` for fast cross-file queries,
+implement all cross-file navigation/refactoring (`references`, `implementation`,
+`prepareRename`/`rename`, `workspace/symbol`, `workspace/willRenameFiles`),
+add `codeAction` / `codeAction/resolve` (auto-import, missing trait members,
+lint quick fixes, import organization), and implement save-triggered
+single-flight Lane 3 whole-workspace and external check isolation.
+
+*Exit condition:* Cross-file queries typecheck only lexically matched candidate
+files; auto-import & trait-stub code actions produce valid edits; `didSave` runs
+Lane 3 on capped CPU with `$/progress` and dirty-buffer protection without
+blocking Lane 1.
+
+### Internal Slices & Owned Files
+
+#### Slice 3.1 — `LexicalIndex` & Cross-File Navigation / Refactoring
+Owned files: `crates/kagari-analyzer/src/{lexical_index.rs,ide/{references.rs,implementation.rs,rename.rs,file_rename.rs},handlers/{references.rs,navigation.rs,rename.rs,symbols.rs,workspace.rs}}`.
+1. Implement `LexicalIndex` (`FileLexicalSummary` + persistent inverted
+   `postings: HashMap<Box<str>, Arc<[FileId]>>` + `alias_names` reverse import-
+   alias map + exported item index) per
+   [lsp-architecture-design.md §5.5](lsp-architecture-design.md#55-two-stage-lexical-index--sound-rename-model-kagari-analyzersrclexical_indexrs).
+   - Built lazily/in background using `kagari_syntax::lexer` + shallow item
+     outline; updated incrementally per edited file.
+   - Conservative fallback: if `lexical_index` is not yet ready for the current
+     generation, scan all files across **every workspace package selection that
+     may consume the declaring package** (declaring selection + all transitive
+     reverse-dependent selections, e.g., both `lib` and `app`, never only `lib`)
+     so cold-index and hot-index return identical results.
+2. **`textDocument/references`:**
+   - Compute candidate file scope strictly from **actual Kagari visibility**:
+     - function-local bindings → enclosing function body only;
+     - `private` module items → declaring module + entire descendant submodule
+       file subtree (accessible via `super::`);
+     - `pub(super)` items → parent module + parent's entire descendant
+       submodule file subtree (including sibling modules such as `b.kgr`
+       calling `super::a::tick()`);
+     - `pub(crate)` items → all files of the owning package/crate;
+     - `pub` items → all consumer workspace selections (declaring selection +
+       transitive reverse dependents).
+   - Expand `S.name` through `alias_names` transitively (covering
+     `pub use ...::calculate as damage;`) before querying `postings`, and
+     verify candidates in **each consumer selection's `ProjectView`** (honoring
+     `includeDeclaration` and `CancellationToken`).
+3. **`textDocument/implementation`:** Jump from a `trait` or trait method to
+   all implementing `impl Trait for Type` blocks / methods across all consumer
+   workspace selections via `ProjectView`'s trait catalog + `LexicalIndex`.
+4. **`textDocument/prepareRename` & `textDocument/rename`:**
+   - Reject keywords, bundled `core`/`std` items, read-only Host declarations,
+     invalid/colliding target names, and **multi-selection conflicts** (where
+     the same physical span resolves to conflicting declarations/meanings across
+     two owning selections).
+   - Strictly separate `ReferenceSite` from `RenameEdit`: renaming target
+     `calculate` rewrites direct uses and the target segment of
+     `use ...::calculate as damage;` without clobbering local alias `damage()`,
+     while renaming `damage` rewrites only the alias binding and its uses.
+5. **`workspace/symbol`:** Bounded fuzzy search (cap 200) over `LexicalIndex`
+   outlines with zero Sema invocations.
+6. **`workspace/willRenameFiles` (same-parent module renames):** Compute old
+   vs. new `ModuleIdentity` for verified **same-parent** `.kgr` renames (e.g.,
+   `math.kgr` → `calc.kgr`) and reuse the exact `ReferenceSite != RenameEdit`
+   rule: generate `WorkspaceEdit`s for **direct module path segments** resolving
+   to the old `ModuleIdentity` across `mod`, `use` target segments, expression
+   paths (e.g., `crate::math::sum()` with no `use`), and type paths via
+   `LexicalIndex` + `SnapshotQueries`, while **preserving explicit module alias
+   spellings** (`use crate::math as m;` → `use crate::calc as m;`, leaving
+   `m::sum()` untouched). Return no edit (`None`) for cross-parent file moves
+   (e.g., `a/math.kgr` → `b/math.kgr`) rather than emitting partial/broken
+   rewrites without `mod`-declaration migration.
+
+#### Slice 3.2 — `textDocument/codeAction` & `codeAction/resolve` + Auto-Import Completion
+Owned files: `crates/kagari-analyzer/src/{ide/{code_actions.rs,imports.rs},handlers/{code_actions.rs,completion.rs}}`.
+1. **Shared import insertion, dual-namespace conflict check & organization helper (`ide/imports.rs`):**
+   - Inserts or merges `use ...;` respecting module header comments/attributes
+     and existing import groups; provides `source.organizeImports` (dedup + sort).
+   - **Dual-namespace (`Type` + `Value`) conflict check (shared by Quick Fix
+     and completion):** because a named `use ...::Token;` imports both available
+     `Type` and `Value` namespaces in Kagari (checked independently for
+     conflicts), verify importing the symbol introduces no collision in *either*
+     namespace (e.g., existing local `fn Token()` collides when importing type
+     `Token`); if unsafe, fall back to a qualified path or omit the `use` edit
+     rather than breaking compilation.
+2. **`codeAction` / `codeAction/resolve`:**
+   - **Auto-import Quick Fix:** For unresolved-name diagnostics, query
+     `LexicalIndex`'s exported items matching the name, filter by module
+     visibility and the shared dual-namespace conflict checker, and offer
+     `Import <path>` (or qualified-path replacement when `use` would collide).
+   - **Implement Missing Trait Members:** For incomplete `impl Trait for Type`
+     diagnostics, generate typed method/associated-type stubs inside the `impl`
+     block.
+   - **Lint Quick Fixes:** Prefix unused local bindings with `_` or insert
+     targeted suppression attributes matching `kagari-lint`'s policy.
+   - Compute full `WorkspaceEdit` lazily in `codeAction/resolve` when
+     advertised by the client.
+3. **Auto-import completion integration (strict non-overlapping LSP edits):**
+   - Extend `ide/completion.rs` + `completionItem/resolve` so out-of-scope
+     visible workspace symbols appear with lower sort priority using the shared
+     dual-namespace conflict checker:
+     - When `use ...;` is unsafe due to a namespace conflict, emit the qualified
+       path (e.g., `crate::api::Token`) as the **primary `textEdit`** (replacing
+       the prefix `Tok`) in the initial `completion` response—never in
+       `additionalTextEdits` (which `lsp-types 0.97.0` forbids from overlapping
+       the primary edit).
+     - Only non-overlapping `use ...;` insertions go in `additionalTextEdits`,
+       and are deferred to `completionItem/resolve` **only when the client
+       advertises `additionalTextEdits` in `completionItem.resolveSupport.properties`**
+       (otherwise populated in the initial `completion` response).
+
+#### Slice 3.3 — Lane 3 Whole-Workspace Check & External Tool Runner (`check_runner.rs`, `scheduler.rs`, `diagnostics.rs`)
+1. Implement `check_runner.rs` triggered strictly on `didSave`, workspace
+   manifest/lock reload, or `kagari/runCheck` (never on `didChange`):
+   - **In-process whole-workspace check (default):** sweeps all workspace
+     package contexts on `WorldSnapshot` with concurrency capped at
+     `max_check_threads` (`<= cores / 2`), streaming per-file diagnostics into
+     `DiagnosticSource::WorkspaceCheck`.
+   - **Optional external check command (`CheckOnSaveMode::External`):** spawns
+     configured command (e.g., `kg check --message-format json`) with
+     process-group kill on preemption/cancellation. Publishes into
+     `DiagnosticSource::ExternalCheck` as verified current-editor diagnostics
+     **only** when input provenance is provable via
+     `DiagnosticInputStamp::VerifiedExternal` (either tool-reported input
+     digests or execution against a runner-frozen snapshot whose exact input
+     digests are re-checked against live `TextState` on merge); commands without
+     verifiable input provenance are not published as verified editor
+     diagnostics.
+2. Enforce single-flight preemption by `RunId` on repeated `didSave` (including
+   consecutive saves of the exact same revision), `DiagnosticStore` active-
+   `RunId` + `LiveContextState::Known(context_version)` validation per
+   `(FileId, DiagnosticSource, ContextKey)` on update, clear, AND re-merge
+   (so editing dependency `lib` or a manifest alias immediately invalidates/
+   suppresses `app`'s stale Lane 3 bucket even when `app` itself was untouched),
+   and `$/progress` reporting.
+
+### Local Acceptance (`LSP03`)
+- **L1 (`kagari-analyzer` lib):**
+  1. `LexicalIndex` candidate-count & soundness witnesses:
+     - `references` only resolves candidate files mentioning the symbol or its
+       transitive import aliases;
+     - `pub use ...::calculate as damage` includes `damage()` callers in
+       `references`, while `rename(calculate)` rewrites `use ...::calculate as
+       damage` without touching `damage()`;
+     - private parent item accessed from a separate child module file via
+       `super::`, `pub(super) fn tick()` in `a.kgr` called from sibling `b.kgr`
+       via `super::a::tick()`, and `pub(crate)` cross-module items are all found
+       and rewritten by `references` and `rename` (asserting after applying
+       `rename` that sibling calls still resolve to the same declaration!);
+     - on `app → lib`, initiating `references` and `rename` from `lib`'s public
+       function returns the **exact same** reference set and `WorkspaceEdit` set
+       under both cold-index (`lexical_index == None`) and hot-index
+       (`lexical_index == Some(...)`), including downstream callers in `app`;
+     - conflicting symbol meanings for the same physical span across two
+       workspace selections cause `prepareRename`/`rename` to reject safely.
+  2. `implementation` resolves multi-module trait impls (generic + concrete).
+  3. `rename` negative tests rejecting `core`/`std`, Host declarations,
+     keywords, and colliding identifiers; `willRenameFiles` renames `math.kgr`
+     → `calc.kgr` (same parent), updates `mod math;`, `use crate::math as m;` →
+     `use crate::calc as m;` (**leaving `m::sum()` untouched**), expression
+     paths (`crate::math::sum()` with no `use`), and type paths, verifies after
+     applying the `WorkspaceEdit` that all calls (including `m::sum()`) still
+     resolve cleanly, and separately asserts cross-parent moves (`a/math.kgr` →
+     `b/math.kgr`) return no partial edit (`None`).
+  4. `code_actions` + completion auto-import tests covering visibility,
+     **dual-namespace conflict** (`fn Token()` already in scope while resolving
+     type `Token` → refuses unsafe `use ...::Token;`; completion returns
+     `crate::api::Token` in the **primary `textEdit`** with no overlapping
+     `additionalTextEdits`; apply the received edits to source and assert the
+     exact resulting source and clean resolution), missing trait method stubs,
+     lint quick fixes, and `organizeImports`.
+- **L2 (`TestLspClient`):**
+  1. End-to-end `references`, `implementation`, `prepareRename`/`rename`,
+     `workspace/symbol`, `willRenameFiles`, `codeAction` + `codeAction/resolve`,
+     and **safe-symbol auto-import completion** tested under **both** client
+     capabilities: without `additionalTextEdits` in `resolveSupport.properties`
+     (receives `use` in initial `completion` response) and with it (receives
+     `use` only on `completionItem/resolve`), asserting applying the received
+     edits yields the **exact same final source with exactly one `use`
+     inserted** in both cases.
+  2. **Deterministic Lane 3 dependency-drift & dirty-buffer race tests:**
+     - Save `app` (`app → lib`) → pause Lane 3 at barrier → edit **`lib`'s
+       signature** while leaving `app` untouched → release Lane 3's stale
+       `app` diagnostic → assert it is suppressed via `ContextVersion`
+       (and separately verify an already-stored `app` Lane 3 bucket is
+       suppressed on re-merge as soon as `lib` or a manifest alias changes!);
+     - Save `rev=1` → pause Lane 3 → edit to `rev=2` → release Lane 3 `rev=1`
+       stale error (and verified-snapshot `ExternalCheck` stale result) → assert
+       published diagnostics remain at `rev=2`.
+  3. **Deterministic Lane 3 `RunId` preemption + Lane 1 isolation test:**
+     Two consecutive `didSave` events on the exact same revision assign
+     distinct `RunId`s so the second preempts the first; Lane 1 `hover`
+     completes while Lane 3 is paused.
+- **L3 (real binary):** Disk-project `didSave` workspace check and external
+  command cancellation test.
+- Required local quality gates.
+
+---
+
+## 4. Phase `LSP04` — Delta Semantic Tokens, Inlay Hints, Call/Type Hierarchies & Code Lens
+
+### Objective & Exit Condition
+Complete the remaining LSP 3.17 presentation and hierarchy capabilities—delta
+and viewport-ranged semantic tokens, ranged inlay hints, call and type
+hierarchies, and lazy CodeLens—while keeping large-file memory and latency
+tightly bounded.
+
+*Exit condition:* All remaining A + B LSP 3.17 methods pass L1/L2 tests with
+compact delta token edits, cycle-safe hierarchies, and lazy CodeLens resolution.
+
+### Internal Slices & Owned Files
+
+#### Slice 4.1 — Full, Delta & Range Semantic Tokens + Ranged Inlay Hints
+Owned files: `crates/kagari-analyzer/src/{ide/{semantic_tokens.rs,inlay_hints.rs},handlers/{semantic_tokens.rs,inlay_hints.rs},state.rs}`.
+1. **Semantic Tokens (`semanticTokens/full`, `semanticTokens/full/delta`, `semanticTokens/range`):**
+   - Negotiate a **session-stable `SemanticTokensLegend`** during `initialize`
+     against the client's advertised `token_types` and `token_modifiers`: map
+     non-standard token types to supported standard types when absent (e.g.,
+     `trait` → `interface` if the client does not advertise `trait`), and omit
+     unsupported modifiers (e.g., `host`/`native`) rather than emitting unknown
+     bits.
+   - Classify resolved AST/Sema tokens into the negotiated legend (namespace,
+     struct, enum, enumMember, trait/interface, typeParameter, function, method,
+     parameter, variable, property, keyword, operator, string, number, comment,
+     plus supported modifiers: declaration, definition, readonly, static, async,
+     host/native).
+   - Store `SemanticTokenEntry { result_id, tokens }` per open file in
+     `ServerState` / `WorldSnapshot` (evicted on `didClose`) and compute
+     minimal `SemanticTokensEdit` slices in `semanticTokens/full/delta`
+     strictly in LSP's **flat 5-`u32`-per-token wire index units**
+     (`start = token_index * 5`, `delete_count = removed_tokens * 5`, falling
+     back to full tokens when `previous_result_id` mismatches).
+   - Restrict `semanticTokens/range` to tokens intersecting the requested
+     viewport range.
+2. **Inlay Hints (`textDocument/inlayHint`):**
+   - Strictly bound traversal to AST nodes overlapping the requested `Range`.
+   - Emit configurable (`ServerConfig.inlay_hints`) inferred local-binding
+     type hints, closure parameter type hints, and chained-expression type hints
+     with clickable `InlayHintLabelPart.location` targets.
+
+#### Slice 4.2 — Call Hierarchy, Type Hierarchy & Lazy Code Lens
+Owned files: `crates/kagari-analyzer/src/{ide/{hierarchy.rs,code_lens.rs},handlers/{hierarchy.rs,code_lens.rs}}`.
+1. **Call Hierarchy (`prepareCallHierarchy`, `incomingCalls`, `outgoingCalls`):**
+   - Share one Sema **"checked call site → static callee target"** relation for
+     both `outgoingCalls` and `incomingCalls` (never conflating `incomingCalls`
+     with `references`!):
+     - Value references such as `val cb = target;` are **excluded** (not a call).
+     - Protocol calls such as `f(value)` dispatching to `Fn::call` are
+       **included** even though the identifier `call` does not appear in source
+       (so lexical pre-filtering for callable trait methods expands candidates
+       beyond bare identifier `call`).
+   - Collect distinct caller/callee items and exact call-site `fromRanges`
+     across all consumer workspace selections.
+2. **Type Hierarchy (`prepareTypeHierarchy`, `supertypes`, `subtypes`):**
+   - `supertypes`: resolve trait supertraits and implemented traits for a
+     struct/enum/Host type from `ProjectView`.
+   - `subtypes`: resolve subtraits and implementing types via `ProjectView`'s
+     trait catalog + `LexicalIndex` (guarded against cyclic trait bounds).
+3. **Lazy Code Lens (`textDocument/codeLens`, `codeLens/resolve`):**
+   - `codeLens` quickly returns unresolved lenses for top-level declarations
+     gated by `ServerConfig.code_lens` (default off or configurable for
+     references/implementations) carrying opaque resolve metadata.
+   - `codeLens/resolve` computes exact reference/implementation counts via
+     two-stage `LexicalIndex` and attaches standard editor peek commands;
+     reserves a config-gated `#[test]` lens slot for future `kg test`
+     integration without advertising unimplemented commands.
+
+### Local Acceptance (`LSP04`)
+- **L1 (lib unit):** Semantic token classification & delta diff correctness
+  (insert/delete/replace middle lines), ranged inlay hint filtering, call
+  hierarchy incoming/outgoing accuracy, type hierarchy super/subtypes (including
+  trait cycle guard), and CodeLens counting.
+- **L2 (`TestLspClient`):**
+  1. `semanticTokens/full` → incremental `didChange` → `semanticTokens/full/delta`:
+     apply the raw JSON `edits` (`start`, `deleteCount`, `data`) directly onto
+     the previous raw JSON `data: Vec<u32>` wire array and assert **integer-by-
+     integer equality** with the new `semanticTokens/full` JSON `data` (catching
+     any 5-`u32` stride/index bug); verify mismatched `previous_result_id`
+     falls back cleanly to full tokens; separately test a **standard-legend-only
+     client** verifying `trait` maps to `interface` and unsupported modifiers
+     (`host`/`native`) are omitted.
+  2. `semanticTokens/range` and `inlayHint` return only items inside the
+     requested UTF-16 viewport range (and respect `didChangeConfiguration`
+     toggles).
+  3. `prepareCallHierarchy` → `incomingCalls` / `outgoingCalls` (explicitly
+     asserting `val cb = target;` is **excluded** as a caller while `f(value)`
+     dispatching to `Fn::call` is **included**) and `prepareTypeHierarchy` →
+     `supertypes` / `subtypes` across multiple files.
+  4. `codeLens` + `codeLens/resolve` round-trip and config toggle test.
+- Required local quality gates.
+
+---
+
+## 5. Phase `LSP05` — Editor Integration & 300k LOC Benchmark Acceptance
+
+### Objective & Exit Condition
+Wire the complete `kagari-analyzer` binary into the VS Code and Zed extensions
+(default `stdio`, multi-root, configuration schema, TCP debug option,
+CodeLens/CodeAction commands), resolve pre-existing editor oracle drift, and
+run a reproducible synthetic 100k–300k LOC benchmark validating the
+[lsp-architecture-design.md §1](lsp-architecture-design.md#1-goals-workload-target-and-invariants)
+performance SLAs.
+
+*Exit condition:* VS Code and Zed extensions launch and exercise the full LSP
+cleanly with thin L4 smoke tests, and 100k–300k LOC benchmarks verify zero
+cache thrashing and sub-50 ms warm body-edit latency (or diagnose any measured
+bottleneck before further optimization).
+
+### Internal Slices & Owned Files
+
+#### Slice 5.1 — VS Code & Zed Client Integration (`editors/vscode/`, `editors/zed/`, `editors/tests/`)
+1. **VS Code ([editors/vscode](../editors/vscode)):**
+   - Wire `vscode-languageclient` launching `kagari-analyzer` over `stdio` by
+     default, with full settings schema (`kagari.server.path`,
+     `kagari.server.debugTcpAddress`, `kagari.server.trace`,
+     `kagari.lint.enabled`, `kagari.inlayHints.*`, `kagari.codeLens.*`,
+     `kagari.checkOnSave.*`), multi-root workspace folder forwarding, and
+     commands (`kagari.refreshDeclarations`, `kagari.runCheck`, peek references
+     for CodeLens).
+   - Update `editors/scripts/package-vscode.mjs` (currently `--no-dependencies`)
+     so the built **VSIX** bundles its required runtime dependencies (e.g.,
+     `vscode-languageclient` or bundled JS entrypoint).
+   - Reconcile the pre-existing single-quote oracle drift recorded in
+     [implementation-roadmap.md](implementation-roadmap.md#L491-L499) across
+     `editors/tests/vscode-host/index.cjs`, `editors/vscode/language-configuration.json`,
+     and checklists.
+   - Keep L4 host tests thin (**3–5 focused smoke tests**), including a
+     **packaged-artifact delivery smoke test**: install/load from the packaged
+     **VSIX** (not just the source directory) → launch `kagari-analyzer` →
+     complete `initialize` → obtain a correct `definition` on a `.kgr` file.
+2. **Zed ([editors/zed](../editors/zed)):**
+   - Register `kagari-analyzer` in `extension.toml` / extension adapter and
+     update `editors/scripts/stage-zed.mjs` so the staged Zed extension
+     includes the language-server adapter alongside grammar/queries/manifest.
+   - Add a **staged-extension delivery smoke test**: launch `kagari-analyzer`
+     from the staged Zed extension → complete `initialize` → obtain a correct
+     `definition` on a `.kgr` file.
+
+#### Slice 5.2 — Synthetic 100k–300k LOC Benchmark Suite & Doc Graduation
+Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crates/kagari-analyzer/benches/hir_baseline/main.rs) or adding `lsp_scale` bench target), `docs/performance-baseline.md`, `docs/architecture.md`.
+1. Build a deterministic synthetic multi-package workspace generator (100k LOC /
+   500 files and 300k LOC / 1,500 files across 12 packages with cross-module
+   imports, structs, traits, impls, and doc comments).
+2. Measure and report **1-to-1 against every §1 SLA target** (per
+   [AGENTS.md](../AGENTS.md) rules: toolchain, machine, release profile, cache
+   state, cold vs. warm separated; never claim an unmeasured target as passed):
+   - Cold workspace open + `LexicalIndex` build time & peak RSS.
+   - **Incremental `didChange` `TextState` ingestion** latency separately (< 5 ms
+     target).
+   - **Warm interactive queries** measured individually (< 30 ms target each):
+     `completion` (after `items.` body edit + `SourceCache` & `PureSignatures`
+     hit counts verifying **0** untouched-file re-parses and **>0** signature
+     cache hits), `hover`, `definition`, and **`signatureHelp`**.
+   - **Two-stage cross-file queries** measured individually (< 100 ms target
+     each): `references`, `implementation`, and **`workspace/symbol`**.
+   - **`semanticTokens/full/delta`** p95 latency.
+   - **Open-file Lane 2 diagnostics** reported separately as `task start → ready`
+     compute latency (< 100 ms target) AND `last edit → first current-version
+     diagnostic` end-to-end latency.
+   - **Save-triggered Lane 3** whole-workspace check duration + concurrent
+     Lane 1 `hover` p95 latency while Lane 3 is active.
+   - `$/cancelRequest` cancellation response latency.
+3. Record baseline numbers in [performance-baseline.md](performance-baseline.md)
+   (marking any skipped target explicitly as unverified), graduate current
+   implemented LSP behavior into
+   [architecture.md](architecture.md#language-server-foundation), and retire
+   this plan once all phases and CI gates pass.
+
+### Local Acceptance (`LSP05`)
+- Installed-artifact delivery smoke tests pass for **both** packaged VS Code
+  VSIX (`editors/scripts/test-vscode-host.mjs` where host is available) and
+  staged Zed extension (launching `kagari-analyzer`, completing `initialize`,
+  and returning a correct `definition` on a `.kgr` file).
+- 100k–300k LOC synthetic benchmark runs cleanly and records explicit per-row
+  results for every §1 SLA target (`didChange` ingestion, `completion`, `hover`,
+  `definition`, `signatureHelp`, `references`, `workspace/symbol`, Lane 2
+  compute/end-to-end, Lane 3 + concurrent Lane 1).
+- Required local quality gates (`check_structure.py`, `cargo fmt --check`,
+  workspace Clippy, `git diff --check`).
+
+---
+
+## 6. Progress & Carried Errors Ledger
+
+| Phase | Status | Summary / Validation | Carried Errors / Follow-Ups |
+| :--- | :--- | :--- | :--- |
+| `LSP01` | Pending | Transport (`stdio`/loopback TCP/`--trace`), `TextState` + `SemanticCoordinator` + `MainLoop`, multi-root `WorldSnapshot`, `ServerConfig`, `RunId`-validated `DiagnosticStore`, `TestLspClient`, Slice 1.2 gate (`didChange → definition + diagnostics`), then core handlers (`typeDefinition`, `documentHighlight`, `hover`, `signatureHelp`, `completion`+`resolve`, `documentSymbol`, `foldingRange`, `selectionRange`, `formatting`) | — |
+| `LSP02` | Pending | Incremental UTF-16 sync, `DiskProject` projected `Arc` reuse + LRU `SourceCache`, narrowed Body-only Firewall (with cold-DB equivalence oracle), `kagari-lint::lint_files`, `kagari-format::format_range` (`rangeFormatting`) | — |
+| `LSP03` | Pending | `LexicalIndex`, two-stage `references`/`implementation`/`rename`/`workspace/symbol`/`willRenameFiles`, `codeAction`+`resolve` (auto-import, trait stubs, lint fixes, organize imports), Lane 3 whole-workspace/external check | — |
+| `LSP04` | Pending | `semanticTokens` (`full`/`delta`/`range`), ranged `inlayHint`, `callHierarchy`, `typeHierarchy`, lazy `codeLens`+`resolve` | — |
+| `LSP05` | Pending | VS Code / Zed client integration, L4 smoke suite, 100k–300k LOC synthetic benchmarks & doc graduation | — |
