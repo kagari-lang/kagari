@@ -17,13 +17,15 @@ kagari-types.workspace = true
 kagari-source.workspace = true
 kagari-package.workspace = true
 crossbeam-channel = "0.5"
+blake3 = "1"
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
+process-wrap = { version = "10.0.1", default-features = false, features = ["std", "process-group", "job-object", "kill-on-drop"] }
 serde.workspace = true
 serde_json = "1"
+tempfile = "3"
 
 [dev-dependencies]
-blake3 = "1"
 rstest.workspace = true
 
 [[bench]]

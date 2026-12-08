@@ -1,0 +1,4 @@
+// calculate and damage appear only in comments and ordinary strings.
+fn noise() -> String {
+    "calculate damage impact"
+}

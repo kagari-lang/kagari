@@ -1,0 +1,11 @@
+pub(super) fn tick() -> i32 {
+    super::private_tick()
+}
+
+struct Counter {}
+
+impl crate::Compute for Counter {
+    fn run(self) -> i32 {
+        tick()
+    }
+}

@@ -89,7 +89,7 @@ fn project_symbol(
     })
 }
 
-fn symbol_kind(kind: SymbolKind) -> LspKind {
+pub(super) fn symbol_kind(kind: SymbolKind) -> LspKind {
     match kind {
         SymbolKind::Module => LspKind::MODULE,
         SymbolKind::Function => LspKind::FUNCTION,

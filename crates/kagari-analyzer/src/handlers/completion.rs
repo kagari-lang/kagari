@@ -1,20 +1,25 @@
 //! LSP completion projection and validation of the client-roundtripped resolve data.
 
 use crate::{
+    handlers::RequestInput,
     language::{offset, range},
     protocol::{source_name, source_uri},
 };
 use kagari_analyzer::{
     AnalyzerQueries,
-    ide::completion::{CompletionCandidate, CompletionKind},
+    ide::{
+        completion::{CompletionCandidate, CompletionKind},
+        imports::{self, ImportQuery, ImportSuggestion},
+    },
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_sema::{db::ProjectView, declarations::DeclarationId};
 use kagari_source::{
     identity::{FileId, Revision},
     source::SourceFile,
     source_database::normalize_source_name,
 };
+use kagari_types::names::NameNamespace;
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionTextEdit, Documentation,
     MarkupContent, MarkupKind, Position, Range, TextEdit, Uri,
@@ -39,6 +44,7 @@ struct CompletionResolveData {
     revision: Revision,
     offset: usize,
     stamp: String,
+    import_path: Option<String>,
 }
 
 type Label = (String, CompletionKind);
@@ -54,11 +60,12 @@ struct AgreedCompletion<'a> {
     replacement: Span,
     // Each candidate retains its own context's declaration ID for documentation.
     candidates: Candidates,
+    import_namespace: Option<NameNamespace>,
 }
 
 pub(crate) fn run(
     input: &SourceFile,
-    views: &[Arc<ProjectView>],
+    request: &RequestInput<'_>,
     position: Position,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
@@ -67,9 +74,7 @@ pub(crate) fn run(
         return Ok(Value::Null);
     };
     let mut items = Vec::new();
-    if let Some(completions) = agreed_completion(input, views, offset, cancel)?
-        && !completions.candidates.is_empty()
-    {
+    if let Some(completions) = agreed_completion(input, request.views, offset, cancel)? {
         let uri = source_uri(input.name()).ok_or("completion input has no document URI")?;
         let edit_range = replacement_range(input, &completions)?;
         for ((label, kind), candidates) in &completions.candidates {
@@ -80,12 +85,39 @@ pub(crate) fn run(
                 revision: input.revision(),
                 offset,
                 stamp: String::new(),
+                import_path: None,
             };
             data.stamp = completions.stamp(&data, label, *kind, candidates);
             items.push(CompletionItem {
                 label: label.clone(),
                 kind: Some(item_kind(*kind)),
                 text_edit: Some(text_edit(edit_range, label)),
+                sort_text: Some(format!("0_{label}")),
+                data: Some(to_value(data).map_err(|err| err.to_string())?),
+                ..CompletionItem::default()
+            });
+        }
+        for suggestion in auto_imports(input, request, offset, &completions, cancel)? {
+            let mut data = CompletionResolveData {
+                uri: uri.clone(),
+                file: input.id(),
+                revision: input.revision(),
+                offset,
+                stamp: String::new(),
+                import_path: Some(suggestion.path.clone()),
+            };
+            data.stamp = completions.import_stamp(&data, &suggestion);
+            items.push(CompletionItem {
+                label: suggestion.label.clone(),
+                kind: Some(import_kind(&suggestion)),
+                detail: Some(suggestion.path.clone()),
+                text_edit: Some(text_edit(edit_range, &suggestion.replacement)),
+                sort_text: Some(format!("1_{}_{}", suggestion.label, suggestion.path)),
+                additional_text_edits: if request.client.completion_additional_edits {
+                    None
+                } else {
+                    additional_edits(input, &suggestion)?
+                },
                 data: Some(to_value(data).map_err(|err| err.to_string())?),
                 ..CompletionItem::default()
             });
@@ -107,7 +139,7 @@ pub(crate) fn resolve_uri(item: &CompletionItem) -> Result<Uri, String> {
 
 pub(crate) fn resolve(
     input: &SourceFile,
-    views: &[Arc<ProjectView>],
+    request: &RequestInput<'_>,
     mut item: CompletionItem,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
@@ -120,9 +152,28 @@ pub(crate) fn resolve(
     {
         return Err("completion item input no longer matches the current document revision".into());
     }
-    let completions = agreed_completion(input, views, data.offset, cancel)?
+    let completions = agreed_completion(input, request.views, data.offset, cancel)?
         .ok_or("completion item location is no longer available")?;
     let edit_range = replacement_range(input, &completions)?;
+    if let Some(path) = &data.import_path {
+        let suggestion = auto_imports(input, request, data.offset, &completions, cancel)?
+            .into_iter()
+            .find(|suggestion| {
+                &suggestion.path == path
+                    && suggestion.label == item.label
+                    && item.kind == Some(import_kind(suggestion))
+                    && item.text_edit == Some(text_edit(edit_range, &suggestion.replacement))
+                    && data.stamp == completions.import_stamp(&data, suggestion)
+            })
+            .ok_or("completion import identity is invalid or stale")?;
+        let expected = additional_edits(input, &suggestion)?;
+        if item.additional_text_edits.is_some() && item.additional_text_edits != expected {
+            return Err("completion import edits do not match the issued item".into());
+        }
+        item.additional_text_edits = expected;
+        check_cancel(cancel)?;
+        return to_value(item).map_err(|err| err.to_string());
+    }
     let candidates = completions
         .candidates
         .iter()
@@ -183,7 +234,7 @@ fn agreed_completion<'a>(
             )),
         });
     }
-    let mut agreed: Option<(Span, Candidates)> = None;
+    let mut agreed: Option<(Span, Candidates, Option<NameNamespace>)> = None;
     for context in &contexts {
         let Some(list) = context
             .view
@@ -201,9 +252,12 @@ fn agreed_completion<'a>(
                 .and_modify(|it| *it = None)
                 .or_insert(Some(candidate));
         }
-        if let Some((replacement, prior)) = &mut agreed {
+        if let Some((replacement, prior, namespace)) = &mut agreed {
             if *replacement != list.replacement {
                 return Ok(None);
+            }
+            if *namespace != list.import_namespace {
+                *namespace = None;
             }
             prior.retain(|label, candidates| {
                 let Some(next) = unique.remove(label).flatten() else {
@@ -222,15 +276,81 @@ fn agreed_completion<'a>(
                     .into_iter()
                     .filter_map(|(label, candidate)| Some((label, vec![candidate?])))
                     .collect(),
+                list.import_namespace,
             ));
         }
     }
     check_cancel(cancel)?;
-    Ok(agreed.map(|(replacement, candidates)| AgreedCompletion {
-        contexts,
-        replacement,
-        candidates,
-    }))
+    Ok(agreed.map(
+        |(replacement, candidates, import_namespace)| AgreedCompletion {
+            contexts,
+            replacement,
+            candidates,
+            import_namespace,
+        },
+    ))
+}
+
+fn auto_imports(
+    input: &SourceFile,
+    request: &RequestInput<'_>,
+    offset: usize,
+    completions: &AgreedCompletion<'_>,
+    cancel: &CancellationToken,
+) -> Result<Vec<ImportSuggestion>, String> {
+    let Some(namespace) = completions.import_namespace else {
+        return Ok(Vec::new());
+    };
+    let prefix = &input.text()[completions.replacement.start..offset];
+    let query = ImportQuery {
+        span: completions.replacement,
+        spelling: prefix,
+        namespace,
+        exact: false,
+    };
+    let files = request
+        .lexical
+        .map(|index| imports::candidate_files(index, prefix));
+    let mut agreed: Option<Vec<ImportSuggestion>> = None;
+    for context in &completions.contexts {
+        check_cancel(cancel)?;
+        let next = imports::suggestions(context.view, input, query, files.as_ref(), cancel)
+            .map_err(|error| error.to_string())?;
+        if let Some(agreed) = &mut agreed {
+            agreed.retain(|suggestion| next.contains(suggestion));
+        } else {
+            agreed = Some(next);
+        }
+    }
+    Ok(agreed.unwrap_or_default())
+}
+
+fn additional_edits(
+    input: &SourceFile,
+    suggestion: &ImportSuggestion,
+) -> Result<Option<Vec<TextEdit>>, String> {
+    suggestion
+        .import
+        .as_ref()
+        .map(|edit| {
+            let span = range(input, edit.span).ok_or("invalid auto-import insertion span")?;
+            Ok(vec![TextEdit::new(span, edit.text.clone())])
+        })
+        .transpose()
+}
+
+fn import_kind(suggestion: &ImportSuggestion) -> CompletionItemKind {
+    match suggestion.target.kind() {
+        Some(DefinitionKind::Function) => CompletionItemKind::FUNCTION,
+        Some(DefinitionKind::Struct | DefinitionKind::NativeType | DefinitionKind::HostType) => {
+            CompletionItemKind::STRUCT
+        }
+        Some(DefinitionKind::Trait) => CompletionItemKind::INTERFACE,
+        Some(DefinitionKind::Enum) => CompletionItemKind::ENUM,
+        Some(DefinitionKind::Variant) => CompletionItemKind::ENUM_MEMBER,
+        Some(DefinitionKind::Const) => CompletionItemKind::CONSTANT,
+        _ => CompletionItemKind::VARIABLE,
+    }
 }
 
 fn same_target(a: &CompletionCandidate, b: &CompletionCandidate) -> bool {
@@ -242,6 +362,35 @@ fn same_target(a: &CompletionCandidate, b: &CompletionCandidate) -> bool {
 }
 
 impl AgreedCompletion<'_> {
+    fn import_stamp(&self, data: &CompletionResolveData, suggestion: &ImportSuggestion) -> String {
+        let mut contexts: Vec<_> = self.contexts.iter().map(|context| context.stamp).collect();
+        contexts.sort_unstable();
+        let origin = suggestion.origin;
+        let edit = suggestion
+            .import
+            .as_ref()
+            .map(|edit| (edit.span.start, edit.span.end, &edit.text));
+        let stamp = RESOLVE_STAMPS.hash_one((
+            data.uri.as_str(),
+            data.file,
+            data.revision,
+            data.offset,
+            contexts,
+            &suggestion.label,
+            &suggestion.path,
+            &suggestion.target,
+            &suggestion.replacement,
+            (
+                origin.file,
+                origin.revision,
+                origin.range.start,
+                origin.range.end,
+            ),
+            edit,
+        ));
+        format!("{stamp:016x}")
+    }
+
     fn stamp(
         &self,
         data: &CompletionResolveData,
@@ -338,8 +487,8 @@ fn check_cancel(cancel: &CancellationToken) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_data, resolve, resolve_uri, run};
-    use crate::protocol::source_name;
+    use super::{decode_data, resolve as resolve_request, resolve_uri, run as complete_request};
+    use crate::{handlers::RequestInput, protocol::source_name};
     use kagari_base::{
         cancellation::CancellationToken,
         identity::{ModuleIdentity, PackageId},
@@ -355,12 +504,39 @@ mod tests {
         CompletionItem, CompletionItemKind, CompletionList, CompletionTextEdit, Documentation,
         MarkupContent, MarkupKind, Position, Range, TextEdit, Uri,
     };
-    use serde_json::{from_value, to_value};
+    use serde_json::{Value, from_value, to_value};
     use std::sync::Arc;
 
     const ITEMS: &str = include_str!("../../tests/fixtures/lsp/completion-items.kgr");
     const CONTEXT: &str = include_str!("../../tests/fixtures/lsp/completion-context.kgr");
     const DEPENDENCY: &str = include_str!("../../tests/fixtures/lsp/completion-dependency.kgr");
+
+    fn run(
+        input: &SourceFile,
+        views: &[Arc<ProjectView>],
+        position: Position,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        complete_request(input, &request(views), position, cancel)
+    }
+
+    fn resolve(
+        input: &SourceFile,
+        views: &[Arc<ProjectView>],
+        item: CompletionItem,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        resolve_request(input, &request(views), item, cancel)
+    }
+
+    fn request(views: &[Arc<ProjectView>]) -> RequestInput<'_> {
+        RequestInput {
+            views,
+            lexical: None,
+            client: Default::default(),
+            workspace: None,
+        }
+    }
 
     #[test]
     fn completion_resolve_round_trips_uri_and_hydrates_only_the_issued_item() {

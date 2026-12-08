@@ -2,9 +2,12 @@
 
 use crate::{
     coordinator::ContextOutcome,
-    diagnostics::{DiagnosticSource, DiagnosticStore, DiagnosticUpdate},
+    diagnostics::{
+        DiagnosticInputStamp, DiagnosticSource, DiagnosticStore, DiagnosticUpdate, LiveDocument,
+    },
     language,
     main_loop::{Event, MainLoop},
+    protocol::source_uri,
     state::{ContextKey, ContextVersion, RunId},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -30,9 +33,15 @@ type Records = BTreeMap<FileId, Vec<SourceDiagnostic>>;
 #[derive(Default)]
 pub(super) struct Publication {
     store: DiagnosticStore,
-    published: BTreeMap<FileId, (i32, Vec<Diagnostic>)>,
+    published: BTreeMap<FileId, Published>,
     next: u64,
     run: Option<Run>,
+}
+
+struct Published {
+    uri: Uri,
+    version: Option<i32>,
+    items: Vec<Diagnostic>,
 }
 
 struct Run {
@@ -152,8 +161,10 @@ impl MainLoop<'_> {
                         source,
                         context: key.clone(),
                         version,
-                        revision: file.revision(),
-                        client_version,
+                        stamp: DiagnosticInputStamp::Open {
+                            revision: file.revision(),
+                            client_version,
+                        },
                         items,
                     };
                     let sema = update(DiagnosticSource::Sema, items);
@@ -180,21 +191,28 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn prune_diagnostics(&mut self) {
+        let physical = self.text.snapshot();
         let affected = self.publication.store.retain_valid(
-            |file| self.text.stamp(file),
+            |file| {
+                Some(LiveDocument {
+                    source: physical.file(file)?,
+                    client_version: self.text.open.get(&file).map(|document| document.version),
+                })
+            },
             |key| {
                 self.roots
                     .committed(key.root())
                     .then(|| self.contexts.get(key).map(|slot| slot.version))
                     .flatten()
             },
+            self.checks.active_run(),
         );
         for file in affected {
             if self
                 .publication
                 .published
                 .get(&file)
-                .is_some_and(|(_, items)| !items.is_empty())
+                .is_some_and(|published| !published.items.is_empty())
             {
                 self.publish_file(file);
             }
@@ -202,18 +220,23 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn publish_updates(&mut self, updates: Vec<DiagnosticUpdate>) {
-        let Some(run) = &self.publication.run else {
-            return;
-        };
+        let physical = self.text.snapshot();
+        let active_open = self.publication.run.as_ref().map(|run| run.id);
+        let active_workspace = self.checks.active_run();
         let mut affected = BTreeSet::new();
         for update in updates {
             let file = update.file;
             let version = self.live_version(&update.context);
-            if self
-                .publication
-                .store
-                .update(update, run.id, self.text.stamp(file), version)
-            {
+            let active = if update.source.workspace() {
+                active_workspace
+            } else {
+                active_open
+            };
+            let live = physical.file(file).map(|source| LiveDocument {
+                source,
+                client_version: self.text.open.get(&file).map(|document| document.version),
+            });
+            if self.publication.store.update(update, active, live, version) {
                 affected.insert(file);
             }
         }
@@ -235,26 +258,48 @@ impl MainLoop<'_> {
     }
 
     fn publish_file(&mut self, file: FileId) {
-        let Some(document) = self.text.open.get(&file) else {
-            return;
-        };
-        let items = self
-            .publication
-            .store
-            .merged(file, self.text.stamp(file), |key| self.live_version(key));
-        if self
-            .publication
-            .published
-            .get(&file)
-            .is_some_and(|(version, previous)| *version == document.version && *previous == items)
-        {
+        let physical = self.text.snapshot();
+        let open = self.text.open.get(&file);
+        let version = open.map(|document| document.version);
+        let live = physical.file(file).map(|source| LiveDocument {
+            source,
+            client_version: version,
+        });
+        let items = self.publication.store.merged(
+            file,
+            live,
+            |key| self.live_version(key),
+            self.checks.active_run(),
+        );
+        let previous = self.publication.published.get(&file);
+        if previous.is_none() && version.is_none() && items.is_empty() {
             return;
         }
-        self.publication
-            .published
-            .insert(file, (document.version, items.clone()));
-        self.outgoing
-            .push(publish(document.uri.clone(), Some(document.version), items).into());
+        let uri = open
+            .map(|document| document.uri.clone())
+            .or_else(|| live.and_then(|live| source_uri(live.source.name())))
+            .or_else(|| previous.map(|previous| previous.uri.clone()));
+        let Some(uri) = uri else {
+            return;
+        };
+        if previous.is_some_and(|previous| {
+            previous.uri == uri && previous.version == version && previous.items == items
+        }) {
+            return;
+        }
+        if version.is_none() && items.is_empty() {
+            self.publication.published.remove(&file);
+        } else {
+            self.publication.published.insert(
+                file,
+                Published {
+                    uri: uri.clone(),
+                    version,
+                    items: items.clone(),
+                },
+            );
+        }
+        self.outgoing.push(publish(uri, version, items).into());
     }
 }
 

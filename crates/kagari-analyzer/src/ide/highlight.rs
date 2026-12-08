@@ -1,6 +1,6 @@
 //! Resolved-symbol occurrences limited to one physical document.
 
-mod occurrences;
+pub(crate) mod occurrences;
 
 use crate::{ide::highlight::occurrences::Occurrences, snapshot::SnapshotQueries};
 use kagari_base::{cancellation::CancellationToken, span::Span};
@@ -46,7 +46,7 @@ impl SnapshotQueries<'_> {
         let Some(active) = self.analysis_at(file, offset) else {
             return Ok(None);
         };
-        let sites = Occurrences::build(active, source, cancel)?;
+        let sites = Occurrences::build(self.analysis, active, source, cancel)?;
         let Some(symbol) = sites.symbol_at(offset, cancel)? else {
             return Ok(None);
         };
@@ -57,7 +57,7 @@ impl SnapshotQueries<'_> {
                 cancel.check()?;
                 let origin = module.source();
                 if origin.origin_id() == file && origin.id() != active.source().id() {
-                    Occurrences::build(module, source, cancel)?.collect(
+                    Occurrences::build(self.analysis, module, source, cancel)?.collect(
                         symbol,
                         &mut ranges,
                         cancel,

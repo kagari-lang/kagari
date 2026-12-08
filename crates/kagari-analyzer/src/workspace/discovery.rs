@@ -252,6 +252,12 @@ impl CommittedProjectGraph {
         self.graph.nodes.keys()
     }
 
+    /// Physical package and exported declaration bindings in this committed root.
+    /// Some paths may have no current source; check the matching physical snapshot.
+    pub fn bound_files(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.graph.owners.keys().chain(self.exports.keys()).copied()
+    }
+
     /// Physical members of this package, without dependencies or exports. May include a
     /// reserved root whose text is missing from the current physical snapshot.
     pub fn owned_files(

@@ -1,0 +1,369 @@
+//! Apply code action and auto-import completion edits through the running LSP.
+
+use super::harness::{Scratch, TestLspClient, file_uri};
+use crate::{language::offset, main_loop::Hooks};
+use kagari_source::{line_index::PositionEncoding, source::SourceFile};
+use lsp_types::{
+    ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
+    CodeActionParams, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
+    Diagnostic, Location, NumberOrString, Position, Range, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextEdit, Uri,
+    request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
+};
+use serde_json::{from_value, json};
+use std::fs;
+
+const API: &str = include_str!("../../tests/fixtures/lsp/actions-api.kgr");
+const COMPLETION: &str = include_str!("../../tests/fixtures/lsp/actions-completion.kgr");
+const CONFLICT: &str = include_str!("../../tests/fixtures/lsp/actions-namespace-conflict.kgr");
+const TRAIT: &str = include_str!("../../tests/fixtures/lsp/actions-trait.kgr");
+const ORGANIZE: &str = include_str!("../../tests/fixtures/lsp/actions-organize.kgr");
+
+#[test]
+fn completion_auto_import_negotiates_additional_edits_and_resolves_after_application() {
+    for deferred in [false, true] {
+        let scratch = Scratch::new();
+        let root = scratch.package("actions", COMPLETION);
+        fs::write(root.join("api.kgr"), API).unwrap();
+        let file = file_uri(&root.join("root.kgr"));
+        let api = file_uri(&root.join("api.kgr"));
+        let properties = if deferred {
+            vec!["additionalTextEdits"]
+        } else {
+            Vec::new()
+        };
+        let capabilities: ClientCapabilities = from_value(json!({
+            "textDocument": { "completion": { "completionItem": { "resolveSupport": { "properties": properties } } } }
+        })).unwrap();
+        let mut client = TestLspClient::start_with_capabilities(
+            &scratch.0,
+            &[&root],
+            Hooks::default(),
+            capabilities,
+        );
+        client.open(&file, 1, COMPLETION);
+        let item = items(&mut client, &file, find_range(COMPLETION, "    hel").end)
+            .into_iter()
+            .find(|item| item.label == "helper")
+            .expect("auto-import helper");
+        assert_eq!(item.additional_text_edits.is_none(), deferred);
+        let applicable = if deferred {
+            client.roundtrip::<ResolveCompletionItem>(item).unwrap()
+        } else {
+            item
+        };
+        let edited = apply_completion(COMPLETION, applicable);
+        let expected = COMPLETION
+            .replacen("mod api;", "use crate::api::helper;\nmod api;", 1)
+            .replace("hel()", "helper()");
+        assert_eq!(edited, expected);
+        assert_eq!(edited.matches("use crate::api::helper;").count(), 1);
+        client.change(&file, 2, &edited);
+        assert_eq!(
+            client.definition(&file, find_range(&edited, "helper()").start),
+            Some(Location::new(api, find_range(API, "helper")))
+        );
+        client.shutdown();
+    }
+}
+
+#[test]
+fn completion_uses_a_primary_qualified_edit_when_the_other_namespace_is_occupied() {
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", CONFLICT);
+    fs::write(root.join("api.kgr"), API).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let api = file_uri(&root.join("api.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    client.open(&file, 1, CONFLICT);
+    let token = find_range(CONFLICT, "Tok)");
+    let position = Position::new(token.end.line, token.end.character - 1);
+    let item = items(&mut client, &file, position)
+        .into_iter()
+        .find(|item| item.detail.as_deref() == Some("crate::api::Token"))
+        .expect("qualified type completion");
+    assert_eq!(
+        item.text_edit,
+        Some(CompletionTextEdit::Edit(TextEdit::new(
+            Range::new(token.start, position),
+            "crate::api::Token".into()
+        )))
+    );
+    assert!(item.additional_text_edits.is_none());
+    let edited = apply_completion(CONFLICT, item);
+    assert_eq!(edited, CONFLICT.replace("Tok)", "crate::api::Token)"));
+    client.change(&file, 2, &edited);
+    assert_eq!(
+        client.definition(&file, find_range(&edited, "Token)").start),
+        Some(Location::new(api, find_range(API, "Token")))
+    );
+    client.shutdown();
+}
+
+#[test]
+fn code_actions_apply_import_trait_lint_and_organization_edits() {
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", COMPLETION);
+    fs::write(root.join("api.kgr"), API).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let api = file_uri(&root.join("api.kgr"));
+    let capabilities = from_value(json!({
+        "textDocument": { "codeAction": { "resolveSupport": { "properties": ["edit"] }, "dataSupport": true } }
+    })).unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    let unresolved = COMPLETION.replace("hel()", "helper()");
+    client.open(&file, 1, &unresolved);
+    let unknown = diagnostic(&mut client, &file, 1, "KG_RESOLVE_UNKNOWN_NAME");
+    let action = quickfix(&mut client, &file, unknown, "Import crate::api::helper");
+    assert!(action.edit.is_none() && action.data.is_some());
+    let imported = resolve_and_apply(&mut client, &file, &unresolved, action.clone());
+    assert_eq!(
+        imported,
+        unresolved.replacen("mod api;", "use crate::api::helper;\nmod api;", 1)
+    );
+    client.change(&file, 2, &imported);
+    assert_eq!(
+        client.definition(&file, find_range(&imported, "helper()").start),
+        Some(Location::new(api, find_range(API, "helper")))
+    );
+    assert!(
+        client
+            .roundtrip::<CodeActionResolveRequest>(action)
+            .unwrap_err()
+            .message
+            .contains("current document")
+    );
+
+    let hidden = COMPLETION.replace("hel()", "hidden()");
+    client.change(&file, 3, &hidden);
+    let missing = diagnostic(&mut client, &file, 3, "KG_RESOLVE_UNKNOWN_NAME");
+    assert!(
+        actions(
+            &mut client,
+            &file,
+            missing.range,
+            vec![missing],
+            CodeActionKind::QUICKFIX
+        )
+        .is_empty()
+    );
+
+    client.change(&file, 4, TRAIT);
+    let missing = diagnostic(&mut client, &file, 4, "KG_TYPE_TRAIT_METHOD_MISMATCH");
+    let action = quickfix(
+        &mut client,
+        &file,
+        missing,
+        "Implement missing Reader members",
+    );
+    let implemented = resolve_and_apply(&mut client, &file, TRAIT, action);
+    assert!(
+        implemented
+            .contains("type Item = ();\n    fn read(self, value: i32) -> i32 { return loop {}; }"),
+        "{implemented}"
+    );
+    client.change(&file, 5, &implemented);
+    // Choose the user's original function; generated parameter names still encode the contract.
+    let lint_position = find_range(&implemented, "value: i32) {}").start;
+    let publication = client.wait_diagnostics(&file, 5);
+    assert!(
+        publication
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.source.as_deref() == Some("kagari-lint")),
+        "{publication:?}"
+    );
+    let lint = publication
+        .diagnostics
+        .into_iter()
+        .find(|item| item.range.start == lint_position && code_of(item, "unused_parameter"))
+        .unwrap();
+    let action = quickfix(&mut client, &file, lint, "Allow unused_parameter in noisy");
+    let suppressed = resolve_and_apply(&mut client, &file, &implemented, action);
+    assert_eq!(
+        suppressed,
+        implemented.replacen(
+            "fn noisy",
+            "#[tool::allow(\"unused_parameter\")]\nfn noisy",
+            1
+        )
+    );
+
+    client.change(&file, 6, &suppressed);
+    let publication = client.wait_diagnostics(&file, 6);
+    let suppressed_position = find_range(&suppressed, "value: i32) {}").start;
+    assert!(
+        publication
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.range.start != suppressed_position)
+    );
+
+    client.change(&file, 7, ORGANIZE);
+    let action = actions(
+        &mut client,
+        &file,
+        Range::default(),
+        Vec::new(),
+        CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+    )
+    .into_iter()
+    .next()
+    .expect("organize imports");
+    let organized = resolve_and_apply(&mut client, &file, ORGANIZE, action);
+    assert_eq!(
+        organized,
+        ORGANIZE.replace(
+            "use crate::api::zebra;\n\nuse crate::api::alpha;\n\nuse crate::api::zebra;",
+            "use crate::api::alpha;\n\nuse crate::api::zebra;"
+        )
+    );
+    client.shutdown();
+}
+
+fn diagnostic(client: &mut TestLspClient, file: &Uri, version: i32, code: &str) -> Diagnostic {
+    let publication = client.wait_diagnostics(file, version);
+    publication
+        .diagnostics
+        .into_iter()
+        .find(|item| code_of(item, code))
+        .unwrap_or_else(|| panic!("missing diagnostic {code} at version {version}"))
+}
+
+fn code_of(item: &Diagnostic, code: &str) -> bool {
+    matches!(&item.code, Some(NumberOrString::String(value)) if value == code)
+}
+
+fn quickfix(
+    client: &mut TestLspClient,
+    file: &Uri,
+    diagnostic: Diagnostic,
+    title: &str,
+) -> CodeAction {
+    let offered = actions(
+        client,
+        file,
+        diagnostic.range,
+        vec![diagnostic],
+        CodeActionKind::QUICKFIX,
+    );
+    offered
+        .iter()
+        .find(|action| action.title == title)
+        .cloned()
+        .unwrap_or_else(|| panic!("missing action {title}: {offered:?}"))
+}
+
+fn actions(
+    client: &mut TestLspClient,
+    file: &Uri,
+    range: Range,
+    diagnostics: Vec<Diagnostic>,
+    kind: CodeActionKind,
+) -> Vec<CodeAction> {
+    client
+        .roundtrip::<CodeActionRequest>(CodeActionParams {
+            text_document: TextDocumentIdentifier::new(file.clone()),
+            range,
+            context: CodeActionContext {
+                diagnostics,
+                only: Some(vec![kind]),
+                trigger_kind: None,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|action| match action {
+            CodeActionOrCommand::CodeAction(action) => Some(action),
+            CodeActionOrCommand::Command(_) => None,
+        })
+        .collect()
+}
+
+fn items(client: &mut TestLspClient, file: &Uri, position: Position) -> Vec<CompletionItem> {
+    match client
+        .roundtrip::<Completion>(CompletionParams {
+            text_document_position: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(file.clone()),
+                position,
+            ),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .unwrap()
+        .unwrap()
+    {
+        CompletionResponse::List(list) => list.items,
+        CompletionResponse::Array(items) => items,
+    }
+}
+
+fn find_range(text: &str, needle: &str) -> Range {
+    let source = SourceFile::new("ranges.kgr", text);
+    let start = text.find(needle).unwrap();
+    let position = |offset| {
+        let position = source.position(offset, PositionEncoding::Utf16).unwrap();
+        Position::new(
+            position.line.try_into().unwrap(),
+            position.character.try_into().unwrap(),
+        )
+    };
+    Range::new(position(start), position(start + needle.len()))
+}
+
+fn apply_completion(text: &str, item: CompletionItem) -> String {
+    let Some(CompletionTextEdit::Edit(edit)) = item.text_edit else {
+        panic!("missing completion edit")
+    };
+    let mut edits = item.additional_text_edits.unwrap_or_default();
+    edits.push(edit);
+    apply(text, edits)
+}
+
+fn resolve_and_apply(
+    client: &mut TestLspClient,
+    file: &Uri,
+    text: &str,
+    action: CodeAction,
+) -> String {
+    let mut resolved = client
+        .roundtrip::<CodeActionResolveRequest>(action)
+        .unwrap();
+    let edits = resolved
+        .edit
+        .take()
+        .unwrap()
+        .changes
+        .unwrap()
+        .remove(file)
+        .unwrap();
+    apply(text, edits)
+}
+
+fn apply(text: &str, edits: Vec<TextEdit>) -> String {
+    let source = SourceFile::new("input.kgr", text);
+    let mut edits: Vec<_> = edits
+        .into_iter()
+        .map(|edit| {
+            let start = offset(&source, edit.range.start).unwrap();
+            let end = offset(&source, edit.range.end).unwrap();
+            (start..end, edit.new_text)
+        })
+        .collect();
+    edits.sort_by_key(|(range, _)| range.start);
+    assert!(edits.windows(2).all(|pair| pair[0].0.end < pair[1].0.start));
+    let mut updated = text.to_owned();
+    for (range, text) in edits.into_iter().rev() {
+        updated.replace_range(range, &text);
+    }
+    updated
+}

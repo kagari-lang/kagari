@@ -6,7 +6,7 @@ mod cursor;
 #[cfg(test)]
 mod tests;
 
-use self::cursor::{CompletionSite, SiteKind};
+use self::cursor::{CompletionSite, SiteKind, import_namespace};
 use crate::{file::FileQueries, snapshot::SnapshotQueries};
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_sema::{
@@ -15,7 +15,7 @@ use kagari_sema::{
     declarations::{Declaration, DeclarationId},
 };
 use kagari_source::identity::{FileId, FileSpan};
-use kagari_types::ty::TyKind;
+use kagari_types::{names::NameNamespace, ty::TyKind};
 
 const KEYWORDS: &[&str] = &[
     "Self", "as", "async", "await", "break", "const", "continue", "crate", "else", "enum", "false",
@@ -51,6 +51,8 @@ pub struct CompletionList {
     /// The whole name token, or the zero-width cursor when there is none.
     pub replacement: Span,
     pub candidates: Vec<CompletionCandidate>,
+    /// Namespace of an unqualified nonempty prefix that can receive an auto-import.
+    pub import_namespace: Option<NameNamespace>,
 }
 
 impl SnapshotQueries<'_> {
@@ -80,6 +82,9 @@ impl SnapshotQueries<'_> {
             return Ok(None);
         };
         let query = FileQueries::new(module, cancel)?;
+        let import_namespace = (matches!(site.kind, SiteKind::Lexical) && !site.prefix.is_empty())
+            .then(|| import_namespace(&syntax, site.replacement, cancel))
+            .transpose()?;
         let mut candidates = match site.kind {
             SiteKind::Lexical => lexical_candidates(&query, offset, site.prefix, cancel)?,
             SiteKind::Member(anchor) => {
@@ -91,6 +96,7 @@ impl SnapshotQueries<'_> {
         Ok(Some(CompletionList {
             replacement: site.replacement,
             candidates,
+            import_namespace,
         }))
     }
 

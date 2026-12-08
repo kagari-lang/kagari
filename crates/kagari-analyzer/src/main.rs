@@ -1,4 +1,5 @@
 //! Analyzer process entry point.
+mod check_runner;
 mod cli;
 mod coordinator;
 mod diagnostics;

@@ -1,14 +1,31 @@
-//! Main-owned diagnostic buckets for exact open-document and context inputs.
+//! Main-owned diagnostic buckets for exact document and context inputs.
 
-use crate::state::{ContextKey, ContextVersion, RunId};
-use kagari_source::identity::{FileId, Revision};
+use crate::{
+    check_runner::external::VerifiedSource,
+    state::{ContextKey, ContextVersion, RunId},
+};
+use kagari_source::{
+    identity::{FileId, Revision},
+    source::SourceFile,
+};
 use lsp_types::{Diagnostic, NumberOrString};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DiagnosticSource {
     Sema,
     Lint,
+    WorkspaceCheck,
+    ExternalCheck,
+}
+
+impl DiagnosticSource {
+    pub(crate) fn workspace(self) -> bool {
+        matches!(self, Self::WorkspaceCheck | Self::ExternalCheck)
+    }
 }
 
 pub(crate) struct DiagnosticUpdate {
@@ -17,12 +34,73 @@ pub(crate) struct DiagnosticUpdate {
     pub(crate) source: DiagnosticSource,
     pub(crate) context: ContextKey,
     pub(crate) version: ContextVersion,
-    pub(crate) revision: Revision,
-    pub(crate) client_version: i32,
+    pub(crate) stamp: DiagnosticInputStamp,
     pub(crate) items: Vec<Diagnostic>,
 }
 
-type DocumentStamp = (Revision, i32);
+#[cfg(test)]
+impl DiagnosticUpdate {
+    pub(crate) fn client_version(&self) -> Option<i32> {
+        self.stamp.client_version()
+    }
+}
+
+pub(crate) enum DiagnosticInputStamp {
+    Open {
+        revision: Revision,
+        client_version: i32,
+    },
+    Workspace {
+        revision: Revision,
+        client_version: Option<i32>,
+    },
+    VerifiedExternal {
+        source: VerifiedSource,
+        client_version: Option<i32>,
+    },
+}
+
+impl DiagnosticInputStamp {
+    fn belongs_to(&self, producer: DiagnosticSource) -> bool {
+        matches!(
+            (self, producer),
+            (
+                Self::Open { .. },
+                DiagnosticSource::Sema | DiagnosticSource::Lint
+            ) | (Self::Workspace { .. }, DiagnosticSource::WorkspaceCheck)
+                | (
+                    Self::VerifiedExternal { .. },
+                    DiagnosticSource::ExternalCheck
+                )
+        )
+    }
+
+    fn client_version(&self) -> Option<i32> {
+        match self {
+            Self::Open { client_version, .. } => Some(*client_version),
+            Self::Workspace { client_version, .. }
+            | Self::VerifiedExternal { client_version, .. } => *client_version,
+        }
+    }
+
+    fn matches(&self, live: LiveDocument<'_>) -> bool {
+        if self.client_version() != live.client_version {
+            return false;
+        }
+        match self {
+            Self::Open { revision, .. } | Self::Workspace { revision, .. } => {
+                *revision == live.source.revision()
+            }
+            Self::VerifiedExternal { source, .. } => source.matches(live.source),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiveDocument<'a> {
+    pub(crate) source: &'a Arc<SourceFile>,
+    pub(crate) client_version: Option<i32>,
+}
 
 #[derive(Default)]
 pub(crate) struct DiagnosticStore {
@@ -30,14 +108,23 @@ pub(crate) struct DiagnosticStore {
 }
 
 struct Bucket {
-    document: DocumentStamp,
+    run: RunId,
+    stamp: DiagnosticInputStamp,
     context: ContextVersion,
     items: Vec<Diagnostic>,
 }
 
 impl Bucket {
-    fn matches(&self, document: Option<DocumentStamp>, context: Option<ContextVersion>) -> bool {
-        document == Some(self.document) && context == Some(self.context)
+    fn matches(
+        &self,
+        producer: DiagnosticSource,
+        document: Option<LiveDocument<'_>>,
+        context: Option<ContextVersion>,
+        active_workspace: Option<RunId>,
+    ) -> bool {
+        (!producer.workspace() || active_workspace == Some(self.run))
+            && context == Some(self.context)
+            && document.is_some_and(|document| self.stamp.matches(document))
     }
 }
 
@@ -59,16 +146,20 @@ impl DiagnosticStore {
     pub(crate) fn update(
         &mut self,
         update: DiagnosticUpdate,
-        active_run: RunId,
-        live_document: Option<DocumentStamp>,
+        active_run: Option<RunId>,
+        live_document: Option<LiveDocument<'_>>,
         live_context: Option<ContextVersion>,
     ) -> bool {
         let bucket = Bucket {
-            document: (update.revision, update.client_version),
+            run: update.run,
+            stamp: update.stamp,
             context: update.version,
             items: update.items,
         };
-        if update.run != active_run || !bucket.matches(live_document, live_context) {
+        if !bucket.stamp.belongs_to(update.source)
+            || Some(update.run) != active_run
+            || !bucket.matches(update.source, live_document, live_context, active_run)
+        {
             return false;
         }
         self.buckets
@@ -79,16 +170,19 @@ impl DiagnosticStore {
     }
 
     /// Evicts invalid inputs and returns every file whose buckets changed.
-    pub(crate) fn retain_valid(
+    pub(crate) fn retain_valid<'a>(
         &mut self,
-        live_document: impl Fn(FileId) -> Option<DocumentStamp>,
+        live_document: impl Fn(FileId) -> Option<LiveDocument<'a>>,
         live_context: impl Fn(&ContextKey) -> Option<ContextVersion>,
+        active_workspace: Option<RunId>,
     ) -> BTreeSet<FileId> {
         let mut affected = BTreeSet::new();
         self.buckets.retain(|&file, buckets| {
             let document = live_document(file);
             let count = buckets.len();
-            buckets.retain(|(_, key), bucket| bucket.matches(document, live_context(key)));
+            buckets.retain(|(source, key), bucket| {
+                bucket.matches(*source, document, live_context(key), active_workspace)
+            });
             if count != buckets.len() {
                 affected.insert(file);
             }
@@ -100,15 +194,18 @@ impl DiagnosticStore {
     pub(crate) fn merged(
         &self,
         file: FileId,
-        live_document: Option<DocumentStamp>,
+        live_document: Option<LiveDocument<'_>>,
         live_context: impl Fn(&ContextKey) -> Option<ContextVersion>,
+        active_workspace: Option<RunId>,
     ) -> Vec<Diagnostic> {
         let Some(buckets) = self.buckets.get(&file) else {
             return Vec::new();
         };
         let mut items: Vec<_> = buckets
             .iter()
-            .filter(|((_, key), bucket)| bucket.matches(live_document, live_context(key)))
+            .filter(|((source, key), bucket)| {
+                bucket.matches(*source, live_document, live_context(key), active_workspace)
+            })
             .flat_map(|(_, bucket)| &bucket.items)
             .collect();
         items.sort_by_key(|&item| sort_key(item));
@@ -170,7 +267,14 @@ mod tests {
 
     const ACTIVE: RunId = RunId(2);
     const VERSION: ContextVersion = ContextVersion(4);
-    const DOCUMENT: DocumentStamp = (Revision(3), 6);
+    const CLIENT_VERSION: i32 = 6;
+
+    fn document(source: &Arc<SourceFile>) -> LiveDocument<'_> {
+        LiveDocument {
+            source,
+            client_version: Some(CLIENT_VERSION),
+        }
+    }
 
     fn update(file: FileId, context: ContextKey, items: Vec<Diagnostic>) -> DiagnosticUpdate {
         DiagnosticUpdate {
@@ -179,8 +283,10 @@ mod tests {
             source: DiagnosticSource::Sema,
             context,
             version: VERSION,
-            revision: DOCUMENT.0,
-            client_version: DOCUMENT.1,
+            stamp: DiagnosticInputStamp::Open {
+                revision: Revision::default(),
+                client_version: CLIENT_VERSION,
+            },
             items,
         }
     }
@@ -188,26 +294,41 @@ mod tests {
     #[test]
     fn rejects_stale_first_arrivals_without_creating_buckets() {
         let mut store = DiagnosticStore::default();
-        let file = FileId::fresh();
+        let source_file = Arc::new(SourceFile::new("test.kgr", ""));
+        let file = source_file.id();
+        let source = document(&source_file);
         let incoming = || update(file, ContextKey::Rootless, vec![Diagnostic::default()]);
         let mut old_run = incoming();
         old_run.run = RunId(1);
-        assert!(!store.update(old_run, ACTIVE, Some(DOCUMENT), Some(VERSION)));
+        assert!(!store.update(old_run, Some(ACTIVE), Some(source), Some(VERSION)));
         for (document, context) in [
             (None, Some(VERSION)),
-            (Some((Revision(2), DOCUMENT.1)), Some(VERSION)),
-            (Some((DOCUMENT.0, 5)), Some(VERSION)),
-            (Some(DOCUMENT), None),
-            (Some(DOCUMENT), Some(ContextVersion(3))),
+            (
+                Some(LiveDocument {
+                    client_version: Some(5),
+                    ..source
+                }),
+                Some(VERSION),
+            ),
+            (Some(source), None),
+            (Some(source), Some(ContextVersion(3))),
         ] {
-            assert!(!store.update(incoming(), ACTIVE, document, context));
+            assert!(!store.update(incoming(), Some(ACTIVE), document, context));
         }
+        let mut wrong_revision = incoming();
+        wrong_revision.stamp = DiagnosticInputStamp::Open {
+            revision: Revision(2),
+            client_version: CLIENT_VERSION,
+        };
+        assert!(!store.update(wrong_revision, Some(ACTIVE), Some(source), Some(VERSION)));
         assert!(store.buckets.is_empty());
     }
 
     #[test]
     fn merges_shared_contexts_independent_of_arrival_and_evicts_stale_buckets() {
-        let file = FileId::fresh();
+        let source_file = Arc::new(SourceFile::new("test.kgr", ""));
+        let file = source_file.id();
+        let source = document(&source_file);
         let rootless = ContextKey::Rootless;
         let loose = ContextKey::RootLoose(1);
         let expected = [Diagnostic {
@@ -224,10 +345,10 @@ mod tests {
                 updates.reverse();
             }
             for update in updates {
-                assert!(store.update(update, ACTIVE, Some(DOCUMENT), Some(VERSION)));
+                assert!(store.update(update, Some(ACTIVE), Some(source), Some(VERSION)));
             }
             assert_eq!(
-                store.merged(file, Some(DOCUMENT), |_| Some(VERSION)),
+                store.merged(file, Some(source), |_| Some(VERSION), None),
                 expected
             );
 
@@ -235,23 +356,72 @@ mod tests {
             let next_run = RunId(3);
             let mut empty = update(file, loose.clone(), Vec::new());
             empty.run = next_run;
-            assert!(store.update(empty, next_run, Some(DOCUMENT), Some(VERSION)));
+            assert!(store.update(empty, Some(next_run), Some(source), Some(VERSION)));
             assert_eq!(
-                store.merged(file, Some(DOCUMENT), |_| Some(VERSION)),
+                store.merged(file, Some(source), |_| Some(VERSION), None),
                 expected
             );
 
             let live = |key: &ContextKey| (key == &loose).then_some(VERSION);
-            assert!(store.merged(file, Some(DOCUMENT), live).is_empty());
-            assert_eq!(store.retain_valid(|_| Some(DOCUMENT), live), [file].into());
+            assert!(store.merged(file, Some(source), live, None).is_empty());
+            assert_eq!(
+                store.retain_valid(|_| Some(source), live, None),
+                [file].into()
+            );
             assert!(
                 store
-                    .merged(file, Some(DOCUMENT), |_| Some(VERSION))
+                    .merged(file, Some(source), |_| Some(VERSION), None)
                     .is_empty()
             );
-            assert_eq!(store.retain_valid(|_| None, live), [file].into());
+            assert_eq!(store.retain_valid(|_| None, live, None), [file].into());
             assert!(store.buckets.is_empty());
         }
+    }
+
+    #[test]
+    fn obsolete_workspace_runs_cannot_clear_or_merge_current_buckets() {
+        let source = Arc::new(SourceFile::new("test.kgr", ""));
+        let file = source.id();
+        let live = Some(LiveDocument {
+            source: &source,
+            client_version: None,
+        });
+        let mut store = DiagnosticStore::default();
+        let context = ContextKey::RootLoose(1);
+        let workspace = |run, items| DiagnosticUpdate {
+            run,
+            file,
+            source: DiagnosticSource::WorkspaceCheck,
+            context: context.clone(),
+            version: VERSION,
+            stamp: DiagnosticInputStamp::Workspace {
+                revision: source.revision(),
+                client_version: None,
+            },
+            items,
+        };
+        let expected = vec![Diagnostic {
+            message: "checked".into(),
+            ..Default::default()
+        }];
+        assert!(store.update(
+            workspace(ACTIVE, expected.clone()),
+            Some(ACTIVE),
+            live,
+            Some(VERSION)
+        ));
+        let stale = workspace(RunId(1), Vec::new());
+        assert!(!store.update(stale, Some(ACTIVE), live, Some(VERSION)));
+        assert_eq!(
+            store.merged(file, live, |_| Some(VERSION), Some(ACTIVE)),
+            expected
+        );
+        let next = Some(RunId(3));
+        assert!(store.merged(file, live, |_| Some(VERSION), next).is_empty());
+        assert_eq!(
+            store.retain_valid(|_| live, |_| Some(VERSION), next),
+            [file].into()
+        );
     }
 
     #[test]
@@ -294,22 +464,24 @@ mod tests {
         let mut scrambled: Vec<_> = expected.iter().rev().cloned().collect();
         scrambled.swap(4, 5);
         scrambled.push(expected[4].clone());
-        let file = FileId::fresh();
+        let source_file = Arc::new(SourceFile::new("test.kgr", ""));
+        let file = source_file.id();
+        let source = document(&source_file);
         let mut store = DiagnosticStore::default();
         assert!(store.update(
             update(file, ContextKey::Rootless, scrambled),
-            ACTIVE,
-            Some(DOCUMENT),
+            Some(ACTIVE),
+            Some(source),
             Some(VERSION),
         ));
         assert!(store.update(
             update(file, ContextKey::RootLoose(1), vec![expected[4].clone()]),
-            ACTIVE,
-            Some(DOCUMENT),
+            Some(ACTIVE),
+            Some(source),
             Some(VERSION),
         ));
         assert_eq!(
-            store.merged(file, Some(DOCUMENT), |_| Some(VERSION)),
+            store.merged(file, Some(source), |_| Some(VERSION), None),
             expected
         );
     }

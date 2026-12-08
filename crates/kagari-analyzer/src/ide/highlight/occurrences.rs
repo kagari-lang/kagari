@@ -1,3 +1,6 @@
+mod alias;
+
+use self::alias::{AliasRoute, classifies_alias};
 use crate::{ide::highlight::OccurrenceKind, navigation::NavigationIndex, sites::SourceSites};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -11,7 +14,7 @@ use kagari_hir::{
 use kagari_sema::{
     AnalyzedModule,
     analysis::error::AnalysisError,
-    db::ModuleView,
+    db::{ModuleView, ProjectView},
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     typeck::table::{CallTarget, ResolvedTypeTarget},
@@ -21,7 +24,7 @@ use kagari_syntax::ast::visit::NodeRef;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Symbol {
+pub(crate) enum Symbol {
     Declaration(DeclarationId),
     Namespace(ModuleIdentity),
 }
@@ -31,22 +34,28 @@ impl Symbol {
         Self::Declaration(DeclarationId::Definition(id.clone()))
     }
 
-    pub(super) fn is_binding(&self) -> bool {
+    pub(crate) fn is_binding(&self) -> bool {
         matches!(self, Self::Declaration(DeclarationId::Binding(_)))
     }
 }
 
-struct Site {
-    symbol: Symbol,
-    span: Span,
+pub(crate) struct Site {
+    pub(crate) symbol: Symbol,
+    pub(crate) span: Span,
+    pub(crate) declaration: bool,
+    pub(crate) alias: Option<FileSpan>,
+    pub(crate) ambiguous_alias: bool,
     kind: OccurrenceKind,
 }
 
 #[derive(Default)]
-pub(super) struct Occurrences(Vec<Site>);
+pub(crate) struct Occurrences(Vec<Site>);
+
+type AliasSpellings = BTreeMap<(usize, usize), Vec<(Symbol, AliasRoute)>>;
 
 impl Occurrences {
-    pub(super) fn build(
+    pub(crate) fn build(
+        project: &ProjectView,
         module: ModuleView<'_>,
         document: &SourceFile,
         cancel: &CancellationToken,
@@ -59,6 +68,7 @@ impl Occurrences {
             sites,
             document,
             occurrences: Self::default(),
+            aliases: BTreeMap::new(),
         };
         projection.declarations(cancel)?;
         projection.types(cancel)?;
@@ -69,12 +79,36 @@ impl Occurrences {
         for (span, hit) in NavigationIndex::build(module, cancel)?.hits() {
             cancel.check()?;
             let symbol = projection.path_target(&hit.target);
+            if let Some(symbol) = &symbol
+                && let Some(alias) = classifies_alias(project, document, *span, hit, cancel)?
+            {
+                projection.record_alias(*span, symbol.clone(), alias);
+            }
             projection.push(symbol, Some(*span), OccurrenceKind::Text);
+        }
+        for site in &mut projection.occurrences.0 {
+            cancel.check()?;
+            if let Some(aliases) = projection.aliases.get(&(site.span.start, site.span.end)) {
+                for (_, route) in aliases.iter().filter(|(symbol, _)| *symbol == site.symbol) {
+                    match route {
+                        AliasRoute::Binding(binding)
+                            if site.alias.is_none() || site.alias == Some(*binding) =>
+                        {
+                            site.alias = Some(*binding);
+                        }
+                        _ => site.ambiguous_alias = true,
+                    }
+                }
+            }
         }
         Ok(projection.occurrences)
     }
 
-    pub(super) fn symbol_at(
+    pub(crate) fn sites(&self) -> impl Iterator<Item = &Site> {
+        self.0.iter()
+    }
+
+    pub(crate) fn symbol_at(
         &self,
         offset: usize,
         cancel: &CancellationToken,
@@ -127,20 +161,31 @@ struct Projection<'a> {
     sites: SourceSites<'a>,
     document: &'a SourceFile,
     occurrences: Occurrences,
+    aliases: AliasSpellings,
 }
 
 impl Projection<'_> {
+    fn record_alias(&mut self, span: Span, symbol: Symbol, alias: AliasRoute) {
+        self.aliases
+            .entry((span.start, span.end))
+            .or_default()
+            .push((symbol, alias));
+    }
+
     fn declarations(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
         let facts = self.facts;
         for declaration in facts.declarations.iter() {
             cancel.check()?;
-            if !declaration.name.is_empty() && !declaration.name.starts_with('<') {
-                self.occurrences.push_physical(
+            if !declaration.name.is_empty()
+                && !declaration.name.starts_with('<')
+                && let Some(site) = self.occurrences.push_physical(
                     self.document,
                     self.declared_symbol(&declaration.id),
                     declaration.origin,
                     OccurrenceKind::Text,
-                );
+                )
+            {
+                site.declaration = true;
             }
         }
 
@@ -329,7 +374,10 @@ impl Projection<'_> {
                 && site.file == self.document.id()
                 && site.revision == self.document.revision()
             {
-                aliases.insert((site.range.start, site.range.end), &directive.resolution);
+                aliases.insert(
+                    (site.range.start, site.range.end),
+                    (site, &directive.resolution),
+                );
             }
         }
         if aliases.is_empty() && fields.is_empty() {
@@ -343,14 +391,14 @@ impl Projection<'_> {
                 NodeRef::UseTree(tree) => {
                     let span = tree.body_span();
                     if let Some(alias) = tree.alias()
-                        && let Some(resolution) = aliases.get(&(span.start, span.end))
+                        && let Some((leaf, resolution)) = aliases.get(&(span.start, span.end))
                     {
                         for target in resolution.targets() {
-                            self.push(
-                                self.path_target(target),
-                                Some(alias.body_span()),
-                                OccurrenceKind::Text,
-                            );
+                            if let Some(symbol) = self.path_target(target) {
+                                let span = alias.body_span();
+                                self.record_alias(span, symbol.clone(), AliasRoute::Binding(*leaf));
+                                self.push(Some(symbol), Some(span), OccurrenceKind::Text);
+                            }
                         }
                     }
                 }
@@ -430,7 +478,7 @@ impl Occurrences {
         symbol: Symbol,
         site: FileSpan,
         kind: OccurrenceKind,
-    ) {
+    ) -> Option<&mut Site> {
         if site.file == document.id()
             && site.revision == document.revision()
             && site.range.start < site.range.end
@@ -439,7 +487,12 @@ impl Occurrences {
                 symbol,
                 span: site.range,
                 kind,
+                declaration: false,
+                alias: None,
+                ambiguous_alias: false,
             });
+            return self.0.last_mut();
         }
+        None
     }
 }

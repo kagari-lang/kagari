@@ -117,7 +117,7 @@ fn late_diagnostic_is_rejected_before_a_new_bucket_exists() {
         &[],
         Hooks {
             publish_diagnostics: Some(Arc::new(move |update| {
-                if update.client_version == 1 {
+                if update.client_version() == Some(1) {
                     assert!(
                         update
                             .items

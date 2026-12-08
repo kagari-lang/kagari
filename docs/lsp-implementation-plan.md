@@ -1,6 +1,6 @@
 # Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
 
-**Status:** Active. `LSP01` and `LSP02` passed local acceptance. `LSP03` is next.
+**Status:** Active. `LSP01`–`LSP03` passed local acceptance. `LSP04` is next.
 See the [phase ledger](#6-progress--carried-errors-ledger) for local evidence and
 limits and the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 for editor/CI scope.
@@ -488,7 +488,10 @@ blocking Lane 1.
 ### Internal Slices & Owned Files
 
 #### Slice 3.1 — `LexicalIndex` & Cross-File Navigation / Refactoring
-Owned files: `crates/kagari-analyzer/src/{lexical_index.rs,ide/{references.rs,implementation.rs,rename.rs,file_rename.rs},handlers/{references.rs,navigation.rs,rename.rs,symbols.rs,workspace.rs}}`.
+Owned files: `crates/kagari-analyzer/src/lexical_index.rs`,
+`main_loop/indexing.rs`, `ide/references.rs` and its target/edit helpers, shared
+occurrences in `ide/highlight/occurrences.rs`, and the binary's `handlers.rs`,
+`handlers/{refactoring,workspace_symbols}.rs` and `main_loop/requests.rs`.
 1. Implement `LexicalIndex` (`FileLexicalSummary` + persistent inverted
    `postings: HashMap<Box<str>, Arc<[FileId]>>` + `alias_names` reverse import-
    alias map + exported item index) per
@@ -580,6 +583,11 @@ Owned files: `crates/kagari-analyzer/src/{ide/{code_actions.rs,imports.rs},handl
        (otherwise populated in the initial `completion` response).
 
 #### Slice 3.3 — Lane 3 Whole-Workspace Check & External Tool Runner (`check_runner.rs`, `scheduler.rs`, `diagnostics.rs`)
+`main_loop/checks.rs` owns admission, progress, dispatch and preemption. The
+existing scheduler supplies a separate pool, `check_runner.rs` owns checking
+and child processes, and `main_loop/publication.rs` and `diagnostics.rs` admit
+and merge stamped results.
+
 1. Implement `check_runner.rs` triggered strictly on `didSave`, workspace
    manifest/lock reload, or `kagari/runCheck` (never on `didChange`):
    - **In-process whole-workspace check (default):** sweeps all workspace
@@ -856,7 +864,7 @@ Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crat
 | :--- | :--- | :--- | :--- |
 | `LSP01` | Implemented; local gates passed | Transport, versioned multi-root analysis and diagnostics, `TestLspClient`, core semantic and syntax handlers | Full-text sync, root rediscovery and projected-input cost carry to `LSP02`; broader editor/platform CI and `LSP05` editor launch remain pending. |
 | `LSP02` | Implemented; local gates passed | Incremental UTF-16 sync, exact source reuse with both workspace adapters, cold-equivalent signature replay, selected-file lint and range formatting | Disk discovery and lazy type-surface construction still dominate parts of the edit path. Carry the measured latency gap into `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
-| `LSP03` | Pending | `LexicalIndex`, two-stage `references`/`implementation`/`rename`/`workspace/symbol`/`willRenameFiles`, `codeAction`+`resolve` (auto-import, trait stubs, lint fixes, organize imports), Lane 3 whole-workspace/external check | — |
+| `LSP03` | Implemented; local gates passed | Lexical index, cross-file lookups and edits, lazy code actions and auto-import completion, save-triggered and verified external checking | Coordinated trait-method renames and constrained associated-type choices require additional language-aware edits. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP04` | Pending | `semanticTokens` (`full`/`delta`/`range`), ranged `inlayHint`, `callHierarchy`, `typeHierarchy`, lazy `codeLens`+`resolve` | — |
 | `LSP05` | Pending | VS Code / Zed client integration, L4 smoke suite, 100k–300k LOC synthetic benchmarks & doc graduation | — |
 
@@ -1012,3 +1020,75 @@ the first completion publishes them. These observations locate an architectural
 cost for `LSP05`; the p95 rows are independent distributions, with possible
 worker overlap. The 200-file benchmark does not meet the proposed interactive
 budget for a larger workspace.
+
+The idle repeat (40 edits per cohort, same correctness checks) measured
+329.709 / 330.579 ms client p95 for valid / recovering edits. The first run
+overlapped workspace Clippy during part of the valid cohort. Per-phase p95 in
+the repeat was 0.031 / 0.028 ms for text ingestion, 16.507 / 16.612 ms for
+discovery, 0.555 / 0.628 ms for commit, 0.135 / 0.131 ms for projection, and
+7.917 / 7.891 ms for coordinator preparation. All 80 edits again recorded
+215 hits, one miss and no evictions.
+
+### LSP03 implementation evidence
+
+- rust-analyzer's 2025-01-06 `FindUsages` scans text for a superset and confirms
+  each match by name resolution. Kagari indexes lexer identifiers and written
+  alias edges for a physical revision, then uses its existing Sema occurrence
+  projection in each eligible consumer view. Projected package binding stays
+  separate from the shared physical index. A cold or incomplete index scans
+  the eligible views conservatively. `workspace/symbol` uses only the index's
+  syntax outlines, capped at 200, while an edits request pins source and views
+  and rejects completion after the workspace rotates.
+  [rust-analyzer search.rs at 2025-01-06](https://raw.githubusercontent.com/rust-lang/rust-analyzer/2025-01-06/crates/ide-db/src/search.rs)
+- In `pub use crate::math::sum as damage`, references to `sum` include calls
+  through `damage`, including transparent imports and downstream packages.
+  The edit for `sum` changes the target path and direct uses. It preserves
+  `damage` and consumers of that binding. A rename beginning at an explicit
+  alias uses the selected import origin instead. Rename rejects conflicting
+  projections, read-only origins, token ambiguities and detected collisions.
+  Trait implementation navigation consumes checked aggregate contracts and
+  block or method source sites. Same-parent flat `.kgr` moves rewrite the
+  module header and matching path segments before the client moves the file.
+  External module names use the file operation path. Method names that bind
+  a trait contract require coordinated trait/implementation changes and are
+  refused by identifier rename pending that relation.
+- Auto-import and completion check both namespaces against the requester and
+  verify candidate paths in the semantic view. A qualified replacement goes
+  into the primary completion edit when importing would collide. The client
+  capabilities control lazy resolution of extra completion edits and code
+  action edits. Trait stubs use checked member signatures and generic
+  substitution. Associated-type bounds that require the author to choose a
+  satisfying type are not synthesized. Lint quick fixes and import ordering
+  preserve the existing scope and comment rules.
+- Every triggered workspace check takes a new run ID. Main pins discovery and
+  context versions, can invalidate a provider-dependent consumer without a
+  consumer edit, and only merges verified current snapshots. The worker pool
+  applies the lower of the configured limit and half the host CPU count. A
+  stale check cannot update editor diagnostics or end a newer progress run.
+
+`kagari.checkOnSave.mode` accepts `inProcess` (default), `off`, and `external`.
+`kagari/runCheck` explicitly runs an in-process pass when automatic checking is
+off. External commands receive an argv and a registered root as their working
+directory. They can return editor diagnostics only with `command.verifiedInput`
+and the `kagari-check-v1` receipt. The input supplies exact package bindings and
+each projected path, module and source text. The checker echoes the binding
+receipt and returns BLAKE3 digests of all bytes it consumed, including dependencies
+and foundation inputs. The runner validates the receipt and diagnostic byte
+spans, and Main rechecks the immutable physical allocation and context. Plain
+commands report lifecycle via logging and progress. The runner caps each
+captured output stream at 16 MiB and uses a process group on Unix and a job
+object on Windows. [process-wrap 10.0.2 source](https://docs.rs/crate/process-wrap/10.0.2/source/)
+
+Local acceptance sampled the analyzer library's index, reference/rename and
+code-action contracts, then the binary and stdio targets. The binary run passed
+90 tests and invoked the ignored frozen-checker helper as a second process.
+The focused rerun passed all three refactoring scenarios, including a new
+read-only origin case. The 22 stdio cases passed across the broad run and the
+focused TCP trace assertion rerun. Cases covered cold/hot equivalence across
+`app → lib`, private/parent/crate visibility after applying edits, ambiguous
+projection rejection, exact alias-preserving module moves, both completion
+capabilities, workspace symbols independent from Sema, manifest/dependency
+drift, dirty-buffer and same-revision preemption, and real descendant shutdown.
+New authored fixtures passed `kg fmt --check`. Structure, workspace format,
+workspace Clippy and diff checks passed. Full workspace testing, Windows job
+object execution, and editor/platform matrices remain for CI.

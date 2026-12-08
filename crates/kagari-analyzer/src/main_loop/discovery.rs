@@ -10,6 +10,7 @@ use kagari_analyzer::workspace::discovery::{
     CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, discover_project,
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_package::manifest::{LOCK_NAME, MANIFEST_NAME};
 use kagari_source::{source::SourceFile, source_database::normalize_source_name};
 use lsp_server::Response;
 use lsp_types::DidChangeWorkspaceFoldersParams;
@@ -348,26 +349,30 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn watched_paths(&mut self, paths: &[String]) {
+        let mut check = false;
         let ids: Vec<_> = self
             .roots
             .entries
             .iter()
             .filter(|(_, root)| {
-                paths.iter().any(|name| {
-                    let path = Path::new(name);
-                    root.graph
-                        .as_ref()
-                        .is_some_and(|graph| graph.contains_path(name))
-                        || root
-                            .watch
+                let package_input = paths.iter().any(|name| package_check_input(root, name));
+                check |= package_input;
+                package_input
+                    || paths.iter().any(|name| {
+                        let path = Path::new(name);
+                        root.graph
                             .as_ref()
-                            .is_some_and(|watch| watch.observes(path))
-                        || (path.starts_with(&root.path)
-                            && matches!(
-                                path.extension().and_then(|ext| ext.to_str()),
-                                Some("kgr" | "toml" | "lock")
-                            ))
-                })
+                            .is_some_and(|graph| graph.contains_path(name))
+                            || root
+                                .watch
+                                .as_ref()
+                                .is_some_and(|watch| watch.observes(path))
+                            || (path.starts_with(&root.path)
+                                && matches!(
+                                    path.extension().and_then(|ext| ext.to_str()),
+                                    Some("kgr" | "toml" | "lock")
+                                ))
+                    })
             })
             .map(|(&id, _)| id)
             .collect();
@@ -378,5 +383,23 @@ impl MainLoop<'_> {
             self.begin_discovery(id, DeclarationScan::AllowMissing);
         }
         self.changed(Duration::ZERO);
+        if check {
+            self.check_on_save();
+        }
     }
+}
+
+fn package_check_input(root: &Root, name: &str) -> bool {
+    let path = Path::new(name);
+    let filename = path.file_name().and_then(|name| name.to_str());
+    if !matches!(filename, Some(MANIFEST_NAME | LOCK_NAME)) {
+        return false;
+    }
+    let manifest = path.with_file_name(MANIFEST_NAME);
+    manifest.parent() == Some(root.path.as_path())
+        || root.graph.as_ref().is_some_and(|graph| {
+            manifest
+                .to_str()
+                .is_some_and(|path| graph.contains_manifest_path(path))
+        })
 }

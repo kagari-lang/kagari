@@ -10,6 +10,29 @@ use kagari_syntax::{
     },
     token::TokenKind,
 };
+use kagari_types::names::NameNamespace;
+
+pub(super) fn import_namespace(
+    syntax: &ModuleSyntax,
+    replacement: Span,
+    cancel: &CancellationToken,
+) -> Result<NameNamespace, Cancelled> {
+    let mut node = NodeRef::ModuleBody(syntax.body());
+    loop {
+        cancel.check()?;
+        if matches!(node, NodeRef::Type(_) | NodeRef::TraitRef(_)) {
+            return Ok(NameNamespace::Type);
+        }
+        let child = node.children().find(|child| {
+            let span = child.body_span();
+            span.start <= replacement.start && replacement.end <= span.end
+        });
+        let Some(child) = child else {
+            return Ok(NameNamespace::Value);
+        };
+        node = child;
+    }
+}
 
 pub(super) struct CompletionSite<'a> {
     pub(super) kind: SiteKind,

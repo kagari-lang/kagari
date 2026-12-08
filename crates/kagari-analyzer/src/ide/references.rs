@@ -1,0 +1,289 @@
+//! Two-stage workspace search over retained semantic views.
+
+mod edit;
+mod target;
+#[cfg(test)]
+mod tests;
+
+use self::target::{Scope, Target};
+use crate::{
+    AnalyzerQueries,
+    ide::highlight::occurrences::{Occurrences, Symbol},
+    lexical_index::LexicalIndex,
+};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+    declarations::DeclarationId,
+};
+use kagari_source::{
+    identity::{FileId, FileSpan},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// Exact workspace inputs for two-stage references and refactoring.
+///
+/// Owners admit the cursor. Consumers include the downstream selections that can
+/// see its declaration, each with its own bindings for the same physical files.
+pub struct WorkspaceQueries<'a> {
+    owners: &'a [Arc<ProjectView>],
+    consumers: &'a [Arc<ProjectView>],
+    physical: &'a SourceSnapshot,
+    lexical: Option<&'a LexicalIndex>,
+}
+
+/// A verified identifier rewrite in current physical source coordinates.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RenamePlan {
+    /// Selection shown to the user before prompting for a new name.
+    pub selected: Span,
+    /// Deduplicated, non-overlapping identifier spans to replace.
+    pub changes: Vec<FileSpan>,
+}
+
+impl<'a> WorkspaceQueries<'a> {
+    /// Creates a query over an exact physical snapshot and its projected views.
+    /// An incomplete lexical index falls back to semantic verification of the scope.
+    pub fn new(
+        owners: &'a [Arc<ProjectView>],
+        consumers: &'a [Arc<ProjectView>],
+        physical: &'a SourceSnapshot,
+        lexical: Option<&'a LexicalIndex>,
+    ) -> Self {
+        Self {
+            owners,
+            consumers,
+            physical,
+            lexical,
+        }
+    }
+
+    /// Finds explicit references to the canonical declaration, including aliases.
+    pub fn references(
+        &self,
+        file: FileId,
+        offset: usize,
+        include_declaration: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<FileSpan>, AnalysisError> {
+        let Some(target) = self.select(file, offset, cancel)? else {
+            return Ok(Vec::new());
+        };
+        self.find_references(&target, include_declaration, cancel)
+    }
+
+    fn find_references(
+        &self,
+        target: &Target,
+        include_declaration: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<FileSpan>, AnalysisError> {
+        let ids = self.candidates(&target.name, cancel)?;
+        let mut locations = BTreeMap::new();
+        for consumer in self.consumers {
+            self.visit(
+                consumer,
+                target,
+                &target.scope,
+                ids.as_ref(),
+                cancel,
+                |_, document, sites| {
+                    for site in sites.sites() {
+                        cancel.check()?;
+                        if target.matches(sites, site, document)
+                            && (site.alias.is_some()
+                                || site.ambiguous_alias
+                                || spelling(document, site.span) == Some(&target.name))
+                            && (include_declaration || !site.declaration)
+                        {
+                            let location = physical_span(document, site.span);
+                            locations.insert(location_key(location), location);
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        if include_declaration && let Some(origin) = target.origin {
+            locations.insert(location_key(origin), origin);
+        }
+        Ok(locations.into_values().collect())
+    }
+
+    /// Resolves explicit implementations of the trait or trait method at the cursor.
+    /// Signature lookup checks the catalog without asking unrelated bodies for facts.
+    pub fn implementations(
+        &self,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<FileSpan>, AnalysisError> {
+        let Some(target) = self.select(file, offset, cancel)? else {
+            return Ok(Vec::new());
+        };
+        let Symbol::Declaration(DeclarationId::Definition(definition)) = &target.symbol else {
+            return Ok(Vec::new());
+        };
+        let (trait_id, method) = match definition.kind() {
+            Some(DefinitionKind::Trait) => (definition.clone(), None),
+            Some(DefinitionKind::Method) => {
+                let Some(owner) = definition
+                    .parent()
+                    .filter(|id| id.kind() == Some(DefinitionKind::Trait))
+                else {
+                    return Ok(Vec::new());
+                };
+                (owner.clone(), Some(definition))
+            }
+            _ => return Ok(Vec::new()),
+        };
+        let mut locations = BTreeMap::new();
+        for view in self.consumers {
+            cancel.check()?;
+            if view.module_by_identity(trait_id.module()).is_none() {
+                continue;
+            }
+            let catalog = view.aggregates(cancel)?.scope(cancel)?;
+            for implementation in catalog.implementations() {
+                cancel.check()?;
+                if implementation.trait_type.declaration != trait_id {
+                    continue;
+                }
+                let id = match method {
+                    Some(method) => {
+                        let Some(id) = implementation.methods.get(method) else {
+                            continue;
+                        };
+                        id
+                    }
+                    None => &implementation.id,
+                };
+                let Some(module) = view.module_by_identity(id.module()) else {
+                    continue;
+                };
+                let site = if method.is_none() {
+                    module.implementation_location(id)
+                } else {
+                    module
+                        .signature_declarations(cancel)?
+                        .get(&DeclarationId::Definition(id.clone()))
+                        .map(|declaration| declaration.origin)
+                };
+                if let Some(site) = site {
+                    locations.insert(location_key(site), site);
+                }
+            }
+        }
+        Ok(locations.into_values().collect())
+    }
+
+    fn select(
+        &self,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Target>, AnalysisError> {
+        let Some(document) = self.physical.file(file) else {
+            return Ok(None);
+        };
+        let mut agreed: Option<Target> = None;
+        for view in self.owners {
+            cancel.check()?;
+            let Some(module) = view.queries().analysis_at(file, offset) else {
+                continue;
+            };
+            let sites = Occurrences::build(view, module, document, cancel)?;
+            let Some(symbol) = sites.symbol_at(offset, cancel)? else {
+                return Ok(None);
+            };
+            let Some(site) = sites
+                .sites()
+                .filter(|site| {
+                    site.symbol == *symbol && site.span.start <= offset && offset < site.span.end
+                })
+                .min_by_key(|site| site.span.end - site.span.start)
+            else {
+                return Ok(None);
+            };
+            let Some(selected) = Target::at(view, document, &sites, site, cancel)? else {
+                return Ok(None);
+            };
+            if agreed
+                .as_ref()
+                .is_some_and(|first| !first.agrees(&selected))
+            {
+                return Ok(None);
+            }
+            agreed = Some(selected);
+        }
+        Ok(agreed)
+    }
+
+    fn candidates(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<BTreeSet<FileId>>, AnalysisError> {
+        match self.lexical {
+            Some(index) => Ok(index.candidates(name, self.physical, cancel)?),
+            None => Ok(None),
+        }
+    }
+
+    fn visit(
+        &self,
+        view: &ProjectView,
+        target: &Target,
+        scope: &Scope,
+        ids: Option<&BTreeSet<FileId>>,
+        cancel: &CancellationToken,
+        mut visit: impl FnMut(ModuleView<'_>, &SourceFile, &Occurrences) -> Result<(), AnalysisError>,
+    ) -> Result<(), AnalysisError> {
+        if let Some(owner) = target.owner()
+            && view.module_by_identity(owner).is_none()
+        {
+            return Ok(());
+        }
+        for module in view.modules() {
+            cancel.check()?;
+            let file = module.source().origin_id();
+            if !scope.allows(module.identity(), file) || ids.is_some_and(|ids| !ids.contains(&file))
+            {
+                continue;
+            }
+            // Foundation and copied declaration sources can be navigation targets;
+            // the workspace index tracks authored physical inputs only.
+            let Some(document) = self.physical.file(file) else {
+                continue;
+            };
+            if document.revision() != module.source().revision() {
+                continue;
+            }
+            let sites = Occurrences::build(view, module, document, cancel)?;
+            visit(module, document, &sites)?;
+        }
+        Ok(())
+    }
+}
+
+fn physical_span(document: &SourceFile, range: Span) -> FileSpan {
+    FileSpan {
+        file: document.id(),
+        revision: document.revision(),
+        range,
+    }
+}
+
+fn spelling(document: &SourceFile, span: Span) -> Option<&str> {
+    document.text().get(span.start..span.end)
+}
+
+fn location_key(site: FileSpan) -> (FileId, usize, usize) {
+    (site.file, site.range.start, site.range.end)
+}

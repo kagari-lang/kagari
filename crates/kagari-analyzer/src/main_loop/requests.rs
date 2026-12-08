@@ -3,8 +3,9 @@
 use crate::{
     coordinator::ContextOutcome,
     handlers::{
-        DocumentRequest, REFRESH_DECLARATIONS, decode,
-        lifecycle::{self, Lifecycle},
+        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, decode,
+        lifecycle::{self, ClientFeatures, Lifecycle},
+        refactoring::{self, WorkspaceInputs},
     },
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
     state::{ContextKey, ContextVersion},
@@ -16,8 +17,10 @@ use kagari_sema::db::ProjectView;
 use kagari_source::source::SourceFile;
 use lsp_server::{ErrorCode, Request, RequestId, Response};
 use lsp_types::{
-    InitializeParams,
-    request::{Initialize, Request as RequestMethod, Shutdown},
+    InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
+    request::{
+        Initialize, Request as RequestMethod, Shutdown, WillRenameFiles, WorkspaceSymbolRequest,
+    },
 };
 use serde_json::Value;
 use std::{
@@ -38,6 +41,7 @@ struct Active {
     cancel: CancellationToken,
     // None denotes a dispatched worker, still cancellable by ID.
     pending: Option<Pending>,
+    edit_generation: Option<u64>,
 }
 
 struct RequestTrace {
@@ -56,6 +60,8 @@ impl Drop for Active {
 enum Pending {
     Document(WaitingDocument),
     Refresh(BTreeMap<u64, u64>),
+    WorkspaceSymbols(WorkspaceSymbolParams),
+    FileRename(RenameFilesParams, BTreeMap<u64, u64>),
 }
 
 struct WaitingDocument {
@@ -70,7 +76,7 @@ enum Admission {
     Wait,
     Empty,
     Error(ErrorCode, String),
-    Document(Vec<Arc<ProjectView>>),
+    Document(Vec<Arc<ProjectView>>, Option<WorkspaceInputs>),
 }
 
 impl MainLoop<'_> {
@@ -96,6 +102,7 @@ impl MainLoop<'_> {
                 trace,
                 cancel: CancellationToken::default(),
                 pending: None,
+                edit_generation: None,
             },
         );
         let method = self.requests.active[&id].trace.method.clone();
@@ -122,6 +129,14 @@ impl MainLoop<'_> {
                 ));
             }
             let params: InitializeParams = decode(params).map_err(invalid)?;
+            self.client = ClientFeatures::from_initialize(&params);
+            self.set_check_progress(
+                params
+                    .capabilities
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.work_done_progress == Some(true)),
+            );
             self.roots.watch_support = lifecycle::watch_support(&params);
             for root in lifecycle::roots(params, &self.cwd) {
                 self.add_root(root);
@@ -140,6 +155,7 @@ impl MainLoop<'_> {
             decode::<()>(params).map_err(invalid)?;
             self.lifecycle = Lifecycle::Shutdown;
             self.publication.stop();
+            self.stop_checks();
             self.contexts.clear();
             for root in self.roots.entries.values_mut() {
                 root.cancel_discovery();
@@ -177,6 +193,34 @@ impl MainLoop<'_> {
             self.changed(Duration::ZERO);
             return Ok(());
         }
+        if method == RUN_CHECK {
+            decode::<()>(params).map_err(invalid)?;
+            self.run_check();
+            self.respond(Response::new_ok(id.clone(), ()));
+            return Ok(());
+        }
+        let workspace_request = match method {
+            WorkspaceSymbolRequest::METHOD => Some(Pending::WorkspaceSymbols(
+                decode(params.clone()).map_err(invalid)?,
+            )),
+            WillRenameFiles::METHOD => Some(Pending::FileRename(
+                decode(params.clone()).map_err(invalid)?,
+                self.roots
+                    .entries
+                    .keys()
+                    .map(|&root| (root, self.discovery_id(root)))
+                    .collect(),
+            )),
+            _ => None,
+        };
+        if let Some(request) = workspace_request {
+            self.requests
+                .active
+                .get_mut(id)
+                .expect("active request")
+                .pending = Some(request);
+            return Ok(());
+        }
         let Some(request) = DocumentRequest::parse(method, params) else {
             return Err((ErrorCode::MethodNotFound, "unsupported request".into()));
         };
@@ -190,7 +234,7 @@ impl MainLoop<'_> {
             return Ok(());
         };
         if request.is_text_only() {
-            self.dispatch(id.clone(), request, file, Vec::new(), None);
+            self.dispatch(id.clone(), request, file, Vec::new(), None, None);
             return Ok(());
         }
         self.requests
@@ -234,6 +278,42 @@ impl MainLoop<'_> {
                 Ok(false) => Admission::Wait,
                 Err((code, error)) => Admission::Error(code, error),
             },
+            Pending::WorkspaceSymbols(params) => match self.workspace_symbol_work(params) {
+                Ok(Some(symbols)) => {
+                    self.submit_workspace(id, false, move |cancel| symbols.run(cancel));
+                    return;
+                }
+                Ok(None) => Admission::Wait,
+                Err(error) => Admission::Error(ErrorCode::RequestFailed, error),
+            },
+            Pending::FileRename(_, roots) => match self.discoveries(roots) {
+                Ok(true)
+                    if roots.len() == self.roots.entries.len()
+                        && self.contexts.values().all(|slot| slot.outcome.is_some()) =>
+                {
+                    let Pending::FileRename(params, _) = work else {
+                        unreachable!("file rename")
+                    };
+                    let workspace = self.workspace_inputs(
+                        self.world
+                            .ready
+                            .values()
+                            .map(|(_, view)| view.clone())
+                            .collect(),
+                    );
+                    let lexical = self.world.lexical_index.clone();
+                    self.submit_workspace(id, true, move |cancel| {
+                        refactoring::file_rename(&workspace, lexical.as_deref(), params, cancel)
+                    });
+                    return;
+                }
+                Ok(true) if roots.len() != self.roots.entries.len() => Admission::Error(
+                    ErrorCode::ContentModified,
+                    "workspace folders changed".into(),
+                ),
+                Ok(_) => Admission::Wait,
+                Err((code, error)) => Admission::Error(code, error),
+            },
         };
         match decision {
             Admission::Wait => {
@@ -247,7 +327,7 @@ impl MainLoop<'_> {
             Admission::Error(code, error) => {
                 self.respond(Response::new_err(id, code as i32, error))
             }
-            Admission::Document(views) => {
+            Admission::Document(views, workspace) => {
                 let Pending::Document(document) = work else {
                     unreachable!("document admission")
                 };
@@ -256,6 +336,7 @@ impl MainLoop<'_> {
                     document.request,
                     document.file,
                     views,
+                    workspace,
                     Some(if document.waited { "miss" } else { "hit" }),
                 );
             }
@@ -277,8 +358,18 @@ impl MainLoop<'_> {
         {
             return modified();
         }
-        let keys = self.context_keys(&document.file);
-        let relevant = self.roots.relevant(document.file.name());
+        let owners = self.context_keys(&document.file);
+        let cross_file = document.request.is_cross_file();
+        let keys: Vec<_> = if cross_file {
+            self.contexts.keys().cloned().collect()
+        } else {
+            owners.clone()
+        };
+        let relevant = if cross_file {
+            self.roots.entries.keys().copied().collect()
+        } else {
+            self.roots.relevant(document.file.name())
+        };
         let involved = relevant
             .iter()
             .copied()
@@ -286,15 +377,7 @@ impl MainLoop<'_> {
         let discovery = document.discovery.get_or_insert_with(|| {
             involved
                 .clone()
-                .map(|root| {
-                    let state = &self.roots.entries[&root].state;
-                    let id = match state {
-                        DiscoveryState::Committed(id)
-                        | DiscoveryState::InFlight(id)
-                        | DiscoveryState::Failed(id, _) => *id,
-                    };
-                    (root, id)
-                })
+                .map(|root| (root, self.discovery_id(root)))
                 .collect()
         });
         if involved
@@ -328,6 +411,7 @@ impl MainLoop<'_> {
             return Admission::Wait;
         }
         let mut views = Vec::new();
+        let mut consumers = Vec::new();
         let mut waiting = false;
         for (key, version) in &document.contexts {
             match &self.contexts[key].outcome {
@@ -338,8 +422,14 @@ impl MainLoop<'_> {
                     if published != version {
                         return modified();
                     }
-                    views.push(view.clone());
+                    if owners.contains(key) {
+                        views.push(view.clone());
+                    }
+                    if cross_file {
+                        consumers.push(view.clone());
+                    }
                 }
+                Some(ContextOutcome::RecoveryDiagnostics(_)) if !owners.contains(key) => {}
                 Some(ContextOutcome::RecoveryDiagnostics(_)) => return Admission::Empty,
                 Some(ContextOutcome::Failed(message)) => {
                     return Admission::Error(ErrorCode::RequestFailed, message.clone());
@@ -352,7 +442,36 @@ impl MainLoop<'_> {
             document.waited = true;
             Admission::Wait
         } else {
-            Admission::Document(views)
+            Admission::Document(views, cross_file.then(|| self.workspace_inputs(consumers)))
+        }
+    }
+
+    fn discovery_id(&self, root: u64) -> u64 {
+        match self.roots.entries[&root].state {
+            DiscoveryState::Committed(id)
+            | DiscoveryState::InFlight(id)
+            | DiscoveryState::Failed(id, _) => id,
+        }
+    }
+
+    fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
+        let physical = self.world.sources.clone();
+        let read_only = physical
+            .files()
+            .filter(|file| {
+                self.roots.entries.values().any(|root| {
+                    root.graph.as_ref().is_some_and(|graph| {
+                        graph.owners(file.id()).is_empty()
+                            && graph.contains_declaration_path(file.name())
+                    })
+                })
+            })
+            .map(|file| file.id())
+            .collect();
+        WorkspaceInputs {
+            views,
+            physical,
+            read_only,
         }
     }
 
@@ -382,14 +501,23 @@ impl MainLoop<'_> {
         request: DocumentRequest,
         file: Arc<SourceFile>,
         views: Vec<Arc<ProjectView>>,
+        workspace: Option<WorkspaceInputs>,
         cache: Option<&'static str>,
     ) {
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
+        if request.is_cross_file() {
+            active.edit_generation = Some(self.world.generation);
+        }
         let serial = active.serial;
         let cancel = active.cancel.clone();
         let emit = self.emit.clone();
         let reply_id = id.clone();
+        let client = self.client;
+        let lexical = request
+            .uses_lexical_index()
+            .then(|| self.world.lexical_index.clone())
+            .flatten();
         #[cfg(test)]
         let hook = self.hooks.request.clone();
         let pool = if request.is_text_only() {
@@ -405,13 +533,58 @@ impl MainLoop<'_> {
             if cancel.check().is_err() {
                 return;
             }
-            let reply = match request.run(&file, &views, &cancel) {
+            let input = RequestInput {
+                views: &views,
+                lexical: lexical.as_deref(),
+                client,
+                workspace: workspace.as_ref(),
+            };
+            let reply = match request.run(&file, &input, &cancel) {
                 Ok(value) => Response::new_ok(reply_id, value),
                 Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
             };
             let _ = emit.send(Event::Reply(serial, reply));
         });
         if let Err(error) = result {
+            self.respond(Response::new_err(
+                id,
+                ErrorCode::RequestFailed as i32,
+                error,
+            ));
+        }
+    }
+
+    fn submit_workspace(
+        &mut self,
+        id: RequestId,
+        edit: bool,
+        run: impl FnOnce(&CancellationToken) -> Result<Value, String> + Send + 'static,
+    ) {
+        let active = self
+            .requests
+            .active
+            .get_mut(&id)
+            .expect("active workspace request");
+        active.edit_generation = edit.then_some(self.world.generation);
+        let serial = active.serial;
+        let cancel = active.cancel.clone();
+        let emit = self.emit.clone();
+        let reply_id = id.clone();
+        let pool = if edit {
+            &self.interactive
+        } else {
+            &self.syntax
+        };
+        if let Err(error) = pool.submit(move || {
+            if cancel.check().is_err() {
+                return;
+            }
+            let reply = match run(&cancel) {
+                Ok(value) => Response::new_ok(reply_id, value),
+                Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
+            };
+            let _ = emit.send(Event::Reply(serial, reply));
+        }) {
             self.respond(Response::new_err(
                 id,
                 ErrorCode::RequestFailed as i32,
@@ -429,14 +602,27 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn complete_worker(&mut self, serial: u64, response: Response) {
-        if self
+        let Some(active) = self
             .requests
             .active
             .get(&response.id)
-            .is_some_and(|active| active.serial == serial)
+            .filter(|active| active.serial == serial)
+        else {
+            return;
+        };
+        let response = if active
+            .edit_generation
+            .is_some_and(|generation| generation != self.world.generation)
         {
-            self.respond(response);
-        }
+            Response::new_err(
+                response.id,
+                ErrorCode::ContentModified as i32,
+                "workspace changed during the request".into(),
+            )
+        } else {
+            response
+        };
+        self.respond(response);
     }
 
     fn respond(&mut self, response: Response) {

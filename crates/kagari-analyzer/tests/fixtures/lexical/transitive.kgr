@@ -1,0 +1,1 @@
+pub use crate::surface::damage as impact;

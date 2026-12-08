@@ -7,7 +7,7 @@ use kagari_base::{
 use kagari_source::source::SourceFile;
 use kagari_syntax::{
     ast::visit::NodeRef,
-    parser::{ParseOptions, parse},
+    parser::{Parse, ParseOptions, parse},
 };
 
 #[cfg(test)]
@@ -56,10 +56,17 @@ pub fn document_symbols(
     cancel: &CancellationToken,
 ) -> Result<Vec<Symbol>, Cancelled> {
     let parsed = parse(input, ParseOptions::default(), cancel)?;
+    parsed_symbols(&parsed, cancel)
+}
+
+pub(crate) fn parsed_symbols(
+    parsed: &Parse,
+    cancel: &CancellationToken,
+) -> Result<Vec<Symbol>, Cancelled> {
     let mut symbols = Vec::new();
     collect(
         parsed.module().body().into(),
-        input.text(),
+        parsed.source().text(),
         &mut symbols,
         cancel,
     )?;

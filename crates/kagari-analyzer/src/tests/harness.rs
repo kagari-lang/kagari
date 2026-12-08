@@ -9,18 +9,23 @@ use crate::{
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use kagari_source::line_index::{LineIndex, PositionEncoding};
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, ResponseError};
+use lsp_server::{
+    Connection, ErrorCode, Message, Notification, Request, RequestId, Response, ResponseError,
+};
 use lsp_types::{
-    DidChangeTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
-    GotoDefinitionResponse, InitializeParams, InitializedParams, Location, Position,
-    PositionEncodingKind, PublishDiagnosticsParams, TextDocumentContentChangeEvent,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
-    VersionedTextDocumentIdentifier, WorkspaceFolder,
+    ClientCapabilities, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, InitializeParams,
+    InitializedParams, Location, Position, PositionEncodingKind, ProgressParams,
+    PublishDiagnosticsParams, TextDocumentContentChangeEvent, TextDocumentIdentifier,
+    TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
+    WorkspaceFolder,
     notification::{
-        DidChangeTextDocument, DidOpenTextDocument, Exit, Initialized,
-        Notification as NotificationMethod, PublishDiagnostics,
+        DidChangeTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit, Initialized,
+        Notification as NotificationMethod, Progress, PublishDiagnostics,
     },
-    request::{GotoDefinition, Initialize, Request as RequestMethod, Shutdown},
+    request::{
+        GotoDefinition, Initialize, Request as RequestMethod, Shutdown, WorkDoneProgressCreate,
+    },
 };
 use serde_json::{Value, from_value};
 use std::{
@@ -46,11 +51,21 @@ pub(super) struct TestLspClient {
     pending: HashSet<RequestId>,
     replies: HashMap<RequestId, Reply>,
     diagnostics: Vec<PublishDiagnosticsParams>,
+    progress: Vec<ProgressParams>,
     diagnostic_cursor: HashMap<(Uri, i32), usize>,
 }
 
 impl TestLspClient {
     pub(super) fn start(cwd: &Path, roots: &[&Path], hooks: Hooks) -> Self {
+        Self::start_with_capabilities(cwd, roots, hooks, ClientCapabilities::default())
+    }
+
+    pub(super) fn start_with_capabilities(
+        cwd: &Path,
+        roots: &[&Path],
+        hooks: Hooks,
+        capabilities: ClientCapabilities,
+    ) -> Self {
         let (connection, server) = Connection::memory();
         let (finished, done) = bounded(1);
         let cwd = cwd.to_owned();
@@ -69,11 +84,13 @@ impl TestLspClient {
             pending: HashSet::new(),
             replies: HashMap::new(),
             diagnostics: Vec::new(),
+            progress: Vec::new(),
             diagnostic_cursor: HashMap::new(),
         };
         let initialized = client
             .roundtrip::<Initialize>(InitializeParams {
                 workspace_folders: Some(roots.iter().map(|root| folder(root)).collect()),
+                capabilities,
                 ..InitializeParams::default()
             })
             .unwrap();
@@ -152,6 +169,43 @@ impl TestLspClient {
         });
     }
 
+    pub(super) fn save(&self, uri: &Uri) {
+        self.notify::<DidSaveTextDocument>(DidSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier::new(uri.clone()),
+            text: None,
+        });
+    }
+
+    pub(super) fn wait_publication(
+        &mut self,
+        matches: impl Fn(&PublishDiagnosticsParams) -> bool,
+    ) -> PublishDiagnosticsParams {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(publication) = self
+                .diagnostics
+                .iter()
+                .find(|publication| matches(publication))
+            {
+                return publication.clone();
+            }
+            self.receive(deadline, "workspace diagnostic publication");
+        }
+    }
+
+    pub(super) fn wait_progress(
+        &mut self,
+        matches: impl Fn(&ProgressParams) -> bool,
+    ) -> ProgressParams {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(progress) = self.progress.iter().find(|progress| matches(progress)) {
+                return progress.clone();
+            }
+            self.receive(deadline, "workspace check progress");
+        }
+    }
+
     pub(super) fn definition(&mut self, uri: &Uri, position: Position) -> Option<Location> {
         let value = self
             .roundtrip::<GotoDefinition>(definition_at(uri, position))
@@ -201,13 +255,8 @@ impl TestLspClient {
             .expect("server did not exit")
             .unwrap();
         assert_eq!(status, ExitCode::SUCCESS);
-        for message in self.connection.receiver.try_iter() {
-            record(
-                message,
-                &mut self.pending,
-                &mut self.replies,
-                &mut self.diagnostics,
-            );
+        for message in self.connection.receiver.clone().try_iter() {
+            self.record(message);
         }
         self.worker.join().unwrap();
         assert!(
@@ -251,36 +300,34 @@ impl TestLspClient {
                     self.diagnostics
                 )
             });
-        record(
-            message,
-            &mut self.pending,
-            &mut self.replies,
-            &mut self.diagnostics,
-        );
+        self.record(message);
     }
-}
 
-fn record(
-    message: Message,
-    pending: &mut HashSet<RequestId>,
-    replies: &mut HashMap<RequestId, Reply>,
-    diagnostics: &mut Vec<PublishDiagnosticsParams>,
-) {
-    match message {
-        Message::Response(response) => {
-            assert!(
-                pending.remove(&response.id),
-                "duplicate or unsolicited response: {response:?}"
-            );
-            replies.insert(response.id, response.response_result);
+    fn record(&mut self, message: Message) {
+        match message {
+            Message::Response(response) => {
+                assert!(
+                    self.pending.remove(&response.id),
+                    "duplicate or unsolicited response: {response:?}"
+                );
+                self.replies.insert(response.id, response.response_result);
+            }
+            Message::Notification(notification)
+                if notification.method == PublishDiagnostics::METHOD =>
+            {
+                self.diagnostics
+                    .push(from_value(notification.params).expect("publishDiagnostics payload"));
+            }
+            Message::Notification(notification) if notification.method == Progress::METHOD => {
+                self.progress
+                    .push(from_value(notification.params).expect("progress payload"));
+            }
+            Message::Notification(_) => {}
+            Message::Request(request) if request.method == WorkDoneProgressCreate::METHOD => {
+                self.send(Response::new_ok(request.id, ()).into());
+            }
+            Message::Request(request) => panic!("unexpected server request: {request:?}"),
         }
-        Message::Notification(notification)
-            if notification.method == PublishDiagnostics::METHOD =>
-        {
-            diagnostics.push(from_value(notification.params).expect("publishDiagnostics payload"));
-        }
-        Message::Notification(_) => {}
-        Message::Request(request) => panic!("unexpected server request: {request:?}"),
     }
 }
 

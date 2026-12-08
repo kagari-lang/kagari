@@ -2452,6 +2452,22 @@ Each notification applies its edits in order to a temporary buffer before publis
 one revision. UTF-16 edit columns past the line end clamp to the end, and an invalid
 line or surrogate boundary rejects the batch.
 
+The lexical index updates physical-file summaries on a background worker.
+Its identifier and alias postings narrow cross-file lookups. Semantic references
+and refactorings confirm each site in the retained consumer views, including
+downstream package selections. An incomplete index falls back to checking the
+eligible scope. Workspace symbols use the syntax outlines without preparing
+semantic views. Auto-import actions resolve qualified paths with module
+visibility and both name namespaces checked before inserting a `use`.
+
+The workspace check lane runs on save, manifest or lock change, and
+`kagari/runCheck`. It pins context generations separately from open-file
+diagnostics and reports progress to capable clients. Repeated saves preempt the
+previous check even when the source revision is unchanged. External checker
+diagnostics enter the editor only with a verified receipt for the current
+source closure and its bindings. Ordinary external commands still report
+their run status.
+
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document
 updates. Local file URI escaping and Windows drive paths share source normalization.

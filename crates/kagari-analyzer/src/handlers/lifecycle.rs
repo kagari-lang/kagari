@@ -2,10 +2,13 @@
 
 use crate::protocol::local_file_path;
 use lsp_types::{
-    CompletionOptions, FoldingRangeProviderCapability, HoverProviderCapability, InitializeParams,
-    InitializeResult, OneOf, PositionEncodingKind, SelectionRangeProviderCapability,
-    ServerCapabilities, ServerInfo, SignatureHelpOptions, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
+    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CompletionOptions,
+    FileOperationFilter, FileOperationPattern, FileOperationRegistrationOptions,
+    FoldingRangeProviderCapability, HoverProviderCapability, ImplementationProviderCapability,
+    InitializeParams, InitializeResult, OneOf, PositionEncodingKind, RenameOptions,
+    SelectionRangeProviderCapability, ServerCapabilities, ServerInfo, SignatureHelpOptions,
+    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
+    TypeDefinitionProviderCapability, WorkspaceFileOperationsServerCapabilities,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
 use std::path::{Path, PathBuf};
@@ -16,6 +19,38 @@ pub(crate) enum Lifecycle {
     AwaitingInitialized,
     Running,
     Shutdown,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ClientFeatures {
+    pub(crate) completion_additional_edits: bool,
+    pub(crate) code_action_edit: bool,
+}
+
+impl ClientFeatures {
+    pub(crate) fn from_initialize(params: &InitializeParams) -> Self {
+        let Some(text) = &params.capabilities.text_document else {
+            return Self::default();
+        };
+        Self {
+            completion_additional_edits: text
+                .completion
+                .as_ref()
+                .and_then(|cap| cap.completion_item.as_ref())
+                .and_then(|item| item.resolve_support.as_ref())
+                .is_some_and(|resolve| {
+                    resolve
+                        .properties
+                        .iter()
+                        .any(|p| p == "additionalTextEdits")
+                }),
+            code_action_edit: text
+                .code_action
+                .as_ref()
+                .and_then(|cap| cap.resolve_support.as_ref())
+                .is_some_and(|resolve| resolve.properties.iter().any(|p| p == "edit")),
+        }
+    }
 }
 
 #[allow(deprecated)] // Clients predating workspace folders may send rootUri/rootPath.
@@ -56,6 +91,21 @@ pub(crate) fn capabilities() -> InitializeResult {
         capabilities: ServerCapabilities {
             position_encoding: Some(PositionEncodingKind::UTF16),
             definition_provider: Some(OneOf::Left(true)),
+            implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
+            references_provider: Some(OneOf::Left(true)),
+            rename_provider: Some(OneOf::Right(RenameOptions {
+                prepare_provider: Some(true),
+                work_done_progress_options: Default::default(),
+            })),
+            workspace_symbol_provider: Some(OneOf::Left(true)),
+            code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+                code_action_kinds: Some(vec![
+                    CodeActionKind::QUICKFIX,
+                    CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+                ]),
+                resolve_provider: Some(true),
+                ..Default::default()
+            })),
             type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
             document_highlight_provider: Some(OneOf::Left(true)),
             hover_provider: Some(HoverProviderCapability::Simple(true)),
@@ -87,7 +137,19 @@ pub(crate) fn capabilities() -> InitializeResult {
                     supported: Some(true),
                     change_notifications: Some(OneOf::Left(true)),
                 }),
-                ..Default::default()
+                file_operations: Some(WorkspaceFileOperationsServerCapabilities {
+                    will_rename: Some(FileOperationRegistrationOptions {
+                        filters: vec![FileOperationFilter {
+                            scheme: Some("file".into()),
+                            pattern: FileOperationPattern {
+                                glob: "**/*.kgr".into(),
+                                matches: None,
+                                options: None,
+                            },
+                        }],
+                    }),
+                    ..Default::default()
+                }),
             }),
             ..Default::default()
         },

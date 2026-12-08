@@ -1,9 +1,10 @@
 use std::{
     ffi::OsStr,
+    fmt::Write as _,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{self, Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
@@ -148,6 +149,11 @@ impl Server {
                 "positionEncoding": "utf-16",
                 "textDocumentSync": {"openClose": true, "change": 2, "save": true},
                 "definitionProvider": true,
+                "implementationProvider": true,
+                "referencesProvider": true,
+                "renameProvider": {"prepareProvider": true},
+                "workspaceSymbolProvider": true,
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "source.organizeImports"], "resolveProvider": true},
                 "typeDefinitionProvider": true,
                 "documentHighlightProvider": true,
                 "hoverProvider": true,
@@ -158,7 +164,10 @@ impl Server {
                 "selectionRangeProvider": true,
                 "documentFormattingProvider": true,
                 "documentRangeFormattingProvider": true,
-                "workspace": {"workspaceFolders": {"supported": true, "changeNotifications": true}}
+                "workspace": {
+                    "workspaceFolders": {"supported": true, "changeNotifications": true},
+                    "fileOperations": {"willRename": {"filters": [{"scheme": "file", "pattern": {"glob": "**/*.kgr"}}]}}
+                }
             }),
             "advertise exactly the implemented protocol features"
         );
@@ -604,6 +613,13 @@ fn tcp_listen_announces_port_and_serves_hover_before_orderly_exit() {
                     assert_trace_line(line, "projectionAssembly", "ok", Some(2), false);
                     false
                 }
+                Some("lexicalIndex") => {
+                    assert!(matches!(
+                        record["status"].as_str(),
+                        Some("ok" | "superseded")
+                    ));
+                    false
+                }
                 _ => true,
             }
         })
@@ -729,4 +745,186 @@ fn launch_rejects_invalid_options_before_opening_transport(
         !stderr.contains("listening on"),
         "unexpected listen announcement: {stderr}"
     );
+}
+
+#[test]
+fn stdio_save_checks_closed_workspace_files() {
+    let scratch = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let root = scratch.path().canonicalize().unwrap();
+    #[cfg(not(unix))]
+    let root = scratch.path().to_owned();
+    fs::write(
+        root.join("Kagari.toml"),
+        "[workspace]\nmembers = ['app', 'lib']\n",
+    )
+    .unwrap();
+    let app = root.join("app");
+    let provider = root.join("lib");
+    for (directory, name, source) in [
+        (&app, "app", include_str!("fixtures/lsp/check-app.kgr")),
+        (&provider, "lib", include_str!("fixtures/lsp/check-lib.kgr")),
+    ] {
+        fs::create_dir(directory).unwrap();
+        let mut manifest =
+            format!("[package]\nname = '{name}'\nversion = '1.0.0'\nroot = 'root.kgr'\n");
+        if name == "app" {
+            manifest.push_str("[dependencies]\ndep = { package = 'lib', path = '../lib' }\n");
+        }
+        fs::write(directory.join("Kagari.toml"), manifest).unwrap();
+        fs::write(directory.join("root.kgr"), source).unwrap();
+    }
+    let mut server = Server::spawn();
+    start_check_workspace(&mut server, &root);
+    let app_file = check_file_uri(&app.join("root.kgr"));
+    server.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": app_file}}),
+    );
+
+    let message = server.output().expect("closed-file check diagnostics");
+    assert_eq!(message["method"], "textDocument/publishDiagnostics");
+    assert_eq!(message["params"]["uri"], app_file);
+    assert!(message["params"]["version"].is_null());
+    assert_eq!(
+        message["params"]["diagnostics"][0]["code"],
+        "KG_TYPE_RETURN_TYPE_MISMATCH"
+    );
+    assert_eq!(message["params"]["diagnostics"][0]["severity"], 1);
+    server.shutdown(2);
+    server.notify("exit", Value::Null);
+    server.finish(Some(0));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn stdio_external_check_preemption_and_shutdown_terminate_descendants() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut server = Server::spawn();
+    start_check_workspace(&mut server, scratch.path());
+    #[cfg(unix)]
+    let (program, args) = (
+        "/bin/sh",
+        vec![
+            "-c",
+            "sleep 60 & child=$!; printf '%s' \"$child\" > ready; wait \"$child\"",
+        ],
+    );
+    #[cfg(windows)]
+    let (program, args) = (
+        "powershell.exe",
+        vec![
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+        $child = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60' -PassThru
+        [IO.File]::WriteAllText((Join-Path (Get-Location) ready), $child.Id.ToString())
+        Wait-Process -Id $child.Id
+        "#,
+        ],
+    );
+    server.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"kagari": {
+            "checkOnSave": {"mode": "external", "command": {"program": program, "args": args}}
+        }}}),
+    );
+    let document = check_file_uri(&scratch.path().join("unused.kgr"));
+    let ready = scratch.path().join("ready");
+    server.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": document}}),
+    );
+    let first = wait_for_child(&ready, None);
+    assert!(child_running(first));
+
+    server.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": document}}),
+    );
+    let second = wait_for_child(&ready, Some(first));
+    assert!(child_running(second));
+    assert_child_stopped(first);
+
+    server.shutdown(2);
+    server.notify("exit", Value::Null);
+    server.finish(Some(0));
+    assert_child_stopped(second);
+}
+
+fn start_check_workspace(server: &mut Server, root: &Path) {
+    let mut params = initialize_params();
+    params["workspaceFolders"] = json!([{"uri": check_file_uri(root), "name": "check"}]);
+    server.request(1, "initialize", params);
+    assert_eq!(server.result(1)["serverInfo"]["name"], "kagari-analyzer");
+    server.notify("initialized", json!({}));
+}
+
+fn check_file_uri(path: &Path) -> String {
+    let path = path.to_str().unwrap().replace('\\', "/");
+    let mut uri = String::from(if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").unwrap();
+        }
+    }
+    uri
+}
+
+#[cfg(any(unix, windows))]
+fn wait_for_child(ready: &Path, previous: Option<u32>) -> u32 {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Ok(pid) = fs::read_to_string(ready).unwrap_or_default().parse::<u32>()
+            && Some(pid) != previous
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "external check never started a descendant"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn assert_child_stopped(pid: u32) {
+    let deadline = Instant::now() + TIMEOUT;
+    while child_running(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "external check left descendant {pid} running"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn child_running(pid: u32) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&output.stdout);
+    output.status.success() && !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+#[cfg(windows)]
+fn child_running(pid: u32) -> bool {
+    let query = format!(
+        "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
+    );
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+        .status()
+        .unwrap()
+        .success()
 }

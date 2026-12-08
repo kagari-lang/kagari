@@ -9,11 +9,11 @@ use kagari_analyzer::workspace::discovery::DeclarationScan;
 use lsp_server::{Notification, RequestId};
 use lsp_types::{
     CancelParams, DidChangeConfigurationParams, DidChangeWatchedFilesParams,
-    DidSaveTextDocumentParams, InitializedParams, NumberOrString,
+    DidSaveTextDocumentParams, InitializedParams, NumberOrString, WorkDoneProgressCancelParams,
     notification::{
         Cancel, DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles,
         DidChangeWorkspaceFolders, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
-        Exit, Initialized, Notification as NotificationMethod,
+        Exit, Initialized, Notification as NotificationMethod, WorkDoneProgressCancel,
     },
 };
 use serde_json::Value;
@@ -88,11 +88,17 @@ impl MainLoop<'_> {
             DidSaveTextDocument::METHOD => {
                 let params: DidSaveTextDocumentParams = decode(params)?;
                 self.refresh_document(&source_name(&params.text_document.uri)?, Duration::ZERO);
+                self.check_on_save();
             }
             DidChangeWorkspaceFolders::METHOD => self.change_folders(decode(params)?),
             DidChangeConfiguration::METHOD => {
                 let params: DidChangeConfigurationParams = decode(params)?;
+                let previous_check = self.config.check_on_save.clone();
                 self.config.update(params.settings)?;
+                if previous_check != self.config.check_on_save {
+                    self.stop_checks();
+                    self.prune_diagnostics();
+                }
                 self.publication.restart(self.config.debounce);
                 if !self.config.lint_enabled {
                     self.clear_lint();
@@ -114,6 +120,10 @@ impl MainLoop<'_> {
                     NumberOrString::String(id) => RequestId::from(id),
                 };
                 self.cancel_request(id);
+            }
+            WorkDoneProgressCancel::METHOD => {
+                let params: WorkDoneProgressCancelParams = decode(params)?;
+                self.cancel_check_progress(params.token);
             }
             _ if method.starts_with("$/") => {}
             _ => return Err("unsupported notification".into()),

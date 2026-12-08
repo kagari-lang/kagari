@@ -1,7 +1,9 @@
 //! LSP event loop: all document, graph, request and publication commits happen here.
 
+mod checks;
 mod contexts;
 mod discovery;
+mod indexing;
 mod publication;
 mod requests;
 mod sync;
@@ -9,16 +11,19 @@ mod sync;
 use crate::{
     coordinator::{BuildMetrics, ContextOutcome, Coordinator},
     diagnostics::DiagnosticUpdate,
-    handlers::lifecycle::Lifecycle,
+    handlers::lifecycle::{ClientFeatures, Lifecycle},
     scheduler::Pool,
     state::{
-        ContextKey, ContextSlot, ContextVersion, ServerConfig, WorldSnapshot, text::TextState,
+        ContextKey, ContextSlot, ContextVersion, RunId, ServerConfig, WorldSnapshot,
+        text::TextState,
     },
     transport::{TraceEvent, TraceSink, TraceSourceCache},
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
-use kagari_source::source_database::SourceDatabase;
+use kagari_analyzer::lexical_index::LexicalIndex;
+use kagari_base::cancellation::Cancelled;
+use kagari_source::{identity::Revision, source_database::SourceDatabase};
 use lsp_server::{Connection, Message, Response};
 use std::{
     collections::BTreeMap,
@@ -31,12 +36,19 @@ use std::{
 };
 
 use self::{
+    checks::Checks,
     discovery::{DiscoveryReport, Roots},
+    indexing::Indexing,
     publication::Publication,
     requests::Requests,
 };
 
 enum Event {
+    Indexed(
+        Revision,
+        Result<Arc<LexicalIndex>, Cancelled>,
+        Option<Duration>,
+    ),
     Discovered {
         root: u64,
         discovery: u64,
@@ -50,11 +62,13 @@ enum Event {
     ),
     Reply(u64, Response),
     Diagnostics(Vec<DiagnosticUpdate>),
+    CheckFinished(RunId, Result<(), String>),
 }
 
 pub(crate) struct MainLoop<'a> {
     trace: &'a TraceSink,
     lifecycle: Lifecycle,
+    client: ClientFeatures,
     config: ServerConfig,
     world: Arc<WorldSnapshot>,
     cwd: PathBuf,
@@ -64,13 +78,16 @@ pub(crate) struct MainLoop<'a> {
     next_context: u64,
     requests: Requests,
     publication: Publication,
+    checks: Checks,
     outgoing: Vec<Message>,
     events: Receiver<Event>,
     emit: Sender<Event>,
     discovery: Pool,
+    indexing: Indexing,
     interactive: Pool,
     syntax: Pool,
     diagnostics: Pool,
+    check_workers: Pool,
     coordinator: Coordinator,
     #[cfg(test)]
     hooks: Hooks,
@@ -92,6 +109,7 @@ pub(crate) struct Hooks {
     pub(crate) diagnostic: Option<TestDiagnosticHook>,
     pub(crate) build: Option<BuildHook>,
     pub(crate) publish_diagnostics: Option<TestPublishHook>,
+    pub(crate) publish_check: Option<TestPublishHook>,
 }
 
 #[cfg(test)]
@@ -131,9 +149,12 @@ impl<'a> MainLoop<'a> {
         // Keep resource use practical on hosts reporting very large CPU counts.
         let workers = thread::available_parallelism()
             .map_or(2, |cores| cores.get().saturating_sub(1).clamp(2, 8));
+        let check_workers =
+            thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1));
         Ok(Self {
             trace,
             lifecycle: Lifecycle::Uninitialized,
+            client: ClientFeatures::default(),
             config,
             world: Arc::new(WorldSnapshot::default()),
             cwd,
@@ -143,13 +164,16 @@ impl<'a> MainLoop<'a> {
             next_context: 0,
             requests: Requests::default(),
             publication: Publication::default(),
+            checks: Checks::new(check_workers),
             outgoing: Vec::new(),
             events,
             emit,
             discovery: Pool::spawn("kagari-discovery", 2)?,
+            indexing: Indexing::new()?,
             interactive: Pool::spawn("kagari-interactive", workers)?,
             syntax: Pool::spawn("kagari-syntax", 1)?,
             diagnostics: Pool::spawn("kagari-diagnostics", 1)?,
+            check_workers: Pool::spawn("kagari-check", check_workers)?,
             coordinator,
             #[cfg(test)]
             hooks: Hooks::default(),
@@ -172,7 +196,12 @@ impl<'a> MainLoop<'a> {
                 recv(connection.receiver) -> message => match message {
                     Ok(Message::Request(request)) => { self.handle_request(request); None }
                     Ok(Message::Notification(notification)) => self.handle_notification(notification),
-                    Ok(Message::Response(response)) => { self.watch_response(response); None }
+                    Ok(Message::Response(response)) => {
+                        if !self.check_progress_response(&response) {
+                            self.watch_response(response);
+                        }
+                        None
+                    }
                     Err(_) => {
                         eprintln!("kagari-analyzer: LSP input closed without an exit notification");
                         Some(ExitCode::FAILURE)
@@ -187,6 +216,7 @@ impl<'a> MainLoop<'a> {
             if self.lifecycle == Lifecycle::Running {
                 self.advance_requests();
                 self.schedule_diagnostics();
+                self.schedule_checks();
             }
             for message in self.outgoing.drain(..) {
                 connection
@@ -207,6 +237,7 @@ impl<'a> MainLoop<'a> {
             .checked_add(1)
             .expect("world generation exhausted");
         world.sources = self.text.snapshot();
+        self.offer_lexical_index();
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -214,6 +245,9 @@ impl<'a> MainLoop<'a> {
             return;
         }
         match event {
+            Event::Indexed(revision, result, elapsed) => {
+                self.finish_lexical_index(revision, result, elapsed)
+            }
             Event::Discovered {
                 root,
                 discovery,
@@ -237,6 +271,7 @@ impl<'a> MainLoop<'a> {
             }
             Event::Reply(serial, response) => self.complete_worker(serial, response),
             Event::Diagnostics(updates) => self.publish_updates(updates),
+            Event::CheckFinished(run, result) => self.check_finished(run, result),
         }
     }
 

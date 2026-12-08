@@ -480,7 +480,7 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
                         .send((
                             (update.run, update.file),
                             selection.family.name().to_owned(),
-                            update.client_version,
+                            update.client_version().unwrap(),
                             update.items.clone(),
                         ))
                         .unwrap();

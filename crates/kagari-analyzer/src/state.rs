@@ -3,6 +3,7 @@
 pub(crate) mod text;
 
 use crate::coordinator::ContextOutcome;
+use kagari_analyzer::lexical_index::LexicalIndex;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::identity::PackageSelection;
 use kagari_sema::db::ProjectView;
@@ -67,6 +68,7 @@ impl ContextInput {
 pub(crate) struct WorldSnapshot {
     pub(crate) generation: u64,
     pub(crate) sources: SourceSnapshot,
+    pub(crate) lexical_index: Option<Arc<LexicalIndex>>,
     pub(crate) ready: BTreeMap<ContextKey, (ContextVersion, Arc<ProjectView>)>,
 }
 
@@ -84,12 +86,34 @@ impl Drop for ContextSlot {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ServerConfig {
     pub(crate) debounce: Duration,
     pub(crate) lint_enabled: bool,
-    // Whole-workspace checking consumes this limit in LSP03; it does not size Lane 1.
-    max_check_threads: NonZeroUsize,
+    pub(crate) max_check_threads: NonZeroUsize,
+    pub(crate) check_on_save: CheckOnSaveMode,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub(crate) enum CheckOnSaveMode {
+    #[default]
+    InProcess,
+    External {
+        command: ExternalCheckCommand,
+    },
+    Off,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalCheckCommand {
+    pub(crate) program: String,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+    /// Enables the frozen-input and input-receipt protocol.
+    #[serde(default)]
+    pub(crate) verified_input: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -98,6 +122,7 @@ struct ConfigUpdate {
     debounce_ms: Option<u64>,
     lint_enabled: Option<bool>,
     max_check_threads: Option<NonZeroUsize>,
+    check_on_save: Option<CheckOnSaveMode>,
 }
 
 impl ServerConfig {
@@ -105,6 +130,7 @@ impl ServerConfig {
         Self {
             debounce: Duration::from_millis(debounce_ms),
             lint_enabled: true,
+            check_on_save: CheckOnSaveMode::default(),
             max_check_threads: NonZeroUsize::new(max_check_threads)
                 .expect("validated thread count"),
         }
@@ -113,11 +139,19 @@ impl ServerConfig {
     pub(crate) fn update(&mut self, settings: Value) -> Result<(), String> {
         let update: ConfigUpdate = from_value(settings.get("kagari").cloned().unwrap_or(settings))
             .map_err(|error| error.to_string())?;
+        if let Some(CheckOnSaveMode::External { command }) = &update.check_on_save
+            && command.program.trim().is_empty()
+        {
+            return Err("checkOnSave.command.program must not be empty".into());
+        }
         self.debounce = update
             .debounce_ms
             .map_or(self.debounce, Duration::from_millis);
         self.max_check_threads = update.max_check_threads.unwrap_or(self.max_check_threads);
         self.lint_enabled = update.lint_enabled.unwrap_or(self.lint_enabled);
+        if let Some(mode) = update.check_on_save {
+            self.check_on_save = mode;
+        }
         Ok(())
     }
 }

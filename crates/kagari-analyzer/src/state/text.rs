@@ -2,7 +2,7 @@
 
 use crate::protocol::source_name;
 use kagari_source::{
-    identity::{FileId, Revision},
+    identity::FileId,
     line_index::Position,
     source::{SourceFile, Utf16Edit},
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
@@ -47,13 +47,6 @@ impl TextState {
             .sources
             .file_id(&source_name(uri)?)
             .and_then(|id| snapshot.file(id).cloned()))
-    }
-
-    pub(crate) fn stamp(&self, id: FileId) -> Option<(Revision, i32)> {
-        Some((
-            self.snapshot().file(id)?.revision(),
-            self.open.get(&id)?.version,
-        ))
     }
 
     pub(crate) fn overlays(&self) -> BTreeMap<String, Arc<SourceFile>> {

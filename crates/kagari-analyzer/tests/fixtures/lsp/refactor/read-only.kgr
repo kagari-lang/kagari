@@ -1,0 +1,5 @@
+use core::ops::Add;
+
+fn same(value: std::option::Counter) -> std::option::Counter {
+    value
+}
