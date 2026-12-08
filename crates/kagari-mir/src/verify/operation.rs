@@ -339,6 +339,17 @@ pub(super) fn verify(
                     .map_err(contract)?;
             }
             CallTarget::InterfaceMethod(interface_call) => {
+                let boxed = interface_call.receiver.is_none();
+                if boxed {
+                    // A child view may dispatch a parent method without an upcast.
+                    // Linked verification checks the exact applied ancestry.
+                    let receiver = args
+                        .first()
+                        .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
+                    if !matches!(value_ty(*receiver)?.kind(), TyKind::Trait(_)) {
+                        return Err(invalid_type(context, "interface receiver"));
+                    }
+                }
                 if interface_call.interface.declaration.module() == &module.identity {
                     let signature = interface_call
                         .signature_in(
@@ -357,23 +368,10 @@ pub(super) fn verify(
                             found: args.len(),
                         }));
                     }
-                    for (arg, param) in args.iter().zip(params) {
+                    for (arg, param) in args.iter().zip(params).skip(usize::from(boxed)) {
                         exact(*arg, &param, "interface call argument")?;
                     }
                     call_dst(*dst, &signature.result)?;
-                } else if interface_call.receiver.is_none() {
-                    // Boxed dispatch always consumes an interface value. A bound
-                    // operation's type owner does not imply a value-level `self`;
-                    // whole-program verification checks its imported declaration
-                    // and complete signature before bytecode lowering.
-                    let receiver = args
-                        .first()
-                        .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
-                    exact(
-                        *receiver,
-                        &Ty::interface(interface_call.interface.clone()),
-                        "interface receiver",
-                    )?;
                 }
             }
             CallTarget::RuntimePrimitive(intrinsic) => {
@@ -732,9 +730,15 @@ pub(super) fn verify(
             }
             match value_ty(*base)?.kind() {
                 TyKind::Array(element) => exact(*dst, element, "array indexed value")?,
-                // Heterogeneous tuples require the SSA index definition, checked after visiting the body.
+                // Heterogeneous tuple reads are checked against the SSA index definition.
                 TyKind::Tuple(_)
                     if matches!(instruction, Instruction::ReadAggregateIndex { .. }) => {}
+                TyKind::Tuple(_) => {
+                    return Err(invalid_type(
+                        context,
+                        "tuple update must produce a new SSA value",
+                    ));
+                }
                 _ => return Err(invalid_type(context, "invalid indexed aggregate")),
             }
         }

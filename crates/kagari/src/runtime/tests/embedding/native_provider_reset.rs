@@ -165,7 +165,8 @@ fn provider_callback_retains_captures_partial_output_and_heap_results() {
 #[test]
 fn zero_length_initialization_does_not_call_the_callback() {
     execute(
-        r#"fn main() -> i32 {
+        r#"use core::array as _;
+    fn main() -> i32 {
         val count = [42];
         val a = provider::from_fn(0u64, |index| { count[0u64] = 0; 1 });
         if a.len() == 0u64 { count[0u64] } else { 0 }
@@ -176,7 +177,7 @@ fn zero_length_initialization_does_not_call_the_callback() {
 #[test]
 fn readonly_interfaces_expose_reads_and_hide_mutators_without_native_access_flags() {
     execute(
-        "fn main() -> i32 { val a = [20, 22]; val view: [i32] = a; if view.len() == 2u64 { view[0u64] + view[1u64] } else { 0 } }",
+        "use core::array as _; fn main() -> i32 { val a = [20, 22]; val view: [i32] = a; if view.len() == 2u64 { view[0u64] + view[1u64] } else { 0 } }",
     );
 }
 

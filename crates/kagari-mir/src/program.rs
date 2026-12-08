@@ -48,7 +48,7 @@ use kagari_exec::{
         limits::{MAX_APPLICATIONS, UpdateError},
     },
 };
-use kagari_types::ty::{Ty, inheritance, substitution::TypeTransformError};
+use kagari_types::ty::{Ty, TyKind, inheritance, substitution::TypeTransformError};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,6 +498,20 @@ fn link_program(
                 return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
             }
         }
+        let ancestry_contract = |id: &DefinitionId| {
+            let owner = *indices.get(id.module())?;
+            if owner != index && !dependencies.contains(&owner) {
+                return None;
+            }
+            let abi = &modules[owner].abi;
+            abi::trait_contract(
+                &modules[owner].identity,
+                &abi.public_items,
+                &abi.trait_contracts,
+                id,
+            )
+            .map(|record| record.ancestry())
+        };
         for (caller, instruction) in module.functions.iter().flat_map(|caller| {
             caller.blocks.iter().flat_map(move |block| {
                 block
@@ -514,20 +528,7 @@ fn link_program(
                     source,
                     &Ty::interface(source.clone()),
                     cancel,
-                    &|id| {
-                        let owner = *indices.get(id.module())?;
-                        if owner != index && !dependencies.contains(&owner) {
-                            return None;
-                        }
-                        let abi = &modules[owner].abi;
-                        abi::trait_contract(
-                            &modules[owner].identity,
-                            &abi.public_items,
-                            &abi.trait_contracts,
-                            id,
-                        )
-                        .map(|record| record.ancestry())
-                    },
+                    &ancestry_contract,
                 );
                 if !ancestry.is_ok_and(|parents| parents.contains(target)) {
                     return Err(error(
@@ -560,12 +561,35 @@ fn link_program(
                     .is_some_and(|signature| {
                         signature.value_types_valid(&[], cancel)
                             && args.len() == signature.params.len()
-                            && args.iter().zip(&signature.params).all(|(arg, param)| {
-                                caller.temp_type(arg.temp) == Some(MirTy::Value(param))
-                            })
+                            && args.iter().zip(&signature.params).enumerate().all(
+                                |(position, (arg, param))| {
+                                    let Some(MirTy::Value(actual)) = caller.temp_type(arg.temp)
+                                    else {
+                                        return false;
+                                    };
+                                    if actual == param {
+                                        return true;
+                                    }
+                                    let TyKind::Trait(source) = actual.kind() else {
+                                        return false;
+                                    };
+                                    position == 0
+                                        && contract.receiver.is_none()
+                                        && inheritance::interface_upcast_targets(
+                                            source,
+                                            actual,
+                                            cancel,
+                                            &ancestry_contract,
+                                        )
+                                        .is_ok_and(|targets| targets.contains(&contract.interface))
+                                },
+                            )
                             && linked_result(caller, *dst, &signature.result)
                     });
                 if !valid {
+                    cancel
+                        .check()
+                        .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
                     return Err(error(
                         &module.identity,
                         ProgramErrorKind::InterfaceContract(contract.interface.declaration.clone()),

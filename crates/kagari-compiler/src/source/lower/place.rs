@@ -1,4 +1,6 @@
-use crate::source::elaborate::model::{CheckedPlaceKind, IndexWrite, ValueBinding};
+use crate::source::elaborate::model::{
+    CheckedExprKind, CheckedPlaceKind, IndexWrite, ValueBinding,
+};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
@@ -8,11 +10,12 @@ use kagari_hir::hir::{expr::ops::BinaryOp as HirBinaryOp, ids::PlaceId};
 use kagari_mir::{
     function::MirCarrier,
     ids::{LocalId, ModuleSlotId},
-    instruction::{AggregateFieldRef, Instruction, MirValue},
+    instruction::{AggregateFieldRef, Constant, Instruction, MirValue, ValueBuffer},
 };
-
+use kagari_sema::typeck::scalar::ScalarValue;
 use kagari_types::{
     language::Protocol,
+    scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
 
@@ -33,13 +36,16 @@ enum Root {
 struct Projection {
     kind: ProjectionKind,
     ty: Ty,
-    tuple_base: bool,
 }
 
 enum ProjectionKind {
     Field(AggregateFieldRef),
     HostField(HostFieldRef),
     Index(MirValue),
+    Tuple {
+        index: MirValue,
+        position: usize,
+    },
     AppliedIndex {
         index: MirValue,
         receiver: Ty,
@@ -121,7 +127,6 @@ impl FunctionLowerer<'_, '_> {
                 place.projections.push(Projection {
                     kind: ProjectionKind::Field(self.aggregate_field_ref(&field, &receiver_ty)?),
                     ty: self.place_semantic_type(id)?,
-                    tuple_base: false,
                 });
                 Ok(Some(place))
             }
@@ -161,7 +166,6 @@ impl FunctionLowerer<'_, '_> {
                             write,
                         },
                         ty: self.place_semantic_type(id)?,
-                        tuple_base: false,
                     });
                     return Ok(Some(place));
                 }
@@ -183,14 +187,29 @@ impl FunctionLowerer<'_, '_> {
                         projections: vec![],
                     }));
                 }
-                let index = self.lower_expr(index)?;
+                let value = self.lower_expr(index)?;
                 if self.current_block_terminated() {
                     return Ok(None);
                 }
+                let kind = if matches!(receiver.kind(), TyKind::Tuple(_)) {
+                    let body = self.source_body();
+                    let CheckedExprKind::Constant(ScalarValue::Integer {
+                        value: position, ..
+                    }) = &body.operation(body.results[&index]).kind
+                    else {
+                        return Err(MirLoweringError::MissingBinding("constant tuple index"));
+                    };
+                    ProjectionKind::Tuple {
+                        index: value,
+                        position: usize::try_from(*position)
+                            .map_err(|_| MirLoweringError::MissingBinding("valid tuple index"))?,
+                    }
+                } else {
+                    ProjectionKind::Index(value)
+                };
                 place.projections.push(Projection {
-                    kind: ProjectionKind::Index(index),
+                    kind,
                     ty: self.place_semantic_type(id)?,
-                    tuple_base: matches!((receiver_type).kind(), TyKind::Tuple(_)),
                 });
                 Ok(Some(place))
             }
@@ -201,7 +220,6 @@ impl FunctionLowerer<'_, '_> {
                 place.projections.push(Projection {
                     kind: ProjectionKind::HostField(checked.field),
                     ty: self.place_semantic_type(id)?,
-                    tuple_base: false,
                 });
                 Ok(Some(place))
             }
@@ -356,11 +374,12 @@ impl FunctionLowerer<'_, '_> {
                     index,
                     value: result,
                 }),
+                ProjectionKind::Tuple { position, .. } => {
+                    result = self.replace_tuple_element(base, position, result)?;
+                    continue;
+                }
             }
-            if !projection.tuple_base {
-                return Ok(());
-            }
-            result = base;
+            return Ok(());
         }
         match place.root {
             Root::Local(local) => {
@@ -383,6 +402,40 @@ impl FunctionLowerer<'_, '_> {
                 "temporary value is not an assignment slot",
             )),
         }
+    }
+
+    fn replace_tuple_element(
+        &mut self,
+        base: MirValue,
+        position: usize,
+        replacement: MirValue,
+    ) -> Result<MirValue, MirLoweringError> {
+        let ty = self.register_type(base)?.clone();
+        let TyKind::Tuple(items) = ty.kind() else {
+            return Err(MirLoweringError::MissingBinding("tuple update receiver"));
+        };
+        if position >= items.len() {
+            return Err(MirLoweringError::MissingBinding("valid tuple index"));
+        }
+        // Reconstruction defines a new SSA value. Updating the base register would
+        // make copy propagation change which aliases observe the assignment.
+        let mut elements = ValueBuffer::new();
+        for (item, item_ty) in items.iter().enumerate() {
+            self.planner.check()?;
+            if item == position {
+                elements.push(replacement);
+            } else {
+                let index = i32::try_from(item)
+                    .map_err(|_| MirLoweringError::MissingBinding("valid tuple index"))?;
+                let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
+                let dst = self.alloc_temp(item_ty.clone());
+                self.emit(Instruction::ReadAggregateIndex { dst, base, index });
+                elements.push(dst);
+            }
+        }
+        let dst = self.alloc_temp(ty);
+        self.emit(Instruction::MakeTuple { dst, elements });
+        Ok(dst)
     }
 
     fn read_projection(
@@ -422,11 +475,13 @@ impl FunctionLowerer<'_, '_> {
                     field: field.clone(),
                 });
             }
-            ProjectionKind::Index(index) => self.emit(Instruction::ReadAggregateIndex {
-                dst,
-                base,
-                index: *index,
-            }),
+            ProjectionKind::Index(index) | ProjectionKind::Tuple { index, .. } => {
+                self.emit(Instruction::ReadAggregateIndex {
+                    dst,
+                    base,
+                    index: *index,
+                })
+            }
         }
         Ok(dst)
     }

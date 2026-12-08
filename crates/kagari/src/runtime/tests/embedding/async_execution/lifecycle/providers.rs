@@ -184,6 +184,9 @@ pub(in crate::runtime::tests::embedding::async_execution) fn check(
         )
         .unwrap();
     let file = source.module(&module).unwrap().id();
+    let source = engine
+        .prepare_snapshot(source, [module.package()], &cancel)
+        .unwrap();
     engine.compile_snapshot(source, file, &cancel).unwrap()
 }
 

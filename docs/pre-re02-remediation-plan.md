@@ -313,6 +313,10 @@ This gate is strictly scoped to:
    - Historical `NativeImport` witness preservation (zero callers, alternate-importer same application, external provider) + 1,500-call linear work-scaling test.
    - Concrete dynamic interface with closed projection (Sema + general `kagari-exec` construction/call admission, NOT KBC2): positive construction + call tests + uncalled non-object-safe method negative test.
    - Exact-type MIR verifier rejections (`i8`/`i32` in `Numeric`/`Convert`/`LoadConst`, wrong call return / aggregate field / array index `MirTy`), breakpoint preservation across `Debug`/`Release`, and legacy reload token forwarding.
+   - Calls through a child interface keep the same dispatch path and prove the
+     exact applied parent in linked MIR, including Host and collection callers.
+     Nested tuple copy-back keeps aliases unchanged and rejects an in-place
+     update of an SSA tuple temporary.
 2. **Checkpoint 2**:
    - `ForLoop` fusion: 2-use fuses, 3-use does not fuse and computes exact result.
    - `loop {}` end-to-end compile → verify → cancel **after** entry poll (proving zero-offset `JumpBack` back-edge poll).
@@ -394,4 +398,22 @@ Sema, compact bytecode and compact Cranelift tests passed. All 64 MIR unit tests
 and the compiler unit selection passed after excluding three cases independently
 reproduced on a clean `abccb395e`: both scalar transport placement cases and
 `range_construction_rejects_forged_shapes_and_endpoints` (unresolved `end_bound`).
-Their assertions remain unchanged. No full-workspace tests or RE02 work ran.
+Their assertions remain unchanged. This initial selection did not run the full
+workspace or start `RE02`.
+
+**Workspace-test follow-up:** An explicitly requested workspace run and a
+comparison with `abccb395e` exposed 15 new failures in the general MIR path.
+Linked MIR checks boxed receivers against scoped applied ancestry; other call
+arguments and results remain exact. Lowering reconstructs a tuple into a new SSA
+value before committing the write, also fixing the earlier optimized aliasing
+failure. The checkpoint does not expand the compact interface subset.
+Affected language-contract and async tests now prepare explicit Std snapshots;
+production analysis still honors caller-owned package scopes. The source-free
+fixture is generated separately, as in CI. The focused MIR, compiler, Runtime,
+and Std selections passed (11 tests), including all affected interface routes.
+The `kagari` facade rerun with `stdlib` passed all 32 artifact tests and 555 of
+561 library tests, up from 488. The six remaining facade failures reproduced on
+`abccb395e`. The existing compiler placement, range, and unsigned-shift failures,
+along with other baseline Runtime and Std failures, are separate from these MIR
+fixes. All four local quality checks and the bundled image check passed. The
+workspace was not rerun after these fixes. `RE02` has not started.

@@ -310,7 +310,10 @@ fn wildcard_import_follows_a_public_standard_module_alias() {
         "root",
         include_str!("../../../../tests/fixtures/embedding/source-modules/standard-glob.kgr"),
     );
-    let artifact = compile(&engine, root);
+    let source = engine
+        .prepare_session_snapshot(&Default::default())
+        .unwrap();
+    let artifact = compile_snapshot(&engine, source, root);
     let context = ExecutionContext::default();
     let mut runtime = engine.runtime(context.clone());
     let loaded_program =

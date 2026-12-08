@@ -48,7 +48,7 @@ fn async_debugger_drive_contract(#[case] level: OptLevel) {
     let breakpoint = debug
         .add_breakpoint(SourceBreakpoint::at_source_offset(
             f.runtime.select_program(&f.module).unwrap().name.clone(),
-            SOURCE.find("val reply").unwrap(),
+            SOURCE.find("request(tag).await").unwrap(),
         ))
         .unwrap();
     f.runtime.set_execution_observer(debug).unwrap();

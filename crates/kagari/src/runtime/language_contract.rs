@@ -210,7 +210,7 @@ fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
             let packages = PackageEnvironment::new(
                 [
                     (
-                        package,
+                        package.clone(),
                         PackageScope {
                             dependency_aliases: [("observe".into(), observe.clone())].into(),
                             ..Default::default()
@@ -223,7 +223,11 @@ fn compile(case: &Case<'_>, publication: bool) -> Option<RoutePrograms> {
             .unwrap();
             snapshot = snapshot.with_packages(packages);
         }
-        engine.compile_snapshot(snapshot, root.unwrap(), &Default::default())
+        let cancel = CancellationToken::default();
+        let snapshot = engine
+            .prepare_snapshot(snapshot, [&package], &cancel)
+            .unwrap();
+        engine.compile_snapshot(snapshot, root.unwrap(), &cancel)
     };
     if let Expected::Diagnostic(code) = case.expected {
         let Err(EmbeddingError::Diagnostics { diagnostics }) = checked else {

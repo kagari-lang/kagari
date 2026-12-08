@@ -358,7 +358,7 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
             index: value(1),
         },
     );
-    let tuple = append(
+    let tuple_read = append(
         f,
         Instruction::ReadAggregateIndex {
             dst: tuple_dst,
@@ -370,7 +370,7 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
     for (dst, op, reason) in [
         (field_dst, field, "field read"),
         (array_dst, array, "array indexed value"),
-        (tuple_dst, tuple, "tuple indexed value"),
+        (tuple_dst, tuple_read, "tuple indexed value"),
     ] {
         let mut edited = good.clone();
         edited.functions[0]
@@ -379,6 +379,20 @@ fn aggregate_projections_check_exact_field_element_and_tuple_component() {
             .insert(dst.temp.index(), Ty::builtin(BuiltinType::I32));
         assert_exact_error(edited, op, reason);
     }
+    let mut in_place_update = good;
+    let update = append(
+        &mut in_place_update.functions[0],
+        Instruction::WriteAggregateIndex {
+            base: tuple,
+            index: value(1),
+            value: item,
+        },
+    );
+    assert_exact_error(
+        in_place_update,
+        update,
+        "tuple update must produce a new SSA value",
+    );
 }
 
 #[test]

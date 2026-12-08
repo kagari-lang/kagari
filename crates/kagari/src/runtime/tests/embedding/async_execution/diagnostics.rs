@@ -105,12 +105,12 @@ fn async_failure_provenance_contract() {
             .unwrap();
         let site = report.origin.site.as_ref().unwrap();
         assert_eq!(site.function_name, "submit");
-        // The nested spawn inherits the enclosing tail expression's lowering span.
-        // Executable origins retain it independently of optional debug records.
+        // The executable origin identifies the spawn, not the enclosing unwrap,
+        // independently of optional debug records.
         let span = site.source_span.unwrap();
         assert_eq!(
             &SOURCE[span.start..span.end],
-            "unwrap(scope.spawn(async || crash().await))"
+            "scope.spawn(async || crash().await)"
         );
         assert_eq!(
             report.origin.factory.code_fingerprint,

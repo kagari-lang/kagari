@@ -553,15 +553,12 @@ fn dependency_generic_implementation_checks_specialized_bounds() {
         "root",
         "use pkg::api::Echo; use pkg::model::{good, bad}; fn read<U: Echo<i32>>(value: U) -> i32 { value.get() } fn main() -> i32 { read(good()) }",
     );
-    assert!(
-        engine
-            .compile_snapshot(
-                engine.source_snapshot(),
-                root,
-                &CancellationToken::default(),
-            )
-            .is_ok()
-    );
+    let check = || {
+        let cancel = CancellationToken::default();
+        let source = engine.prepare_session_snapshot(&cancel).unwrap();
+        engine.compile_snapshot(source, root, &cancel)
+    };
+    check().unwrap();
     engine
         .set_source(
             "mem://root",
@@ -569,13 +566,7 @@ fn dependency_generic_implementation_checks_specialized_bounds() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let error = engine
-        .compile_snapshot(
-            engine.source_snapshot(),
-            root,
-            &CancellationToken::default(),
-        )
-        .unwrap_err();
+    let error = check().unwrap_err();
     let EmbeddingError::Diagnostics { diagnostics } = error else {
         panic!("expected source diagnostics");
     };
