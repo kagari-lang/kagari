@@ -2432,7 +2432,10 @@ overlay. Published package bindings and Host export identities belong to each co
 not the shared physical file. A loose file under a root uses its exports; an
 `untitled:` or other rootless file uses only the bundled foundation.
 
-The semantic coordinator owns the mutable Sema databases and returns immutable views.
+The semantic coordinator initializes and mutates Sema databases and returns
+immutable views. Each live context keeps its database across input revisions.
+Removing a context releases its handle and cancels the outstanding build;
+an in-flight job releases its own handle when it stops.
 Each physical source allocation reuses live projected bindings by logical module
 identity. Sema's exact-provenance document cache touches the active inputs before
 eviction. Signature replay can reuse a matching declaration and participation key
@@ -2491,13 +2494,21 @@ normalization for overlays, definitions and diagnostics. Package acquisition and
 Host export discovery occur off the main loop. The dynamic watcher maintains the
 Host export tree registration; other disk changes can be supplied by the client.
 
-### Editor syntax adapters
+The optional JSON Lines trace is separate from the protocol stream. Its monotonic
+timestamps correlate preparation, reply and workspace-check worker intervals.
+Semantic preparation reports exact-provenance parse cache counts. Document
+responses can report already prepared pure signature reuse, and open-diagnostic
+ready events carry their captured client version. Reproducible wire benchmarks
+live in [frontend benchmarks](frontend-benchmarks.md).
+
+### Editor clients and syntax adapters
 
 The [editor tooling workspace](../editors/README.md) independently owns a
-Tree-sitter grammar, Zed queries/configuration and a VS Code TextMate extension.
-No adapter starts `kagari-analyzer` for basic highlighting or adds Node/editor
-libraries to SDK/runtime dependencies. Compiler syntax/HIR remain authoritative;
-editor grammars do not perform type checking, resolve symbols or feed compilation.
+Tree-sitter grammar, Zed queries and adapter, and a VS Code extension with a
+bundled language client. Both editors launch the separate `kagari-analyzer`
+binary over stdio by default. Grammar-based highlighting and editing remain
+available independently. The compiler's syntax and HIR own typed semantics;
+editor grammars stay outside analysis and compilation.
 
 Tree-sitter's generated ABI15 C/JSON/header assets are built from the same
 repository. Its stateless external scanner handles atomic nested comments and
@@ -2515,10 +2526,10 @@ Local development stages current grammar assets into a disposable, deterministic
 uses a resolved `file://` revision plus the monorepo subpath; no second maintained
 grammar repository or machine-specific committed manifest is required.
 
-VS Code independently uses TextMate/Oniguruma contexts and standard scopes,
-classifying identifiers inside interpolation holes as code rather than String text.
-Its VSIX is declarative and contains no activation code, language client or Node
-dependencies. Both adapters support multiline cooked/raw text; holes accept only
+VS Code independently uses TextMate/Oniguruma contexts and standard scopes.
+Identifiers inside interpolation holes retain code scopes. Its VSIX packages the
+client and activates on Kagari documents. Both adapters support multiline
+cooked/raw text. Holes accept only
 `{name}` or `{name:?}` without whitespace or comments. Raw text never interpolates.
 An unmatched String delimiter or block comment extends to EOF; a newline cannot
 establish an unterminated String or promise recovery to the next declaration.

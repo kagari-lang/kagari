@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use lsp_server::{Connection, Message};
@@ -149,7 +149,10 @@ fn join_tcp(thread: JoinHandle<io::Result<()>>, operation: &str) -> io::Result<(
 }
 
 /// A thread-safe, optional JSON Lines sink. It never uses the protocol writer.
-pub(crate) struct TraceSink(Option<TraceOutput>);
+pub(crate) struct TraceSink {
+    output: Option<TraceOutput>,
+    origin: Instant,
+}
 
 // Keep a trace line atomic with respect to other workers sharing the sink.
 enum TraceOutput {
@@ -162,10 +165,23 @@ pub(crate) struct TraceEvent<'a> {
     pub(crate) method: &'a str,
     pub(crate) generation: Option<u64>,
     pub(crate) elapsed_ms: f64,
+    pub(crate) at_ms: f64,
     pub(crate) cache: Option<&'a str>,
     pub(crate) status: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_cache: Option<TraceSourceCache>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) signature_reuse: Option<TraceSignatureReuse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) document_version: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) run_id: Option<u64>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+pub(crate) struct TraceSignatureReuse {
+    pub(crate) type_surfaces: bool,
+    pub(crate) callable_contracts: usize,
 }
 
 #[derive(Serialize)]
@@ -195,16 +211,23 @@ impl TraceSink {
                 Some(TraceOutput::File(Mutex::new(file)))
             }
         };
-        Ok(Self(output))
+        Ok(Self {
+            output,
+            origin: Instant::now(),
+        })
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
-        self.0.is_some()
+        self.output.is_some()
+    }
+
+    pub(crate) fn timestamp(&self, at: Instant) -> f64 {
+        at.duration_since(self.origin).as_secs_f64() * 1000.0
     }
 
     /// Writes one record; an absent generation or cache outcome is JSON null.
     pub(crate) fn record(&self, event: TraceEvent<'_>) -> io::Result<()> {
-        let Some(output) = &self.0 else {
+        let Some(output) = &self.output else {
             return Ok(());
         };
         let mut line = to_vec(&event)?;

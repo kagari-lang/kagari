@@ -18,7 +18,7 @@ use crate::{
         ContextKey, ContextSlot, ContextVersion, RunId, ServerConfig, WorldSnapshot,
         text::TextState,
     },
-    transport::{TraceEvent, TraceSink, TraceSourceCache},
+    transport::{TraceEvent, TraceSignatureReuse, TraceSink, TraceSourceCache},
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
@@ -33,7 +33,7 @@ use std::{
     process::ExitCode,
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use self::{
@@ -62,8 +62,19 @@ enum Event {
         ContextOutcome,
         Option<BuildMetrics>,
     ),
-    Reply(u64, Response),
+    Reply(u64, Response, Option<TraceSignatureReuse>),
     Diagnostics(Vec<DiagnosticUpdate>),
+    OpenDiagnostics {
+        generation: u64,
+        document_version: i32,
+        elapsed: Duration,
+    },
+    CheckWorkerTrace {
+        run: RunId,
+        status: &'static str,
+        at: Instant,
+        elapsed: Duration,
+    },
     CheckFinished(RunId, Result<(), String>),
 }
 
@@ -273,9 +284,33 @@ impl<'a> MainLoop<'a> {
                     self.publish_context(&key);
                 }
             }
-            Event::Reply(serial, response) => self.complete_worker(serial, response),
+            Event::Reply(serial, response, signature_reuse) => {
+                self.complete_worker(serial, response, signature_reuse)
+            }
             Event::TokenReply(reply) => self.finish_semantic_tokens(*reply),
             Event::Diagnostics(updates) => self.publish_updates(updates),
+            Event::OpenDiagnostics {
+                generation,
+                document_version,
+                elapsed,
+            } => self.record_trace(TraceEvent {
+                method: "openDiagnostics",
+                generation: Some(generation),
+                elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+                at_ms: self.trace.timestamp(Instant::now()),
+                cache: None,
+                status: "ready",
+                source_cache: None,
+                signature_reuse: None,
+                document_version: Some(document_version),
+                run_id: None,
+            }),
+            Event::CheckWorkerTrace {
+                run,
+                status,
+                at,
+                elapsed,
+            } => self.record_check("workspaceCheckWorker", run, status, at, elapsed),
             Event::CheckFinished(run, result) => self.check_finished(run, result),
         }
     }
@@ -287,14 +322,37 @@ impl<'a> MainLoop<'a> {
         status: &str,
         source_cache: Option<TraceSourceCache>,
     ) {
-        if let Err(error) = self.trace.record(TraceEvent {
+        self.record_trace(TraceEvent {
             method,
             generation: Some(self.world.generation),
             elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+            at_ms: self.trace.timestamp(Instant::now()),
             cache: None,
             status,
             source_cache,
-        }) {
+            signature_reuse: None,
+            document_version: None,
+            run_id: None,
+        });
+    }
+
+    fn record_check(&self, method: &str, run: RunId, status: &str, at: Instant, elapsed: Duration) {
+        self.record_trace(TraceEvent {
+            method,
+            generation: Some(self.world.generation),
+            elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+            at_ms: self.trace.timestamp(at),
+            cache: None,
+            status,
+            source_cache: None,
+            signature_reuse: None,
+            document_version: None,
+            run_id: Some(run.0),
+        });
+    }
+
+    fn record_trace(&self, event: TraceEvent<'_>) {
+        if let Err(error) = self.trace.record(event) {
             eprintln!("kagari-analyzer: could not write trace: {error}");
         }
     }

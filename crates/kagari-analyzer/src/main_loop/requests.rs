@@ -11,7 +11,7 @@ use crate::{
     },
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
     state::{ContextKey, ContextVersion},
-    transport::TraceEvent,
+    transport::{TraceEvent, TraceSignatureReuse},
 };
 use kagari_analyzer::workspace::discovery::DeclarationScan;
 use kagari_base::cancellation::CancellationToken;
@@ -52,6 +52,7 @@ struct RequestTrace {
     started: Option<Instant>,
     generation: Option<u64>,
     cache: Option<&'static str>,
+    signature_reuse: Option<TraceSignatureReuse>,
 }
 
 impl Drop for Active {
@@ -116,6 +117,7 @@ impl MainLoop<'_> {
             generation: (self.lifecycle == Lifecycle::Running && self.world.generation != 0)
                 .then_some(self.world.generation),
             cache: None,
+            signature_reuse: None,
         };
         self.requests.next += 1;
         self.requests.active.insert(
@@ -541,6 +543,7 @@ impl MainLoop<'_> {
             active.edit_generation = Some(self.world.generation);
         }
         let serial = active.serial;
+        let tracing = active.trace.started.is_some();
         let cancel = active.cancel.clone();
         let emit = self.emit.clone();
         let reply_id = id.clone();
@@ -580,7 +583,15 @@ impl MainLoop<'_> {
                 Ok(value) => Response::new_ok(reply_id, value),
                 Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
             };
-            let _ = emit.send(Event::Reply(serial, reply));
+            let mut signature_reuse = None;
+            if tracing && reply.response_result.is_ok() {
+                for reuse in views.iter().filter_map(|view| view.signature_reuse()) {
+                    let total = signature_reuse.get_or_insert_with(TraceSignatureReuse::default);
+                    total.type_surfaces |= reuse.type_surfaces;
+                    total.callable_contracts += reuse.callable_contracts;
+                }
+            }
+            let _ = emit.send(Event::Reply(serial, reply, signature_reuse));
         });
         if let Err(error) = result {
             self.respond(Response::new_err(
@@ -620,7 +631,7 @@ impl MainLoop<'_> {
                 Ok(value) => Response::new_ok(reply_id, value),
                 Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
             };
-            let _ = emit.send(Event::Reply(serial, reply));
+            let _ = emit.send(Event::Reply(serial, reply, None));
         }) {
             self.respond(Response::new_err(
                 id,
@@ -638,11 +649,16 @@ impl MainLoop<'_> {
         ));
     }
 
-    pub(super) fn complete_worker(&mut self, serial: u64, response: Response) {
+    pub(super) fn complete_worker(
+        &mut self,
+        serial: u64,
+        response: Response,
+        signature_reuse: Option<TraceSignatureReuse>,
+    ) {
         let Some(active) = self
             .requests
             .active
-            .get(&response.id)
+            .get_mut(&response.id)
             .filter(|active| active.serial == serial)
         else {
             return;
@@ -657,6 +673,7 @@ impl MainLoop<'_> {
                 "workspace changed during the request".into(),
             )
         } else {
+            active.trace.signature_reuse = signature_reuse;
             response
         };
         self.respond(response);
@@ -667,22 +684,25 @@ impl MainLoop<'_> {
             return;
         };
         if let Some(started) = active.trace.started {
+            let completed = Instant::now();
             let status = match &response.response_result {
                 Ok(_) => "ok",
                 Err(err) if err.code == ErrorCode::RequestCanceled as i32 => "cancelled",
                 Err(err) if err.code == ErrorCode::ContentModified as i32 => "content_modified",
                 Err(_) => "error",
             };
-            if let Err(error) = self.trace.record(TraceEvent {
+            self.record_trace(TraceEvent {
                 method: &active.trace.method,
                 generation: active.trace.generation,
-                elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                elapsed_ms: completed.duration_since(started).as_secs_f64() * 1000.0,
+                at_ms: self.trace.timestamp(completed),
                 cache: active.trace.cache,
                 status,
                 source_cache: None,
-            }) {
-                eprintln!("kagari-analyzer: could not write trace: {error}");
-            }
+                signature_reuse: active.trace.signature_reuse,
+                document_version: None,
+                run_id: None,
+            });
         }
         self.outgoing.push(response.into());
     }

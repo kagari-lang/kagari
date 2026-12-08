@@ -1,0 +1,46 @@
+const net = require('node:net');
+const path = require('node:path');
+
+function loopbackEndpoint(address) {
+  const match = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(address);
+  const host = match?.[1] === '[::1]' ? '::1' : match?.[1] === 'localhost' ? '127.0.0.1' : match?.[1];
+  const port = Number(match?.[2]);
+  if (!host || !(host === '::1' || (net.isIPv4(host) && host.startsWith('127.')))
+    || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('kagari.server.debugTcpAddress requires a loopback IP and a port from 1 to 65535');
+  }
+  return { host, port };
+}
+
+function socketStreams(endpoint) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(endpoint);
+    const timedOut = () => socket.destroy(new Error('Timed out connecting to the Kagari analyzer'));
+    socket.setTimeout(5000, timedOut);
+    socket.once('error', reject);
+    socket.once('connect', () => {
+      socket.setTimeout(0);
+      socket.off('timeout', timedOut);
+      socket.off('error', reject);
+      resolve({ reader: socket, writer: socket });
+    });
+  });
+}
+
+function serverOptions(settings) {
+  const address = settings.get('server.debugTcpAddress', '').trim();
+  if (address) {
+    const endpoint = loopbackEndpoint(address);
+    return () => socketStreams(endpoint);
+  }
+  const command = settings.get('server.path', 'kagari-analyzer').trim() || 'kagari-analyzer';
+  const trace = settings.get('server.trace', 'off').trim();
+  if (trace && trace !== 'off' && trace !== 'stderr' && !path.isAbsolute(trace)) {
+    throw new Error('kagari.server.trace requires off, stderr, or an absolute file path');
+  }
+  const args = ['--stdio'];
+  if (trace && trace !== 'off') args.push('--trace', trace);
+  return { command, args };
+}
+
+module.exports = { loopbackEndpoint, serverOptions };

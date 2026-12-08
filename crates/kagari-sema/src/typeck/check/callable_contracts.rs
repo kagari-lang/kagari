@@ -34,11 +34,6 @@ pub(super) struct CallableContract {
 }
 
 impl CallableContracts {
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
     pub(crate) fn collect(
         module: &Module,
         declarations: &Declarations,

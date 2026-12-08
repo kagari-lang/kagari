@@ -1,0 +1,4 @@
+[package]
+name = "zed-smoke"
+version = "0.1.0"
+root = "src/main.kgr"

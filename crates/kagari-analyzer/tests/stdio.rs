@@ -561,6 +561,13 @@ fn assert_trace_line(
         .and_then(|elapsed| elapsed.as_f64())
         .expect("numeric request duration");
     assert!(elapsed.is_finite() && elapsed >= 0.0);
+    let at = record
+        .as_object_mut()
+        .unwrap()
+        .remove("at_ms")
+        .and_then(|at| at.as_f64())
+        .expect("numeric trace timestamp");
+    assert!(at.is_finite() && at >= elapsed);
     let cache = record
         .as_object_mut()
         .unwrap()
@@ -568,6 +575,10 @@ fn assert_trace_line(
         .expect("trace cache field");
     if semantic {
         assert!(matches!(cache.as_str(), Some("hit" | "miss")));
+        assert_eq!(
+            record.as_object_mut().unwrap().remove("signature_reuse"),
+            Some(json!({"type_surfaces": false, "callable_contracts": 0}))
+        );
     } else {
         assert_eq!(cache, Value::Null);
     }
@@ -650,6 +661,11 @@ fn tcp_listen_announces_port_and_serves_hover_before_orderly_exit() {
                         record["status"].as_str(),
                         Some("ok" | "superseded")
                     ));
+                    false
+                }
+                Some("openDiagnostics") => {
+                    assert_eq!(record["status"], "ready");
+                    assert_eq!(record["document_version"], 1);
                     false
                 }
                 _ => true,

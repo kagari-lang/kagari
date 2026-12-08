@@ -1,0 +1,99 @@
+const { availableParallelism } = require('node:os');
+const vscode = require('vscode');
+const { LanguageClient, RevealOutputChannelOn } = require('vscode-languageclient/node');
+const { serverOptions } = require('./transport.cjs');
+
+let client;
+let pending = Promise.resolve();
+
+function schedulerSettings(settings) {
+  const mode = settings.get('checkOnSave.mode', 'inProcess');
+  const checkOnSave = mode === 'external'
+    ? { mode, command: settings.get('checkOnSave.command') }
+    : { mode };
+  return {
+    lintEnabled: settings.get('lint.enabled'),
+    inlayHints: {
+      bindingTypes: settings.get('inlayHints.bindingTypes'),
+      closureParameterTypes: settings.get('inlayHints.closureParameterTypes'),
+      chainedTypes: settings.get('inlayHints.chainedTypes'),
+    },
+    codeLens: {
+      references: settings.get('codeLens.references'),
+      implementations: settings.get('codeLens.implementations'),
+    },
+    checkOnSave,
+    maxCheckThreads: settings.get('checkOnSave.maxThreads') ?? Math.max(1, Math.floor(availableParallelism() / 2)),
+  };
+}
+
+async function sendSettings() {
+  if (!client?.isRunning()) return;
+  const settings = schedulerSettings(vscode.workspace.getConfiguration('kagari'));
+  await client.sendNotification('workspace/didChangeConfiguration', { settings: { kagari: settings } });
+}
+
+async function stopClient() {
+  const active = client;
+  client = undefined;
+  await active?.dispose();
+}
+
+async function startClient(output, files) {
+  await stopClient();
+  const options = serverOptions(vscode.workspace.getConfiguration('kagari'));
+  client = new LanguageClient('kagari', 'Kagari', options, {
+    documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
+    synchronize: { fileEvents: files },
+    outputChannel: output,
+    revealOutputChannelOn: RevealOutputChannelOn.Never,
+  });
+  await client.start();
+  await sendSettings();
+}
+
+async function request(method) {
+  await pending;
+  if (!client?.isRunning()) {
+    await vscode.window.showWarningMessage('Kagari analyzer is unavailable. See the Kagari Language Server output.');
+    return;
+  }
+  try {
+    await client.sendRequest(method);
+  } catch (error) {
+    await vscode.window.showErrorMessage(`Kagari: ${error.message}`);
+  }
+}
+
+function peekReferences(uri, position, locations) {
+  const fromPosition = ({ line, character }) => new vscode.Position(line, character);
+  return vscode.commands.executeCommand('editor.action.peekLocations', vscode.Uri.parse(uri),
+    fromPosition(position), locations.map(({ uri: target, range }) => new vscode.Location(
+      vscode.Uri.parse(target), new vscode.Range(fromPosition(range.start), fromPosition(range.end)))), 'peek');
+}
+
+function activate(context) {
+  const output = vscode.window.createOutputChannel('Kagari Language Server');
+  const files = vscode.workspace.createFileSystemWatcher('**/{*.kgr,Kagari.toml,Kagari.lock}');
+  const update = (restart) => {
+    pending = pending.then(() => restart ? startClient(output, files) : sendSettings()).catch((error) => {
+      output.appendLine(`Kagari language server: ${error.message}`);
+    });
+    return pending;
+  };
+  context.subscriptions.push(output, files,
+    vscode.workspace.onDidChangeConfiguration((change) => {
+      if (change.affectsConfiguration('kagari')) void update(change.affectsConfiguration('kagari.server'));
+    }),
+    vscode.commands.registerCommand('kagari.refreshDeclarations', () => request('kagari/refreshDeclarations')),
+    vscode.commands.registerCommand('kagari.runCheck', () => request('kagari/runCheck')),
+    vscode.commands.registerCommand('kagari.peekReferences', peekReferences));
+  return update(true);
+}
+
+async function deactivate() {
+  await pending;
+  await stopClient();
+}
+
+module.exports = { activate, deactivate };

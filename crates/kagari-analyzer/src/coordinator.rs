@@ -10,21 +10,14 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ProjectView, SemanticDb},
 };
-use kagari_source::{
-    diagnostic::Diagnostic,
-    identity::FileId,
-    source_database::{SourceDatabaseError, SourceSnapshot},
-};
+use kagari_source::{diagnostic::Diagnostic, identity::FileId, source_database::SourceSnapshot};
 use std::{
     collections::{BTreeMap, VecDeque},
     io, mem,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     thread::{Builder, JoinHandle},
     time::{Duration, Instant},
 };
-
-// Limit retention of old roots/selections without requiring a second cache lifecycle in Main.
-const CONTEXT_CACHE_CAPACITY: usize = 8;
 
 pub(crate) struct BuildJob {
     pub(crate) key: ContextKey,
@@ -32,9 +25,15 @@ pub(crate) struct BuildJob {
     /// Fully projected inputs for this version, including its foundation and package environment.
     pub(crate) source: SourceSnapshot,
     pub(crate) cancel: CancellationToken,
+    pub(crate) cache: ContextCache,
     #[cfg(test)]
     pub(crate) before_build: Option<BuildHook>,
 }
+
+/// Reuse for one live context, retained by its slot and outstanding builds.
+/// The coordinator is the only consumer that locks or initializes the database.
+#[derive(Clone, Default)]
+pub(crate) struct ContextCache(Arc<Mutex<Option<SemanticDb>>>);
 
 #[cfg(test)]
 pub(crate) type BuildHook = Arc<dyn Fn(&ContextKey, ContextVersion) + Send + Sync>;
@@ -183,7 +182,6 @@ fn run(
     trace: bool,
     deliver: impl Fn(ContextKey, ContextVersion, ContextOutcome, Option<BuildMetrics>),
 ) {
-    let mut cache = ContextCache::default();
     loop {
         let (superseded, next) = {
             let mut mailbox = mailbox.lock().unwrap();
@@ -198,7 +196,7 @@ fn run(
                 if let Some(hook) = &job.before_build {
                     hook(&job.key, job.version);
                 }
-                let (outcome, metrics) = cache.build(root, &job, trace);
+                let (outcome, metrics) = job.cache.build(root, &job, trace);
                 let stopping = {
                     let mut mailbox = mailbox.lock().unwrap();
                     mailbox.active = None;
@@ -226,39 +224,9 @@ fn run(
     }
 }
 
-#[derive(Default)]
-struct ContextCache(VecDeque<CachedContext>);
-
-struct CachedContext {
-    key: ContextKey,
-    db: SemanticDb,
-    ready: Option<(ContextVersion, Weak<ProjectView>)>,
-}
-
 impl ContextCache {
-    fn get(
-        &mut self,
-        root: &str,
-        key: &ContextKey,
-    ) -> Result<&mut CachedContext, SourceDatabaseError> {
-        let context = if let Some(index) = self.0.iter().position(|entry| &entry.key == key) {
-            self.0.remove(index).expect("cached context")
-        } else {
-            CachedContext {
-                key: key.clone(),
-                db: SemanticDb::new(root)?,
-                ready: None,
-            }
-        };
-        if self.0.len() == CONTEXT_CACHE_CAPACITY {
-            self.0.pop_front();
-        }
-        self.0.push_back(context);
-        Ok(self.0.back_mut().expect("cached context"))
-    }
-
     fn build(
-        &mut self,
+        &self,
         root: &str,
         job: &BuildJob,
         trace: bool,
@@ -266,21 +234,19 @@ impl ContextCache {
         if job.cancel.check().is_err() {
             return (ContextOutcome::Superseded, None);
         }
-        let context = match self.get(root, &job.key) {
-            Ok(context) => context,
-            Err(error) => return (ContextOutcome::Failed(error.to_string()), None),
-        };
-        if let Some((version, view)) = &context.ready
-            && *version == job.version
-            && let Some(view) = view.upgrade()
-        {
-            return (ContextOutcome::Ready(view), None);
+        let mut entry = self.0.lock().unwrap();
+        if entry.is_none() {
+            match SemanticDb::new(root) {
+                Ok(db) => *entry = Some(db),
+                Err(error) => return (ContextOutcome::Failed(error.to_string()), None),
+            }
         }
-        let start = trace.then(|| (Instant::now(), context.db.source_cache_stats()));
-        let outcome = context.prepare(job);
+        let db = entry.as_mut().expect("context database initialized");
+        let start = trace.then(|| (Instant::now(), db.source_cache_stats()));
+        let outcome = prepare(db, job);
         let metrics = start.map(|(start, before)| {
             let elapsed = start.elapsed();
-            let after = context.db.source_cache_stats();
+            let after = db.source_cache_stats();
             BuildMetrics {
                 elapsed,
                 cache: TraceSourceCache {
@@ -294,23 +260,17 @@ impl ContextCache {
     }
 }
 
-impl CachedContext {
-    fn prepare(&mut self, job: &BuildJob) -> ContextOutcome {
-        let result = match self.db.snapshot(job.source.clone(), &job.cancel) {
-            Ok(project) => {
-                let view = Arc::new(project);
-                self.ready = Some((job.version, Arc::downgrade(&view)));
-                return ContextOutcome::Ready(view);
-            }
-            Err(AnalysisError::ModuleIdentity(_)) => {
-                self.db.recover_diagnostics(job.source.clone(), &job.cancel)
-            }
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(batch) => ContextOutcome::RecoveryDiagnostics(batch.into_diagnostics()),
-            Err(AnalysisError::Cancelled) => ContextOutcome::Superseded,
-            Err(error) => ContextOutcome::Failed(error.to_string()),
+fn prepare(db: &mut SemanticDb, job: &BuildJob) -> ContextOutcome {
+    let result = match db.snapshot(job.source.clone(), &job.cancel) {
+        Ok(project) => return ContextOutcome::Ready(Arc::new(project)),
+        Err(AnalysisError::ModuleIdentity(_)) => {
+            db.recover_diagnostics(job.source.clone(), &job.cancel)
         }
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(batch) => ContextOutcome::RecoveryDiagnostics(batch.into_diagnostics()),
+        Err(AnalysisError::Cancelled) => ContextOutcome::Superseded,
+        Err(error) => ContextOutcome::Failed(error.to_string()),
     }
 }

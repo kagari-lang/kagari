@@ -98,6 +98,8 @@ impl MainLoop<'_> {
         };
         run.debounce = None;
         let physical = self.text.snapshot();
+        let tracing = self.trace.is_enabled();
+        let generation = self.world.generation;
         for (key, slot) in &self.contexts {
             if slot.files.is_empty()
                 || !self.roots.committed(key.root())
@@ -131,6 +133,7 @@ impl MainLoop<'_> {
             #[cfg(test)]
             let before_publish = self.hooks.publish_diagnostics.clone();
             if let Err(error) = self.diagnostics.submit(move || {
+                let started = tracing.then(Instant::now);
                 #[cfg(test)]
                 if let Some(hook) = hook {
                     hook(&key);
@@ -181,6 +184,13 @@ impl MainLoop<'_> {
                             .filter_map(|record| language::lint_diagnostic(&file, record))
                             .collect();
                         updates.push(update(DiagnosticSource::Lint, items));
+                    }
+                    if let Some(started) = started {
+                        let _ = emit.send(Event::OpenDiagnostics {
+                            generation,
+                            document_version: client_version,
+                            elapsed: started.elapsed(),
+                        });
                     }
                     let _ = emit.send(Event::Diagnostics(updates));
                 }

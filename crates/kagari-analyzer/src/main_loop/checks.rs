@@ -25,6 +25,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 pub(super) struct Checks {
@@ -70,6 +71,7 @@ struct CheckRun {
     finished: usize,
     failed: usize,
     complete: bool,
+    trace_started: Option<Instant>,
 }
 
 impl CheckRun {
@@ -145,6 +147,7 @@ impl MainLoop<'_> {
             finished: 0,
             failed: 0,
             complete: false,
+            trace_started: self.trace.is_enabled().then(Instant::now),
         };
         for (&id, root) in &self.roots.entries {
             if run
@@ -176,15 +179,23 @@ impl MainLoop<'_> {
                 .into(),
             );
         }
+        if let Some(started) = run.trace_started {
+            self.record_check("workspaceCheck", run.id, "started", started, Duration::ZERO);
+        }
         self.checks.run = Some(run);
         self.prune_diagnostics();
     }
 
     pub(crate) fn stop_checks(&mut self) {
-        if let Some(mut run) = self.checks.run.take()
-            && let Some(end) = run.progress_end("Workspace check cancelled".into())
-        {
-            self.outgoing.push(end);
+        if let Some(mut run) = self.checks.run.take() {
+            if let Some(end) = run.progress_end("Workspace check cancelled".into()) {
+                self.outgoing.push(end);
+            }
+            if !run.complete
+                && let Some(started) = run.trace_started
+            {
+                self.finish_check_trace(run.id, "cancelled", started);
+            }
         }
     }
 
@@ -257,6 +268,7 @@ impl MainLoop<'_> {
         let dispatch = Dispatch {
             workers: &self.check_workers,
             emit: &self.emit,
+            tracing: run.trace_started.is_some(),
             #[cfg(test)]
             before_publish: self.hooks.publish_check.as_ref(),
         };
@@ -348,7 +360,27 @@ impl MainLoop<'_> {
             {
                 self.outgoing.push(end);
             }
+            if let Some(started) = run.trace_started {
+                let id = run.id;
+                let status = if run.failed == 0 {
+                    "completed"
+                } else {
+                    "error"
+                };
+                self.finish_check_trace(id, status, started);
+            }
         }
+    }
+
+    fn finish_check_trace(&self, run: RunId, status: &str, started: Instant) {
+        let now = Instant::now();
+        self.record_check(
+            "workspaceCheck",
+            run,
+            status,
+            now,
+            now.duration_since(started),
+        );
     }
 
     pub(super) fn check_finished(&mut self, id: RunId, result: Result<(), String>) {
@@ -387,6 +419,7 @@ fn bind_contexts(
 struct Dispatch<'a> {
     workers: &'a Pool,
     emit: &'a Sender<Event>,
+    tracing: bool,
     #[cfg(test)]
     before_publish: Option<&'a TestPublishHook>,
 }
@@ -395,9 +428,19 @@ impl Dispatch<'_> {
     fn submit(&self, run: RunId, cancel: &CancellationToken, job: CheckJob) -> bool {
         let emit = self.emit.clone();
         let cancel = cancel.clone();
+        let tracing = self.tracing;
         #[cfg(test)]
         let before_publish = self.before_publish.cloned();
         let result = self.workers.submit(move || {
+            let started = tracing.then(Instant::now);
+            if let Some(at) = started {
+                let _ = emit.send(Event::CheckWorkerTrace {
+                    run,
+                    status: "started",
+                    at,
+                    elapsed: Duration::ZERO,
+                });
+            }
             let result = job.execute(run, &cancel, |update| {
                 #[cfg(test)]
                 if let Some(before_publish) = &before_publish {
@@ -405,6 +448,22 @@ impl Dispatch<'_> {
                 }
                 let _ = emit.send(Event::Diagnostics(vec![update]));
             });
+            if let Some(started) = started {
+                let at = Instant::now();
+                let status = if cancel.check().is_err() {
+                    "cancelled"
+                } else if result.is_ok() {
+                    "completed"
+                } else {
+                    "error"
+                };
+                let _ = emit.send(Event::CheckWorkerTrace {
+                    run,
+                    status,
+                    at,
+                    elapsed: at.duration_since(started),
+                });
+            }
             let _ = emit.send(Event::CheckFinished(run, result));
         });
         if let Err(error) = result {

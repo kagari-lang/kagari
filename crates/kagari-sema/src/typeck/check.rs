@@ -95,6 +95,7 @@ pub(crate) fn check_signatures(
                 functions: Default::default(),
                 signature_facts: Default::default(),
                 diagnostics: Default::default(),
+                reused_callable_contracts: 0,
             },
             diagnostics: Default::default(),
         });
@@ -299,6 +300,7 @@ pub(crate) fn check_signatures(
         }
     }
 
+    let mut reused_callable_contracts = 0;
     for function in &lowered.module.headers.functions {
         cancel.check()?;
         let implementation = match function.implementation {
@@ -321,6 +323,7 @@ pub(crate) fn check_signatures(
         };
 
         let contract = contracts.and_then(|contracts| contracts.get(function, declarations));
+        let mut reused_contract = false;
         for (ordinal, param) in function.params.iter().enumerate() {
             let param_name = if param.name.is_empty() {
                 "<missing>".to_string()
@@ -342,6 +345,7 @@ pub(crate) fn check_signatures(
                 contract.and_then(|contract| contract.parameter(ordinal)),
                 &mut type_table,
             ) {
+                reused_contract = true;
                 fact.ty.clone()
             } else {
                 resolve_type_in(&lowered.module, param.ty, context, &mut type_table, cancel)
@@ -373,6 +377,7 @@ pub(crate) fn check_signatures(
                     contract.and_then(|contract| contract.result()),
                     &mut type_table,
                 ) {
+                    reused_contract = true;
                     fact.ty.clone()
                 } else {
                     resolve_type_in(&lowered.module, *ty_ref, context, &mut type_table, cancel)
@@ -391,6 +396,7 @@ pub(crate) fn check_signatures(
             }
             None => Ty::builtin(BuiltinType::Unit),
         };
+        reused_callable_contracts += usize::from(reused_contract);
 
         let return_type = if function.is_async {
             if function.kind == FunctionKind::TraitMethod {
@@ -473,6 +479,7 @@ pub(crate) fn check_signatures(
             functions,
             signature_facts: type_table.into_facts().into_signature_facts(),
             diagnostics: anchored,
+            reused_callable_contracts,
         },
         diagnostics,
     })

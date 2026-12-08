@@ -2,7 +2,7 @@
 
 pub(crate) mod text;
 
-use crate::coordinator::ContextOutcome;
+use crate::coordinator::{ContextCache, ContextOutcome};
 use kagari_analyzer::lexical_index::LexicalIndex;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::identity::PackageSelection;
@@ -78,6 +78,7 @@ pub(crate) struct ContextSlot {
     pub(crate) files: BTreeSet<FileId>,
     pub(crate) outcome: Option<ContextOutcome>,
     pub(crate) cancel: CancellationToken,
+    pub(crate) cache: ContextCache,
 }
 
 impl Drop for ContextSlot {

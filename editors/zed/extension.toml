@@ -3,10 +3,17 @@ name = "Kagari"
 version = "0.1.0"
 schema_version = 1
 authors = ["Kagari contributors"]
-description = "Kagari syntax highlighting and basic editing support"
+description = "Kagari syntax highlighting and language server integration"
 repository = "https://github.com/kagari-lang/kagari"
+
+[lib]
+kind = "Rust"
 
 [grammars.kagari]
 repository = "https://github.com/kagari-lang/kagari.git"
 rev = "main"
 path = "editors/tree-sitter-kagari"
+
+[language_servers.kagari-analyzer]
+name = "Kagari Language Server"
+languages = ["Kagari"]

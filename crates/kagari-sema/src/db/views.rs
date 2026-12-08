@@ -1,4 +1,5 @@
 use super::{
+    SignatureReuse,
     declarations::ModuleEntry,
     full::{AnalysisPolicy, analyze_parsed},
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
@@ -271,6 +272,11 @@ impl ProjectView {
             BTreeMap::new(),
             cancel,
         )?))
+    }
+
+    /// Reports reuse from the published signature stage, without starting it.
+    pub fn signature_reuse(&self) -> Option<SignatureReuse> {
+        self.0.signatures.get().map(|facts| facts.reuse)
     }
 
     pub(crate) fn signature_facts(

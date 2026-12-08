@@ -1,6 +1,7 @@
 # Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
 
-**Status:** Active. `LSP01`–`LSP04` passed local acceptance. `LSP05` is next.
+**Status:** `LSP01`–`LSP05` passed local acceptance. Retain this plan until the
+required CI and editor/platform checks pass.
 See the [phase ledger](#6-progress--carried-errors-ledger) for local evidence and
 limits and the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 for editor/CI scope.
@@ -824,7 +825,11 @@ bottleneck before further optimization).
      `definition` on a `.kgr` file.
 
 #### Slice 5.2 — Synthetic 100k–300k LOC Benchmark Suite & Doc Graduation
-Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crates/kagari-analyzer/benches/hir_baseline/main.rs) or adding `lsp_scale` bench target), `docs/performance-baseline.md`, `docs/architecture.md`.
+Owned files: `crates/kagari-analyzer/benches/lsp_scale/`, analyzer trace and
+Sema reuse reporting, `docs/frontend-benchmarks.md`, `docs/performance-baseline.md`,
+and `docs/architecture.md`. A stdio client drives the release binary and asserts
+the wire results. The HIR benchmark's direct API cannot measure editor dispatch,
+notification ingestion, LSP progress or versioned publication.
 1. Build a deterministic synthetic multi-package workspace generator (100k LOC /
    500 files and 300k LOC / 1,500 files across 12 packages with cross-module
    imports, structs, traits, impls, and doc comments).
@@ -875,7 +880,7 @@ Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crat
 | `LSP02` | Implemented; local gates passed | Incremental UTF-16 sync, exact source reuse with both workspace adapters, cold-equivalent signature replay, selected-file lint and range formatting | Disk discovery and lazy type-surface construction still dominate parts of the edit path. Carry the measured latency gap into `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP03` | Implemented; local gates passed | Lexical index, cross-file lookups and edits, lazy code actions and auto-import completion, save-triggered and verified external checking | Coordinated trait-method renames and constrained associated-type choices require additional language-aware edits. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP04` | Implemented; local gates passed | Negotiated semantic tokens (`full`/`delta`/`range`), ranged inlay hints, checked call and type hierarchies, lazy CodeLens and refresh | Editor command delivery and scale measurements carry to `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
-| `LSP05` | Pending | VS Code / Zed client integration, L4 smoke suite, 100k–300k LOC synthetic benchmarks & doc graduation | — |
+| `LSP05` | Implemented; local gates passed | Installed VSIX and staged Zed smoke tests, 500/1,500-file stdio benchmarks and rotation checks, active-context cache lifetime, documentation | Interactive and diagnostic budgets exceeded. Measured bottlenecks and follow-up are in the baseline and roadmap. Full workspace, editor workflow and broader platform matrices remain pending CI. |
 
 ### LSP01 implementation evidence
 
@@ -1133,3 +1138,69 @@ object execution, and editor/platform matrices remain for CI.
   dynamic refresh were asserted on the LSP wire. All six new `.kgr` fixtures
   passed `kg fmt --check`. Structure (zero violations), workspace formatting,
   workspace Clippy with warnings denied, and `git diff --check` passed.
+
+### LSP05 implementation evidence
+
+- `PureSignatures` reuse counts successful type-surface restoration and
+  functions that replayed at least one parameter or result type. The counters
+  come from the published signature stage. A trace lookup reads the ready stage
+  without triggering signature preparation.
+- `openDiagnostics` records one open-file result's worker elapsed time through
+  conversion, keyed by its captured client version. `workspaceCheck` records
+  admission through completion or cancellation. The individual worker intervals
+  and request timings share a monotonic clock, so a hover can be distinguished
+  from one that merely occurred between progress notifications.
+- A 500-file control edited all 12 packages in order twice and checked the same
+  exact cross-file definition after each edit. The eight-entry coordinator LRU
+  dropped the Sema database for every rotated package. The first edit in each
+  package reparsed 56–98 unchanged projected files. The immediate second edit
+  in every package reused all unchanged parses. The live context now retains
+  its own database across revisions. Main cancels obsolete versions, the
+  coordinator alone mutates the database, and removal retires the session once
+  outstanding builds release it. Sema's per-session cache budgets still apply.
+  The immutable package snapshots in gopls v0.21.1 also carry forward valid
+  package inputs by lifecycle. Kagari selects by package and root, and needs
+  independent identity and input validation for overlays and Host exports.
+  [gopls snapshot update and invalidation](https://github.com/golang/tools/blob/gopls/v0.21.1/gopls/internal/cache/snapshot.go#L1382-L1438)
+- After the cache change, the same control verified 48 edits at each workspace
+  size across two cycles. Every edit missed only its edited file, recorded
+  positive callable signature reuse, and returned the identical declaration
+  location. Disk discovery still parses authored module trees independently of
+  Sema's source cache.
+  Context removal can reclaim the last database on Main when no build is
+  outstanding. Its effect on latency is outside these edit cohorts.
+- The VS Code 1.145.0 macOS arm64 host installed the packaged VSIX into an
+  isolated profile. It resolved definitions in both roots, observed an unsaved
+  edit and a disk-only change, and exercised live CodeLens counts and the peek
+  command. The host checked quote pairing in both selected themes.
+- Zed 1.31.0 (`d62d34e`) on macOS arm64 loaded the staged WASI SDK 34 grammar
+  and Rust extension component. Its own clients initialized the analyzer in
+  native PATH and explicit binary modes and opened the `.kgr` fixture. F12 sent
+  the definition request, received the expected helper URI and exact range,
+  and opened the helper in the editor. Native WASM loading and definition
+  navigation are the evidence for this smoke. Broader Zed editing/theme
+  coverage stays with the editor matrix.
+- The [100k and 300k baseline](performance-baseline.md#lsp05-stdio-at-100k-and-300k-loc-on-macos-arm64)
+  reports every requested operation. Edits met the text-ingestion budget and
+  warmed references, implementation and workspace-symbol requests met their
+  budgets. Interactive requests after edits and open-file diagnostics exceeded
+  the targets. The plan's diagnosis path is satisfied by trace phase measurements
+  and separate stack sampling: full-root discovery reads and parses untouched
+  modules before requests can use the updated context, and lazy signatures
+  assemble import visibility even when callable types replay. The roadmap owns
+  the remaining latency work. Other compiler processes were observed during
+  the measured cohorts.
+- Final local validation passed 98 analyzer binary tests and 23 process tests.
+  The separately filtered Sema database suite passed 49 tests for the reuse
+  reporting change. The binary suite's one helper-only entry is invoked by its
+  owning process test. All four local quality gates passed. The structure check
+  covered 2,420 Rust files with zero violations and eight existing exceptions.
+  The independent Zed crate passed formatting and WASM Clippy. Generated
+  grammar consistency, six editor fixture format checks, 26 VS Code Node tests,
+  34 Zed tests including the real WASM build, 19 shared classification tests and
+  the installed-artifact probes passed.
+- CI still owns `cargo test --workspace --no-fail-fast`, the full
+  editor-tooling job with a clean dependency install and syntax-example
+  inventory, and the broader editor, backend and platform matrix. Native
+  editor evidence here covers macOS arm64. Linux and Windows host acceptance
+  remains pending.

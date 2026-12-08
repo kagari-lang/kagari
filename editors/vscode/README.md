@@ -1,44 +1,66 @@
 # Kagari for VS Code
 
-Declarative syntax highlighting, comment toggling and basic bracket/quote pairing
-for `.kgr` files. Language ID: `kagari`; TextMate scope: `source.kagari`.
-There is no activation code, language server, analyzer launch or runtime dependency.
-`kagari-lang.kagari-language` names the language contribution rather than implying
-semantic language services. This extension is not published.
+The Kagari extension provides syntax highlighting, editing and language server
+features for `.kgr` files. The language ID is `kagari` and the TextMate scope is
+`source.kagari`. The extension is distributed locally as a VSIX.
 
 ## Develop and install locally
 
-Use Node 22.21.1 and the pinned tools installed from the parent `editors/` package
-(`npm ci` there). From `editors/`, run:
+Use Node 22.12 or newer and the pinned tools installed from the parent `editors/`
+package (`npm ci` there). From `editors/`, run the syntax/configuration tests and
+package the extension.
 
 ```sh
 npm --workspace kagari-language test
 npm run package:vscode
 ```
 
-The packaging command creates the ignored repository `target/editors/` directory
-and writes `target/editors/kagari-language-0.1.0.vsix`; it does not write a VSIX into
-this extension. Install that file with **Extensions: Install from VSIX...**, or:
+The packaging command bundles the client and writes
+`target/editors/kagari-language-0.1.0.vsix`. Install the file with
+**Extensions: Install from VSIX...**, or run the CLI command below.
 
 ```sh
 code --install-extension ../target/editors/kagari-language-0.1.0.vsix
 ```
 
-For an Extension Development Host, run from the repository root:
+Build the analyzer separately with `cargo build --locked --release -p kagari-analyzer`.
+The extension starts `kagari-analyzer` on the extension host's PATH over stdio
+when opening a `.kgr` file. Set **Kagari › Server: Path** to the executable if it
+is outside that PATH. The local Cargo build writes it to `target/release/`.
+Use trusted workspaces for analyzer launch and configured external checks.
+
+For an Extension Development Host, run the following from the repository root.
 
 ```sh
+node editors/scripts/package-vscode.mjs --build-only
 code --new-window --extensionDevelopmentPath=editors/vscode examples/syntax/string-interpolation.kgr
 ```
 
-The minimum engine is VS Code 1.142.0 (the installed local version, not evidence of
-GUI acceptance). In the host and installed VSIX, verify the Kagari language mode,
-comment toggling, bracket and quote pairing in code versus strings/comments, and
-the selected examples in light
-and dark themes. **Developer: Inspect Editor Tokens and Scopes** should show code
-inside `meta.embedded.expression.kagari` for identifier holes, string text around
-it, and inert braces/backslashes in raw Strings. Verify this without `kg`
-or an analyzer running. Automated tokenization is not a substitute for this GUI
-acceptance; see the parent editor tooling documentation for recorded results.
+The minimum engine is VS Code 1.142.0. See the
+[host acceptance guide](../tests/vscode-host/README.md) for the isolated installed
+VSIX test, including real definitions and quote pairing.
+
+## Language server settings
+
+| Setting | Behavior |
+| --- | --- |
+| `kagari.server.path` | Analyzer executable on the extension host. |
+| `kagari.server.debugTcpAddress` | Attach to a running loopback analyzer, for example `127.0.0.1:9257`. |
+| `kagari.server.trace` | `off`, `stderr` in the **Kagari Language Server** output, or an absolute trace file path. |
+| `kagari.lint.enabled` | Toggle open-file lint diagnostics. |
+| `kagari.inlayHints.*` | Independently toggle local binding, closure parameter and chained expression type hints. |
+| `kagari.codeLens.*` | Enable reference or implementation counts, each off by default. |
+| `kagari.checkOnSave.*` | Choose the in-process checker, a configured external command, or disabled checks. |
+
+For TCP debugging, start the analyzer with
+`kagari-analyzer --listen 127.0.0.1:9257` and set `kagari.server.debugTcpAddress`
+in VS Code. Set transport tracing on the listener process for this mode. Clear
+the address to return to stdio launch. All open workspace folders belong to one
+server session.
+
+Use **Kagari: Refresh Host Declarations** after externally exporting declarations
+or **Kagari: Check Workspace** to start a check. Selecting a CodeLens count opens
+the editor's location peek view.
 
 ## Scope and maintenance
 
@@ -81,6 +103,7 @@ repository examples directly. `tokenize.mjs` exports `async tokenize(text)` for
 shared adapter contracts: `{start, end, scopes, type}` spans use UTF-16 offsets;
 `type` is `code`, `string` or `comment`. LF separators are omitted from spans (CR is
 retained for CRLF), and no synthetic TextMate newline token escapes into the result.
-The VSIX allowlist excludes tests, dependencies and tooling.
+The VSIX includes the bundled language client and its license notices. Tests and
+build tooling stay in the source tree.
 
 Licensed under MIT OR Apache-2.0; license texts are included in the VSIX.

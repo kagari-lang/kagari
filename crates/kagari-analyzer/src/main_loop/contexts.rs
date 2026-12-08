@@ -176,8 +176,13 @@ impl MainLoop<'_> {
         self.next_context += 1;
         let version = ContextVersion(self.next_context);
         let cancel = CancellationToken::default();
-        // Cancel a superseded build before enqueuing its replacement.
-        self.contexts.remove(&key);
+        // Dropping the old slot cancels its build. The replacement for the same
+        // live context keeps the reusable database across source revisions.
+        let cache = self
+            .contexts
+            .remove(&key)
+            .map(|slot| slot.cache.clone())
+            .unwrap_or_default();
         let outcome = match source {
             Ok(source) => self
                 .coordinator
@@ -186,6 +191,7 @@ impl MainLoop<'_> {
                     version,
                     source,
                     cancel: cancel.clone(),
+                    cache: cache.clone(),
                     #[cfg(test)]
                     before_build: self.hooks.build.clone(),
                 })
@@ -201,6 +207,7 @@ impl MainLoop<'_> {
                 files,
                 outcome,
                 cancel,
+                cache,
             },
         );
     }

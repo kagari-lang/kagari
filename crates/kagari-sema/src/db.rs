@@ -45,6 +45,14 @@ pub struct SourceCacheStats {
     pub evictions: usize,
 }
 
+/// Pure signature products successfully rebound to one project's current source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SignatureReuse {
+    pub type_surfaces: bool,
+    /// Functions that reused a cached parameter or result type.
+    pub callable_contracts: usize,
+}
+
 /// Least-recently-used cache budgets for source-independent semantic products.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SemanticCacheLimits {
