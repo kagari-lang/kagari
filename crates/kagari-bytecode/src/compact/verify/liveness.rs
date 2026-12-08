@@ -28,6 +28,7 @@ pub(super) fn derive(
     budget: &mut Budget<'_>,
 ) -> Result<Box<[ParkLiveness]>, VerifyError> {
     let width = ref_count.div_ceil(64);
+    let watch_width = if watches.is_empty() { 0 } else { width };
     let mut blocks: Vec<Block> = (0..flow.block_count()).map(|_| Block::default()).collect();
     for (_, range, _) in flow.blocks() {
         budget.work(1)?;
@@ -35,12 +36,19 @@ pub(super) fn derive(
             blocks[flow.block_index(target)].back_target = true;
         }
     }
-    let mut parks = collect_parks(width, entry_pc, decoded, flow, &mut blocks, budget)?;
+    let mut parks = collect_parks(
+        [width, watch_width],
+        entry_pc,
+        decoded,
+        flow,
+        &mut blocks,
+        budget,
+    )?;
     if width == 0 {
         return Ok(parks.into_boxed_slice());
     }
 
-    let state_words = if watches.is_empty() { width } else { 2 * width };
+    let state_words = width + watch_width;
     let state_bytes = state_words * size_of::<u64>();
     let mut bytes_left = MAX_LIVE_STATE_BYTES - state_bytes;
     let mut pending = VecDeque::new();
@@ -107,7 +115,7 @@ pub(super) fn derive(
 }
 
 fn collect_parks(
-    width: usize,
+    widths: [usize; 2],
     entry_pc: usize,
     decoded: &[DecodedInstruction],
     flow: &Cfg,
@@ -122,7 +130,7 @@ fn collect_parks(
             budget.work(1)?;
             let instruction = &decoded[index];
             if instruction.start_pc == entry_pc || (index == range.start && block.back_target) {
-                push_park(&mut parks, instruction, ParkKind::Before, width, budget)?;
+                push_park(&mut parks, instruction, ParkKind::Before, widths, budget)?;
             }
             if matches!(
                 instruction.opcode,
@@ -132,7 +140,7 @@ fn collect_parks(
                     &mut parks,
                     instruction,
                     ParkKind::Continuation,
-                    width,
+                    widths,
                     budget,
                 )?;
             }
@@ -146,16 +154,17 @@ fn push_park(
     parks: &mut Vec<ParkLiveness>,
     instruction: &DecodedInstruction,
     kind: ParkKind,
-    width: usize,
+    [width, watch_width]: [usize; 2],
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
-    budget.park_bytes(size_of::<ParkLiveness>() + 2 * width * size_of::<u64>())?;
-    budget.work(2 * width)?;
+    let words = width + watch_width;
+    budget.park_bytes(size_of::<ParkLiveness>() + words * size_of::<u64>())?;
+    budget.work(words)?;
     parks.push(ParkLiveness {
         pc: instruction.start_pc as u32,
         kind,
         refs: vec![0; width].into_boxed_slice(),
-        watched: vec![0; width].into_boxed_slice(),
+        watched: vec![0; watch_width].into_boxed_slice(),
     });
     Ok(())
 }

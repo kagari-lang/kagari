@@ -21,11 +21,11 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use crate::kernel::{
     code::{NamedEntry, StagedProgram},
     vm::{
-        Argument, Fault, Limits, TypedRoot, Value, Vm,
+        Argument, Execution, Fault, FaultOrigin, Limits, RunOutcome, TypedRoot, Value, Vm,
         driver::{DriveStatus, TaskHandle},
-        parking::WatchValue,
+        parking::{ParkedChain, WatchValue},
         publication::SharedProgram,
-        scratch::Loan,
+        scratch::Scratch,
     },
 };
 
@@ -157,12 +157,7 @@ fn nested_await_releases_dead_caller_refs_and_caches_the_exact_callee_result() {
 #[test]
 fn bounded_sync_subchain_keeps_its_loop_index_and_can_finish_beside_a_spinner() {
     let cancel = CancellationToken::default();
-    let product = compile(
-        "compact-kernel-async-budget.kgr",
-        BUDGET,
-        OptLevel::Release,
-        &cancel,
-    );
+    let product = compile_budget(&cancel);
     let (loop_id, _) = function(&product, "counted");
     let (tail_id, _) = function(&product, "tail_add");
     let (_, spinner_identity) = function(&product, "spinner");
@@ -192,9 +187,7 @@ fn bounded_sync_subchain_keeps_its_loop_index_and_can_finish_beside_a_spinner() 
     // Switch, A -> B, B -> C, and the first taken ForLoop edge.
     assert_eq!(vm.drive_bounded(4).unwrap(), DriveStatus::Runnable);
     assert!(finite.outcome().is_none());
-    // Take the recently returned Scratch out of TLS so restoration cannot rely
-    // on the prior grant's reserved bank capacity.
-    let _original_scratch = Loan::take(limits.bytes, [0, 0]);
+
     let endless = vm.start_task(&endless_future).unwrap();
     drop(endless_future);
     let mut turns = 0;
@@ -230,14 +223,52 @@ fn bounded_sync_subchain_keeps_its_loop_index_and_can_finish_beside_a_spinner() 
 }
 
 #[test]
+fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
+    let cancel = CancellationToken::default();
+    let product = compile_budget(&cancel);
+    let (image, [wide]) = link(product, ["wide_caller"], &cancel);
+    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let entry = vm.active.resolve_named(&wide).unwrap();
+    let mut original = Scratch::default();
+    let mut fresh = Scratch::default();
+    let mut execution = Execution {
+        image: &vm.active,
+        scratch: &mut original,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &cancel,
+        host: None,
+        before_instruction: None,
+    };
+    execution.enter(entry, &[Argument::Scalar(10)]).unwrap();
+    let mut origin = FaultOrigin::Instruction;
+    assert!(matches!(
+        execution.drive_loop(&mut origin, &mut Some(1)),
+        Ok(RunOutcome::Yielded)
+    ));
+    let &[caller, callee] = execution.scratch.frames.as_slice() else {
+        panic!("expected to park at the narrow callee's entry");
+    };
+    let caller_end = caller.bank_ends(execution.body(caller)).unwrap()[1];
+    let top_end = callee.bank_ends(execution.body(callee)).unwrap()[1];
+    assert!(caller_end > top_end);
+
+    let saved = ParkedChain::capture(&mut execution, None).unwrap();
+    execution.scratch.clear();
+    execution.scratch = &mut fresh;
+    saved.restore(&mut execution).unwrap();
+    assert!(execution.scratch.scalars.capacity() >= caller_end);
+    assert!(matches!(
+        execution.drive_loop(&mut origin, &mut None),
+        Ok(RunOutcome::Complete(Value::Scalar(46)))
+    ));
+}
+
+#[test]
 fn static_initializer_finishes_without_yielding_when_it_exhausts_the_budget() {
     let cancel = CancellationToken::default();
-    let product = compile(
-        "compact-kernel-async-budget.kgr",
-        BUDGET,
-        OptLevel::Release,
-        &cancel,
-    );
+    let product = compile_budget(&cancel);
     let (image, [factory]) = link(product, ["read_total"], &cancel);
     let mut vm = Vm::dedicated(image.image, Limits::default());
     let [first, second] = [(), ()].map(|()| {
@@ -482,6 +513,15 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
         &RELOAD[source.span.start as usize..source.span.end as usize],
         "selected + 2147483513"
     );
+}
+
+pub(in crate::kernel::vm) fn compile_budget(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    compile(
+        "compact-kernel-async-budget.kgr",
+        BUDGET,
+        OptLevel::Release,
+        cancel,
+    )
 }
 
 fn pending_vm<const N: usize>(

@@ -10,7 +10,7 @@ use crate::compact::{
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
-    declarations::callable::CallableImplementation,
+    declarations::{TypeDefKind, callable::CallableImplementation, host::HostTypeOwnership},
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract},
     ids::FunctionRef,
     native_import::NativeImport,
@@ -273,11 +273,11 @@ pub(super) fn validate_references(
             }
         }
     }
-    let mut natives = NativePlacements::new();
+    let mut checks = PreservedCallChecks::default();
     for (module, record) in graph.program.modules.iter().enumerate() {
         for import in &record.native_imports {
             budget.visit().map_err(update_error)?;
-            natives.insert((module, import));
+            checks.natives.insert((module, import));
         }
     }
 
@@ -301,7 +301,7 @@ pub(super) fn validate_references(
             graph,
             owner,
             &source.calls,
-            &natives,
+            &mut checks,
             &inventory.body_keys,
             (
                 DemandOrigin::Source(&source.declaration),
@@ -317,7 +317,7 @@ pub(super) fn validate_references(
             graph,
             owner,
             &body.requirement.calls,
-            &natives,
+            &mut checks,
             &inventory.body_keys,
             (
                 DemandOrigin::Body(&body.requirement.origin),
@@ -330,7 +330,50 @@ pub(super) fn validate_references(
     graph.references(&evidence.targets, root, cancel)
 }
 
-type NativePlacements<'a> = HashSet<(usize, &'a NativeImport)>;
+#[derive(Default)]
+struct PreservedCallChecks<'a> {
+    natives: HashSet<(usize, &'a NativeImport)>,
+    historical_reentry: HashSet<usize>,
+}
+
+impl PreservedCallChecks<'_> {
+    fn historical_reentry(
+        &mut self,
+        graph: &Graph<'_>,
+        owner: usize,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        // Check each importer at most once. Success makes the preserved demand
+        // plausible; it neither authenticates dead code nor authorizes any instruction.
+        if !self.historical_reentry.insert(owner) {
+            return Ok(());
+        }
+        let Err(display_error) = display_member(graph, owner) else {
+            return Ok(());
+        };
+        // Catalog verification has already matched these schemas to their reachable owners.
+        let importer = &graph.program.modules[owner];
+        for schema in &importer.external_types {
+            budget.visit().map_err(update_error)?;
+            if !matches!(schema.definition.kind,
+                TypeDefKind::Host(policy) if policy.ownership == HostTypeOwnership::HostRoot)
+            {
+                continue;
+            }
+            for field in &schema.definition.fields {
+                budget.visit().map_err(update_error)?;
+                if field.host_policy.is_some_and(|policy| policy.readable)
+                    && field
+                        .visibility
+                        .allows(schema.declaration.module(), &importer.identity)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        Err(display_error)
+    }
+}
 
 enum DemandOrigin<'a> {
     Source(&'a DefinitionId),
@@ -358,7 +401,7 @@ fn validate_preserved_calls(
     graph: &Graph<'_>,
     owner: usize,
     calls: &[CallRequirement],
-    natives: &NativePlacements<'_>,
+    checks: &mut PreservedCallChecks<'_>,
     bodies: &HashSet<&ConcreteFunctionIdentity>,
     (origin, has_native_reentry): (DemandOrigin<'_>, bool),
     budget: &mut Budget<'_>,
@@ -386,7 +429,7 @@ fn validate_preserved_calls(
             CallRequirement::Native(required) => {
                 require(
                     required.importer == graph.program.modules[owner].identity
-                        && natives.contains(&(owner, &required.import)),
+                        && checks.natives.contains(&(owner, &required.import)),
                     "preserved native import differs from its owner's import",
                 )?;
             }
@@ -394,10 +437,8 @@ fn validate_preserved_calls(
             CallRequirement::Layout(_) | CallRequirement::Unknown(UnknownReason::FunctionValue) => {
             }
             CallRequirement::Unknown(UnknownReason::NativeReentry) => {
-                // A pre-optimization DisplayString may have been removed. This
-                // conservative demand grants no authority to any instruction.
                 if !has_native_reentry {
-                    display_member(graph, owner)?;
+                    checks.historical_reentry(graph, owner, budget)?;
                 }
             }
             CallRequirement::RetainedBody(target) => {

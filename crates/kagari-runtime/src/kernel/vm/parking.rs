@@ -97,8 +97,8 @@ impl ParkedChain {
         }
         // Program edges are checked together so the retention walk can share
         // visitation across frames and aliases. Watch-only edges are optional.
-        if !edges.is_empty() && !execution.check_parkable(&edges, false)? {
-            return Err(Fault::InvalidEntry);
+        if !edges.is_empty() {
+            execution.check_parkable(&edges, false)?;
         }
         if awaited.is_some() {
             edges.pop();
@@ -248,6 +248,7 @@ impl ParkedFrame {
         let body = execution.body(frame);
         let mask = body.park(frame.pc, kind).expect("verified park savepoint");
         let base = frame.ref_base as usize;
+        let watch_mask = mask.watch_mask();
         let mut refs = Vec::new();
         for (offset, &slot) in execution.scratch.refs[base..base + body.total_refs]
             .iter()
@@ -257,7 +258,7 @@ impl ParkedFrame {
                 continue;
             }
             let program_live = bit(mask.ref_mask(), offset);
-            if program_live || bit(mask.watch_mask(), offset) {
+            if program_live || (!watch_mask.is_empty() && bit(watch_mask, offset)) {
                 reserve(&mut refs, 1)?;
                 refs.push(ParkedRef {
                     index: base + offset,

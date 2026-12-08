@@ -3,18 +3,21 @@
 
 use std::{
     collections::HashMap,
-    rc::{Rc, Weak},
-    sync::{Arc, Mutex},
-    task::Waker,
+    sync::{Arc, Mutex, Weak},
+    task::{Wake, Waker},
 };
 
 use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
+#[cfg(test)]
+use kagari_bytecode::compact::word::Opcode;
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 use kagari_types::{
     language::binding::future_declaration,
     ty::{Ty, TyKind},
 };
 
+#[cfg(test)]
+use super::{CallFrame, InstructionObserver, scratch::Scratch};
 use super::{
     Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, RunOutcome, TypedRoot,
     Value, Vm,
@@ -44,7 +47,7 @@ pub(in crate::kernel) enum DriveStatus {
 #[derive(Default)]
 pub(super) struct TaskRuntime {
     ready: ReadyQueue,
-    scope_authority: Rc<()>,
+    scope_authority: Arc<()>,
     tasks: HashMap<TaskId, Task>,
 
     selected: Option<TaskId>,
@@ -59,8 +62,8 @@ struct Task {
     scope: Option<ScopeMembership>,
 }
 
-/// Actor-local owner. Dropping it schedules cancellation without borrowing the
-/// VM; explicit close also releases its active tasks before returning.
+/// Dropping this scope can request cancellation from any thread. Only its
+/// owning actor can explicitly close it and synchronously release active tasks.
 pub(in crate::kernel) struct TaskScope {
     actor: Weak<()>,
     closed: CancellationToken,
@@ -75,6 +78,20 @@ impl Drop for TaskScope {
 struct ScopeMembership {
     closed: CancellationToken,
     _wake: CancellationSubscription,
+}
+
+struct ScopeCancel(Weak<TaskControl>);
+
+impl Wake for ScopeCancel {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if let Some(control) = self.0.upgrade() {
+            TaskHandle(control).cancel();
+        }
+    }
 }
 
 struct ColdFuture {
@@ -223,7 +240,11 @@ impl TaskRuntime {
         let cancel_wake = handle.0.token.subscribe(Waker::from(ticket.clone()));
         let scope = scope.map(|scope| ScopeMembership {
             closed: scope.closed.clone(),
-            _wake: scope.closed.subscribe(Waker::from(ticket.clone())),
+            _wake: scope
+                .closed
+                .subscribe(Waker::from(Arc::new(ScopeCancel(Arc::downgrade(
+                    &handle.0,
+                ))))),
         });
 
         self.tasks.insert(
@@ -242,13 +263,13 @@ impl TaskRuntime {
 
     fn open_scope(&self) -> TaskScope {
         TaskScope {
-            actor: Rc::downgrade(&self.scope_authority),
+            actor: Arc::downgrade(&self.scope_authority),
             closed: CancellationToken::default(),
         }
     }
 
     fn validate_scope(&self, scope: &TaskScope) -> Result<(), Fault> {
-        if !scope.actor.ptr_eq(&Rc::downgrade(&self.scope_authority)) {
+        if !scope.actor.ptr_eq(&Arc::downgrade(&self.scope_authority)) {
             return Err(Fault::InvalidEntry);
         }
         Ok(())
@@ -435,7 +456,12 @@ impl Vm {
 
             let grant = budget.min(MAX_TRANSFERS_PER_SLICE);
             let mut transfers = Some(grant);
-            match task.run(self, &mut transfers) {
+            match task.run(
+                self,
+                &mut transfers,
+                #[cfg(test)]
+                None::<&mut InstructionObserver<'_>>,
+            ) {
                 SliceOutcome::Parked(phase) => {
                     let runnable = matches!(phase, Phase::Runnable(_));
                     let ticket = task.ticket.clone();
@@ -456,7 +482,12 @@ impl Vm {
 }
 
 impl Task {
-    fn run(&mut self, vm: &mut Vm, budget: &mut Option<usize>) -> SliceOutcome {
+    fn run(
+        &mut self,
+        vm: &mut Vm,
+        budget: &mut Option<usize>,
+        #[cfg(test)] mut observe: Option<impl FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode)>,
+    ) -> SliceOutcome {
         let mut dispatch = Dispatch {
             phase: self.phase.take(),
             heap: &mut vm.heap,
@@ -465,7 +496,7 @@ impl Task {
             .phase
             .as_ref()
             .expect("task dispatched once per slice");
-        if let Err(fault) = self.check_cancelled() {
+        if let Err(fault) = self.handle.check() {
             return SliceOutcome::Terminal(Err(ExecutionError {
                 fault,
                 location: phase.location(),
@@ -485,7 +516,9 @@ impl Task {
             limits: vm.limits,
             cancel: &self.handle.0.token,
             #[cfg(test)]
-            before_instruction: None,
+            before_instruction: observe
+                .as_mut()
+                .map(|observe| observe as &mut InstructionObserver<'_>),
         };
         let mut origin = FaultOrigin::Instruction;
         if let Err(fault) = self.resume(&mut execution, phase) {
@@ -530,11 +563,11 @@ impl Task {
             Phase::Cold(future) => execution.enter_future(future.slot),
             Phase::Runnable(chain) => {
                 chain.restore(execution)?;
-                self.check_cancelled()
+                self.handle.check()
             }
             Phase::Waiting { chain, wait } => {
                 chain.restore(execution)?;
-                self.check_cancelled()?;
+                self.handle.check()?;
                 // Do not re-run Await. Publication before the wake (or an
                 // already-ready registration) makes the cached result readable.
                 execution.resume_await(&wait.pending)
@@ -564,23 +597,11 @@ impl Task {
         })
     }
 
-    fn check_cancelled(&self) -> Result<(), Fault> {
-        self.handle.check()?;
-        if let Some(scope) = &self.scope {
-            scope.closed.check().map_err(|_| Fault::Cancelled)?;
-        }
-        Ok(())
-    }
-
     fn finish(&mut self, heap: &mut GcHeap, outcome: TaskOutcome) {
         if let Some(phase) = self.phase.take() {
             phase.retire_queued(heap);
         }
         self.ticket.retire();
-        let outcome = outcome.and_then(|value| {
-            self.check_cancelled()?;
-            Ok(value)
-        });
         self.handle.publish(outcome);
     }
 }
@@ -668,395 +689,4 @@ fn future_output(ty: &Ty) -> Option<&Ty> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use kagari_base::cancellation::CancellationToken;
-    use kagari_bytecode::{
-        compact::{
-            program::{DebugLocal, SlotBank, SlotType, TypedConstant},
-            word::{Opcode, Operands},
-        },
-        instruction::ConstantOperand,
-    };
-    use kagari_types::{
-        language::binding::future_declaration,
-        scalar::BuiltinType,
-        ty::{NominalTy, Ty},
-    };
-
-    use crate::kernel::{
-        code::{
-            StagedProgram,
-            tests::{add_body, calling_product, emit, empty_product, i32_constant, verify},
-        },
-        heap::GcHeap,
-        vm::{
-            Execution, Fault, FaultOrigin, Limits, RunOutcome, TypedRoot, Value, Vm,
-            parking::{ParkedChain, WatchValue},
-            scratch::Scratch,
-        },
-    };
-
-    use super::{
-        ColdFuture, DriveStatus, MAX_ACTIVE_TASKS, Phase, ReadyQueue, TaskHandle, TaskOrigin,
-        TaskRuntime,
-    };
-
-    fn cold_key(heap: &mut GcHeap) -> ColdFuture {
-        let slot = heap.alloc_leaf(0, &[]).unwrap();
-        // SAFETY: the fresh key belongs to this heap and cannot yet be collected.
-        let root = unsafe { heap.root(slot) }.unwrap();
-        // These tests exercise the scheduler only, not script Future ingress.
-        ColdFuture { slot, _root: root }
-    }
-
-    fn test_origin() -> TaskOrigin {
-        let mut product = empty_product("test-task-origin");
-        let body = add_body(&mut product, "task", Ty::builtin(BuiltinType::Unit));
-        TaskOrigin {
-            image_id: 0,
-            epoch: 0,
-            callable: Arc::new(product.functions.swap_remove(body).identity),
-        }
-    }
-
-    fn reservation_vm() -> Vm {
-        let cancel = CancellationToken::default();
-        let staged =
-            StagedProgram::link(verify(calling_product(i32_constant(0), false)), &cancel).unwrap();
-        Vm::dedicated(staged.image, Limits::default())
-    }
-
-    fn reservation_future(vm: &mut Vm) -> TypedRoot {
-        // These witnesses exercise admission and cancellation before dispatch;
-        // use a verified Unit body with no captures to supply the heap entry.
-        let body = vm.active.body_index(vm.active.entry().unwrap()).unwrap();
-        let ty = Ty::native_object(NominalTy {
-            declaration: future_declaration(),
-            arguments: vec![Ty::builtin(BuiltinType::Unit)],
-            associated_types: Default::default(),
-        });
-        // SAFETY: the exact body takes neither ref nor scalar captures, and
-        // neither allocation nor root registration can collect here.
-        let root = unsafe {
-            let slot = vm
-                .heap
-                .alloc_script_future(vm.active.code.clone(), body, &[], &[])
-                .unwrap();
-            vm.heap.root(slot).unwrap()
-        };
-        TypedRoot { ty, root }
-    }
-
-    #[test]
-    fn a_one_unit_drive_banks_the_switch_without_starving_the_selected_task() {
-        let mut runtime = TaskRuntime::default();
-        let first = runtime.ready.admit(1).unwrap();
-        let second = runtime.ready.admit(2).unwrap();
-        let mut budget = 1;
-        assert_eq!(runtime.select(&mut budget), None);
-        assert_eq!(budget, 0);
-        assert_eq!(runtime.status(), DriveStatus::Runnable);
-
-        budget = 1;
-        assert_eq!(runtime.select(&mut budget), Some(1));
-        assert_eq!(budget, 1);
-        first.park(true);
-        budget = 2;
-        assert_eq!(runtime.select(&mut budget), Some(2));
-        assert_eq!(budget, 1);
-        second.retire();
-    }
-
-    #[test]
-    fn closing_scope_clears_selected_and_queued_work_but_keeps_siblings_and_cached_aliases() {
-        let cancel = CancellationToken::default();
-        let staged = StagedProgram::link(verify(empty_product("scope-close")), &cancel).unwrap();
-        let mut vm = Vm::dedicated(staged.image, Limits::default());
-        let owner = vm.open_task_scope();
-        let sibling = vm.open_task_scope();
-        let runtime = vm.tasks.as_mut().unwrap();
-        let heap = &mut vm.heap;
-        let origin = test_origin();
-        let completed = runtime
-            .admit(cold_key(heap), origin.clone(), Some(&owner))
-            .unwrap();
-        let completed_id = runtime.ready.pop().unwrap();
-        let mut retired = runtime.tasks.remove(&completed_id).unwrap();
-        retired.finish(heap, Ok(Value::Scalar(17)));
-        let alias = completed.clone();
-        let original = completed.outcome().unwrap();
-        drop(completed);
-
-        let selected = runtime
-            .admit(cold_key(heap), origin.clone(), Some(&owner))
-            .unwrap();
-        let survivor = runtime
-            .admit(cold_key(heap), origin.clone(), Some(&sibling))
-            .unwrap();
-        let queued = runtime.admit(cold_key(heap), origin, Some(&owner)).unwrap();
-        assert!(runtime.select(&mut 1).is_none());
-        assert!(runtime.selected.is_some());
-        let mut foreign = TaskRuntime::default();
-        assert!(matches!(
-            foreign.close_scope(&owner, heap),
-            Err(Fault::InvalidEntry)
-        ));
-        assert!(selected.outcome().is_none());
-
-        vm.close_task_scope(&owner).unwrap();
-        let runtime = vm.tasks.as_mut().unwrap();
-        assert!(runtime.selected.is_none());
-        assert_eq!(runtime.tasks.len(), 1);
-        for task in [selected, queued] {
-            assert!(
-                matches!(task.outcome().unwrap().as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
-            );
-        }
-        assert!(survivor.outcome().is_none());
-        assert!(Arc::ptr_eq(&alias.outcome().unwrap(), &original));
-        vm.close_task_scope(&owner).unwrap();
-        let (pending, _completion) = vm.pending_future(Ty::builtin(BuiltinType::Unit)).unwrap();
-        assert!(matches!(
-            vm.start_scoped_task(&owner, &pending),
-            Err(Fault::Cancelled)
-        ));
-        let runtime = vm.tasks.as_mut().unwrap();
-        assert_eq!(runtime.status(), DriveStatus::Runnable);
-        let id = runtime.ready.pop().unwrap();
-        runtime.tasks[&id].ticket.park(false);
-        assert_eq!(runtime.status(), DriveStatus::Waiting);
-        drop(sibling);
-        assert_eq!(runtime.ready.pop(), Some(id));
-        assert!(matches!(
-            runtime.tasks[&id].check_cancelled(),
-            Err(Fault::Cancelled)
-        ));
-        assert!(
-            runtime.ready.pop().is_none(),
-            "closed tasks left stale tickets"
-        );
-    }
-
-    #[test]
-    fn active_task_cap_leaves_rejected_future_cold_and_scope_close_releases_capacity() {
-        let mut vm = reservation_vm();
-        let owner = vm.open_task_scope();
-        let owned = reservation_future(&mut vm);
-        let owned_slot = vm.heap.root_slot(owned.root()).unwrap();
-        vm.start_scoped_task(&owner, &owned).unwrap();
-        for _ in 1..MAX_ACTIVE_TASKS {
-            let future = reservation_future(&mut vm);
-            vm.start_task(&future).unwrap();
-        }
-        let retry = reservation_future(&mut vm);
-        assert!(matches!(
-            vm.start_task(&retry),
-            Err(Fault::AllocationFailure)
-        ));
-        let retry_slot = vm.heap.root_slot(retry.root()).unwrap();
-        // SAFETY: both slots have live same-heap roots throughout the check.
-        unsafe {
-            assert!(vm.heap.script_future(retry_slot).is_some());
-            assert!(vm.heap.queued_script_future(owned_slot).is_some());
-        }
-        vm.close_task_scope(&owner).unwrap();
-        vm.start_task(&retry).unwrap();
-        // SAFETY: the alias still owns the Future object, but not its metadata.
-        unsafe {
-            assert!(vm.heap.script_future(owned_slot).is_none());
-            assert!(vm.heap.queued_script_future(owned_slot).is_none());
-        }
-    }
-
-    #[test]
-    fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
-        let mut vm = reservation_vm();
-        let future = reservation_future(&mut vm);
-        let slot = vm.heap.root_slot(future.root()).unwrap();
-        // SAFETY: the Future is live through the typed root.
-        let (lease, body) = unsafe { vm.heap.script_future(slot) }.unwrap();
-        let owners = Arc::strong_count(&lease);
-        let task = vm.start_task(&future).unwrap();
-        assert_eq!(Arc::strong_count(&lease), owners);
-        assert_eq!(task.admission_origin().image_id, lease.image_id());
-        assert_eq!(task.admission_origin().epoch, lease.epoch());
-        assert_eq!(
-            task.admission_origin().callable,
-            lease.body(body).unwrap().identity
-        );
-        assert!(matches!(vm.start_task(&future), Err(Fault::InvalidEntry)));
-        task.cancel();
-        assert_eq!(vm.drive_bounded(2).unwrap(), DriveStatus::Idle);
-        assert!(
-            matches!(task.outcome().unwrap().as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
-        );
-        // SAFETY: the retained alias is live but must not be claimable again.
-        unsafe {
-            assert!(vm.heap.script_future(slot).is_none());
-            assert!(vm.heap.queued_script_future(slot).is_none());
-        }
-        assert_eq!(
-            task.admission_origin().callable,
-            lease.body(body).unwrap().identity
-        );
-        assert_eq!(Arc::strong_count(&lease), owners - 1);
-    }
-
-    #[test]
-    fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
-        let cancel = CancellationToken::default();
-        let mut product = empty_product("parked-watch");
-        let entry = add_body(&mut product, "main", Ty::builtin(BuiltinType::Unit));
-        let body = &mut product.functions[entry];
-        product.exports.entry = Some(body.identity.declaration.clone());
-        product.modules[0].constants.push(TypedConstant {
-            ty: BuiltinType::String,
-            value: ConstantOperand::Str("saved".into()),
-        });
-        body.scalars
-            .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
-        body.refs
-            .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
-        emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 37 });
-        emit(
-            body,
-            Opcode::LoadStringWide,
-            Operands::Index { reg: 0, index: 0 },
-        );
-        let head = body.words.len() as u32;
-        emit(body, Opcode::Poll, Operands::None);
-        let back = body.words.len() as u32;
-        emit(
-            body,
-            Opcode::JumpBack,
-            Operands::Jump {
-                offset: i64::from(head) - i64::from(back),
-            },
-        );
-        let end = body.words.len() as u32;
-        body.debug.locals.extend([
-            DebugLocal {
-                name: "count".into(),
-                bank: SlotBank::Scalar,
-                slot: 0,
-                pcs: head..end,
-            },
-            DebugLocal {
-                name: "text".into(),
-                bank: SlotBank::Ref,
-                slot: 0,
-                pcs: head..end,
-            },
-            DebugLocal {
-                name: "not_here".into(),
-                bank: SlotBank::Scalar,
-                slot: 0,
-                pcs: back..end,
-            },
-        ]);
-        let staged = StagedProgram::link(verify(product), &cancel).unwrap();
-        let mut vm = Vm::dedicated(staged.image, Limits::default());
-        let entry = vm.active.entry().unwrap();
-        let owner = vm.open_task_scope();
-        let mut scratch = Scratch::default();
-        let mut execution = Execution {
-            image: &vm.active,
-            scratch: &mut scratch,
-            heap: &mut vm.heap,
-            statics: &mut vm.statics,
-            limits: vm.limits,
-            cancel: &cancel,
-            host: None,
-            before_instruction: None,
-        };
-        execution.enter(entry, &[]).unwrap();
-        assert!(matches!(
-            execution.drive_loop(&mut FaultOrigin::Instruction, &mut Some(1)),
-            Ok(RunOutcome::Yielded)
-        ));
-        let chain = ParkedChain::capture(&mut execution, None).unwrap();
-        drop(execution);
-
-        let runtime = vm.tasks.as_mut().unwrap();
-        let task = runtime
-            .admit(cold_key(&mut vm.heap), test_origin(), Some(&owner))
-            .unwrap();
-        let id = runtime.ready.pop().unwrap();
-        let slot = runtime.tasks.get_mut(&id).unwrap();
-
-        slot.phase = Some(Phase::Runnable(chain));
-        slot.ticket.park(true);
-        assert!(matches!(
-            vm.watch_parked(&task, 0, "count").unwrap(),
-            WatchValue::Scalar(37)
-        ));
-        assert!(matches!(
-            vm.watch_parked(&task, 0, "not_here").unwrap(),
-            WatchValue::Unavailable
-        ));
-        assert!(matches!(
-            vm.watch_parked(&task, 1, "text").unwrap(),
-            WatchValue::Unavailable
-        ));
-        let WatchValue::Ref(root) = vm.watch_parked(&task, 0, "text").unwrap() else {
-            panic!("watch-only ref was not retained")
-        };
-        vm.close_task_scope(&owner).unwrap();
-        assert!(matches!(
-            vm.watch_parked(&task, 0, "text").unwrap(),
-            WatchValue::Unavailable
-        ));
-        let saved = vm.heap.root_slot(&root).unwrap();
-        // SAFETY: the independently acquired root keeps the literal readable.
-        assert_eq!(unsafe { vm.heap.string(saved) }, Ok("saved"));
-    }
-
-    #[test]
-    fn terminal_result_root_survives_collection_only_through_cached_aliases() {
-        let mut heap = GcHeap::new();
-        let slot = heap.alloc_leaf(0, &[37]).unwrap();
-        // SAFETY: the slot is freshly allocated in this heap.
-        let root = unsafe { heap.root(slot) }.unwrap();
-        let task = TaskHandle::new(test_origin());
-        let ready = ReadyQueue::default();
-        let waiter = ready.admit(1).unwrap();
-        assert_eq!(ready.pop(), Some(1));
-        let _registration = task.wait().register(&waiter).unwrap();
-        waiter.park(false);
-        let alias = task.clone();
-        task.publish(Ok(Value::Ref(TypedRoot {
-            ty: Ty::builtin(BuiltinType::I32),
-            root,
-        })));
-        assert_eq!(ready.pop(), Some(1));
-        waiter.retire();
-        let shared = alias.outcome().unwrap();
-        assert!(Arc::ptr_eq(&shared, &task.outcome().unwrap()));
-        drop(task);
-        drop(alias);
-        // SAFETY: there are no directly running VM edges and the cache is rooted.
-        unsafe { heap.collect(&[]) }.unwrap();
-        let Ok(Value::Ref(result)) = shared.as_ref() else {
-            panic!("expected rooted result")
-        };
-        assert_eq!(heap.root_slot(result.root()), Ok(slot));
-        // SAFETY: the result's root keeps this object readable.
-        assert_eq!(unsafe { heap.scalars(slot) }, Ok(&[37][..]));
-        drop(shared);
-        // SAFETY: this key is live through the weak callback, which never saves it.
-        unsafe { heap.collect_with_weak(&[], |marked| assert!(!marked.is_marked(slot))) }.unwrap();
-    }
-
-    #[test]
-    fn cancel_before_terminal_publication_disposes_success() {
-        let task = TaskHandle::new(test_origin());
-        let alias = task.clone();
-        task.cancel();
-        task.publish(Ok(Value::Scalar(1)));
-        assert!(
-            matches!(alias.outcome().unwrap().as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
-        );
-    }
-}
+mod tests;

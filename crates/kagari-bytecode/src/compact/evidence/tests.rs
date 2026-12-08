@@ -913,6 +913,66 @@ fn catalog_resolves_host_field_against_the_reachable_owner_schema() {
 }
 
 #[test]
+fn preserved_native_reentry_requires_a_field_both_visible_and_readable() {
+    let cancel = CancellationToken::default();
+    let mut program = program();
+    program.modules.push(module("native"));
+    program.modules[0].dependencies.push(ModuleRef::new(1));
+    add_body(&mut program, 0, "empty", BuiltinType::Unit);
+    emit(
+        &mut program.functions[0],
+        Opcode::ReturnUnit,
+        Operands::None,
+    );
+
+    let declaration = DefinitionId::root(program.modules[1].identity.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let definition = TypeDef {
+        name: "Player".into(),
+        kind: TypeDefKind::Host(HostTypePolicy {
+            ownership: HostTypeOwnership::HostRoot,
+            reflection: HostReflectionPolicy::Hidden,
+        }),
+        generic_params: Vec::new(),
+        bounds: Vec::new(),
+        variants: Vec::new(),
+        fields: [
+            ("private", Visibility::Private, true),
+            ("unreadable", Visibility::Public, false),
+        ]
+        .map(|(name, visibility, readable)| FieldDef {
+            host_policy: Some(HostFieldPolicy { readable }),
+            visibility,
+            name: name.into(),
+            ty: Ty::builtin(BuiltinType::I32),
+            mutable: false,
+        })
+        .into(),
+    };
+    program.modules[1]
+        .contract
+        .public_items
+        .push(PublicItem::Type(definition.clone()));
+    program.modules[0].external_types.push(TypeDeclaration {
+        declaration,
+        definition,
+    });
+    project_evidence(&mut program, &cancel).unwrap();
+    VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+
+    program.update_evidence.bodies[0]
+        .requirement
+        .calls
+        .push(CallRequirement::Unknown(UnknownReason::NativeReentry));
+    assert_eq!(
+        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("missing checked String Display authority")
+    );
+}
+
+#[test]
 fn static_recipe_is_required_by_the_supplier_not_by_the_certificate() {
     let cancel = CancellationToken::default();
     let mut program = program();

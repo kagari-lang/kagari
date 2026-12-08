@@ -28,7 +28,7 @@ use std::collections::{HashMap, hash_map::Entry};
 pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
     pub owner: usize,
-    pub park_liveness: Option<Box<[ParkLiveness]>>,
+    pub park_liveness: Box<[ParkLiveness]>,
     pub self_tail_calls: Box<[SelfTailCall]>,
 }
 
@@ -105,7 +105,7 @@ pub(super) fn verify_function<'a>(
     Ok(VerifiedBody {
         decoded,
         owner,
-        park_liveness: Some(park_liveness),
+        park_liveness,
         self_tail_calls,
     })
 }

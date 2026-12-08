@@ -65,7 +65,7 @@ fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
             encode(Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 })
                 .unwrap()
                 .as_words()[0];
-        let parks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+        let parks = check_body(&program, 0).unwrap().park_liveness;
         assert_eq!(
             parks
                 .iter()
@@ -130,7 +130,7 @@ fn sync_call_continuation_excludes_transferred_input_and_overwritten_result() {
     })
     .collect();
 
-    let caller = check_body(&program, 0).unwrap().park_liveness.unwrap();
+    let caller = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!(caller.len(), 2);
     assert_eq!((caller[0].pc, caller[0].kind), (0, ParkKind::Before));
     assert_eq!(caller[0].ref_mask(), &[0b00101]);
@@ -142,9 +142,9 @@ fn sync_call_continuation_excludes_transferred_input_and_overwritten_result() {
     assert_eq!(caller[1].ref_mask(), &[0b00100]);
     assert_eq!(caller[1].watch_mask(), &[0b10010]);
 
-    let callee = check_body(&program, 1).unwrap().park_liveness.unwrap();
+    let callee = check_body(&program, 1).unwrap().park_liveness;
     assert_eq!(callee.len(), 1);
     assert_eq!((callee[0].pc, callee[0].kind), (0, ParkKind::Before));
     assert_eq!(callee[0].ref_mask(), &[1]);
-    assert_eq!(callee[0].watch_mask(), &[0]);
+    assert!(callee[0].watch_mask().is_empty());
 }

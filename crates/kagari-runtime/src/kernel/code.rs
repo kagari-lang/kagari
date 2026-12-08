@@ -485,7 +485,7 @@ impl StagedProgram {
                     wire: FunctionRef::new(i),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
-                    parks: parks.expect("verified body has park liveness"),
+                    parks,
                     tail_calls: &self_tail_calls[i],
                 },
                 BodyLink {

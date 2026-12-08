@@ -113,9 +113,12 @@ their named checkpoint — never retained as permanent compatibility layers:
    Do not introduce unauthorized `pub use` re-exports
    (`scripts/structure-exceptions.toml`), `foo/mod.rs`, or production glob
    imports.
-2. **Zero `RefCell` / `Rc` / `Cell` inside `kagari-runtime::kernel`:** All
+2. **Zero `RefCell` / `Rc` inside `kagari-runtime::kernel`:** All
    internal runtime state uses plain Rust `&mut` split borrows across
-   `Runtime { heap, vm, code, hosts, tasks, debug }`.
+   `Runtime { heap, vm, code, hosts, tasks, debug }` (narrow, non-reentrant
+   `std::cell::Cell` is permitted only for the thread-local `Scratch` pool in
+   `vm/scratch.rs` and the copy-only `BorrowState` counter in `host/store.rs`,
+   with zero `RefCell` dynamic borrow panics and zero `Rc`).
 3. **Never trust serialized `park_liveness` or unverified slots from `.kbc`:**
    `.kbc` v2 does NOT serialize `park_liveness`. The independent verifier runs
    linear structural/type/boundary checks plus budgeted definite-assignment
@@ -1899,9 +1902,10 @@ runtime continues compiling and serving public loaders/async/Host until
       `Call`/`Return` under active observer or post-reload target change, while
       reference-bearing tail calls remain on ordinary `Call`/`Return`).
 - **Structural & Dedicated New-Kernel Benchmarks (No Legacy Numbers):**
-  - Structural check confirming **zero** `RefCell`/`Rc`/`Cell` in
-    `crates/kagari-runtime/src/kernel/`, plus release assembly spot-check on
-    `run_loop` (`AddI32`, `GetField`, `ArrayGet`, `CallDirect`).
+  - Structural check confirming **zero** `RefCell`/`Rc` and only the documented
+    `Cell` exceptions in `crates/kagari-runtime/src/kernel/`, plus a release
+    assembly spot-check on `run_loop` (`AddI32`, `GetField`, `ArrayGet`,
+    `CallDirect`).
   - Dedicated **new-kernel-only micro-benchmarks** executing strictly on
     `kernel/` with zero legacy interpreter fallback (do **not** report legacy
     `scripts/benchmark_lua.py` or `scripts/benchmark_gc.py` numbers as `RE01`
@@ -2127,6 +2131,39 @@ no paired throughput result is claimed for RE02. The public SDK, CLI, and
 legacy runtime routes are unchanged; RE03 owns the cutover and missing public
 async and Native surfaces.
 
+### Post-RE02 remediation
+
+- Treat a checked Host schema with a visible, readable field as context for
+  a preserved `Unknown(NativeReentry)` demand after DCE. Check this once per
+  importer under the evidence budget. It authorizes no executable operand and
+  does not preserve dead Host field descriptors. The Release wire round-trip
+  and the negative visibility/readability witnesses cover this distinction.
+- Dropping a private `TaskScope` may request cancellation off-thread. A weak
+  subscription forwards to each task token; the task publication lock orders
+  cancellation against terminal success. Explicit close remains actor-local
+  and synchronously retires active tasks. Bounded initializer tests cover
+  cancellation in an active slice and sticky `StaticFailed` on later access.
+- Host witnesses cover durable-root storage rejection, unchanged prior effects,
+  a durable root surviving collection across a pending `await`, and a live
+  operation guard reached through an authored closure's capture cell. The
+  resume witness replaces Scratch with empty banks and verifies that a wider
+  caller can resume and call again. Temporarily reserving only the top frame's
+  bank ends fails the caller-capacity assertion; the chain-wide reservation
+  was restored.
+- The linker consumes one park table per verified body; no-Watch bodies do not
+  allocate a Watch mask. Dedicated scoped Host entry no longer borrows TLS
+  scratch. Host vtables, the public scoped API, and remaining sync-only
+  instruction support in resume bodies remain RE03 work.
+
+**Local validation (Windows x64):** `cargo test -p kagari-runtime -p
+kagari-bytecode -p kagari-compiler --lib --no-fail-fast -- kernel:: compact::
+compact_emit` passed (113 Runtime, 64 Bytecode, 38 Compiler). Strict-provenance
+Miri passed 31 directed tests across task, heap, Host, Scratch and the scope
+publication witness. Structure, Rust and fixture formatting, workspace
+Clippy with `-D warnings`, and `git diff --check` passed. The Wasm `web` build
+and bundled image `--check` passed; Wasm execution and the full workspace test
+matrix were not run. No wire or bundled image changed.
+
 ---
 
 ## 8. Phase `RE03` — Three-Tier `native/`, First-Class Facade, `kagari-derive` & Full Workspace Cutover
@@ -2163,7 +2200,12 @@ into a razor-thin (~300–600 lines) feature-composed SDK umbrella, migrate
      enforcing root-before-overwrite for `impl Trace`).
    - `ModuleLinker` with link-time `ParamExpectation` & symmetrical
      `native struct` / `host struct` (`.field` / `.field_mut` / `.derived_fields()`)
-     validation.
+     validation. When `TyKind::Host` vtables are admitted in `RE03`, enforce
+     durable-root retention checks at Host `MakeInterface` boxing without
+     adding a graph walk to script-struct boxing (with positive durable and
+     negative scoped/borrowed tests), and promote
+     `kernel/host/tests/scope_compile_fail.rs` to a live `compile_fail` doctest
+     on the public `scope_host` API.
    - `HostPackage`, `Engine` (shared `PagePool` + host bindings), `Program`,
      `SharedProgram` (exposing `lineage_id`-validated `Copy` `TypedFunc` /
      `AsyncFunc` via `prog.func(...)` / `shared.func(...)` at 0 B/actor across

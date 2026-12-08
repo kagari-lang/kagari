@@ -76,13 +76,14 @@ impl Vm {
             body.total_refs + body.max_out_refs,
             body.total_scalars + body.max_out_scalars,
         ];
-        let mut loan = Loan::take(self.limits.bytes, banks);
+        let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
             if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {
                 **scratch = Scratch::default();
             }
             scratch
         } else {
+            loan = Loan::take(self.limits.bytes, banks);
             loan.scratch()
         };
         let store = self

@@ -1,0 +1,24 @@
+use core::future::Future;
+
+pub host struct Player {
+    pub var hp: i32
+}
+
+pub async fn update_after_wait(player: Player, pending: Future<i32>) -> i32 {
+    val delta = pending.await;
+    player.hp = player.hp + delta;
+    player.hp
+}
+
+pub fn make_swap(player: Player) -> fn(Player) -> i32 {
+    var held = player;
+    |next: Player| {
+        val previous = held.hp;
+        held = next;
+        previous
+    }
+}
+
+pub fn invoke_swap(swap: fn(Player) -> i32, next: Player) -> i32 {
+    swap(next)
+}

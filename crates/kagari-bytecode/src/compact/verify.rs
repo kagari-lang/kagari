@@ -62,6 +62,7 @@ impl ParkLiveness {
     /// Reference locals needed only by the debugger, with the same bit layout as
     /// `ref_mask`. Includes pre-operation watches and watches reachable on resume.
     /// These bits are disjoint from `ref_mask` and are not required for execution.
+    /// An empty mask means there are no watched reference locals in the body.
     pub fn watch_mask(&self) -> &[u64] {
         &self.watched
     }
@@ -122,7 +123,7 @@ pub struct VerifiedCompactProgram {
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<usize>>,
     closures: Vec<Option<ClosureEntry>>,
-    park_liveness: Vec<Option<Box<[ParkLiveness]>>>,
+    park_liveness: Vec<Box<[ParkLiveness]>>,
     self_tail_calls: Vec<Box<[SelfTailCall]>>,
 }
 
@@ -143,7 +144,7 @@ pub struct VerifiedCompactParts {
     pub closures: Vec<Option<ClosureEntry>>,
     /// Savepoints indexed by program-wide `FunctionRef`. Every verified body has
     /// a slice sorted by `(pc, kind)`, including synchronous bodies.
-    pub park_liveness: Vec<Option<Box<[ParkLiveness]>>>,
+    pub park_liveness: Vec<Box<[ParkLiveness]>>,
     /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
 }
@@ -356,7 +357,7 @@ impl VerifiedCompactProgram {
     /// at a shared PC. Unreachable sites have empty live sets. Returns `None`
     /// for unknown function IDs.
     pub fn park_liveness(&self, function: FunctionRef) -> Option<&[ParkLiveness]> {
-        self.park_liveness.get(function.index())?.as_deref()
+        self.park_liveness.get(function.index()).map(Box::as_ref)
     }
 }
 

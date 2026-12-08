@@ -1,7 +1,7 @@
 use crate::kernel::code::StagedProgram;
 mod aggregates;
 mod arrays_strings;
-mod async_execution;
+pub(super) mod async_execution;
 mod closures;
 mod control;
 mod host;
@@ -97,7 +97,7 @@ fn compile_draft_with_level(
     wire::decode(&bytes, cancel).unwrap()
 }
 
-fn function(
+pub(super) fn function(
     product: &VerifiedCompactProgram,
     name: &str,
 ) -> (FunctionRef, ConcreteFunctionIdentity) {

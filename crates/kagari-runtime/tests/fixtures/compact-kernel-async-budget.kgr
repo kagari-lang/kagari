@@ -39,3 +39,16 @@ static val TOTAL: i32 = counted(2, 16);
 pub async fn read_total() -> i32 {
     TOTAL
 }
+
+fn narrow(seed: i32) -> i32 {
+    seed + 1
+}
+
+fn sum_wide(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i32 {
+    a + b + c + d + e + f + g + h
+}
+
+pub fn wide_caller(seed: i32) -> i32 {
+    val first = narrow(seed);
+    sum_wide(first, 2, 3, 4, 5, 6, 7, 8)
+}

@@ -59,8 +59,7 @@ fn await_requires_exact_resume_identity_and_future_result_bank() {
     body.scalars = vec![SlotType::Value(Ty::builtin(I32))];
     let pc = await_(body, 0, ResultSlot::Scalar(0));
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    let verified = check_body(&program, 0).unwrap();
-    let parks = verified.park_liveness.unwrap();
+    let parks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!((parks[0].pc, parks[0].kind), (pc, ParkKind::Before));
     assert_eq!(parks[0].ref_mask(), &[1]);
     assert_eq!((parks[1].pc, parks[1].kind), (pc, ParkKind::Continuation));
@@ -223,7 +222,7 @@ fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
         if let Some(reason) = expected {
             assert_eq!(check(&program), Err(VerifyError::InvalidProduct(reason)));
         } else {
-            let parks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+            let parks = check_body(&program, 0).unwrap().park_liveness;
             assert_eq!((parks[1].pc, parks[1].kind), (pc, ParkKind::Continuation));
         }
     }
@@ -329,8 +328,7 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
     );
     program.functions[0].debug.locals.pop();
 
-    let verified = check_body(&program, 0).unwrap();
-    let parks = verified.park_liveness.unwrap();
+    let parks = check_body(&program, 0).unwrap().park_liveness;
     // The staged call argument crosses both awaits. The first awaitable is
     // separately rooted; slot 4 is needed again on the loop back edge.
     let loop_refs = (1 << 1) | (1 << 3) | (1 << 4);
@@ -396,7 +394,7 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
 
     // The resume join needs slot 2 solely for Watch. Slot 1 will be written by
     // Await, and the scalar watch sharing the packed word isn't a GC root.
-    let masks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+    let masks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!((masks[1].pc, masks[1].kind), (park, ParkKind::Continuation));
     assert_eq!(masks[1].ref_mask(), &[0]);
     assert_eq!(masks[1].watch_mask(), &[1 << 2]);
@@ -407,7 +405,7 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
         slot: 1,
         pcs: park..resume,
     });
-    let masks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+    let masks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!(masks[1].ref_mask(), &[0]);
     assert_eq!(masks[1].watch_mask(), &[(1 << 1) | (1 << 2)]);
 }
