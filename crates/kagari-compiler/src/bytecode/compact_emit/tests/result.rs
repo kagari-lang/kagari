@@ -1,4 +1,4 @@
-use super::source::{function_index, replace};
+use super::source::{function_index, mir, replace};
 use crate::{
     bytecode::compact_emit::{emit, emit_with_level},
     source::{
@@ -30,6 +30,23 @@ use kagari_types::{
 use std::sync::Arc;
 
 const RESULT: &str = include_str!("../../../../tests/fixtures/compact-result.kgr");
+
+#[test]
+fn impossible_formal_is_retained_in_the_signature_without_a_runtime_slot() {
+    let source = "pub fn impossible(value: !, other: i32) -> i32 { value }";
+    let cancel = CancellationToken::default();
+    let program = emit(&mir(source), &cancel).unwrap();
+    let id = function_id(&program, "impossible");
+    let body = &program.functions[id.index()];
+    assert_eq!(
+        body.signature.params,
+        [BuiltinType::Never, BuiltinType::I32].map(Ty::builtin)
+    );
+    assert_eq!(body.param_counts(), (0, 1));
+    let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    assert!(matches!(verified.instructions(id).unwrap(), [poll, trap]
+        if poll.opcode == Opcode::Poll && trap.opcode == Opcode::Trap));
+}
 
 fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
     let file = Arc::new(SourceFile::new("compact-result.kgr", RESULT));

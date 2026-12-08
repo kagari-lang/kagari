@@ -8,6 +8,16 @@ pub struct Counter<T> {
     pub val ready: bool,
 }
 
+impl<T> Counter<T> {
+    pub fn selected<U>(self, value: U) -> U {
+        value
+    }
+
+    fn hidden(self) -> T {
+        self.count
+    }
+}
+
 pub type PublicCounter = Counter<i32>;
 
 static val SAVED: Counter<i32> = Counter {
@@ -28,4 +38,8 @@ pub fn check() -> i32 {
 
 pub fn saved_label() -> String {
     SAVED.label
+}
+
+pub fn available_application() -> i32 {
+    SAVED.selected(41) + SAVED.hidden()
 }

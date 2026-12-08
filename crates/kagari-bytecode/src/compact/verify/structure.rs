@@ -63,6 +63,14 @@ pub(super) fn verify_function<'a>(
     let mut origins = Origins::new(product, function);
     let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
     let (decoded, starts) = scan(function, entry_pc, budget)?;
+    if function.signature.params.iter().any(Ty::is_never) {
+        let entry = decoded.partition_point(|instruction| instruction.start_pc < entry_pc);
+        require(
+            matches!(&decoded[entry..], [poll, trap]
+                if poll.opcode == Opcode::Poll && trap.opcode == Opcode::Trap),
+            "uninhabited entry must trap without a body",
+        )?;
+    }
     switch_tables(function, budget)?;
     if function.interface_calls.len() > MAX_INTERFACE_CONTRACT as usize + 1 {
         return Err(VerifyError::Limit("interface call contracts"));
@@ -156,6 +164,9 @@ impl<'a> Layout<'a> {
         }
         for ty in &self.function.signature.params {
             budget.work(1)?;
+            if ty.is_never() {
+                continue;
+            }
             let bank = SlotBank::for_value(ty);
             let count = &mut counts[bank_index(bank)];
             let slot = self.bank(bank).0.get(*count);

@@ -1,11 +1,11 @@
 //! Export-only layout roots use the same source ownership and budgets as body roots.
 
-use super::{checked, insert};
+use super::{checked, insert, stripped};
 use crate::source::{
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{SourceProgramError, lower_program_with_demands},
 };
-use crate::tests::common::{compilation, source_free_bytecode};
+use crate::tests::common::compilation;
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
 
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
@@ -38,7 +38,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
         .unwrap();
     let program =
         lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
-    let decoded = source_free_bytecode(&program, &Default::default());
+    let decoded = stripped(&program, &Default::default());
     let decoded = decoded.program();
     let owner = &decoded.modules[decoded.root.index()];
     let exports = &decoded.exports.namespaces[&owner.identity];
@@ -47,12 +47,14 @@ fn public_generic_layouts_keep_private_argument_contracts(
         assert!(!exports.types.contains_key(private));
         assert!(decoded.modules.iter().all(|module| {
             module
+                .contract
                 .public_items
                 .iter()
                 .all(|item| item.name() != private)
         }));
     }
     let hidden = owner
+        .contract
         .private_types
         .iter()
         .find(|record| record.definition.name == "Hidden")
@@ -61,6 +63,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
     assert_eq!(hidden.declaration.module(), &owner.identity);
     if bounded {
         let nested = owner
+            .contract
             .private_types
             .iter()
             .find(|record| record.definition.name == "Nested")
@@ -82,7 +85,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
         .iter()
         .find(|module| module.identity == owner.identity)
         .unwrap();
-    assert_eq!(owner.private_types, mir_owner.abi.private_types);
+    assert_eq!(owner.contract.private_types, mir_owner.abi.private_types);
 }
 
 #[test]
@@ -122,7 +125,7 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
     let checked = checked(&sources, root);
     let program =
         lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
-    let decoded = source_free_bytecode(&program, &Default::default());
+    let decoded = stripped(&program, &Default::default());
     let decoded = decoded.program();
     let root = &decoded.modules[decoded.root.index()];
     let TypeExport::Closed(wrapper) = &decoded.exports.namespaces[&root.identity].types["Exported"]
@@ -137,7 +140,7 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
     };
     assert_eq!(option.arguments, [Ty::builtin(BuiltinType::I32)]);
     for application in [wrapper, option] {
-        let identity = &application.declaration.clone();
+        let identity = &application.declaration;
         let owner = decoded
             .modules
             .iter()
@@ -149,7 +152,10 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
         }));
     }
     assert!(
-        root.functions.is_empty(),
+        decoded
+            .functions
+            .iter()
+            .all(|body| body.identity.module() != &root.identity),
         "type proofs do not demand executable bodies"
     );
 }

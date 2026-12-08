@@ -80,7 +80,7 @@ impl CompactBinding {
     ) -> Self {
         Self::bound(
             vec![Ty::builtin(BuiltinType::String)],
-            scalar_result_type(target, error),
+            result(Ty::builtin(target), fieldless_enum(error)),
             Arc::new(move |cx, [refs, _]| {
                 Ok(NativeOutput::ScalarResult(parse(cx.string_at(refs)?)))
             }),
@@ -101,7 +101,12 @@ impl CompactBinding {
         });
         let conversion = (source != target)
             .then(|| ScalarOperation::conversion(source, target).expect("scalar conversion"));
-        Self::scalar_result(source, target, error, &["OutOfRange"], move |bits| {
+        let (error, variants): (_, &'static [&'static str]) = if fallible {
+            (fieldless_enum(error), &["OutOfRange"])
+        } else {
+            (Ty::builtin(BuiltinType::Never), &[])
+        };
+        Self::scalar_result(source, target, error, variants, move |bits| {
             if let Some((min, max)) = limits
                 && !(min..=max).contains(&integer_argument(bits, source_signed))
             {
@@ -122,7 +127,7 @@ impl CompactBinding {
         Self::scalar_result(
             BuiltinType::U32,
             BuiltinType::Char,
-            error,
+            fieldless_enum(error),
             &["InvalidScalar"],
             |bits| {
                 Ok(char::from_u32(bits as u32)
@@ -135,13 +140,13 @@ impl CompactBinding {
     fn scalar_result(
         source: BuiltinType,
         target: BuiltinType,
-        error: DefinitionId,
+        error: Ty,
         variants: &'static [&'static str],
         operation: impl Fn(u64) -> Result<Result<u64, u16>, Fault> + Send + Sync + 'static,
     ) -> Self {
         Self::bound(
             vec![Ty::builtin(source)],
-            scalar_result_type(target, error),
+            result(Ty::builtin(target), error),
             Arc::new(move |cx, [_, scalar]| {
                 Ok(NativeOutput::ScalarResult(operation(cx.scalar_at(scalar))?))
             }),
@@ -174,15 +179,12 @@ impl NativeFn for CharString {
     }
 }
 
-fn scalar_result_type(target: BuiltinType, error: DefinitionId) -> Ty {
-    result(
-        Ty::builtin(target),
-        Ty::enumeration(NominalTy {
-            declaration: error,
-            arguments: Vec::new(),
-            associated_types: Default::default(),
-        }),
-    )
+fn fieldless_enum(declaration: DefinitionId) -> Ty {
+    Ty::enumeration(NominalTy {
+        declaration,
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    })
 }
 
 fn integer_argument(bits: u64, signed: bool) -> i128 {

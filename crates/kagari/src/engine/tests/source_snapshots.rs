@@ -2,7 +2,7 @@ use super::engine_sessions::check_with_provider;
 use crate::{
     BytecodeArtifact,
     declaration_export::ModuleDecl as SourceModuleDecl,
-    engine::{KagariEngine, source::ArtifactOptions},
+    engine::{KagariEngine, source::LegacyArtifactOptions},
     error::EmbeddingError,
     program::Program,
 };
@@ -345,13 +345,13 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
         ))
         .unwrap();
     let artifact = engine
-        .emit_artifact(&checked, ArtifactOptions::default())
+        .emit_artifact(&checked, LegacyArtifactOptions::default())
         .unwrap();
     let from_snapshot = engine
         .compile_snapshot(engine.prepare_session_snapshot(&token).unwrap(), id, &token)
         .unwrap();
     let from_snapshot = engine
-        .emit_artifact(&from_snapshot, ArtifactOptions::default())
+        .emit_artifact(&from_snapshot, LegacyArtifactOptions::default())
         .unwrap();
     assert_eq!(
         artifact.to_bytes().unwrap(),

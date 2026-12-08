@@ -13,12 +13,16 @@ use std::{
     task::Wake,
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
-use crate::kernel::vm::{Fault, Value, valid_scalar};
+use crate::{
+    host::HostError,
+    kernel::vm::{Fault, Value, valid_scalar},
+};
 
 use self::ready::Ticket;
 
@@ -88,7 +92,15 @@ pub(super) struct PendingFuture(Arc<PendingState>);
 struct PendingState {
     result: Ty,
     wait: FutureWait,
-    outcome: Mutex<Option<PendingOutcome>>,
+    producer: Mutex<ProducerState>,
+    cancellation: Option<CancellationToken>,
+}
+
+type Start = Box<dyn FnOnce(Completion) + Send>;
+
+struct ProducerState {
+    start: Option<Start>,
+    outcome: Option<PendingOutcome>,
 }
 
 #[derive(Clone)]
@@ -96,6 +108,7 @@ pub(super) enum PendingOutcome {
     Unit,
     Scalar(u64),
     String(Arc<String>),
+    HostFailure(Arc<HostError>),
     Cancelled,
 }
 
@@ -109,12 +122,28 @@ impl PendingFuture {
         if !is_string(&result) && !valid_scalar(&result, 0) {
             return Err(Fault::InvalidEntry);
         }
-        let pending = Self(Arc::new(PendingState {
+        let pending = Self::allocate(result, None, None);
+        Ok((pending.clone(), Completion { pending }))
+    }
+
+    pub(super) fn cold(
+        result: Ty,
+        cancellation: Option<CancellationToken>,
+        start: impl FnOnce(Completion) + Send + 'static,
+    ) -> Self {
+        Self::allocate(result, Some(Box::new(start)), cancellation)
+    }
+
+    fn allocate(result: Ty, start: Option<Start>, cancellation: Option<CancellationToken>) -> Self {
+        Self(Arc::new(PendingState {
             result,
             wait: FutureWait::default(),
-            outcome: Mutex::default(),
-        }));
-        Ok((pending.clone(), Completion { pending }))
+            producer: Mutex::new(ProducerState {
+                start,
+                outcome: None,
+            }),
+            cancellation,
+        }))
     }
 
     pub(super) fn wait(&self) -> FutureWait {
@@ -126,7 +155,31 @@ impl PendingFuture {
     }
 
     pub(super) fn outcome(&self) -> Option<PendingOutcome> {
-        lock(&self.0.outcome).clone()
+        lock(&self.0.producer).outcome.clone()
+    }
+
+    /// First drive alone takes a cold Native producer. Drop the mutex before
+    /// calling Rust code, which may complete or drop the endpoint inline.
+    pub(super) fn poll_outcome(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<PendingOutcome>, Fault> {
+        let start = {
+            let mut producer = lock(&self.0.producer);
+            match producer.start.take() {
+                Some(start) => start,
+                None => return Ok(producer.outcome.clone()),
+            }
+        };
+        start(Completion {
+            pending: self.clone(),
+        });
+        if cancel.check().is_err() {
+            // The Native start may cancel this drive before it can install a wait.
+            self.retire();
+            return Err(Fault::Cancelled);
+        }
+        Ok(self.outcome())
     }
 
     /// Retire an unresolved scalar/unit endpoint after its last waiter detaches.
@@ -136,28 +189,38 @@ impl PendingFuture {
         if is_string(self.result()) {
             return false;
         }
-        {
-            let mut stored = lock(&self.0.outcome);
+        let unstarted = {
+            let mut producer = lock(&self.0.producer);
             let state = lock(&self.0.wait.0);
-            if stored.is_some() || !state.waiters.is_empty() {
+            if producer.outcome.is_some() || !state.waiters.is_empty() {
                 return false;
             }
-            *stored = Some(PendingOutcome::Cancelled);
-        }
-        self.0.wait.signal();
+            producer.outcome = Some(PendingOutcome::Cancelled);
+            producer.start.take()
+        };
+        self.notify(true);
+        drop(unstarted);
         true
     }
 
     fn publish(&self, outcome: PendingOutcome) -> bool {
+        let cancelled = matches!(outcome, PendingOutcome::Cancelled);
         {
-            let mut stored = lock(&self.0.outcome);
-            if stored.is_some() {
+            let mut producer = lock(&self.0.producer);
+            if producer.outcome.is_some() {
                 return false;
             }
-            *stored = Some(outcome);
+            producer.outcome = Some(outcome);
+        }
+        self.notify(cancelled);
+        true
+    }
+
+    fn notify(&self, cancelled: bool) {
+        if cancelled && let Some(cancellation) = &self.0.cancellation {
+            cancellation.cancel();
         }
         self.0.wait.signal();
-        true
     }
 }
 
@@ -176,6 +239,11 @@ impl Completion {
             return Err(Fault::InvalidEntry);
         }
         Ok(self.pending.publish(PendingOutcome::String(Arc::new(text))))
+    }
+
+    pub(super) fn fail(&self, error: HostError) -> bool {
+        self.pending
+            .publish(PendingOutcome::HostFailure(Arc::new(error)))
     }
 
     /// `Ok(false)` means this endpoint was already completed or retired.
@@ -209,8 +277,9 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{sync::mpsc, thread};
 
+    use kagari_base::cancellation::CancellationToken;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     use crate::kernel::vm::{Fault, Value};
@@ -272,5 +341,28 @@ mod tests {
         assert!(!pending.retire());
         assert!(!completion.complete(Value::Unit).unwrap());
         assert!(matches!(pending.outcome(), Some(PendingOutcome::Cancelled)));
+    }
+
+    #[test]
+    fn cancelled_native_start_retires_before_a_wait_is_registered() {
+        let consumer = CancellationToken::default();
+        let producer = CancellationToken::default();
+        let cancel_consumer = consumer.clone();
+        let (send, receive) = mpsc::channel();
+        let pending = PendingFuture::cold(
+            Ty::builtin(BuiltinType::I32),
+            Some(producer.clone()),
+            move |completion| {
+                assert!(send.send(completion).is_ok());
+                cancel_consumer.cancel();
+            },
+        );
+        assert!(matches!(
+            pending.poll_outcome(&consumer),
+            Err(Fault::Cancelled)
+        ));
+        assert!(producer.check().is_err());
+        let detached = receive.try_recv().unwrap();
+        assert!(!detached.complete(Value::Scalar(42)).unwrap());
     }
 }

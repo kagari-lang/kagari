@@ -8,7 +8,6 @@ use rstest::rstest;
 use std::{fs, path::PathBuf};
 
 mod admission;
-mod native_carriers;
 mod rejection;
 
 #[rstest]

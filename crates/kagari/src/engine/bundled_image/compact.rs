@@ -31,10 +31,6 @@ use kagari_std_source::{
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io, source};
 
-// Remove this private source substitution when CP3 switches the canonical declaration.
-const COMPACT_TASK_SOURCE: &str =
-    include_str!("../../../../kagari-runtime/tests/fixtures/compact-kernel-task-provider.kgr");
-
 pub(super) fn generate(
     core_only: bool,
     cancel: &CancellationToken,
@@ -81,20 +77,7 @@ pub(in crate::engine) fn standard_owners() -> impl Iterator<Item = &'static Modu
 }
 
 pub(in crate::engine) fn core_sources(cancel: &CancellationToken) -> CompileResult<SourceSnapshot> {
-    let foundation =
-        include_foundation(SourceSnapshot::default(), cancel).map_err(assembly_error)?;
-    let owner = ModuleIdentity::new(CORE_PACKAGE_ID, ["task"]).map_err(source_error)?;
-    let file = foundation
-        .module(&owner)
-        .ok_or_else(|| source_error("missing Core Task source"))?;
-    let task = SourceFile::new_in_module(file.name(), COMPACT_TASK_SOURCE, owner.clone())
-        .map_err(source_error)?;
-    let projected = foundation.project_modules(
-        |file| (file.module_identity() != &owner).then(|| file.module_identity().clone()),
-        foundation.packages().clone(),
-        cancel,
-    )?;
-    Ok(projected.include_files([Arc::new(task)], cancel)?)
+    include_foundation(SourceSnapshot::default(), cancel).map_err(assembly_error)
 }
 
 fn build_core(

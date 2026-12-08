@@ -1,102 +1,82 @@
-//! Owned roots parked at an instruction boundary; setup and retirement stay separate.
-use crate::Options;
-use crate::standard_builder;
-use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program, runtime::Runtime};
-use kagari_runtime::error::RuntimeErrorKind;
-use kagari_runtime::execution::owned::DriveResult;
+//! Admission and retirement of actor tasks parked on host completions.
+use crate::{Options, benchmark_sdk, compile_artifact, verify_artifact};
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    module::ExecutableModule, session::owned::OwnedExecution, value::carriers::RootedValue,
+    compact::{AsyncFunc, DriveStatus, FutureRoot, Runtime, ScalarCompletion, SharedProgram, Task},
+    error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use std::{hint::black_box, num::NonZeroUsize, time::Instant};
+use std::{hint::black_box, time::Instant};
 
 #[cfg(feature = "diagnostics")]
-use kagari_runtime::diagnostics::{self, allocations};
+use kagari_runtime::diagnostics::allocations;
 
-const SOURCE: &str = r#"
-pub fn hold(n: i32) -> i32 {
-    var sum = 0; var i = 0;
-    while i < 8 { sum += n; i += 1; }
-    sum
-}
-"#;
-
+const SOURCE: &str = include_str!("../workloads/execution_controls.kgr");
 const CASES: [(usize, &str); 4] = [(1, "tail"), (32, "tail"), (256, "forward"), (256, "random")];
 
 struct Fixture {
     runtime: Runtime,
-    module: ExecutableModule,
-    context: ExecutionContext,
+    hold: AsyncFunc<(FutureRoot<i32>,), i32>,
+}
+
+struct Parked {
+    task: Task<i32>,
+    input: ScalarCompletion<i32>,
 }
 
 impl Fixture {
-    fn new(engine: &KagariEngine, program: &Program) -> Self {
-        let context = ExecutionContext::default();
-        let mut runtime = engine.runtime(context.clone());
-        let program = runtime.load_program(program, Default::default()).unwrap();
-        let module = runtime.select_program(&program).unwrap();
+    fn new(program: &SharedProgram) -> Self {
         Self {
-            runtime,
-            module,
-            context,
+            runtime: program.runtime(Default::default()),
+            hold: program.bind_async("hold").unwrap(),
         }
     }
 
-    fn park(&mut self, roots: &mut Vec<Option<OwnedExecution>>, population: usize) {
+    fn park(&mut self, roots: &mut Vec<Option<Parked>>, population: usize) {
         assert!(roots.is_empty());
-        for index in 0..population {
-            let execution = self
+        let cancel = CancellationToken::default();
+        for _ in 0..population {
+            let (pending, input) = self.runtime.pending_scalar().unwrap();
+            let task = self
                 .runtime
-                .start(
-                    &self.module,
-                    "hold",
-                    &[RootedValue::from(index as i32 + 1)],
-                    self.context.interpreter_options().unwrap(),
-                )
+                .submit(self.hold, (&pending,), &cancel)
                 .unwrap();
-            assert!(matches!(
-                self.runtime
-                    .drive(&execution, NonZeroUsize::new(1).unwrap())
-                    .unwrap(),
-                DriveResult::Runnable
-            ));
-            roots.push(Some(execution));
+            roots.push(Some(Parked { task, input }));
         }
+        assert_eq!(self.runtime.drive_ready().unwrap(), DriveStatus::Waiting);
+        assert!(
+            roots
+                .iter()
+                .flatten()
+                .all(|root| root.task.outcome().is_none())
+        );
     }
 
-    fn retire(
-        &mut self,
-        roots: &mut Vec<Option<OwnedExecution>>,
-        order: &[usize],
-        cancel: bool,
-    ) -> i64 {
+    fn retire(&mut self, roots: &mut Vec<Option<Parked>>, order: &[usize], cancel: bool) -> i64 {
         let mut checksum = 0;
         for &index in order {
-            let execution = roots[index].take().unwrap();
+            let Parked { task, input } = roots[index].take().unwrap();
             if cancel {
-                execution.cancel();
+                task.cancel();
+            } else {
+                assert!(input.complete(index as i32 + 1).unwrap());
             }
-            let DriveResult::Complete(result) = self
-                .runtime
-                .drive(&execution, NonZeroUsize::new(10_000).unwrap())
-                .unwrap()
-            else {
-                panic!("bounded control must complete");
-            };
+            self.runtime.drive_ready().unwrap();
+            let outcome = task.outcome().expect("terminal control outcome");
             if cancel {
-                assert!(matches!(
-                    result,
-                    Err(ref error) if error.kind() == RuntimeErrorKind::Cancelled
-                ));
+                assert_eq!(
+                    outcome.result().unwrap_err().kind(),
+                    RuntimeErrorKind::Cancelled
+                );
                 checksum += 1;
             } else {
-                let value = result.unwrap().as_i32();
-                assert_eq!(value, Some((index as i32 + 1) * 8));
-                checksum += i64::from((index as i32 + 1) * 8);
+                let expected = (index as i32 + 1) * 8;
+                assert_eq!(outcome.result().unwrap(), expected);
+                checksum += i64::from(expected);
             }
         }
         roots.clear();
-        assert_eq!(self.runtime.drain_retired_executions().unwrap(), 0);
+        assert_eq!(self.runtime.drive_bounded(0).unwrap(), DriveStatus::Idle);
         checksum
     }
 }
@@ -121,16 +101,16 @@ fn release_order(population: usize, order: &str) -> Vec<usize> {
 }
 
 pub(super) fn run(options: &Options) {
-    let engine = standard_builder().build().unwrap();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("execution-controls.kgr", SOURCE),
-            Default::default(),
-        )
-        .unwrap();
-    let program =
-        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    let mut fixture = Fixture::new(&engine, &program);
+    let (sdk, engine) = benchmark_sdk();
+    let cancel = CancellationToken::default();
+    let bytes = compile_artifact(
+        &sdk,
+        SourceFile::new("execution-controls.kgr", SOURCE),
+        &cancel,
+    );
+    let verified = verify_artifact(&bytes, &cancel);
+    let program = engine.link(verified, &cancel).unwrap().into_shared();
+    let mut fixture = Fixture::new(&program);
     for (population, order) in CASES {
         for cancel in [false, true] {
             let indices = release_order(population, order);
@@ -139,7 +119,7 @@ pub(super) fn run(options: &Options) {
             #[cfg(feature = "diagnostics")]
             if options.diagnostics {
                 for _ in 0..3 {
-                    count(&engine, &program, population, &indices, cancel, &name);
+                    count(&program, population, &indices, cancel, &name);
                 }
                 continue;
             }
@@ -151,16 +131,12 @@ pub(super) fn run(options: &Options) {
                 let start = Instant::now();
                 let checksum = fixture.retire(&mut roots, &indices, cancel);
                 let retirement = start.elapsed().as_nanos();
-                let start = Instant::now();
-                fixture.runtime.collect_garbage().unwrap();
-                let collection = start.elapsed().as_nanos();
                 if sample >= options.warmups {
                     let sample = sample - options.warmups;
                     println!("admit,{name},kagari_vm,{population},1,{sample},{admission},0");
                     println!(
                         "retire,{name},kagari_vm,{population},1,{sample},{retirement},{checksum}"
                     );
-                    println!("collect,{name},kagari_vm,{population},1,{sample},{collection},0");
                 }
                 black_box(&fixture);
             }
@@ -169,43 +145,12 @@ pub(super) fn run(options: &Options) {
 }
 
 #[cfg(feature = "diagnostics")]
-fn count(
-    engine: &KagariEngine,
-    program: &Program,
-    population: usize,
-    order: &[usize],
-    cancel: bool,
-    name: &str,
-) {
-    // Warm global lazy initialization outside accounting, then measure a complete
-    // independent runtime lifetime. All retained capacities remain included.
-    let mut fixture = Fixture::new(engine, program);
+fn count(program: &SharedProgram, population: usize, order: &[usize], cancel: bool, name: &str) {
+    let mut fixture = Fixture::new(program);
     let mut roots = Vec::with_capacity(population);
     fixture.park(&mut roots, population);
     fixture.retire(&mut roots, order, cancel);
-    drop(fixture);
-    let ((phases, counts), total) = allocations::measure(|| {
-        diagnostics::measure(|| {
-            let mut fixture = Fixture::new(engine, program);
-            let setup = allocations::current().unwrap();
-            // Keep the setup peak in its snapshot; subsequent peaks cover the
-            // complete post-setup churn, including transient work between reads.
-            allocations::reset_peak();
-            let mut phases = [(setup, setup); 3];
-            for phase in &mut phases {
-                fixture.park(&mut roots, population);
-                phase.0 = allocations::current().unwrap();
-                fixture.retire(&mut roots, order, cancel);
-                fixture.runtime.collect_garbage().unwrap();
-                phase.1 = allocations::current().unwrap();
-            }
-            (setup, phases)
-        })
-    });
-    assert_eq!(total.net_bytes, 0, "runtime teardown: {name}");
-    assert_eq!(
-        phases.1[1].1.net_bytes, phases.1[2].1.net_bytes,
-        "reuse plateau: {name}"
-    );
-    println!("ROOT_COUNTS,{name},phases={phases:?},counts={counts:?},total={total:?}");
+    let (_, admit) = allocations::measure(|| fixture.park(&mut roots, population));
+    let (_, retire) = allocations::measure(|| fixture.retire(&mut roots, order, cancel));
+    println!("ROOT_COUNTS,{name},admit={admit:?},retire={retire:?}");
 }

@@ -8,6 +8,7 @@ use super::{
         RESULT_KIND_SHIFT, result_slot,
     },
 };
+use crate::compact::program::SlotBank;
 
 #[derive(Clone, Copy)]
 pub(super) enum Form {
@@ -18,6 +19,7 @@ pub(super) enum Form {
     Abc,
     Imm16,
     AluImm8,
+    AluImm32,
     NumericUnary,
     NumericBinary,
     Index16,
@@ -61,9 +63,9 @@ impl Form {
             Self::Ab
             | Self::Field
             | Self::Array
-            | Self::MakeInterface
             | Self::StructFieldWrite
-            | Self::NumericUnary => [Register, Register, Zero],
+            | Self::NumericUnary
+            | Self::AluImm32 => [Register, Register, Zero],
             Self::Abc
             | Self::NumericBinary
             | Self::Call
@@ -81,11 +83,12 @@ impl Form {
             | Self::CompareBranch
             | Self::Loop
             | Self::Await
+            | Self::MakeInterface
             | Self::AggregateRead => [Register, Register, Data],
         }
     }
 
-    pub(super) fn has_extension(self) -> bool {
+    pub(super) const fn has_extension(self) -> bool {
         matches!(
             self,
             Self::Index24
@@ -109,6 +112,7 @@ impl Form {
                 | Self::RangeBound
                 | Self::NumericUnary
                 | Self::NumericBinary
+                | Self::AluImm32
         )
     }
 
@@ -220,6 +224,7 @@ impl Form {
                 let byte = signed8("compact arithmetic immediate", imm)?;
                 Ok(([dst, lhs, byte], 0))
             }
+            (Self::AluImm32, Operands::AluImm { dst, lhs, imm }) => Ok(([dst, lhs, 0], imm as u32)),
             (Self::Index16, Operands::Index { reg, index }) => {
                 let index = u16::try_from(index).map_err(|_| {
                     let resource = if opcode.is_static_access() {
@@ -286,7 +291,7 @@ impl Form {
                     result,
                     target,
                 },
-            ) if opcode == Opcode::CallDirect => {
+            ) if matches!(opcode, Opcode::CallDirect | Opcode::CallHelper) => {
                 let (flags, ret) = result_fields(result);
                 let target = unsigned("compact direct call target", target, MAX_INDEX24)?;
                 Ok((
@@ -358,11 +363,12 @@ impl Form {
                 Operands::MakeInterface {
                     dst,
                     receiver,
+                    bank,
                     table,
                 },
             ) => {
                 let table = unsigned("compact vtable index", table, u32::from(u16::MAX))?;
-                Ok(([dst, receiver, 0], table))
+                Ok(([dst, receiver, u32::from(bank == SlotBank::Scalar)], table))
             }
             (
                 Self::CallInterface,
@@ -601,6 +607,11 @@ impl Form {
                 lhs: b,
                 imm: lanes.signed_c(),
             },
+            Self::AluImm32 => Operands::AluImm {
+                dst: a,
+                lhs: b,
+                imm: bits as i32,
+            },
             Self::Index16 => Operands::Index {
                 reg: a,
                 index: u32::from(lanes.bx()),
@@ -719,9 +730,15 @@ impl Form {
                 if bits >> 16 != 0 {
                     return Err(DecodeError::ReservedExtensionBits { opcode });
                 }
+                let bank = match lo_c {
+                    0 => SlotBank::Ref,
+                    1 => SlotBank::Scalar,
+                    flags => return Err(DecodeError::InvalidFlags { opcode, flags }),
+                };
                 Operands::MakeInterface {
                     dst: a,
                     receiver: b,
+                    bank,
                     table: bits,
                 }
             }

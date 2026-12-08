@@ -1,4 +1,4 @@
-//! CLI routes for one trusted Compact Core/Std image pair set.
+//! Source and artifact execution through the bundled providers.
 
 #[cfg(test)]
 mod tests;
@@ -7,10 +7,7 @@ use crate::{
     CliError, disassembly::read_artifact, output_bindings, print_embedding_error,
     print_source_error, read_source, write_source_artifact,
 };
-use kagari::engine::source::{
-    CheckedModule, SourceSession,
-    compact::{self, CompactArtifactOptions},
-};
+use kagari::engine::source::{self, ArtifactOptions, CheckedModule, SourceSession};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
     artifact::CompactArtifact, verify::VerifiedCompactProgram, wire::MAX_FILE_BYTES,
@@ -19,45 +16,33 @@ use kagari_runtime::compact::{Engine, Program};
 use kagari_stdlib::portable;
 use std::path::Path;
 #[cfg(feature = "jit")]
-use {kagari::program::native::compact::link_entry, kagari_codegen_cranelift::CraneliftBackend};
+use {kagari::program::native::link_entry, kagari_codegen_cranelift::CraneliftBackend};
 
 pub(crate) mod entry;
 
-#[derive(Clone, Copy)]
-pub(crate) struct Images<'a> {
-    pub(crate) core: (&'a [u8], &'a str),
-    pub(crate) standard: (&'a [u8], &'a str),
+pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession, CliError> {
+    SourceSession::standard(None, cancel).map_err(print_embedding_error)
 }
 
-impl Images<'_> {
-    pub(crate) fn source_session(
-        self,
-        cancel: &CancellationToken,
-    ) -> Result<(SourceSession, Engine), CliError> {
-        compact::staged_standard(self.core, self.standard, output_bindings(), None, cancel)
-            .map_err(print_embedding_error)
-    }
-
-    pub(crate) fn runtime_engine(self, cancel: &CancellationToken) -> Result<Engine, CliError> {
-        portable::compact_installation(self.core, self.standard, Some(output_bindings()), cancel)
-            .map(|providers| providers.into_engine())
-            .map_err(print_embedding_error)
-    }
+pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
+    portable::installation(Some(output_bindings()), cancel)
+        .map(|providers| providers.into_engine())
+        .map_err(print_embedding_error)
 }
 
-pub(crate) fn build_source(images: Images<'_>, path: &Path, output: &Path) -> Result<(), CliError> {
+pub(crate) fn build_source(path: &Path, output: &Path) -> Result<(), CliError> {
     let cancel = CancellationToken::default();
-    let (engine, _) = images.source_session(&cancel)?;
-    let checked = check_file(&engine, path, &cancel)?;
-    write_source_artifact(output, &export(&engine, &checked, &cancel)?)
+    let source = source_session(&cancel)?;
+    let checked = check_file(&source, path, &cancel)?;
+    write_source_artifact(output, &export(&source, &checked, &cancel)?)
 }
 
-pub(crate) fn run_source(images: Images<'_>, path: &Path, jit: bool) -> Result<(), CliError> {
+pub(crate) fn run_source(path: &Path, jit: bool) -> Result<(), CliError> {
     require_jit_feature(jit)?;
     let cancel = CancellationToken::default();
-    let (source, engine) = images.source_session(&cancel)?;
+    let source = source_session(&cancel)?;
     let checked = check_file(&source, path, &cancel)?;
-    run_checked(&source, &engine, &checked, jit, &cancel)
+    run_checked(&source, &checked, jit, &cancel)
 }
 
 pub(crate) fn check_file(
@@ -71,8 +56,8 @@ pub(crate) fn check_file(
         .map_err(|error| print_source_error(engine, error))
 }
 
-fn export_options(cancel: &CancellationToken) -> CompactArtifactOptions {
-    let mut options = CompactArtifactOptions::default();
+fn export_options(cancel: &CancellationToken) -> ArtifactOptions {
+    let mut options = ArtifactOptions::default();
     options.lowering.cancel = cancel.clone();
     options
 }
@@ -82,7 +67,7 @@ pub(crate) fn export_artifact(
     checked: &CheckedModule,
     cancel: &CancellationToken,
 ) -> Result<CompactArtifact, CliError> {
-    compact::export(checked, export_options(cancel))
+    source::export(checked, export_options(cancel))
         .map_err(|error| print_source_error(engine, error))
 }
 
@@ -98,25 +83,25 @@ pub(crate) fn export(
 
 pub(crate) fn run_checked(
     source: &SourceSession,
-    engine: &Engine,
     checked: &CheckedModule,
     jit: bool,
     cancel: &CancellationToken,
 ) -> Result<(), CliError> {
     require_jit_feature(jit)?;
-    let program = compact::prepare(checked, &export_options(cancel).lowering)
+    let program = source::prepare(checked, &export_options(cancel).lowering)
         .map_err(|error| print_source_error(source, error))?;
-    entry::run(&link(engine, program, jit, cancel)?, false, cancel)
+    let engine = runtime_engine(cancel)?;
+    entry::run(&link(&engine, program, jit, cancel)?, false, cancel)
 }
 
-pub(crate) fn run_artifact(images: Images<'_>, path: &Path, jit: bool) -> Result<(), CliError> {
+pub(crate) fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
     require_jit_feature(jit)?;
     let cancel = CancellationToken::default();
     let bytes = read_artifact(path, MAX_FILE_BYTES as u64)?;
     let (program, _) = CompactArtifact::from_bytes(&bytes, &cancel)
         .map_err(|error| CliError::message(1, format!("cannot load Compact artifact: {error}")))?
         .into_parts();
-    let engine = images.runtime_engine(&cancel)?;
+    let engine = runtime_engine(&cancel)?;
     entry::run(&link(&engine, program, jit, &cancel)?, false, &cancel)
 }
 

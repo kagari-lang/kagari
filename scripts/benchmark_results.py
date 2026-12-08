@@ -8,6 +8,7 @@ import re
 from statistics import median
 
 ORIGINAL = ("entry", "arithmetic", "branches", "calls", "fibonacci", "arrays", "maps")
+COMPACT_ORIGINAL = ORIGINAL[:5]
 FORMS = ("direct", "helper", "concrete_generic", "interface", "capture_cell", "field",
          "native", "byte_state", "host_callback", "string_constants", "string_calls")
 MIGRATIONS = ("legacy", "fixed")
@@ -53,8 +54,10 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
     require(type(setup) is int and setup == 1, "one preparation per workload is required")
     result = {}
     if metadata["suite"] == "original":
-        names = (metadata["workload"],) if metadata["workload"] else ORIGINAL
-        require(all(name in ORIGINAL for name in names), "unknown original workload")
+        inventory = tuple(metadata.get("original_inventory", ORIGINAL))
+        require(inventory in (ORIGINAL, COMPACT_ORIGINAL), "unknown original inventory")
+        names = (metadata["workload"],) if metadata["workload"] else inventory
+        require(all(name in inventory for name in names), "unknown original workload")
         for name in names:
             for engine, phases in (
                 ("kagari_vm", ("engine_init", "source_to_artifact", "artifact_prepare",
@@ -76,8 +79,11 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
             result[phase, module, "kagari_vm"] = setup
     elif metadata["suite"] == "controls":
         require(not metadata["workload"], "controls cannot select an original workload")
+        model = metadata.get("controls_model")
+        require(model in (None, "compact-async"), "unknown execution controls model")
+        phases = ("admit", "retire") if model else ("admit", "retire", "collect")
         for name in CONTROLS:
-            for phase in ("admit", "retire", "collect"):
+            for phase in phases:
                 result[phase, name, "kagari_vm"] = samples
     else:
         raise EvidenceError("numeric diagnostics cannot establish interpreter acceptance")
@@ -172,10 +178,24 @@ def validate_baseline(current: dict, baseline: dict) -> None:
     require(current["suite"] != "forms-migration", "migration is not a strict pair")
     validate_report(baseline)
     require(not baseline["metadata"]["paired"], "baseline report must be a frozen single variant")
+    frozen = baseline["metadata"]
+    cutover = current.get("runtime_cutover")
+    if cutover is not None:
+        require(current["suite"] in ("original", "forms"), "invalid runtime cutover suite")
+        require(cutover["baseline_revision"] == frozen["revision"], "cutover revision mismatch")
+        for key in ("workload_sha256", "lock_sha256"):
+            require(cutover[f"baseline_{key}"] == frozen[key], f"cutover baseline {key} mismatch")
+            require(cutover[f"candidate_{key}"] == current[key], f"cutover candidate {key} mismatch")
+        for key in ("input_sha256", "registry_sha256"):
+            require(re.fullmatch("[0-9a-f]{64}", cutover[key]) is not None, f"invalid cutover {key}")
+    require(current.get("controls_model") == frozen.get("controls_model"),
+            "execution controls model mismatch")
     for key in MATCHED_CONFIG:
         if (key == "workload" and current["suite"] == "original"
                 and current["workload"] in ORIGINAL and baseline["metadata"]["workload"] is None):
             continue  # A focused run can select a row from the validated full frozen matrix.
+        if cutover is not None and key in ("workload_sha256", "lock_sha256"):
+            continue  # The runner checked exact workload inputs and external package identities.
         require(current[key] == baseline["metadata"][key], f"baseline configuration mismatch: {key}")
     if current["suite"] == "forms":
         require(current.get("fixture_sha256") == baseline["metadata"]["fixture_sha256"],

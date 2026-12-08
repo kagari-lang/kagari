@@ -2,8 +2,6 @@ use crate::authored_standard;
 use crate::test_library;
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
-mod dto;
-mod dto_loans;
 mod host_adapter;
 
 use crate::tests::execution::native_boundary::{

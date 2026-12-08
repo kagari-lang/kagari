@@ -6,7 +6,7 @@ use kagari_exec::{
 };
 use kagari_types::ty::{
     GenericBound, GenericParam, NominalTy, Ty, TyKind,
-    substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
+    substitution::{TypeSubstitution, TypeTransformError},
 };
 
 /// Discharge family parameter bounds after validating the carried applications.
@@ -154,20 +154,12 @@ pub(super) fn associated_bounds_match(
             catalog.normalize(&family.value, cancel)?
         };
         substitution.bind_receiver(&interface.declaration, &table.for_type);
-        let constraints = member
-            .bounds
-            .iter()
-            .map(|required| {
-                let ty = substitution.apply(&Ty::interface(required.clone()), cancel)?;
-                let TyKind::Trait(required) =
-                    resolve_associated_outputs(&ty, interface, &table.for_type, cancel)?
-                        .into_kind()
-                else {
-                    return Err(TypeTransformError::InvalidContract);
-                };
-                Ok(required)
-            })
-            .collect::<Result<Vec<_>, TypeTransformError>>()?;
+        let constraints = substitution.apply_associated_bounds(
+            &member.bounds,
+            interface,
+            &table.for_type,
+            cancel,
+        )?;
         if !catalog.constraints_hold(&actual, &constraints, &available, cancel)? {
             return Ok(false);
         }

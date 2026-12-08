@@ -22,6 +22,7 @@ pub(crate) fn run(
                     &frame.function().declaration,
                     frame.word_pc(),
                     frame.source(),
+                    frame.tail_calls_elided(),
                 );
             }
             if trace.omitted_frames() != 0 {
@@ -31,7 +32,7 @@ pub(crate) fn run(
         return Err(CliError::message(1, message));
     }
     if report_native_value {
-        println!("Some(Executed): {}", render_value(&runtime, &value)?);
+        println!("Some(Native): {}", render_value(&runtime, &value)?);
     }
     Ok(())
 }
@@ -44,6 +45,7 @@ fn execution_error(error: ExecutionError) -> CliError {
             &location.function().declaration,
             location.word_pc(),
             location.source(),
+            location.tail_calls_elided(),
         );
     }
     CliError::message(1, message)
@@ -54,6 +56,7 @@ fn append_location(
     function: &DefinitionId,
     word_pc: usize,
     source: Option<&ErrorSource>,
+    tail_calls_elided: bool,
 ) {
     let name = function.name().unwrap_or("<generated>").escape_debug();
     let _ = write!(
@@ -72,14 +75,21 @@ fn append_location(
         );
     }
     message.push(')');
+    if tail_calls_elided {
+        message.push_str(" [self-tail callers elided]");
+    }
 }
 
 fn render_value(runtime: &Runtime, value: &EntryValue) -> Result<String, CliError> {
     if let Some(root) = value.string_root() {
-        return runtime
-            .string(&root)
-            .map(str::to_owned)
-            .map_err(execution_error);
+        const MAX_PREVIEW_BYTES: usize = 4096;
+        let text = runtime.string(&root).map_err(execution_error)?;
+        let end = text.floor_char_boundary(MAX_PREVIEW_BYTES);
+        let mut preview = text[..end].to_owned();
+        if end < text.len() {
+            preview.push('…');
+        }
+        return Ok(preview);
     }
     if value.scalar::<()>().is_some() {
         return Ok("()".into());

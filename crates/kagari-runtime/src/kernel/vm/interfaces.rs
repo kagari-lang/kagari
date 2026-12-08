@@ -1,10 +1,17 @@
-use kagari_bytecode::compact::word::ResultSlot;
+mod reflection;
 
-use crate::kernel::{code::interfaces::InterfaceTarget, heap::GcSlot, host::HostFault};
+use kagari_bytecode::compact::{program::SlotBank, word::ResultSlot};
+
+use crate::kernel::{
+    code::{ClosureTarget, interfaces::InterfaceTarget},
+    heap::{GcSlot, InterfaceReceiver},
+    host::HostFault,
+};
 
 use super::{
     CallFrame, Execution, Fault, ReturnTo,
     call::{CallPrefix, ScriptCall},
+    poll_heap,
 };
 
 pub(super) enum InterfaceDispatch {
@@ -18,11 +25,17 @@ impl Execution<'_> {
         frame: CallFrame,
         dst: u32,
         receiver: u32,
+        bank: SlotBank,
         application: u32,
     ) -> Result<(), Fault> {
         self.poll()?;
         let base = frame.ref_base as usize;
-        let receiver = self.scratch.refs[base + receiver as usize];
+        let receiver = match bank {
+            SlotBank::Ref => InterfaceReceiver::Ref(self.scratch.refs[base + receiver as usize]),
+            SlotBank::Scalar => InterfaceReceiver::Scalar(
+                self.scratch.scalars[frame.scalar_base as usize + receiver as usize],
+            ),
+        };
         self.publish_interface(base + dst as usize, application, receiver)
     }
 
@@ -57,32 +70,48 @@ impl Execution<'_> {
         self.publish_interface(base + dst as usize, target, receiver)
     }
 
-    pub(super) fn publish_interface(
+    fn publish_interface(
         &mut self,
         dst: usize,
         application: u32,
-        receiver: GcSlot,
+        receiver: InterfaceReceiver,
     ) -> Result<(), Fault> {
-        self.scratch.refs[dst] = self.box_interface(application, receiver)?;
+        self.check_interface_retention(receiver)?;
+        let (refs, scalars) = receiver.banks();
+        let upcoming = self.heap.upcoming_tail_bytes(refs.len(), scalars.len())?;
+        if upcoming != 0 && self.heap.collection_due_for(upcoming) {
+            // SAFETY: the source local or source interface box keeps the
+            // receiver live across collection. The destination is unpublished.
+            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming) }?;
+        }
+        // SAFETY: allocation cannot collect before the destination is rooted.
+        self.scratch.refs[dst] = unsafe { self.heap.alloc_interface(application, receiver) }?;
         Ok(())
     }
 
     pub(super) fn box_interface(
         &mut self,
         application: u32,
-        receiver: GcSlot,
+        receiver: InterfaceReceiver,
     ) -> Result<GcSlot, Fault> {
+        self.check_interface_retention(receiver)?;
+        // SAFETY: allocation cannot collect before the destination is rooted.
+        Ok(unsafe { self.heap.alloc_interface(application, receiver) }?)
+    }
+
+    fn check_interface_retention(&self, receiver: InterfaceReceiver) -> Result<(), Fault> {
         // SAFETY: the receiver is rooted by a verified local, its source box,
         // or a Native result root. A direct Host proxy needs a retention check;
         // a script struct does not require a graph walk.
-        if let Some(handle) = unsafe { self.heap.host_handle(receiver) } {
+        if let InterfaceReceiver::Ref(receiver) = receiver
+            && let Some(handle) = unsafe { self.heap.host_handle(receiver) }
+        {
             self.host
                 .as_ref()
                 .ok_or(HostFault::MissingSchema)?
                 .check_retention(handle)?;
         }
-        // SAFETY: allocation cannot collect before the destination is rooted.
-        Ok(unsafe { self.heap.alloc_interface(application, receiver) }?)
+        Ok(())
     }
 
     pub(super) fn call_interface(
@@ -110,21 +139,23 @@ impl Execution<'_> {
             return Err(Fault::InvalidInterface);
         }
         let handoff = self.call_handoff(caller, bases);
-        let slot = match target {
-            InterfaceTarget::Script(slot) => slot,
+        let index = match target {
+            InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
+                image.body_index(slot).expect("linked interface method")
+            }
+            InterfaceTarget::Script(ClosureTarget::Exact(index)) => index,
             InterfaceTarget::Native(slot) => {
                 let linked = image.native_call(slot);
                 let handoff = handoff.stage_interface_receiver(
                     self.scratch,
                     receiver,
-                    linked.argument_counts[0],
+                    linked.argument_counts,
                     self.limits,
                 )?;
                 self.call_linked_native(caller, result, linked, handoff)?;
                 return Ok(InterfaceDispatch::CompletedNative);
             }
         };
-        let index = image.body_index(slot).expect("linked interface method");
         let body = image.code.body(index).expect("linked interface target");
         handoff
             .reserve(

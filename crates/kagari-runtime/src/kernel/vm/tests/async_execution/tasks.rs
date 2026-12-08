@@ -144,12 +144,12 @@ fn script_task_waiters_observe_cached_failure_from_the_producer() {
         else {
             panic!("expected dependency failure")
         };
-        assert!(Arc::ptr_eq(cause, cached));
+        assert!(Arc::ptr_eq(&cause.original, &cached.original));
         assert!(matches!(
-            (&cause.fault, cancelled),
+            (&cause.original.fault, cancelled),
             (Fault::Overflow, false) | (Fault::Cancelled, true)
         ));
-        let origin = cause.location.as_ref().unwrap();
+        let origin = cause.original.location.as_ref().unwrap();
         assert!(origin.origin.is_some());
         for error in [first, late] {
             let location = error.location.as_ref().unwrap();
@@ -205,7 +205,7 @@ fn script_task_wait_rejects_dependency_cycles_and_transfers_unit_and_scalars() {
     let unit = vm.start_task(&cold).unwrap();
     assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
     assert!(
-        matches!(cycle.outcome().unwrap().as_ref(), Err(error) if matches!(&error.fault, Fault::TaskDependency(cause) if matches!(cause.fault, Fault::TaskWaitCycle)))
+        matches!(cycle.outcome().unwrap().as_ref(), Err(error) if matches!(&error.fault, Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::TaskWaitCycle)))
     );
     assert_scalar_outcome(&scalar, 21);
     assert_scalar_outcome(&unit, 7);

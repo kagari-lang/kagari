@@ -1,28 +1,54 @@
 #![cfg(feature = "source")]
 
 #[cfg(feature = "stdlib")]
-use kagari::engine::source::compact::staged_standard;
-use kagari::engine::{
-    bundled_image::generate_compact,
-    compact::staged_core_engine,
-    source::compact::{CompactArtifactOptions, SourceUpdateError, export, prepare, staged_core},
+use kagari::engine::source::standard;
+use kagari::{
+    Runtime,
+    engine::{
+        core_engine,
+        source::{ArtifactOptions, SourceSession, SourceUpdateError, export, prepare},
+    },
+    error::EmbeddingError,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_bytecode::compact::artifact::CompactArtifact;
-use kagari_exec::updates::limits::UpdateError;
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
+    },
+    native_import::binding_id,
+    updates::limits::UpdateError,
+};
 #[cfg(feature = "stdlib")]
 use kagari_package::{modules::VirtualSources, project::ProjectInputs};
 #[cfg(feature = "stdlib")]
-use kagari_runtime::compact::{Engine, Limits};
+use kagari_runtime::compact::DebugPoint;
+#[cfg(feature = "stdlib")]
+use kagari_runtime::compact::Engine;
 use kagari_runtime::{
-    compact::{DriveStatus, LinkError},
+    compact::{
+        BindError, CompactProviders, DriveStatus, HostPackage, Limits, LinkError, NativeCtx,
+        NativeFault, NativeFn, NativeLinkFault, StructBindError,
+    },
     error::RuntimeErrorKind,
 };
-use kagari_source::source::SourceFile;
 #[cfg(feature = "stdlib")]
 use kagari_source::source_database::SourceLayer;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::{CapturedSource, SourceDatabase},
+};
 #[cfg(feature = "stdlib")]
-use kagari_stdlib::io;
+use kagari_stdlib::{io, portable};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+};
 #[cfg(feature = "stdlib")]
 use std::{
     fs,
@@ -30,16 +56,137 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+struct Number;
+
+impl NativeFn for Number {
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (value,): (i32,)) -> Result<i32, NativeFault> {
+        Ok(value + 1)
+    }
+}
+
 #[test]
-fn staged_core_compiles_for_independent_source_free_engine() {
+fn authored_provider_sources_and_native_installation_are_independent() {
     let cancel = CancellationToken::default();
-    let images = generate_compact(true, &cancel).unwrap();
-    let [core] = images.as_slice() else {
-        panic!("expected only the staged Core image");
+    let selected = PackageId::new("registered");
+    let module = ModuleIdentity::root(selected.clone());
+    let binding = binding_id(&module, "number").unwrap();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let contract = ExecutableModule {
+        identity: module.clone(),
+        native_declarations: vec![NativeDeclaration {
+            declaration: binding.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: "number".into(),
+                    params: vec![Param {
+                        name: "value".into(),
+                        ty: scalar.clone(),
+                        mutable: false,
+                    }],
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: scalar,
+                },
+                implementation: CallableImplementation::Native(binding.clone()),
+                method_policy: Default::default(),
+                host_policy: None,
+            },
+            concrete_result: None,
+            callable_requirements: vec![],
+        }],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
     };
-    let pair = (core.bytes.as_slice(), core.map.as_str());
+    let app = PackageId::new("app");
+    let packages = PackageEnvironment::new(
+        [
+            (selected.clone(), PackageScope::default()),
+            (
+                app.clone(),
+                PackageScope {
+                    dependency_aliases: [("provider".into(), selected)].into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let capture = |name: &str, owner: ModuleIdentity, text: &str| {
+        SourceDatabase::default()
+            .replace_captured(
+                vec![CapturedSource {
+                    key: name.into(),
+                    display_name: name.into(),
+                    module: owner,
+                    text: text.into(),
+                }],
+                packages.clone(),
+                &cancel,
+            )
+            .unwrap()
+    };
+    let configured = capture(
+        "number.kgr",
+        module,
+        include_str!("fixtures/authored_providers/number.kgr"),
+    );
+    let root = ModuleIdentity::root(app);
+    let application = capture(
+        "number_caller.kgr",
+        root.clone(),
+        include_str!("fixtures/authored_providers/number_caller.kgr"),
+    );
+    let entry = application.module(&root).unwrap().id();
     let bytes = {
-        let (session, _) = staged_core(pair, None, &cancel).unwrap();
+        let session = SourceSession::core(None, &cancel)
+            .unwrap()
+            .with_providers(configured, vec![contract.clone()], &cancel)
+            .unwrap();
+        let checked = session
+            .compile_snapshot(application, entry, &cancel)
+            .unwrap();
+        export(&checked, Default::default())
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap()
+    };
+
+    let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let core = core_engine(&cancel).unwrap();
+    assert!(matches!(core.link(verified, &cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
+        if declaration == binding));
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        &[contract],
+        &cancel,
+        |package| package.bind_native::<Number>(&binding),
+    )
+    .unwrap();
+    let (verified, _) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    let program = engine.link(verified, &cancel).unwrap();
+    let value = program
+        .runtime(Default::default())
+        .run_entry(&cancel)
+        .unwrap();
+    assert_eq!(value.scalar::<i32>(), Some(42));
+}
+
+#[test]
+fn bundled_core_compiles_for_independent_source_free_engine() {
+    let cancel = CancellationToken::default();
+    let bytes = {
+        let session = SourceSession::core(None, &cancel).unwrap();
         let checked = session
             .compile_source(SourceFile::new(
                 "memory://compact-source-export.kgr",
@@ -63,7 +210,7 @@ fn staged_core_compiles_for_independent_source_free_engine() {
         .unwrap()
         .into_parts();
     assert!(source.is_none());
-    let engine = staged_core_engine(pair, &cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
     let program = engine.link(program, &cancel).unwrap();
     // The fixture traps if the actual Core String::len call does not return 2.
     assert_eq!(
@@ -79,18 +226,15 @@ fn staged_core_compiles_for_independent_source_free_engine() {
 #[test]
 fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_target() {
     let cancel = CancellationToken::default();
-    let images = generate_compact(true, &cancel).unwrap();
-    let [core] = images.as_slice() else {
-        panic!("expected only the staged Core image");
-    };
-    let (session, engine) = staged_core((&core.bytes, &core.map), None, &cancel).unwrap();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
     let uri = "memory://compact-source-reload.kgr";
     let before = include_str!("fixtures/compact-source-reload-before.kgr");
     let after = include_str!("fixtures/compact-source-reload-after.kgr");
     let checked = session
         .compile_source(SourceFile::new(uri, before))
         .unwrap();
-    let mut lowering = CompactArtifactOptions::default().lowering;
+    let mut lowering = ArtifactOptions::default().lowering;
     lowering.cancel = cancel.clone();
     let shared = engine
         .link(prepare(&checked, &lowering).unwrap(), &cancel)
@@ -153,12 +297,8 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
 
 #[cfg(feature = "stdlib")]
 #[test]
-fn staged_sdk_composition_links_file_project_and_exact_memory_entry() {
+fn bundled_sdk_integrates_file_project_and_exact_memory_entry() {
     let cancel = CancellationToken::default();
-    let images = generate_compact(false, &cancel).unwrap();
-    let [core, standard] = images.as_slice() else {
-        panic!("expected Core and Std images");
-    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = root.join("tests/fixtures/compact-entry-composition.kgr");
     let text = fs::read_to_string(&path).unwrap();
@@ -168,16 +308,8 @@ fn staged_sdk_composition_links_file_project_and_exact_memory_entry() {
         sink.lock().unwrap().push((text.to_owned(), suffix));
         Ok(())
     });
-    let (source, engine): (_, Engine) = staged_standard(
-        (&core.bytes, &core.map),
-        (&standard.bytes, &standard.map),
-        output,
-        root.to_str(),
-        &cancel,
-    )
-    .unwrap();
-    drop(images);
-    let mut options = CompactArtifactOptions::default();
+    let (source, engine): (_, Engine) = standard(output, root.to_str(), &cancel).unwrap();
+    let mut options = ArtifactOptions::default();
     options.lowering.cancel = cancel.clone();
 
     let file = source
@@ -267,4 +399,422 @@ fn staged_sdk_composition_links_file_project_and_exact_memory_entry() {
         *messages.lock().unwrap(),
         vec![("compact entry".to_owned(), "\n"); 3]
     );
+}
+
+#[cfg(feature = "stdlib")]
+#[test]
+fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "never-effects.kgr",
+            include_str!("fixtures/language/never/never-effects.kgr"),
+        ))
+        .unwrap();
+    let artifact = export(&checked, ArtifactOptions::default()).unwrap();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    let (decoded, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+
+    let without_output = portable::installation(None, &cancel).unwrap().into_engine();
+    let cold = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(matches!(
+        without_output.link(cold.into_parts().0, &cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
+            if declaration.module().segments().eq(["io"])
+    ));
+    let effects = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&effects);
+    let output = io::bindings(move |message, suffix| {
+        sink.lock().unwrap().push((message.to_owned(), suffix));
+        Ok(())
+    });
+    let with_output = portable::installation(Some(output), &cancel)
+        .unwrap()
+        .into_engine();
+    for executable in [artifact.into_parts().0, decoded] {
+        effects.lock().unwrap().clear();
+        let program = with_output.link(executable, &cancel).unwrap();
+        let mut actor = program.runtime(Limits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        assert!(effects.lock().unwrap().is_empty(), "linking must not write");
+        let forever = program.bind_async::<(), i32>("forever").unwrap();
+        let healthy = program.bind::<(), i32>("healthy").unwrap();
+        // Repeat under a small heap limit so leaked arrays from trapped calls
+        // are detectable through the ordinary public entry.
+        for iteration in 1..=64 {
+            let Err(error) = actor.run_entry(&cancel) else {
+                panic!("expected the original arithmetic trap");
+            };
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            assert_eq!(
+                error.location().unwrap().function().declaration.name(),
+                Some("fail")
+            );
+            assert_eq!(effects.lock().unwrap().len(), iteration);
+
+            let task = actor.submit(forever, (), &cancel).unwrap();
+            let target = task.debug_target();
+            let mut steps = 0;
+            actor
+                .drive_observed(64, &mut |point: &mut DebugPoint<'_, '_>| {
+                    assert!(point.is_for(target));
+                    steps += 1;
+                    if steps == 20 {
+                        task.cancel();
+                    }
+                })
+                .unwrap();
+            assert!(steps >= 20, "cancellation must reach the running loop");
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+            assert_eq!(
+                task.outcome().unwrap().result().unwrap_err().kind(),
+                RuntimeErrorKind::Cancelled
+            );
+            assert_eq!(actor.call(healthy, (), &cancel).unwrap(), 42);
+        }
+        assert!(
+            effects
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(message, suffix)| { message == "before 20" && suffix.is_empty() })
+        );
+    }
+}
+
+#[cfg(feature = "stdlib")]
+#[test]
+fn output_requires_explicit_io_installation() {
+    let cancel = Default::default();
+    let bare = SourceSession::core(None, &cancel).unwrap();
+    for (source, missing) in [
+        (r#"fn main() { print("first"); }"#, "print"),
+        ("use std::io::print; fn main() {}", "std::io::print"),
+    ] {
+        let error = bare
+            .compile_source(SourceFile::new("missing-output.kgr", source))
+            .expect_err("the bare engine should not provide output");
+        let EmbeddingError::Diagnostics { diagnostics } = error else {
+            panic!("expected structured name resolution diagnostics, got {error:?}");
+        };
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "KG_RESOLVE_UNKNOWN_NAME"
+                    && diagnostic.message == format!("unknown name `{missing}`")
+            }),
+            "{diagnostics:?}"
+        );
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = || {
+        let capture = events.clone();
+        io::bindings(move |message, suffix| {
+            capture.lock().unwrap().push((message.to_owned(), suffix));
+            Ok(())
+        })
+    };
+    let (session, engine) = standard(sink(), None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "explicit-output.kgr",
+            include_str!("fixtures/embedding/host/explicit-output.kgr"),
+        ))
+        .expect("the explicitly installed I/O provider should expose both functions");
+    let bytes = export(&checked, ArtifactOptions::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let decode = || {
+        let (program, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+            .expect("portable decoding does not need a sink")
+            .into_parts();
+        assert!(source.is_none());
+        program
+    };
+    let Err(error) = core_engine(&cancel).unwrap().link(decode(), &cancel) else {
+        panic!("linked the decoded program without an output provider");
+    };
+    assert!(
+        matches!(&error, LinkError::NativeImport { declaration, source: NativeLinkFault::Missing }
+            if declaration.module().segments().eq(["io"])),
+        "{error}"
+    );
+
+    let program = engine.link(decode(), &cancel).unwrap();
+    assert!(events.lock().unwrap().is_empty(), "loading must not write");
+    program
+        .runtime(Default::default())
+        .run_entry(&cancel)
+        .unwrap();
+    assert_eq!(
+        *events.lock().unwrap(),
+        [("first".to_owned(), ""), ("second".to_owned(), "\n")]
+    );
+}
+
+#[test]
+fn compile_failures_return_structured_diagnostics() {
+    let source = SourceSession::core(None, &CancellationToken::default()).unwrap();
+    let error = source
+        .compile_source(SourceFile::new("bad.kgr", "fn main( -> i32 { 1 }"))
+        .expect_err("parse failure should be structured");
+
+    let EmbeddingError::Diagnostics { diagnostics } = error else {
+        panic!("expected diagnostic error");
+    };
+    assert!(!diagnostics.is_empty());
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.is_empty())
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.is_empty())
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.starts_with("KG_PARSE_"))
+    );
+}
+
+#[test]
+fn analysis_failures_return_structured_diagnostics() {
+    let source = SourceSession::core(None, &CancellationToken::default()).unwrap();
+    let error = source
+        .compile_source(SourceFile::new(
+            "bad_type.kgr",
+            "fn main() -> Missing { 1 }",
+        ))
+        .expect_err("analysis failure should be structured");
+
+    let EmbeddingError::Diagnostics { diagnostics } = error else {
+        panic!("expected diagnostic error");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "KG_TYPE_UNKNOWN_TYPE")
+    );
+}
+
+#[test]
+fn synchronous_entry_reload_preserves_dedicated_installations_and_call_cancellation() {
+    let cancel = CancellationToken::default();
+    let source = SourceSession::core(None, &cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
+    let uri = "memory://game/main.kgr";
+    let first = source
+        .compile_source(SourceFile::new(uri, "fn main() -> i32 { 1 }"))
+        .unwrap();
+    let lowering = ArtifactOptions::default().lowering;
+    let program = engine
+        .link(prepare(&first, &lowering).unwrap(), &cancel)
+        .unwrap();
+    let mut dedicated = program.runtime(Default::default());
+    let shared = program.into_shared();
+    let mut actor = shared.runtime(Default::default());
+    let value = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();
+    assert_eq!(value(&mut actor), Some(1));
+    let next = source
+        .check_file_replacement(&first, uri.into(), "fn main() -> i32 { 2 }".into(), &cancel)
+        .unwrap();
+    let update = source.prepare_update(&shared, &next, &lowering).unwrap();
+    shared.publish(update).unwrap();
+
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    let Err(error) = actor.run_entry(&cancelled) else {
+        panic!("the entry ignored the cancellation supplied for this call");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    assert_eq!(value(&mut actor), Some(2));
+    assert_eq!(value(&mut dedicated), Some(1));
+}
+
+#[test]
+fn source_free_shared_operator_contract_executes() {
+    let cancel = CancellationToken::default();
+    let source = SourceSession::core(None, &cancel).unwrap();
+    let checked = source
+        .compile_source(SourceFile::new(
+            "memory://compact-shared-operators.kgr",
+            include_str!("fixtures/compact-shared-operators.kgr"),
+        ))
+        .unwrap();
+    let bytes = export(&checked, ArtifactOptions::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    drop(checked);
+    drop(source);
+    let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let program = core_engine(&cancel)
+        .unwrap()
+        .link(verified, &cancel)
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
+        ..Default::default()
+    });
+    for _ in 0..128 {
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    }
+}
+
+#[test]
+fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
+    let cancel = CancellationToken::default();
+    let source = SourceSession::core(None, &cancel).unwrap();
+    let checked = source
+        .compile_source(SourceFile::new(
+            "memory://compact-portable-exports.kgr",
+            include_str!("fixtures/compact-portable-exports.kgr"),
+        ))
+        .unwrap();
+    let bytes = export(&checked, ArtifactOptions::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    drop(checked);
+    drop(source);
+    let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let program = core_engine(&cancel)
+        .unwrap()
+        .link(verified, &cancel)
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 16 * 1024,
+        ..Default::default()
+    });
+    let functions = [
+        "declaration_patterns",
+        "default_update_values",
+        "bound_interface_values",
+        "transparent_alias_values",
+        "fixed_array_construction",
+    ]
+    .map(|entry| program.bind::<(), i32>(entry).unwrap());
+    for _ in 0..128 {
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        for entry in functions {
+            assert_eq!(actor.call(entry, (), &cancel).unwrap(), 42);
+        }
+    }
+
+    const CELLS: &str = "host_api::cells";
+    let path = |name: &str| format!("{CELLS}::{name}");
+    let root = program.bind::<(), i32>("answer").unwrap();
+    let nested = program.bind::<(), i32>(&path("answer")).unwrap();
+    assert_eq!(actor.call(root, (), &cancel).unwrap(), -1);
+    assert_eq!(actor.call(nested, (), &cancel).unwrap(), 42);
+    assert!(matches!(
+        program.bind::<(), i32>("alias_model::answer"),
+        Err(BindError::Missing)
+    ));
+
+    let root = program.bind_async::<(), i32>("answer_async").unwrap();
+    let nested = program
+        .bind_async::<(), i32>(&path("answer_async"))
+        .unwrap();
+    let root = actor.submit(root, (), &cancel).unwrap();
+    let nested = actor.submit(nested, (), &cancel).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(root.outcome().unwrap().result().unwrap(), -1);
+    assert_eq!(nested.outcome().unwrap().result().unwrap(), 42);
+
+    let make = program
+        .bind_struct::<()>(&path("make_cell"), &path("SharedCell"), &[])
+        .unwrap();
+    let unused = program.public_type(&path("UnusedCell"), &[]).unwrap();
+    assert!(
+        unused
+            .fields
+            .iter()
+            .any(|field| field.name == "value" && field.ty == Ty::builtin(BuiltinType::I32))
+    );
+    assert!(matches!(
+        program.bind_struct::<()>(&path("make_cell"), &path("UnusedCell"), &[]),
+        Err(StructBindError::Function(BindError::Signature))
+    ));
+    let cell = actor.call_struct(&make, (), &cancel).unwrap();
+    assert_eq!(
+        actor
+            .reflect_get_field::<i32>(&cell, "value", &cancel)
+            .unwrap(),
+        42
+    );
+    actor
+        .reflect_set_field::<i32>(&cell, "value", 43, &cancel)
+        .unwrap();
+    assert_eq!(
+        actor
+            .reflect_get_field::<i32>(&cell, "value", &cancel)
+            .unwrap(),
+        43
+    );
+}
+
+#[test]
+fn source_free_residuals_preserve_the_payload_and_constructor_origin() {
+    const URI: &str = "compact-residuals.kgr";
+    const SOURCE: &str = include_str!("fixtures/compact-residuals.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(URI, SOURCE))
+        .unwrap();
+    let bytes = export(&checked, ArtifactOptions::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    drop(checked);
+    drop(session);
+    let (product, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let program = core_engine(&cancel)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let residuals = program.bind::<(), i32>("standard_residual_values").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 8192,
+        ..Default::default()
+    });
+    for _ in 0..128 {
+        assert_eq!(actor.call(residuals, (), &cancel).unwrap(), 42);
+        let returned = actor.run_entry(&cancel).unwrap();
+        let failure = actor.entry_failure(&returned).unwrap().expect("outer Err");
+        assert_eq!(failure.payload.scalar::<i64>(), Some(42));
+        let trace = failure.trace.unwrap();
+        let frames = trace.frames();
+        assert_eq!(
+            frames
+                .iter()
+                .map(|frame| frame.function().declaration.name())
+                .collect::<Vec<_>>(),
+            [Some("origin_residual"), Some("main")]
+        );
+        let source = frames[0].source().unwrap();
+        assert!(source.uri().ends_with(URI));
+        let span = source.span();
+        assert_eq!(&SOURCE[span.start as usize..span.end as usize], "Err(42)");
+    }
 }

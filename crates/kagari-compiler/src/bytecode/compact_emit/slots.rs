@@ -16,6 +16,8 @@ use std::{
     collections::{BinaryHeap, HashMap, VecDeque},
 };
 
+mod scalar_locals;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Slot {
     pub(super) bank: SlotBank,
@@ -36,6 +38,7 @@ impl Slots {
     pub(super) fn new(
         function: &MirFunction,
         intervals: Option<Vec<Interval>>,
+        coalesce_scalar_locals: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         let mut slots = Self {
@@ -68,6 +71,16 @@ impl Slots {
             }
         }
         if let Some(intervals) = intervals {
+            if coalesce_scalar_locals {
+                for (temp, local) in scalar_locals::select(function, cancel)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    if let Some(local) = local {
+                        slots.temps[temp] = Some(slots.local(local));
+                    }
+                }
+            }
             slots.place(function, intervals, cancel)?;
         } else {
             for index in 0..function.temps.len() {
@@ -90,6 +103,11 @@ impl Slots {
         let mut free = HashMap::<SlotType, Vec<Slot>>::new();
         for Interval { temp, start, end } in intervals {
             check_cancel(cancel)?;
+            if self.temps[temp.index()].is_some() {
+                // A coalesced temporary uses a dedicated local's coordinate.
+                // It must never free or reassign that slot to another value.
+                continue;
+            }
             while let Some(&Reverse((last, index))) = active.peek() {
                 if last >= start {
                     break;

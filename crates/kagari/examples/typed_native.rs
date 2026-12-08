@@ -1,73 +1,88 @@
-//! Documented Native declarations and owned host arguments/results.
+//! Documented Native declarations with checked String arguments and an owned pair.
 use kagari::{
-    context::ExecutionContext,
-    declaration_export::ModuleDecl,
-    engine::{
-        KagariEngine,
-        source_bindings::{NativeBindings, NativeTarget},
-    },
+    HostPackage,
+    engine::source::{SourceSession, export},
 };
-use kagari_base::identity::{ModuleIdentity, PackageId};
-use kagari_runtime::native::{binding::NativeResult, typed::NativeContext};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
+    },
+    native_import::binding_id,
+};
+use kagari_runtime::compact::{
+    CompactProviders, Dto, DtoRoot, ManagedOutput, NativeCtx, NativeFault, NativeFn, NativeRef,
+    Parameter, StringRoot,
+};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
+use kagari_types::declaration::{FnSignatureCore, Param};
 use std::{slice, sync::Arc};
 
+type Pair = (String, String);
+
+struct SplitOnce;
+
+impl NativeFn for SplitOnce {
+    type Args = (&'static str, &'static str);
+    type Output = Option<ManagedOutput<Dto<Pair>>>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (text, separator): (NativeRef<'call, str>, NativeRef<'call, str>),
+    ) -> Result<Self::Output, NativeFault> {
+        let pair = cx.string(&text)?.split_once(cx.string(&separator)?);
+        let owned = pair.map(|(head, tail)| (head.to_owned(), tail.to_owned()));
+        owned.map(|pair| cx.encode_dto(pair)).transpose()
+    }
+}
+
 fn main() {
-    let application = PackageId::new("application");
-    let text = ModuleDecl::from_source(
-        ModuleIdentity::new(application.clone(), ["text"]).unwrap(),
-        include_str!("typed_native/text.kgr"),
-    )
-    .unwrap();
-    let mut bindings = NativeBindings::new(&text);
-    bindings
-        .bind(
-            NativeTarget::Function { name: "split_once" },
-            |_cx: &mut NativeContext<'_>,
-             (text, separator): (String, String)|
-             -> NativeResult<Option<(String, String)>> {
-                Ok(text
-                    .split_once(&separator)
-                    .map(|(head, tail)| (head.to_owned(), tail.to_owned())))
+    let cancel = CancellationToken::default();
+    let owner = ModuleIdentity::new("application", ["text"]).unwrap();
+    let client = ModuleIdentity::root("typed-native-client");
+    let binding = binding_id(&owner, "split_once").unwrap();
+    let contract = ExecutableModule {
+        identity: owner.clone(),
+        native_declarations: vec![NativeDeclaration {
+            declaration: binding.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: "split_once".into(),
+                    params: ["text", "separator"]
+                        .into_iter()
+                        .map(|name| Param {
+                            name: name.into(),
+                            ty: StringRoot::ty(),
+                            mutable: false,
+                        })
+                        .collect(),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: DtoRoot::<Option<Pair>>::ty(),
+                },
+                implementation: CallableImplementation::Native(binding.clone()),
+                method_policy: Default::default(),
+                host_policy: None,
             },
-        )
-        .unwrap();
-
-    let cancel = Default::default();
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_source_providers(
-            slice::from_ref(&text),
-            PackageEnvironment::new([(application.clone(), PackageScope::default())].into())
-                .unwrap(),
-            vec![bindings],
-            Default::default(),
-            &cancel,
-        )
-        .unwrap();
-    let engine = builder.build().unwrap();
-
-    let client = PackageId::new("typed-native-client");
-    let script = Arc::new(
-        SourceFile::new_in_module(
-            "memory://typed.kgr",
-            include_str!("typed_native/script.kgr"),
-            ModuleIdentity::root(client.clone()),
-        )
-        .unwrap(),
-    );
-    let file = script.id();
+            concrete_result: None,
+            callable_requirements: vec![],
+        }],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
     let packages = PackageEnvironment::new(
         [
-            (application.clone(), PackageScope::default()),
+            (owner.package().clone(), PackageScope::default()),
             (
-                client.clone(),
+                client.package().clone(),
                 PackageScope {
-                    dependency_aliases: [("application".into(), application)].into(),
+                    dependency_aliases: [("application".into(), owner.package().clone())].into(),
                     ..Default::default()
                 },
             ),
@@ -75,25 +90,60 @@ fn main() {
         .into(),
     )
     .unwrap();
-    let source = SourceSnapshot::single_file(script)
-        .project_modules(
-            |file| Some(file.module_identity().clone()),
-            packages,
-            &cancel,
-        )
+    let capture = |uri: &str, identity, text: &str| {
+        let file = SourceFile::new_in_module(uri, text, identity).unwrap();
+        SourceSnapshot::single_file(Arc::new(file)).with_packages(packages.clone())
+    };
+    let documents = capture(
+        "memory://application/text.kgr",
+        owner,
+        include_str!("typed_native/text.kgr"),
+    );
+    let script = capture(
+        "memory://typed.kgr",
+        client.clone(),
+        include_str!("typed_native/script.kgr"),
+    );
+    let entry = script.module(&client).unwrap().id();
+    let session = SourceSession::core(None, &cancel)
+        .unwrap()
+        .with_providers(documents, vec![contract.clone()], &cancel)
         .unwrap();
-    let source = engine.prepare_snapshot(source, [&client], &cancel).unwrap();
-    let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
-    let program = engine.prepare(&checked, Default::default()).unwrap();
+    let checked = session.compile_snapshot(script, entry, &cancel).unwrap();
+    let bytes = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    drop(checked);
+    drop(session);
 
-    let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
+    let providers = CompactProviders::core(&cancel).unwrap();
+    let (engine, ()) = HostPackage::install_with_providers(
+        providers,
+        slice::from_ref(&contract),
+        &cancel,
+        |package| package.bind_native::<SplitOnce>(&binding),
+    )
+    .unwrap();
+    let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let program = engine.link(verified, &cancel).unwrap();
+    let split = program
+        .bind::<(StringRoot,), DtoRoot<Option<Pair>>>("split_text")
         .unwrap();
-    let fields: Option<(String, String)> = runtime
-        .execute_typed(&loaded, "split_text", ("hello,雪,".to_owned(),), &context)
-        .unwrap();
-    assert_eq!(fields, Some(("hello".to_owned(), "雪,".to_owned())));
-    println!("{fields:?}");
+    let mut actor = program.runtime(Default::default());
+    for (input, expected) in [
+        ("hello,雪,", Some(("hello".into(), "雪,".into()))),
+        ("no separator", None),
+    ] {
+        let input = actor.root_string(input, &cancel).unwrap();
+        let root = actor.call(split, (&input,), &cancel).unwrap();
+        let fields = actor
+            .decode_dto(&root, Default::default(), &cancel)
+            .unwrap();
+        assert_eq!(fields, expected);
+        println!("{fields:?}");
+    }
 }

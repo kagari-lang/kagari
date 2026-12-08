@@ -1,11 +1,11 @@
-use std::{slice, sync::Arc};
+use std::sync::Arc;
 
 use kagari_bytecode::compact::word::ResultSlot;
 use kagari_exec::ids::FunctionRef;
 
 use crate::kernel::{
     code::{BodyIndex, CodeLease, PreparedFunc},
-    heap::GcSlot,
+    heap::{GcSlot, InterfaceReceiver},
 };
 
 use super::{CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT};
@@ -28,7 +28,7 @@ pub(super) enum CallPrefix<'a> {
     None,
     Closure(Captures<'a>),
     Future(Captures<'a>),
-    Interface(GcSlot),
+    Interface(InterfaceReceiver),
 }
 
 pub(super) struct ScriptCall<'body, 'prefix> {
@@ -39,6 +39,32 @@ pub(super) struct ScriptCall<'body, 'prefix> {
 }
 
 impl Execution<'_> {
+    pub(super) fn call_helper(
+        &mut self,
+        caller: CallFrame,
+        index: BodyIndex,
+        bases: [u32; 2],
+        result: ResultSlot,
+    ) -> Result<(), Fault> {
+        let handoff = self.call_handoff(caller, bases);
+        let lease = Arc::clone(self.frame_lease(caller));
+        let body = lease.body(index).expect("verified exact helper target");
+        handoff
+            .reserve(
+                self.scratch,
+                ScriptCall {
+                    index,
+                    body,
+                    retained: (caller.image != 0).then(|| Arc::clone(&lease)),
+                    prefix: CallPrefix::None,
+                },
+                ReturnTo::Caller(result),
+                self.limits,
+            )?
+            .enter(self.scratch);
+        Ok(())
+    }
+
     pub(super) fn call(
         &mut self,
         caller: CallFrame,
@@ -173,7 +199,8 @@ impl CallHandoff {
     ) -> Result<ReservedCall<'a>, Fault> {
         let mut users = [target.body.ref_param_count, target.body.scalar_param_count];
         match target.prefix {
-            CallPrefix::Interface(_) => users[0] -= 1,
+            CallPrefix::Interface(InterfaceReceiver::Ref(_)) => users[0] -= 1,
+            CallPrefix::Interface(InterfaceReceiver::Scalar(_)) => users[1] -= 1,
             CallPrefix::Future(_) => users = [0, 0],
             CallPrefix::None | CallPrefix::Closure(_) => {}
         }
@@ -207,30 +234,33 @@ impl CallHandoff {
     pub(super) fn stage_interface_receiver(
         mut self,
         scratch: &mut Scratch,
-        receiver: GcSlot,
-        refs: usize,
+        receiver: InterfaceReceiver,
+        arguments: [usize; 2],
         limits: Limits,
     ) -> Result<Self, Fault> {
-        let base = self.outgoing[0];
-        let end = base.checked_add(refs).ok_or(Fault::StackOverflow)?;
-        if end > scratch.refs.len() {
-            scratch.reserve_chain(
-                [end, scratch.scalars.len()],
-                scratch.frames.len(),
-                scratch.images.len(),
-                limits,
-            )?;
-            scratch.refs.resize(end, GcSlot::NULL);
+        let bank = usize::from(matches!(receiver, InterfaceReceiver::Scalar(_)));
+        let base = self.outgoing[bank];
+        let user_args = arguments[bank] - 1;
+        let end = base
+            .checked_add(arguments[bank])
+            .ok_or(Fault::StackOverflow)?;
+        let mut required = [scratch.refs.len(), scratch.scalars.len()];
+        if end > required[bank] {
+            required[bank] = end;
+            scratch.reserve_chain(required, scratch.frames.len(), scratch.images.len(), limits)?;
+            scratch.refs.resize(required[0], GcSlot::NULL);
+            scratch.scalars.resize(required[1], 0);
         }
-        // A zero-length wire window need not point into the outgoing bank.
-        if refs > 1 {
-            let source = self.arguments[0];
-            scratch
-                .refs
-                .copy_within(source..source + refs - 1, base + 1);
+        let source = self.arguments[bank];
+        match receiver {
+            InterfaceReceiver::Ref(slot) => {
+                stage_receiver(&mut scratch.refs, base, source, user_args, slot)
+            }
+            InterfaceReceiver::Scalar(bits) => {
+                stage_receiver(&mut scratch.scalars, base, source, user_args, bits)
+            }
         }
-        scratch.refs[base] = receiver;
-        self.arguments[0] = base;
+        self.arguments[bank] = base;
         Ok(self)
     }
 
@@ -269,7 +299,7 @@ impl ReservedCall<'_> {
             CallPrefix::Closure(captures) | CallPrefix::Future(captures) => {
                 (captures.refs, captures.scalars)
             }
-            CallPrefix::Interface(receiver) => (slice::from_ref(receiver), &[]),
+            CallPrefix::Interface(receiver) => receiver.banks(),
         };
         scratch.refs.resize(refs, GcSlot::NULL);
         scratch.scalars.resize(scalars, 0);
@@ -287,6 +317,14 @@ impl ReservedCall<'_> {
         }
         scratch.frames.push(self.frame);
     }
+}
+
+fn stage_receiver<T: Copy>(slots: &mut [T], base: usize, source: usize, args: usize, receiver: T) {
+    // A zero-length wire window need not point into the outgoing bank.
+    if args != 0 {
+        slots.copy_within(source..source + args, base + 1);
+    }
+    slots[base] = receiver;
 }
 
 fn bind_prefix<T: Copy>(bank: &mut [T], base: usize, users: usize, captures: &[T]) {

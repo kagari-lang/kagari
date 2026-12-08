@@ -9,5 +9,3 @@ impl Reader for Counter {
 }
 
 impl Child for Counter {}
-
-pub native fn make() -> Counter;

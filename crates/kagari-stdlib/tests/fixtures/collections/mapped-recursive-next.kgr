@@ -8,6 +8,7 @@ struct Source {
 
 impl Iterator for Source {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         self.current += 1;
         if self.current <= 2 {

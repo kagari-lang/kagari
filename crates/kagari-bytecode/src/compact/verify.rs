@@ -40,10 +40,10 @@ use kagari_types::{
 };
 use thiserror::Error;
 
-/// A synchronous Host call may use direct Host handles and scalars, with
-/// payload loans only for Host arguments. Nested carriers and result conversion
-/// are not part of this contract.
-/// Both Compact admission and the Rust installer use this executable subset.
+/// A synchronous Host call admits direct Host handles and scalars as parameters,
+/// with payload loans only for direct handles.
+/// Tuple results are admitted only for allocating Host adapters. Both Compact
+/// admission and the Rust installer check this executable subset.
 #[doc(hidden)]
 pub fn host_handle_call(native: &NativeDeclaration) -> bool {
     let function = &native.function;
@@ -51,13 +51,7 @@ pub fn host_handle_call(native: &NativeDeclaration) -> bool {
     let Some(policy) = &function.host_policy else {
         return false;
     };
-    let types = || {
-        signature
-            .params
-            .iter()
-            .map(|param| &param.ty)
-            .chain([&signature.return_type])
-    };
+    let mut has_host = false;
     signature.generic_params.is_empty()
         && signature.bounds.is_empty()
         && function.method_policy.receiver_access.is_none()
@@ -79,18 +73,35 @@ pub fn host_handle_call(native: &NativeDeclaration) -> bool {
         && matches!(
             policy.effects,
             HostFunctionEffects {
-                may_allocate: false,
                 may_read_immutable_configuration: false,
                 may_suspend: false,
                 ..
             }
         )
-        && types().any(|ty| matches!(ty.kind(), TyKind::Host(_)))
-        && types().all(|ty| match ty.kind() {
-            TyKind::Host(_) => true,
-            TyKind::Builtin(kind) => !matches!(kind, BuiltinType::Never | BuiltinType::String),
-            _ => false,
-        })
+        && signature
+            .params
+            .iter()
+            .all(|param| host_carrier(&param.ty, false, &mut has_host))
+        && host_carrier(
+            &signature.return_type,
+            policy.effects.may_allocate,
+            &mut has_host,
+        )
+        && has_host
+}
+
+fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
+    match ty.kind() {
+        TyKind::Host(_) => {
+            *has_host = true;
+            true
+        }
+        TyKind::Builtin(kind) => !matches!(kind, BuiltinType::Never | BuiltinType::String),
+        TyKind::Tuple(fields) if tuples => fields
+            .iter()
+            .all(|field| host_carrier(field, tuples, has_host)),
+        _ => false,
+    }
 }
 
 /// When a parked frame resumes relative to the instruction at its savepoint PC.

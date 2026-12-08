@@ -1,223 +1,214 @@
-//! Pin a public script trait and bind an independently declared Native implementation.
+//! Pin a public script trait and link a separate Host provider to stripped code.
 //! Run with `cargo run -p kagari --example host_interfaces --features stdlib`.
 #[path = "support/authored.rs"]
 mod authored;
 
 use kagari::{
-    BytecodeArtifact,
-    context::{ExecutionContext, JitPolicy},
+    HostPackage,
     declaration_export::ModuleDecl,
-    engine::{
-        KagariEngine,
-        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
-    },
-    program::Program,
+    engine::source::{SourceSession, export},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::compact::artifact::CompactArtifact;
 use kagari_exec::{
     declarations::{
-        TypeDeclaration, TypeDef, TypeDefKind,
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        executable::ExecutableModule,
         host::{
-            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy,
+            HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
+            HostTypePolicy,
         },
     },
     exec_types::PublicItem,
 };
 use kagari_runtime::{
-    host::{HostError, HostObjectId, HostSchemaEpoch},
-    module::entry::ProgramEntry,
-    native::{assembly::authoring::PendingBinding, host, installation::source::HostRegistrations},
-    value::{kind::ObjectKind, view::ValueView},
+    compact::{
+        Host, HostCtx, HostDeclaration, HostFn, HostOutput, HostRoot, LinkError, NativeFault,
+        NativeRef, SharedHost,
+    },
+    error::RuntimeErrorKind,
 };
-use kagari_source::package::PackageEnvironment;
+use kagari_source::{
+    package::PackageEnvironment, source::SourceFile, source_database::SourceSnapshot,
+};
+use kagari_stdlib::portable;
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+};
+use std::{slice, sync::Arc};
 
 const READER: &str = include_str!("host_interfaces/reader.kgr");
-const COUNTER: HostObjectId = HostObjectId(7);
 
-fn counter_registration(owner: &ModuleIdentity) -> HostRegistrations {
+struct Counter;
+
+impl HostDeclaration for Counter {
+    fn declaration() -> DefinitionId {
+        DefinitionId::root(authored::module("demo", &[]))
+            .unwrap()
+            .child(DefinitionKind::HostType, "Counter", 0)
+            .unwrap()
+    }
+}
+
+struct Read;
+
+impl HostFn for Read {
+    type Args = (SharedHost<Counter, i32>, i32);
+    type Output = i32;
+
+    fn call<'call>(
+        ctx: &mut HostCtx<'_, 'call, '_>,
+        (receiver, amount): (NativeRef<'call, SharedHost<Counter, i32>>, i32),
+    ) -> Result<i32, NativeFault> {
+        ctx.read(&receiver, |base| base.checked_add(amount))?
+            .ok_or(NativeFault::Failed("counter overflow"))
+    }
+}
+
+struct Forward;
+
+impl HostFn for Forward {
+    type Args = (Host<Counter>,);
+    type Output = HostOutput<Counter>;
+
+    fn call<'call>(
+        ctx: &mut HostCtx<'_, 'call, '_>,
+        (receiver,): (NativeRef<'call, Host<Counter>>,),
+    ) -> Result<HostOutput<Counter>, NativeFault> {
+        ctx.forward(&receiver)
+    }
+}
+
+fn bindings(owner: ModuleIdentity) -> ExecutableModule {
     let root = DefinitionId::root(owner.clone()).unwrap();
-    let declaration = root.child(DefinitionKind::HostType, "Counter", 0).unwrap();
-    let schema = TypeDeclaration {
-        declaration,
-        definition: TypeDef {
-            name: "Counter".into(),
-            kind: TypeDefKind::Host(HostTypePolicy {
-                ownership: HostTypeOwnership::HostRoot,
-                reflection: HostReflectionPolicy::Hidden,
-            }),
-            generic_params: vec![],
-            bounds: vec![],
-            fields: vec![],
-            variants: vec![],
-        },
+    let counter = Counter::declaration();
+    let host = Ty::host(counter.clone());
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let param = |name: &str, ty| Param {
+        name: name.into(),
+        ty,
+        mutable: false,
     };
-    HostRegistrations {
-        types: vec![schema],
-        fields: vec![],
-    }
-}
-
-fn counter_bindings(declaration: &ModuleDecl) -> NativeBindings<'_> {
-    let mut bindings = NativeBindings::new(declaration);
-    let read_policy = HostCallPolicy {
-        passing: vec![HostPassingStyle::SharedBorrow, HostPassingStyle::Owned],
-        effects: Default::default(),
-    };
-    let read = host::callback(read_policy.clone(), |_, args| {
-        let [receiver, amount] = args else {
-            return Err(HostError::new("checked Counter receiver and i32 argument"));
-        };
-        if receiver.kind() != Some(ObjectKind::HostRoot) {
-            return Err(HostError::new("checked Counter receiver"));
-        }
-        let amount = amount
-            .as_i32()
-            .ok_or_else(|| HostError::new("checked i32 argument"))?;
-        Ok(ValueView::from(amount))
-    });
-    let make_policy = HostCallPolicy {
-        passing: vec![],
-        effects: HostFunctionEffects {
-            may_allocate: true,
-            ..Default::default()
-        },
-    };
-    let make = host::callback(make_policy.clone(), |cx, _| {
-        let root = cx
-            .runtime()
-            .host()
-            .root(COUNTER)
-            .ok_or_else(|| HostError::new("missing Counter root"))?;
-        let value = cx
-            .runtime_mut()
-            .host_root_value(root)
-            .map_err(|error| HostError::new(error.to_string()))?;
-        cx.import(&value)
-            .map_err(|error| HostError::new(error.to_string()))
-    });
-    for (target, policy, callback) in [
-        (
-            NativeTarget::ImplMethod {
-                header: "impl Reader for Counter",
-                method: "read",
+    let native = |id: DefinitionId, name: &str, params, result, passing| NativeDeclaration {
+        declaration: id.clone(),
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: name.into(),
+                params,
+                return_type: result,
+                generic_params: vec![],
+                bounds: vec![],
             },
-            read_policy,
-            read,
-        ),
-        (NativeTarget::Function { name: "make" }, make_policy, make),
-    ] {
-        bindings
-            .bind_contract(
-                target,
-                move |_, _| {
-                    Ok(NativeCallableContract {
-                        host_policy: Some(policy),
-                        ..Default::default()
-                    })
-                },
-                PendingBinding::implementation(callback),
-            )
-            .unwrap();
-    }
-    bindings
-}
-
-fn provider_engine(declarations: &[ModuleDecl; 2], cancel: &CancellationToken) -> KagariEngine {
-    let [reader, counter] = declarations;
-    let interfaces = reader.identity().package();
-    let demo = counter.identity();
-    let packages = PackageEnvironment::new(
-        [
-            (interfaces.clone(), Default::default()),
-            (
-                demo.package().clone(),
-                authored::depends_on([("interfaces", interfaces)]),
-            ),
-        ]
-        .into(),
-    )
-    .unwrap();
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_and_providers(
-            None,
-            declarations,
-            packages,
-            vec![counter_bindings(counter)],
-            counter_registration(demo),
-            cancel,
-        )
+            implementation: CallableImplementation::Native(id),
+            method_policy: Default::default(),
+            host_policy: Some(HostCallPolicy {
+                passing,
+                effects: Default::default(),
+            }),
+        },
+        concrete_result: None,
+        callable_requirements: vec![],
+    };
+    let read = root
+        .child(DefinitionKind::Impl, "", 0)
+        .and_then(|implementation| implementation.child(DefinitionKind::Method, "read", 0))
         .unwrap();
-    builder.build().unwrap()
+    let forward = root.child(DefinitionKind::Function, "forward", 0).unwrap();
+    ExecutableModule {
+        identity: owner,
+        native_declarations: vec![
+            native(
+                read,
+                "read",
+                vec![param("self", host.clone()), param("amount", i32_ty.clone())],
+                i32_ty,
+                vec![HostPassingStyle::SharedBorrow, HostPassingStyle::Owned],
+            ),
+            native(
+                forward,
+                "forward",
+                vec![param("value", host.clone())],
+                host,
+                vec![HostPassingStyle::Owned],
+            ),
+        ],
+        native_storage: vec![],
+        host_schemas: vec![TypeDeclaration {
+            declaration: counter,
+            definition: TypeDef {
+                name: "Counter".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Hidden,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_fields: vec![],
+    }
 }
 
 fn emit(
-    engine: &KagariEngine,
+    session: &SourceSession,
     root: &ModuleIdentity,
-    text: &str,
-    declarations: &[ModuleDecl],
+    script: &str,
     packages: PackageEnvironment,
     cancel: &CancellationToken,
 ) -> Vec<u8> {
-    let (source, file) = authored::capture(root, text, declarations, packages, cancel).unwrap();
-    let source = engine
-        .prepare_snapshot(source, [root.package()], cancel)
-        .unwrap();
-    let checked = engine.compile_snapshot(source, file, cancel).unwrap();
-    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    artifact.to_bytes().unwrap()
+    let file = SourceFile::new_in_module(
+        format!("memory://host-interfaces/{root}.kgr"),
+        script,
+        root.clone(),
+    )
+    .unwrap();
+    let entry = file.id();
+    let source = SourceSnapshot::single_file(Arc::new(file)).with_packages(packages);
+    let checked = session.compile_snapshot(source, entry, cancel).unwrap();
+    export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap()
 }
 
-fn decode(bytes: &[u8], cancel: &CancellationToken) -> Program {
-    let artifact = BytecodeArtifact::from_bytes(bytes).unwrap();
-    let program = Program::from_artifact(artifact, &Default::default(), cancel).unwrap();
-    assert!(program.bytecode().source_package().is_none());
-    program
+fn decode(bytes: &[u8], cancel: &CancellationToken) -> CompactArtifact {
+    let artifact = CompactArtifact::from_bytes(bytes, cancel).unwrap();
+    assert!(artifact.source_package().is_none());
+    artifact
 }
 
-fn reader_contract(program: &Program, owner: &ModuleIdentity) -> PublicItem {
-    let bytecode = program.bytecode();
-    let module = bytecode
-        .modules()
+fn reader_contract<'a>(artifact: &'a CompactArtifact, owner: &ModuleIdentity) -> &'a PublicItem {
+    artifact
+        .program()
+        .program()
+        .modules
         .iter()
         .find(|module| &module.identity == owner)
-        .unwrap();
-    let reader = module
+        .unwrap()
+        .contract
         .public_items
         .iter()
         .find(|item| matches!(item, PublicItem::Trait(trait_) if trait_.name == "Reader"))
-        .unwrap();
-    reader.clone()
+        .unwrap()
 }
 
 fn main() {
-    let cancel = Default::default();
+    let cancel = CancellationToken::default();
     let reader = authored::module("interfaces", &[]);
     let demo = authored::module("demo", &[]);
     let client = authored::module("host-interfaces-client", &[]);
-    let declarations = [
-        ModuleDecl::from_source(reader.clone(), READER).unwrap(),
+    let provider = bindings(demo.clone());
+    let declaration =
         ModuleDecl::from_source(demo.clone(), include_str!("host_interfaces/provider.kgr"))
-            .unwrap(),
-    ];
-    // Publish the trait without the Host provider or application present.
-    let mut builder = KagariEngine::builder().unwrap();
-    builder.install_standard_library(None, &cancel).unwrap();
-    let author = builder.build().unwrap();
-    let pinned = emit(
-        &author,
-        &reader,
-        READER,
-        &[],
-        PackageEnvironment::new([(reader.package().clone(), Default::default())].into()).unwrap(),
-        &cancel,
-    );
-    let stdlib = author.native_installation().clone();
-    drop(author);
+            .unwrap();
     let packages = PackageEnvironment::new(
         [
             (reader.package().clone(), Default::default()),
@@ -233,49 +224,106 @@ fn main() {
         .into(),
     )
     .unwrap();
-    let bytes = emit(
-        &provider_engine(&declarations, &cancel),
-        &client,
-        include_str!("host_interfaces/script.kgr"),
-        &declarations,
-        packages,
-        &cancel,
-    );
-    // Decode independently and compare the verified contracts by their canonical names.
-    let program = decode(&bytes, &cancel);
-    assert_eq!(
-        reader_contract(&program, &reader),
-        reader_contract(&decode(&pinned, &cancel), &reader)
-    );
+    let (pinned, bytes) = {
+        // Compile the checked trait before providing any Host declaration.
+        let author = SourceSession::standard(None, &cancel).unwrap();
+        let pinned = emit(
+            &author,
+            &reader,
+            READER,
+            PackageEnvironment::new([(reader.package().clone(), Default::default())].into())
+                .unwrap(),
+            &cancel,
+        );
+        let (provider_sources, _) = authored::capture(
+            &reader,
+            READER,
+            slice::from_ref(&declaration),
+            packages.clone(),
+            &cancel,
+        )
+        .unwrap();
+        let author = author
+            .with_providers(provider_sources, vec![provider.clone()], &cancel)
+            .unwrap();
+        let bytes = emit(
+            &author,
+            &client,
+            include_str!("host_interfaces/script.kgr"),
+            packages,
+            &cancel,
+        );
+        (pinned, bytes)
+    };
 
-    // The consumer uses a fresh installation, not the engine that emitted the application.
-    let installation = provider_engine(&declarations, &cancel)
-        .native_installation()
-        .clone();
-    let error = stdlib
-        .runtime(Default::default())
-        .load_program(&program, Default::default())
+    let artifact = decode(&bytes, &cancel);
+    assert_eq!(
+        reader_contract(&artifact, &reader),
+        reader_contract(&decode(&pinned, &cancel), &reader),
+    );
+    let missing = portable::installation(None, &cancel).unwrap().into_engine();
+    assert!(matches!(
+        missing.link(artifact.into_parts().0, &cancel),
+        Err(LinkError::HostSchema { declaration, .. }) if declaration == Counter::declaration()
+    ));
+    let (engine, schema) = HostPackage::install_with_providers(
+        portable::installation(None, &cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| {
+            let schema = package.bind_type::<i32>(&Counter::declaration())?;
+            package.bind_host_native::<Read>(&provider.native_declarations[0].declaration)?;
+            package.bind_host_native::<Forward>(&provider.native_declarations[1].declaration)?;
+            Ok(schema)
+        },
+    )
+    .unwrap();
+    let program = engine
+        .link(decode(&bytes, &cancel).into_parts().0, &cancel)
+        .unwrap();
+    let run = program.bind::<(HostRoot<Counter>,), i32>("run").unwrap();
+    let durable_read = program
+        .bind::<(HostRoot<Counter>,), i32>("read_boxed")
+        .unwrap();
+    let projected = program
+        .bind_scoped::<i32, (), i32>("projected", &schema)
+        .unwrap();
+    let boxed = program
+        .bind_scoped::<i32, (), i32>("read_boxed", &schema)
+        .unwrap();
+
+    let mut actor = program.runtime(Default::default());
+    let registration = actor.register_host::<Counter, _>(&schema, 0_i32).unwrap();
+    let durable = actor.root_host(&registration).unwrap();
+    let value = actor.call(run, (&durable,), &cancel).unwrap();
+    assert_eq!(value, 42);
+    assert_eq!(actor.call(durable_read, (&durable,), &cancel).unwrap(), 0);
+
+    let mut temporary = 17_i32;
+    assert_eq!(
+        actor
+            .scope_host(&projected, &mut temporary, (), &cancel)
+            .unwrap(),
+        17
+    );
+    let error = actor
+        .scope_host(&boxed, &mut temporary, (), &cancel)
         .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure, "{error}");
     assert!(
-        error
-            .to_string()
-            .contains("external type dependency lacks its exact installed contract"),
+        error.to_string().contains("scoped") && error.to_string().contains("retain"),
         "{error}"
     );
-    let context = ExecutionContext {
-        jit_policy: JitPolicy::Disabled,
-        ..Default::default()
-    };
-    let mut runtime = installation.runtime(Default::default());
-    let ty = runtime.types().get_by_name("demo::Counter").unwrap().id;
-    runtime
-        .register_host_root(COUNTER, ty, HostSchemaEpoch::new(0))
-        .unwrap();
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    let result = runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
-        .unwrap();
-    let value = result.return_value.as_i32().expect("checked i32 result");
-    assert_eq!(value, 42);
-    println!("static + dynamic host interface result: {value:?}");
+    assert_eq!(
+        error.location().unwrap().function().declaration.name(),
+        Some("read_boxed")
+    );
+    assert_eq!(temporary, 17);
+    assert_eq!(
+        actor
+            .scope_host(&projected, &mut temporary, (), &cancel)
+            .unwrap(),
+        17
+    );
+    println!("static + dynamic host interface result: {value}");
 }

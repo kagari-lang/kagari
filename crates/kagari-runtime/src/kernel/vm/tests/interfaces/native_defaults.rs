@@ -1,3 +1,5 @@
+mod receiver_state;
+
 use std::sync::Arc;
 
 use kagari_base::{

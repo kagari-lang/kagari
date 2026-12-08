@@ -2,6 +2,7 @@
 
 mod escaping;
 mod types;
+pub(super) mod values;
 
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,18 @@ impl DisplayContext {
                 self.ty(&Ty::interface(key.interface.clone()))
             ),
         }
+    }
+
+    pub(super) fn type_list(&self, types: &[Ty]) -> String {
+        types
+            .iter()
+            .map(|ty| self.ty(ty))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub(super) fn arguments(&self, types: &[Ty]) -> String {
+        format!("[{}]", self.type_list(types))
     }
 
     /// Displays the receiving module and authored name without implying a declaration here.

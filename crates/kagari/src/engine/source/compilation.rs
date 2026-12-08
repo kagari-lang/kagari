@@ -1,31 +1,39 @@
 //! Same-generation MIR and bytecode ownership for source preparation and export.
+#[cfg(test)]
 use crate::{
-    BytecodeArtifact, CompileResult,
-    engine::source::{ArtifactOptions, CheckedModule, inputs::CompilationInputs},
+    BytecodeArtifact,
+    engine::source::{LegacyArtifactOptions, inputs::CompilationInputs},
+};
+use crate::{
+    CompileResult,
+    engine::source::CheckedModule,
     error::{CompilationPhase, EmbeddingError},
 };
+#[cfg(test)]
 use kagari_bytecode::{
     artifact::KbcArtifact,
     program::verified::VerifiedBytecodeProgram,
     source_package::{SourcePackageError, VerifiedSourcePackage},
 };
+use kagari_compiler::source::{
+    admission::CheckedCompilation,
+    lower::instances::MirLoweringOptions,
+    program::{SourceProgramError, lower_program_with_demands},
+};
+#[cfg(test)]
 use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        admission::CheckedCompilation,
-        lower::instances::MirLoweringOptions,
-        program::{SourceProgramError, lower_program_with_demands},
-        source_package::build_source_package,
-    },
+    bytecode::lower_program_to_bytecode, source::source_package::build_source_package,
 };
 use kagari_exec::{
     exec_types::named::NamedDeclaration,
     updates::{DemandEnvelope, limits::UpdateError},
 };
 use kagari_mir::program::{ProgramErrorKind, VerifiedMirProgram};
+#[cfg(test)]
 use std::sync::Arc;
 
 /// Only lowering can pair these products; callers cannot substitute either half.
+#[cfg(test)]
 pub(crate) struct Compilation {
     bytecode: VerifiedBytecodeProgram,
     mir: VerifiedMirProgram,
@@ -33,6 +41,7 @@ pub(crate) struct Compilation {
     source: Option<VerifiedSourcePackage>,
 }
 
+#[cfg(test)]
 impl Compilation {
     pub(crate) fn lower(
         checked: &CheckedModule,
@@ -106,7 +115,7 @@ impl Compilation {
         (self.bytecode, self.mir, self.source)
     }
 
-    pub(crate) fn export(self, options: ArtifactOptions) -> CompileResult<BytecodeArtifact> {
+    pub(crate) fn export(self, options: LegacyArtifactOptions) -> CompileResult<BytecodeArtifact> {
         let cancel = &options.lowering.cancel;
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let source = if options.retain_source {

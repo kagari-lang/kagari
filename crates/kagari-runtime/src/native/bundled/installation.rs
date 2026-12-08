@@ -2,33 +2,41 @@
 
 #[doc(hidden)]
 pub mod compact;
+#[cfg(any(test, feature = "legacy-test-support"))]
 use super::{
     Binding,
     core::bindings,
     image::{ImageMap, conflict},
 };
+use crate::native::{
+    binding::NativeResult, catalog::DeclarationCatalog,
+    installation::source::NativeStorageRegistrations, storage::NativeStorage,
+};
+#[cfg(any(test, feature = "legacy-test-support"))]
 use crate::{
     error::RuntimeError,
     native::{
-        binding::NativeResult,
-        catalog::{DeclarationCatalog, source::check_cancel},
-        installation::{
-            NativeInstallation,
-            source::{NativeStorageRegistrations, SourceRegistrations},
-        },
-        storage::NativeStorage,
+        catalog::source::check_cancel,
+        installation::{NativeInstallation, source::SourceRegistrations},
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_base::cancellation::CancellationToken;
+use kagari_base::identity::ModuleIdentity;
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_core_image as core_image;
+#[cfg(any(test, feature = "legacy-test-support"))]
 use std::{fmt::Display, sync::LazyLock};
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 pub(crate) fn builtin() -> NativeResult<&'static NativeInstallation> {
     static CORE: LazyLock<NativeResult<NativeInstallation>> = LazyLock::new(prepare_core);
     CORE.as_ref().map_err(Clone::clone)
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn prepare_core() -> NativeResult<NativeInstallation> {
     let cancel = CancellationToken::default();
     let image = core_image::verified().map_err(RuntimeError::module_validation)?;
@@ -82,12 +90,14 @@ pub(crate) fn core_storage(
 
 /// A dedicated image of optional Native providers checked against its selector inventory.
 /// Application products must not be used as provider images.
+#[cfg(any(test, feature = "legacy-test-support"))]
 #[doc(hidden)]
 pub struct OptionalImage {
     program: VerifiedBytecodeProgram,
     map: ImageMap,
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 impl OptionalImage {
     pub fn load(bytes: &[u8], map: &str, cancel: &CancellationToken) -> NativeResult<Self> {
         check_cancel(cancel)?;

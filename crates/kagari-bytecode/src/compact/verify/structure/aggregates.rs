@@ -16,6 +16,7 @@ use kagari_types::{
     language::binding::result_declaration,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
+    visibility::Visibility,
 };
 
 impl Checker<'_, '_> {
@@ -34,6 +35,7 @@ impl Checker<'_, '_> {
                 .enumerations
                 .get(index as usize)
                 .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
+            self.require_nominal_access(&enumeration.declaration)?;
             let member = enumeration
                 .variants
                 .get(variant as usize)
@@ -55,6 +57,7 @@ impl Checker<'_, '_> {
                 .structures
                 .get(index as usize)
                 .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
+            self.require_nominal_access(&structure.declaration)?;
             budget.work(structure.fields.len())?;
 
             require(
@@ -144,6 +147,7 @@ impl Checker<'_, '_> {
                     .enumerations
                     .get(index as usize)
                     .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
+                self.require_nominal_access(&enumeration.declaration)?;
                 let variant = |index: u32| {
                     enumeration
                         .variants
@@ -205,6 +209,7 @@ impl Checker<'_, '_> {
             .structures
             .get(index as usize)
             .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
+        self.require_nominal_access(&structure.declaration)?;
         let field = structure
             .fields
             .get(field as usize)
@@ -223,6 +228,18 @@ impl Checker<'_, '_> {
             self.layout
                 .aggregate(receiver, &structure.declaration, &structure.arguments)?;
         Ok((local, field))
+    }
+
+    fn require_nominal_access(&self, declaration: &DefinitionId) -> Result<(), VerifyError> {
+        require(
+            Visibility::Private.allows(declaration.module(), self.accessor)
+                || self
+                    .product
+                    .graph()
+                    .public_type(declaration, self.owner)
+                    .is_some(),
+            "private aggregate access",
+        )
     }
 
     pub(super) fn struct_field_write(

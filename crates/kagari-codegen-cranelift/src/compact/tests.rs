@@ -19,8 +19,7 @@ use kagari_bytecode::{
 };
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_compiler::{
-    bytecode::{compact_emit::emit_with_level, lower_program_to_bytecode},
-    source::lower::instances::MirLoweringOptions,
+    bytecode::compact_emit::emit_with_level, source::lower::instances::MirLoweringOptions,
 };
 use kagari_exec::{
     abi::{
@@ -39,12 +38,9 @@ use kagari_mir::{
     program::VerifiedMirProgram,
 };
 use kagari_runtime::{
-    Runtime, RuntimeConfig, compact_aot,
-    error::{RuntimeError, RuntimeErrorKind},
-    module::{VerifiedProgram, entry::ProgramEntry},
-    session::ExecutionOptions,
+    compact::{Engine, ExecutionError},
+    error::RuntimeErrorKind,
 };
-use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 use rstest::rstest;
 use std::{cell::RefCell, ffi::c_void, mem, ptr};
 
@@ -86,24 +82,19 @@ fn emit_pair(mir: &VerifiedMirProgram) -> [(VerifiedCompactProgram, FunctionRef)
 }
 
 fn run_vm_i32(
-    mir: &VerifiedMirProgram,
-    cancellation: CancellationToken,
-) -> Result<i32, RuntimeError> {
-    // The Compact VM is private to its crate before cutover. Execute the same
-    // checked MIR through the ordinary bytecode VM for the language-level oracle.
-    let bytecode = lower_program_to_bytecode(mir, &CancellationToken::default()).unwrap();
-    let mut runtime = Runtime::new(RuntimeConfig::default());
-    let program = runtime
-        .load_verified_program("compact-parity", VerifiedProgram::from_bytecode(bytecode))
+    program: &VerifiedCompactProgram,
+    cancellation: &CancellationToken,
+) -> Result<i32, ExecutionError> {
+    // The independent Compact interpreter gets the same executable through its
+    // own verification and link, without any native entry or inherited process state.
+    let (program, _) = round_trip(program.program().clone());
+    let linked = Engine::default()
+        .link(program, &Default::default())
         .unwrap();
-    let module = runtime.select_program(&program).unwrap();
-    let options = ExecutionOptions {
-        cancellation,
-        ..Default::default()
-    };
-    runtime
-        .execute_module(&module, ProgramEntry::Main, options)
-        .map(|report| report.return_value.as_i32().unwrap())
+    linked
+        .runtime(Default::default())
+        .run_entry(cancellation)
+        .map(|value| value.scalar::<i32>().expect("i32 fixture entry"))
 }
 
 fn round_trip(program: CompactProgram) -> (VerifiedCompactProgram, FunctionRef) {
@@ -337,10 +328,11 @@ fn compact_native_overflow_reports_word_pc_and_source_span() {
     let trap = &artifact.code.traps[0];
     assert_eq!(trap.instruction_offset, 4);
     assert_source_origin(entry.program(), id, 4, OVERFLOW, "2147483647 + 1");
+    assert_vm_overflow(entry.program(), 4, OVERFLOW, "2147483647 + 1");
 
     let cancellation = CancellationToken::default();
     cancellation.cancel();
-    let vm_fault = run_vm_i32(&mir, cancellation).unwrap_err();
+    let vm_fault = run_vm_i32(entry.program(), &cancellation).unwrap_err();
     assert_eq!(vm_fault.kind(), RuntimeErrorKind::Cancelled);
     assert_eq!(
         invoke(&entry, Cancel::AlreadyPending),
@@ -399,12 +391,17 @@ fn compact_native_returns_the_later_overflow_site_without_polling_it() {
     drop(backend);
     let (program, owner, native) = entry.into_parts();
     // SAFETY: the JIT handle retains the finalized code and its checked metadata
-    // with the exact seal used to compile it. The bridge consumes those parts.
-    let error = unsafe { compact_aot::run_trusted(program, owner, native, &cancel) }.unwrap_err();
-    assert_eq!(
-        error,
-        format!("integer overflow at Compact word PC {later}")
-    );
+    // with the exact seal used to compile it. Linking consumes those parts.
+    let linked =
+        unsafe { Engine::default().link_native_entry(program, owner, native, &cancel) }.unwrap();
+    let error = linked
+        .runtime(Default::default())
+        .run_entry(&cancel)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer overflow");
+    assert_eq!(error.location().unwrap().word_pc(), later);
 }
 
 fn add_sites(program: &VerifiedCompactProgram, id: FunctionRef) -> [usize; 2] {
@@ -425,9 +422,9 @@ fn compact_native_i32_immediates_preserve_values() {
         [Opcode::AddI32Imm, Opcode::SubI32Imm, Opcode::MulI32Imm],
     ];
     let mir = mir_with_options(IMMEDIATES, &unoptimized_mir_options());
-    let vm_value = run_vm_i32(&mir, CancellationToken::default()).unwrap();
-    assert_eq!(vm_value, -2032);
     for ((program, id), [add, sub, mul]) in emit_pair(&mir).into_iter().zip(opcodes) {
+        let vm_value = run_vm_i32(&program, &Default::default()).unwrap();
+        assert_eq!(vm_value, -2032);
         let code = program.instructions(id).unwrap();
         let expected_polls =
             [Opcode::Poll, add, sub, mul, Opcode::ReturnScalar].map(|opcode| word_pc(code, opcode));
@@ -455,15 +452,10 @@ fn compact_native_i32_immediates_preserve_overflow_and_cancellation(
     #[case] opcodes: [Opcode; 2],
 ) {
     let mir = mir_with_options(source, &unoptimized_mir_options());
-    let vm_fault = run_vm_i32(&mir, CancellationToken::default()).unwrap_err();
-    let overflow = RuntimeError::from(ScalarError::from(ArithmeticError::Overflow));
-    assert_eq!(vm_fault.reason(), overflow.reason());
-    let vm_span = vm_fault.trace().unwrap().frames[0].source_span.unwrap();
-    assert_eq!(&source[vm_span.start..vm_span.end], expression);
-
     for ((program, id), opcode) in emit_pair(&mir).into_iter().zip(opcodes) {
         let code = program.instructions(id).unwrap();
         let [entry_pc, operation_pc] = [Opcode::Poll, opcode].map(|op| word_pc(code, op));
+        assert_vm_overflow(&program, operation_pc as usize, source, expression);
         let (entry, status, result, pcs) = run(program, id, Cancel::Never);
         assert_eq!(overflow_word_pc(status), Some(operation_pc as usize));
         assert_eq!(result, UNWRITTEN);
@@ -478,6 +470,17 @@ fn compact_native_i32_immediates_preserve_overflow_and_cancellation(
             (status, UNWRITTEN, vec![entry_pc])
         );
     }
+}
+
+fn assert_vm_overflow(program: &VerifiedCompactProgram, pc: usize, source: &str, expression: &str) {
+    let error = run_vm_i32(program, &Default::default()).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer overflow");
+    let location = error.location().unwrap();
+    assert_eq!(location.word_pc(), pc);
+    let start = u32::try_from(source.find(expression).unwrap()).unwrap();
+    let end = start + u32::try_from(expression.len()).unwrap();
+    assert_eq!(location.source().unwrap().span(), start..end);
 }
 
 fn word_pc(code: &[DecodedInstruction], opcode: Opcode) -> u64 {

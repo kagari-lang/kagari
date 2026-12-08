@@ -1,606 +1,315 @@
-// Share the Runtime-owned verified bytecode preparation helper.
-#[path = "../../../kagari-runtime/tests/support/bytecode.rs"]
-mod bytecode;
-// The parent test target selects this file with #[path]; keep its fixture nested.
-#[path = "host_interfaces/common.rs"]
-mod common;
+//! Authored Host interface contracts checked independently of their Rust installation.
+#[path = "host_interfaces/compact.rs"]
+mod compact;
+#[path = "host_interfaces/nested.rs"]
+mod nested;
+#[path = "host_interfaces/reentry.rs"]
+mod reentry;
 
-use bytecode::load_bytecode;
-use kagari::{
-    BytecodeArtifact,
-    context::{ExecutionContext, JitPolicy},
-    engine::source_bindings::{NativeBindings, NativeTarget},
-    program::{Compilation, native::NativeCompiler},
+use compact::{CLIENT, COUNTER, Counter, READER, Read, ReadWide, Trace};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{
+    program::{CompactProgram, CompactTarget},
+    verify::{VerifiedCompactProgram, VerifyError},
 };
-use kagari_bytecode::{
-    instruction::NativeImportId,
-    module::CallableTarget,
-    program::{BytecodeProgram, verify_program},
-};
-use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::{
-    declarations::host::{HostCallPolicy, HostPassingStyle, HostTypeOwnership},
-    exec_types::{PublicItem, bridges::InterfaceTableKey},
+    declarations::executable::ExecutableModule,
+    exec_types::{InterfaceTable, PublicItem, bridges::InterfaceTableKey, named::NamedContract},
 };
-use kagari_runtime::{
-    error::RuntimeErrorKind,
-    execution::reentry::reenter,
-    host::HostError,
-    module::entry::ProgramEntry,
-    native::{conversion::context::ConversionContext, host},
-    value::{carriers::RootedValue, view::ValueView},
+use kagari_runtime::compact::{
+    CompactProviders, HostDeclaration, HostRoot, LinkError, NativeLinkFault,
 };
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::{
-    slice,
-    sync::{Arc, Mutex},
-};
 
-fn context(jit: bool) -> ExecutionContext {
-    ExecutionContext {
-        jit_policy: if jit {
-            JitPolicy::Enabled
-        } else {
-            JitPolicy::Disabled
-        },
-        ..Default::default()
-    }
+fn exercise(
+    bytes: &[u8],
+    provider: ExecutableModule,
+    expected: &[i32],
+    cancel: &CancellationToken,
+) {
+    let (engine, schema) = compact::install::<Read>(provider, cancel);
+    let program = engine.link(compact::decode(bytes, cancel), cancel).unwrap();
+    let run = program.bind::<(HostRoot<Counter>,), i32>("run").unwrap();
+    let trace = Trace::default();
+    let mut actor = program.runtime(Default::default());
+    let registration = actor
+        .register_host::<Counter, _>(&schema, trace.clone())
+        .unwrap();
+    let root = actor.root_host(&registration).unwrap();
+    assert!(trace.lock().unwrap().is_empty());
+    assert_eq!(actor.call(run, (&root,), cancel).unwrap(), 42);
+    assert_eq!(*trace.lock().unwrap(), expected);
 }
 
 #[test]
 fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
-    let config = common::Config::default();
-    let client = config.client;
-    let fixture = common::Fixture::new(config, |_, args| Ok(args[1]));
-    let native_module = fixture
-        .artifact
-        .program
+    let cancel = CancellationToken::default();
+    let provider = compact::counter_evidence(BuiltinType::I32, true);
+    let bytes = compact::emit(&[], READER, COUNTER, CLIENT, provider.clone(), &cancel);
+    let uninstalled = CompactProviders::core(&cancel).unwrap().into_engine();
+    assert!(matches!(
+        uninstalled.link(compact::decode(&bytes, &cancel), &cancel),
+        Err(LinkError::HostSchema { declaration, .. }) if declaration == Counter::declaration()
+    ));
+
+    let product = compact::decode(&bytes, &cancel);
+    let module = product
+        .program()
         .modules
         .iter()
-        .find(|module| &module.identity == fixture.provider_owner())
+        .find(|module| module.identity == provider.identity)
         .unwrap();
-    assert_eq!(native_module.interface_tables.len(), 1);
-    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
-        fixture.trace.lock().unwrap().clear();
-        let context = context(jit);
-        let mut runtime = fixture.runtime();
-        runtime.set_default_context(context.clone());
-        common::register_root(&mut runtime);
-        let loaded_program = if jit {
-            fixture.prepare_jit(client)
-        } else {
-            let artifact = if encoded {
-                fixture.decoded_artifact()
-            } else {
-                fixture.artifact.clone()
-            };
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
-        };
-        assert_eq!(loaded_program.has_native_input(), jit);
-        assert_eq!(
-            loaded_program
-                .program()
-                .bytecode()
-                .source_package()
-                .is_some(),
-            jit,
-            "only the source-backed route retains the source package"
-        );
-        let loaded = runtime
-            .load_program(loaded_program.program(), Default::default())
-            .unwrap();
-        runtime.collect_garbage().unwrap();
-        let roots = runtime.gc_stats().root_registrations;
-        let result = if jit {
-            let mut backend = CraneliftBackend::for_host().unwrap();
-            let prepared = NativeCompiler::default()
-                .prepare(
-                    &loaded_program,
-                    ProgramEntry::Main,
-                    &mut backend,
-                    &context.cancellation,
-                )
-                .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-                .unwrap();
-            runtime.execute_prepared(&loaded, ProgramEntry::Main, &[], &context, &prepared)
-        } else {
-            runtime.execute(&loaded, ProgramEntry::Main, &[], &context)
-        }
-        .unwrap();
-        assert_eq!(result.return_value.as_i32().unwrap(), 42);
-        assert_eq!(*fixture.trace.lock().unwrap(), [0, 20, 0, 22]);
-        drop(result);
-        runtime.collect_garbage().unwrap();
-        assert_eq!(runtime.gc_stats().root_registrations, roots);
-    }
+    let table = abi(&module.contract.public_items, "Reader");
+    let TyKind::Trait(applied) = table.trait_type.kind() else {
+        panic!("applied Host receiver interface");
+    };
+    assert_eq!(
+        applied.associated_types.values().collect::<Vec<_>>(),
+        [&Ty::builtin(BuiltinType::I32)]
+    );
+    assert_eq!(table.for_type, Ty::host(Counter::declaration()));
+    exercise(&bytes, provider, &[0, 20, 0, 22], &cancel);
 }
 
 #[test]
 fn host_child_interfaces_upcast_through_precompiled_parent_bridges() {
-    let fixture = common::Fixture::new(
-        common::Config {
-            client: include_str!("../fixtures/host_interfaces/client-child.kgr"),
-            provider: include_str!("../fixtures/host_interfaces/counter-child.kgr"),
-            ..Default::default()
-        },
-        |_, args| Ok(args[1]),
+    let cancel = CancellationToken::default();
+    let provider = compact::counter_evidence(BuiltinType::I32, false);
+    let bytes = compact::emit(
+        &[],
+        READER,
+        include_str!("../fixtures/host_interfaces/counter-child.kgr"),
+        include_str!("../fixtures/host_interfaces/client-child.kgr"),
+        provider.clone(),
+        &cancel,
     );
-    let artifact = fixture.decoded_artifact();
-    let context = context(false);
-    let mut runtime = fixture.runtime();
-    common::register_root(&mut runtime);
-    let program =
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    assert!(program.program().bytecode().source_package().is_none());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
-        .unwrap();
-    runtime.collect_garbage().unwrap();
-    let roots = runtime.gc_stats().root_registrations;
-    let result = runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
-        .unwrap();
-    assert_eq!(result.return_value.as_i32().unwrap(), 42);
-    assert_eq!(*fixture.trace.lock().unwrap(), [0, 20, 22]);
-    drop(result);
-    runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().root_registrations, roots);
+    exercise(&bytes, provider, &[0, 20, 22], &cancel);
+}
+
+#[test]
+fn imported_host_interfaces_preserve_generic_inputs_and_associated_outputs() {
+    let cancel = CancellationToken::default();
+    let provider = compact::counter_evidence(BuiltinType::I32, false);
+    let bytes = compact::emit(
+        &["api"],
+        include_str!("../fixtures/host_interfaces/reader-generic.kgr"),
+        include_str!("../fixtures/host_interfaces/counter-generic.kgr"),
+        include_str!("../fixtures/host_interfaces/client-generic.kgr"),
+        provider.clone(),
+        &cancel,
+    );
+    exercise(&bytes, provider, &[0, 42], &cancel);
+}
+
+fn abi<'a>(items: &'a [PublicItem], trait_name: &str) -> &'a InterfaceTable {
+    items
+        .iter()
+        .find_map(|item| {
+            let PublicItem::InterfaceTable(table) = item else {
+                return None;
+            };
+            matches!(table.trait_type.kind(), TyKind::Trait(ty) if ty.declaration.name() == Some(trait_name))
+                .then_some(table.as_ref())
+        })
+        .unwrap()
+}
+
+fn require_invalid(program: CompactProgram, reason: &'static str, cancel: &CancellationToken) {
+    assert_eq!(
+        VerifiedCompactProgram::new(program, cancel).unwrap_err(),
+        VerifyError::InvalidProduct(reason)
+    );
 }
 
 #[test]
 fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
-    let fixture = common::Fixture::new(Default::default(), |_, args| Ok(args[1]));
-    let artifact = fixture.artifact.clone();
-
-    verify_program(&artifact.program, &Default::default()).unwrap();
-    let native = artifact
-        .program
+    let cancel = CancellationToken::default();
+    let provider = compact::counter_evidence(BuiltinType::I32, true);
+    let bytes = compact::emit(&[], READER, COUNTER, CLIENT, provider.clone(), &cancel);
+    let verified = compact::decode(&bytes, &cancel);
+    let original = verified.program();
+    let owner = original
         .modules
         .iter()
-        .position(|module| &module.identity == fixture.provider_owner())
+        .position(|module| module.identity == provider.identity)
         .unwrap();
-    let make = artifact
-        .program
+    let table = abi(&original.modules[owner].contract.public_items, "Reader");
+    let implementation = table.key.authored().unwrap();
+    let original_trait = table.trait_type.clone();
+
+    for value in [None, Some(BuiltinType::F32), Some(BuiltinType::I64)] {
+        let mut changed = original.clone();
+        let contract = &mut changed.modules[owner].contract;
+        let TyKind::Trait(mut applied) = original_trait.kind().clone() else {
+            panic!("applied Host receiver interface");
+        };
+        if let Some(ty) = value {
+            *applied.associated_types.values_mut().next().unwrap() = Ty::builtin(ty);
+        } else {
+            applied.associated_types.clear();
+        }
+        let replacement = Ty::interface(applied);
+        for item in &mut contract.public_items {
+            if let PublicItem::InterfaceTable(table) = item
+                && table.key.authored() == Some(implementation)
+            {
+                table.trait_type = replacement.clone();
+            }
+        }
+        for item in &mut contract.named_declarations {
+            if &item.declaration == implementation {
+                let NamedContract::Implementation(header) = &mut item.contract else {
+                    panic!("implementation header");
+                };
+                header.trait_type = Some(replacement.clone());
+            }
+        }
+        require_invalid(changed, "interface implementation ABI", &cancel);
+    }
+
+    let mut changed = original.clone();
+    let module = &mut changed.modules[owner];
+    for item in &mut module.contract.public_items {
+        if let PublicItem::InterfaceTable(table) = item
+            && table.key.authored() == Some(implementation)
+        {
+            let TyKind::Trait(applied) = table.trait_type.kind() else {
+                panic!("applied Host receiver interface");
+            };
+            table.key = InterfaceTableKey::intrinsic(
+                module.identity.clone(),
+                table.for_type.clone(),
+                applied.clone(),
+            );
+        }
+    }
+    require_invalid(
+        changed,
+        "intrinsic interface implementation unsupported in Slice 1",
+        &cancel,
+    );
+
+    let mut changed = original.clone();
+    let table = changed.modules[owner]
+        .vtables
+        .iter_mut()
+        .find(|table| table.application.key.authored() == Some(implementation))
+        .unwrap();
+    table.targets.clear();
+    require_invalid(changed, "compact interface method table arity", &cancel);
+
+    let record = original
         .modules
         .iter()
         .flat_map(|module| &module.native_imports)
-        .find(|import| import.instance.declaration.name() == Some("make"))
-        .unwrap()
-        .clone();
-    for mutation in 0..6 {
-        let mut program = artifact.program.clone();
-        let module = &mut program.modules[native];
-        let interface = module
-            .public_items
-            .iter_mut()
-            .find_map(|item| {
-                if let PublicItem::InterfaceTable(table) = item {
-                    Some(table)
-                } else {
-                    None
-                }
-            })
-            .unwrap();
-        let mut kind = interface.trait_type.kind().clone();
-        let TyKind::Trait(applied) = &mut kind else {
-            unreachable!()
-        };
-        match mutation {
-            0 => applied.associated_types.clear(),
-            1 => {
-                *applied.associated_types.values_mut().next().unwrap() =
-                    Ty::builtin(BuiltinType::F32)
-            }
-            2 => {
-                *applied.associated_types.values_mut().next().unwrap() =
-                    Ty::builtin(BuiltinType::I64)
-            }
-            3 => {
-                interface.key = InterfaceTableKey::intrinsic(
-                    module.identity.clone(),
-                    interface.for_type.clone(),
-                    applied.clone(),
-                )
-            }
-            4 => module.interface_tables[0].methods.clear(),
-            5 => {
-                let target = NativeImportId::new(module.native_imports.len());
-                module.native_imports.push(make.clone());
-                module.interface_tables[0].methods[0].target = CallableTarget::Native(target);
-            }
-            _ => unreachable!(),
-        }
-        interface.trait_type = Ty::new(kind);
-        assert!(
-            verify_program(&program, &Default::default()).is_err(),
-            "accepted mutation {mutation}"
-        );
-        assert!(
-            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
-                .is_err()
-        );
-    }
-}
-
-#[test]
-fn rooted_host_interfaces_survive_gc_reentry_reload_and_trap_cleanup() {
-    let fixture = common::Fixture::new(
-        common::Config {
-            client: include_str!("../fixtures/host_interfaces/client-reentry.kgr"),
-            ..Default::default()
-        },
-        |ctx, args| {
-            let amount = args[1].as_i32().unwrap();
-            if amount == -1 {
-                return Err(HostError::new("expected host trap"));
-            }
-            if amount == 21 {
-                let version = ctx.runtime().execution_root().unwrap().program_root();
-                let answer = version
-                    .bytecode
-                    .functions
-                    .iter()
-                    .find(|function| function.name == "answer")
-                    .unwrap()
-                    .id;
-                let arguments = ctx.retain_temporaries(&[]).unwrap();
-                let value = reenter(ctx, &version, answer, arguments).unwrap();
-                ctx.runtime_mut().collect_garbage().unwrap();
-                return ctx
-                    .import(&value)
-                    .map_err(|error| HostError::new(error.to_string()));
-            }
-            Ok(args[1])
-        },
-    );
-    let mut vm = fixture.runtime();
-    let root = common::register_root(&mut vm);
-    let loaded = load_bytecode(
-        &mut vm,
-        "host-interfaces",
-        artifact_program(fixture.artifact.clone()),
-    )
-    .unwrap();
-    let _loaded_program = loaded;
-    let loaded = vm.select_program(&_loaded_program).unwrap();
-    vm.collect_garbage().unwrap();
-    let roots = vm.gc_stats().root_registrations;
-    let value = vm
-        .execute_module(&loaded, "boxed", vm.execution_options())
-        .unwrap()
-        .return_value;
-    vm.collect_garbage().unwrap();
-    let method = fixture.method();
-    assert_eq!(
-        vm.invoke_interface_method(&value, &method, &[RootedValue::from(21_i32)])
-            .unwrap()
-            .as_i32()
-            .unwrap(),
-        42
-    );
-    let error = vm
-        .execute_module(&loaded, "fail", vm.execution_options())
-        .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
-    assert!(error.to_string().contains("expected host trap"), "{error}");
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().root_registrations, roots + 1);
-    {
-        let host_value = vm.host_root_value(root).unwrap();
-        let scope = vm.host_scope(slice::from_ref(&host_value)).unwrap();
-        assert!(
-            scope
-                .borrows()
-                .borrow_unique(root.object_id(), root.type_id())
-                .is_ok()
-        );
-    }
-    let artifact = fixture.compile(include_str!(
-        "../fixtures/host_interfaces/client-reloaded.kgr"
-    ));
-    vm.stage_reload_artifact(
-        &_loaded_program,
-        Some("host-interfaces".into()),
-        artifact,
-        &Default::default(),
-    )
-    .and_then(|candidate| vm.publish_staged_reload(candidate))
-    .unwrap();
-    let _new_program = _loaded_program.clone();
-    let new = vm.select_program(&_new_program).unwrap();
-    let current_method = fixture.method();
-    let new_value = vm
-        .execute_module(&new, "boxed", vm.execution_options())
-        .unwrap()
-        .return_value;
-    assert_eq!(
-        vm.invoke_interface_method(&value, &method, &[RootedValue::from(21_i32)])
-            .unwrap()
-            .as_i32()
-            .unwrap(),
-        43
-    );
-    assert_eq!(
-        vm.invoke_interface_method(&new_value, &current_method, &[RootedValue::from(21_i32)])
-            .unwrap()
-            .as_i32()
-            .unwrap(),
-        43
-    );
-    let table_owner = fixture.table_owner(&new);
-    let host_value = vm.host_root_value(root).unwrap();
-    drop(vm.make_interface(&table_owner, 0, &host_value).unwrap());
-    let mut foreign = fixture.runtime();
-    let foreign_handle = common::register_root(&mut foreign);
-    let foreign_value = foreign.host_root_value(foreign_handle).unwrap();
-    assert_eq!(
-        vm.make_interface(&table_owner, 0, &foreign_value)
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    drop(host_value);
-    drop(value);
-    drop(new_value);
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().root_registrations, roots);
-    assert!(
-        vm.modules().loaded(loaded.key()).is_none(),
-        "retained interface values release their old executable after the last root"
+        .find(|import| import.instance.declaration.name() == Some("record"))
+        .unwrap();
+    let mut changed = original.clone();
+    let module = &mut changed.modules[owner];
+    let import = module
+        .native_imports
+        .iter()
+        .position(|import| import == record)
+        .unwrap_or_else(|| {
+            module.native_imports.push(record.clone());
+            module.native_imports.len() - 1
+        });
+    let table = module
+        .vtables
+        .iter_mut()
+        .find(|table| table.application.key.authored() == Some(implementation))
+        .unwrap();
+    table.targets[0] = CompactTarget::Native(import.try_into().unwrap());
+    require_invalid(
+        changed,
+        "compact interface native target identity or role",
+        &cancel,
     );
 }
 
 #[test]
 fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
-    let provider = common::Provider::new(
+    let cancel = CancellationToken::default();
+    let provider = compact::bound_evidence();
+    let bytes = compact::emit(
         &[],
         include_str!("../fixtures/host_interfaces/reader-bounds.kgr"),
         include_str!("../fixtures/host_interfaces/counter-bounds.kgr"),
-    );
-    let demo = provider.demo();
-    let mut bindings = NativeBindings::new(demo);
-    let policy = HostCallPolicy {
-        passing: vec![HostPassingStyle::SharedBorrow],
-        effects: Default::default(),
-    };
-    let callback = host::callback(policy.clone(), |_, _| {
-        panic!("cold bound checking called Rust")
-    });
-    common::bind_host(
-        &mut bindings,
-        NativeTarget::ImplMethod {
-            header: "impl Describe<Counter> for Other",
-            method: "number",
-        },
-        policy,
-        callback,
-    );
-    let engine = provider.engine(
-        bindings,
-        vec![
-            common::counter_type(demo.identity()),
-            common::host_type(demo.identity(), "Other", HostTypeOwnership::Opaque),
-        ],
-    );
-    let artifact = provider.compile(
-        &engine,
         include_str!("../fixtures/host_interfaces/client-bounds.kgr"),
+        provider.clone(),
+        &cancel,
     );
-
-    verify_program(&artifact.program, &Default::default()).unwrap();
-    let mut program = artifact.program;
-    let module = program
+    let verified = compact::decode(&bytes, &cancel);
+    let mut changed = verified.program().clone();
+    let module = changed
         .modules
         .iter_mut()
-        .find(|module| module.identity.package() == "demo")
+        .find(|module| module.identity == provider.identity)
         .unwrap();
-    let removed = module
-        .public_items
-        .iter()
-        .find_map(|item| {
-            if let PublicItem::InterfaceTable(table) = item {
-                let TyKind::Trait(trait_type) = table.trait_type.kind() else {
-                    unreachable!()
-                };
-                (trait_type.declaration.name() == Some("Describe")).then(|| table.key.clone())
-            } else {
-                None
-            }
-        })
-        .unwrap();
+    let proof = abi(&module.contract.public_items, "Describe")
+        .key
+        .authored()
+        .unwrap()
+        .clone();
+    module.contract.public_items.retain(|item| {
+        !matches!(item, PublicItem::InterfaceTable(table) if table.key.authored() == Some(&proof))
+    });
+    module.contract.named_declarations.retain(|record| {
+        record.declaration != proof && record.declaration.parent() != Some(&proof)
+    });
     module
-        .public_items
-        .retain(|item| !matches!(item, PublicItem::InterfaceTable(table) if table.key == removed));
-    assert!(verify_program(&program, &Default::default()).is_err());
-    assert!(
-        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).is_err()
-    );
-}
-
-#[test]
-fn imported_host_interfaces_preserve_generic_inputs_and_associated_outputs() {
-    let fixture = common::Fixture::new(
-        common::Config {
-            traits: include_str!("../fixtures/host_interfaces/reader-generic.kgr"),
-            provider: include_str!("../fixtures/host_interfaces/counter-generic.kgr"),
-            client: include_str!("../fixtures/host_interfaces/client-generic.kgr"),
-            interface_path: &["api"],
-            read_impl: "impl Reader<i32> for Counter",
-        },
-        |_, args| Ok(args[1]),
-    );
-    let artifact = fixture.decoded_artifact();
-    let context = context(false);
-    let mut runtime = fixture.runtime();
-    common::register_root(&mut runtime);
-    let program =
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    assert!(program.program().bytecode().source_package().is_none());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
-        .unwrap();
-    runtime.collect_garbage().unwrap();
-    let roots = runtime.gc_stats().root_registrations;
-    let result = runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
-        .unwrap();
-    assert_eq!(result.return_value.as_i32().unwrap(), 42);
-    assert_eq!(*fixture.trace.lock().unwrap(), [0, 42]);
-    drop(result);
-    runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().root_registrations, roots);
+        .contract
+        .native_declarations
+        .retain(|record| record.declaration.parent() != Some(&proof));
+    require_invalid(changed, "associated implementation output bounds", &cancel);
 }
 
 #[test]
 fn dynamic_host_calls_enforce_permissions_and_registered_output_contracts() {
-    let calls = Arc::new(Mutex::new(0));
-    let recorded = calls.clone();
-    let fixture = common::Fixture::new(Default::default(), move |_, args| {
-        *recorded.lock().unwrap() += 1;
-        Ok(args[1])
-    });
-    let mut vm = fixture.runtime();
-    common::register_root(&mut vm);
-    let loaded = load_bytecode(
-        &mut vm,
-        "permissions",
-        artifact_program(fixture.artifact.clone()),
-    )
-    .unwrap();
-    let _loaded_program = loaded;
-    let loaded = vm.select_program(&_loaded_program).unwrap();
-    vm.collect_garbage().unwrap();
-    let roots = vm.gc_stats().root_registrations;
-    let value = vm
-        .execute_module(&loaded, "boxed", vm.execution_options())
-        .unwrap()
-        .return_value;
-    let method = fixture.method();
-    assert_eq!(
-        vm.invoke_interface_method(&value, &method, &[RootedValue::from(42_i32)])
-            .unwrap()
-            .as_i32()
-            .unwrap(),
-        42
-    );
-    assert_eq!(*calls.lock().unwrap(), 1);
-    drop(value);
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().root_registrations, roots);
-
-    // Same source-owned trait ABI, different installed associated output. The
-    // portable requirement rejects it before any callback can run.
-    let mut runtime =
-        common::output_installation(include_str!("../fixtures/host_interfaces/counter.kgr"));
-    load_bytecode(
-        &mut runtime,
-        "registered-outputs",
-        artifact_program(fixture.artifact.clone()),
-    )
-    .unwrap();
-    let mut runtime =
-        common::output_installation(include_str!("../fixtures/host_interfaces/counter-wide.kgr"));
-    let error = load_bytecode(
-        &mut runtime,
-        "registered-outputs",
-        artifact_program(fixture.artifact.clone()),
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    let cancel = CancellationToken::default();
+    let provider = compact::counter_evidence(BuiltinType::I32, true);
+    let bytes = compact::emit(&[], READER, COUNTER, CLIENT, provider.clone(), &cancel);
+    let compatible = compact::install::<Read>(provider, &cancel).0;
     assert!(
-        error
-            .to_string()
-            .contains("native declaration differs from its installed contract"),
-        "{error}"
+        compatible
+            .link(compact::decode(&bytes, &cancel), &cancel)
+            .is_ok()
     );
-}
 
-#[test]
-fn interface_method_results_validate_nested_host_roots() {
-    let config = common::Config {
-        client: include_str!("../fixtures/host_interfaces/client-nested.kgr"),
-        traits: include_str!("../fixtures/host_interfaces/reader-nested.kgr"),
-        provider: include_str!("../fixtures/host_interfaces/counter-nested.kgr"),
-        ..Default::default()
+    let wide = compact::counter_evidence(BuiltinType::I64, true);
+    let (incompatible, schema) = compact::install::<ReadWide>(wide.clone(), &cancel);
+    let Err(error) = incompatible.link(compact::decode(&bytes, &cancel), &cancel) else {
+        panic!("linked an incompatible Host associated output");
     };
-    let fixture = common::Fixture::new(config, |cx, args| {
-        let root = cx.runtime().host().root(common::COUNTER).unwrap();
-        let root = cx.runtime_mut().host_root_value(root).unwrap();
-        let amount = args[1].as_i32().unwrap();
-        let owner = cx.runtime().execution_root().unwrap();
-        cx.convert_value(&owner, |conversion| {
-            let root = conversion.import(&root)?;
-            conversion.allocate_tuple(&[root, ValueView::from(amount)])
-        })
-        .map_err(|error| HostError::new(error.to_string()))
-    });
-    let context = context(false);
-    let mut runtime = fixture.runtime();
-    let root = common::register_root(&mut runtime);
-    let loaded_program = Compilation::from_artifact(
-        fixture.artifact.clone(),
-        &Default::default(),
-        &Default::default(),
-    )
-    .unwrap();
-    let loaded = runtime
-        .load_program(loaded_program.program(), Default::default())
-        .unwrap();
-    assert_eq!(
-        runtime
-            .execute(&loaded, ProgramEntry::Main, &[], &context)
-            .unwrap()
-            .return_value
-            .as_i32()
-            .unwrap(),
-        42
+    assert!(
+        matches!(&error, LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch }
+            if declaration.name() == Some("read")),
+        "{error:?}"
     );
-    let value = runtime
-        .execute(&loaded, "boxed", &[], &context)
-        .unwrap()
-        .return_value;
-    let method = runtime
-        .resolve_interface_method(&value, &fixture.method())
-        .unwrap();
-    let selected = runtime.select_program(&loaded).unwrap();
-    let host_value = runtime.host_root_value(root).unwrap();
-    let output = {
-        let mut cx = ConversionContext::new(&mut runtime, &selected).unwrap();
-        let host_value = cx.import(&host_value).unwrap();
-        let tuple = cx
-            .allocate_tuple(&[host_value, ValueView::from(42_i32)])
-            .unwrap();
-        cx.retain(&tuple).unwrap()
-    };
-    runtime
-        .validate_interface_method_result(&method, &output)
-        .unwrap();
-    let mut foreign = fixture.runtime();
-    let foreign_root = common::register_root(&mut foreign);
-    let foreign_program = foreign
-        .load_program(loaded_program.program(), Default::default())
-        .unwrap();
-    let foreign_owner = foreign.select_program(&foreign_program).unwrap();
-    let foreign_value = foreign.host_root_value(foreign_root).unwrap();
-    let invalid_output = {
-        let mut cx = ConversionContext::new(&mut foreign, &foreign_owner).unwrap();
-        let root = cx.import(&foreign_value).unwrap();
-        let tuple = cx.allocate_tuple(&[root, ValueView::from(42_i32)]).unwrap();
-        cx.retain(&tuple).unwrap()
-    };
-    assert_eq!(
-        runtime
-            .validate_interface_method_result(&method, &invalid_output)
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    assert!(!runtime.is_quarantined());
-}
 
-fn artifact_program(artifact: BytecodeArtifact) -> BytecodeProgram {
-    artifact.program
+    // The independently installed wide contract is itself valid.
+    let bytes = compact::emit(
+        &[],
+        READER,
+        include_str!("../fixtures/host_interfaces/counter-wide.kgr"),
+        include_str!("../fixtures/host_interfaces/client-wide.kgr"),
+        wide,
+        &cancel,
+    );
+    let program = incompatible
+        .link(compact::decode(&bytes, &cancel), &cancel)
+        .unwrap();
+    let run = program.bind::<(HostRoot<Counter>,), i64>("run").unwrap();
+    let mut actor = program.runtime(Default::default());
+    let trace = Trace::default();
+    let registration = actor
+        .register_host::<Counter, _>(&schema, trace.clone())
+        .unwrap();
+    let root = actor.root_host(&registration).unwrap();
+    assert!(trace.lock().unwrap().is_empty());
+    assert_eq!(actor.call(run, (&root,), &cancel).unwrap(), 42);
+    assert_eq!(*trace.lock().unwrap(), [42]);
 }

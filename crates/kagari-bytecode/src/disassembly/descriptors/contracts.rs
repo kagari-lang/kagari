@@ -18,14 +18,7 @@ use kagari_types::{
 use std::io::{self, Write};
 
 pub(super) fn arguments(context: &DisplayContext, types: &[Ty]) -> String {
-    format!(
-        "[{}]",
-        types
-            .iter()
-            .map(|ty| context.ty(ty))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+    context.arguments(types)
 }
 
 pub(super) fn instance(context: &DisplayContext, identity: &ConcreteFunctionIdentity) -> String {

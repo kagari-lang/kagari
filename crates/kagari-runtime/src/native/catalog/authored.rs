@@ -12,8 +12,10 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::verified::{VerifiedBytecodeProgram, VerifiedProductIdentity},
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_exec::declarations::TypeDefKind;
 use kagari_exec::{
-    declarations::{TypeDefKind, verify::trait_reference_valid},
+    declarations::verify::trait_reference_valid,
     exec_types::{PublicItem, type_contract},
 };
 use kagari_types::language::binding::{future_declaration, option_declaration, result_declaration};
@@ -63,6 +65,7 @@ impl DeclarationCatalog {
 
     /// Retain public source type evidence from the verified image behind the built-in
     /// provider catalog, without marking its Native registrations as authored requirements.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::native) fn retain_builtin_source_types(
         &mut self,
         program: &VerifiedBytecodeProgram,

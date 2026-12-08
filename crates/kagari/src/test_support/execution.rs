@@ -1,7 +1,7 @@
 //! Shared preparation for ordinary source/SDK contracts. Registration and
 //! invalidation tests should build their own engine instead of using this helper.
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 
 use crate::{
     BytecodeArtifact,

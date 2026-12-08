@@ -2,14 +2,17 @@
 
 pub mod source;
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 use crate::{
     Runtime, RuntimeConfig,
-    host::{HostRegistry, installation::PreparedHostTypes},
+    host::HostRegistry,
     native::{
         binding::NativeResult, bundled::installation::builtin as builtin_installation,
-        catalog::DeclarationCatalog, module::NativeModule, registry::NativeRegistry,
+        catalog::DeclarationCatalog, module::NativeModule,
     },
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::{host::installation::PreparedHostTypes, native::registry::NativeRegistry};
 use kagari_exec::declarations::executable::ExecutableModule;
 use std::sync::Arc;
 
@@ -23,10 +26,12 @@ use std::sync::Arc;
 /// copied into each runtime; runtime creation does not repeat their preparation.
 #[derive(Debug, Clone)]
 pub struct NativeInstallation {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     prepared: Arc<PreparedInstallation>,
     executable_modules: Arc<[ExecutableModule]>,
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 #[derive(Debug)]
 struct PreparedInstallation {
     registry: NativeRegistry,
@@ -35,6 +40,8 @@ struct PreparedInstallation {
 
 impl NativeInstallation {
     /// Validate the entire registration closure before publishing reusable records.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn prepare(modules: &[NativeModule]) -> NativeResult<Self> {
         if modules.is_empty() {
             return Ok(builtin_installation()?.clone());
@@ -51,10 +58,12 @@ impl NativeInstallation {
         })
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn builtin_registry() -> NativeResult<NativeRegistry> {
         Ok(builtin_installation()?.prepared.registry.clone())
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn source_catalog(&self) -> &DeclarationCatalog {
         self.prepared
             .registry
@@ -63,6 +72,7 @@ impl NativeInstallation {
             .expect("checked built-in catalog")
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn without_provider_evidence(mut self) -> Self {
         self.executable_modules = Arc::default();
         self
@@ -76,6 +86,8 @@ impl NativeInstallation {
 
     /// Create an independent runtime. Later registrations affect only that runtime;
     /// loading still validates each program against its installed contracts.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn runtime(&self, config: RuntimeConfig) -> Runtime {
         Runtime::with_native_registry(
             config,

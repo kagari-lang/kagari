@@ -1,0 +1,42 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::result::Result::{Err, Ok};
+
+use core::task::TaskScope;
+
+use service::request;
+
+static var RESUMES: i32 = 0;
+
+pub fn cold(value: i32) -> Future<String> {
+    request(value)
+}
+
+pub async fn receive(pending: Future<String>) -> String {
+    val wait = async |input: Future<String>| {
+        input.await
+    };
+    val child = wait(pending);
+    val text = async {
+        child.await
+    }.await;
+    RESUMES += 1;
+    text
+}
+
+pub async fn scoped(scope: TaskScope, pending: Future<String>) -> String {
+    match scope.spawn(pending) {
+        Ok(task) => {
+            val text = task.await;
+            RESUMES += 1;
+            text
+        },
+        Err(_) => "scope rejected the Future",
+    }
+}
+
+pub fn resumes() -> i32 {
+    RESUMES
+}

@@ -1,16 +1,23 @@
 //! Select the optional standard library and bind the implementations to checked source.
-use super::{InstalledBundle, KagariEngineBuilder, bundled_bindings};
-use crate::{
-    CompileResult, declaration_export::ModuleDecl, engine::source_bindings::NativeBindings,
-    error::EmbeddingError,
-};
-use kagari_base::{cancellation::CancellationToken, identity::PackageId};
+use super::InstalledBundle;
+#[cfg(test)]
+use super::{KagariEngineBuilder, bundled_bindings};
+use crate::{CompileResult, error::EmbeddingError};
+#[cfg(test)]
+use crate::{declaration_export::ModuleDecl, engine::source_bindings::NativeBindings};
+#[cfg(test)]
+use kagari_base::cancellation::CancellationToken;
+use kagari_base::identity::PackageId;
+#[cfg(test)]
 use kagari_runtime::native::installation::source::HostRegistrations;
+#[cfg(test)]
 use kagari_source::package::PackageEnvironment;
 use kagari_std_source::LIBRARY;
+#[cfg(test)]
 use kagari_stdlib::{io::OutputBindings, source};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
 impl KagariEngineBuilder {
     /// Install the optional standard library. Supply I/O bindings only when the
     /// embedding has a sink. The prelude does not import its I/O names.

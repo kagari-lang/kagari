@@ -1,5 +1,23 @@
-use game::data::Tree;
+use core::option::Option;
+
+use core::result::Result;
+
+use game::data::{Choice, Tree};
 
 pub fn inspect(tree: Tree) -> i32 {
     tree.leaf.value
+}
+
+pub fn edit(tree: Tree) {
+    tree.leaf.value = 12;
+}
+
+pub fn empty_choice() -> Choice {
+    Choice::Empty
+}
+
+pub fn chars(value: ((char, char, char), Option<char>, Result<char, char>)) ->(
+    (char, char, char), Option<char>, Result<char, char>
+) {
+    value
 }

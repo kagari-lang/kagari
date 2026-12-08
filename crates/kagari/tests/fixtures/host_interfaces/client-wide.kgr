@@ -1,0 +1,8 @@
+use demo::Counter;
+
+use interfaces::Reader;
+
+pub fn run(counter: Counter) -> i64 {
+    val reader: Reader<Item = i64> = counter;
+    reader.read(42)
+}

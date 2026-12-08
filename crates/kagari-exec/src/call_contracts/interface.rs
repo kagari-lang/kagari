@@ -241,20 +241,18 @@ impl InterfaceCallContract {
         })
     }
 
-    /// Verify a fixed dynamic call against linked declarations. Parameters and
-    /// assumptions must both be empty; no executable body lends proof authority.
-    pub fn check(
+    /// Verify a fixed dynamic call's value types and applied bounds against the
+    /// caller's linked declaration scope. Only concrete vtable bodies execute.
+    pub fn checked_dynamic_signature(
         &self,
         contract: &TraitDef,
         catalog: &ProofCatalog<'_>,
-        parameters: &[GenericParam],
-        assumptions: &[GenericBound],
         cancel: &CancellationToken,
-    ) -> Result<bool, TypeTransformError> {
+    ) -> Result<Option<InterfaceMethodSignature>, TypeTransformError> {
+        let parameters = &[];
+        let assumptions = &[];
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if !parameters.is_empty()
-            || !assumptions.is_empty()
-            || self.receiver.is_some()
+        if self.receiver.is_some()
             || !self.arguments.is_empty()
             || !dynamic_interface_valid_with(
                 parameters,
@@ -270,12 +268,12 @@ impl InterfaceCallContract {
                 cancel,
             )?
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut signature = self.signature(contract, cancel)?;
         for fact in &self.normalizations {
             if catalog.normalize(&fact.source, cancel)? != fact.result {
-                return Ok(false);
+                return Ok(None);
             }
         }
         if !types_in_scope(
@@ -283,16 +281,35 @@ impl InterfaceCallContract {
             parameters,
             cancel,
         ) {
-            return Ok(false);
+            return Ok(None);
         }
         normalize_bounds(&mut signature.bounds, &|ty| catalog.normalize(ty, cancel))?;
         for bound in &signature.bounds {
             if !bounds_in_scope(slice::from_ref(bound), parameters, cancel)
                 || !catalog.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)?
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
+        Ok(Some(signature))
+    }
+
+    /// Verify the explicit operation and construction evidence carried by a
+    /// legacy dynamic call. The evidence cannot supply new declaration authority.
+    pub fn check(
+        &self,
+        contract: &TraitDef,
+        catalog: &ProofCatalog<'_>,
+        parameters: &[GenericParam],
+        assumptions: &[GenericBound],
+        cancel: &CancellationToken,
+    ) -> Result<bool, TypeTransformError> {
+        if !parameters.is_empty() || !assumptions.is_empty() {
+            return Ok(false);
+        }
+        let Some(signature) = self.checked_dynamic_signature(contract, catalog, cancel)? else {
+            return Ok(false);
+        };
         if !constructions_valid(
             &self.constructions,
             &signature.bounds,

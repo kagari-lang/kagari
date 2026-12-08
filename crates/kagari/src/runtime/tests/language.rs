@@ -49,9 +49,6 @@ pub(super) mod library_namespaces;
 #[cfg(feature = "source")]
 mod list_algorithms;
 
-#[cfg(feature = "source")]
-mod native_enums;
-
 #[cfg(all(feature = "source", feature = "native"))]
 mod never;
 

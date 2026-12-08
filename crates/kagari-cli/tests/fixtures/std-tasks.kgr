@@ -1,5 +1,7 @@
+use core::task::{TaskScope, join};
+
 fn joined(counter: [i32]) -> Future<(i32, i32)> {
-    core::task::join(
+    join(
         async {
             counter[0] += 1;
             counter[0] + 3
@@ -20,19 +22,18 @@ fn main() -> Result<(), String> {
     }
 }
 
-pub fn submit(scope: TaskScope, cancel: bool) -> bool {
-    match scope.spawn(
-        async || {
-            val (left, right) = joined([0]).await;
-            left * 10 + right
-        }
-    ) {
+pub async fn submit(scope: TaskScope, cancel: bool) -> i32 {
+    val work = async || {
+        val (left, right) = joined([0]).await;
+        left * 10 + right
+    };
+    match scope.spawn(work()) {
         Ok(task) => {
             if cancel {
                 task.cancel();
             }
-            true
+            task.await
         },
-        Err(_) => false
+        Err(_) => -1,
     }
 }

@@ -171,16 +171,18 @@ impl<'a> Links<'a> {
 
     pub(super) fn capture_count(&self, module: usize, body: &MirFunction) -> Option<usize> {
         match body.instance.generated.as_deref() {
-            None if !body.effects.may_suspend => Some(0),
+            None | Some(GeneratedEntry::RelocatedLocal { .. }) if !body.effects.may_suspend => {
+                Some(0)
+            }
             Some(GeneratedEntry::ProtocolHelper(_))
                 if !body.effects.may_suspend
-                    && body.semantic.protocol_adapter.is_some()
                     && body.semantic.protocol_adapter_valid(Some(&body.instance)) =>
             {
                 Some(0)
             }
+            Some(GeneratedEntry::BridgeWrapper(_)) if !body.effects.may_suspend => Some(0),
             Some(GeneratedEntry::AsyncResume { factory }) if body.effects.may_suspend => {
-                if factory.generated.is_none() && factory.named_declaration().is_some() {
+                if factory.named_declaration().is_some() {
                     Some(0)
                 } else {
                     self.captures[module][body.id.index()]

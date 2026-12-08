@@ -45,7 +45,9 @@ pub(in crate::kernel) struct NativeEdges<T> {
 /// heap may independently mutate or extract installed edges. Tracing, field
 /// projection, and `Drop` must not reenter the owning heap; `Drop` cannot
 /// resolve edges because their targets may already be retired.
-pub(in crate::kernel) unsafe trait NativePayload: Sized + 'static {
+pub(in crate::kernel) unsafe trait NativePayload:
+    Sized + Send + 'static
+{
     const EDGES: Option<NativeEdges<Self>>;
 }
 
@@ -157,6 +159,11 @@ impl GcPtr {
 }
 
 impl GcHeap {
+    /// Exact live-byte charge for an upcoming inline Native allocation.
+    pub(in crate::kernel) fn upcoming_native_bytes<T: NativePayload>(&self) -> usize {
+        self.upcoming_object_bytes(Layout::new::<NativeObject<T>>())
+    }
+
     /// Install a Rust value inline. Traced fields must start empty and can be
     /// populated only after installation. Allocation does not run GC; the
     /// returned slot is unrooted, like `alloc_leaf`.
@@ -285,6 +292,27 @@ impl GcHeap {
 }
 
 impl HandleScope<'_> {
+    /// Root one installed edge without lending the traced Rust payload.
+    pub(in crate::kernel) fn root_traced<T: NativePayload>(
+        &mut self,
+        owner: &Root,
+        tag: u16,
+        index: usize,
+    ) -> Result<Root, GcError> {
+        let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
+        let mut payload = self.heap.checked_native::<T>(owner, tag, true)?;
+        // SAFETY: the exclusive scope borrow protects the exact live payload.
+        // Copy its edge and end the payload loan before rooting it.
+        let slot = (edges.field)(unsafe { payload.as_mut() }, index)
+            .ok_or(GcError::InvalidIndex)?
+            .0;
+        if slot.is_null() {
+            return Err(GcError::InvalidSlot);
+        }
+        // SAFETY: the owner still roots this initialized edge in this heap.
+        unsafe { self.heap.root(slot) }
+    }
+
     /// Replace an indexed field of a rooted, traced Native payload of the
     /// given tag and exact Rust type. `None` clears the field. A replacement
     /// must be rooted in this heap, not a separately leased literal.

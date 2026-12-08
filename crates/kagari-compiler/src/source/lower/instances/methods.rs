@@ -4,10 +4,7 @@
 //! this planner owns implementation search, native/default selection and call evidence.
 
 use crate::source::{
-    lower::{
-        MirLoweringError,
-        instances::{InstancePlanner, constructions::BoundEvidence},
-    },
+    lower::{MirLoweringError, instances::InstancePlanner},
     types,
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
@@ -169,80 +166,6 @@ impl InstancePlanner<'_> {
         Ok(facts)
     }
 
-    /// Supply the member operations promised by receiver and method bounds.
-    /// Receiver implementations may differ, so this follows the declaration's
-    /// bounds rather than inspecting one selected default body.
-    fn method_evidence(
-        &mut self,
-        method: &DefinitionId,
-        interface: &NominalTy,
-        receiver: &Ty,
-        arguments: &[Ty],
-        span: Span,
-    ) -> Result<BoundEvidence, MirLoweringError> {
-        let invalid = || MirLoweringError::MissingBinding("generic method operation environment");
-        let signature = self.catalog.trait_method(method).ok_or_else(invalid)?;
-        let trait_ = self
-            .catalog
-            .trait_(&interface.declaration)
-            .ok_or_else(invalid)?;
-        let mut substitution: TypeSubstitution = signature
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(interface.arguments.iter().chain(arguments).cloned())
-            .collect();
-        substitution.insert_receiver(trait_.id.clone(), receiver.clone());
-        let mut bounds = trait_.bounds.clone();
-        for (ty, constraints) in &signature.bounds {
-            bounds
-                .entry(ty.clone())
-                .or_default()
-                .extend(constraints.iter().cloned());
-        }
-        if matches!((receiver).kind(), TyKind::Trait(_))
-            && let Some(targets) = bounds.get_mut(&Ty::self_type(interface.declaration.clone()))
-        {
-            targets.retain(|required| {
-                let TyKind::Trait(required) = Ty::interface(required.clone())
-                    .substitute(&substitution)
-                    .with_associated_types(interface, receiver)
-                    .into_kind()
-                else {
-                    unreachable!()
-                };
-                !interface.satisfies(&required)
-            });
-        }
-        let bounds = bounds
-            .into_iter()
-            .map(|(ty, targets)| {
-                (
-                    ty.with_associated_types(
-                        interface,
-                        &Ty::self_type(interface.declaration.clone()),
-                    ),
-                    targets
-                        .into_iter()
-                        .map(|required| {
-                            let TyKind::Trait(required) = Ty::interface(required)
-                                .with_associated_types(
-                                    interface,
-                                    &Ty::self_type(interface.declaration.clone()),
-                                )
-                                .into_kind()
-                            else {
-                                unreachable!()
-                            };
-                            required
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        self.bound_evidence(&bounds, &substitution, span)
-    }
-
     pub(crate) fn method_plan(
         &mut self,
         application: MethodApplication<'_>,
@@ -360,17 +283,17 @@ impl InstancePlanner<'_> {
                     "fixed interface method slot",
                 ));
             }
-            let evidence = self.method_evidence(method, &interface, &receiver, arguments, span)?;
             let normalizations =
                 self.method_normalizations(method, &interface, &receiver, arguments)?;
             return Ok(MethodPlan {
                 result,
                 operation: MethodOperation::Call(CallTarget::InterfaceMethod(Box::new(
                     InterfaceCallContract {
-                        constructions: evidence.constructions,
+                        // The concrete dispatch slot owns its bound obligations.
+                        constructions: vec![],
                         normalizations,
                         receiver: None,
-                        operations: evidence.operations,
+                        operations: vec![],
                         arguments: vec![],
                         interface: self.encode_nominal(&interface),
                         method_slot: signature.slot as u32,

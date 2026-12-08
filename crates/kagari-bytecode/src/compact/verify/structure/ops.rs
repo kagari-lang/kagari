@@ -2,14 +2,17 @@
 
 use super::{Checker, is_never, is_unit};
 use crate::compact::{
-    catalog::{callee, ordinary_native, result::origin_import},
+    catalog::{callee, helper, ordinary_native, result::origin_import},
     program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Control, Effect, Step, Window},
         require,
     },
-    word::{DecodedInstruction, Opcode, Operands, is_back_edge_offset},
+    word::{
+        DecodedInstruction, Opcode, Operands, formatting::BuiltinFormat, hashing::HashInput,
+        is_back_edge_offset,
+    },
 };
 use Opcode::{
     AddI32, AddI32Imm, AddI64, Await, CallDirect, EqI32, HostGetFieldRef, HostGetFieldScalar,
@@ -19,7 +22,10 @@ use Opcode::{
     MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Switch, Trap,
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_exec::{declarations::native::NativeStorageLayout, exec_types::GeneratedEntry};
+use kagari_exec::{
+    declarations::native::NativeStorageLayout, exec_types::GeneratedEntry,
+    operations::object_identity_type,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -82,8 +88,67 @@ impl Checker<'_, '_> {
                 origin = true;
             }
             (Opcode::DisplayString, Operands::Ab { a, b }) => {
-                effect = self.display_string(a, b)?;
+                effect = self.format_builtin(
+                    a,
+                    b,
+                    BuiltinFormat {
+                        ty: BuiltinType::String,
+                        debug: false,
+                    },
+                )?;
                 origin = true;
+            }
+            (Opcode::FormatBuiltin, Operands::Abc { a, b, c }) => {
+                let format = BuiltinFormat::decode(c).ok_or(VerifyError::InvalidProduct(
+                    "invalid builtin formatting mode",
+                ))?;
+                effect = self.format_builtin(a, b, format)?;
+                origin = true;
+            }
+            (Opcode::HashValue, Operands::Abc { a, b, c }) => {
+                let mode = HashInput::decode(c)
+                    .ok_or(VerifyError::InvalidProduct("invalid compact hash mode"))?;
+                let source = match mode {
+                    HashInput::Scalar(ty) => layout.scalar(b, ty)?,
+                    HashInput::String => {
+                        layout.value(SlotBank::Ref, b, &Ty::builtin(BuiltinType::String))?
+                    }
+                    HashInput::Tuple => {
+                        let (local, ty) = layout.local(SlotBank::Ref, b)?;
+                        let SlotType::Value(ty) = ty else {
+                            return Err(VerifyError::InvalidProduct("compact hash tuple type"));
+                        };
+                        let parts = HashInput::tuple_parts(ty)
+                            .ok_or(VerifyError::InvalidProduct("compact hash tuple type"))?;
+                        budget.work(parts)?;
+                        local
+                    }
+                };
+                effect.reads[0] = Some(source);
+                effect.write = Some(layout.scalar(a, BuiltinType::I64)?);
+                origin = true;
+            }
+            (Opcode::StringEq | Opcode::StringNotEq, Operands::Abc { a, b, c }) => {
+                let string = Ty::builtin(BuiltinType::String);
+                effect.reads = [
+                    Some(layout.value(SlotBank::Ref, b, &string)?),
+                    Some(layout.value(SlotBank::Ref, c, &string)?),
+                    None,
+                ];
+                effect.write = Some(layout.scalar(a, BuiltinType::Bool)?);
+                origin = true;
+            }
+            (Opcode::IdentityEq | Opcode::IdentityNotEq, Operands::Abc { a, b, c }) => {
+                let reference = |slot| -> Result<u32, VerifyError> {
+                    let (local, ty) = layout.local(SlotBank::Ref, slot)?;
+                    require(
+                        matches!(ty, SlotType::Value(ty) if object_identity_type(ty)),
+                        "identity comparison requires object references",
+                    )?;
+                    Ok(local)
+                };
+                effect.reads = [Some(reference(b)?), Some(reference(c)?), None];
+                effect.write = Some(layout.scalar(a, BuiltinType::Bool)?);
             }
             (
                 Opcode::StrConcatN,
@@ -170,7 +235,10 @@ impl Checker<'_, '_> {
                 effect.write = Some(layout.scalar(dst, contract.output)?);
                 origin = contract.can_trap;
             }
-            (AddI32Imm | SubI32Imm | MulI32Imm, Operands::AluImm { dst, lhs, .. }) => {
+            (
+                AddI32Imm | SubI32Imm | MulI32Imm | Opcode::RemI32Imm,
+                Operands::AluImm { dst, lhs, .. },
+            ) => {
                 effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
                 effect.write = Some(layout.scalar(dst, BuiltinType::I32)?);
                 origin = true;
@@ -248,7 +316,7 @@ impl Checker<'_, '_> {
                 control = Control::Switch(targets);
             }
             (
-                CallDirect,
+                CallDirect | Opcode::CallHelper,
                 Operands::CallDirect {
                     ref_base,
                     scalar_base,
@@ -256,12 +324,16 @@ impl Checker<'_, '_> {
                     target,
                 },
             ) => {
-                let callee = callee(
-                    self.product.graph(),
-                    &layout.function.identity,
-                    self.owner,
-                    target,
-                )?;
+                let callee = if opcode == Opcode::CallHelper {
+                    helper(self.product.graph(), self.owner, target)?
+                } else {
+                    callee(
+                        self.product.graph(),
+                        &layout.function.identity,
+                        self.owner,
+                        target,
+                    )?
+                };
                 effect.write = layout.guarded_result_slot(
                     &callee.signature.result,
                     result,
@@ -536,10 +608,11 @@ impl Checker<'_, '_> {
                 Operands::MakeInterface {
                     dst,
                     receiver,
+                    bank,
                     table,
                 },
             ) => {
-                effect = self.make_interface(dst, receiver, table)?;
+                effect = self.make_interface(dst, receiver, bank, table)?;
                 origin = true;
             }
             (Opcode::UpcastInterface, Operands::Ab { a, b }) => {

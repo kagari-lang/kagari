@@ -42,6 +42,7 @@ name = "{CONSUMER}"
 path = "consumer.rs"
 [dependencies]
 kagari = {{ path = "../../../crates/kagari", default-features = false, features = ["aot-load"] }}
+kagari-base = {{ path = "../../../crates/kagari-base" }}
 kagari-runtime = {{ path = "../../../crates/kagari-runtime" }}
 [profile.dev]
 opt-level = 1
@@ -143,8 +144,7 @@ fn publish(destination: &Path, source: &str, widen_load: bool) {
         })
         .unwrap();
     let artifact = CompactArtifact::from_verified(program, &cancel).unwrap();
-    let build =
-        AotBuild::from_compact_object(artifact, backend.configuration(), product, &cancel).unwrap();
+    let build = AotBuild::from_object(artifact, backend.configuration(), product, &cancel).unwrap();
     build.publish(destination, &cancel, link).unwrap();
 }
 

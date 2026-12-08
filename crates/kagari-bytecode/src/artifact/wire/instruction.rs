@@ -8,11 +8,13 @@ use crate::{
     },
     program::ModuleRef,
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_base::identity::wire::DefinitionDecoding;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding},
+        wire::DefinitionEncoding,
     },
 };
 use kagari_exec::{
@@ -561,6 +563,7 @@ impl BytecodeInstructionRecord {
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::artifact) fn decode(
         self,
         decoding: &DefinitionDecoding,
@@ -863,6 +866,7 @@ impl ConstructionTargetRecord {
         })
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     fn decode(
         self,
         decoding: &DefinitionDecoding,

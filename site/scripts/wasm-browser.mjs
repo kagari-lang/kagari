@@ -65,9 +65,9 @@ function rawRequest(origin, path, method = 'GET') {
 
 const cases = [
   { name: 'source-fixed64-output', mode: 'source', kind: 'execute', sourceFile: 'fixtures/wasm-browser/source-fixed64-output.kgr', result: { tag: 'u64', value: '18446744073709551615' }, output: ['hello 😀'] },
-  { name: 'source-wide-collections-parsing-take', mode: 'source', kind: 'execute', sourceFile: 'fixtures/wasm-browser/source-wide-collections-parsing-take.kgr', result: { tag: 'u64', value: '18446744073709551615' }, output: [] },
-  { name: 'source-wide-read-no-wrap-effects', mode: 'source', kind: 'trap', sourceFile: 'fixtures/wasm-browser/source-wide-read-no-wrap-effects.kgr', output: ['before', 'index'], indexDiagnostic: 'array index 4294967296 is out of bounds' },
-  { name: 'source-wide-write-no-wrap-effects', mode: 'source', kind: 'trap', sourceFile: 'fixtures/wasm-browser/source-wide-write-no-wrap-effects.kgr', output: ['base', 'index', 'replacement'], indexDiagnostic: 'InvalidIndex(18446744073709551615)' },
+  { name: 'source-wide-parsing-array', mode: 'source', kind: 'execute', sourceFile: 'fixtures/wasm-browser/source-wide-parsing-array.kgr', result: { tag: 'u64', value: '18446744073709551615' }, output: [] },
+  { name: 'source-wide-read-no-wrap-effects', mode: 'source', kind: 'trap', sourceFile: 'fixtures/wasm-browser/source-wide-read-no-wrap-effects.kgr', output: ['before', 'index'] },
+  { name: 'source-wide-write-no-wrap-effects', mode: 'source', kind: 'trap', sourceFile: 'fixtures/wasm-browser/source-wide-write-no-wrap-effects.kgr', output: ['base', 'index', 'replacement'] },
   { name: 'source-gc-repeated-rooted-results', mode: 'source', kind: 'gc', sourceFile: 'fixtures/wasm-browser/source-gc-repeated-rooted-results.kgr' },
   { name: 'source-unicode-crlf-diagnostics', mode: 'source', kind: 'diagnostics' },
   { name: 'source-removed-names-and-suffixes', mode: 'source', kind: 'removed' },
@@ -105,7 +105,13 @@ async function browserCase(test) {
   const artifactBytes = async () => {
     const result = await fetch('/kagari/wasm/browser-basic.kbc');
     check(result.ok, `Fixture HTTP ${result.status}`);
-    return new Uint8Array(await result.arrayBuffer());
+    const bytes = new Uint8Array(await result.arrayBuffer());
+    const header = new DataView(bytes.buffer);
+    equal(new TextDecoder().decode(bytes.subarray(0, 4)), 'KBCE', 'artifact envelope');
+    equal(header.getUint32(8, true), 0, 'stripped source');
+    equal(new TextDecoder().decode(bytes.subarray(12, 16)), 'KBC2', 'Compact executable');
+    equal(header.getUint16(16, true), 2, 'Compact ISA version');
+    return bytes;
   };
   step('construct BrowserSession');
   // The installation is built into the adapter, independently of application bytes.
@@ -152,11 +158,9 @@ async function browserCase(test) {
     equal(result.output_truncated, false, 'unexpected truncation');
     if (test.kind === 'trap') {
       expectStatus(result, 'error', 'large index must trap, not wrap');
-      // EmbeddingError::vm maps both runtime bounds errors and InvalidIndex to
-      // ScriptTrap. Match the exact underlying cause, not digits in trace metadata.
-      equal(result.error.code, 'KG_RUNTIME_SCRIPT_TRAP', 'SDK index trap');
+      equal(result.error.code, 'KG_RUNTIME_INDEX_OUT_OF_BOUNDS', 'index trap');
       equal(result.error.truncated, false, 'index diagnostic must be complete');
-      check(result.error.message.includes(`message: "${test.indexDiagnostic}"`), `Wrong index cause or lost precision: ${result.error.message}`);
+      equal(result.error.message, 'array index out of bounds', 'index fault message');
       equal(result.result, null, 'trap has no success result');
       const retired = response(session.drive(1), 'drive after trap');
       equal(retired.error?.code, 'WEB_NO_RUN', 'trap retires execution rather than continuing after invalid access');
@@ -217,13 +221,14 @@ async function browserCase(test) {
     step('source admission');
     // UTF-8 bytes, not JS UTF-16 length; no compiler invocation should occur.
     equal(response(session.compile('😀'.repeat(65537)), 'source limit').error?.code, 'WEB_SOURCE_LIMIT', 'source byte bound');
-    compile('use std::io::print; fn main() { for i in 0..300 { print("x"); } }');
+    compile('use std::io::print; fn main() { var i = 0; while i < 300 { print("x"); i += 1; } }');
     const count = expectStatus(await finish({ slice: 100000 }), 'complete', 'output count bound');
     equal(count.output.length, 256, 'bounded message count');
     check(count.output.every((text) => text === 'x'), 'Output contents changed');
     equal(count.output_truncated, true, 'visible count truncation');
     equal(response(session.drain_output(), 'empty drain').output, [], 'drain is destructive');
-    compile(`use std::io::print; fn main() { for i in 0..20 { print("${'😀'.repeat(1025)}"); } }`);
+    const half = '😀'.repeat(512);
+    compile(`use std::io::print; fn main() { val half = "${half}"; val text = "{half}{half}😀"; var i = 0; while i < 20 { print(text); i += 1; } }`);
     const bytes = expectStatus(await finish({ slice: 100000 }), 'complete', 'output byte bound');
     equal(bytes.output.length, 16, '64 KiB aggregate output');
     check(bytes.output.every((text) => text === '😀'.repeat(1024)), '4 KiB per-message UTF-8 truncation');
@@ -242,15 +247,12 @@ async function browserCase(test) {
     const bytes = await artifactBytes();
     expectStatus(response(session.load_artifact(bytes), 'valid baseline'), 'ready', 'baseline load');
     const magic = bytes.slice(); magic[0] ^= 255;
-    const payload = bytes.slice();
-    const marker = new TextEncoder().encode('artifact hello');
-    const offset = payload.findIndex((_byte, index) => marker.every((byte, position) => payload[index + position] === byte));
-    check(offset >= 0, 'Fixture payload marker missing');
-    payload[offset] ^= 1;
+    const unsupported = bytes.slice();
+    new DataView(unsupported.buffer).setUint16(16, 65535, true);
     const rejected = [];
-    for (const [label, input] of [['magic', magic], ['truncated', bytes.subarray(0, 32)], ['payload fingerprint', payload]]) {
+    for (const [label, input] of [['magic', magic], ['truncated', bytes.subarray(0, 32)], ['unsupported ISA', unsupported]]) {
       const value = expectStatus(response(session.load_artifact(input), label), 'error', label);
-      check(['WEB_ARTIFACT_DECODE', 'WEB_ARTIFACT_VALIDATION'].includes(value.error?.code), `${label}: ${JSON.stringify(value)}`);
+      equal(value.error?.code, 'WEB_ARTIFACT_DECODE', label);
       rejected.push({ label, error: value.error });
     }
     equal(response(session.load_artifact(new Uint8Array(16 * 1024 * 1024 + 1)), 'artifact admission').error?.code, 'WEB_ARTIFACT_LIMIT', 'artifact byte bound');

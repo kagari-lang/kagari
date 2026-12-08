@@ -2,6 +2,18 @@ use demo::rpc;
 
 use demo::database;
 
+use core::future::Future;
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
+use core::result::Result::{Err, Ok};
+
+use core::task::TaskScope;
+
 struct Requests {
     val ids: [i32],
     var position: u64
@@ -37,25 +49,36 @@ pub struct Job {
     pub var total: i32
 }
 
+static val CURRENT: Job = Job { total: 0 };
+
 pub fn job() -> Job {
-    Job { total: 0 }
+    CURRENT
 }
-// Admission returns before the factory constructs its cold async block. The scope owns the Task
-// even though this handler does not retain its handle.
-pub fn handle(scope: TaskScope, job: Job) -> bool {
-    match scope.spawn(
-        || async {
-            var total = 0;
-            for id in requests() {
-                val profile = rpc::request(id).await;
-                total += database::request(profile).await;
-            }
-            job.total = total;
-            total
+
+fn work() -> Future<i32> {
+    val job = CURRENT;
+    async {
+        var total = 0;
+        for id in requests() {
+            val profile = rpc::request(id).await;
+            total += database::request(profile).await;
         }
-    ) {
+        job.total = total;
+        total
+    }
+}
+// The scope owns the admitted Task even though the handler discards its handle.
+pub fn handle(scope: TaskScope) -> bool {
+    match scope.spawn(work()) {
         Ok(_) => true,
         Err(_) => false,
+    }
+}
+
+pub async fn handle_observed(scope: TaskScope) -> i32 {
+    match scope.spawn(work()) {
+        Ok(task) => task.await,
+        Err(_) => -1,
     }
 }
 

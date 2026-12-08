@@ -7,16 +7,7 @@ mod tests;
 use crate::{
     CliError,
     args::{ProjectAction, ProjectArgs},
-    checking, cli_engine,
-    compact::{self, Images},
-    print_source_error, run_prepared_program, source_preparation,
-};
-use kagari::{
-    engine::{
-        KagariEngine,
-        source::{ArtifactOptions, SourceSession},
-    },
-    runtime::LoadOptions,
+    checking, compact, print_source_error,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
@@ -27,26 +18,15 @@ use kagari_package::{
     project::{ProjectInputs, ProjectOptions},
     workspace::MemberSelection,
 };
-use kagari_runtime::compact::Engine;
 use std::{
     env, fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
 
-pub(crate) fn run(
-    action: ProjectAction,
-    args: ProjectArgs,
-    jit: bool,
-    images: Option<Images<'_>>,
-) -> Result<(), CliError> {
+pub(crate) fn run(action: ProjectAction, args: ProjectArgs, jit: bool) -> Result<(), CliError> {
     let cwd = env::current_dir().map_err(io_error)?;
-    run_from(action, args, jit, &cwd, images)
-}
-
-enum ProjectEngine {
-    Legacy(KagariEngine),
-    Compact(SourceSession, Engine),
+    run_from(action, args, jit, &cwd)
 }
 
 fn run_from(
@@ -54,10 +34,9 @@ fn run_from(
     args: ProjectArgs,
     jit: bool,
     cwd: &Path,
-    images: Option<Images<'_>>,
 ) -> Result<(), CliError> {
     if action == ProjectAction::Check {
-        return checking::project(&args, cwd, images);
+        return checking::project(&args, cwd);
     }
     let cancel = CancellationToken::default();
     let (source, directory) = locate(&args, cwd)?;
@@ -96,51 +75,16 @@ fn run_from(
         )
         .map_err(package_error)?;
     let workspace = source.root().join(&project.workspace().directory);
-    let engine = match images {
-        Some(images) => {
-            let (source, runtime) = images.source_session(&cancel)?;
-            ProjectEngine::Compact(source, runtime)
-        }
-        None => ProjectEngine::Legacy(cli_engine()?),
-    };
-    let session = match &engine {
-        ProjectEngine::Compact(source, _) => source,
-        ProjectEngine::Legacy(engine) => engine.source_session(),
-    };
+    let session = compact::source_session(&cancel)?;
     for inputs in project.programs().values() {
         let checked = session
             .compile_package(inputs, &cancel)
-            .map_err(|error| print_source_error(session, error))?;
+            .map_err(|error| print_source_error(&session, error))?;
         let name = inputs.root().family.name();
         if action == ProjectAction::Run {
-            match &engine {
-                ProjectEngine::Compact(source, runtime) => {
-                    return compact::run_checked(source, runtime, &checked, jit, &cancel);
-                }
-                ProjectEngine::Legacy(engine) => {
-                    let program = engine
-                        .prepare(&checked, source_preparation(jit))
-                        .map_err(|error| print_source_error(session, error))?;
-                    run_prepared_program(
-                        engine.native_installation(),
-                        &program,
-                        LoadOptions {
-                            program_name: Some(name.into()),
-                        },
-                        jit,
-                    )?;
-                }
-            }
-            continue;
+            return compact::run_checked(&session, &checked, jit, &cancel);
         }
-        let bytes = match &engine {
-            ProjectEngine::Compact(source, _) => compact::export(source, &checked, &cancel)?,
-            ProjectEngine::Legacy(engine) => engine
-                .emit_artifact(&checked, ArtifactOptions::default())
-                .map_err(|error| print_source_error(session, error))?
-                .to_bytes()
-                .map_err(|error| CliError::message(1, error.to_string()))?,
-        };
+        let bytes = compact::export(&session, &checked, &cancel)?;
         let path = if let Some(path) = &args.output {
             let path = cwd.join(path);
             fs::write(&path, &bytes).map_err(io_error)?;

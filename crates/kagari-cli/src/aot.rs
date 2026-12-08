@@ -1,16 +1,10 @@
 //! Explicit trusted native bundle commands; linking stays at the IO boundary.
-use crate::{CliError, compact::Images};
+use crate::CliError;
 #[cfg(feature = "aot")]
-use crate::{
-    cli_engine,
-    compact::{check_file, entry, export_artifact},
-    output_bindings, print_embedding_error, print_source_error, read_source,
-};
+use crate::compact::{check_file, entry, export_artifact, runtime_engine, source_session};
 #[cfg(feature = "aot")]
 use kagari::{
-    aot::{AotBundle, AotError, compact::CompactAotBundle},
-    context::{ExecutionContext, JitPolicy},
-    engine::source::PreparationOptions,
+    aot::{AotBundle, AotError},
     program::aot::AotBuild,
 };
 #[cfg(feature = "aot")]
@@ -23,38 +17,9 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBackend};
 use kagari_codegen_cranelift::CraneliftBackend;
 #[cfg(feature = "aot")]
 use kagari_exec::ids::FunctionRef;
-#[cfg(feature = "aot")]
-use kagari_runtime::{module::entry::ProgramEntry, value_semantics::format_value};
-#[cfg(feature = "aot")]
-use kagari_stdlib::portable;
 use std::path::Path;
 #[cfg(feature = "aot")]
 use std::{env, process::Command};
-
-#[cfg(feature = "aot")]
-pub(super) fn build(
-    images: Option<Images<'_>>,
-    source: &Path,
-    output: &Path,
-) -> Result<(), CliError> {
-    if let Some(images) = images {
-        return build_compact(images, source, output);
-    }
-    let engine = cli_engine()?;
-    let options = PreparationOptions {
-        retain_native_input: true,
-        ..Default::default()
-    };
-    let cancel = options.lowering.cancel.clone();
-    let compilation = engine
-        .compile(read_source(source)?, options)
-        .map_err(|error| print_source_error(engine.source_session(), error))?;
-    let mut backend =
-        CraneliftBackend::for_aot().map_err(|e| CliError::message(1, e.to_string()))?;
-    let build = AotBuild::compile(compilation, ProgramEntry::Main, &mut backend, &cancel)
-        .map_err(|e| CliError::message(1, e.to_string()))?;
-    publish(build, output, &cancel)
-}
 
 #[cfg(feature = "aot")]
 fn publish(build: AotBuild, output: &Path, cancel: &CancellationToken) -> Result<(), CliError> {
@@ -94,55 +59,13 @@ fn publish(build: AotBuild, output: &Path, cancel: &CancellationToken) -> Result
 }
 
 #[cfg(feature = "aot")]
-pub(super) fn run(images: Option<Images<'_>>, directory: &Path) -> Result<(), CliError> {
-    if let Some(images) = images {
-        return run_compact(images, directory);
-    }
-    let context = ExecutionContext {
-        jit_policy: JitPolicy::Enabled,
-        ..Default::default()
-    };
-    // SAFETY: `kg run --aot` explicitly opts in to trusted native code. Its documented
-    // host contract requires an authenticated, immutable deployment directory.
-    let bundle = unsafe {
-        AotBundle::load(
-            &directory
-                .canonicalize()
-                .map_err(|e| CliError::message(1, e.to_string()))?,
-            &context.cancellation,
-        )
-    }
-    .map_err(|e| CliError::message(1, e.to_string()))?;
-    let installation = portable::installation(Some(output_bindings()), &context.cancellation)
-        .map_err(print_embedding_error)?;
-    let mut runtime = installation.runtime(Default::default());
-    runtime.set_default_context(context.clone());
-    let loaded = runtime
-        .load_program(bundle.program(), Default::default())
-        .map_err(print_embedding_error)?;
-    let prepared = bundle
-        .install(&mut runtime, &loaded)
-        .map_err(|e| CliError::message(1, e.to_string()))?;
-    let report = runtime
-        .execute_prepared(&loaded, bundle.entry(), &[], &context, &prepared)
-        .map_err(print_embedding_error)?;
-    let value =
-        format_value(&mut runtime, &report.return_value, true).map_err(print_embedding_error)?;
-    println!("{:?}: {value}", report.jit.as_ref().map(|jit| jit.status));
-    if let Some(failure) = report.failure {
-        return Err(CliError::message(1, format!("Result::Err: {failure}")));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "aot")]
-fn build_compact(images: Images<'_>, source: &Path, output: &Path) -> Result<(), CliError> {
+pub(super) fn build(source: &Path, output: &Path) -> Result<(), CliError> {
     let backend =
         CraneliftBackend::for_aot().map_err(|error| CliError::message(1, error.to_string()))?;
     let cancel = CancellationToken::default();
-    let (engine, _) = images.source_session(&cancel)?;
-    let checked = check_file(&engine, source, &cancel)?;
-    let artifact = export_artifact(&engine, &checked, &cancel)?;
+    let session = source_session(&cancel)?;
+    let checked = check_file(&session, source, &cancel)?;
+    let artifact = export_artifact(&session, &checked, &cancel)?;
     let program = artifact.program();
     let executable = program.program();
     let missing_entry = || CliError::message(1, "no closed named Compact artifact entry");
@@ -179,21 +102,21 @@ fn build_compact(images: Images<'_>, source: &Path, output: &Path) -> Result<(),
             )
         })
         .map_err(|error| CliError::message(1, format!("native preparation failed: {error:?}")))?;
-    let build = AotBuild::from_compact_object(artifact, backend.configuration(), product, &cancel)
+    let build = AotBuild::from_object(artifact, backend.configuration(), product, &cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?;
     publish(build, output, &cancel)
 }
 
 #[cfg(feature = "aot")]
-fn run_compact(images: Images<'_>, directory: &Path) -> Result<(), CliError> {
+pub(super) fn run(directory: &Path) -> Result<(), CliError> {
     let cancel = CancellationToken::default();
     let directory = directory
         .canonicalize()
         .map_err(|error| CliError::message(1, error.to_string()))?;
-    let engine = images.runtime_engine(&cancel)?;
+    let engine = runtime_engine(&cancel)?;
     // SAFETY: `kg run --aot` requires a trusted producer and an authenticated,
     // immutable deployment directory (including its native dependencies).
-    let bundle = unsafe { CompactAotBundle::load(&directory, &cancel) }
+    let bundle = unsafe { AotBundle::load(&directory, &cancel) }
         .map_err(|error| CliError::message(1, error.to_string()))?;
     let program = bundle
         .link(&engine, &cancel)
@@ -202,7 +125,7 @@ fn run_compact(images: Images<'_>, directory: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn build(_: Option<Images<'_>>, _: &Path, _: &Path) -> Result<(), CliError> {
+pub(super) fn build(_: &Path, _: &Path) -> Result<(), CliError> {
     Err(CliError::message(
         2,
         "`kg build --aot` requires the aot Cargo feature",
@@ -210,7 +133,7 @@ pub(super) fn build(_: Option<Images<'_>>, _: &Path, _: &Path) -> Result<(), Cli
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn run(_: Option<Images<'_>>, _: &Path) -> Result<(), CliError> {
+pub(super) fn run(_: &Path) -> Result<(), CliError> {
     Err(CliError::message(
         2,
         "`kg run --aot` requires the aot Cargo feature",

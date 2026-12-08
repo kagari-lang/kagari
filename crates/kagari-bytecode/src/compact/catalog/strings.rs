@@ -8,14 +8,27 @@ use kagari_types::language::{
     Protocol, constructors::NativeTypeConstructor, requirements::trait_shape_valid,
 };
 
-/// Bind the fixed builtin operation to the canonical, reachable authored
-/// trait. Product admission separately prohibits Display overrides for builtins.
-pub(in crate::compact) fn display_member(
+/// Bind builtin formatting to the canonical, reachable authored trait.
+pub(in crate::compact) fn format_member(
     graph: &Graph<'_>,
     owner: usize,
+    protocol: Protocol,
 ) -> Result<DefinitionId, VerifyError> {
-    let id = Protocol::Display.definition();
-    let missing = VerifyError::InvalidProduct("missing checked String Display authority");
+    let (method, missing, invalid) = match protocol {
+        Protocol::Display => (
+            "display",
+            "missing checked String Display authority",
+            "invalid checked String Display authority",
+        ),
+        Protocol::Debug => (
+            "debug",
+            "missing checked builtin Debug authority",
+            "invalid checked builtin Debug authority",
+        ),
+        _ => unreachable!("formatting protocol"),
+    };
+    let id = protocol.definition();
+    let missing = VerifyError::InvalidProduct(missing);
     let abi = graph.public_trait(&id, owner).ok_or(missing)?;
     let constructor = NativeTypeConstructor::String;
     let string = constructor.declaration();
@@ -34,8 +47,8 @@ pub(in crate::compact) fn display_member(
             && abi.methods[0].method_policy == Default::default()
             && trait_shape_valid(&id, &abi.semantic())
             && matches!(graph.public_type(&string, trait_owner), Some(PublicItem::Type(ty)) if constructor.shape_valid(ty.shape())),
-        "invalid checked String Display authority",
+        invalid,
     )?;
-    id.child(DefinitionKind::Method, "display", 0)
+    id.child(DefinitionKind::Method, method, 0)
         .map_err(|_| missing)
 }

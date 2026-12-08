@@ -88,16 +88,21 @@ pub struct CompactFunction {
 }
 
 impl CompactFunction {
-    /// User parameter counts `(refs, scalars)`, not including captured carriers.
+    /// Materialized user parameter counts `(refs, scalars)`.
+    /// Uninhabited parameters and captured carriers occupy no user slots.
     /// Generated closures place the user parameters after each bank's capture prefix.
     pub fn param_counts(&self) -> (usize, usize) {
-        let refs = self
-            .signature
-            .params
-            .iter()
-            .filter(|ty| SlotBank::for_value(ty) == SlotBank::Ref)
-            .count();
-        (refs, self.signature.params.len() - refs)
+        let mut counts = (0, 0);
+        for ty in &self.signature.params {
+            if ty.is_never() {
+                continue;
+            }
+            match SlotBank::for_value(ty) {
+                SlotBank::Ref => counts.0 += 1,
+                SlotBank::Scalar => counts.1 += 1,
+            }
+        }
+        counts
     }
 }
 

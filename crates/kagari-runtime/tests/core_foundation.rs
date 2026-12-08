@@ -1,134 +1,142 @@
 mod defaults;
 
-use crate::authored_fixture;
-use kagari_bytecode::artifact::KbcArtifact;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+};
+use kagari_core_source::include_foundation;
 use kagari_hir::imports::ModuleOrderError;
-use kagari_runtime::{
-    Runtime, module::VerifiedProgram, native::binding::NativeResult, program::Program,
-    task::value::TaskScope,
-};
+use kagari_runtime::compact::{CompactProviders, DriveStatus, Program, StringRoot, TaskScopeRoot};
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
-use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
-use std::{
-    future::Future,
-    pin::pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    task::{Context, Poll, Wake, Waker},
+use kagari_source::{
+    diagnostic::DiagnosticKind,
+    identity::FileId,
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
+
+fn core_input(name: &str, text: &str, cancel: &CancellationToken) -> (SourceSnapshot, FileId) {
+    let mut sources = SourceDatabase::default();
+    let root = sources.set(name, text.into(), SourceLayer::Base).unwrap();
+    (
+        include_foundation(sources.snapshot(), cancel).unwrap(),
+        root,
+    )
+}
 
 #[test]
 fn core_without_stdlib_executes_verified_and_source_free_kbc() {
-    let cancel = Default::default();
-    let bytecode = authored_fixture::compile(
+    let cancel = CancellationToken::default();
+    let (sources, root) = core_input(
         "core-foundation.kgr",
         include_str!("fixtures/core-foundation.kgr"),
-        &[],
+        &cancel,
     );
-    let verified = VerifiedProgram::from_bytecode(bytecode.clone());
-    let program = Program::from_verified(verified, &cancel).unwrap();
-    assert_core_behavior(&program);
-
-    let bytes = KbcArtifact::from_verified(bytecode, Default::default(), &cancel)
+    let checked = SemanticDb::default()
+        .snapshot(sources, &cancel)
         .unwrap()
-        .to_bytes()
+        .check_program(root, &cancel)
         .unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    let program = Program::from_artifact(decoded, &Default::default(), &cancel).unwrap();
-    assert!(program.bytecode().source_package().is_none());
-    assert_core_behavior(&program);
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let draft = compact_emit::emit(&mir, &cancel).unwrap();
+    let code = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+    let artifact = CompactArtifact::from_verified(code, &cancel).unwrap();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    drop(mir);
+    drop(input);
+    drop(checked);
+
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let program = engine.link(artifact.into_parts().0, &cancel).unwrap();
+    assert_core_behavior(&program, &cancel);
+
+    let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(decoded.source_package().is_none());
+    let program = engine.link(decoded.into_parts().0, &cancel).unwrap();
+    assert_core_behavior(&program, &cancel);
 }
 
-fn assert_core_behavior(program: &Program) {
-    let mut runtime = Runtime::default();
-    let module = runtime.load_program(program, Default::default()).unwrap();
-    let root = module.root();
-
-    let numeric = runtime
-        .bind_function::<(i32,), (i32, bool)>(&root, "numeric")
+fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
+    let mut actor = program.runtime(Default::default());
+    let numeric = program
+        .bind::<(i32, i32, bool), bool>("check_numeric")
         .unwrap();
-    assert_eq!(runtime.call(&numeric, (-42,)).unwrap(), (-42, false));
-    assert_eq!(runtime.call(&numeric, (128,)).unwrap(), (0, true));
+    for args in [(-42, -42, false), (128, 0, true)] {
+        assert!(
+            actor.call(numeric, args, cancel).unwrap(),
+            "numeric {args:?}"
+        );
+    }
 
-    let integer_policies = runtime
-        .bind_function::<(i8,), (Option<i8>, i8, i8, (i8, bool))>(&root, "integer_policies")
-        .unwrap();
+    for entry in ["check_overflowing_policies", "check_in_range_policies"] {
+        let check = program.bind::<(), bool>(entry).unwrap();
+        assert!(actor.call(check, (), cancel).unwrap(), "{entry}");
+    }
+
+    let order_int = program.bind::<(i8, i8), i32>("integer_order").unwrap();
+    assert_eq!(actor.call(order_int, (-128, 127), cancel).unwrap(), -1);
+    assert_eq!(actor.call(order_int, (127, -128), cancel).unwrap(), 1);
+    assert_eq!(actor.call(order_int, (-5, -5), cancel).unwrap(), 0);
+    let order_float = program.bind::<(f64, f64), i32>("float_order").unwrap();
+    assert_eq!(actor.call(order_float, (-0.0, 0.0), cancel).unwrap(), 0);
+    assert_eq!(actor.call(order_float, (f64::NAN, 8.0), cancel).unwrap(), 2);
     assert_eq!(
-        runtime.call(&integer_policies, (127,)).unwrap(),
-        (None, -128, 127, (-128, true)),
+        actor
+            .call(order_float, (8.0, f64::INFINITY), cancel)
+            .unwrap(),
+        -1
     );
     assert_eq!(
-        runtime.call(&integer_policies, (41,)).unwrap(),
-        (Some(42), 42, 42, (42, false)),
+        actor
+            .call(order_float, (8.0, f64::NEG_INFINITY), cancel)
+            .unwrap(),
+        1
     );
 
-    let character = runtime
-        .bind_function::<(u32,), (char, bool)>(&root, "character")
+    let character = program
+        .bind::<(u32, char, bool), bool>("check_character")
         .unwrap();
-    assert_eq!(runtime.call(&character, (0x1f642,)).unwrap(), ('🙂', false));
-    assert_eq!(runtime.call(&character, (0xd800,)).unwrap(), ('\0', true));
-
-    let array = runtime
-        .bind_function::<(u64,), (u64, i32)>(&root, "array")
-        .unwrap();
-    assert_eq!(runtime.call(&array, (1,)).unwrap(), (3, 22));
-
-    let text = runtime
-        .bind_function::<(String,), (String, String)>(&root, "text")
-        .unwrap();
-    let (default, trimmed) = runtime.call(&text, ("  café  ".to_owned(),)).unwrap();
-    assert_eq!(default, "");
-    assert_eq!(trimmed, "café");
-
-    let scoped = runtime
-        .bind_async_function::<(TaskScope, i32), i32>(&root, "scoped")
-        .unwrap();
-    let scope = runtime.create_task_scope(&module).unwrap();
-    let call = runtime.call_async(&scoped, (scope.handle(), 41)).unwrap();
-    assert_eq!(drive_script_task(call), 43);
-}
-
-#[derive(Default)]
-struct TaskWake(AtomicBool);
-
-impl Wake for TaskWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+    for args in [(0x1f642, '🙂', false), (0xd800, '\0', true)] {
+        assert!(
+            actor.call(character, args, cancel).unwrap(),
+            "character {args:?}"
+        );
     }
 
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
+    let array = program
+        .bind::<(u64, u64, i32), bool>("check_array")
+        .unwrap();
+    assert!(actor.call(array, (1, 3, 22), cancel).unwrap());
 
-fn drive_script_task(call: impl Future<Output = NativeResult<i32>>) -> i32 {
-    let signal = Arc::new(TaskWake::default());
-    let wake = Waker::from(signal.clone());
-    let mut cx = Context::from_waker(&wake);
-    let mut call = pin!(call);
-    // The fixture has no external producers, so a pending turn must wake locally.
-    for _ in 0..32 {
-        match call.as_mut().poll(&mut cx) {
-            Poll::Ready(value) => return value.unwrap(),
-            Poll::Pending => assert!(
-                signal.0.swap(false, Ordering::Relaxed),
-                "script-only task returned Pending without requesting another turn",
-            ),
-        }
-    }
-    panic!("script-only task did not complete in 32 turns");
+    let default = program.bind::<(), StringRoot>("default_text").unwrap();
+    let trim = program
+        .bind::<(StringRoot,), StringRoot>("trim_text")
+        .unwrap();
+    let input = actor.root_string("  café  ", cancel).unwrap();
+    let default = actor.call(default, (), cancel).unwrap();
+    let trimmed = actor.call(trim, (&input,), cancel).unwrap();
+    assert_eq!(actor.string(&default).unwrap(), "");
+    assert_eq!(actor.string(&trimmed).unwrap(), "café");
+
+    let scoped = program
+        .bind_async::<(TaskScopeRoot, i32), i32>("scoped")
+        .unwrap();
+    let scope = actor.task_scope();
+    let handle = scope.handle(&mut actor).unwrap();
+    let task = actor.submit(scoped, (&handle, 41), cancel).unwrap();
+    assert_eq!(actor.drive_bounded(256).unwrap(), DriveStatus::Idle);
+    assert_eq!(task.outcome().unwrap().result().unwrap(), 43);
 }
 
 #[test]
 fn core_without_stdlib_rejects_optional_library_imports() {
     let cancel = Default::default();
-    let (input, root) = authored_fixture::input(
-        &mut SourceDatabase::default(),
+    let (input, root) = core_input(
         "stdlib-unavailable.kgr",
         include_str!("fixtures/stdlib-unavailable.kgr"),
-        &[],
+        &cancel,
     );
     let snapshot = SemanticDb::default().snapshot(input, &cancel).unwrap();
     let file = snapshot.module(root).unwrap();
@@ -164,11 +172,10 @@ fn core_without_stdlib_rejects_optional_library_imports() {
 #[test]
 fn core_without_stdlib_rejects_sin_with_core_num_in_scope() {
     let cancel = Default::default();
-    let (input, root) = authored_fixture::input(
-        &mut SourceDatabase::default(),
+    let (input, root) = core_input(
         "core-num-no-sin.kgr",
         include_str!("fixtures/core-num-no-sin.kgr"),
-        &[],
+        &cancel,
     );
     let error = SemanticDb::default()
         .snapshot(input, &cancel)

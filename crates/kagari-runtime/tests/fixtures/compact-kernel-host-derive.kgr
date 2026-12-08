@@ -13,3 +13,9 @@ pub fn update(player: Player, next: i32) -> i32 {
     player.hp = next;
     player.hp
 }
+
+native fn forward(player: Player) -> Player;
+
+pub fn retained(player: Player) -> Player {
+    forward(player)
+}

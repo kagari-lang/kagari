@@ -2538,6 +2538,520 @@ Full-workspace tests and the public cutover/platform matrix were not run.
 #### Checkpoint 3 — Atomic Workspace Cutover & Optional Optimization Gate (`kagari`, `kagari-stdlib`, `kagari-cli`, `kagari-web`, images)
 *Exit condition: all public consumers, CLI tools, Wasm web build, and bundled images execute exclusively on Compact `.kbc` v2 with zero public fallback.*
 
+The generator builds the tracked provider pairs from the
+canonical Core Task source, including the Future-taking `TaskScope.spawn`
+declaration. The newly generated Core and Std envelopes both carry KBC2
+version 2, and `generate_standard_image --check` passed without writing.
+The SDK source sessions, Std installer, CLI and Web have Compact routes in
+integration. The old SDK builder, bytecode alias, Runtime wrapper, and v1
+source/native preparation now compile only for private SDK tests. Public
+source admission always uses exact installed declaration evidence. Direct
+legacy constructor, installer, Core reader and v1 codec entrypoints now
+require the historical fixture configuration. The ordinary Runtime, compiler,
+SDK, Std, CLI and Web dependency graphs exclude it. A standalone consumer
+compiled the Compact default and separately received 12 expected errors when
+referencing old create and load APIs. Some historical fixture targets still
+expect a v1 built-in image and fail during setup with the switched pair. The
+Compact owner tests retain the behavior being migrated.
+`PackageBuildSet` captures a `SourceSession` directly, and the SDK root exposes
+the Runtime-owned engine, program and actor types. Dynamic method reflection
+and older runtime reporting still need their contract review. Keep the
+remaining private v1 witnesses until their current owners cover the live
+behavior.
+
+The Compact auxiliary storage probe decodes one exact stripped product for
+shared and independent installations. Non-timed checks passed in ordinary
+and diagnostics builds. The reload probe observes the old closure's selected
+body and a current ordinary inner call, then clears its explicit script
+root. Its post-release row measures execution after that operation.
+The earlier Vec-backed storage and enum timing modes still need their
+original provider. Their input fixtures and historical methods remain
+available. The enum layout model still compiles without source support.
+
+The initial full interpreter baseline run on `4d2452084` compiled in release
+mode and stopped in the `arrays` workload at the withdrawn `Vec<i32>` surface.
+The baseline retains the original inputs. Release runs of `entry`, `arithmetic`,
+`branches`, `calls`, `fibonacci`, and the unchanged source-forms suite then
+passed their individual checksums and were frozen for pairing. The observed
+`arrays` failure predates activating the Compact images. An interim `entry`
+pair passed `scripts/check_benchmark.py`: the baseline VM median was 2,121 ns
+per workload and Compact's was 97 ns. The median per-pair ratio was 0.0454
+(seven pairs, range 0.0443–0.0468), with all checksums passing. The focused
+`--workload entry --runtime-cutover` run used Rust 1.100.0 on an M1 Max with
+macOS 26.6.2, the default workspace release profile and Cargo parallelism,
+`source,native,stdlib` and vendored Lua 5.4, and sequential fresh processes
+with warmed execution. The 34.657 s build and artifact setup are separate
+from this comparison. Remaining workloads and the final cutover pair are pending.
+
+The current public candidate ran the five available original inputs plus
+the unchanged 11-case source-forms suite against the same frozen
+`4d2452084` binaries. Seven alternating baseline/candidate pairs per suite
+passed every checksum and content check. `scripts/check_benchmark.py` then
+rejected three execution gates at the 1.05 limit. These are warmed
+end-to-end VM workload medians, with preparation and link kept separate.
+
+| Workload | Compact / pre-cutover | Range across the seven pairs |
+| --- | ---: | ---: |
+| `entry` | 0.0473 | 0.0456–0.0475 |
+| `arithmetic` | 5.3444 | 5.2694–5.4353 |
+| `branches` | 4.2504 | 4.1549–4.2751 |
+| `calls` | 0.6570 | 0.6558–0.6620 |
+| `fibonacci` | 0.1884 | 0.1857–0.1899 |
+| `forms_direct` | 5.9962 | 4.7224–6.2122 |
+| Other source forms | 0.0369–0.6812 | Each passed |
+
+The `arithmetic` profile counted 550,015 logical Compact instructions
+against 300,008 logical v1 instructions on the same 50,000-iteration
+input. Compact emitted 250,004 scalar moves and 50,002 constant loads.
+An independent three-second stack sample found 392 of the 2,142 Compact
+execution samples in separate tag and form lookup calls, 228 in the generic
+numeric operation path, and most other samples inside the general
+dispatch loop. The v1 samples were almost entirely inside one admitted
+scalar cursor. The measured gap combines more transport instructions and
+more work per dispatch. None of those counts alone explains the timing
+ratio. The measured pair excluded concurrent builds and suspended two
+ongoing Miri interpreters until the timing subprocesses exited.
+
+[Lua 5.4.9's interpreter](https://www.lua.org/source/5.4/lvm.c.html#vmfetch)
+keeps the active stack base and instruction cursor local and saves the
+state at operations that can invalidate the stack or report a fault.
+Kagari has preverified typed banks and requires precise word PCs, active
+reload leases, explicit cancellation polls, and debugger observation.
+The existing Compact words remain authoritative. A shared opcode table
+now resolves the tag and extension bit together without per-program
+decoded storage. Follow-up work should remove provably redundant scalar
+transports and avoid reselecting the current body between instructions
+that cannot transfer it, preserving publication, fault and observation
+boundaries. The first public candidate did not meet the throughput gate.
+
+The release emitter can use a scalar local's exact slot for a read whose
+uses stay in the same block and precede any intervening store to that
+local. The slot remains outside the temporary reuse pool. The
+source-to-VM differential passed the case where a later call argument
+writes the local after an earlier argument has taken a snapshot. All four
+branch and induction-origin checks passed, including the check that the
+back edge still targets the original body operation after a move is
+elided. All 24 Compact word tests passed with the shared framing lookup.
+Exact `i32` remainder now selects the existing checked width-specific
+arithmetic at link admission, without a new opcode. Before coalescing
+adjacent writes, the same arithmetic input used 400,013 logical instructions
+and 100,002 scalar moves. Those are instruction counts from a diagnostic
+run, separate from the timed gate.
+
+An arithmetic result with one use can also target the exact scalar slot of
+its immediately following store. The operation writes that slot only on
+success. A single interpreter cursor now keeps the selected body and bank
+bases for a span of instructions. Calls and returns reselect the active frame;
+the exact retained lease covers old closures and queued bodies. Frame transfer,
+parking, observation and faults publish the logical word PC. The back-edge
+poll still scans both banks and checks cancellation, and a scheduler yield
+saves the next instruction. The directed Compact VM group passed 116 tests,
+including checked numeric origins, back-edge cancellation, forced collection,
+suspended debugger observations, reentry and live reload. Formal paired
+remeasurement is pending.
+
+The next `arithmetic` diagnostic reported 350,013 instructions and 50,002
+scalar moves. One warm process per binary gave 0.881 ms on the frozen
+baseline and 1.604 ms on that candidate. `branches` measured 1.532 ms and
+2.653 ms in equivalent probes. The probes ran during other validation and
+are diagnostic only. A three-second `arithmetic` sample then found 355 of
+2,184 samples in calls to checked `Add`, including 175 in `Fault` drops.
+Overflow construction now stays on the fault edge, so successful scalar
+operations can return a narrow carrier. An adjacent scalar store also shares
+the destination with subsequent same-block uses when no other assignment
+can overwrite the value first. The subsequent one-process probes measured
+candidate ratios of 1.484 for `arithmetic`, 1.571 for `branches`, and 1.588
+for `forms_direct`. All three inputs returned their reference checksums.
+The ratios remain above the gate, and the quiet seven-pair run is pending.
+
+Inspection of the optimized MIR showed that rotated `while` emits a direct
+back edge. The existing induction selector only recognized a forward
+transfer through a separate empty block, so the hot workloads still
+dispatched the checked update, comparison and back-edge poll separately.
+The selector now recognizes both edges. The taken transfer carries its exact
+poll origin, and the ordinary fallthrough still uses its original edge. A
+same-block back edge requires a prefix that still emits code after slot
+coalescing. When MIR copies a dominating exact integer literal into the
+comparison, the selector keeps that literal's own slot live across the
+loop. The bytecode verifier still rechecks the resulting loop's offset,
+types and initialization. Four compiler branch checks and six Runtime
+control checks passed, including the original update and poll diagnostics,
+forward-copy negatives, no-op exits and fused/unfused execution for direct
+back edges. An additional single-process probe took 0.956 ms for
+`arithmetic`, 2.153 ms for `branches` and 0.142 ms for `forms_direct`.
+
+The macOS ARM64 assembly showed the scalar dispatch header saving multiple
+word, operand and debug values to its own stack when allocating and provider
+cases were inlined into the same function. The ordinary cursor now dispatches
+those operations through an outlined handler with the exact frame lease and
+published PC. The handler reports frame transfer, initialization and waiting
+to the same driving loop. The next single-process values were 0.890 ms,
+1.957 ms and 0.132 ms. These are still probes, and `branches` needs further
+work. Release emission now also uses existing exact `i32` signed immediates
+and omits forward transfers that only reach the next emitted block, or moves
+a conditional target directly to a no-copy forward edge. Polling edges and
+copied edges keep their existing checks.
+
+The seven-pair rerun of all 16 workloads used one executable digest across
+all suites and passed every checksum. Thirteen execution gates passed. The
+three remaining ratios were `arithmetic` 1.0670 (1.0574–1.0902), `branches`
+1.2600 (1.2568–1.2681), and `forms_direct` 1.0607 (1.0556–1.0765). The
+30,000-iteration `branches` diagnostic counted 439,934 instructions, with
+90,000 remainder dispatches and 90,003 small or pooled constant loads. The
+Release emitter can now represent an exact signed `i32` divisor in a
+remainder extension word, keeping all divisor bits without a separate load.
+Both VM routes reuse the same checked remainder, including zero and signed
+overflow and the original arithmetic instruction origin. The Compact Native
+backend reports remainder as unsupported. All 24 Compact word tests passed,
+including the signed extension with wide register lanes. The stripped
+fused/unfused Runtime cases matched the full-width signed result, division
+by zero class, overflow class and exact fault origins.
+
+The remainder candidate's diagnostic reduced `branches` to 349,934
+instructions. Its 90,000 checked immediate remainders replaced all 90,000
+divisor loads. The subsequent quiet comparison used the same six seven-pair
+suites and frozen `4d2452084` binaries. All 16 workload checksums and
+execution gates passed against the same candidate executable. `arithmetic`
+measured 0.8441 (0.8406–0.8706), `branches` 1.0084 (1.0008–1.0135), and
+`forms_direct` 0.9221. The other gates ranged from 0.0154 to 0.2585.
+The test machine, profile, features and separate preparation measurement
+matched the earlier paired run. This is the ordinary Compact interpreter
+comparison; it does not measure the deferred call rewrites.
+
+After integrating the retained Native bindings and final validation, the
+exact commit candidate passed all 16 checksums and execution gates again
+with one binary across all 84 runs. `arithmetic` measured 0.8623
+(0.8491–0.8749), `branches` 1.0028 (0.9895–1.0190), and `forms_direct`
+0.9212 (0.9069–0.9247). The other execution ratios ranged from 0.0154 to
+0.2566. The run used the same M1 Max, Rust 1.100.0, release profile and
+warm sequential pairs as the earlier comparison.
+
+The full directed Compact VM selection initially passed 115 cases and
+exposed a missed physical prefix in the async aggregate loop. The loop
+selector now recognizes the existing field and indexed operations as
+emitted instructions, keeping their mutation order ahead of the taken
+poll. The corrected async parking and control selection passed seven tests,
+including the existing fused-loop shape and Watch of the committed index.
+
+Tracked image byte counts against `4d2452084` are Core 340,897 → 353,948 bytes
+and Std 389,948 → 401,543 bytes. Both current envelopes omit source text.
+The two bundled products grew by 3.4% in total. Attribute this separately from
+user-artifact size and run throughput. In particular, these pairs have a new
+Task contract and a Compact reload/diagnostic payload; this observation alone
+cannot assign the size difference to bytecode words.
+
+The live CLI built the portable Std fixture as stripped KBC2, listed functions,
+and ran the same artifact after removing its source. Std I/O output matched.
+Both `kg run` and `kg inspect` rejected the original v1 Core artifact. The first
+CLI process suite exposed an existing Compact gap for i32 `Display` in string
+interpolation. The Compact formatter and runtime String comparisons now pass
+the directed process test with exact Std output. The source and stripped JIT
+entry cases and workspace check/format/run parity passed in the same run.
+The live CLI also produced byte-identical Compact interpreter and Cranelift JIT
+overflow diagnostics from one stripped artifact after the source was removed,
+and rejected explicit JIT on the unsupported Std I/O entry without output.
+Five CLI file tests, five bytecode attachment tests and eleven Compact
+Cranelift tests passed, including cancellation before entry and overflow
+after a preceding poll. The two local Compact AOT preflight/publication tests
+passed, including rejection before library loading and failed publication
+cleanup. Three exact native mount tests passed against the Runtime binary
+built before the asynchronous provenance changes. The isolated `aot-load`
+consumer compiled locally and its resolved Windows normal/build graph
+excluded the frontend, compiler, MIR and Cranelift. Actual Windows DLL
+execution and its stripped overflow comparison remain in Windows CI.
+
+The Std test migration replaces the small print fixture with the stripped
+portable installation scenario, which checks the matched sink and the two
+missing-provider routes. The old Vec/HashMap/HashSet concrete storage cases in
+the Std smoke group use withdrawn types. Keep active collection-interface
+comparison oracles, including callback ordering and short-circuit effects, and
+exercise current managed storage and aliasing at their owners.
+Both List comparison and Core reductions exposed the staged verifier's blanket
+rejection of foreign private layouts. The caller can carry an exact layout of
+a private iterator received through an interface, so admission now checks the
+owner's declaration, concrete arguments, field order and access metadata. A
+foreign layout alone gives no authority to construct or access private storage.
+
+The relocated-local regression also needs an interface value whose receiver is
+an i32. `MakeInterface` carries the receiver bank in its previously zero third
+operand, and verification checks it against the substituted vtable receiver.
+The existing interface object stores either a traced reference or untraced
+scalar bits. Strict-provenance Miri passed the witness where the scalar exactly
+equals an unused object's address, and the live CLI built and ran the original
+i32 receiver scenario. This is an ordinary interface path.
+
+The Native-created cold `Future<String>` uses the existing pending Future
+state and starts once on first drive. The authored SDK provider and the
+standalone artifact-only consumer both exercised detached String completion,
+failure and independent shared waits from stripped v2 products. The typed
+scalar example ran successful completion and cancellation; the stale endpoint
+was rejected. Strict-provenance Miri passed the live actor-owned heap transfer
+test, with a pointer-free lease retained across the transfer. The SDK facade
+also exercised a real Tokio worker transfer.
+
+Task failures now retain the original detached error and a bounded causal
+prefix. A producer publishes its exact spawn location once. Parked and late
+waiters append their own await locations without mutating the cached failure.
+Forwarding through a dependent Task preserves the source Task and the
+nearest 32 sites, counting the omitted outer boundaries. The Runtime cache
+identity test and both SDK attachment cases passed. Two simultaneous waiters
+and a late waiter retained the same division fault and distinct logical
+locations. A chain of 20 relays retained 32 boundaries and reported 10
+omitted. The same tests passed before-first-drive scope close and explicit
+cancellation through an independently scoped relay. A subsequent scope
+close preserves the earlier explicit reason. Completion of a separate,
+unclaimed cold input cannot restart the cancelled Task.
+
+Scoped script failures also enter a bounded, detached diagnostic stream after
+retirement. The event records its Task and scope numbers, spawn site, selected
+callable when available, and the same cached failure used by awaiters. The
+stripped and attached SDK cases observed one event for an awaited failure.
+A separate stripped case observed 256 buffered failures and a suppressed
+count of two, verified unawaited failures and cancellation before first
+drive, and kept its detached failure data after actor destruction. A Task
+returning a business `Err` never enters the stream. The optional public
+successful admission metadata is still separate from the scoped failure
+stream.
+
+The public Host path uses the same actor-local registration and field checks as
+the kernel. `RegisteredHost<T>` names an exact schema and a live actor slot;
+`HostRoot<T>` keeps its script proxy alive. Removal revokes old proxies even
+after slot reuse. `HostFn` accepts branded arguments and `HostCtx` exposes
+payload access only within the admitted call. Returning an issued capability
+passes the existing retention and generation checks before creating a result.
+
+On macOS arm64, `nightly-2026-10-22` with `-Zmiri-strict-provenance` passed all
+six `kernel::heap::storage::native::tests` and the directed
+`native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap` witness.
+The source-feature Web native suite passed 10 tests, and its release build
+passed for `wasm32-unknown-unknown`, as did the artifact-only release build.
+Headless Chrome ran the stripped v2 fixture in both modes and rejected v1
+without losing the existing actor. Source mode also compiled a fresh Std I/O
+script and verified its Unicode output and integer result. The release WASM
+assets passed 11 direct cases, 10 Worker cases and the Node protocol tests.
+The clean-output canonical product build and read-only `--verify` also
+passed. Chrome 158 and Node 22 ran the exact verified source and artifact
+products, including the same compiled v2 fixture and rejection of an actual
+v1 input. Both browser runners checked product freshness after teardown.
+The final clean products passed the same browser and Worker cases and the
+actual v1 rejection again. Linux with Node 24, Pages orchestration, cold
+timing budgets and the platform matrix remain in CI.
+
+The public SDK composition target now owns the explicit I/O provider and
+Never trap/cancellation scenarios. The trap preserves its function origin,
+commits output once, and leaves a bounded actor reusable after repeated traps
+and cancellation observed inside the running task. Compact emission previously
+rejected the fixture's `fn impossible(value: !) -> i32`; the compiler test now
+verifies that the semantic parameter remains while the impossible entry is a
+guarded trap with no physical slot for `!`. The verifier test also rejects an
+ordinary body for that impossible entry or a forged outgoing value for `!`.
+
+The public `host_objects` example now executes decoded Compact. Script
+associated and instance methods bind from verified exported types and their
+linked applications. The actor observes field writes through aliases, and an
+old typed method handle selects the current body on a new call. A queued
+async method retains its selected body. The same example binds a public boxed
+interface directly and shows that its retained receiver selects the current
+implementation after publication. Seven directed Compact reflection tests
+passed, including incorrect applied views, inaccessible methods, unavailable
+closed applications, wrong signatures and foreign roots. A generation-stamped
+field descriptor rejects an object from an incompatible generation before an
+effect. The actor's weak generation metadata clears before address reuse; its
+strict-provenance Miri test passed. Direct Native associated and instance
+bindings use the canonical public declaration and a unique executable
+`CallNative` witness in the selected importer. The existing publication
+history retains the exact installed witness. Scalar and String results,
+borrowed mutable/shared receivers, generic member arguments and retained
+aliases passed from a separately decoded artifact. After publication removed
+the sole current `echo` site, a draft with missing history was rejected and
+the accepted draft supported both the old and a newly bound handle. A fresh
+lineage's metadata-only import and a sibling actor's receiver were rejected.
+
+The SDK shared-operator scenario now compiles separately from the mixed
+legacy Native providers and drops the source capture before executing stripped
+v2. The normal CLI built and ran it after deleting the source file. Primitive
+integer, character and float ordering methods lower through the existing checked
+comparisons and canonical `Ordering` and boxed `Option` layouts. The live CLI
+built all four generic default and override reload fixtures, and their standalone
+harness ran all six directed cases, including exact rejection of changed static
+initializer evidence and incompatible static storage in source and decoded paths.
+The source-free SDK export fixture passed the aliased namespace, independent
+root and nested async calls, alias-only nominal layout, and exact field access
+checks with a bounded actor. The typed Native example decoded its boxed optional
+Unicode tuple to Rust through the Compact DTO codec, covering `Some` and `None`.
+The SDK composition suite passed all 12 tests, including source-free Result,
+Option and ControlFlow propagation with the original Err payload and source
+span. The Core/Std image generator's read-only check and the production graph
+boundary check passed in the same cutover workstream.
+
+The `value_interop` and `serde_interop` SDK consumers use the Runtime-owned
+DTO carriers. Finite structural conversion snapshots immediate children into
+actor roots, and named conversion binds a Rust schema against independently
+trusted authored declaration evidence. Exact schema admission occurs at link,
+including when a callback is unreferenced. The direct example passed a stripped
+product and rejected the same Rust schema with incorrect field mutability.
+Serde uses the same admitted layouts, actor roots and cancellation limits.
+
+Host callbacks previously held an exclusive store loan and borrowed slices
+of the argument banks, so entering script would have conflicted with Rust
+payload access or left a stale slice after bank growth. `HostCtx` now owns the
+logical reservation keys and recovers arguments by coordinate. Each Rust
+payload accessor ends before script reentry can borrow the context again.
+`TypedFunc` checks the exact lineage and introduction in the active image.
+Nested calls use the existing VM suffix, and the first terminal reentry fault
+survives a caught error or an attempted successful return. The stripped Runtime
+test verified stack exhaustion at the recursive body and a later unique
+reservation after unwind. The independent stripped interface scenario also
+passed, retaining a script-held Host reader across publication, rejecting a
+conflicting nested unique loan before mutation, and recovering after a trap.
+The SDK reentry example now runs from independently decoded bytes. It
+reenters into an array-returning export and retains an explicit typed root
+in Rust through repeated calls and collection on a 4 KiB actor. Reflection
+still reads the original entries, 7 and 8. An independent source-disabled
+consumer ran the same produced bytes under strict-provenance Miri. The
+directed Miri Host (five tests), Task (four) and scratch (four) groups also
+passed on macOS arm64 with `nightly-2026-10-22`. The larger authored
+public Host witness completed separately under the same strict provenance
+mode and preserved the nested stack-exhaustion origin and borrow recovery.
+
+The [JDK 25 JNI design](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/design.html#referencing-java-objects)
+keeps call-local references registered while native code can call back into
+managed code and separates explicit escaping references from that scope. Its
+typed method IDs are resolved separately from invocation. Kagari uses the
+existing outgoing banks and actor roots for the equivalent lifetimes; its
+Host payloads are Rust-owned, so logical reservations must also outlive
+individual Rust accessors. Host reentry uses checked export handles instead of
+giving Native code an unrestricted VM reference.
+
+Allocating Host adapters can return tuples of typed scalars and capabilities.
+Their prepared return plan checks all Host leaves against the current actor
+and reservations before making the first proxy. Each initialized child is
+rooted through later allocations, and script storage still rejects tuples
+containing direct Host capabilities. The stripped interface return scenario
+verified the returned same-actor identity and rejected foreign, borrowed and
+revoked leaves after completed Host effects. Composite arguments remain a
+separate open case. The migrated scalar, parent-view and associated-bound
+cases do not cover those arguments. The independent `source,native` Host
+interface target passed all eight cases, including imported generic `Reader`
+with a closed associated type and exact applied bounds, parent views,
+structurally valid installed-contract mismatches, and the nested and reentry
+cases above. Fixed dynamic calls keep scoped type evidence without generating
+unused callback dictionaries. Explicit structural tuple-to-`Hash` boxing now
+uses the canonical Core trait proof and an exact generated bridge. The
+existing composed tuple/default fixture passed through stripped v2. The
+verifier rejects a same-signature wrong body role and a malformed helper
+receiver. Independently decoded `Option<String>` tuple fields take the
+existing symbolic variant/member route and agree with direct member hashing.
+
+The traced array callback scenario now runs in the Runtime owner. The
+independently verified v2 fixture calls a typed Native provider twice with
+distinct indices, forces collection between callback results, observes 42 in
+the script caller, and verifies reclamation after execution. General
+closure-typed public registration remains in the deferred plan.
+The independent generic storage witness uses the public managed-type owner
+and rejects an unregistered exact application, then links the same stripped
+product with separate `Counter<i32>` and `Counter<u64>` registrations.
+The traced Native lifecycle fixture independently decodes its initial and
+successor programs. A generic storage payload roots an array and a previously
+created script callback, including that callback's captured array. Its
+call-local roots outlive the payload loan across forced collection and
+reentry. Three rounds reclaimed the complete graph and finalized each payload
+once. The persistent Native static kept the initial closure with current
+ordinary call selection and shared state (13 then 27). Actor shutdown
+finalized the retained payload even though Rust still held a root. The
+sibling actor rejected the foreign root, and releasing it did not finalize
+again.
+
+Heap admission of an inline Native payload now uses its actual pending
+allocation charge. Polling with zero pending bytes skipped reclamation
+when the 1 KiB actor was below the ordinary sweep threshold but the next
+object would cross the live-byte limit. Rust ingress and both Native
+allocation adapters use the same size class (or individual allocation size)
+as the heap allocator before deciding whether to sweep. The stripped SDK
+scalar concrete-result cases passed 32 rounds on that bounded actor.
+Interface result boxing now checks its separate incoming allocation charge
+and protects the exact materialized receiver through any collecting poll.
+All eight SDK concrete-result tests passed, including native function and
+default dispatch, malformed layout rejection, same-array and nominal
+aliasing, publication, and sibling isolation. The independently decoded
+sole-owner array case passed strict-provenance Miri on macOS arm64 with
+`nightly-2026-10-22`, a 1 KiB actor and 64 allocations through the live
+interface. The check installed only the application's trusted contracts.
+
+The independently built `--native-enums-only` case set passed three tests,
+including exact nested nominal types, original array aliasing and invalid
+variant and payload contracts. The nested payload witness also passed
+strict-provenance Miri in the source-disabled consumer. The stripped
+`--mixed-only` process passed
+three tests with actual Native `Try` and `FromResidual` calls, a traced
+application payload, and boxed `Option<!>`. A malformed import was rejected
+by the verifier and a valid product with the wrong Rust result adapter was
+rejected at link. The separate source-enabled process re-emitted the same
+bytes.
+
+Compiler source-program and admission tests passed 41 cases after replacing
+v1 writer dependencies with verified Compact products. The pure Std artifact
+consumer passed separately with source and Native code generation disabled.
+It exercises direct built-in string/array paths on an 8 KiB actor, and proves
+that an otherwise valid decoded `trim` declaration pointing at the installed
+`replace` selector fails exact Native contract linking before actor creation.
+
+The four directed Std standard cases pass, including source-free native
+`sum`/`product`, exact sink output, concrete conversions and shared struct
+aliasing. Source-free proof checking now normalizes projections inside the
+bound's trait arguments, which are compared to the same concrete implementation
+headers. All 18 existing proof-engine cases passed. The broad exploratory Std
+execution run still reached v1 artifact readers in legacy test setup and
+reported mass failures before their assertions. Migrate these entrances and run
+affected Compact cases; avoid repeating the unchanged v1 setup failures.
+
+The first workspace all-target Clippy run reached `allocation_contracts` and
+`library_measurements`. Both included `authored_standard.rs`, whose legacy
+installation helper is confined to the Std unit-test crate. Preserve the active
+allocation witnesses under Compact ownership. The ignored `library_measurements`
+sorting benchmark used the withdrawn `Vec` implementation in every route and
+was retired, with its historical observations retained in the performance docs.
+The repeated Native and Script argument-window cases now measure kept Compact
+call instructions in independently decoded products. The scalar-array Native
+carrier reads checked elements through call-local loans. Ordinary and inherited
+interface width comparisons run against the Compact dispatcher. The four
+directed allocation cases passed. Three independently decoded iterator
+regressions also passed: lazy mapping with shared aliases, early break with
+continued writes, and nested `next` with capture-cycle cleanup under a bounded
+heap. Eight further mapping and list cases passed after fixing pending heap
+admission for `MakeInterface`. The exact custom iterator ran 256 times with
+an 8 KiB heap, where the previous zero-byte poll allowed a valid allocation
+to fail below the collection threshold. Source aliases and retained `zip`
+across reload keep their authored effects. The fixtures use the current
+collection interfaces and a mutable sequence. The separate Native
+receiver-default witness moved to its Runtime owner and passed after stripping
+the source. It proves exact
+selected callback evidence, fresh snapshots under repeated mutation, stable
+warm managed allocation growth, and reclamation of each returned object and the
+receiver. It uses static selection for the `where Self` default under whole-trait
+object safety. The independent Runtime Native vtable test retains dispatch
+through a boxed receiver. The unused Std test loader was removed.
+
+The local cutover checks passed for structure, workspace formatting,
+workspace all-target Clippy with warnings denied, and whitespace. Both
+feature boundary checks and the read-only Core/Std image generator passed.
+The Runtime Core/facade target passed 13 cases, and the isolated heap-limit
+and watchdog cases kept sibling actors usable. The live `scope_host`
+compile-fail doctest passed. The default CLI checks passed five unit and
+two real-process cases, plus a stripped artifact run after deleting source
+and rejection of the pre-cutover v1 Core image. Explicit CLI JIT passed two
+cases and the Compact Cranelift target passed 11. SDK and Runtime AOT
+preflight passed five cases. The final Native result target passed ten
+source-to-artifact cases, including the independently linked inherent member
+test. The benchmark evidence parser passed 17 tests.
+
+The earlier exploratory Std `tests::execution` unit selection showed 238
+failures while legacy fixture setup still decoded the new bundled images
+as v1. A representative failure was `unsupported artifact magic or format
+version` before the test body. The current Compact fixtures cover the live
+routes, and RE04 owns removal of the remaining legacy fixture setup. Full
+workspace execution and actual Windows DLL loading remain CI checks.
+
 1. **Atomic Consumer Cutover & Bundled Image Swap:**
    - Collapse `crates/kagari` from ~7.6k to ~300–600 lines (deleting duplicate `engine/`/`runtime/`/`program/` wrappers, `ValueView` conversions, and restricted candidate sessions; composing `kagari-runtime` types with thin feature-gated `source`/`stdlib`/`native` extensions).
    - Activate the privately validated Core/Std providers, switch `kagari-cli` (`kg build`, `kg inspect`, `kg run`, JIT/AOT) and `kagari-web` (including artifact-only `wasm32` build) onto Compact `.kbc` v2, and **atomically swap** `core.kbc`, `standard.kbc`, `.map` files, and readers together (verifying source-free installation & execution; keeping `--check` strictly read-only).

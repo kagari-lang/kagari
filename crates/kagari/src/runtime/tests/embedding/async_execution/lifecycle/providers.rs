@@ -4,7 +4,7 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::{
         EngineConfig, KagariEngine,
-        source::{ArtifactOptions, CheckedModule},
+        source::{CheckedModule, LegacyArtifactOptions},
         source_bindings::{NativeBindings, NativeTarget},
     },
     program::Compilation,
@@ -209,7 +209,7 @@ pub(in crate::runtime::tests::embedding::async_execution) fn decode_with_options
     engine: &KagariEngine,
     text: &str,
     packages: PackageEnvironment,
-    options: ArtifactOptions,
+    options: LegacyArtifactOptions,
 ) -> Compilation {
     let checked = check(engine, "async-script.kgr", text, packages);
     let artifact = engine.emit_artifact(&checked, options).unwrap();

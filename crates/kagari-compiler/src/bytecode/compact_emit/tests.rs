@@ -146,6 +146,9 @@ mod source {
                                 ConstantOperand::I32(value) => Some(value),
                                 _ => None,
                             },
+                            (Opcode::LoadImmI, Operands::Imm { dst, imm }) if dst == src => {
+                                Some(imm)
+                            }
                             _ => None,
                         });
                 assert_eq!(value, Some(expected), "stage fields in declaration order");
@@ -548,7 +551,7 @@ mod source {
             .find(|function| function.name == "relay")
             .unwrap();
         let cancel = CancellationToken::default();
-        let mut slots = Slots::new(function, None, &cancel).unwrap();
+        let mut slots = Slots::new(function, None, false, &cancel).unwrap();
         let pair = |builtin| {
             let ty = Ty::builtin(builtin);
             let mut values = function
@@ -814,8 +817,8 @@ mod source {
         );
         let analysis = module.analysis(id).unwrap();
         let ranges = intervals(function, analysis, &fusions, &cancel).unwrap();
-        let mut slots = Slots::new(function, Some(ranges), &cancel).unwrap();
-        let baseline = Slots::new(function, None, &cancel).unwrap();
+        let mut slots = Slots::new(function, Some(ranges), false, &cancel).unwrap();
+        let baseline = Slots::new(function, None, false, &cancel).unwrap();
         assert!(slots.scalars.len() < baseline.scalars.len());
         assert_eq!(slots.local(seed), baseline.local(seed));
         assert_eq!(slots.local(seen), baseline.local(seen));

@@ -1,8 +1,7 @@
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact, VerifiedArtifact};
 use kagari_bytecode::{
-    artifact::{
-        ArtifactCompatibility, ArtifactFingerprint, ArtifactValidationError, KbcArtifact,
-        PublicAbiFingerprint, VerifiedArtifact,
-    },
+    artifact::{ArtifactFingerprint, ArtifactValidationError, PublicAbiFingerprint},
     module::BytecodeModule,
     program::{BytecodeProgram, verified::VerifiedBytecodeProgram},
     verifier::BytecodeVerificationError,
@@ -119,6 +118,8 @@ pub fn validate_load_candidate(
     })
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
+#[doc(hidden)]
 pub fn validate_reload_artifact_candidate(
     active: &ExecutableModule,
     artifact: KbcArtifact,

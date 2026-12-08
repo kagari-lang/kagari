@@ -1,0 +1,5 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+pub native fn request(value: i32) -> Future<String>;

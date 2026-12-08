@@ -1,10 +1,14 @@
+#[cfg(any(test, feature = "legacy-test-support"))]
 use crate::bytecode::{
     debug::collect_debug_metadata,
     interfaces::{collect_interface_tables, interface_instances},
     legacy_bridge::LegacyFunction,
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_bytecode::{
     artifact::ArtifactValidationError,
     instruction::{
@@ -19,8 +23,10 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef, updates, verified::VerifiedBytecodeProgram},
     verifier::{BytecodeVerificationError, verify_module},
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_exec::abi::representation::ValueType;
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_exec::{
     abi::representation::semantic_representation,
     declarations::host::HostFieldRef,
@@ -32,7 +38,9 @@ use kagari_exec::{
     statics::StaticDescriptor,
     updates::limits::UpdateError,
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_mir::{
     analysis::FunctionAnalysis,
     function::{BasicBlock, MirFunction},
@@ -44,19 +52,29 @@ use kagari_mir::{
     program::VerifiedMirProgram,
     verify::{MirVerificationError, VerifiedMirModule},
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_types::ty::{NominalTy, Ty};
+#[cfg(any(test, feature = "legacy-test-support"))]
 use std::{collections::HashMap, slice};
 
 pub mod compact_emit;
+#[cfg(any(test, feature = "legacy-test-support"))]
 mod debug;
+#[cfg(any(test, feature = "legacy-test-support"))]
 mod interfaces;
+#[cfg(any(test, feature = "legacy-test-support"))]
 mod legacy_bridge;
+#[cfg(any(test, feature = "legacy-test-support"))]
 mod parents;
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 mod placement;
+#[cfg(any(test, feature = "legacy-test-support"))]
 mod tail;
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 #[derive(Debug)]
+#[doc(hidden)]
 pub enum BytecodeLoweringError {
     UnlinkedSourceModules,
     InvalidBranchTarget(BlockId),
@@ -69,6 +87,8 @@ pub enum BytecodeLoweringError {
 
 /// Lower and verify an independent MIR module. The returned records are editable,
 /// not an execution seal.
+#[cfg(any(test, feature = "legacy-test-support"))]
+#[doc(hidden)]
 pub fn lower_to_bytecode(ir: &VerifiedMirModule) -> Result<BytecodeModule, BytecodeLoweringError> {
     if !ir.dependencies.is_empty()
         || ir
@@ -102,6 +122,7 @@ pub fn lower_to_bytecode(ir: &VerifiedMirModule) -> Result<BytecodeModule, Bytec
     Ok(module)
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_linked_module(
     ir: &VerifiedMirModule,
     program: Option<&VerifiedMirProgram>,
@@ -177,6 +198,7 @@ fn lower_linked_module(
     Ok(module)
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 #[derive(Debug, Default)]
 struct BytecodeLoweringContext<'a> {
     program: Option<&'a VerifiedMirProgram>,
@@ -193,6 +215,7 @@ struct BytecodeLoweringContext<'a> {
     local_count: usize,
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 impl BytecodeLoweringContext<'_> {
     fn value(&self, value: MirValue) -> Slot {
         Slot::new(self.local_count + value.temp.index())
@@ -315,6 +338,7 @@ impl BytecodeLoweringContext<'_> {
     }
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_function(
     original: &MirFunction,
     analysis: &FunctionAnalysis,
@@ -409,6 +433,7 @@ fn lower_function(
     Ok(bytecode)
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn collect_function_table(functions: &[BytecodeFunction]) -> Vec<FunctionRecord> {
     functions
         .iter()
@@ -423,6 +448,7 @@ fn collect_function_table(functions: &[BytecodeFunction]) -> Vec<FunctionRecord>
         .collect()
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn collect_type_table(module: &BytecodeModule) -> Vec<ValueType> {
     let mut types = Vec::new();
     for slot in &module.module_slots {
@@ -458,12 +484,14 @@ fn collect_type_table(module: &BytecodeModule) -> Vec<ValueType> {
     types
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn push_type(types: &mut Vec<ValueType>, ty: ValueType) {
     if !types.contains(&ty) {
         types.push(ty);
     }
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn collect_control_flow_targets(instructions: &[BytecodeInstruction]) -> Vec<JumpTarget> {
     let mut targets = Vec::new();
     for instruction in instructions {
@@ -488,12 +516,14 @@ fn collect_control_flow_targets(instructions: &[BytecodeInstruction]) -> Vec<Jum
     targets
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn push_target(targets: &mut Vec<JumpTarget>, target: JumpTarget) {
     if !targets.contains(&target) {
         targets.push(target);
     }
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn compute_block_offsets(
     function: &MirFunction,
     analysis: &FunctionAnalysis,
@@ -517,6 +547,7 @@ fn compute_block_offsets(
         .collect()
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_block(
     block: &BasicBlock,
     block_offsets: &HashMap<BlockId, JumpTarget>,
@@ -543,6 +574,7 @@ fn lower_block(
     Ok(())
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_instruction(
     instruction: &Instruction,
     context: &mut BytecodeLoweringContext,
@@ -875,6 +907,7 @@ fn lower_instruction(
     })
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_terminator(
     terminator: &Terminator,
     block_offsets: &HashMap<BlockId, JumpTarget>,
@@ -900,6 +933,7 @@ fn lower_terminator(
     })
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_constant(constant: &Constant) -> ConstantOperand {
     match constant {
         Constant::Unit => ConstantOperand::Unit,
@@ -914,6 +948,7 @@ fn lower_constant(constant: &Constant) -> ConstantOperand {
     }
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_binary_op(op: MirBinaryOp) -> BinaryOp {
     match op {
         MirBinaryOp::Numeric(op) => BinaryOp::Numeric(op),
@@ -936,14 +971,17 @@ fn lower_binary_op(op: MirBinaryOp) -> BinaryOp {
     }
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_local(local: LocalId) -> Slot {
     Slot::new(local.index())
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_module_slot(slot: ModuleSlotId) -> ModuleSlot {
     ModuleSlot::new(slot.index())
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 fn lower_jump(
     block: BlockId,
     block_offsets: &HashMap<BlockId, JumpTarget>,
@@ -958,6 +996,8 @@ fn lower_jump(
 ///
 /// The seal owns its immutable definition scope, export targets and suspension
 /// facts. Extracting editable records explicitly discards this evidence.
+#[cfg(any(test, feature = "legacy-test-support"))]
+#[doc(hidden)]
 pub fn lower_program_to_bytecode(
     program: &VerifiedMirProgram,
     cancel: &CancellationToken,

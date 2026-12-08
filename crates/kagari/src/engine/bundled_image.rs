@@ -9,7 +9,6 @@ use crate::{
     CompileResult,
     declaration_export::ModuleDecl,
     engine::{
-        source::assembly_error,
         source_bindings::check_bindings,
         source_providers::{binding_error, bundled_bindings, provider_projection_error},
     },
@@ -19,23 +18,16 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::artifact::KbcArtifact;
-use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
-};
-use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_exec::{
     declarations::executable::ExecutableModule, native_import::foundation::FoundationNative,
 };
-use kagari_mir::program::VerifiedMirProgram;
 use kagari_runtime::native::{
-    bundled::{Binding, Target, core_bindings},
+    bundled::{Binding, Target},
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::NativeInstallation,
 };
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
-use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
+use kagari_source::source_database::SourceSnapshot;
 use std::{fmt::Debug, sync::Arc};
 
 /// Source-free Compact image and the selector map for its exact executable.
@@ -46,81 +38,13 @@ pub struct CompactImage {
     pub map: String,
 }
 
-/// Build the CP3 staging pairs offline. Does not read or write installed images.
+/// Build the bundled provider pairs offline from their authored sources.
 #[doc(hidden)]
 pub fn generate_compact(
     core_only: bool,
     cancel: &CancellationToken,
 ) -> CompileResult<Vec<CompactImage>> {
     compact::generate(core_only, cancel)
-}
-
-pub struct CoreImageSource {
-    pub artifact: KbcArtifact,
-    pub selectors: Vec<(ModuleIdentity, Vec<Target>)>,
-    pub evidence: Arc<[ExecutableModule]>,
-}
-
-/// Generate a fresh image even when the embedded image predates the current sources.
-pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource> {
-    let core = prepare_core(cancel)?;
-    let bytecode = lower_program_to_bytecode(&core.mir, cancel).map_err(source_error)?;
-    let artifact =
-        KbcArtifact::from_verified(bytecode, Default::default(), cancel).map_err(source_error)?;
-    Ok(CoreImageSource {
-        artifact,
-        selectors: core.selectors,
-        evidence: core.evidence,
-    })
-}
-
-struct PreparedCore {
-    mir: VerifiedMirProgram,
-    selectors: Vec<(ModuleIdentity, Vec<Target>)>,
-    evidence: Arc<[ExecutableModule]>,
-}
-
-fn prepare_core(cancel: &CancellationToken) -> CompileResult<PreparedCore> {
-    let mut database = SourceDatabase::default();
-    let root = database.set(
-        "memory://core-image.kgr",
-        "use core::num as _;\nuse alloc::string as _;\nfn main() {}\n".into(),
-        SourceLayer::Base,
-    )?;
-    let source = database.snapshot();
-    let source = include_foundation(source, cancel).map_err(assembly_error)?;
-    let adapters = core_bindings().collect::<Vec<_>>();
-    let mut selectors = Vec::new();
-    for (owner, bindings) in &adapters {
-        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        selectors.push((
-            owner.clone(),
-            bindings
-                .iter()
-                .map(|binding| binding.target.clone())
-                .collect(),
-        ));
-    }
-    let mut analysis = SemanticDb::default();
-    let evidence = seal_image_providers(
-        &mut analysis,
-        &source,
-        packaged_modules().iter().map(|file| file.module_identity()),
-        adapters,
-        cancel,
-    )?
-    .evidence;
-    let snapshot = analysis.snapshot(source, cancel).map_err(source_error)?;
-    let checked = snapshot.check_program(root, cancel).map_err(source_error)?;
-    let compilation = CheckedCompilation::from_core_image_source(&checked, &evidence, cancel)
-        .map_err(source_error)?;
-    let mir = lower_program_with_demands(&compilation, &Default::default(), None)
-        .map_err(source_error)?;
-    Ok(PreparedCore {
-        mir,
-        selectors,
-        evidence,
-    })
 }
 
 struct SealedProviders {

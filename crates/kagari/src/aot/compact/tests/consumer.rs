@@ -1,6 +1,10 @@
 //! Standalone `aot-load` witness compiled by the Compact deployment test.
-use kagari::aot::compact::CompactAotBundle;
-use kagari_runtime::compact::{Engine, Limits};
+use kagari::aot::AotBundle;
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::{
+    compact::{Engine, Limits},
+    error::RuntimeErrorKind,
+};
 use std::{env, path::Path};
 
 fn main() {
@@ -11,7 +15,7 @@ fn main() {
         let path = paths.next().expect("trusted test bundle path");
         // SAFETY: the parent generated and linked the fixed scalar programs and
         // keeps the bundles immutable until the child exits.
-        let bundle = unsafe { CompactAotBundle::load(Path::new(&path), &cancel) }.unwrap();
+        let bundle = unsafe { AotBundle::load(Path::new(&path), &cancel) }.unwrap();
         assert!(bundle.artifact().source_package().is_none());
         bundle
             .link(&engine, &cancel)
@@ -21,8 +25,14 @@ fn main() {
     let mut answer = load();
     let mut overflow = load();
     drop(engine);
+    let rejected = answer.start_entry(&cancel).err().expect("mounted entries run synchronously");
+    assert_eq!(rejected.kind(), RuntimeErrorKind::UnsupportedExecution);
     let answer = answer.run_entry(&cancel).unwrap().scalar::<i32>().unwrap();
     assert_eq!(answer, 42);
+    let pending = CancellationToken::default();
+    pending.cancel();
+    let failure = overflow.run_entry(&pending).err().expect("cancellation wins before native entry");
+    assert_eq!(failure.kind(), RuntimeErrorKind::Cancelled);
     let overflow = overflow.run_entry(&cancel).err().expect("checked overflow");
     assert_eq!(overflow.to_string(), "integer overflow");
     let pc = overflow.location().unwrap().word_pc();

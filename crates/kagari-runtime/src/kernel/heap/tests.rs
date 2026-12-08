@@ -27,8 +27,8 @@ use crate::kernel::{
 };
 
 use super::{
-    GcError, GcHeap, GcSlot, ObjectLayout, PagePool, StringBuilder, repeat::RepeatValue,
-    strings::StringLiteralPool,
+    GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool, StringBuilder,
+    repeat::RepeatValue, strings::StringLiteralPool,
 };
 
 #[cfg(not(debug_assertions))]
@@ -190,19 +190,33 @@ fn repeat_uses_the_full_page_slot_for_each_carrier() {
 }
 
 #[test]
-fn interface_receivers_are_marked_before_weak_pruning() {
+fn interface_boxes_trace_only_reference_receivers() {
     let mut heap = GcHeap::new();
     let receiver = heap.alloc_leaf(0, &[42]).unwrap();
+    let unrooted = heap.alloc_leaf(0, &[99]).unwrap();
+    let bits = address(unrooted) as u64;
     // SAFETY: the receiver is a live same-heap edge. The box is its only root
     // path during collection; weak inspection runs before any slot is freed.
     unsafe {
-        let boxed = heap.alloc_interface(3, receiver).unwrap();
-        heap.collect_with_weak(&[boxed], |marked| assert!(marked.is_marked(receiver)))
+        let boxed = heap
+            .alloc_interface(3, InterfaceReceiver::Ref(receiver))
             .unwrap();
+        let scalar = heap
+            .alloc_interface(4, InterfaceReceiver::Scalar(bits))
+            .unwrap();
+        heap.collect_with_weak(&[boxed, scalar], |marked| {
+            assert!(marked.is_marked(receiver));
+            assert!(!marked.is_marked(unrooted));
+        })
+        .unwrap();
         let (table, recovered) = heap.interface(boxed).unwrap();
         assert_eq!(table, 3);
-        assert_eq!(recovered, receiver);
-        assert_eq!(heap.scalars(recovered).unwrap(), &[42]);
+        assert_eq!(recovered, InterfaceReceiver::Ref(receiver));
+        assert_eq!(heap.scalars(receiver).unwrap(), &[42]);
+        assert_eq!(
+            heap.interface(scalar),
+            Some((4, InterfaceReceiver::Scalar(bits)))
+        );
         heap.collect(&[]).unwrap();
     }
     assert_eq!(heap.live_bytes, 0);
@@ -593,9 +607,15 @@ fn external_roots_validate_owner_release_and_scope_unwind() {
     unsafe { heap.collect(&[]).unwrap() };
     assert_eq!(heap.root_slot(&clone), Ok(parent));
     thread::spawn(move || drop(clone)).join().unwrap();
-    // SAFETY: independent lease still covers parent.
-    unsafe { heap.collect(&[]).unwrap() };
-    assert_eq!(heap.root_slot(&independent), Ok(parent));
+    // The entire actor heap may then move while retaining live objects.
+    let (mut heap, independent) = thread::spawn(move || {
+        // SAFETY: the heap is exclusive and the independent lease covers parent.
+        unsafe { heap.collect(&[]).unwrap() };
+        assert_eq!(heap.root_slot(&independent), Ok(parent));
+        (heap, independent)
+    })
+    .join()
+    .unwrap();
     drop(independent);
 
     heap.with_scope(|scope| {

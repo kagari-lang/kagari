@@ -2,7 +2,7 @@ use crate::{
     context::ExecutionContext,
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, PreparationOptions},
+        source::{LegacyArtifactOptions, PreparationOptions},
     },
     error::EmbeddingError,
     program::{Program, ProgramPreparationError},
@@ -75,7 +75,7 @@ fn cancelled_preparation_rejects_source_checked_and_artifact_input() {
         .compile_source(SourceFile::new("cancelled.kgr", "fn main() -> i32 { 42 }"))
         .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let export = ArtifactOptions {
+    let export = LegacyArtifactOptions {
         retain_source: true,
         ..Default::default()
     };

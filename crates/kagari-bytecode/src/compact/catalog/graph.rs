@@ -1,7 +1,8 @@
 use crate::compact::{
-    catalog::{check, layout_error, reference_error, require},
+    catalog::{check, layout_error, local_callable_owner, reference_error, require},
     program::CompactProgram,
     verify::VerifyError,
+    word::MAX_INTERFACE_CONTRACT,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -17,6 +18,7 @@ use kagari_exec::{
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTable, PublicItem,
+        bridges::InterfaceTableKey,
         identity::AbiDeclarations,
         named::{NamedContract, NamedDeclaration},
         verify,
@@ -35,7 +37,7 @@ pub(in crate::compact) struct Graph<'a> {
     private_types: HashMap<&'a DefinitionId, &'a TypeDef>,
     traits: HashMap<DefinitionId, TraitBinding<'a>>,
     methods: HashMap<DefinitionId, MethodBinding<'a>>,
-    interface_abis: HashMap<&'a DefinitionId, InterfaceBinding<'a>>,
+    interface_abis: HashMap<&'a InterfaceTableKey, InterfaceBinding<'a>>,
     inherited: HashMap<&'a DefinitionId, InheritedMethod<'a>>,
 }
 
@@ -118,6 +120,7 @@ impl<'a> Graph<'a> {
             }
             for count in [
                 contract.named_declarations.len(),
+                contract.function_origins.len(),
                 contract.private_types.len(),
                 contract.native_declarations.len(),
                 contract.public_items.len(),
@@ -179,22 +182,22 @@ impl<'a> Graph<'a> {
                         );
                     }
                     PublicItem::InterfaceTable(table) => {
+                        require(
+                            interface_abis
+                                .insert(
+                                    &table.key,
+                                    InterfaceBinding {
+                                        owner: index,
+                                        item_index,
+                                        abi: table,
+                                    },
+                                )
+                                .is_none(),
+                            "duplicate interface ABI",
+                        )?;
                         if let (Some(implementation), TyKind::Trait(interface)) =
                             (table.key.authored(), table.trait_type.kind())
                         {
-                            require(
-                                interface_abis
-                                    .insert(
-                                        implementation,
-                                        InterfaceBinding {
-                                            owner: index,
-                                            item_index,
-                                            abi: table,
-                                        },
-                                    )
-                                    .is_none(),
-                                "duplicate interface ABI",
-                            )?;
                             for origin in &table.method_origins {
                                 work.charge(1)?;
                                 require(
@@ -278,8 +281,14 @@ impl<'a> Graph<'a> {
             {
                 return Err(VerifyError::Limit("compact body header"));
             }
+            if function.interface_calls.len() > MAX_INTERFACE_CONTRACT as usize + 1 {
+                return Err(VerifyError::Limit("interface call contracts"));
+            }
             work.charge(
-                function.signature.params.len() + function.refs.len() + function.scalars.len(),
+                function.signature.params.len()
+                    + function.refs.len()
+                    + function.scalars.len()
+                    + function.interface_calls.len(),
             )?;
         }
         let scopes = (0..program.modules.len())
@@ -323,7 +332,7 @@ impl<'a> Graph<'a> {
     pub(in crate::compact) fn interface_abi(
         &self,
         owner: usize,
-        implementation: &DefinitionId,
+        implementation: &InterfaceTableKey,
     ) -> Option<(usize, &'a InterfaceTable)> {
         let binding = self.interface_abis.get(implementation)?;
         (binding.owner == owner).then_some((binding.item_index, binding.abi))
@@ -370,6 +379,55 @@ impl<'a> Graph<'a> {
         Some(inherited.table.generic_params.len() + member.signature.generic_params.len())
     }
 
+    /// A relocated local remains scoped to its authored lexical declaration.
+    /// The receiving module owns the body, but does not declare a new callable.
+    pub(in crate::compact) fn relocated_local_visible(
+        local: &DefinitionId,
+        mut source: &DefinitionId,
+    ) -> bool {
+        let Some(owner) = local.parent() else {
+            return false;
+        };
+        loop {
+            if source == owner {
+                return true;
+            }
+            let Some(parent) = source.parent() else {
+                return false;
+            };
+            source = parent;
+        }
+    }
+
+    pub(in crate::compact) fn relocated_access(
+        &self,
+        local: &DefinitionId,
+        caller: &ConcreteFunctionIdentity,
+        supplier: &ModuleIdentity,
+    ) -> bool {
+        caller.module() == supplier
+            && self
+                .authored_source(caller)
+                .is_some_and(|source| Self::relocated_local_visible(local, source))
+    }
+
+    pub(in crate::compact) fn named_value_access(
+        &self,
+        caller: &ConcreteFunctionIdentity,
+        target: &ConcreteFunctionIdentity,
+    ) -> bool {
+        if let Some(local) = target.relocated_local() {
+            return self.relocated_access(local, caller, target.module());
+        }
+        target.generated.is_none()
+            && target.arguments.is_empty()
+            && caller.generated.is_none()
+            && self
+                .named(&target.declaration)
+                .and_then(local_callable_owner)
+                == Some(&caller.declaration)
+    }
+
     pub(super) fn inherited_access(&self, id: &DefinitionId, accessor: usize) -> bool {
         self.inherited_method(id).is_some_and(|method| {
             method.authored.parent().is_some_and(|interface| {
@@ -399,6 +457,15 @@ impl<'a> Graph<'a> {
         let Some(mut caller) = caller else {
             return access(owner);
         };
+        if let Some(local) = target.relocated_local() {
+            return self.relocated_access(local, caller, target.module());
+        }
+        if let Some(source) = caller
+            .enclosing_declaration()
+            .filter(|source| source.module() != caller.module())
+        {
+            return self.owner(source.module()).is_ok_and(access);
+        }
         let Some(source) = caller
             .enclosing_declaration()
             .and_then(|placement| self.inherited_method(placement))
@@ -480,7 +547,11 @@ impl<'a> Graph<'a> {
             .map(|binding| binding.abi)
     }
 
-    pub(super) fn public_type(&self, id: &DefinitionId, accessor: usize) -> Option<&'a PublicItem> {
+    pub(in crate::compact) fn public_type(
+        &self,
+        id: &DefinitionId,
+        accessor: usize,
+    ) -> Option<&'a PublicItem> {
         let item = self.public_types.get(id).copied()?;
         self.scope(accessor)
             .contains(&self.owner(id.module()).ok()?)

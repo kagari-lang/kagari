@@ -1,6 +1,7 @@
 mod arrays;
 mod closures;
 mod futures;
+mod hashing;
 mod host;
 mod interfaces;
 mod native;
@@ -16,7 +17,7 @@ use crate::bytecode::compact_emit::{
     check_cancel, check_limit,
     debug::Watches,
     function_error,
-    fusion::{CompareRhs, Fusions, Selected, TailKind},
+    fusion::{CompareRhs, Fusions, LoopLimit, Selected, TailKind},
     liveness::intervals,
     metadata::{Links, ModuleTables, Origins, signature},
     slots::{EdgeCopy, Slot, Slots},
@@ -32,7 +33,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
     call_contracts::interface::InterfaceCallContract,
-    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper},
     operations::BinaryOp,
 };
 use kagari_mir::{
@@ -45,7 +46,7 @@ use kagari_mir::{
     program::ProgramFunctionRef,
 };
 use kagari_types::{
-    language::binding::result_declaration,
+    language::{Protocol, binding::result_declaration},
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -78,11 +79,14 @@ pub(super) fn lower<'p>(
     if count > signature.params.len() {
         return Err(unsupported("closure capture arity"));
     }
+    if signature.params[..count].iter().any(Ty::is_never) {
+        return Err(unsupported("uninhabited closure capture"));
+    }
     signature.params.drain(..count);
     if signature.result.is_never()
         && !matches!(
             function.instance.generated.as_deref(),
-            None | Some(GeneratedEntry::AsyncResume { .. })
+            None | Some(GeneratedEntry::AsyncResume { .. } | GeneratedEntry::RelocatedLocal { .. })
                 | Some(GeneratedEntry::Closure {
                     kind: ClosureKind::Sync | ClosureKind::AsyncBlock,
                     ..
@@ -91,7 +95,12 @@ pub(super) fn lower<'p>(
     {
         return Err(unsupported("never-returning generated body"));
     }
-    let cut = result::erase_uninhabited_results(function, module, links, cancel)?;
+    let impossible_entry = signature.params.iter().any(Ty::is_never);
+    let cut = if impossible_entry {
+        Some(result::impossible_entry(function, cancel)?)
+    } else {
+        result::erase_uninhabited_results(function, module, links, cancel)?
+    };
     let (function, optimization) = match &cut {
         Some(lowered) => (lowered, Optimization::None),
         None => (function, optimization),
@@ -106,7 +115,8 @@ pub(super) fn lower<'p>(
             Some(intervals(function, analysis, &fusions, cancel)?)
         }
     };
-    let mut slots = Slots::new(function, ranges, cancel)?;
+    let release = matches!(optimization, Optimization::Reuse { fuse: true });
+    let mut slots = Slots::new(function, ranges, release, cancel)?;
     for parameter in &function.params[count..] {
         if matches!(slots.ty(slots.local(parameter.local)), SlotType::Cell(_)) {
             return Err(unsupported("cell parameter"));
@@ -131,8 +141,15 @@ pub(super) fn lower<'p>(
         interface_calls: Vec::new(),
         interface_call_ids: HashMap::new(),
         cancel,
+        release,
     };
-    for (index, block) in function.emission_order() {
+    let emitted_blocks = if impossible_entry {
+        1
+    } else {
+        function.blocks.len()
+    };
+    let mut blocks = function.emission_order().take(emitted_blocks).peekable();
+    while let Some((index, block)) = blocks.next() {
         check_cancel(cancel)?;
         if fusions.skips(index) {
             continue;
@@ -171,7 +188,7 @@ pub(super) fn lower<'p>(
                     Operands::AluImm {
                         dst: slots.value(immediate.dst).index,
                         lhs: slots.value(immediate.lhs).index,
-                        imm: i32::from(immediate.imm),
+                        imm: immediate.imm,
                     },
                     span,
                 )?,
@@ -187,13 +204,17 @@ pub(super) fn lower<'p>(
             tail,
             cancel,
         )?;
+        let next = blocks
+            .peek()
+            .filter(|(next, _)| release && !fusions.skips(*next))
+            .map(|(next, _)| BlockId::new(*next));
         lower.terminator(
             block.terminator.as_ref().expect("sealed terminator"),
             fusions.tail(index).map(|tail| &tail.kind),
             &edges[index],
             &labels,
             block.terminator_span.unwrap_or(span),
-            cancel,
+            next,
         )?;
     }
     let Lowering {
@@ -298,6 +319,7 @@ struct Lowering<'a, 'p> {
     interface_calls: Vec<InterfaceCallContract>,
     interface_call_ids: HashMap<(NominalTy, u32), u32>,
     cancel: &'a CancellationToken,
+    release: bool,
 }
 
 impl Lowering<'_, '_> {
@@ -312,10 +334,20 @@ impl Lowering<'_, '_> {
                 self.load(self.slots.value(dst), constant, span)
             }
             MirInstruction::LoadLocal { dst, local } => {
-                self.copy(self.slots.value(dst), self.slots.local(local), span)
+                let dst = self.slots.value(dst);
+                let src = self.slots.local(local);
+                if dst == src {
+                    return Ok(());
+                }
+                self.copy(dst, src, span)
             }
             MirInstruction::StoreLocal { local, src } => {
-                self.copy(self.slots.local(local), self.slots.value(src), span)
+                let dst = self.slots.local(local);
+                let src = self.slots.value(src);
+                if dst == src {
+                    return Ok(());
+                }
+                self.copy(dst, src, span)
             }
             MirInstruction::Move { dst, src } => {
                 self.copy(self.slots.value(dst), self.slots.value(src), span)
@@ -480,6 +512,20 @@ impl Lowering<'_, '_> {
         let TyKind::Builtin(ty) = *ty.kind() else {
             return Err(self.unsupported(span, "non-builtin constant"));
         };
+        if self.release
+            && ty == BuiltinType::I32
+            && let Constant::I32(value) = *constant
+            && let Ok(imm) = i16::try_from(value)
+        {
+            return self.asm.op(
+                Opcode::LoadImmI,
+                Operands::Imm {
+                    dst: dst.index,
+                    imm: i32::from(imm),
+                },
+                span,
+            );
+        }
         let value = match *constant {
             Constant::Unit => ConstantOperand::Unit,
             Constant::Bool(value) => ConstantOperand::Bool(value),
@@ -580,11 +626,21 @@ impl Lowering<'_, '_> {
             }
             CallTarget::Closure { value, .. } => return self.call_closure(dst, *value, args, span),
             CallTarget::Value(_) => return Err(self.unsupported(span, "untyped indirect call")),
-            CallTarget::RuntimePrimitive(RuntimePrimitive::ValueDisplay) => {
-                return self.display_string(dst, args, span);
+            CallTarget::RuntimePrimitive(
+                primitive @ (RuntimePrimitive::ValueDisplay | RuntimePrimitive::ValueDebug),
+            ) => {
+                return self.format_builtin(
+                    dst,
+                    args,
+                    *primitive == RuntimePrimitive::ValueDebug,
+                    span,
+                );
             }
             CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin) => {
                 return self.string_parts_join(dst, args, span);
+            }
+            CallTarget::RuntimePrimitive(RuntimePrimitive::ValueHash) => {
+                return self.hash_value(dst, args, span);
             }
             CallTarget::RuntimePrimitive(_) | CallTarget::RuntimeHelper(_) => {
                 return Err(self.unsupported(span, "runtime call"));
@@ -620,8 +676,15 @@ impl Lowering<'_, '_> {
             "direct call argument type",
             span,
         )?;
+        let opcode = match callee.instance.generated.as_deref() {
+            Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                protocol: Protocol::Hash | Protocol::PartialEq,
+                ..
+            })) => Opcode::CallHelper,
+            _ => Opcode::CallDirect,
+        };
         self.asm.op(
-            Opcode::CallDirect,
+            opcode,
             Operands::CallDirect {
                 ref_base,
                 scalar_base,
@@ -911,8 +974,10 @@ impl Lowering<'_, '_> {
         edges: &Edges,
         labels: &[Label],
         span: Span,
-        cancel: &CancellationToken,
+        next: Option<BlockId>,
     ) -> Result<(), EmitError> {
+        let cancel = self.cancel;
+        let transfer = |target: BlockId| (next != Some(target)).then(|| labels[target.index()]);
         if let Some(TailKind::Switch {
             selector,
             cases,
@@ -932,7 +997,7 @@ impl Lowering<'_, '_> {
             );
         }
         match *term {
-            Terminator::Jump(target) => self.edge(&edges[0], labels[target.index()], span, cancel),
+            Terminator::Jump(target) => self.edge(&edges[0], transfer(target), span, cancel),
             Terminator::Branch {
                 cond,
                 then_block,
@@ -952,16 +1017,28 @@ impl Lowering<'_, '_> {
                         Relative::Loop {
                             opcode: *opcode,
                             index: self.slots.local(*index).index,
-                            limit: self.slots.local(*limit).index,
+                            limit: match limit {
+                                LoopLimit::Local(local) => self.slots.local(*local).index,
+                                LoopLimit::Constant(value) => self.slots.value(*value).index,
+                            },
                             step: *step,
                             back_edge: *back_edge,
                         },
                         labels[head.index()],
                         *update,
                     )?;
-                    return self.edge(&edges[1], labels[else_block.index()], span, cancel);
+                    return self.edge(&edges[1], transfer(else_block), span, cancel);
                 }
-                let else_edge = self.asm.label();
+                // Conditional words may only branch forward. A resolved label
+                // can be a polling edge, and a copied edge must run its moves.
+                let else_label = labels[else_block.index()];
+                let direct_else =
+                    self.release && edges[1].is_empty() && !self.asm.is_bound(else_label);
+                let else_edge = if direct_else {
+                    else_label
+                } else {
+                    self.asm.label()
+                };
                 if let Some(TailKind::Compare { lhs, rhs }) = tail {
                     let lhs = self.slots.value(*lhs).index;
                     let branch = match *rhs {
@@ -976,9 +1053,12 @@ impl Lowering<'_, '_> {
                     self.asm
                         .transfer(else_edge, Some(self.slots.value(cond).index), span);
                 }
-                self.edge(&edges[0], labels[then_block.index()], span, cancel)?;
+                if direct_else {
+                    return self.edge(&edges[0], transfer(then_block), span, cancel);
+                }
+                self.edge(&edges[0], Some(labels[then_block.index()]), span, cancel)?;
                 self.asm.bind(else_edge);
-                self.edge(&edges[1], labels[else_block.index()], span, cancel)
+                self.edge(&edges[1], transfer(else_block), span, cancel)
             }
             Terminator::Return(value) => {
                 let (op, operands) = match value.map(|value| self.slots.value(value)) {
@@ -1007,7 +1087,7 @@ impl Lowering<'_, '_> {
     fn edge(
         &mut self,
         copies: &[EdgeCopy],
-        target: Label,
+        target: Option<Label>,
         span: Span,
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
@@ -1015,7 +1095,9 @@ impl Lowering<'_, '_> {
             check_cancel(cancel)?;
             self.copy(dst, src, span)?;
         }
-        self.asm.transfer(target, None, span);
+        if let Some(target) = target {
+            self.asm.transfer(target, None, span);
+        }
         Ok(())
     }
 }

@@ -23,8 +23,9 @@ use crate::{
 };
 
 use kagari_base::cancellation::CancellationToken;
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
 use kagari_bytecode::{
-    artifact::{ArtifactCompatibility, KbcArtifact},
     instruction::{HostFieldId, NativeImportId},
     module::BytecodeModule,
     program::BytecodeProgram,
@@ -364,6 +365,8 @@ impl Runtime {
         self.stage_reload_verified_program(target, program_name, program)
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn stage_reload_artifact(
         &mut self,
         target: &InstalledProgram,

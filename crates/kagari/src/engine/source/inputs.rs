@@ -1,12 +1,14 @@
 //! Detached compilation inputs; neither engine state nor executable evidence.
 
+#[cfg(test)]
+use crate::engine::source::PreparationOptions;
 use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
         source::{
-            CheckedModule, PreparationOptions, analysis::SourceAnalysis, analysis_error,
-            is_foundation_file, is_foundation_package,
+            CheckedModule, analysis::SourceAnalysis, analysis_error, is_foundation_file,
+            is_foundation_package,
         },
         source_providers::ProviderSelection,
     },
@@ -14,8 +16,10 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
+#[cfg(test)]
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::source::MAX_SOURCE_BYTES;
+#[cfg(test)]
 use kagari_mir::passes::PassOptions;
 use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
 use kagari_source::{
@@ -44,6 +48,7 @@ pub(crate) struct CheckedInputs {
 #[derive(Debug, Clone)]
 pub(crate) enum SourceEdit {
     /// Resolved physical document from this capsule, not public update authority.
+    #[cfg(test)]
     Document {
         file: FileId,
         text: String,
@@ -52,6 +57,7 @@ pub(crate) enum SourceEdit {
         name: String,
         text: String,
     },
+    #[cfg(test)]
     Add {
         name: String,
         module: ModuleIdentity,
@@ -87,6 +93,7 @@ impl CheckedInputs {
         }))
     }
 
+    #[cfg(test)]
     pub(crate) fn sources(&self) -> &SourceSnapshot {
         &self.sources
     }
@@ -95,6 +102,7 @@ impl CheckedInputs {
         &self.environment
     }
 
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &ModuleIdentity {
         &self.root
     }
@@ -109,10 +117,12 @@ impl CheckedInputs {
             .flatten()
     }
 
+    #[cfg(test)]
     pub(crate) fn compiler_contract(&self) -> &str {
         self.compiler_contract
     }
 
+    #[cfg(test)]
     pub(crate) fn document_name(
         &self,
         name: &str,
@@ -172,6 +182,7 @@ impl CheckedInputs {
         for edit in edits {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let name = match edit {
+                #[cfg(test)]
                 SourceEdit::Document { file, text } => {
                     let index = self
                         .sources
@@ -184,7 +195,9 @@ impl CheckedInputs {
                     documents[index].replace(text)?;
                     continue;
                 }
-                SourceEdit::Replace { name, .. } | SourceEdit::Add { name, .. } => name,
+                SourceEdit::Replace { name, .. } => name,
+                #[cfg(test)]
+                SourceEdit::Add { name, .. } => name,
             };
             let key = database.source_name(name)?;
             if !targets.insert(key.clone()) {
@@ -216,6 +229,7 @@ impl CheckedInputs {
             }
             let existing = matches.first().map(|index| &mut documents[*index]);
             match (edit, existing) {
+                #[cfg(test)]
                 (SourceEdit::Document { .. }, _) => {
                     unreachable!("resolved documents handled above")
                 }
@@ -223,11 +237,13 @@ impl CheckedInputs {
                 (SourceEdit::Replace { .. }, None) => {
                     return Err(source_error(format!("unknown captured document: {name}")));
                 }
+                #[cfg(test)]
                 (SourceEdit::Add { .. }, Some(_)) => {
                     return Err(source_error(format!(
                         "captured document already exists: {name}"
                     )));
                 }
+                #[cfg(test)]
                 (SourceEdit::Add { module, text, .. }, None) => {
                     if is_foundation_package(module.package()) {
                         return Err(source_error(format!(
@@ -439,6 +455,7 @@ fn source_text_chunks<'a>(
 }
 
 /// Semantic lowering settings intentionally have no request cancellation token.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct LoweringSettings {
     optimization: PassOptions,
@@ -449,6 +466,7 @@ struct LoweringSettings {
 }
 
 /// Immutable Send + Sync source inputs retained by the shared Program product.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct CompilationInputs {
     checked: Arc<CheckedInputs>,
@@ -457,6 +475,7 @@ pub(crate) struct CompilationInputs {
     retain_native_input: bool,
 }
 
+#[cfg(test)]
 impl CompilationInputs {
     pub(crate) fn capture(checked: Arc<CheckedInputs>, options: &MirLoweringOptions) -> Self {
         let MirLoweringOptions {

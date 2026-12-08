@@ -1,12 +1,12 @@
 use super::providers::{bind_host, check, declaration, dependency, provider_engine};
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::test_support::execution::prepare_source_jit;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::{
         KagariEngine,
-        source::ArtifactOptions,
+        source::LegacyArtifactOptions,
         source_bindings::{NativeBindings, NativeTarget},
     },
     program::Compilation,
@@ -105,7 +105,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
         )
         .unwrap();
     let artifact = engine
-        .emit_artifact(&checked, ArtifactOptions::default())
+        .emit_artifact(&checked, LegacyArtifactOptions::default())
         .unwrap();
     let expected = echo_declaration();
     assert_eq!(
@@ -236,7 +236,7 @@ fn offline_declarations_compile_without_a_runtime_then_link_and_execute() {
     let engine = echo_engine(false, calls.clone());
     let checked = check(&engine, "demo", "host.kgr", "use demo::echo as call; use demo as api; fn main() -> i32 { call(api::echo(api::echo(39))) }").unwrap();
     let artifact = engine
-        .emit_artifact(&checked, ArtifactOptions::default())
+        .emit_artifact(&checked, LegacyArtifactOptions::default())
         .unwrap();
     let expected = echo_declaration();
     let imports = &artifact.program.modules[artifact.program.root.index()].native_imports;

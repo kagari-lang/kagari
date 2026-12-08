@@ -12,6 +12,7 @@ use kagari_types::{
 use crate::kernel::{
     code::{BodyIndex, CodeLease, PreparedFunc},
     heap::{GcError, GcSlot, storage::StringBuilder},
+    native::binding::NativeFault,
     task::{
         Completion, FutureWait, PendingFuture, PendingOutcome,
         ready::{TaskId, Ticket},
@@ -199,7 +200,7 @@ impl Execution<'_> {
         // SAFETY: same rooted operand, and no operation has run since lookup.
         let pending =
             unsafe { self.heap.claim_pending_future(slot) }.ok_or(Fault::FutureClaimed)?;
-        if let Some(outcome) = pending.outcome() {
+        if let Some(outcome) = pending.poll_outcome(self.cancel)? {
             self.write_external_result(frame, result, outcome)?;
             return Ok(Await::Ready);
         }
@@ -311,6 +312,9 @@ impl Execution<'_> {
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         match (result, outcome) {
             (_, PendingOutcome::Cancelled) => return Err(Fault::Cancelled),
+            (_, PendingOutcome::HostFailure(error)) => {
+                return Err(NativeFault::Host(error.as_ref().clone()).into());
+            }
             (ResultSlot::Unit, PendingOutcome::Unit) => {}
             (ResultSlot::Scalar(slot), PendingOutcome::Scalar(bits)) => {
                 self.scratch.scalars[frame.scalar_base as usize + slot as usize] = bits;

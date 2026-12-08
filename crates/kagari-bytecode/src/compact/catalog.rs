@@ -19,19 +19,25 @@ use crate::compact::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError,
+    },
 };
 use kagari_exec::{
     declarations::callable::CallableImplementation,
     exec_types::{
-        ConcreteFunctionIdentity,
+        ConcreteFunctionIdentity, GeneratedEntry,
+        bridges::ProtocolHelper,
         named::{NamedContract, NamedDeclaration},
         proofs::ProofCatalog,
     },
     layout::LayoutValidationError,
     native_import::{NativeImport, foundation::FoundationNative},
 };
-use kagari_types::{ty::substitution::TypeTransformError, visibility::Visibility};
+use kagari_types::{
+    language::Protocol, ty::substitution::TypeTransformError, visibility::Visibility,
+};
 
 pub(super) struct AdmittedCatalog<'a> {
     pub(super) graph: Graph<'a>,
@@ -104,16 +110,13 @@ pub(super) fn callee<'a>(
         .ok_or(VerifyError::InvalidProduct("direct call target index"))?;
     let invalid = "direct call target must be a synchronous named script body";
     let declaration = &callee.identity.declaration;
-    let named = graph.named(declaration);
-    let declaring_body_call = caller.generated.is_none()
-        && callee.identity.arguments.is_empty()
-        && named.and_then(local_callable_owner) == Some(&caller.declaration);
+    let declaring_body_call = graph.named_value_access(caller, &callee.identity);
     require(
         !callee.is_async
-            && callee.identity.generated.is_none()
-            && (named.is_some_and(direct_script)
-                || declaring_body_call
-                || graph.inherited_method(declaration).is_some()),
+            && (declaring_body_call
+                || callee.identity.generated.is_none()
+                    && (graph.named(declaration).is_some_and(direct_script)
+                        || graph.inherited_method(declaration).is_some())),
         invalid,
     )?;
     let supplier = graph.owner(callee.identity.module())?;
@@ -126,6 +129,35 @@ pub(super) fn callee<'a>(
         "direct call target visibility",
     )?;
     Ok(callee)
+}
+
+pub(super) fn helper<'a>(
+    graph: &Graph<'a>,
+    owner: usize,
+    target: u32,
+) -> Result<&'a CompactFunction, VerifyError> {
+    let body = graph
+        .program
+        .functions
+        .get(target as usize)
+        .ok_or(VerifyError::InvalidProduct("compact helper target index"))?;
+    require(
+        !body.is_async && protocol_helper(&body.identity, &graph.program.modules[owner].identity),
+        "compact helper must be an exact local Hash or equality body",
+    )?;
+    Ok(body)
+}
+
+pub(super) fn protocol_helper(identity: &ConcreteFunctionIdentity, owner: &ModuleIdentity) -> bool {
+    identity.module() == owner
+        && matches!(
+            identity.generated.as_deref(),
+            Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                protocol: Protocol::Hash | Protocol::PartialEq,
+                interface: None,
+                ..
+            }))
+        )
 }
 
 /// Resolve an ordinary operand, never one of the separately verified Foundation intrinsics.
@@ -207,6 +239,20 @@ pub(super) fn direct_script(record: &NamedDeclaration) -> bool {
         }
         && matches!(&record.contract, NamedContract::Function(decl)
             if decl.implementation == CallableImplementation::Script)
+}
+
+/// Live call requirements use the authored application even when the verified
+/// body is placed in a different module.
+pub(super) fn named_application(body: &ConcreteFunctionIdentity) -> ConcreteFunctionIdentity {
+    if let Some(authored) = body.relocated_local() {
+        ConcreteFunctionIdentity {
+            declaration: authored.clone(),
+            arguments: body.arguments.clone(),
+            generated: None,
+        }
+    } else {
+        body.clone()
+    }
 }
 
 pub(super) fn check(cancel: &CancellationToken) -> Result<(), VerifyError> {

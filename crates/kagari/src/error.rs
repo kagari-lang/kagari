@@ -6,8 +6,10 @@ use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::artifact::ArtifactValidationError;
 #[cfg(feature = "source")]
 use kagari_bytecode::source_package::SourcePackageError;
+#[cfg(all(test, feature = "source"))]
+use kagari_compiler::bytecode::BytecodeLoweringError;
 #[cfg(feature = "source")]
-use kagari_compiler::{bytecode::BytecodeLoweringError, source::lower::MirLoweringError};
+use kagari_compiler::source::lower::MirLoweringError;
 #[cfg(feature = "source")]
 use kagari_package::error::PackageError;
 use kagari_runtime::{
@@ -186,7 +188,7 @@ impl EmbeddingError {
         }
     }
 
-    #[cfg(feature = "source")]
+    #[cfg(all(test, feature = "source"))]
     pub(crate) fn bytecode_lowering(error: BytecodeLoweringError) -> Self {
         Self::Compilation {
             phase: CompilationPhase::BytecodeLowering,
@@ -194,7 +196,7 @@ impl EmbeddingError {
         }
     }
 
-    #[cfg(feature = "source")]
+    #[cfg(all(test, feature = "source"))]
     pub(crate) fn artifact_validation(error: ArtifactValidationError) -> Self {
         Self::ArtifactValidation { error }
     }

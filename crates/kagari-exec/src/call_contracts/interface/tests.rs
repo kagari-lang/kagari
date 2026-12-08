@@ -664,7 +664,7 @@ fn linked_dynamic_admission_resolves_closed_projections_across_the_surface() {
 fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
     let (call, contract) = fixture();
     let cancel = CancellationToken::default();
-    for mutation in 0..7 {
+    for mutation in 0..8 {
         let mut call = call.clone();
         let mut changed = contract.clone();
         let self_type = Ty::self_type(call.interface.declaration.clone());
@@ -725,6 +725,10 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
                     }],
                 });
             }
+            7 => changed.bounds.push(GenericBound {
+                ty: item,
+                constraints: vec![call.interface.clone()],
+            }),
             _ => unreachable!(),
         }
         let valid = dynamic_interface_valid(
@@ -735,8 +739,26 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
         );
         assert_eq!(
             valid.unwrap(),
-            matches!(mutation, 3 | 6),
+            matches!(mutation, 3 | 6 | 7),
             "mutation {mutation}"
         );
+        if mutation == 7 {
+            // The shape stays callable but its closed trait argument does not
+            // implement the required interface. Missing dictionaries do not
+            // turn this structural application into executable authority.
+            let catalog = ProofCatalog::new(
+                vec![],
+                [],
+                [(call.interface.declaration.clone(), &changed)],
+                [],
+                &cancel,
+            )
+            .unwrap();
+            assert!(
+                call.checked_dynamic_signature(&changed, &catalog, &cancel)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }

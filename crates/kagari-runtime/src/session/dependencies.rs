@@ -119,6 +119,7 @@ impl Drop for WaitLease {
 }
 
 impl Dependencies {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub fn new(limits: AsyncLimits) -> Self {
         Self {
             state: Mutex::new(State::default()),

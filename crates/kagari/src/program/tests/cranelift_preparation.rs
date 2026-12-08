@@ -1,4 +1,4 @@
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::program::tests::source_preparation::standard_engine;
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
         source::PreparationOptions,
         source_bindings::{NativeBindings, NativeTarget},
     },
-    program::{Compilation, native::NativePreparationError},
+    program::{Compilation, native::legacy::NativePreparationError},
     runtime::Runtime as SdkRuntime,
 };
 use kagari_base::identity::{ModuleIdentity, PackageId};

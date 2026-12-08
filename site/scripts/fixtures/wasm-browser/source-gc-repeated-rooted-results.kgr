@@ -1,7 +1,9 @@
 fn main() -> String {
     val retained = ["rooted 😀"];
-    for i in 0..4096 {
+    var i = 0;
+    while i < 4096 {
         val garbage = ["{i}😀"];
+        i += 1;
     }
     retained[0]
 }

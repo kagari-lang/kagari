@@ -7,22 +7,26 @@
 //! executes against the same in-memory declaration without publishing it.
 
 use kagari::{
-    context::ExecutionContext,
+    HostPackage,
     declaration_export::{ModuleDecl, export_project_declarations},
-    engine::{
-        KagariEngine,
-        source_bindings::{NativeBindings, NativeTarget},
-    },
+    engine::source::{SourceSession, prepare},
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
+    },
+    native_import::binding_id,
+};
 use kagari_package::manifest::MANIFEST_NAME;
-use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
+use kagari_runtime::compact::{CompactProviders, NativeCtx, NativeFault, NativeFn};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
 use kagari_std_source::{LIBRARY, OUTPUT};
+use kagari_types::{declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty};
 use std::{env, error::Error, process::ExitCode, slice, sync::Arc};
 
 const PACKAGE: &str = "acme-game";
@@ -36,56 +40,85 @@ fn identity(path: &[&str]) -> ModuleIdentity {
     ModuleIdentity::new(PACKAGE, path).unwrap()
 }
 
+struct Number;
+
+impl NativeFn for Number {
+    type Args = ();
+    type Output = i32;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
+        Ok(42)
+    }
+}
+
 fn verify_no_export() -> ExampleResult<()> {
     let cancel = CancellationToken::default();
-    let declaration = ModuleDecl::from_source(identity(&["api"]), NUMBER_SOURCE)?;
-    let provider = declaration.identity().package().clone();
-    let mut bindings = NativeBindings::new(&declaration);
-    bindings.bind(
-        NativeTarget::Function { name: "number" },
-        |_: &mut NativeContext<'_>, (): ()| Ok(42_i32),
-    )?;
-    let mut builder = KagariEngine::builder()?;
-    builder.install_source_providers(
-        slice::from_ref(&declaration),
-        PackageEnvironment::new([(provider.clone(), PackageScope::default())].into())?,
-        vec![bindings],
-        Default::default(),
-        &cancel,
-    )?;
-    let engine = builder.build()?;
-
-    let client = Arc::new(SourceFile::new_in_module(
-        "mem://declaration-export/client.kgr",
-        include_str!("../tests/fixtures/declaration_export/number.kgr"),
-        ModuleIdentity::root("declaration-client"),
-    )?);
-    let id = client.id();
+    let owner = identity(&["api"]);
+    let client = ModuleIdentity::root("declaration-client");
     let packages = PackageEnvironment::new(
         [
-            (provider.clone(), PackageScope::default()),
+            (owner.package().clone(), PackageScope::default()),
             (
-                client.module_identity().package().clone(),
+                client.package().clone(),
                 PackageScope {
-                    dependency_aliases: [("game".into(), provider)].into(),
+                    dependency_aliases: [("game".into(), owner.package().clone())].into(),
                     ..Default::default()
                 },
             ),
         ]
         .into(),
     )?;
-    let source = SourceSnapshot::single_file(client).project_modules(
-        |file| Some(file.module_identity().clone()),
-        packages,
+    let binding = binding_id(&owner, "number")?;
+    let provider = ExecutableModule {
+        identity: owner.clone(),
+        native_declarations: vec![NativeDeclaration {
+            declaration: binding.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: "number".into(),
+                    params: vec![],
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: Ty::builtin(BuiltinType::I32),
+                },
+                implementation: CallableImplementation::Native(binding.clone()),
+                method_policy: Default::default(),
+                host_policy: None,
+            },
+            concrete_result: None,
+            callable_requirements: vec![],
+        }],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let declaration =
+        SourceFile::new_in_module("mem://declaration-export/api.kgr", NUMBER_SOURCE, owner)?;
+    let declarations =
+        SourceSnapshot::single_file(Arc::new(declaration)).with_packages(packages.clone());
+    let session = SourceSession::core(None, &cancel)?.with_providers(
+        declarations,
+        vec![provider.clone()],
         &cancel,
     )?;
-    let checked = engine.compile_snapshot(source, id, &cancel)?;
-    let program = engine.prepare(&checked, Default::default())?;
-    let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime.load_program(program.program(), Default::default())?;
-    let result = runtime.execute(&loaded, ProgramEntry::Main, &[], &context)?;
-    if result.return_value.as_i32() != Some(42) {
+    let client = SourceFile::new_in_module(
+        "mem://declaration-export/client.kgr",
+        include_str!("../tests/fixtures/declaration_export/number.kgr"),
+        client,
+    )?;
+    let file = client.id();
+    let sources = SourceSnapshot::single_file(Arc::new(client)).with_packages(packages);
+    let checked = session.compile_snapshot(sources, file, &cancel)?;
+    let verified = prepare(&checked, &Default::default())?;
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel)?,
+        slice::from_ref(&provider),
+        &cancel,
+        |package| package.bind_native::<Number>(&binding),
+    )?;
+    let program = engine.link(verified, &cancel)?;
+    let result = program.runtime(Default::default()).run_entry(&cancel)?;
+    if result.scalar::<i32>() != Some(42) {
         return Err("expected the bound number() to return 42".into());
     }
     Ok(())

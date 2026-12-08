@@ -150,7 +150,8 @@ fn member_matches(
     (owner).child(kind, name, 0).ok() == Some(member)
 }
 
-fn struct_matches(layout: &StructLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
+/// Check that a concrete structure layout realizes its exact authored declaration.
+pub fn struct_matches(layout: &StructLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
     if ty.kind != TypeDefKind::Struct
         || !arguments_match(ty, &layout.arguments)
         || layout.fields.len() != ty.fields.len()
@@ -177,7 +178,8 @@ fn struct_matches(layout: &StructLayout, ty: &TypeDef, cancel: &CancellationToke
         })
 }
 
-fn enum_matches(layout: &EnumLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
+/// Check that a concrete enum layout realizes its exact authored declaration.
+pub fn enum_matches(layout: &EnumLayout, ty: &TypeDef, cancel: &CancellationToken) -> bool {
     if ty.kind != TypeDefKind::Enum
         || !arguments_match(ty, &layout.arguments)
         || layout.variants.len() != ty.variants.len()

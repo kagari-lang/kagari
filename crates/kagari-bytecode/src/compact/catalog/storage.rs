@@ -10,7 +10,7 @@ use crate::compact::{
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
     declarations::TypeDefKind,
-    exec_types::{PublicItem, proofs::ProofCatalog},
+    exec_types::{PublicItem, proofs::ProofCatalog, verify::private_types},
     ids::FunctionRef,
     layout::{self, EnumLayout, StructLayout},
     statics::StaticDescriptor,
@@ -162,29 +162,30 @@ pub(super) fn verify_applied_layouts(
 
         // Linked checks for borrowed layouts use the owner's declaration, not a local copy.
         if id.module() != &module.identity {
-            let item = graph
-                .public_type(id, index)
-                .ok_or(VerifyError::InvalidProduct(
-                    "foreign private layouts unsupported in Slice 1",
-                ))?;
-            let valid = match layout {
-                AppliedLayout::Struct(record) => layout::struct_abi_matches(
+            let valid = match (layout, graph.public_type(id, index)) {
+                (AppliedLayout::Struct(record), Some(item)) => layout::struct_abi_matches(
                     slice::from_ref(record),
                     id.module(),
                     slice::from_ref(item),
                     cancel,
-                ),
-                AppliedLayout::Enum(record) => layout::enum_abi_matches(
+                )
+                .map_err(|_| VerifyError::Cancelled)?,
+                (AppliedLayout::Enum(record), Some(item)) => layout::enum_abi_matches(
                     slice::from_ref(record),
                     id.module(),
                     slice::from_ref(item),
                     cancel,
-                ),
+                )
+                .map_err(|_| VerifyError::Cancelled)?,
+                (AppliedLayout::Struct(record), None) => {
+                    private_types::struct_matches(record, declaration, cancel)
+                }
+                (AppliedLayout::Enum(record), None) => {
+                    private_types::enum_matches(record, declaration, cancel)
+                }
             };
-            require(
-                valid.map_err(|_| VerifyError::Cancelled)?,
-                "foreign layout ABI",
-            )?;
+            check(cancel)?;
+            require(valid, "foreign layout ABI")?;
         }
         let substitution = TypeSubstitution::for_owner(id, arguments);
         for bound in substitution

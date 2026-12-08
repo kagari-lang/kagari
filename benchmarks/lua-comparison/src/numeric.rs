@@ -1,7 +1,6 @@
 //! Matched finite arithmetic/bit/conversion workloads across every numeric type.
-use crate::Options;
-use crate::standard_builder;
-use kagari::{context::ExecutionContext, program::Program};
+use crate::{Options, benchmark_sdk, compile_artifact, verify_artifact};
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use mlua::{Function, Lua};
 use std::{hint::black_box, time::Instant};
@@ -57,27 +56,19 @@ pub(super) fn run(options: &Options) {
         .map(|ty| source(ty))
         .collect::<Vec<_>>()
         .join("\n");
-    let engine = standard_builder().build().unwrap();
+    let (sdk, engine) = benchmark_sdk();
+    let cancel = CancellationToken::default();
     let start = Instant::now();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("numeric_matrix.kgr", text),
-            Default::default(),
-        )
-        .expect("numeric compilation");
+    let artifact = compile_artifact(&sdk, SourceFile::new("numeric_matrix.kgr", text), &cancel);
     eprintln!(
         "numeric source_to_artifact_ns={}",
         start.elapsed().as_nanos()
     );
     let start = Instant::now();
-    let prepared = Program::from_artifact(artifact, &Default::default(), &Default::default())
-        .expect("numeric verification");
+    let verified = verify_artifact(&artifact, &cancel);
     eprintln!("numeric artifact_prepare_ns={}", start.elapsed().as_nanos());
-    let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime
-        .load_program(&prepared, Default::default())
-        .expect("numeric link");
+    let program = engine.link(verified, &cancel).expect("numeric link");
+    let mut runtime = program.runtime(Default::default());
     let lua = Lua::new();
     for ty in types {
         let float = ty.starts_with('f');
@@ -104,15 +95,15 @@ pub(super) fn run(options: &Options) {
             .expect("numeric Lua compilation");
         let name = format!("numeric_{ty}");
         let entry_name = format!("main_{ty}");
+        let function = program.bind::<(), i32>(&entry_name).expect("numeric entry");
         let reference = expected(float);
         let mut run = |engine: &str| {
             if engine == "lua54" {
                 return entry.call::<i32>(()).expect("numeric Lua execution");
             }
-            let report = runtime
-                .execute(&loaded, entry_name.as_str(), &[], &context)
-                .expect("numeric execution");
-            report.return_value.as_i32().expect("i32 benchmark result")
+            runtime
+                .call(function, (), &cancel)
+                .expect("numeric execution")
         };
         for _ in 0..options.warmups {
             for engine in ["kagari_vm", "lua54"] {

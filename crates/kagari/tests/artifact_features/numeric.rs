@@ -1,50 +1,35 @@
 //! Artifact-only entrypoint selected by scripts/check_features.py --numeric-only.
 //! Kept outside the workspace test targets so a disposable product is never optional.
-use kagari::{BytecodeArtifact, context::ExecutionContext, program::Program};
-use kagari_runtime::{RuntimeConfig, module::entry::ProgramEntry};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_runtime::compact::Limits;
 use kagari_stdlib::portable;
 use std::{env, fs};
 
 #[test]
-fn source_free_numeric_sampling_executes_and_releases_roots() {
+fn source_free_numeric_sampling_executes_and_reclaims_temporary_objects() {
     let path = env::var_os("KAGARI_NUMERIC_ARTIFACT")
         .expect("run scripts/check_features.py --numeric-only to produce the numeric artifact");
     let bytes = fs::read(path).expect("read the freshly emitted numeric artifact");
-    let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
-    let program =
-        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    assert!(program.bytecode().source_package().is_none());
-    let mut config = RuntimeConfig::default();
-    config.gc.collection_threshold = Some(1);
-    let context = ExecutionContext::default();
-    let mut runtime = portable::installation(None, &context.cancellation)
-        .unwrap()
-        .runtime(config);
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    runtime.collect_garbage().unwrap();
-    let baseline_roots = runtime.gc_stats().root_registrations;
-    // main and the exported checksum both include exact PRNG and tolerant geometry checks.
-    for entry in [
-        ProgramEntry::Main,
-        ProgramEntry::Export("sampling_checksum"),
-    ] {
-        let result = runtime.execute(&loaded, entry, &[], &context).unwrap();
-        match entry {
-            ProgramEntry::Main => assert_eq!(result.return_value.as_i32(), Some(42)),
-            _ => assert_eq!(result.return_value.as_u64(), Some(0x396d503bb05c761a)),
-        }
-        drop(result);
-        runtime.collect_garbage().unwrap();
+    let cancel = CancellationToken::default();
+    let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(artifact.source_package().is_none());
+    let (verified, _) = artifact.into_parts();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(verified, &cancel).unwrap();
+    let checksum = program.bind::<(), u64>("sampling_checksum").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 64,
+        max_heap_bytes: 16 * 1024,
+        ..Limits::default()
+    });
+    // Repeated calls on one small heap require reclaiming the geometry objects;
+    // the artifact-only SDK does not expose individual GC root registrations.
+    for _ in 0..16 {
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
         assert_eq!(
-            runtime.gc_stats().root_registrations,
-            baseline_roots,
-            "{entry:?}"
+            actor.call(checksum.clone(), (), &cancel).unwrap(),
+            0x396d503bb05c761a
         );
-        assert_eq!(
-            runtime.resources().counters().current_call_depth,
-            0,
-            "{entry:?}"
-        );
-        assert!(!runtime.is_quarantined(), "{entry:?}");
     }
 }

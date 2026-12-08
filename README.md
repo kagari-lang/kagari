@@ -136,7 +136,7 @@ execution:
 
 ```sh
 kg inspect path/to/main.kbc --list-functions
-kg inspect path/to/main.kbc --function '@0:3'
+kg inspect path/to/main.kbc --function '@3'
 kg inspect path/to/main.kbc > main.disasm.txt
 ```
 

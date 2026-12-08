@@ -38,6 +38,7 @@ pub(super) struct ArtifactEnvelope {
 }
 
 impl ArtifactEnvelope {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(super) fn decode(
         self,
         cancel: &CancellationToken,

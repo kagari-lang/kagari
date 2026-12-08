@@ -3,12 +3,16 @@
 pub(crate) mod aggregate;
 mod aot;
 mod arrays;
+pub(crate) mod async_failure;
 mod call;
 mod closures;
 mod control;
 pub(crate) mod debug;
+pub(super) mod dispatch;
 pub(crate) mod driver;
+pub(crate) mod dto;
 mod futures;
+mod hashing;
 mod host;
 mod interfaces;
 pub(crate) mod native;
@@ -29,18 +33,11 @@ mod tests;
 use std::{slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
+#[cfg(test)]
+use kagari_bytecode::compact::word::Opcode;
 use kagari_bytecode::compact::{
     program::{Origin, SlotBank},
-    word::{
-        Opcode::{
-            self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
-            JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
-            LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef,
-            MoveToOutScalar, MulI32, MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32,
-            SubI32Imm, SubI64, Trap,
-        },
-        ResultSlot,
-    },
+    word::ResultSlot,
 };
 use kagari_exec::{
     decode_limits::MAX_INSTRUCTIONS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
@@ -52,20 +49,15 @@ use kagari_types::{
 use thiserror::Error;
 
 use self::{
-    aggregate::TailAllocation,
-    debug::DebugDispatch,
-    futures::{Await, PendingAwait},
-    interfaces::InterfaceDispatch,
+    async_failure::TaskFailure,
+    futures::PendingAwait,
     publication::{SharedProgram, Subscription},
     result::capture_source,
     scratch::{Loan, Scratch},
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
 use super::{
-    code::{
-        BodyIndex, ClosureTarget, CodeLease, NamedEntry, PreparedFunc, ProgramImage,
-        aggregate::AggregateSite,
-    },
+    code::{BodyIndex, CodeLease, NamedEntry, PreparedFunc, ProgramImage},
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
@@ -121,6 +113,29 @@ pub(super) enum Fault {
     #[error("object does not match the linked aggregate layout")]
     InvalidAggregateLayout,
 
+    #[error("cycle in owned DTO conversion")]
+    DtoCycle,
+
+    #[error("DTO string byte limit exceeded")]
+    DtoStringLimit,
+
+    #[error("duplicate DTO aggregate member")]
+    DtoDuplicateMember,
+
+    #[error("missing DTO aggregate member")]
+    DtoMissingMember,
+
+    #[error("DTO {member}: {cause}")]
+    DtoMember {
+        member: dto::DtoMember,
+        #[source]
+        cause: Box<Fault>,
+    },
+
+    #[cfg(feature = "serde")]
+    #[error("Serde DTO conversion: {0}")]
+    DtoConversion(String),
+
     #[error("array index out of bounds")]
     ArrayIndexOutOfBounds,
 
@@ -165,8 +180,8 @@ pub(super) enum Fault {
     #[error("Task wait would form a dependency cycle")]
     TaskWaitCycle,
 
-    #[error("Task dependency terminated: {}", .0.fault)]
-    TaskDependency(#[source] Arc<ExecutionError>),
+    #[error("Task dependency terminated: {0}")]
+    TaskDependency(#[source] Box<TaskFailure>),
 
     #[error("{}", .0.fault)]
     PairBranch(Box<ExecutionError>),
@@ -184,7 +199,7 @@ pub(super) enum Fault {
     Native(#[from] NativeFault),
 
     #[error("{}", .0.fault)]
-    NativeCallback(Box<ExecutionError>),
+    NativeCallback(Arc<ExecutionError>),
 
     #[error("initialization cycle at static slot {0}")]
     StaticCycle(u32),
@@ -250,14 +265,34 @@ impl Location {
 impl ExecutionError {
     fn at(fault: Fault, fallback: Option<Location>) -> Self {
         match fault {
-            Fault::NativeCallback(error) | Fault::PairBranch(error) => Self {
+            Fault::NativeCallback(error) => match Arc::try_unwrap(error) {
+                Ok(error) => Self {
+                    location: error.location.or(fallback),
+                    fault: error.fault,
+                },
+                Err(error) => Self {
+                    location: error.location.clone().or(fallback),
+                    fault: Fault::NativeCallback(error),
+                },
+            },
+            Fault::PairBranch(error) => Self {
                 fault: error.fault,
                 location: error.location.or(fallback),
             },
-            Fault::TaskDependency(ref cause) => Self {
-                location: cause.location.clone().or(fallback),
-                fault,
-            },
+            Fault::TaskDependency(mut dependency) => {
+                let location = dependency
+                    .original
+                    .location
+                    .clone()
+                    .or_else(|| fallback.clone());
+                if let Some(site) = fallback {
+                    dependency.awaiting_at(site);
+                }
+                Self {
+                    location,
+                    fault: Fault::TaskDependency(dependency),
+                }
+            }
             fault => Self {
                 fault,
                 location: fallback,
@@ -562,6 +597,11 @@ impl CallFrame {
         self.destination >> DESTINATION_BITS != 3 && self.destination & TAIL_ELIDED_BIT != 0
     }
 
+    fn target(self, offset: i64) -> usize {
+        // The verifier proves that this sum is a logical start in this body.
+        (i64::from(self.pc) + offset) as usize
+    }
+
     fn bank_ends(self, body: &PreparedFunc) -> Result<[usize; 2], Fault> {
         let end = |base: u32, locals: usize, outgoing: usize| {
             (base as usize)
@@ -636,7 +676,8 @@ impl<'a> Execution<'a> {
         let image = self.image;
         let lease = retained.as_ref().unwrap_or(&image.code);
         let body = lease.body(index).ok_or(Fault::InvalidEntry)?;
-        if arguments.len() != body.signature.params.len() {
+        let arity = body.signature.params.len();
+        if arguments.len() != arity || arity != body.ref_param_count + body.scalar_param_count {
             return Err(Fault::InvalidEntry);
         }
         let [rbase, sbase] = [self.scratch.refs.len(), self.scratch.scalars.len()];
@@ -744,328 +785,6 @@ impl<'a> Execution<'a> {
         self.drive_from(0, fault_origin, budget, None)
     }
 
-    fn drive_from(
-        &mut self,
-        floor: usize,
-        fault_origin: &mut FaultOrigin,
-        budget: &mut Option<usize>,
-        mut debug: Option<DebugDispatch<'_, '_>>,
-    ) -> Result<RunOutcome, Fault> {
-        loop {
-            let frame = *self.scratch.frames.last().expect("active compact frame");
-            let instruction = self.body(frame).instruction(frame.pc as usize);
-            let op = instruction.opcode;
-            if let Some(debug) = &mut debug {
-                debug.observe(self, op);
-            }
-            #[cfg(test)]
-            if let Some(observe) = &mut self.before_instruction {
-                observe(self.heap, self.scratch, frame, op);
-            }
-            let s = |slot: u32| frame.scalar_base as usize + slot as usize;
-            let r = |slot: u32| frame.ref_base as usize + slot as usize;
-            let lanes = instruction.lanes;
-            let ext = instruction.extension();
-            match op {
-                LoadImmI => self.scratch.scalars[s(lanes.a())] = lanes.signed_bx() as u64,
-                LoadConst | LoadConstWide => {
-                    self.scratch.scalars[s(lanes.a())] = self
-                        .body(frame)
-                        .constant_bits(instruction.index())
-                        .expect("verified scalar constant");
-                }
-                Opcode::LoadString | Opcode::LoadStringWide => {
-                    self.scratch.refs[r(lanes.a())] =
-                        self.body(frame).literal_slot(instruction.index());
-                }
-                Opcode::MakeArrayScalar | Opcode::MakeArrayRef => {
-                    let bank = if op == Opcode::MakeArrayScalar {
-                        SlotBank::Scalar
-                    } else {
-                        SlotBank::Ref
-                    };
-                    self.make_array(frame, lanes.a(), lanes.b(), ext.bits(), bank)?;
-                }
-                Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef => {
-                    let bank = if op == Opcode::ArrayRepeatScalar {
-                        SlotBank::Scalar
-                    } else {
-                        SlotBank::Ref
-                    };
-                    self.repeat_array(frame, lanes.a(), lanes.b(), lanes.c(), bank)?;
-                }
-                Opcode::ArrayGetScalar
-                | Opcode::ArrayGetRef
-                | Opcode::ArraySetScalar
-                | Opcode::ArraySetRef => {
-                    self.array_access(frame, op, lanes.a(), lanes.b(), lanes.c())?
-                }
-                Opcode::DisplayString => self.display_string(frame, lanes.a(), lanes.b())?,
-                Opcode::StringPartsJoin => {
-                    self.join_strings(frame, lanes.a(), lanes.b(), lanes.c())?
-                }
-                Opcode::StrConcatN => {
-                    self.concat_strings(frame, lanes.a(), lanes.b(), lanes.c(), ext.bits())?;
-                }
-                Opcode::LoadStaticScalar
-                | Opcode::LoadStaticRef
-                | Opcode::StoreStaticScalar
-                | Opcode::StoreStaticRef => {
-                    if !self.access_static(frame, op, instruction.index(), lanes.a())? {
-                        continue;
-                    }
-                }
-                Opcode::MakeClosure => {
-                    self.make_closure(
-                        frame,
-                        lanes.c(),
-                        [lanes.a(), lanes.b()],
-                        ClosureTarget::decode(ext.function_target()),
-                    )?;
-                }
-                Opcode::MakeFuture => self.make_future(
-                    frame,
-                    lanes.c(),
-                    [lanes.a(), lanes.b()],
-                    BodyIndex::new(ext.function_target()),
-                )?,
-                Opcode::Await => {
-                    match self.await_value(
-                        frame,
-                        lanes.a(),
-                        lanes.await_result().expect("verified Await result"),
-                    )? {
-                        Await::Ready => {}
-                        Await::Entered => {
-                            if self.yield_after_transfer(budget) {
-                                return Ok(RunOutcome::Yielded);
-                            }
-                            continue;
-                        }
-                        Await::Pending(pending) => {
-                            return Ok(RunOutcome::Waiting(pending));
-                        }
-                    }
-                }
-                Opcode::HostGetFieldScalar
-                | Opcode::HostGetFieldRef
-                | Opcode::HostSetFieldScalar
-                | Opcode::HostSetFieldRef => {
-                    self.host_field(frame, op, lanes.a(), lanes.b(), ext.bits())?;
-                }
-                Opcode::CallClosure => {
-                    self.poll()?;
-                    self.call_closure(
-                        frame,
-                        lanes.a(),
-                        [lanes.b(), lanes.c()],
-                        ext.closure_result().expect("verified closure result"),
-                    )?;
-                    if self.yield_after_transfer(budget) {
-                        return Ok(RunOutcome::Yielded);
-                    }
-                    continue;
-                }
-                Opcode::MakeInterface => {
-                    self.make_interface(frame, lanes.a(), lanes.b(), ext.bits())?
-                }
-                Opcode::UpcastInterface => self.upcast_interface(frame, lanes.a(), lanes.b())?,
-                Opcode::CallInterface => {
-                    self.poll()?;
-                    if let InterfaceDispatch::EnteredScript = self.call_interface(
-                        frame,
-                        lanes.a(),
-                        ext.interface_contract(),
-                        [lanes.b(), lanes.c()],
-                        ext.interface_result().expect("verified interface result"),
-                    )? {
-                        if self.yield_after_transfer(budget) {
-                            return Ok(RunOutcome::Yielded);
-                        }
-                        continue;
-                    }
-                }
-                Opcode::MakeCellRef
-                | Opcode::MakeCellScalar
-                | Opcode::ReadCellRef
-                | Opcode::ReadCellScalar
-                | Opcode::WriteCellRef
-                | Opcode::WriteCellScalar => self.cell(frame, op, lanes.a(), lanes.b())?,
-                MoveScalar | MoveToOutScalar => {
-                    self.scratch.scalars[s(lanes.a())] = self.scratch.scalars[s(lanes.b())];
-                }
-                MoveRef | MoveToOutRef => {
-                    self.scratch.refs[r(lanes.a())] = self.scratch.refs[r(lanes.b())];
-                }
-                AddI32 | SubI32 | MulI32 | AddI64 | SubI64 | EqI32 | LtI32 | LtI64 => {
-                    self.scratch.scalars[s(lanes.a())] = arithmetic(
-                        op,
-                        self.scratch.scalars[s(lanes.b())],
-                        self.scratch.scalars[s(lanes.c())],
-                    )?;
-                }
-                AddI32Imm | SubI32Imm | MulI32Imm => {
-                    self.scratch.scalars[s(lanes.a())] = arithmetic(
-                        op,
-                        self.scratch.scalars[s(lanes.b())],
-                        lanes.signed_c() as u64,
-                    )?;
-                }
-                Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary => {
-                    self.numeric(frame, instruction)?;
-                }
-                Jump | JumpLong => {
-                    self.jump(frame, instruction.relative_offset());
-                    continue;
-                }
-                JumpBack | JumpBackLong => {
-                    self.poll()?;
-                    self.jump(frame, instruction.relative_offset());
-                    if self.yield_after_transfer(budget) {
-                        return Ok(RunOutcome::Yielded);
-                    }
-                    continue;
-                }
-                JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
-                    let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
-                    if (self.scratch.scalars[s(lanes.a())] != 0) == when {
-                        self.jump(frame, instruction.relative_offset());
-                        continue;
-                    }
-                }
-                Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm => {
-                    let rhs = if op == Opcode::JumpIfLtI32 {
-                        self.scratch.scalars[s(lanes.b())] as i32
-                    } else {
-                        lanes.signed_b()
-                    };
-                    let invert = lanes.flags_c() != 0;
-                    if ((self.scratch.scalars[s(lanes.a())] as i32) < rhs) != invert {
-                        self.jump(frame, ext.signed_offset());
-                        continue;
-                    }
-                }
-                Opcode::ForLoopI32 | Opcode::ForLoopI64 => {
-                    if self.for_loop(op, s(lanes.a()), s(lanes.b()), lanes.signed_c())? {
-                        if let Err(fault) = self.poll() {
-                            *fault_origin = FaultOrigin::ForLoopBackEdge;
-                            return Err(fault);
-                        }
-                        self.jump(frame, ext.signed_offset());
-                        if self.yield_after_transfer(budget) {
-                            return Ok(RunOutcome::Yielded);
-                        }
-                        continue;
-                    }
-                }
-                Opcode::Switch => {
-                    let offset = self
-                        .body(frame)
-                        .switch_offset(instruction.index(), self.scratch.scalars[s(lanes.a())]);
-                    self.jump(frame, offset);
-                    continue;
-                }
-                CallDirect => {
-                    self.poll()?;
-                    self.call(
-                        frame,
-                        FunctionRef::new(ext.function_target() as usize),
-                        [lanes.a(), lanes.b()],
-                        ext.direct_result(lanes).expect("verified direct result"),
-                        debug.is_some(),
-                    )?;
-                    if self.yield_after_transfer(budget) {
-                        return Ok(RunOutcome::Yielded);
-                    }
-                    continue;
-                }
-                Opcode::CallNative => self.call_native(frame, instruction)?,
-                Opcode::MakeRange => self.make_range(
-                    frame,
-                    lanes,
-                    ext.range_kind().expect("verified Range shape"),
-                )?,
-                Opcode::RangeBound => self.range_bound(
-                    frame,
-                    lanes,
-                    ext.range_kind().expect("linked RangeBound shape"),
-                )?,
-                ReturnUnit | ReturnScalar | ReturnRef => {
-                    self.poll()?;
-                    let returned = match op {
-                        ReturnUnit => Returned::Unit,
-                        ReturnScalar => Returned::Scalar(self.scratch.scalars[s(lanes.a())]),
-                        ReturnRef => Returned::Ref(self.scratch.refs[r(lanes.a())]),
-                        _ => unreachable!("verified return"),
-                    };
-                    if self.scratch.frames.len() == floor + 1 {
-                        return self.finish(frame, returned).map(RunOutcome::Complete);
-                    }
-                    self.return_to_caller(frame, returned)?;
-                    continue;
-                }
-                Opcode::MakeStruct
-                | Opcode::MakeEnum
-                | Opcode::MakeResultErr
-                | Opcode::MakeTuple => {
-                    let AggregateSite::Construct { tag, counts } =
-                        self.body(frame).aggregate_site(ext.bits())
-                    else {
-                        unreachable!("linked construction site");
-                    };
-                    let bases = [lanes.a(), lanes.b()];
-                    if op == Opcode::MakeResultErr {
-                        self.make_result_err(frame, lanes.c(), bases, tag, counts)?;
-                    } else {
-                        let allocation = if op == Opcode::MakeTuple {
-                            TailAllocation::Tuple
-                        } else {
-                            TailAllocation::Ordinary(tag)
-                        };
-                        self.construct_tail(frame, lanes.c(), bases, allocation, counts)?;
-                    }
-                }
-                Opcode::MakeErrResidual | Opcode::ForwardErrOrigin => {
-                    // The sealed site has already authenticated the reserved
-                    // import and exact types. This does not dispatch a native.
-                    self.forward_error_trace(
-                        r(lanes.a()),
-                        self.scratch.refs[r(lanes.b())],
-                        self.scratch.refs[r(lanes.c())],
-                    )?;
-                }
-                Opcode::GetStructFieldScalar
-                | Opcode::GetStructFieldRef
-                | Opcode::GetTupleFieldScalar
-                | Opcode::GetTupleFieldRef
-                | Opcode::GetEnumPayloadScalar
-                | Opcode::GetEnumPayloadRef
-                | Opcode::EnumTag
-                | Opcode::TestEnumVariant => {
-                    let site = self.body(frame).aggregate_site(ext.bits());
-                    self.read_aggregate(frame, lanes.a(), lanes.b(), site)?;
-                }
-                Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {
-                    let site = self.body(frame).aggregate_site(ext.bits());
-                    self.write_struct_field(frame, lanes.a(), lanes.b(), site)?;
-                }
-                Poll => self.poll()?,
-                Trap => return Err(Fault::Trap),
-                _ => unreachable!("unsupported opcode rejected at compact link"),
-            }
-            self.advance(instruction.next_pc);
-        }
-    }
-
-    #[inline]
-    fn yield_after_transfer(&self, budget: &mut Option<usize>) -> bool {
-        let Some(remaining) = budget else {
-            return false;
-        };
-        *remaining = remaining.saturating_sub(1);
-        *remaining == 0 && !self.in_static_initializer()
-    }
-
     fn in_static_initializer(&self) -> bool {
         self.scratch
             .frames
@@ -1085,11 +804,6 @@ impl<'a> Execution<'a> {
         self.frame_lease(frame)
             .body(frame.body)
             .expect("linked body slot")
-    }
-
-    fn jump(&mut self, frame: CallFrame, offset: i64) {
-        // The verifier proves that this sum is a logical start in this body.
-        self.advance((i64::from(frame.pc) + offset) as usize);
     }
 
     fn advance(&mut self, pc: usize) {
@@ -1195,20 +909,4 @@ pub(super) fn valid_scalar(ty: &Ty, bits: u64) -> bool {
         }),
         _ => false,
     }
-}
-
-fn arithmetic(op: Opcode, a: u64, b: u64) -> Result<u64, Fault> {
-    let (x, y) = (a as i32, b as i32);
-    let value = match op {
-        AddI32 | AddI32Imm => x.checked_add(y).map(|value| value as u64),
-        SubI32 | SubI32Imm => x.checked_sub(y).map(|value| value as u64),
-        MulI32 | MulI32Imm => x.checked_mul(y).map(|value| value as u64),
-        AddI64 => (a as i64).checked_add(b as i64).map(|value| value as u64),
-        SubI64 => (a as i64).checked_sub(b as i64).map(|value| value as u64),
-        EqI32 => Some(u64::from(x == y)),
-        LtI32 => Some(u64::from(x < y)),
-        LtI64 => Some(u64::from((a as i64) < (b as i64))),
-        _ => unreachable!("verified arithmetic opcode"),
-    };
-    value.ok_or(Fault::Overflow)
 }

@@ -73,6 +73,34 @@ pub fn pretested(start: i32, limit: i32) -> i32 {
     index
 }
 
+pub fn rotated(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var state = 0;
+    var total = 0;
+    while index < limit {
+        state += 1;
+        if state % 2 == 0 {
+            total += 2;
+        } else {
+            total += 3;
+        }
+        index = index + 1;
+    }
+    total
+}
+
+pub fn rotated_literal(start: i32) -> i32 {
+    var state = 1;
+    var total = 0;
+    var index = start;
+    while index < 6 {
+        state = (state * 3 + 7) % 251;
+        total += state;
+        index += 1;
+    }
+    total
+}
+
 pub fn counted_retained(start: i32, limit: i32) -> i32 {
     var index = start;
     loop {

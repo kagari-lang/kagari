@@ -11,7 +11,7 @@ use crate::kernel::{
 };
 
 use super::{
-    ColdFuture, Phase,
+    ColdFuture, Phase, TaskOrigin,
     endpoint::Endpoint,
     join::owned::{ColdPair, PairPhase},
 };
@@ -53,6 +53,23 @@ impl FutureInput {
     pub(super) fn slot(&self) -> GcSlot {
         match *self {
             Self::Script(slot) | Self::Endpoint(slot) | Self::Pair(slot, _) => slot,
+        }
+    }
+
+    /// Detach the selected callable before a managed admission claims the Future.
+    pub(super) fn origin(&self, heap: &GcHeap) -> Option<TaskOrigin> {
+        match *self {
+            Self::Script(slot) => {
+                // SAFETY: the caller still holds the validated cold operand.
+                let (lease, body) = unsafe { heap.script_future(slot) }?;
+                Some(TaskOrigin {
+                    image_id: lease.image_id(),
+                    epoch: lease.epoch(),
+                    callable: lease.body(body)?.identity.clone(),
+                })
+            }
+            Self::Pair(slot, _) => heap.pair_future(slot).map(|(_, origin)| origin.clone()),
+            Self::Endpoint(_) => None,
         }
     }
 

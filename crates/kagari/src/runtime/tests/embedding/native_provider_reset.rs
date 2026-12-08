@@ -2,7 +2,6 @@
 use super::providers::{check, declaration, provider_engine};
 #[path = "../../../../tests/support/provider_contracts.rs"]
 mod contracts;
-mod external;
 // The source emitter and standalone artifact consumer share the reviewed provider.
 mod library;
 #[path = "../../../../tests/support/native_provider.rs"]

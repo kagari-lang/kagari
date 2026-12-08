@@ -1,9 +1,10 @@
 struct Source {
-    var done: bool
+    var done: bool,
 }
 
 impl Iterator for Source {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.done {
             None
@@ -14,6 +15,16 @@ impl Iterator for Source {
     }
 }
 
-pub fn make() -> Iterator<Item = i32> {
-    Source { done: false }.map(|item| item)
+fn main() -> i32 {
+    val source = Source { done: false };
+    val mapped: Iterator<Item = i32> = source.map(|item| item);
+    if source.done {
+        return -1;
+    }
+    if val Some(item) = mapped.next() {
+        if val None = source.next() {
+            return item;
+        }
+    }
+    return -2;
 }

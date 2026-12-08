@@ -1,51 +1,64 @@
-//! Bounded same-product installation scaling; allocation and timing builds differ.
-use crate::standard_engine;
-use kagari::{
-    context::ExecutionContext,
-    engine::{KagariEngine, source::PreparationOptions},
-    program::Program,
+//! Bounded same-artifact installation and actor scaling.
+
+use super::engine;
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_runtime::{
+    compact::{Engine, Limits, Program, Runtime, TypedFunc},
+    error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use std::{collections::HashSet, env, fmt::Write, sync::Arc, time::Instant};
+use std::{fmt::Write, time::Instant};
 
 #[cfg(feature = "diagnostics")]
 use kagari_runtime::diagnostics::allocations::{self, Counts};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Installation {
+    Shared,
+    Fresh,
+}
+
 struct Options {
     runtimes: usize,
     extra_functions: usize,
-    fresh_engine: bool,
-    mir: bool,
+    installation: Installation,
 }
 
 impl Options {
-    fn parse() -> Self {
-        let args: Vec<_> = env::args().skip(2).collect();
-        assert_eq!(
-            args.len(),
-            4,
-            "--sharing RUNTIMES EXTRA_FUNCTIONS shared|fresh bytecode|mir"
-        );
-        let runtimes = args[0].parse().expect("runtime count");
-        let extra_functions = args[1].parse().expect("extra function count");
-        assert!((1..=128).contains(&runtimes));
-        assert!([0, 32, 128].contains(&extra_functions));
-        let fresh_engine = match args[2].as_str() {
-            "shared" => false,
-            "fresh" => true,
-            _ => panic!("expected shared|fresh"),
+    fn parse(args: &[String]) -> Result<Self, &'static str> {
+        let [runtimes, extra, installation, input] = args else {
+            return Err("expected --sharing RUNTIMES FUNCTIONS shared|fresh bytecode");
         };
-        let mir = match args[3].as_str() {
-            "bytecode" => false,
-            "mir" => true,
-            _ => panic!("expected bytecode|mir"),
+        let runtimes = runtimes
+            .parse()
+            .map_err(|_| "expected an integer runtime count")?;
+        if !(1..=128).contains(&runtimes) {
+            return Err("runtime count must be between 1 and 128");
+        }
+        let extra_functions = extra
+            .parse()
+            .map_err(|_| "expected an integer function count")?;
+        if ![0, 32, 128].contains(&extra_functions) {
+            return Err("additional function count must be 0, 32 or 128");
+        }
+        let installation = match installation.as_str() {
+            "shared" => Installation::Shared,
+            "fresh" => Installation::Fresh,
+            _ => return Err("expected shared or fresh installation"),
         };
-        Self {
+        if input == "mir" {
+            return Err("MIR retention was a legacy Runtime probe; use bytecode for Compact");
+        }
+        if input != "bytecode" {
+            return Err("expected bytecode input");
+        }
+        Ok(Self {
             runtimes,
             extra_functions,
-            fresh_engine,
-            mir,
-        }
+            installation,
+        })
     }
 
     fn source(&self) -> String {
@@ -70,78 +83,117 @@ type Snapshot = Counts;
 #[cfg(not(feature = "diagnostics"))]
 type Snapshot = u128;
 
-fn snapshot(start: Instant) -> Snapshot {
+fn snapshot(start: Option<Instant>) -> Snapshot {
     #[cfg(feature = "diagnostics")]
     {
-        let _ = start;
-        allocations::current().expect("allocation measurement")
+        if start.is_some() {
+            return allocations::current().expect("allocation measurement");
+        }
+        Counts::default()
     }
     #[cfg(not(feature = "diagnostics"))]
-    {
-        start.elapsed().as_nanos()
-    }
+    start.map_or(0, |start| start.elapsed().as_nanos())
 }
 
-struct Measurement {
-    phases: [Snapshot; 5],
-    root_backings: usize,
+fn link(engine: &Engine, bytes: &[u8], cancel: &CancellationToken) -> Program {
+    let (verified, source) = CompactArtifact::from_bytes(bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    engine.link(verified, cancel).unwrap()
 }
 
-fn lifecycle(engine: &KagariEngine, program: &Program, options: &Options) -> Measurement {
-    let context = ExecutionContext::default();
-    let mut runtimes = Vec::with_capacity(options.runtimes);
-    let mut installed = Vec::with_capacity(options.runtimes);
+struct Recipient {
+    actor: Runtime,
+    main: TypedFunc<(), i32>,
+    calls: Option<TypedFunc<(), i32>>,
+}
 
-    let mut backings = HashSet::with_capacity(options.runtimes);
-    let start = Instant::now();
-    let initial = snapshot(start);
-    for _ in 0..options.runtimes {
-        let runtime = if options.fresh_engine {
-            // The temporary engine is dropped before the empty-runtime snapshot.
-            standard_engine(Default::default()).runtime(context.clone())
-        } else {
-            engine.runtime(context.clone())
-        };
-        runtimes.push(runtime);
-    }
-    let empty = snapshot(start);
-    for runtime in &mut runtimes {
-        let loaded = runtime.load_program(program, Default::default()).unwrap();
-        let selected = runtime.select_program(&loaded).unwrap();
-
-        backings.insert(Arc::as_ptr(&selected.bytecode) as usize);
-        installed.push(loaded);
-    }
-    let loaded = snapshot(start);
-    for (runtime, installed) in runtimes.iter_mut().zip(&installed) {
-        let result: i32 = runtime
-            .execute_typed(installed, "main", (), &context)
-            .unwrap();
-        assert_eq!(result, 42);
-        if options.extra_functions != 0 {
-            let calls: i32 = runtime
-                .execute_typed(installed, "calls", (), &context)
-                .unwrap();
-            assert_eq!(calls, 1, "static cells must be installation-local");
+impl Recipient {
+    fn new(program: &Program, options: &Options) -> Self {
+        Self {
+            actor: program.runtime(Limits::default()),
+            main: program.bind("main").unwrap(),
+            calls: (options.extra_functions != 0).then(|| program.bind("calls").unwrap()),
         }
+    }
+
+    fn initialize(&mut self, cancel: &CancellationToken) {
+        assert_eq!(self.actor.call(self.main, (), cancel).unwrap(), 42);
+        if let Some(calls) = self.calls {
+            assert_eq!(self.actor.call(calls, (), cancel).unwrap(), 1);
+        }
+    }
+}
+
+enum Recipients<'a> {
+    Shared(&'a Program),
+    Fresh(&'a [u8]),
+}
+
+fn lifecycle(
+    recipients: &Recipients<'_>,
+    options: &Options,
+    cancel: &CancellationToken,
+    check: bool,
+) -> [Snapshot; 5] {
+    let mut programs = Vec::with_capacity(options.runtimes);
+    let mut actors = Vec::with_capacity(options.runtimes);
+    let start = (!check).then(Instant::now);
+    let initial = snapshot(start);
+    if let Recipients::Fresh(bytes) = recipients {
+        for _ in 0..options.runtimes {
+            programs.push(link(&engine(cancel), bytes, cancel));
+        }
+    }
+    let installed = snapshot(start);
+
+    match recipients {
+        Recipients::Shared(program) => {
+            for _ in 0..options.runtimes {
+                actors.push(Recipient::new(program, options));
+            }
+        }
+        Recipients::Fresh(_) => {
+            for program in &programs {
+                actors.push(Recipient::new(program, options));
+            }
+        }
+    }
+    let attached = snapshot(start);
+
+    if check && let Some((first, others)) = actors.split_first_mut() {
+        for recipient in others {
+            match options.installation {
+                Installation::Shared => recipient.main = first.main,
+                Installation::Fresh => {
+                    let error = recipient.actor.call(first.main, (), cancel).unwrap_err();
+                    assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
+                    assert_eq!(error.to_string(), "invalid compact entry or arguments");
+                }
+            }
+        }
+    }
+
+    for recipient in &mut actors {
+        recipient.initialize(cancel);
     }
     let initialized = snapshot(start);
 
-    let root_backings = backings.len();
-    drop(installed);
-    drop(runtimes);
+    drop(actors);
+    drop(programs);
     let released = snapshot(start);
-    Measurement {
-        phases: [initial, empty, loaded, initialized, released],
-        root_backings,
-    }
+    [initial, installed, attached, initialized, released]
 }
 
-fn print_sample(index: usize, value: &Measurement) {
-    for (phase, pair) in ["empty", "load", "initialize", "release"]
+fn print_sample(index: usize, phases: &[Snapshot; 5], installation: Installation) {
+    for (phase, pair) in ["install", "attach", "initialize", "release"]
         .into_iter()
-        .zip(value.phases.windows(2))
+        .zip(phases.windows(2))
     {
+        if phase == "install" && installation == Installation::Shared {
+            continue;
+        }
         #[cfg(feature = "diagnostics")]
         println!(
             "sharing,sample={index},phase={phase},requests={},requested_bytes={},net_bytes={}",
@@ -155,56 +207,73 @@ fn print_sample(index: usize, value: &Measurement) {
             pair[1] - pair[0]
         );
     }
-    println!(
-        "sharing_identity,sample={index},root_backings={}",
-        value.root_backings
-    );
 }
 
-pub(super) fn run() {
-    let options = Options::parse();
+pub(super) fn run(args: &[String], check: bool) -> Result<(), &'static str> {
+    let options = Options::parse(args)?;
+    let cancel = CancellationToken::default();
     let preparation = Instant::now();
-    let engine = standard_engine(Default::default());
-    let engine_ns = preparation.elapsed().as_nanos();
-    let preparation = Instant::now();
-    let checked = engine
+    let source = SourceSession::standard(None, &cancel).unwrap();
+    let checked = source
         .compile_source(SourceFile::new("sharing.kgr", options.source()))
         .unwrap();
-    let analysis_ns = preparation.elapsed().as_nanos();
+    let source_check_ns = preparation.elapsed().as_nanos();
     let preparation = Instant::now();
-    let program = engine
-        .prepare(
-            &checked,
-            PreparationOptions {
-                retain_native_input: options.mir,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let product_ns = preparation.elapsed().as_nanos();
-    assert_eq!(program.has_native_input(), options.mir);
+    let artifact = export(&checked, Default::default()).unwrap();
+    let fingerprint = artifact.executable_fingerprint();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    let artifact_prepare_ns = preparation.elapsed().as_nanos();
+    let preparation = Instant::now();
+    let shared = (options.installation == Installation::Shared)
+        .then(|| link(&engine(&cancel), &bytes, &cancel));
+    let shared_install_ns = shared.as_ref().map(|_| preparation.elapsed().as_nanos());
+
+    // The executable bytes and, in shared mode, its installed image and
+    // provider authority are retained outside every recipient sample.
+    drop(artifact);
+    drop(checked);
+    drop(source);
+    let recipients = shared
+        .as_ref()
+        .map_or(Recipients::Fresh(&bytes), Recipients::Shared);
+    if check {
+        lifecycle(&recipients, &options, &cancel, true);
+        println!(
+            "verified,sharing,runtimes={},extra_functions={},fresh_installation={},executable_fingerprint={fingerprint:016x}",
+            options.runtimes,
+            options.extra_functions,
+            options.installation == Installation::Fresh,
+        );
+        return Ok(());
+    }
     println!(
-        "sharing_preparation,engine_ns={engine_ns},analysis_ns={analysis_ns},product_ns={product_ns}"
+        "sharing_preparation,source_check_ns={source_check_ns},artifact_prepare_ns={artifact_prepare_ns}"
     );
+    if let Some(ns) = shared_install_ns {
+        println!("sharing_preparation,shared_install_ns={ns}");
+    }
     println!(
-        "sharing_setup,runtimes={},extra_functions={},fresh_engine={},mir={}",
-        options.runtimes, options.extra_functions, options.fresh_engine, options.mir
+        "sharing_setup,runtimes={},extra_functions={},fresh_installation={},artifact_bytes={},executable_fingerprint={fingerprint:016x}",
+        options.runtimes,
+        options.extra_functions,
+        options.installation == Installation::Fresh,
+        bytes.len(),
     );
-    // Warm immutable/shared caches separately; output is outside phase snapshots.
     let mut samples = Vec::with_capacity(11);
     for index in 0..14 {
         #[cfg(feature = "diagnostics")]
         let (sample, total) =
-            allocations::measure(|| lifecycle(&engine, program.program(), &options));
+            allocations::measure(|| lifecycle(&recipients, &options, &cancel, false));
         #[cfg(not(feature = "diagnostics"))]
-        let sample = lifecycle(&engine, program.program(), &options);
+        let sample = lifecycle(&recipients, &options, &cancel, false);
         if index >= 3 {
             #[cfg(feature = "diagnostics")]
-            assert_eq!(total.net_bytes, 0, "warm runtime lifecycle must balance");
+            assert_eq!(total.net_bytes, 0, "warm recipient lifecycles must balance");
             samples.push(sample);
         }
     }
     for (index, sample) in samples.iter().enumerate() {
-        print_sample(index, sample);
+        print_sample(index, sample, options.installation);
     }
+    Ok(())
 }

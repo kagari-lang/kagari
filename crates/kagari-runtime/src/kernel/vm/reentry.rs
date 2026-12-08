@@ -1,13 +1,16 @@
 //! A synchronous Native callback owns only the suffix it adds to Scratch.
 
+use std::sync::Arc;
+
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 use stacker::remaining_stack;
 
 use kagari_exec::ids::FunctionRef;
 
 use crate::kernel::{
-    code::BodyIndex,
-    heap::{GcSlot, callables::Callable},
+    code::{BodyIndex, NamedEntry},
+    heap::{GcError, GcSlot, callables::Callable},
+    native::binding::NativeFault,
 };
 
 use super::{
@@ -18,6 +21,33 @@ use super::{
 const MAX_REENTRY_DEPTH: u8 = 32;
 
 impl Execution<'_> {
+    /// Reenter through an exported typed handle resolved against this
+    /// activation's image. Publication is adopted at the next outer entry.
+    pub(super) fn reenter_export(
+        &mut self,
+        entry: &NamedEntry,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, NativeFault> {
+        self.check_reentry_failure()?;
+        let slot = self.image.resolve_named(entry).ok_or(Fault::InvalidEntry)?;
+        let result = self.reenter_named(slot, EntryArguments::Ingress(arguments));
+        self.check_reentry_failure()?;
+        result.map_err(|error| {
+            let error = Arc::new(error);
+            if terminal(&error.fault) {
+                self.scratch.reentry_failure = Some(Arc::clone(&error));
+            }
+            NativeFault::Execution(error)
+        })
+    }
+
+    pub(super) fn check_reentry_failure(&self) -> Result<(), NativeFault> {
+        if let Some(error) = &self.scratch.reentry_failure {
+            return Err(NativeFault::Execution(Arc::clone(error)));
+        }
+        Ok(())
+    }
+
     /// # Safety
     /// `receiver` must be a live, function-typed argument rooted below the
     /// nested frame, in this execution's heap and lineage.
@@ -97,6 +127,34 @@ impl Execution<'_> {
             error
         })
     }
+}
+
+fn terminal(mut fault: &Fault) -> bool {
+    loop {
+        fault = match fault {
+            Fault::NativeCallback(error) => &error.fault,
+            Fault::TaskDependency(error) => &error.original.fault,
+            Fault::PairBranch(error) => &error.fault,
+            Fault::DtoMember { cause, .. } => cause,
+            _ => break,
+        };
+    }
+    matches!(
+        fault,
+        Fault::Cancelled
+            | Fault::StackOverflow
+            | Fault::NativeStackOverflow
+            | Fault::AllocationFailure
+            | Fault::ArrayTooLong
+            | Fault::StringTooLong
+            | Fault::StringFormatLimit
+            | Fault::DtoStringLimit
+            | Fault::Heap(
+                GcError::AllocationFailure
+                    | GcError::LimitExceeded
+                    | GcError::NativeFinalizerPanicked
+            )
+    )
 }
 
 struct Reentry<'run, 'vm> {

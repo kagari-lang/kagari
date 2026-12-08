@@ -1,0 +1,198 @@
+use core::default::Default;
+
+use core::option::{Option, None, Some};
+
+fn main() -> i32 {
+    42
+}
+
+mod alias_model {
+    pub struct Cell<T> {
+        pub var value: T
+    }
+    pub type IntCell = Cell<i32>;
+    pub enum Event<T> {
+        Data(T),
+        Empty
+    }
+    pub type CellEvent = Event<IntCell>;
+    // This application is rooted only by its public alias, never a source value.
+    pub struct HostOnly<T> {
+        pub var value: T
+    }
+    pub type UnusedCell = HostOnly<i32>;
+    pub fn answer() -> i32 {
+        42
+    }
+    pub async fn answer_async() -> i32 {
+        42
+    }
+    pub fn make_cell() -> IntCell {
+        IntCell { value: 42 }
+    }
+}
+
+pub mod alias_facade {
+    pub use super::alias_model::{
+        Cell,
+        IntCell as SharedCell,
+        CellEvent as SharedEvent,
+        UnusedCell,
+        answer,
+        answer_async,
+        make_cell
+    };
+}
+
+pub mod host_api {
+    pub use crate::alias_facade as cells;
+}
+
+pub fn answer() -> i32 {
+    -1
+}
+
+pub async fn answer_async() -> i32 {
+    -1
+}
+
+use self::alias_facade::{SharedCell, SharedEvent};
+
+fn alias_roundtrip(value: SharedCell) -> alias_model::Cell<i32> {
+    value
+}
+
+fn target_roundtrip(value: alias_model::Cell<i32>) -> SharedCell {
+    value
+}
+
+pub fn transparent_alias_values() -> i32 {
+    val original = SharedCell { value: 19 };
+    val target: alias_model::Cell<i32> = alias_roundtrip(original);
+    val alias: SharedCell = target_roundtrip(target);
+    alias.value += 1;
+    if original.value != 20 || target.value != 20 {
+        return 0;
+    }
+    target.value += 1;
+    if original.value != 21 || alias.value != 21 {
+        return 0;
+    }
+    val event: alias_model::Event<alias_model::Cell<i32>> = SharedEvent::Data(alias);
+    val closed: SharedEvent = event;
+    match closed {
+        alias_model::Event::Data(payload) => {
+            payload.value += 21;
+            if original.value != 42 || target.value != 42 || alias.value != 42 {
+                return 0;
+            }
+        },
+        alias_model::Event::Empty => {
+            return 0;
+        }
+    };
+    val empty: alias_model::Event<alias_model::Cell<i32>> = SharedEvent::Empty;
+    match empty {
+        alias_model::Event::Data(_) => 0,
+        alias_model::Event::Empty => original.value
+    }
+}
+
+struct FeatureBinding<T> {
+    val value: T,
+    val spare: i32
+}
+
+pub fn declaration_patterns() -> i32 {
+    val (FeatureBinding { value: (values, offset), .. }, _) = (
+        FeatureBinding { value: ([19], 22), spare: 0 }, 0
+    );
+    var (answer, _) = (values[0], 0);
+    val advance = || {
+        answer += 1;
+        answer
+    };
+    advance() + offset
+}
+
+struct FeatureDefault<T> {
+    var value: T,
+    val values: [T]
+}
+
+impl<T: Default> Default for FeatureDefault<T> {
+    fn default() -> Self {
+        FeatureDefault { value: T::default(), values: [T::default(), T::default()] }
+    }
+}
+
+pub fn default_update_values() -> i32 {
+    val zero: i32 = core::default::Default::default();
+    val empty: [FeatureBinding<i32>] = [];
+    val absent: Option<FeatureBinding<i32>> = Default::default();
+    match absent {
+        None => {},
+        Some(_) => {
+            return 0;
+        }
+    };
+    val base = FeatureDefault<i32> { ..Default::default() };
+    val fresh: FeatureDefault<i32> = Default::default();
+    if zero != 0 || base.value != 0 || empty.len() != 0u64 || base.values.len() != 2u64 {
+        return 0;
+    }
+    base.values[0] = 20;
+    val updated = FeatureDefault { value: 20, ..base };
+    updated.value += 2;
+    updated.values[1] = 20;
+    if base.value != 0 || fresh.value != 0 || fresh.values.len() != 2u64 || fresh.values[0] != 0 ||
+        base.values.len() != 2u64 ||
+        base.values[0] != 20 ||
+        updated.values[1] != 20 {
+        return 0;
+    }
+    updated.value + base.values[1]
+}
+
+pub fn fixed_array_construction() -> i32 {
+    var data: [i32] = [20, 22];
+    val alias = data;
+    alias[0] = 19;
+    data = [0];
+    if alias.len() != 2u64 || data.len() != 1u64 {
+        return 0;
+    }
+    alias[0] + alias[1] + 1
+}
+
+trait FeatureRead {
+    fn read(self) -> i32;
+}
+
+impl FeatureRead for i32 {
+    fn read(self) -> i32 {
+        self
+    }
+}
+
+trait FeatureMarker {}
+
+impl FeatureMarker for i32 {}
+
+trait FeatureErase {
+    fn erase<T: FeatureRead>(self, value: T) -> FeatureRead {
+        value
+    }
+
+    fn mark<T: FeatureMarker>(self, value: T) -> FeatureMarker {
+        value
+    }
+}
+
+impl FeatureErase for i32 {}
+
+pub fn bound_interface_values() -> i32 {
+    val eraser = 0;
+    val marker = eraser.mark(0);
+    eraser.erase(42).read()
+}

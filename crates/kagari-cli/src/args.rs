@@ -362,7 +362,7 @@ struct InspectArgs {
     #[arg(long, conflicts_with = "function")]
     list_functions: bool,
 
-    /// Select an exact qualified name or artifact-local slot, such as '@0:3'.
+    /// Select an exact qualified name or artifact-local slot, such as '@3'.
     #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
     function: Option<String>,
 }

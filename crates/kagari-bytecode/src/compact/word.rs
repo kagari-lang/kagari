@@ -12,6 +12,7 @@
 //! | `MoveRef/Scalar`, `MoveToOutRef/Scalar` | dst, src, 0; same bank, outgoing dst is absolute | — |
 //! | `Add/Sub/MulI32`, `Add/SubI64`, `Eq/LtI32`, `LtI64` | scalar dst, lhs, rhs (`ABC`) | — |
 //! | `Add/Sub/MulI32Imm`, `Add/SubI64Imm` | scalar dst, lhs, signed `i8` | — |
+//! | `RemI32Imm` | scalar dst, lhs, 0 | signed `i32` divisor |
 //! | `Jump`, `JumpBack`, `JumpIfTrue/False` | 0 or scalar condition, signed `i16` in B:C (`AsBx`) | — |
 //! | `JumpLong`, `JumpBackLong`, `JumpIfTrueLong/FalseLong` | 0 or scalar condition, 0, 0 | signed `i32` offset |
 //! | `CallDirect` | ref base, scalar base, return register or 0 | `[return kind:8][target index:24]` |
@@ -36,6 +37,11 @@
 //! | `MakeArrayScalar/Ref` | ref dst, element window base in the opcode's bank, 0 | `[0:16][element count:16]` |
 //! | `StringPartsJoin` | ref dst, parts ref, separator ref | — |
 //! | `DisplayString` | ref dst, String source ref, 0 | — |
+//! | `FormatBuiltin` | ref dst, builtin source slot, exact type and Debug flag | — |
+//! | `HashValue` | scalar `i64` dst, exact builtin or member-tuple source, hash mode | — |
+//! | `CallHelper` | ref argument base, scalar argument base, result register | `[result kind:8][exact local helper FunctionRef:24]` |
+//! | `IdentityEq/IdentityNotEq` | scalar bool dst, left ref, right ref | — |
+//! | `StringEq/StringNotEq` | scalar bool dst, left String ref, right String ref | — |
 //! | `StrConcatN` | ref dst, outgoing ref base, ref array temporary | `[0:16][fragment count:16]` |
 //! | `LoadString` | ref dst, `u16` constant index in B:C (`ABx`) | — |
 //! | `LoadStringWide` | ref dst, 0, 0 | `[0:8][constant index:24]` |
@@ -43,7 +49,7 @@
 //! | `ArrayRepeatScalar/Ref` | dst ref, local element src in the opcode's bank, local `u64` count scalar | — |
 //! | `MakeErrResidual`, `ForwardErrOrigin` | ref dst, original ref, replacement ref | `[0:16][owning-module native import:16]` |
 //! | `MakeResultErr` | ref base, scalar base, ref dst | `[variant:16][layout:16]` |
-//! | `MakeInterface` | ref dst, concrete receiver ref, 0 | `[0:16][owning-module vtable:16]` |
+//! | `MakeInterface` | ref dst, concrete receiver, receiver bank (0 ref, 1 scalar) | `[0:16][owning-module vtable:16]` |
 //! | `UpcastInterface` | ref dst, boxed ref src, 0 (exact views from slot types) | — |
 //! | `CallInterface` | interface receiver ref, ref argument base, scalar argument base | `[body call contract:14][result kind:2][result register:16]` |
 //!
@@ -102,6 +108,13 @@
 //! polling. `DisplayString` is only the checked builtin `Display(String)`: it
 //! copies the unchanged UTF-8, preserving the one MiB formatting limit, the
 //! formatting poll for inputs of at least 4096 bytes, and result allocation.
+//! `FormatBuiltin` uses the same result ownership for exact builtin scalars and
+//! Debug(String), requiring the checked Display or Debug declaration.
+//! `HashValue` visits builtin values or combines already-selected member hashes
+//! in source order. A symbolic variant tag may precede those member hashes.
+//! `CallHelper` uses the caller's code lease for a checked module-owned helper.
+//! Identity operations compare admitted object references without reading their fields.
+//! String equality compares UTF-8 bytes, with bounded cancellation polling.
 //! `StrConcatN` fuses dispatch, not the allocation contract: first construct
 //! the exact `[String]` from consecutive staged fragments as `MakeArrayRef` would,
 //! publish it to the array temporary and consume the outgoing window; then join
@@ -117,8 +130,9 @@
 //! expected `Err` variants before copying the original origin onto the replacement
 //! and returning that replacement. Neither opcode is a generic native call.
 //!
-//! `MakeInterface` boxes an exact struct or Host receiver with the selected
-//! local table. `UpcastInterface` selects the destination's exact ancestor view
+//! `MakeInterface` boxes a concrete receiver with the selected local table.
+//! The verifier derives its bank from the applied receiver type and checks the
+//! encoded bank. `UpcastInterface` selects the destination's exact ancestor view
 //! of the same receiver. `CallInterface` consumes the outgoing user-argument
 //! windows; `self` is never staged. Its checked contract identifies the exact
 //! interface view and method slot. Dispatch passes the unboxed receiver to the
@@ -126,6 +140,7 @@
 //!
 //! See [`encode`] for width selection and [`decode_at`] for scanning boundaries.
 
+use crate::compact::program::SlotBank;
 use kagari_types::{range::RangeKind, scalar::BuiltinType};
 use std::fmt;
 use thiserror::Error;
@@ -138,6 +153,8 @@ use self::{
 
 mod display;
 mod form;
+pub mod formatting;
+pub mod hashing;
 pub mod numeric;
 pub mod read;
 
@@ -203,11 +220,15 @@ macro_rules! opcodes {
         }
 
         impl Opcode {
-            fn from_tag(tag: u8) -> Result<Self, DecodeError> {
-                match tag {
-                    $($tag => Ok(Self::$name),)+
-                    _ => Err(DecodeError::UnknownOpcode { tag }),
-                }
+            /// Fetch the typed tag and its framing bit together.
+            #[inline]
+            fn read_tag(tag: u8) -> Result<(Self, bool), DecodeError> {
+                const TAGS: [Option<(Opcode, bool)>; 256] = {
+                    let mut tags = [None; 256];
+                    $(tags[$tag] = Some((Opcode::$name, Form::$form.has_extension()));)+
+                    tags
+                };
+                TAGS[usize::from(tag)].ok_or(DecodeError::UnknownOpcode { tag })
             }
 
             fn form(self) -> Form {
@@ -326,6 +347,14 @@ opcodes! {
     MakeRange            = 0x5f: MakeRange,
     RangeBound           = 0x60: RangeBound,
     UpcastInterface      = 0x61: Ab,
+    FormatBuiltin        = 0x62: Abc,
+    IdentityEq           = 0x63: Abc,
+    IdentityNotEq        = 0x64: Abc,
+    StringEq             = 0x65: Abc,
+    StringNotEq          = 0x66: Abc,
+    HashValue            = 0x67: Abc,
+    CallHelper           = 0x68: Call,
+    RemI32Imm            = 0x69: AluImm32,
 }
 
 impl Opcode {
@@ -447,10 +476,11 @@ pub enum Operands {
         scalar_base: u32,
         result: ResultSlot,
     },
-    /// Exact concrete ref receiver and an owning-module vtable.
+    /// Exact concrete receiver with a checked bank and an owning-module vtable.
     MakeInterface {
         dst: u32,
         receiver: u32,
+        bank: SlotBank,
         table: u32,
     },
     /// Explicit boxed ref receiver; only user arguments use the outgoing banks.

@@ -1,6 +1,6 @@
 //! One observable suite for source, artifacts and the existing JIT/fallback.
 //! No bytecode layouts or arena IDs appear in the fixture expectations.
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 
 use crate::{
     context::{ExecutionContext, JitPolicy},

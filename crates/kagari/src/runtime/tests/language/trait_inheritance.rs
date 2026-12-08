@@ -1,5 +1,5 @@
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::execution::prepare_source_jit;
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, CheckedModule},
+        source::{CheckedModule, LegacyArtifactOptions},
     },
     error::EmbeddingError,
     program::Compilation,
@@ -26,7 +26,7 @@ mod linking;
 fn compile(source: &str) -> Result<BytecodeArtifact, EmbeddingError> {
     standard_engine(Default::default()).compile_to_artifact(
         SourceFile::new("inheritance.kgr", source),
-        ArtifactOptions::default(),
+        LegacyArtifactOptions::default(),
     )
 }
 

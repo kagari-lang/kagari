@@ -131,7 +131,7 @@ fn never_await_preserves_the_producer_trap_across_parking() {
             let Fault::TaskDependency(producer) = &error.fault else {
                 panic!("expected original Task failure, got {error:?}");
             };
-            assert_divide(producer, &site);
+            assert_divide(&producer.original, &site);
             let location = error.location.as_ref().unwrap();
             assert_eq!((location.function.as_ref(), location.pc), (&site.0, site.1));
         } else {

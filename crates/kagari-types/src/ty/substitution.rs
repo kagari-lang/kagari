@@ -79,6 +79,34 @@ impl<'a> TypeSubstitution<'a> {
         GenericBound::normalize(applied, cancel)
     }
 
+    /// Substitute binders in associated-output constraints and resolve references
+    /// to other outputs of the same applied interface. Excessive bounds or
+    /// cancellation return an error before these constraints can be proved.
+    pub fn apply_associated_bounds(
+        &self,
+        bounds: &[NominalTy],
+        interface: &NominalTy,
+        receiver: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<NominalTy>, TypeTransformError> {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if bounds.len() > MAX_TYPE_NODES {
+            return Err(TypeTransformError::LimitExceeded);
+        }
+        bounds
+            .iter()
+            .map(|required| {
+                let ty = self.apply(&Ty::interface(required.clone()), cancel)?;
+                let TyKind::Trait(required) =
+                    resolve_associated_outputs(&ty, interface, receiver, cancel)?.into_kind()
+                else {
+                    return Err(TypeTransformError::InvalidContract);
+                };
+                Ok(required)
+            })
+            .collect()
+    }
+
     pub fn parameter(&self, owner: &BinderOwner, position: usize) -> Option<&'a Ty> {
         self.parameters.get(owner)?.get(&position).copied()
     }

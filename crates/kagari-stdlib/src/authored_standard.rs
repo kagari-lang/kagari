@@ -28,7 +28,7 @@ use std::{
 pub(crate) type Provider<'a> = (&'a NativeModule, &'a str);
 
 pub(crate) static STANDARD: LazyLock<NativeInstallation> =
-    LazyLock::new(|| portable::installation(None, &Default::default()).unwrap());
+    LazyLock::new(|| portable::legacy_installation(None, &Default::default()).unwrap());
 
 pub(crate) fn capture(
     name: &str,
@@ -137,7 +137,8 @@ pub(crate) fn compile_with(
     options: &MirLoweringOptions,
 ) -> VerifiedBytecodeProgram {
     static WITH_OUTPUT: LazyLock<NativeInstallation> = LazyLock::new(|| {
-        portable::installation(Some(io::bindings(|_, _| Ok(()))), &Default::default()).unwrap()
+        portable::legacy_installation(Some(io::bindings(|_, _| Ok(()))), &Default::default())
+            .unwrap()
     });
     let installation = if output { &*WITH_OUTPUT } else { &*STANDARD };
     let cancel = CancellationToken::default();

@@ -1,47 +1,43 @@
-//! Manual construction attribution; frozen workload setup remains the acceptance owner.
-//! Build with --release and run paired baseline/current binaries without concurrent work.
-use kagari::{context::ExecutionContext, engine::KagariEngine};
-use kagari_runtime::Runtime;
+//! Manual setup and actor construction attribution for an installed Compact program.
+//! Run release binaries on a quiet host when collecting timing samples.
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_runtime::compact::{Engine, Program, Runtime};
 use kagari_source::source::SourceFile;
-
+use kagari_stdlib::portable;
 use std::{env, hint::black_box, time::Instant};
 
 const BATCH: usize = 128;
 const SAMPLES: usize = 11;
+const ENTRY: &str = include_str!("../../../benchmarks/lua-comparison/workloads/entry.kgr");
+const CALLS: &str = include_str!("../../../benchmarks/lua-comparison/workloads/calls.kgr");
 
-fn standard_engine() -> KagariEngine {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
-        .unwrap();
-    builder.build().unwrap()
+fn setup<T>(phase: &str, route: &str, create: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let value = black_box(create());
+    println!("{phase},{route},first,1,0,{}", start.elapsed().as_nanos());
+    value
 }
 
-fn measure_compiled<T>(name: &str, mut create: impl FnMut(&KagariEngine) -> T) {
-    let engine = standard_engine();
-    let source = include_str!("../../../benchmarks/lua-comparison/workloads/calls.kgr")
-        .replace("__N__", "10000");
-    let prepared = engine
-        .compile_to_program(
-            SourceFile::new("benchmark_calls.kgr", source),
-            Default::default(),
-        )
-        .unwrap();
-
-    let start = Instant::now();
-    let runtime = black_box(create(&engine));
-    let elapsed = start.elapsed().as_nanos();
-    println!("initialization,{name},cold,1,0,{elapsed}");
-    // Keep the verified product and runtime alive through the measured interval.
-    drop(black_box(prepared));
-    drop(runtime);
+fn load(engine: &Engine, route: &str, bytes: &[u8], cancel: &CancellationToken) -> Program {
+    let verified = setup("artifact_decode_verify", route, || {
+        CompactArtifact::from_bytes(bytes, cancel)
+            .unwrap()
+            .into_parts()
+            .0
+    });
+    setup("program_link", route, || {
+        engine.link(verified, cancel).unwrap()
+    })
 }
 
-fn measure<T>(name: &str, mut create: impl FnMut() -> T) {
-    let start = Instant::now();
-    let first = black_box(create());
-    let elapsed = start.elapsed();
-    println!("initialization,{name},cold,1,0,{}", elapsed.as_nanos());
+fn measure(route: &str, create: &dyn Fn() -> Runtime, expected: i32, cancel: &CancellationToken) {
+    let mut first = setup("actor_init", route, create);
+    assert_eq!(
+        first.run_entry(cancel).unwrap().scalar::<i32>(),
+        Some(expected)
+    );
     drop(first);
     for _ in 0..3 {
         drop(black_box(create()));
@@ -50,12 +46,11 @@ fn measure<T>(name: &str, mut create: impl FnMut() -> T) {
         let mut elapsed = 0;
         for _ in 0..BATCH {
             let start = Instant::now();
-            let runtime = black_box(create());
+            let actor = black_box(create());
             elapsed += start.elapsed().as_nanos();
-            // Destruction stays outside each timed construction.
-            drop(runtime);
+            drop(actor);
         }
-        println!("initialization,{name},warm,{BATCH},{sample},{elapsed}");
+        println!("actor_init,{route},warm,{BATCH},{sample},{elapsed}");
     }
 }
 
@@ -69,35 +64,45 @@ fn main() {
             _ => panic!("expected unique --reverse or --compiled"),
         }
     }
+    let (workload, text, expected) = if compiled {
+        let expected = (0..10000_i32).map(|i| ((i % 97) * 17 + 13) % 65521).sum();
+        ("calls", CALLS.replace("__N__", "10000"), expected)
+    } else {
+        ("entry", ENTRY.to_owned(), 42)
+    };
+    let cancel = CancellationToken::default();
     println!("phase,route,state,batch,sample,ns");
-    if compiled {
-        let mut routes = ["compiled_bare", "compiled_sdk"];
-        if reverse {
-            routes.reverse();
-        }
-        let context = ExecutionContext::default();
-        for route in routes {
-            match route {
-                "compiled_bare" => measure_compiled(route, |_| Runtime::default()),
-                "compiled_sdk" => measure_compiled(route, |engine| engine.runtime(context.clone())),
-                _ => unreachable!("fixed construction routes"),
-            }
-        }
-        return;
-    }
-    let engine = standard_engine();
-    let installation = engine.native_installation();
-    let context = ExecutionContext::default();
-    let mut routes = ["bare", "installed", "sdk"];
+    let source = setup("source_session", workload, || {
+        SourceSession::standard(None, &cancel).unwrap()
+    });
+    let engine = setup("provider_install", workload, || {
+        portable::installation(None, &cancel).unwrap().into_engine()
+    });
+    let file = SourceFile::new(format!("benchmark_{workload}.kgr"), text);
+    let checked = setup("source_check", workload, || {
+        source.compile_source(file).unwrap()
+    });
+    let bytes = setup("artifact_export", workload, || {
+        export(&checked, Default::default())
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap()
+    });
+    let dedicated = load(&engine, "linked_dedicated", &bytes, &cancel);
+    let shared_program = load(&engine, "shared_actor", &bytes, &cancel);
+    let shared = setup("publication_init", "shared_actor", || {
+        shared_program.into_shared()
+    });
+    let mut routes: [(&str, &dyn Fn() -> Runtime); 2] = [
+        ("linked_dedicated", &|| {
+            dedicated.runtime(Default::default())
+        }),
+        ("shared_actor", &|| shared.runtime(Default::default())),
+    ];
     if reverse {
         routes.reverse();
     }
-    for route in routes {
-        match route {
-            "bare" => measure(route, Runtime::default),
-            "installed" => measure(route, || installation.runtime(Default::default())),
-            "sdk" => measure(route, || engine.runtime(context.clone())),
-            _ => unreachable!("fixed construction routes"),
-        }
+    for (route, create) in routes {
+        measure(route, create, expected, &cancel);
     }
 }

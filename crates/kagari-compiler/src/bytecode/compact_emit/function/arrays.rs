@@ -5,7 +5,7 @@ use crate::bytecode::compact_emit::{
 use kagari_base::span::Span;
 use kagari_bytecode::compact::{
     program::{SlotBank, SlotType},
-    word::{Opcode, Operands},
+    word::{Opcode, Operands, formatting::BuiltinFormat},
 };
 use kagari_mir::instruction::MirValue;
 use kagari_types::{
@@ -95,31 +95,39 @@ impl Lowering<'_, '_> {
         )
     }
 
-    pub(super) fn display_string(
+    pub(super) fn format_builtin(
         &mut self,
         dst: Option<MirValue>,
         args: &[MirValue],
+        debug: bool,
         span: Span,
     ) -> Result<(), EmitError> {
         let (Some(dst), [source]) = (dst, args) else {
-            return Err(self.unsupported(span, "String Display arity"));
+            return Err(self.unsupported(span, "builtin formatting arity"));
         };
         let [dst, source] = [dst, *source].map(|value| self.slots.value(value));
-        let string = Ty::builtin(BuiltinType::String);
-        if ![dst, source]
-            .into_iter()
-            .all(|slot| self.slots.ty(slot) == &SlotType::Value(string.clone()))
-        {
-            return Err(self.unsupported(span, "only builtin Display(String) is supported"));
+        let unsupported = || self.unsupported(span, "builtin formatting slot types");
+        if self.slots.ty(dst) != &SlotType::Value(Ty::builtin(BuiltinType::String)) {
+            return Err(unsupported());
         }
-        self.asm.op(
-            Opcode::DisplayString,
-            Operands::Ab {
-                a: dst.index,
-                b: source.index,
-            },
-            span,
-        )
+        let SlotType::Value(ty) = self.slots.ty(source) else {
+            return Err(unsupported());
+        };
+        let TyKind::Builtin(ty) = *ty.kind() else {
+            return Err(unsupported());
+        };
+        let a = dst.index;
+        let b = source.index;
+        if ty == BuiltinType::String && !debug {
+            return self
+                .asm
+                .op(Opcode::DisplayString, Operands::Ab { a, b }, span);
+        }
+        let c = BuiltinFormat { ty, debug }
+            .encode()
+            .ok_or_else(unsupported)?;
+        self.asm
+            .op(Opcode::FormatBuiltin, Operands::Abc { a, b, c }, span)
     }
 
     pub(super) fn str_concat(

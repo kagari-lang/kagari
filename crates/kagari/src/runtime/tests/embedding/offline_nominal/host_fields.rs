@@ -3,7 +3,7 @@ use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::source_bindings::{NativeBindings, NativeTarget},
     error::EmbeddingError,
-    program::{Program, native::NativeCompiler},
+    program::{Program, native::legacy::NativeCompiler},
     runtime::tests::embedding::providers::{
         bind_host, check, declaration, host_type, provider_engine,
     },

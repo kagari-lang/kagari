@@ -61,3 +61,19 @@ fn repeat_words(length: u64, index: u64) {
     val words = ["κ🦀"; length];
     words[index] = "changed";
 }
+
+fn scalar_pair(first: i32, second: i32) -> i32 {
+    first * 10 + second
+}
+
+fn scalar_snapshot(start: i32) -> i32 {
+    var current = start;
+    val recorded = scalar_pair(
+        current,
+        {
+            current += 1;
+            current
+        }
+    );
+    recorded + current
+}

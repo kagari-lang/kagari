@@ -171,7 +171,7 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
         disk_checked.module_identity().package(),
         &disk_inputs.root().family.package_id()
     );
-    let initial = PackageBuildSet::capture(&engine, &project, &cancel).unwrap();
+    let initial = PackageBuildSet::capture(engine.source_session(), &project, &cancel).unwrap();
     let original = engine.compile_package(inputs, &cancel).unwrap();
     let fingerprint = engine.package_fingerprint(inputs, &cancel).unwrap();
     assert_eq!(original.package_fingerprint(), Some(fingerprint.as_str()));
@@ -209,7 +209,8 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
 
     let changed_project =
         ProjectInputs::load(&sources(files(43)), "app", &Default::default(), &cancel).unwrap();
-    let next = PackageBuildSet::capture(&engine, &changed_project, &cancel).unwrap();
+    let next =
+        PackageBuildSet::capture(engine.source_session(), &changed_project, &cancel).unwrap();
     let changes = next.changes_since(&initial);
     assert!(changes.removed.is_empty());
     assert_eq!(changes.rebuild, [inputs.root().family.clone()].into());
@@ -235,7 +236,8 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     let constant_input = sources(constant_files);
     let constant_project =
         ProjectInputs::load(&constant_input, "app", &Default::default(), &cancel).unwrap();
-    let constant_set = PackageBuildSet::capture(&engine, &constant_project, &cancel).unwrap();
+    let constant_set =
+        PackageBuildSet::capture(engine.source_session(), &constant_project, &cancel).unwrap();
     assert_eq!(
         constant_set.changes_since(&next).rebuild,
         [inputs.root().family.clone()].into()
@@ -334,7 +336,8 @@ fn captured_packages_share_the_sdk_pipeline_and_select_current_calls() {
     let generic_input = sources(generic_files);
     let generic_project =
         ProjectInputs::load(&generic_input, "app", &Default::default(), &cancel).unwrap();
-    let generic_set = PackageBuildSet::capture(&engine, &generic_project, &cancel).unwrap();
+    let generic_set =
+        PackageBuildSet::capture(engine.source_session(), &generic_project, &cancel).unwrap();
     let generic_changes = generic_set.changes_since(&next);
     assert_eq!(
         generic_changes.rebuild,
@@ -549,7 +552,7 @@ fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
             &cancel,
         )
         .unwrap();
-        PackageBuildSet::capture(&engine, &project, &cancel).unwrap()
+        PackageBuildSet::capture(engine.source_session(), &project, &cancel).unwrap()
     };
     let initial = capture(files(42));
     let same = capture(files(42));
@@ -615,7 +618,7 @@ fn selected_root_changes_follow_transitive_inputs_and_provider_contracts() {
     let project =
         ProjectInputs::load(&sources(files(42)), "app", &Default::default(), &cancel).unwrap();
     assert!(matches!(
-        PackageBuildSet::capture(&engine, &project, &cancelled),
+        PackageBuildSet::capture(engine.source_session(), &project, &cancelled),
         Err(EmbeddingError::Cancelled)
     ));
 }

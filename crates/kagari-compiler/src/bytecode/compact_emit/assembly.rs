@@ -142,6 +142,10 @@ impl<'a> Assembly<'a> {
         self.labels[label.0] = Some(self.points.len());
     }
 
+    pub(super) fn is_bound(&self, label: Label) -> bool {
+        self.labels[label.0].is_some()
+    }
+
     pub(super) fn op(
         &mut self,
         opcode: Opcode,

@@ -22,8 +22,8 @@ use kagari_exec::{
     exec_types::{
         InterfaceTableApplication, PublicItem,
         named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+        trait_contract,
     },
-    ids::FunctionRef,
 };
 use kagari_types::{
     callable::Signature,
@@ -36,7 +36,8 @@ use kagari_types::{
 use crate::kernel::native::binding::NativeLinkFault;
 
 use super::{
-    LinkError, SlotPlan, StagedProgram, native::NativeAdmission, poll, reload::ReloadPlan,
+    ClosureTarget, LinkError, SlotPlan, StagedProgram, native::NativeAdmission, poll,
+    reload::ReloadPlan,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -45,12 +46,20 @@ pub(in crate::kernel) struct InterfaceCall {
     slot: u32,
 }
 
+/// An existing linked interface call selected from declared public metadata.
+pub(in crate::kernel) struct ReflectedInterfaceCall {
+    pub(in crate::kernel) lineage: u64,
+    pub(in crate::kernel) receiver: Ty,
+    pub(in crate::kernel) source: ViewId,
+    pub(in crate::kernel) call: InterfaceCall,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::kernel) struct ViewId(u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::kernel) enum InterfaceTarget {
-    Script(FunctionRef),
+    Script(ClosureTarget),
     Native(u32),
 }
 
@@ -68,7 +77,7 @@ struct PendingApplication {
 
 #[derive(Clone, Copy)]
 enum PendingTarget {
-    Script(FunctionRef),
+    Script(ClosureTarget),
     Native(u16),
 }
 
@@ -213,6 +222,90 @@ impl DefinitionReferences for InterfaceSlots {
     }
 }
 
+impl StagedProgram {
+    pub(in crate::kernel) fn reflected_interface(&self, ty: &Ty) -> bool {
+        let TyKind::Trait(interface) = ty.kind() else {
+            return false;
+        };
+        self.public_trait(&interface.declaration).is_some()
+            && self.reload.interface_slots.views.contains_key(interface)
+    }
+
+    pub(in crate::kernel) fn reflected_interface_method(
+        &self,
+        receiver: &Ty,
+        name: &str,
+    ) -> Option<(ReflectedInterfaceCall, &Signature)> {
+        let TyKind::Trait(interface) = receiver.kind() else {
+            return None;
+        };
+        self.public_trait(&interface.declaration)?;
+        let slots = &self.reload.interface_slots;
+        let source = slots.views.get(interface)?.id;
+        let cancel = CancellationToken::default();
+        let self_type = Ty::self_type(interface.declaration.clone());
+        let targets = interface_upcast_targets(interface, &self_type, &cancel, &|id| {
+            let contract = self.reload.facts.module_contract(id.module())?;
+            trait_contract(
+                id.module(),
+                &contract.public_items,
+                &contract.trait_contracts,
+                id,
+            )
+            .map(TraitDef::ancestry)
+        })
+        .ok()?;
+        let mut selected = None;
+        for target in targets {
+            let Some(trait_def) = self.public_trait(&target.declaration) else {
+                continue;
+            };
+            let Some((slot, method)) = trait_def
+                .methods
+                .iter()
+                .enumerate()
+                .find(|(_, method)| method.signature.name == name)
+            else {
+                continue;
+            };
+            if selected.is_some()
+                || !method.signature.generic_params.is_empty()
+                || !method.signature.params.first().is_some_and(|param| {
+                    param.name == "self" && param.ty == Ty::self_type(target.declaration.clone())
+                })
+            {
+                return None;
+            }
+            let slot = u32::try_from(slot).ok()?;
+            let view = slots.views.get(&target)?;
+            let signature = view.methods.get(&slot)?;
+            selected = Some((
+                ReflectedInterfaceCall {
+                    lineage: self.image.code.lineage_id(),
+                    receiver: receiver.clone(),
+                    source,
+                    call: InterfaceCall {
+                        view: view.id,
+                        slot,
+                    },
+                },
+                signature,
+            ));
+        }
+        selected
+    }
+
+    fn public_trait(&self, declaration: &DefinitionId) -> Option<&TraitDef> {
+        let contract = self.reload.facts.module_contract(declaration.module())?;
+        trait_contract(
+            declaration.module(),
+            &contract.public_items,
+            &[],
+            declaration,
+        )
+    }
+}
+
 pub(super) struct InterfaceLink<'a> {
     slots: InterfaceSlots,
     pending: Box<[PendingApplication]>,
@@ -281,7 +374,18 @@ impl<'a> InterfaceLink<'a> {
                 let receiver = receivers.len() as u32;
                 let application = Application {
                     view: slots.view(view)?.id,
-                    receiver: *receivers.entry(&abi.receiver).or_insert(receiver),
+                    // Intrinsic Hash views have no ancestors. Keep each module's
+                    // exact generated helper even when another module boxes this type.
+                    receiver: *receivers
+                        .entry((
+                            &abi.receiver,
+                            table
+                                .application
+                                .key
+                                .is_bridge()
+                                .then_some(&module.identity),
+                        ))
+                        .or_insert(receiver),
                     targets: table
                         .targets
                         .iter()
@@ -291,10 +395,7 @@ impl<'a> InterfaceLink<'a> {
                             let (signature, target) = match *target {
                                 CompactTarget::Function(wire) => (
                                     &bodies[wire.index()].signature,
-                                    PendingTarget::Script(
-                                        functions.wire_to_stable[wire.index()]
-                                            .expect("verified named method target"),
-                                    ),
+                                    PendingTarget::Script(functions.target(wire)),
                                 ),
                                 CompactTarget::Native(index) => (
                                     &module.native_imports[index as usize].signature,

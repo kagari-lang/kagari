@@ -39,7 +39,8 @@ pub fn kagari_type(input: TokenStream) -> TokenStream {
 
 /// Derive ordinary named-struct or unit/tuple-enum schema and owned conversion.
 /// Fields remain independent Rust values; no methods, traits or GC-to-Rust loans
-/// are exposed. `#[kagari(name = "ShortName")]` overrides the short script name.
+/// are exposed. Install the derived graph with `HostPackage::bind_derived_dto`.
+/// `#[kagari(name = "ShortName")]` overrides the short script name.
 #[proc_macro_derive(KagariValue, attributes(kagari))]
 pub fn kagari_value(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -48,7 +49,7 @@ pub fn kagari_value(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive a finite static schema for the explicit optional `Serde<T>` adapter.
+/// Derive a finite static schema for the optional `SerdeDto<S, T>` adapter.
 /// Supported Serde names and unconditional skip/default agree with serialization;
 /// changing/tagged/borrowed/custom representations require a manual converter.
 #[proc_macro_derive(KagariSchema, attributes(kagari, serde))]

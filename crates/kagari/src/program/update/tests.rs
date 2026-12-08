@@ -1,7 +1,9 @@
 use crate::{
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, CheckedModule, PreparationOptions, analysis::SourceAnalysis},
+        source::{
+            CheckedModule, LegacyArtifactOptions, PreparationOptions, analysis::SourceAnalysis,
+        },
     },
     error::EmbeddingError,
     program::{Compilation, update::SourceEditTarget},
@@ -464,7 +466,7 @@ fn artifact_source_is_opt_in_and_low_level_or_artifact_reload_never_reuses_old_c
     let artifact = engine
         .emit_artifact(
             &checked,
-            ArtifactOptions {
+            LegacyArtifactOptions {
                 retain_source: true,
                 ..Default::default()
             },

@@ -15,6 +15,7 @@ type BranchPlan = (Vec<Option<Tail>>, Vec<bool>);
 pub(super) fn select(
     function: &MirFunction,
     uses: &[u8],
+    literals: &[Option<(BuiltinType, i64)>],
     cancel: &CancellationToken,
 ) -> Result<BranchPlan, EmitError> {
     let mut predecessors = vec![0u8; function.blocks.len()];
@@ -37,10 +38,13 @@ pub(super) fn select(
         if skipped[index] {
             continue;
         }
-        if let Some((tail, transfer)) = loops::select(function, uses, &predecessors, index, cancel)?
+        if let Some((tail, transfer)) =
+            loops::select(function, uses, literals, &predecessors, index, cancel)?
         {
             tails[index] = Some(tail);
-            skipped[transfer.index()] = true;
+            if let Some(transfer) = transfer {
+                skipped[transfer.index()] = true;
+            }
             continue;
         }
         if let Some(first) = literal_test(function, uses, index, block) {

@@ -1,28 +1,22 @@
-use super::{bytecode, checked, insert};
+use super::{checked, insert, stripped};
 use crate::source::program::lower_program_with_demands;
 use crate::tests::common::compilation;
-use kagari_base::identity::definition::DefinitionId;
-use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::{
-    program::{ModuleRef, verify_program},
-    verifier::BytecodeVerificationError,
+    compact::verify::{VerifiedCompactProgram, VerifyError},
+    program::ModuleRef,
 };
-use kagari_exec::exec_types::PublicItem;
+use kagari_exec::exec_types::named::correspondence::validate_inventory;
 use kagari_source::source_database::SourceDatabase;
+
+const TYPES: &str = "pub trait Tag {} pub struct Token {}";
+const PROVIDER: &str = "use pkg::types::{Tag, Token}; impl Tag for Token {}";
 
 #[test]
 fn linked_proofs_use_each_modules_dependency_visibility() {
     let mut sources = SourceDatabase::default();
-    insert(
-        &mut sources,
-        "types",
-        "pub trait Tag {} pub struct Token {}",
-    );
-    insert(
-        &mut sources,
-        "provider",
-        "use pkg::types::{Tag, Token}; impl Tag for Token {}",
-    );
+    insert(&mut sources, "types", TYPES);
+    insert(&mut sources, "provider", PROVIDER);
     insert(
         &mut sources,
         "consumer",
@@ -39,7 +33,8 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
         None,
     )
     .unwrap();
-    let mut program = bytecode(&mir);
+    let cancel = Default::default();
+    let mut program = stripped(&mir, &cancel).program().clone();
     let consumer = program
         .modules
         .iter()
@@ -75,7 +70,7 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
                 }
         });
     }
-    verify_program(&program, &Default::default()).unwrap();
+    VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
 
     // The root can still see the provider, but that must not satisfy the
     // consumer's associated-output bound after its own dependency is removed.
@@ -83,11 +78,13 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     hidden.modules[consumer]
         .dependencies
         .retain(|module| module.index() != provider);
-    let result = verify_program(&hidden, &Default::default());
+    let result = VerifiedCompactProgram::new(hidden, &cancel);
     assert!(
         matches!(
             result,
-            Err(BytecodeVerificationError::InvalidHostInterface(_))
+            Err(VerifyError::InvalidProduct(
+                "associated implementation output bounds"
+            ))
         ),
         "{result:?}"
     );
@@ -95,47 +92,81 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
     // Add an independently named, otherwise equivalent implementation in a root
     // sibling. Although the consumer cannot see it, the root must reject two
     // competing authored headers even before any method requires their proof.
-    let mut competing = program.modules[provider].clone();
-    competing.identity = ModuleIdentity::new("pkg", ["competing"]).unwrap();
-    let owner = DefinitionId::root(competing.identity.clone()).unwrap();
-    for item in &mut competing.public_items {
-        let PublicItem::InterfaceTable(table) = item else {
-            continue;
-        };
-        let original = table.key.authored().unwrap().clone();
-        let declaration = owner.child(DefinitionKind::Impl, "", 0).unwrap();
-        table.key = declaration.clone().into();
-        for record in &mut competing.named_declarations {
-            if record.declaration == original {
-                record.declaration = declaration.clone();
-            }
-        }
-        let mut source = program
+    let mut sibling = SourceDatabase::default();
+    insert(&mut sibling, "types", TYPES);
+    let sibling_root = insert(&mut sibling, "competing", PROVIDER);
+    let mir = lower_program_with_demands(
+        &compilation(&checked(&sibling, sibling_root)),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let verified = stripped(&mir, &cancel);
+    let sibling = verified.program();
+    let mut competing = sibling.modules[sibling.root.index()].clone();
+    assert!(competing.vtables.is_empty(), "proof-only implementation");
+    competing.dependencies = competing
+        .dependencies
+        .iter()
+        .map(|reference| {
+            let module = &sibling.modules[reference.index()];
+            let index = program
+                .modules
+                .iter()
+                .position(|entry| entry.identity == module.identity)
+                .unwrap();
+            ModuleRef::new(index)
+        })
+        .collect();
+    let id = &competing.identity;
+    if let Some(namespace) = sibling.exports.namespaces.get(id) {
+        program
+            .exports
+            .namespaces
+            .insert(id.clone(), namespace.clone());
+    }
+    program.update_evidence.sources.extend(
+        sibling
             .update_evidence
             .sources
             .iter()
-            .find(|source| source.declaration == original)
-            .unwrap()
-            .clone();
-        source.declaration = declaration.clone();
-        program.update_evidence.sources.push(source);
-
-        for linked in &mut competing.interface_tables {
-            if linked.key.authored() == Some(&original) {
-                linked.key = declaration.clone().into();
-            }
-        }
+            .filter(|source| source.declaration.module() == id)
+            .cloned(),
+    );
+    let reference = sibling.source_manifest.as_ref().unwrap();
+    let manifest = program.source_manifest.as_mut().unwrap();
+    for anchor in reference
+        .declarations
+        .iter()
+        .filter(|anchor| anchor.declaration.module() == id)
+    {
+        let mut authored = anchor.clone();
+        authored.document = u32::try_from(manifest.documents.len()).unwrap();
+        manifest
+            .documents
+            .push(reference.documents[anchor.document as usize].clone());
+        manifest.declarations.push(authored);
     }
     let competing_slot = ModuleRef::new(program.modules.len());
     program.modules[program.root.index()]
         .dependencies
         .push(competing_slot);
     program.modules.push(competing);
-    // This source-free sibling has no authored document anchor.
-    program.update_evidence.source_manifest = None;
-    crate::tests::common::project_bytecode(&mut program);
-    assert!(matches!(
-        verify_program(&program, &Default::default()),
-        Err(BytecodeVerificationError::InvalidPublicAbi)
-    ));
+    program.update_evidence.source_manifest = program.source_manifest.clone();
+    let declarations = program
+        .modules
+        .iter()
+        .flat_map(|module| &module.contract.named_declarations);
+    assert_eq!(
+        validate_inventory(declarations, &cancel),
+        Err(DefinitionReferenceError::InvalidContract)
+    );
+    let result = VerifiedCompactProgram::new(program, &cancel);
+    assert!(
+        matches!(
+            result,
+            Err(VerifyError::InvalidProduct("definition references"))
+        ),
+        "{result:?}"
+    );
 }

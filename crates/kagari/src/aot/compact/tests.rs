@@ -1,7 +1,14 @@
-#[cfg(feature = "aot-build")]
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
 mod deployment;
 
-use super::CompactAotBundle;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+use super::AotBundle;
+use super::verify_deployment;
 use crate::aot::BUILD_CONTRACT;
 use bincode::{DefaultOptions, Options};
 use blake3::hash;
@@ -38,8 +45,18 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
-
 #[cfg(feature = "aot-build")]
+use {
+    crate::{aot::AotError, program::aot::AotBuild},
+    kagari_codegen::{BackendConfiguration, object::NativeObjectProduct},
+};
+
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
 const ROOT: &str = include_str!("../../../tests/fixtures/aot/root.kgr");
 const OVERFLOW: &str = include_str!("../../../tests/fixtures/aot/root-overflow.kgr");
 const MATH: &str = include_str!("../../../tests/fixtures/aot/math.kgr");
@@ -113,6 +130,29 @@ fn encode_artifact(draft: CompactProgram, cancel: &CancellationToken) -> Vec<u8>
     artifact.to_bytes(cancel).unwrap()
 }
 
+fn overflow_manifest(owner: usize, main: FunctionRef, bytecode: &[u8]) -> NativeBundleManifest {
+    NativeBundleManifest {
+        magic: *b"KGAO",
+        format: 1,
+        build_contract: BUILD_CONTRACT.into(),
+        runtime_abi: KAGARI_RUNTIME_ABI_VERSION.into(),
+        helper_abi: KAGARI_RUNTIME_HELPER_ABI_VERSION.into(),
+        backend: "cranelift".into(),
+        target: TARGET.into(),
+        pointer_width: 64,
+        cpu_features: vec!["sse2".into()],
+        backend_options: vec![("fixture".into(), "baseline".into())],
+        bytecode_digest: *hash(bytecode).as_bytes(),
+        image_digest: *hash(NOT_DLL).as_bytes(),
+        export: None,
+        module: owner as u32,
+        function: main.index() as u32,
+        symbol: bundle::symbol(main),
+        safepoints: vec![0, 4, 5],
+        overflow_points: vec![4],
+    }
+}
+
 #[test]
 fn compact_bundle_checks_contract_digests_main_and_word_pcs_before_dll_open() {
     let cancel = CancellationToken::default();
@@ -141,34 +181,13 @@ fn compact_bundle_checks_contract_digests_main_and_word_pcs_before_dll_open() {
     widen_first_load(&mut draft, main);
     widen_first_load(&mut draft, answer);
     let bytecode = encode_artifact(draft.clone(), &cancel);
-    let manifest = NativeBundleManifest {
-        magic: *b"KGAO",
-        format: 1,
-        build_contract: BUILD_CONTRACT.into(),
-        runtime_abi: KAGARI_RUNTIME_ABI_VERSION.into(),
-        helper_abi: KAGARI_RUNTIME_HELPER_ABI_VERSION.into(),
-        backend: "cranelift".into(),
-        target: TARGET.into(),
-        pointer_width: 64,
-        cpu_features: vec!["sse2".into()],
-        backend_options: vec![("fixture".into(), "baseline".into())],
-        bytecode_digest: *hash(&bytecode).as_bytes(),
-        image_digest: *hash(NOT_DLL).as_bytes(),
-        export: None,
-        module: owner as u32,
-        function: main.index() as u32,
-        symbol: bundle::symbol(main),
-        safepoints: vec![0, 4, 5],
-        overflow_points: vec![4],
-    };
+    let manifest = overflow_manifest(owner, main, &bytecode);
     let dir = Directory::new();
     fs::write(dir.0.join(BYTECODE_FILE), &bytecode).unwrap();
     fs::write(dir.0.join(IMAGE_FILE), NOT_DLL).unwrap();
     let manifest_path = dir.0.join(MANIFEST_FILE);
     let load = |expected: &str| {
-        // SAFETY: only the test writes this absolute directory and the image is
-        // deliberately non-executable. Each attempt is synchronous.
-        let error = unsafe { CompactAotBundle::load(&dir.0, &cancel) }.unwrap_err();
+        let error = verify_deployment(&dir.0, &cancel).unwrap_err();
         assert!(
             error.0.contains(expected),
             "expected {expected:?}, got {error}"
@@ -176,7 +195,16 @@ fn compact_bundle_checks_contract_digests_main_and_word_pcs_before_dll_open() {
     };
     let original = bundle::encode_manifest(&manifest, BUILD_CONTRACT).unwrap();
     fs::write(&manifest_path, &original).unwrap();
-    load("open Compact DLL");
+    let (_, verified, descriptor) = verify_deployment(&dir.0, &cancel).unwrap();
+    assert!(verified.source_package().is_none());
+    assert_eq!(descriptor.function, main);
+    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    {
+        // SAFETY: this isolated test directory contains only fixed, immutable
+        // fixture data. The file is deliberately not a native image.
+        let error = unsafe { AotBundle::load(&dir.0, &cancel) }.unwrap_err();
+        assert!(error.0.contains("open Compact DLL"), "{error}");
+    }
     let mut trailing = original.clone();
     trailing.push(0);
     fs::write(&manifest_path, trailing).unwrap();
@@ -268,4 +296,100 @@ fn compact_bundle_checks_contract_digests_main_and_word_pcs_before_dll_open() {
     fs::write(&manifest_path, original).unwrap();
     fs::write(dir.0.join(BYTECODE_FILE), other_generation).unwrap();
     load("bytecode digest mismatch");
+}
+
+#[cfg(feature = "aot-build")]
+#[test]
+fn compact_publication_retires_failed_staging_and_keeps_the_first_bundle() {
+    let cancel = CancellationToken::default();
+    let mut draft = emit(OVERFLOW, &cancel);
+    let entry = draft.exports.entry.as_ref().unwrap();
+    let main = FunctionRef::new(
+        draft
+            .functions
+            .iter()
+            .position(|function| function.identity.named_declaration() == Some(entry))
+            .unwrap(),
+    );
+    let owner = draft.root.index();
+    widen_first_load(&mut draft, main);
+    let bytecode = encode_artifact(draft, &cancel);
+    let decoded = || CompactArtifact::from_bytes(&bytecode, &cancel).unwrap();
+    let manifest = overflow_manifest(owner, main, &bytecode);
+    let descriptor = bundle::verify_entry(&manifest, decoded().program(), &cancel).unwrap();
+    let configuration = BackendConfiguration {
+        backend: descriptor.code.backend.clone(),
+        target: descriptor.code.target.clone(),
+        options: manifest.backend_options,
+    };
+    let object = b"Non-executable object stand-in for the publication boundary.";
+    let prepare = |configuration, artifact| {
+        AotBuild::from_object(
+            decoded(),
+            configuration,
+            NativeObjectProduct {
+                bytes: object.to_vec(),
+                artifact,
+            },
+            &cancel,
+        )
+    };
+    let prepare_bundle = || prepare(configuration.clone(), descriptor.clone()).unwrap();
+    let mut host_configuration = configuration.clone();
+    host_configuration.target.features.push("avx512f".into());
+    let mut host_descriptor = descriptor.clone();
+    host_descriptor.code.target = host_configuration.target.clone();
+    let error = prepare(host_configuration, host_descriptor).unwrap_err();
+    assert!(
+        error.0.contains("unsupported native backend/target/CPU"),
+        "{error}"
+    );
+
+    let dir = Directory::new();
+    let failed = dir.0.join("failed");
+    let error = prepare_bundle()
+        .publish(&failed, &cancel, |_, image, _| {
+            fs::write(image, b"partial")?;
+            Err(AotError("fixture linker failure".into()))
+        })
+        .unwrap_err();
+    assert_eq!(error.0, "fixture linker failure");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+
+    let runtime_cancel = CancellationToken::default();
+    let error = prepare_bundle()
+        .publish(&failed, &runtime_cancel, |_, image, _| {
+            fs::write(image, NOT_DLL)?;
+            runtime_cancel.cancel();
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.0, "cancelled");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+
+    let path = dir.0.join("bundle");
+    prepare_bundle()
+        .publish(&path, &cancel, |written, image, symbol| {
+            assert_eq!(fs::read(written)?, object);
+            assert_eq!(symbol, bundle::symbol(main));
+            fs::write(image, NOT_DLL)?;
+            Ok(())
+        })
+        .unwrap();
+    let (_, artifact, published) = verify_deployment(&path, &cancel).unwrap();
+    assert!(artifact.source_package().is_none());
+    assert_eq!(published, descriptor);
+    let members =
+        [BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE].map(|name| fs::read(path.join(name)).unwrap());
+    assert!(!path.join("program.obj").exists());
+    let error = prepare_bundle()
+        .publish(&path, &cancel, |_, _, _| {
+            panic!("must never invoke linker for an existing destination")
+        })
+        .unwrap_err();
+    assert!(error.0.contains("destination already exists"), "{error}");
+    assert_eq!(
+        [BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE].map(|name| fs::read(path.join(name)).unwrap()),
+        members
+    );
 }

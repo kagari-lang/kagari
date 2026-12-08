@@ -18,10 +18,7 @@ use crate::{
     },
     execution_metadata::{identity::MetadataIds, managed::applications::ApplicationObject},
     frame::ExecutionStack,
-    host::{
-        FrameHostBorrowToken, HostBorrowKind, HostBorrowTable, HostRegistry, HostRootHandle,
-        installation::PreparedHostTypes,
-    },
+    host::{FrameHostBorrowToken, HostBorrowKind, HostBorrowTable, HostRegistry, HostRootHandle},
     host_scope::HostResourceScope,
     metadata::{TypeId, TypeRegistry},
     module::{
@@ -30,10 +27,9 @@ use crate::{
         managed::source::RevisionSource, staging::StagedProgram,
     },
     native::{
-        bundled::installation::builtin as builtin_installation, completion::CompletionRegistry,
-        conversion::arguments::ArgumentValues, function_handle::cache::FunctionCache,
-        interfaces::binding::InterfaceCache, objects::cache::BindingCache,
-        registry::NativeRegistry,
+        completion::CompletionRegistry, conversion::arguments::ArgumentValues,
+        function_handle::cache::FunctionCache, interfaces::binding::InterfaceCache,
+        objects::cache::BindingCache, registry::NativeRegistry,
     },
     objects::{
         interfaces::cache::DescriptionCache, invocation::MethodInvocation, method::BoundReceiver,
@@ -54,11 +50,18 @@ use crate::{
         place::{PublishedResult, ResultPlace},
     },
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::{
+    host::installation::PreparedHostTypes,
+    native::bundled::installation::builtin as builtin_installation,
+};
 mod authority;
 mod clock;
 pub mod loading;
 mod objects;
 mod observer;
+mod text;
+mod value_hash;
 
 use kagari_exec::{builtin_bridges::RuntimePrimitive, ids::FunctionRef};
 use kagari_gc::{
@@ -78,7 +81,6 @@ pub mod backend;
 pub mod builtin;
 pub mod cache;
 pub mod closure;
-#[doc(hidden)]
 pub mod compact;
 #[doc(hidden)]
 pub mod compact_aot;
@@ -229,12 +231,15 @@ pub struct RootedInterfaceMethod {
 }
 
 impl Runtime {
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn new(config: RuntimeConfig) -> Self {
         builtin_installation()
             .expect("invalid embedded core installation")
             .runtime(config)
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     fn with_native_registry(
         config: RuntimeConfig,
         native_entries: NativeRegistry,
@@ -757,6 +762,7 @@ impl Runtime {
     }
 }
 
+#[cfg(any(test, feature = "legacy-test-support"))]
 impl Default for Runtime {
     fn default() -> Self {
         Self::new(RuntimeConfig::default())

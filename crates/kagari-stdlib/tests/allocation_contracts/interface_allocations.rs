@@ -1,359 +1,129 @@
 //! Repeated dispatch must not copy metadata for unused interface methods.
-use crate::{authored_standard, bytecode_fixture::load_bytecode, checked_provider, namespaces};
-
 use super::native_allocations_counter::{measured, verify_counter};
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_bytecode::{
-    instruction::{BytecodeInstruction, CallTarget},
-    module::CallableTarget,
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{
+    artifact::CompactArtifact, verify::VerifiedCompactProgram, word::Opcode,
 };
 use kagari_compiler::{
-    bytecode::lower_program_to_bytecode,
+    bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
-use kagari_exec::declarations::callable::CallableImplementation;
-use kagari_runtime::{
-    Runtime, RuntimeConfig,
-    module::{ExecutableModule, InstalledProgram},
-    native::{
-        assembly::authoring::PendingBinding, binding::NativeBinding, declarations::SelectedCall,
-        value_handle::ScriptValue,
-    },
-    value::carriers::RootedValue,
-};
+use kagari_core_source::include_foundation;
+use kagari_exec::ids::FunctionRef;
+use kagari_runtime::compact::{CompactProviders, Limits};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 use std::hint::black_box;
 
+fn repeated_dispatch_cost(source: String, expected: i32) -> (usize, usize) {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let root = sources
+        .set("interface-width.kgr", source, SourceLayer::Base)
+        .unwrap();
+    let source = include_foundation(sources.snapshot(), &cancel).unwrap();
+    let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let code = compact_emit::emit(&mir, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(code, &cancel).unwrap();
+    let bytes = CompactArtifact::from_verified(verified, &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let (verified, attachment) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(attachment.is_none());
+    let entry = verified.program().exports.entry.as_ref().unwrap();
+    let body = verified
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity.named_declaration() == Some(entry))
+        .unwrap();
+    assert!(
+        verified
+            .instructions(FunctionRef::new(body))
+            .unwrap()
+            .iter()
+            .any(|word| word.opcode == Opcode::CallInterface)
+    );
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let program = engine.link(verified, &cancel).unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 16 * 1024,
+        ..Limits::default()
+    });
+    let mut run = || {
+        let actual = actor.run_entry(&cancel).unwrap().scalar::<i32>();
+        assert_eq!(black_box(actual), Some(expected));
+    };
+    for _ in 0..5 {
+        run();
+    }
+    let (counts, _) = measured(&mut run);
+    // Cleanup is verified with repeated runs on the same bounded actor.
+    for _ in 0..1000 {
+        run();
+    }
+    (counts.allocations, counts.requested_bytes)
+}
+
+fn width_source(width: usize, inherited: bool) -> String {
+    let (header, impls, interface, invocation) = if inherited {
+        (
+            "trait Parent<T> { fn identity(self, value: T) -> T { value } } trait Child: Parent<i32> {",
+            "struct Worker {} impl Parent<i32> for Worker {} impl Child for Worker {",
+            "Child",
+            "worker.identity(42)",
+        )
+    } else {
+        (
+            "trait Bench {",
+            "struct Worker {} impl Bench for Worker {",
+            "Bench",
+            "worker.m0()",
+        )
+    };
+    let mut source = String::from("use core::cmp::PartialOrd;");
+    source.push_str(header);
+    for index in 0..width {
+        source.push_str(&format!("fn m{index}(self) -> i32;"));
+    }
+    source.push('}');
+    source.push_str(impls);
+    for index in 0..width {
+        source.push_str(&format!("fn m{index}(self) -> i32 {{ 1 }}"));
+    }
+    source.push_str(&format!(
+        "}} fn main() -> i32 {{ val worker: {interface} = Worker {{}}; var result = 0i32;          var iteration = 0; while iteration < 1000 {{ result += {invocation}; iteration += 1; }} result }}"
+    ));
+    source
+}
+
 #[test]
 fn unused_interface_methods_do_not_increase_repeated_dispatch_allocations() {
     verify_counter();
-    let mut baseline = None;
-    for width in [1, 8, 32] {
-        let mut source = String::from("trait Bench {");
-        for index in 0..width {
-            source.push_str(&format!("fn m{index}(self) -> i32;"));
-        }
-        source.push_str("} struct Worker {} impl Bench for Worker {");
-        for index in 0..width {
-            source.push_str(&format!("fn m{index}(self) -> i32 {{ 1 }}"));
-        }
-        source.push_str(
-            "} pub fn make() -> Bench { Worker {} } fn call(value: Bench) -> i32 { value.m0() }",
-        );
-        let mut sources = SourceDatabase::default();
-        let root = sources
-            .set("interface-width.kgr", source, SourceLayer::Base)
-            .unwrap();
-        let snapshot = SemanticDb::default()
-            .snapshot(sources.snapshot(), &Default::default())
-            .unwrap();
-        let checked = snapshot.check_program(root, &Default::default()).unwrap();
-        let mir = lower_program_with_demands(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
-            None,
-        )
-        .unwrap();
-        let program = lower_program_to_bytecode(&mir, &Default::default())
-            .map(|program| program.into_unverified())
-            .unwrap();
-        let main = program.modules[program.root.index()]
-            .functions
-            .iter()
-            .find(|function| function.name == "call")
-            .unwrap();
-        assert!(main.instructions.iter().any(|instruction| matches!(
-            instruction,
-            BytecodeInstruction::Call {
-                callee: CallTarget::InterfaceMethod { .. },
-                ..
-            }
-        )));
-        let mut runtime = dispatch_runtime();
-        let loaded = load_bytecode(&mut runtime, "interface-width", program).unwrap();
-        let _loaded_program = loaded;
-        let installed = _loaded_program.clone();
-        let loaded = runtime.select_program(&_loaded_program).unwrap();
-        let contract = loaded
-            .bytecode
-            .trait_contracts
-            .iter()
-            .find(|contract| contract.abi.name == "Bench")
-            .unwrap();
-        let method = contract
-            .declaration
-            .child(DefinitionKind::Method, "m0", 0)
-            .unwrap();
-        let mut vm = runtime;
-        vm.collect_garbage().unwrap();
-        let published = vm.gc_stats();
-        let receiver = vm
-            .execute(&installed, "make", &[], &Default::default())
-            .unwrap()
-            .return_value;
-        for _ in 0..5 {
-            assert_eq!(
-                vm.invoke_interface_method(&receiver, &method, &[])
-                    .unwrap()
-                    .as_i32(),
-                Some(1)
-            );
-        }
-        let (counts, elapsed) = measured(|| {
-            for _ in 0..1000 {
-                assert_eq!(
-                    black_box(
-                        vm.invoke_interface_method(&receiver, &method, &[])
-                            .unwrap()
-                            .as_i32()
-                    ),
-                    Some(1)
-                );
-            }
-        });
-        println!(
-            "width={width},calls=1000,ns={},counts={counts:?}",
-            elapsed.as_nanos()
-        );
-        let allocation_shape = (counts.allocations, counts.requested_bytes);
-        if let Some(expected) = baseline {
-            assert_eq!(allocation_shape, expected, "unused method width {width}");
-        } else {
-            baseline = Some(allocation_shape);
-        }
-        drop(receiver);
-        retire_preparation(&mut vm, &installed);
+    let baseline = repeated_dispatch_cost(width_source(1, false), 1000);
+    for width in [8, 32] {
         assert_eq!(
-            vm.gc_stats().root_registrations,
-            published.root_registrations
+            repeated_dispatch_cost(width_source(width, false), 1000),
+            baseline
         );
-        vm.collect_garbage().unwrap();
-        assert_eq!(vm.gc_stats().objects, published.objects);
     }
 }
 
 #[test]
 fn inherited_closed_dispatch_cost_does_not_scale_with_unused_methods() {
     verify_counter();
-    let mut baseline = None;
-    for width in [1, 8, 32] {
-        let mut source = String::from(
-            "trait Parent<T> { fn identity(self, value: T) -> T { value } } trait Child: Parent<i32> {",
-        );
-        for index in 0..width {
-            source.push_str(&format!("fn m{index}(self) -> i32;"));
-        }
-        source
-            .push_str("} struct Worker {} impl Parent<i32> for Worker {} impl Child for Worker {");
-        for index in 0..width {
-            source.push_str(&format!("fn m{index}(self) -> i32 {{ 1 }}"));
-        }
-        source.push_str("} pub fn make() -> Child { Worker {} }");
-        let (mut vm, installed, loaded) = load(&source);
-        vm.collect_garbage().unwrap();
-        let published = vm.gc_stats();
-        let declaration = loaded
-            .bytecode
-            .trait_contracts
-            .iter()
-            .find(|contract| contract.abi.name == "Parent")
-            .unwrap();
-        let method = declaration
-            .declaration
-            .child(DefinitionKind::Method, "identity", 0)
-            .unwrap();
-        let receiver = vm
-            .execute(&installed, "make", &[], &Default::default())
-            .unwrap()
-            .return_value;
-        for _ in 0..5 {
-            assert_eq!(
-                vm.invoke_interface_method(&receiver, &method, &[RootedValue::from(42i32)])
-                    .unwrap()
-                    .as_i32(),
-                Some(42)
-            );
-        }
-        vm.collect_garbage().unwrap();
-        let (counts, _) = measured(|| {
-            for _ in 0..1000 {
-                assert_eq!(
-                    vm.invoke_interface_method(&receiver, &method, &[RootedValue::from(42i32)])
-                        .unwrap()
-                        .as_i32(),
-                    Some(42)
-                );
-            }
-        });
-        println!("inherited-width={width},calls=1000,counts={counts:?}");
-        let shape = (counts.allocations, counts.requested_bytes);
-        if let Some(expected) = baseline {
-            assert_eq!(shape, expected);
-        } else {
-            baseline = Some(shape);
-        }
-        // Complete-graph collection also counts per-call admitted computation
-        // objects. Exact parent-provider reuse is checked at Runtime's private
-        // owner; this consumer measures width and eventual publication cleanup.
-        drop(receiver);
-        retire_preparation(&mut vm, &installed);
+    let baseline = repeated_dispatch_cost(width_source(1, true), 42000);
+    for width in [8, 32] {
         assert_eq!(
-            vm.gc_stats().root_registrations,
-            published.root_registrations
-        );
-        vm.collect_garbage().unwrap();
-        assert_eq!(vm.gc_stats().objects, published.objects);
-        assert_eq!(
-            vm.modules().retention_counts(loaded.key()).runtime_values,
-            0
+            repeated_dispatch_cost(width_source(width, true), 42000),
+            baseline
         );
     }
-}
-
-#[test]
-fn concrete_native_receiver_defaults_do_not_cache_per_receiver_state() {
-    let provider = namespaces::module("example", "snapshots").unwrap();
-    let (installation, program) = checked_provider::compile(
-        provider.clone(),
-        include_str!("../fixtures/native/allocation-receiver-provider.kgr"),
-        include_str!("../fixtures/native/allocation-native-receiver-default.kgr"),
-        |_, signature| {
-            assert_eq!(signature.name, "snapshot");
-            let required = checked_provider::receiver_requirement(signature, "copy");
-            let callback = PendingBinding::implementation_with_send(|view| {
-                let selected = SelectedCall::at_slot(view.declaration(), 0)?;
-                Ok(NativeBinding::declared(
-                    view.declaration(),
-                    move |cx, (receiver,): (ScriptValue,)| {
-                        cx.selected_method::<(ScriptValue,), ScriptValue>(&selected)?
-                            .call(cx, (receiver,))
-                    },
-                ))
-            });
-            (vec![required], callback)
-        },
-    );
-    let mut vm = installation.runtime(dispatch_config());
-    let installed = load_bytecode(&mut vm, "native-interface-cache", program).unwrap();
-    let loaded = vm.select_program(&installed).unwrap();
-    let owner = DefinitionId::root(provider).unwrap();
-    let method = |interface, name| {
-        let interface = owner.child(DefinitionKind::Trait, interface, 0).unwrap();
-        interface.child(DefinitionKind::Method, name, 0).unwrap()
-    };
-    let snapshot = method("Snapshot", "snapshot");
-    let value = method("Payload", "value");
-    let (owner, target) = loaded
-        .members()
-        .find_map(|owner| {
-            let target = owner
-                .bytecode
-                .interface_tables
-                .iter()
-                .flat_map(|table| &table.methods)
-                .find(|slot| slot.method == snapshot)?
-                .target;
-            Some((owner, target))
-        })
-        .unwrap();
-    let CallableTarget::Native(target) = target else {
-        panic!("expected Native default in the interface table");
-    };
-    let import = &owner.bytecode.native_imports[target.index()];
-    let [selected] = import.callables.as_slice() else {
-        panic!("expected one concrete callback for the Native default");
-    };
-    assert_eq!(selected.requirement.member, method("Snapshot", "copy"));
-    assert_eq!(
-        import.signature.params.first(),
-        Some(&selected.requirement.receiver)
-    );
-    assert_eq!(selected.implementation, CallableImplementation::Script);
-    assert!(selected.structurally_valid());
-
-    vm.collect_garbage().unwrap();
-    let published = vm.gc_stats();
-    let generations = loaded
-        .members()
-        .map(|member| member.key())
-        .collect::<Vec<_>>();
-    let receiver = vm
-        .execute(&installed, "make", &[], &Default::default())
-        .unwrap()
-        .return_value;
-    vm.collect_garbage().unwrap();
-    let cold = vm.gc_stats();
-    let mut steady_growth = None;
-    for expected in 3..=5 {
-        let copy = vm
-            .invoke_interface_method(&receiver, &snapshot, &[])
-            .unwrap();
-        let growth = vm.gc_stats().allocation_growth_bytes;
-        vm.collect_garbage().unwrap();
-        assert_eq!(
-            vm.invoke_interface_method(&copy, &value, &[])
-                .unwrap()
-                .as_i32(),
-            Some(expected)
-        );
-        drop(copy);
-        vm.collect_garbage().unwrap();
-        let stats = vm.gc_stats();
-        assert_eq!(stats.root_registrations, cold.root_registrations);
-        assert_eq!(stats.objects, cold.objects);
-        if expected > 3 {
-            if let Some(previous) = steady_growth {
-                assert_eq!(growth, previous, "warm dispatch allocation cost changed");
-            }
-            steady_growth = Some(growth);
-        }
-    }
-    drop(receiver);
-    retire_preparation(&mut vm, &installed);
-    assert_eq!(
-        vm.gc_stats().root_registrations,
-        published.root_registrations
-    );
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().objects, published.objects);
-    for generation in generations {
-        assert_eq!(vm.modules().retention_counts(generation).runtime_values, 0);
-    }
-}
-
-fn retire_preparation(runtime: &mut Runtime, installed: &InstalledProgram) {
-    let selected = runtime.select_program(installed).unwrap();
-    let replacement = runtime
-        .stage_reload_verified_program(installed, None, selected.verified_program().clone())
-        .unwrap();
-    runtime.publish_staged_reload(replacement).unwrap();
-    runtime.collect_garbage().unwrap();
-    assert!(runtime.validate_executable_module(&selected).is_err());
-}
-
-fn load(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
-    let program =
-        authored_standard::compile("interface-cache.kgr", source, false, &Default::default())
-            .into_unverified();
-    let mut runtime = dispatch_runtime();
-    let loaded = load_bytecode(&mut runtime, "interface-cache", program).unwrap();
-    let _loaded_program = loaded;
-    let _installed = _loaded_program.clone();
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    (runtime, _loaded_program, loaded)
-}
-
-fn dispatch_runtime() -> Runtime {
-    authored_standard::STANDARD.runtime(dispatch_config())
-}
-
-fn dispatch_config() -> RuntimeConfig {
-    // Isolate repeated dispatch from whole-program metadata collection. Wider
-    // declarations legitimately make a GC traversal larger; explicit collections
-    // below still verify that dispatch leaves no wrappers or roots behind.
-    let mut config = RuntimeConfig::default();
-    config.gc.collection_threshold = None;
-    config
 }

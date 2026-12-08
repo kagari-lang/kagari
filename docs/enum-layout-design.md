@@ -1163,11 +1163,11 @@ code also requires focused runs, formatting, structure and Clippy checks.
 ## EL00 evidence and frozen acceptance gates
 
 The [baseline example](../crates/kagari/examples/enum_layout_baseline/main.rs)
-loads the fixed [measurement program](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr).
-Its `model` mode owns finite layout, descriptor/origin-retention, typed-span and
-copy-cost probes. Those models do not participate in production execution and
-must be retired at EL01 after useful independent oracles move to their owners.
-They are not a second implementation or evidence of integrated backend/GC safety.
+owns finite layout, descriptor/origin-retention, typed-span and copy-cost
+probes. Retire the models at EL01 after useful independent oracles move to
+their owners. The earlier runtime harness loaded the fixed
+[measurement program](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr).
+The harness is in Git history at `be9ad49df`.
 
 ### Reproduction and measurement boundary
 
@@ -1183,17 +1183,14 @@ its code, type and storage capacities. Inputs are supplied through typed host
 arguments, not compiled-in loop counts.
 
 ```text
-cargo run --release -p kagari --no-default-features --features stdlib,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
-cargo run --release -p kagari --no-default-features --features stdlib,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 off
-cargo run --release -p kagari --no-default-features --features stdlib,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 on
+cargo run --release -p kagari --no-default-features --features kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
 ```
 
-The measured workloads require `Vec`, which is not in the current authored standard
-library; see the [collections plan](native-collections-plan.md). The model mode
-still runs without compiling these workloads. For measurements, run the commands
-sequentially without concurrent builds or benchmarks. The second command
-disables automatic GC for allocation attribution and collects explicitly after
-each sample. The third uses the ordinary automatic policy for end-to-end timing.
+The runtime measurement modes used `1024 7 off` for explicit collection and
+`1024 7 on` for the ordinary automatic policy. Both require the concrete `Vec`
+provider deferred by the [collections plan](native-collections-plan.md).
+The fixture remains available for that work. Measure sequentially without
+concurrent builds or benchmarks.
 Execution timers include host admission/result rooting but exclude result checking,
 printing and explicit collection. Source-to-artifact/prepared-program times were
 742.0 ms and 729.3 ms respectively. Engine setup was 454.5/450.8 ms, and fresh

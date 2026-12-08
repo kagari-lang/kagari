@@ -39,18 +39,18 @@ pub enum NativeStorageFault {
 
 #[derive(Debug)]
 pub(in crate::kernel) struct StorageUse {
-    declaration: DefinitionId,
+    ty: Ty,
     rust_type: TypeId,
 }
 
 impl StorageUse {
     pub(super) fn managed<T: ReferenceType>() -> Option<Self> {
         let ty = T::ty();
-        let TyKind::NativeObject(nominal) = ty.kind() else {
+        if !matches!(ty.kind(), TyKind::NativeObject(_)) {
             return None;
-        };
+        }
         Some(Self {
-            declaration: nominal.declaration.clone(),
+            ty,
             rust_type: TypeId::of::<T>(),
         })
     }
@@ -58,28 +58,41 @@ impl StorageUse {
 
 #[derive(Debug)]
 struct Registration {
-    definition: TypeDef,
     rust_type: TypeId,
     tag: u16,
+}
+
+#[derive(Debug)]
+struct RegisteredDeclaration {
+    definition: TypeDef,
+    applications: Applications,
+}
+
+#[derive(Debug)]
+enum Applications {
+    Monomorphic(Registration),
+    Generic(HashMap<Ty, Registration>),
 }
 
 /// Same immutable registrations in the installation and the image. The image
 /// exposes only types whose full declarations were authenticated at link time.
 #[derive(Debug, Default)]
-pub(in crate::kernel) struct ManagedStorage(HashMap<DefinitionId, Arc<Registration>>);
+pub(in crate::kernel) struct ManagedStorage {
+    declarations: HashMap<DefinitionId, Arc<RegisteredDeclaration>>,
+    next_tag: usize,
+}
 
 impl ManagedStorage {
     pub(in crate::kernel) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.declarations.is_empty()
     }
 
     pub(in crate::kernel) fn contains(&self, id: &DefinitionId) -> bool {
-        self.0.contains_key(id)
+        self.declarations.contains_key(id)
     }
 
     pub(super) fn admits(&self, usage: &StorageUse) -> bool {
-        self.0
-            .get(&usage.declaration)
+        self.application(&usage.ty)
             .is_some_and(|entry| entry.rust_type == usage.rust_type)
     }
 
@@ -89,11 +102,11 @@ impl ManagedStorage {
         id: DefinitionId,
         definition: &TypeDef,
     ) -> Result<(), NativeStorageFault> {
-        if let Some(registration) = installed.0.get(&id) {
+        if let Some(registration) = installed.declarations.get(&id) {
             if &registration.definition != definition {
                 return Err(NativeStorageFault::Mismatch);
             }
-            self.0.insert(id, Arc::clone(registration));
+            self.declarations.insert(id, Arc::clone(registration));
         }
         Ok(())
     }
@@ -102,20 +115,24 @@ impl ManagedStorage {
         &self,
         ty: &Ty,
     ) -> Result<u16, NativeStorageFault> {
-        let TyKind::NativeObject(nominal) = ty.kind() else {
-            return Err(NativeStorageFault::Mismatch);
-        };
-        let registration = self
-            .0
-            .get(&nominal.declaration)
-            .ok_or(NativeStorageFault::Missing)?;
-        if !nominal.arguments.is_empty()
-            || !nominal.associated_types.is_empty()
-            || registration.rust_type != TypeId::of::<T>()
-        {
+        let registration = self.application(ty).ok_or(NativeStorageFault::Missing)?;
+        if registration.rust_type != TypeId::of::<T>() {
             return Err(NativeStorageFault::Mismatch);
         }
         Ok(registration.tag)
+    }
+
+    fn application(&self, ty: &Ty) -> Option<&Registration> {
+        let TyKind::NativeObject(nominal) = ty.kind() else {
+            return None;
+        };
+        let declaration = self.declarations.get(&nominal.declaration)?;
+        match &declaration.applications {
+            Applications::Monomorphic(registration) => (nominal.arguments.is_empty()
+                && nominal.associated_types.is_empty())
+            .then_some(registration),
+            Applications::Generic(applications) => applications.get(ty),
+        }
     }
 
     fn install<T: NativePayload + ReferenceType>(
@@ -128,23 +145,51 @@ impl ManagedStorage {
         }
         let ty = T::ty();
         if !matches!(ty.kind(), TyKind::NativeObject(nominal) if &nominal.declaration == id
-            && nominal.arguments.is_empty() && nominal.associated_types.is_empty())
+            && nominal.arguments.len() == declaration.definition.generic_params.len()
+            && nominal.associated_types.is_empty() && ty.is_concrete())
         {
             return Err(NativeStorageFault::Mismatch);
         }
-        let next = self.0.len();
-        match self.0.entry(id.clone()) {
-            Entry::Occupied(_) => Err(NativeStorageFault::Duplicate),
-            Entry::Vacant(entry) => {
-                let tag = u16::try_from(next).map_err(|_| NativeStorageFault::TagLimit)?;
-                entry.insert(Arc::new(Registration {
+        let rust_type = TypeId::of::<T>();
+        let tag = u16::try_from(self.next_tag).map_err(|_| NativeStorageFault::TagLimit)?;
+        let registration = Registration { rust_type, tag };
+        match self.declarations.entry(id.clone()) {
+            Entry::Occupied(mut owner) => {
+                let owner = Arc::get_mut(owner.get_mut())
+                    .expect("installation owns the declaration before linking");
+                if owner.definition != declaration.definition {
+                    return Err(NativeStorageFault::Mismatch);
+                }
+                let Applications::Generic(applications) = &mut owner.applications else {
+                    return Err(NativeStorageFault::Duplicate);
+                };
+                if applications
+                    .values()
+                    .any(|registration| registration.rust_type == rust_type)
+                {
+                    return Err(NativeStorageFault::Duplicate);
+                }
+                match applications.entry(ty) {
+                    Entry::Occupied(_) => return Err(NativeStorageFault::Duplicate),
+                    Entry::Vacant(application) => {
+                        application.insert(registration);
+                    }
+                }
+            }
+            Entry::Vacant(owner) => {
+                let applications = if declaration.definition.generic_params.is_empty() {
+                    Applications::Monomorphic(registration)
+                } else {
+                    Applications::Generic([(ty, registration)].into())
+                };
+                owner.insert(Arc::new(RegisteredDeclaration {
                     definition: declaration.definition.clone(),
-                    rust_type: TypeId::of::<T>(),
-                    tag,
+                    applications,
                 }));
-                Ok(())
             }
         }
+        self.next_tag += 1;
+        Ok(())
     }
 }
 
@@ -176,6 +221,4 @@ fn opaque_storage(declaration: &TypeDeclaration) -> bool {
             == NativeStorageLayout::Opaque
         && ty.fields.is_empty()
         && ty.variants.is_empty()
-        && ty.generic_params.is_empty()
-        && ty.bounds.is_empty()
 }

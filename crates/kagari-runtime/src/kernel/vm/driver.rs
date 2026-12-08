@@ -2,6 +2,7 @@
 //! readiness or rooted results; they never borrow the VM or run script.
 
 mod endpoint;
+pub(crate) mod events;
 mod input;
 pub(in crate::kernel) mod join;
 mod script;
@@ -24,6 +25,7 @@ use kagari_types::{
 
 use self::{
     endpoint::Endpoint,
+    events::TaskEvents,
     join::{
         Branch, JoinGroup, Parent,
         owned::{ColdPair, PairPhase},
@@ -75,6 +77,8 @@ pub(super) struct TaskRuntime {
     joins: HashMap<TaskId, JoinGroup>,
     selected: Option<TaskId>,
     next_id: TaskId,
+    next_scope_id: u64,
+    events: TaskEvents,
 }
 
 struct Task {
@@ -98,6 +102,7 @@ enum TaskOwner {
 pub struct TaskScope {
     actor: Weak<()>,
     closed: CancellationToken,
+    id: u64,
 }
 
 impl TaskScope {
@@ -105,7 +110,13 @@ impl TaskScope {
         ScopeCapability {
             actor: self.actor.clone(),
             closed: self.closed.clone(),
+            id: self.id,
         }
+    }
+
+    /// Number used in detached diagnostics from this actor.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -207,13 +218,13 @@ pub(in crate::kernel) type TaskOutcome = Result<Value, ExecutionError>;
 #[derive(Clone)]
 pub(in crate::kernel) struct TaskHandle(Arc<TaskControl>);
 
-/// Host task admission has no script spawn site. This identifies the exact
-/// resume body selected when the Future was created without pinning its code.
+/// The exact callable selected at admission, independent of the script spawn
+/// site. Holding this identity does not pin executable code.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::kernel) struct TaskOrigin {
-    pub(in crate::kernel) image_id: u64,
-    pub(in crate::kernel) epoch: u64,
-    pub(in crate::kernel) callable: Arc<ConcreteFunctionIdentity>,
+pub struct TaskOrigin {
+    pub image_id: u64,
+    pub epoch: u64,
+    pub callable: Arc<ConcreteFunctionIdentity>,
 }
 
 struct TaskControl {
@@ -390,10 +401,13 @@ impl TaskRuntime {
         Ok((ids, tickets))
     }
 
-    fn open_scope(&self) -> TaskScope {
+    fn open_scope(&mut self) -> TaskScope {
+        let id = self.next_scope_id;
+        self.next_scope_id = id.checked_add(1).expect("scope identity space exhausted");
         TaskScope {
             actor: Arc::downgrade(&self.scope_authority),
             closed: CancellationToken::default(),
+            id,
         }
     }
 
@@ -947,13 +961,13 @@ impl Task {
 
     fn finish(&mut self, heap: &mut GcHeap, runtime: &mut TaskRuntime, outcome: TaskOutcome) {
         self.retire(heap, runtime);
-        match &self.owner {
+        match &mut self.owner {
             TaskOwner::Host {
                 handle,
                 returned_at,
                 ..
             } => handle.publish_at(outcome, returned_at.as_ref()),
-            TaskOwner::Script(owner) => owner.finish(heap, outcome),
+            TaskOwner::Script(owner) => owner.finish(heap, outcome, &mut runtime.events),
             TaskOwner::Branch(_) => unreachable!("branch completion belongs to its group"),
         }
     }

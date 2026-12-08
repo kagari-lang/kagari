@@ -1,5 +1,5 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use crate::{engine::source::ArtifactOptions, error::EmbeddingError};
+use crate::{engine::source::LegacyArtifactOptions, error::EmbeddingError};
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_source::source::SourceFile;
 
@@ -15,7 +15,7 @@ fn instance_limits_report_revision_owned_diagnostics_without_poisoning_compilati
     let error = engine
         .emit_artifact(
             &checked,
-            ArtifactOptions {
+            LegacyArtifactOptions {
                 lowering: MirLoweringOptions {
                     max_generic_instances: 0,
                     ..Default::default()
@@ -54,7 +54,7 @@ fn cancelled_instantiation_keeps_the_checked_module_reusable() {
             "fn main() -> i32 { 7 }",
         ))
         .unwrap();
-    let options = ArtifactOptions::default();
+    let options = LegacyArtifactOptions::default();
     options.lowering.cancel.cancel();
     assert!(matches!(
         engine.emit_artifact(&checked, options),

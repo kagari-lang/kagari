@@ -1,4 +1,4 @@
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::cancellation as support;
 use crate::test_support::execution::prepare_source_jit;

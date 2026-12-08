@@ -1,12 +1,12 @@
-use demo::{Counter, make};
+use demo::{Counter, forward};
 
 use interfaces::Reader;
 
 fn read<R: Reader<Item = i32>>(value: R) -> R::Item {
-    val eraser: EraseReader = 0;
+    val eraser: i32 = 0;
     eraser.erase(value).read(20)
 }
-// A dynamic generic method forwards the installed host implementation as evidence.
+// The generic call uses static dispatch and returns an object-safe Reader.
 trait EraseReader {
     fn erase<R: Reader<Item = i32>>(self, value: R) -> Reader<Item = i32> {
         value
@@ -15,14 +15,19 @@ trait EraseReader {
 
 impl EraseReader for i32 {}
 
-fn projected(value: Counter) -> <Counter as Reader>::Item {
+pub fn projected(value: Counter) -> <Counter as Reader>::Item {
     value.read(0)
 }
 
-pub fn boxed() -> Reader<Item = i32> {
-    make()
+pub fn boxed(value: Counter) -> Reader<Item = i32> {
+    forward(value)
 }
 
-fn main() -> i32 {
-    read(make()) + boxed().read(22)
+pub fn run(counter: Counter) -> i32 {
+    read(forward(counter)) + boxed(counter).read(22)
+}
+
+pub fn read_boxed(counter: Counter) -> i32 {
+    val boxed: Reader<Item = i32> = counter;
+    boxed.read(0)
 }

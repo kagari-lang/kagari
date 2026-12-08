@@ -9,7 +9,10 @@ use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
     declarations::{TraitDef, callable::CallableImplementation},
     decode_limits::MAX_NESTED_RECORDS,
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, trait_contract},
+    exec_types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem,
+        bridges::InterfaceTableKey, trait_contract,
+    },
     updates::CallRequirement,
 };
 use kagari_mir::{
@@ -17,6 +20,7 @@ use kagari_mir::{
     program::VerifiedMirProgram,
     verify::VerifiedMirModule,
 };
+use kagari_types::language::Protocol;
 use kagari_types::ty::{
     NominalTy, Ty, TyKind, inheritance::trait_closure, substitution::TypeTransformError,
 };
@@ -224,11 +228,8 @@ impl Links<'_> {
         if apps.is_empty() {
             return Ok(vec![]);
         }
-        let unsupported = || {
-            EmitError::UnsupportedMetadata(
-                "compact vtables require closed authored method applications",
-            )
-        };
+        let unsupported =
+            || EmitError::UnsupportedMetadata("compact vtables require closed method applications");
         let mut declarations = HashMap::new();
         for item in &module.abi.public_items {
             check_cancel(cancel)?;
@@ -240,12 +241,14 @@ impl Links<'_> {
         let mut required_parents = HashMap::<Ty, HashSet<NominalTy>>::new();
         for app in apps {
             check_cancel(cancel)?;
-            let owner = app
-                .key
-                .authored()
-                .filter(|id| id.module() == &module.identity)
-                .ok_or_else(unsupported)?;
-            let abi = declarations.get(&app.key).ok_or_else(unsupported)?;
+            if app.key.module() != &module.identity {
+                return Err(unsupported());
+            }
+            let abi = declarations
+                .get(&app.key)
+                .ok_or(EmitError::UnsupportedMetadata(
+                    "compact interface application has no declaration in its owner module",
+                ))?;
             // A bounded specialization selected only by static dispatch has no
             // boxed construction witness. Keep its authored proof, not a vtable.
             if !abi.generic_params.is_empty() && !abi.bounds.is_empty() && !required.contains(app) {
@@ -254,17 +257,20 @@ impl Links<'_> {
             let abi = if abi.generic_params.is_empty() && app.arguments.is_empty() {
                 Cow::Borrowed(abi.as_ref())
             } else {
-                Cow::Owned(
-                    abi.instantiate(&app.arguments, &[])
-                        .ok_or_else(unsupported)?,
-                )
+                Cow::Owned(abi.instantiate(&app.arguments, &[]).ok_or(
+                    EmitError::UnsupportedMetadata(
+                        "compact interface application has invalid implementation arguments",
+                    ),
+                )?)
             };
             let TyKind::Trait(interface) = abi.trait_type.kind() else {
                 return Err(unsupported());
             };
-            let contract = self
-                .interface_trait(&interface.declaration)
-                .ok_or_else(unsupported)?;
+            let contract = self.interface_trait(&interface.declaration).ok_or(
+                EmitError::UnsupportedMetadata(
+                    "compact interface application has no trait declaration",
+                ),
+            )?;
             let Some(parents) = self.boxed_parents(interface, &abi.for_type, contract, cancel)?
             else {
                 continue;
@@ -279,11 +285,11 @@ impl Links<'_> {
                     .or_default()
                     .extend(parents);
             }
-            candidates.push((app, owner, abi, contract, demanded));
+            candidates.push((app, abi, contract, demanded));
         }
 
         let mut tables = Vec::new();
-        for (app, owner, abi, contract, demanded) in candidates {
+        for (app, abi, contract, demanded) in candidates {
             check_cancel(cancel)?;
             // Ordinary static selection of a generic impl is not a boxing demand.
             if !demanded && !required_parents.get(&abi.for_type).is_some_and(|parents| {
@@ -298,7 +304,9 @@ impl Links<'_> {
                 "compact vtable targets",
             )?;
             if abi.methods.len() != contract.methods.len() {
-                return Err(unsupported());
+                return Err(EmitError::UnsupportedMetadata(
+                    "compact interface application method arity differs from its trait",
+                ));
             }
             let mut methods = HashMap::new();
             for method in &abi.methods {
@@ -314,17 +322,34 @@ impl Links<'_> {
             // The checked trait order, not the implementation order, defines method slots.
             for method in &contract.methods {
                 check_cancel(cancel)?;
-                let declaration = owner
-                    .child(DefinitionKind::Method, &method.signature.name, 0)
-                    .map_err(|_| unsupported())?;
-                let identity = ConcreteFunctionIdentity {
-                    declaration,
-                    arguments: app.arguments.clone(),
-                    generated: None,
+                let identity = match &app.key {
+                    InterfaceTableKey::Authored(owner) => ConcreteFunctionIdentity {
+                        declaration: owner
+                            .child(DefinitionKind::Method, &method.signature.name, 0)
+                            .map_err(|_| unsupported())?,
+                        arguments: app.arguments.clone(),
+                        generated: None,
+                    },
+                    InterfaceTableKey::Intrinsic(key) => {
+                        if key.interface.declaration != Protocol::Hash.definition() {
+                            return Err(unsupported());
+                        }
+                        let member = key
+                            .interface
+                            .declaration
+                            .child(DefinitionKind::Method, &method.signature.name, 0)
+                            .map_err(|_| unsupported())?;
+                        app.key.wrapper(&member).ok_or_else(unsupported)?
+                    }
                 };
                 let target = match methods.get(method.signature.name.as_str()) {
                     Some(CallableImplementation::Script) => {
-                        let function = self.mir.function(&identity).ok_or_else(unsupported)?;
+                        let function =
+                            self.mir
+                                .function(&identity)
+                                .ok_or(EmitError::UnsupportedMetadata(
+                                    "compact interface application has no selected script body",
+                                ))?;
                         CompactTarget::Function(
                             self.function_ref(function.module, function.function),
                         )

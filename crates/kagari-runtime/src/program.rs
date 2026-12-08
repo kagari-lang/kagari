@@ -1,7 +1,9 @@
 //! Shared immutable executable products, independent of preparation and installation.
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::error::RuntimeErrorKind;
 use crate::{
     error::{
-        RuntimeError, RuntimeErrorKind,
+        RuntimeError,
         reason::{CancellationReason, StaleHandleReason},
     },
     module::VerifiedProgram,
@@ -10,10 +12,9 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
-use kagari_bytecode::{
-    artifact::{ArtifactCompatibility, ArtifactValidationError, KbcArtifact},
-    verifier::BytecodeVerificationError,
-};
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
+use kagari_bytecode::{artifact::ArtifactValidationError, verifier::BytecodeVerificationError};
 use std::sync::{Arc, Weak};
 
 /// Immutable executable code, checked layouts and exact replacement history.
@@ -179,6 +180,8 @@ impl Program {
     }
 
     /// Validate portable executable input without source analysis or MIR compilation.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn from_artifact(
         artifact: KbcArtifact,
         compatibility: &ArtifactCompatibility,

@@ -3,11 +3,13 @@ use crate::artifact::wire::definition_error;
 use crate::module::{
     CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceTableRecord,
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_base::identity::wire::DefinitionDecoding;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        wire::{DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_exec::{
@@ -62,6 +64,7 @@ impl InterfaceTableRecordWire {
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::artifact) fn decode(
         self,
         decoding: &DefinitionDecoding,
@@ -117,6 +120,7 @@ impl InterfaceParentRecordWire {
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::artifact) fn decode(
         self,
         decoding: &DefinitionDecoding,
@@ -156,6 +160,7 @@ impl InterfaceMethodSlotRecord {
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::artifact) fn decode(
         self,
         decoding: &DefinitionDecoding,

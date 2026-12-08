@@ -59,4 +59,5 @@ impl SpawnError {
 pub(in crate::kernel) struct ScopeCapability {
     pub(in crate::kernel) actor: Weak<()>,
     pub(in crate::kernel) closed: CancellationToken,
+    pub(in crate::kernel) id: u64,
 }

@@ -1,90 +1,58 @@
-//! Compile the example with the authored standard and I/O providers.
-#[path = "../support/authored.rs"]
-mod authored;
-
-use super::provider::FakeIo;
-use kagari::{
-    declaration_export::ModuleDecl,
-    engine::{
-        KagariEngine,
-        source::CheckedModule,
-        source_bindings::{BindingError, NativeBindings, NativeTarget},
-    },
+//! Compile against the authored contracts and emit an executable without source text.
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{CapturedSource, SourceDatabase},
 };
-use kagari_runtime::native::adapter::Async;
-use kagari_source::package::PackageEnvironment;
-use std::error::Error;
 
-pub fn compile(io: &FakeIo) -> Result<(KagariEngine, CheckedModule), Box<dyn Error>> {
-    let cancel = Default::default();
-    let declarations = [
-        ModuleDecl::from_source(
-            authored::module("demo", &["rpc"]),
-            include_str!("request.kgr"),
-        )?,
-        ModuleDecl::from_source(
-            authored::module("demo", &["database"]),
-            include_str!("request.kgr"),
-        )?,
-    ];
-    let demo = declarations[0].identity().package();
-    let bindings = declarations
-        .iter()
-        .zip(["demo::rpc", "demo::database"])
-        .map(|(declaration, service)| {
-            let mut bindings = NativeBindings::new(declaration);
-            bindings.bind::<Async<(i32,)>, i32>(
-                NativeTarget::Function { name: "request" },
-                io.request(service),
-            )?;
-            Ok(bindings)
-        })
-        .collect::<Result<Vec<_>, BindingError>>()?;
-    let mut builder = KagariEngine::builder()?;
-    builder
-        .install_standard_and_providers(
-            None,
-            &declarations,
-            PackageEnvironment::new([(demo.clone(), Default::default())].into())?,
-            bindings,
-            Default::default(),
-            &cancel,
-        )
-        .map_err(|error| format!("{error:?}"))?;
-    let engine = builder.build().map_err(|error| format!("{error:?}"))?;
-    let client = authored::module("async-tasks-client", &[]);
+use super::{HostResult, provider};
+
+pub fn artifact_bytes(cancel: &CancellationToken) -> HostResult<Vec<u8>> {
+    let contracts = provider::contracts();
+    let demo = contracts[0].identity.package().clone();
+    let client = ModuleIdentity::root("async-tasks-client");
     let packages = PackageEnvironment::new(
         [
-            (demo.clone(), Default::default()),
+            (demo.clone(), PackageScope::default()),
             (
                 client.package().clone(),
-                authored::depends_on([("demo", demo)]),
+                PackageScope {
+                    dependency_aliases: [("demo".into(), demo)].into(),
+                    ..Default::default()
+                },
             ),
         ]
         .into(),
     )?;
-    let (source, file) = authored::capture(
-        &client,
-        include_str!("script.kgr"),
-        &declarations,
+    let services = contracts
+        .iter()
+        .zip(["rpc.kgr", "database.kgr"])
+        .map(|(module, file)| CapturedSource {
+            key: file.into(),
+            display_name: file.into(),
+            module: module.identity.clone(),
+            text: include_str!("request.kgr").into(),
+        })
+        .collect();
+    let providers =
+        SourceDatabase::default().replace_captured(services, packages.clone(), cancel)?;
+    let application = SourceDatabase::default().replace_captured(
+        vec![CapturedSource {
+            key: "script.kgr".into(),
+            display_name: "script.kgr".into(),
+            module: client.clone(),
+            text: include_str!("script.kgr").into(),
+        }],
         packages,
-        &cancel,
+        cancel,
     )?;
-    let source = engine
-        .prepare_snapshot(source, [client.package()], &cancel)
+    let entry = application.module(&client).expect("captured client").id();
+    let session = SourceSession::standard(None, cancel)
+        .and_then(|session| session.with_providers(providers, Vec::from(contracts), cancel))
         .map_err(|error| format!("{error:?}"))?;
-    let checked = engine
-        .compile_snapshot(source, file, &cancel)
+    let checked = session
+        .compile_snapshot(application, entry, cancel)
         .map_err(|error| format!("{error:?}"))?;
-    Ok((engine, checked))
-}
-
-pub fn artifact_bytes(
-    engine: &KagariEngine,
-    checked: &CheckedModule,
-) -> Result<Vec<u8>, Box<dyn Error>> {
-    let artifact = engine
-        .emit_artifact(checked, Default::default())
-        .map_err(|error| format!("{error:?}"))?;
-    Ok(artifact.to_bytes()?)
+    Ok(export(&checked, Default::default())?.to_bytes(cancel)?)
 }

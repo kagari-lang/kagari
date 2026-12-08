@@ -291,7 +291,7 @@ fn native_protocol_helper_requires_its_exact_signature() {
     body.refs.push(SlotType::Value(extra));
     assert_eq!(
         verify(program, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("native callback executable target")
+        VerifyError::InvalidProduct("compact protocol helper exact signature or proof")
     );
 }
 

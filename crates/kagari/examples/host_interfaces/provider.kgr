@@ -8,4 +8,4 @@ impl Reader for Counter {
     native fn read(self, amount: i32) -> i32;
 }
 
-pub native fn make() -> Counter;
+pub native fn forward(value: Counter) -> Counter;

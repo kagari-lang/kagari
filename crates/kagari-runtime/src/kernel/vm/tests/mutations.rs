@@ -43,6 +43,31 @@ fn field(vm: &mut Vm, function: FunctionRef, value: &TypedRoot) -> u64 {
 }
 
 #[test]
+fn scalar_read_keeps_its_snapshot_when_a_later_argument_stores_the_local() {
+    let cancel = CancellationToken::default();
+    let mut moves = Vec::new();
+    for level in [OptLevel::None, OptLevel::Release] {
+        let (mut vm, [entry]) = setup(level, ["scalar_snapshot"]);
+        assert!(matches!(
+            vm.run(entry, &[Argument::Scalar(7)], &cancel),
+            Ok(Value::Scalar(86))
+        ));
+        moves.push(
+            vm.active
+                .function(entry)
+                .unwrap()
+                .packed_instructions()
+                .filter(|word| word.opcode == Opcode::MoveScalar)
+                .count(),
+        );
+    }
+    assert!(
+        moves[1] < moves[0],
+        "stable reads in the same body can share local slots"
+    );
+}
+
+#[test]
 fn compound_field_store_reads_and_updates_the_current_child_after_rhs() {
     let cancel = CancellationToken::default();
     for level in [OptLevel::None, OptLevel::Release] {

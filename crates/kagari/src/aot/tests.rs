@@ -1,14 +1,28 @@
 //! Deployment-specific boundaries; scalar arithmetic remains covered by backend tests.
-use super::*;
+use super::{AotError, BUILD_CONTRACT, LibraryOwner, check_cancel, load_library, read_bounded};
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::{KagariEngine, source::PreparationOptions},
-    program::aot::AotBuild,
+    program::{Program, aot::AotBuild},
+    runtime::Runtime,
 };
 use bincode::{DefaultOptions, Options};
+use blake3::hash;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::{KbcArtifact, MAX_ARTIFACT_BYTES};
 use kagari_codegen_cranelift::CraneliftBackend;
+use kagari_exec::{
+    abi::{native_call::JitCompiledFunction, representation::ValueType},
+    native::NativeCompilationProduct,
+    native_bundle::{
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,
+        NativeBundleManifest,
+    },
+};
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::execution::JitExecutionStatus;
+use kagari_runtime::execution::native::PreparedNativeEntry;
+use kagari_runtime::module::{InstalledProgram, entry::ProgramEntry, retention::RetentionOrigin};
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     Runtime as CoreRuntime,
@@ -20,9 +34,12 @@ use kagari_runtime::{
 use kagari_source::source::SourceFile;
 use std::{
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -101,12 +118,12 @@ pub(super) fn link(object: &Path, image: &Path, symbol: &str) -> Result<(), AotE
     Ok(())
 }
 
-fn bundle(engine: &KagariEngine, directory: &Path, source: &str) -> AotBundle {
+fn bundle(engine: &KagariEngine, directory: &Path, source: &str) -> LegacyBundle {
     compile(engine, source, ProgramEntry::Main)
         .publish(directory, &Default::default(), link)
         .unwrap();
     // SAFETY: freshly generated code, isolated immutable directory, matching runtime.
-    unsafe { AotBundle::load(directory, &Default::default()) }.unwrap()
+    unsafe { LegacyBundle::load(directory, &Default::default()) }.unwrap()
 }
 
 fn native_context() -> ExecutionContext {
@@ -385,7 +402,7 @@ fn malformed_deployments_are_rejected_before_loading_native_code() {
             .unwrap();
         fs::write(path.join(MANIFEST_FILE), bytes).unwrap();
         assert!(
-            unsafe { AotBundle::load(&path, &Default::default()) }.is_err(),
+            unsafe { LegacyBundle::load(&path, &Default::default()) }.is_err(),
             "case {case}"
         );
     }
@@ -397,10 +414,10 @@ fn malformed_deployments_are_rejected_before_loading_native_code() {
     fs::write(path.join(MANIFEST_FILE), encoded).unwrap();
     let image = fs::read(path.join(IMAGE_FILE)).unwrap();
     fs::write(path.join(IMAGE_FILE), &image[..image.len() - 1]).unwrap();
-    assert!(unsafe { AotBundle::load(&path, &Default::default()) }.is_err());
+    assert!(unsafe { LegacyBundle::load(&path, &Default::default()) }.is_err());
     fs::write(path.join(IMAGE_FILE), image).unwrap();
-    assert!(unsafe { AotBundle::load(Path::new("relative"), &Default::default()) }.is_err());
-    assert!(unsafe { AotBundle::load(&path, &Default::default()) }.is_ok());
+    assert!(unsafe { LegacyBundle::load(Path::new("relative"), &Default::default()) }.is_err());
+    assert!(unsafe { LegacyBundle::load(&path, &Default::default()) }.is_ok());
     let bytecode_only = engine
         .compile_to_artifact(
             SourceFile::new("deployment.kgr", "fn main() -> i64 { 42i64 }"),
@@ -412,7 +429,7 @@ fn malformed_deployments_are_rejected_before_loading_native_code() {
     wrong_signature.bytecode_digest = *hash(&bytes).as_bytes();
     fs::write(path.join(BYTECODE_FILE), bytes).unwrap();
     fs::write(path.join(MANIFEST_FILE), wrong_signature.encode().unwrap()).unwrap();
-    let error = unsafe { AotBundle::load(&path, &Default::default()) }.unwrap_err();
+    let error = unsafe { LegacyBundle::load(&path, &Default::default()) }.unwrap_err();
     assert!(error.0.contains("signature/points"), "{error}");
 }
 
@@ -478,7 +495,7 @@ fn publication_is_complete_and_build_errors_preserve_existing_deployments() {
             .is_err()
     );
     assert_eq!(manifest, fs::read(destination.join(MANIFEST_FILE)).unwrap());
-    let loaded = unsafe { AotBundle::load(&destination, &Default::default()) }.unwrap();
+    let loaded = unsafe { LegacyBundle::load(&destination, &Default::default()) }.unwrap();
     let mut runtime = engine.runtime(native_context());
     let module = runtime
         .load_program(loaded.program(), Default::default())
@@ -509,4 +526,146 @@ fn publication_is_complete_and_build_errors_preserve_existing_deployments() {
     )
     .unwrap_err();
     assert!(error.0.contains("native object compilation"), "{error}");
+}
+
+/// A verified bytecode Program and trusted loaded image, independent of any runtime.
+/// Clones and installed entries retain the same immutable library owner.
+#[derive(Debug, Clone)]
+pub struct LegacyBundle {
+    manifest: NativeBundleManifest,
+    program: Program,
+    product: Arc<NativeCompilationProduct>,
+}
+
+impl LegacyBundle {
+    /// Load a native bundle from an absolute immutable deployment directory.
+    /// Rejects malformed/mismatched bytecode, image digests, targets and contracts.
+    ///
+    /// # Safety
+    /// The caller must trust the producer's machine code and all image dependencies,
+    /// including loader initialization/destruction, to obey Kagari's native ABI and
+    /// exact function semantics without unwinding. The directory and dependencies
+    /// must remain immutable through validation, loading and all retained uses;
+    /// other actors must not replace files or redirect paths. Hashes are not proof
+    /// of provenance or code correctness. Loading a DLL can execute initialization.
+    pub unsafe fn load(directory: &Path, cancel: &CancellationToken) -> Result<Self, AotError> {
+        check_cancel(cancel)?;
+        if !directory.is_absolute() {
+            return Err(AotError("bundle path must be absolute".into()));
+        }
+        if !cfg!(all(
+            target_arch = "x86_64",
+            target_os = "windows",
+            target_env = "msvc"
+        )) {
+            return Err(AotError(
+                "AOT loading currently requires x86_64 Windows MSVC".into(),
+            ));
+        }
+        let directory = directory.canonicalize()?;
+        let manifest = NativeBundleManifest::decode(
+            &read_bounded(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?,
+            BUILD_CONTRACT,
+        )
+        .map_err(AotError)?;
+        let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_ARTIFACT_BYTES)?;
+        let image = read_bounded(&directory.join(IMAGE_FILE), MAX_IMAGE_BYTES)?;
+        if hash(&bytecode).as_bytes() != &manifest.bytecode_digest
+            || hash(&image).as_bytes() != &manifest.image_digest
+        {
+            return Err(AotError("bundle content digest mismatch".into()));
+        }
+        let artifact = KbcArtifact::from_bytes(&bytecode).map_err(|e| AotError(e.to_string()))?;
+
+        let program = Program::from_artifact(artifact, &Default::default(), cancel)
+            .map_err(|e| AotError(e.to_string()))?;
+        let target = match manifest.export.as_deref() {
+            Some(path) => program.bytecode().exported_function(path),
+            None => program.bytecode().entry_function(),
+        }
+        .ok_or_else(|| AotError("native entry is absent from bytecode exports".into()))?;
+        if target.module.index() != manifest.module as usize
+            || target.function.index() != manifest.function as usize
+        {
+            return Err(AotError("native entry differs from bytecode export".into()));
+        }
+        let function =
+            &program.bytecode().modules()[target.module.index()].functions[target.function.index()];
+        if function.parameter_count != 0
+            || !matches!(
+                function.metadata.return_type,
+                ValueType::Unit | ValueType::Bool | ValueType::I32
+            )
+            || function.metadata.effects.may_suspend
+            || function.metadata.origins.len() != manifest.safepoints.len()
+        {
+            return Err(AotError(
+                "native signature/points differ from bytecode".into(),
+            ));
+        }
+        check_cancel(cancel)?;
+        // SAFETY: the caller supplies trusted immutable deployment inputs. Only
+        // explicit DLL-directory and system-directory dependency lookup is enabled.
+        let library = unsafe { load_library(&directory.join(IMAGE_FILE))? };
+        let address = *unsafe { library.get::<JitCompiledFunction>(manifest.symbol.as_bytes()) }
+            .map_err(|e| AotError(e.to_string()))? as usize;
+        check_cancel(cancel)?;
+        let product = Arc::new(NativeCompilationProduct {
+            artifact: manifest.artifact(address),
+            owner: Arc::new(LibraryOwner { _library: library }),
+        });
+        Ok(Self {
+            manifest,
+            program,
+            product,
+        })
+    }
+
+    pub fn program(&self) -> &Program {
+        &self.program
+    }
+
+    pub fn entry(&self) -> ProgramEntry<'_> {
+        self.manifest
+            .export
+            .as_deref()
+            .map_or(ProgramEntry::Main, ProgramEntry::Export)
+    }
+
+    /// Install only into a runtime loaded from this exact prepared Program.
+    /// Installation is separate from execution and does not run script code.
+    pub fn install(
+        &self,
+        runtime: &mut Runtime,
+        program: &InstalledProgram,
+    ) -> Result<PreparedNativeEntry, AotError> {
+        let loaded = runtime
+            .select_program(program)
+            .map_err(|error| AotError(error.to_string()))?;
+        if !self
+            .program
+            .bytecode()
+            .same_version(loaded.verified_program())
+        {
+            return Err(AotError(
+                "bundle belongs to another prepared Program".into(),
+            ));
+        }
+        let (owner, function) = self
+            .entry()
+            .resolve(&loaded)
+            .ok_or_else(|| AotError("entry missing".into()))?;
+        if owner.slot().index() != self.manifest.module as usize
+            || function.index() != self.manifest.function as usize
+        {
+            return Err(AotError("installed entry differs from bundle".into()));
+        }
+        // SAFETY: load's caller guarantees code correctness; verified correspondence
+        // and the retained library owner bind this exact immutable Program and entry.
+        let installed = unsafe {
+            runtime.install_native_function(&owner, self.product.clone(), RetentionOrigin::Current)
+        }
+        .map_err(|e| AotError(e.to_string()))?;
+        Ok(PreparedNativeEntry::Native(installed))
+    }
 }

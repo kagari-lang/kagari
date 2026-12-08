@@ -94,6 +94,7 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn new(limits: AsyncLimits) -> Self {
         Self {
             hub: Arc::default(),

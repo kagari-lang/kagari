@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 pub native struct Player;
 
 pub native struct Other;

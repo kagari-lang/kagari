@@ -1,20 +1,22 @@
-//! Standalone consumer: the producer's ordinary KBC is the only input.
-use kagari::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
-use kagari_runtime::module::entry::ProgramEntry;
+//! Standalone consumer: a stripped Compact artifact is the only program input.
+use kagari::engine::core_engine;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::CompactArtifact;
 use std::{env, fs};
 
 #[test]
-fn authored_point_compares_without_providers() {
+fn authored_point_compares_without_optional_providers() {
+    let cancel = CancellationToken::default();
     let path = env::var_os("KAGARI_POINT_ARTIFACT").expect("run check_features.py --core-only");
-    let artifact = BytecodeArtifact::from_bytes(&fs::read(path).unwrap()).unwrap();
-    let program =
-        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    let context = ExecutionContext::default();
-    let mut runtime = KagariEngine::default().runtime(context.clone());
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    let result = runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
+    let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
+    assert!(artifact.source_package().is_none());
+    let (verified, _) = artifact.into_parts();
+    let engine = core_engine(&cancel).unwrap();
+    let program = engine.link(verified, &cancel).unwrap();
+    let result = program
+        .runtime(Default::default())
+        .run_entry(&cancel)
         .unwrap();
     // main requires same(x, different label) and !same(different x, same label).
-    assert_eq!(result.return_value.as_bool(), Some(true));
+    assert_eq!(result.scalar::<bool>(), Some(true));
 }

@@ -1,8 +1,9 @@
 //! Exact selector correspondence for one independently verified bundled image.
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::native::assembly::authoring::PendingBinding;
 use crate::{
     error::RuntimeError,
     native::{
-        assembly::authoring::PendingBinding,
         binding::NativeResult,
         bundled::{Binding, CompactBinding, Target},
         catalog::{DeclarationCatalog, source::check_cancel},
@@ -115,6 +116,7 @@ pub(super) fn conflict(message: impl Display) -> RuntimeError {
 pub(super) struct SelectedBinding {
     pub(super) target: Target,
     pub(super) declaration: NativeDeclaration,
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(super) pending: PendingBinding,
     pub(super) compact: Option<CompactBinding>,
 }
@@ -150,6 +152,7 @@ impl ImageMap {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(super) fn select(
         self,
         adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
@@ -207,9 +210,12 @@ impl ImageMap {
                         "callable requirements mismatch for {path:?}"
                     )));
                 }
+                #[cfg(not(any(test, feature = "legacy-test-support")))]
+                drop(pending);
                 bindings.push(SelectedBinding {
                     target: key.1,
                     declaration,
+                    #[cfg(any(test, feature = "legacy-test-support"))]
                     pending,
                     compact,
                 });

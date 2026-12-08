@@ -9,6 +9,7 @@ struct Source {
 
 impl Iterator for Source {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.position >= self.values.len() {
             return None;
@@ -24,4 +25,21 @@ pub fn make() -> Iterator<Item = (i32, i32)> {
     Source { values: [10, 20], position: 0u64 }.map(|item| item + offset[0]).zip(
         Source { values: [30, 40], position: 0u64 }.map(|item| item + offset[0])
     )
+}
+
+static var SAVED: Option<Iterator<Item = (i32, i32)>> = None;
+
+pub fn retain() {
+    SAVED = Some(make());
+}
+
+pub fn pull() -> Option<(i32, i32)> {
+    if val Some(cursor) = SAVED {
+        return cursor.next();
+    }
+    None
+}
+
+pub fn release() {
+    SAVED = None;
 }

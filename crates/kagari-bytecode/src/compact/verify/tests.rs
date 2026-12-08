@@ -403,6 +403,44 @@ fn never_direct_call_requires_no_destination_and_a_trap_continuation() {
 }
 
 #[test]
+fn impossible_formal_requires_a_trap_entry_and_cannot_be_supplied_by_a_window() {
+    let mut program = call_fixture();
+    let never = Ty::builtin(BuiltinType::Never);
+    let callee = &mut program.functions[1];
+    callee.signature.params[0] = never.clone();
+    callee.scalars.clear();
+    callee.words.clear();
+    callee.debug.origins.clear();
+    with_origin(callee, Opcode::Poll, Operands::None);
+    with_origin(callee, Opcode::Trap, Operands::None);
+    let NamedContract::Function(declaration) =
+        &mut program.modules[0].contract.named_declarations[0].contract
+    else {
+        unreachable!()
+    };
+    declaration.signature.params[0].ty = never;
+    check_body(&program, 1).unwrap();
+
+    let mut returns = program.clone();
+    returns.functions[1].words[1] = encode(Opcode::ReturnUnit, Operands::None)
+        .unwrap()
+        .as_words()[0];
+    assert_eq!(
+        check_body(&returns, 1).unwrap_err(),
+        VerifyError::InvalidProduct("uninhabited entry must trap without a body")
+    );
+
+    let caller = &mut program.functions[0];
+    emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    call(caller, 0);
+    with_origin(caller, Opcode::ReturnUnit, Operands::None);
+    assert_eq!(
+        check(&program).unwrap_err(),
+        VerifyError::InvalidProduct("uninhabited outgoing window input")
+    );
+}
+
+#[test]
 fn direct_local_authority_is_scoped_to_the_declaring_body() {
     let mut program = call_fixture();
     let outer = program.functions[0].identity.clone();
@@ -911,6 +949,49 @@ fn string_slots_alone_do_not_authorize_builtin_display() {
         check(&program),
         Err(VerifyError::InvalidProduct(
             "missing checked String Display authority"
+        ))
+    );
+}
+
+#[test]
+fn builtin_format_rejects_an_unused_operand_encoding() {
+    let mut program = fixture(&[BuiltinType::I32], &[], BuiltinType::String);
+    let body = &mut program.functions[0];
+    body.refs
+        .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
+    with_origin(
+        body,
+        Opcode::FormatBuiltin,
+        Operands::Abc {
+            a: 0,
+            b: 0,
+            c: 0x1f,
+        },
+    );
+    with_origin(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "invalid builtin formatting mode"
+        ))
+    );
+}
+
+#[test]
+fn identity_comparison_rejects_value_references() {
+    let mut program = fixture(
+        &[BuiltinType::String, BuiltinType::String],
+        &[BuiltinType::Bool],
+        BuiltinType::Bool,
+    );
+    let body = &mut program.functions[0];
+    body.refs.extend(body.scalars.drain(..2));
+    with_origin(body, Opcode::IdentityEq, Operands::Abc { a: 0, b: 0, c: 1 });
+    with_origin(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "identity comparison requires object references"
         ))
     );
 }

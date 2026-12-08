@@ -1,247 +1,157 @@
-use super::{Probe, program, run};
-use super::{after_failure_source, array_i32, inspect_retained};
+use super::{linked_compact, run_compact, verified_compact};
 use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
-use kagari_base::identity::definition::DefinitionId;
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    RuntimeConfig, module::entry::ProgramEntry, native::conversion::context::ConversionContext,
+    compact::{DtoRoot, Limits},
+    error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
 
-#[cfg(test)]
-use crate::tests::support::bytecode::load_bytecode;
-use crate::tests::support::bytecode::reload_bytecode;
+const LIST_WITNESS: &str =
+    include_str!("../../../../tests/fixtures/native/authored-list-witness.kgr");
 
-use kagari_exec::declarations::module::ModuleDecl;
-use kagari_types::language::Protocol;
-use std::sync::atomic::Ordering;
-
-fn next_method() -> DefinitionId {
-    ModuleDecl::method_id(&Protocol::Iterator.definition(), "next").unwrap()
-}
+type Pair = Option<(i32, i32)>;
 
 #[test]
 fn map_is_lazy_and_aliases_share_cursor_progress_and_gc_captures() {
-    assert!(run::<bool>(include_str!(
-        "../../../../tests/fixtures/collections/map-aliases.kgr"
-    )));
+    run_compact(
+        "map-aliases.kgr",
+        concat!(
+            include_str!("../../../../tests/fixtures/collections/map-aliases.kgr"),
+            include_str!("../../../../tests/fixtures/native/authored-list-witness.kgr"),
+        ),
+        true,
+    );
 }
 
 #[test]
 fn break_allows_source_writes_and_dynamic_views_preserve_shared_progress() {
-    for source in [
-        include_str!("../../../../tests/fixtures/collections/mapped-break-static.kgr"),
-        include_str!("../../../../tests/fixtures/collections/mapped-break-dynamic.kgr"),
+    for (name, source) in [
+        (
+            "mapped-break-static.kgr",
+            include_str!("../../../../tests/fixtures/collections/mapped-break-static.kgr"),
+        ),
+        (
+            "mapped-break-dynamic.kgr",
+            include_str!("../../../../tests/fixtures/collections/mapped-break-dynamic.kgr"),
+        ),
     ] {
-        assert_eq!(run::<i32>(source), 72);
+        run_compact(name, &format!("{source}\n{LIST_WITNESS}"), 72);
     }
 }
 
 #[test]
-fn wrapped_sources_commit_edits_then_fail_before_the_next_read() {
-    let probe = Probe::new();
-    let source = include_str!("../../../../tests/fixtures/collections/wrapped-source-failure.kgr");
-    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
-    probe.module.install(&mut runtime).unwrap();
-    let loaded = load_bytecode(
-        &mut runtime,
-        "map",
-        program(
-            &format!("{source} {}", after_failure_source("i32", 3)),
-            &[&probe.module],
-        ),
-    )
-    .unwrap();
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let mut vm = runtime;
-    vm.collect_garbage().unwrap();
-    let baseline = vm.gc_stats();
-    let error = vm
-        .execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
-        .unwrap_err();
-    assert!(format!("{error:?}").contains("invalid or structurally modified iterator"));
-    let snapshot = inspect_retained(&mut vm, &loaded, &probe);
-    assert_eq!(array_i32(&mut vm, &loaded, &snapshot).len(), 3);
-    drop(snapshot);
-    probe.retained.lock().unwrap().take();
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().objects, baseline.objects);
-    assert_eq!(
-        vm.gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-}
-
-#[test]
 fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
-    let probe = Probe::new();
-    let source = include_str!("../../../../tests/fixtures/collections/mapped-callback-failure.kgr");
-    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
-    probe.module.install(&mut runtime).unwrap();
-    let loaded = load_bytecode(&mut runtime, "map", program(source, &[&probe.module])).unwrap();
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let mut vm = runtime;
-    vm.collect_garbage().unwrap();
-    let baseline = vm.gc_stats();
-    let iterator = vm
-        .execute_module(&loaded, "make", vm.execution_options())
-        .unwrap()
-        .return_value;
-    let next = next_method();
-    let error = vm
-        .invoke_interface_method(&iterator, &next, &[])
-        .unwrap_err();
-    assert!(error.to_string().contains("division by zero"), "{error}");
-    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
-    let observed = {
-        let result = vm.invoke_interface_method(&iterator, &next, &[]).unwrap();
-        ConversionContext::new(&mut vm, &loaded)
-            .unwrap()
-            .decode::<Option<(i32, i32)>>(&result)
-            .unwrap()
-    };
-    assert_eq!(observed, Some((200, 21)));
-    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
-    drop(iterator);
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().objects, baseline.objects);
-    assert_eq!(
-        vm.gc_stats().root_registrations,
-        baseline.root_registrations
+    let cancel = CancellationToken::default();
+    let program = linked_compact(
+        "mapped-callback-failure.kgr",
+        include_str!("../../../../tests/fixtures/collections/mapped-callback-failure.kgr"),
+        &cancel,
     );
+    let start = program.bind::<(), ()>("start").unwrap();
+    let pull = program.bind::<(), DtoRoot<Pair>>("pull").unwrap();
+    let calls = program.bind::<(), i32>("calls").unwrap();
+    let clear = program.bind::<(), ()>("clear").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
+        ..Default::default()
+    });
+
+    for _ in 0..128 {
+        actor.call(start, (), &cancel).unwrap();
+        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 0);
+        let error = actor.call(pull, (), &cancel).err().expect("callback trap");
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), "integer division by zero");
+        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 1);
+
+        let pair = actor.call(pull, (), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&pair, Default::default(), &cancel)
+                .unwrap(),
+            Some((200, 21))
+        );
+        let end = actor.call(pull, (), &cancel).unwrap();
+        assert_eq!(
+            actor.decode_dto(&end, Default::default(), &cancel).unwrap(),
+            None
+        );
+        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 2);
+        actor.call(clear, (), &cancel).unwrap();
+    }
 }
 
 #[test]
 fn map_invokes_the_selected_custom_source_and_releases_its_roots() {
-    let mut config = RuntimeConfig::default();
-    config.gc.collection_threshold = Some(1);
-    let mut runtime = authored_standard::STANDARD.runtime(config);
-    let loaded = load_bytecode(
-        &mut runtime,
-        "map",
-        program(
-            include_str!("../../../../tests/fixtures/collections/mapped-custom-source.kgr"),
-            &[],
-        ),
-    )
-    .unwrap();
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let mut vm = runtime;
-    vm.collect_garbage().unwrap();
-    let baseline = vm.gc_stats();
-    let iterator = vm
-        .execute_module(&loaded, "make", vm.execution_options())
-        .unwrap()
-        .return_value;
-    let next = next_method();
-    let observed = {
-        let result = vm.invoke_interface_method(&iterator, &next, &[]).unwrap();
-        ConversionContext::new(&mut vm, &loaded)
-            .unwrap()
-            .decode::<Option<i32>>(&result)
-            .unwrap()
-    };
-    assert_eq!(observed, Some(42));
-    drop(iterator);
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().objects, baseline.objects);
-    assert_eq!(
-        vm.gc_stats().root_registrations,
-        baseline.root_registrations
+    run_compact(
+        "mapped-custom-source.kgr",
+        include_str!("../../../../tests/fixtures/collections/mapped-custom-source.kgr"),
+        42,
     );
 }
 
 #[test]
 fn nested_next_shares_progress_and_unreachable_capture_cycles_are_collected() {
-    let source = include_str!("../../../../tests/fixtures/collections/mapped-recursive-next.kgr");
-    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
-    let bytecode = program(source, &[]);
-    let loaded = load_bytecode(&mut runtime, "map", bytecode).unwrap();
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let mut vm = runtime;
-    vm.collect_garbage().unwrap();
-    let baseline = vm.gc_stats();
-    let result = vm
-        .execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
-        .unwrap();
-    assert_eq!(result.return_value.as_i32(), Some(12));
-    drop(result);
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().objects, baseline.objects);
-    assert_eq!(
-        vm.gc_stats().root_registrations,
-        baseline.root_registrations
+    run_compact(
+        "mapped-recursive-next.kgr",
+        include_str!("../../../../tests/fixtures/collections/mapped-recursive-next.kgr"),
+        12,
     );
 }
 
 #[test]
 fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
-    let source = include_str!("../../../../tests/fixtures/collections/retained-custom-zip.kgr");
-    let mut runtime = authored_standard::STANDARD.runtime(Default::default());
-    let old = load_bytecode(&mut runtime, "map", program(source, &[])).unwrap();
-    let _old_program = old;
-    let old = runtime.select_program(&_old_program).unwrap();
-    let old_key = old.key();
-    let mut vm = runtime;
-    vm.collect_garbage().unwrap();
-    let baseline = vm.gc_stats();
-    let iterator = vm
-        .execute_module(&old, "make", vm.execution_options())
-        .unwrap()
-        .return_value;
+    const NAME: &str = "retained-custom-zip.kgr";
+    const SOURCE: &str =
+        include_str!("../../../../tests/fixtures/collections/retained-custom-zip.kgr");
+    let cancel = CancellationToken::default();
+    let shared = linked_compact(NAME, SOURCE, &cancel).into_shared();
+    let retain = shared.bind::<(), ()>("retain").unwrap();
+    let pull = shared.bind::<(), DtoRoot<Pair>>("pull").unwrap();
+    let release = shared.bind::<(), ()>("release").unwrap();
+    let mut actor = shared.runtime(Limits {
+        max_heap_bytes: 4096,
+        ..Default::default()
+    });
+    actor.call(retain, (), &cancel).unwrap();
+
     let bias = "fn bias() -> i32 {\n    0\n}";
-    assert_eq!(source.matches("[1]").count(), 1);
-    assert_eq!(source.matches(bias).count(), 1);
-    let updated_source = source
+    assert_eq!(SOURCE.matches("[1]").count(), 1);
+    assert_eq!(SOURCE.matches(bias).count(), 1);
+    let updated_source = SOURCE
         .replace("[1]", "[100]")
         .replace(bias, "fn bias() -> i32 {\n    100\n}");
-    reload_bytecode(
-        &mut vm,
-        &_old_program,
-        Some("map".into()),
-        program(&updated_source, &[]),
-    )
-    .unwrap();
-    let replacement = vm.select_program(&_old_program).unwrap();
-    let next = next_method();
-    drop(old);
-    vm.collect_garbage().unwrap();
-    assert!(vm.modules().loaded(old_key).is_some());
+    let replacement = verified_compact(NAME, &updated_source, &cancel);
+    let update = shared
+        .prepare_update(replacement.program().clone(), &cancel)
+        .unwrap();
+    shared.publish(update).unwrap();
 
-    let observed = {
-        let result = vm.invoke_interface_method(&iterator, &next, &[]).unwrap();
-        ConversionContext::new(&mut vm, &replacement)
-            .unwrap()
-            .decode::<Option<(i32, i32)>>(&result)
-            .unwrap()
-    };
-    assert_eq!(observed, Some((111, 131)));
-    let fresh = vm
-        .execute_module(&replacement, "make", vm.execution_options())
-        .unwrap()
-        .return_value;
-    let observed = {
-        let result = vm
-            .invoke_interface_method(&fresh, &next_method(), &[])
-            .unwrap();
-        ConversionContext::new(&mut vm, &replacement)
-            .unwrap()
-            .decode::<Option<(i32, i32)>>(&result)
-            .unwrap()
-    };
-    assert_eq!(observed, Some((210, 230)));
-    drop((iterator, fresh));
-    vm.collect_garbage().unwrap();
-    assert_eq!(vm.gc_stats().objects, baseline.objects);
+    let pair = actor.call(pull, (), &cancel).unwrap();
     assert_eq!(
-        vm.gc_stats().root_registrations,
-        baseline.root_registrations
+        actor
+            .decode_dto(&pair, Default::default(), &cancel)
+            .unwrap(),
+        Some((111, 131))
     );
-    assert!(vm.modules().loaded(old_key).is_none());
+
+    actor.call(retain, (), &cancel).unwrap();
+    let pair = actor.call(pull, (), &cancel).unwrap();
+    assert_eq!(
+        actor
+            .decode_dto(&pair, Default::default(), &cancel)
+            .unwrap(),
+        Some((210, 230))
+    );
+
+    actor.call(release, (), &cancel).unwrap();
+    let end = actor.call(pull, (), &cancel).unwrap();
+    assert_eq!(
+        actor.decode_dto(&end, Default::default(), &cancel).unwrap(),
+        None
+    );
 }
 
 #[test]

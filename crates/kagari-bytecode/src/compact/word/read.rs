@@ -197,20 +197,18 @@ impl InstructionWords {
             .get(pc)
             .ok_or(DecodeError::MissingInstruction { pc })?;
         let low = first.to_le_bytes();
-        let (opcode, low, high, primary_pc) = if low[0] == Opcode::Wide as u8 {
+        let (low, high, primary_pc) = if low[0] == Opcode::Wide as u8 {
             let primary_pc = pc + 1;
             let primary = words.get(primary_pc).ok_or(DecodeError::TrailingWide)?;
-            let primary = primary.to_le_bytes();
-            let opcode = Opcode::from_tag(primary[0])?;
-            if opcode == Opcode::Wide {
-                return Err(DecodeError::ChainedWide);
-            }
-            (opcode, primary, low, primary_pc)
+            (primary.to_le_bytes(), low, primary_pc)
         } else {
-            (Opcode::from_tag(low[0])?, low, [0; 4], pc)
+            (low, [0; 4], pc)
         };
+        let (opcode, extended) = Opcode::read_tag(low[0])?;
+        if opcode == Opcode::Wide {
+            return Err(DecodeError::ChainedWide);
+        }
         let mut next_pc = primary_pc + 1;
-        let extended = opcode.form().has_extension();
         let extension = if extended {
             let extension = *words
                 .get(next_pc)

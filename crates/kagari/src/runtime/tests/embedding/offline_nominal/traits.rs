@@ -1,12 +1,12 @@
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::{
     CompileResult,
     context::{ExecutionContext, JitPolicy},
     declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
-        source::ArtifactOptions,
+        source::LegacyArtifactOptions,
         source_bindings::{BindingError, NativeBindings, NativeTarget},
     },
     error::EmbeddingError,
@@ -210,7 +210,7 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
         .compile_snapshot(capture, main, &Default::default())
         .unwrap();
     let artifact = engine
-        .emit_artifact(&checked, ArtifactOptions::default())
+        .emit_artifact(&checked, LegacyArtifactOptions::default())
         .unwrap();
     let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let prepared =

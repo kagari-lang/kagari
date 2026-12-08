@@ -10,7 +10,7 @@ use kagari_bytecode::compact::{
 };
 use kagari_exec::{
     numeric_exec::NumericOperation,
-    operations::{BinaryOp, UnaryOp},
+    operations::{BinaryOp, UnaryOp, object_identity_type},
 };
 use kagari_mir::instruction::MirValue;
 use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::TyKind};
@@ -24,6 +24,52 @@ impl Lowering<'_, '_> {
         rhs: MirValue,
         span: Span,
     ) -> Result<(), EmitError> {
+        if matches!(op, BinaryOp::IdentityEq | BinaryOp::IdentityNotEq) {
+            let [dst, lhs, rhs] = [dst, lhs, rhs].map(|value| self.slots.value(value));
+            if self.builtin(dst) != Some(BuiltinType::Bool)
+                || ![lhs, rhs].into_iter().all(|slot| {
+                    matches!(self.slots.ty(slot), SlotType::Value(ty) if object_identity_type(ty))
+                })
+            {
+                return Err(self.unsupported(span, "object identity slot types"));
+            }
+            let opcode = if op == BinaryOp::IdentityEq {
+                Opcode::IdentityEq
+            } else {
+                Opcode::IdentityNotEq
+            };
+            return self.asm.op(
+                opcode,
+                Operands::Abc {
+                    a: dst.index,
+                    b: lhs.index,
+                    c: rhs.index,
+                },
+                span,
+            );
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+            let [dst, lhs, rhs] = [dst, lhs, rhs].map(|value| self.slots.value(value));
+            if self.builtin(lhs) == Some(BuiltinType::String)
+                && self.builtin(rhs) == Some(BuiltinType::String)
+                && self.builtin(dst) == Some(BuiltinType::Bool)
+            {
+                let opcode = if op == BinaryOp::Eq {
+                    Opcode::StringEq
+                } else {
+                    Opcode::StringNotEq
+                };
+                return self.asm.op(
+                    opcode,
+                    Operands::Abc {
+                        a: dst.index,
+                        b: lhs.index,
+                        c: rhs.index,
+                    },
+                    span,
+                );
+            }
+        }
         let (op, input, right) = match op {
             BinaryOp::Numeric(operation) => (
                 NumericBinaryOp::from_integer(operation.op),

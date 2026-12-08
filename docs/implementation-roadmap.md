@@ -1112,13 +1112,12 @@ are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari
 now uses a Script `Iterable` with a generation check; it does not cover a concrete
 `Vec` cursor. Full standard-library reconstruction remains unstarted.
 
-The optional [enum-layout baseline](../crates/kagari/examples/enum_layout_baseline/main.rs)
-(`16 1 off`) and [Lua comparison](../benchmarks/lua-comparison/src/forms.rs)
-(`--check --source-forms`, and `--check --interpreter-only` with `--workload=arrays`
-or `--workload=maps`) use authored setup but remain blocked by absent `Vec` or
-`HashMap` providers. The enum `model` output is not a timing result. Restore the
-original workloads with the collection providers; do not substitute built-in arrays
-or a reduced workload as benchmark acceptance.
+The original [enum-layout measurement fixture](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+and the Lua comparison's historical `arrays` and `maps` workloads still depend
+on concrete `Vec` or `HashMap` providers. Restore the original executable
+workloads when those providers are available. The
+[enum layout model](../crates/kagari/examples/enum_layout_baseline/main.rs)
+measures layout and copy costs separately.
 
 The separate [standard library inventory](standard-library-inventory.md) records
 current APIs, missing conveniences and requested IndexMap/IndexSet/BTreeMap/BTreeSet

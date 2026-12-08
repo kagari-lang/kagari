@@ -2,7 +2,7 @@
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::{EngineConfig, KagariEngine, source::ArtifactOptions},
+    engine::{EngineConfig, KagariEngine, source::LegacyArtifactOptions},
     program::Program,
 };
 use kagari_base::span::Span;
@@ -28,7 +28,7 @@ fn compile_artifact(
     source: &str,
     level: OptLevel,
 ) -> BytecodeArtifact {
-    let mut options = ArtifactOptions::default();
+    let mut options = LegacyArtifactOptions::default();
     options.lowering.optimization.level = level;
     let artifact = engine
         .compile_to_artifact(SourceFile::new(file, source), options)

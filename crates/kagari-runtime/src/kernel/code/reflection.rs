@@ -1,5 +1,7 @@
 //! Public metadata and exact struct layout proofs from verified Compact publications.
 
+mod inherent;
+
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::compact::program::SlotBank;
 use kagari_exec::{
@@ -72,6 +74,12 @@ pub(in crate::kernel) struct ReflectedField {
     pub(in crate::kernel) offset: usize,
 }
 
+/// A public field selected by name or a position checked by a binding.
+pub(in crate::kernel) enum FieldSelection<'a> {
+    Name(&'a str),
+    Bound(usize),
+}
+
 impl ReflectedStruct {
     pub(in crate::kernel) fn lineage(&self) -> u64 {
         self.lineage
@@ -81,8 +89,19 @@ impl ReflectedStruct {
         &self.ty
     }
 
-    pub(in crate::kernel) fn field(&self, name: &str) -> Option<&ReflectedField> {
-        self.fields.iter().find(|field| field.name == name)
+    pub(in crate::kernel) fn field_index(&self, name: &str) -> Option<usize> {
+        self.fields.iter().position(|field| field.name == name)
+    }
+
+    pub(in crate::kernel) fn field(
+        &self,
+        selection: FieldSelection<'_>,
+    ) -> Option<&ReflectedField> {
+        let index = match selection {
+            FieldSelection::Name(name) => self.field_index(name)?,
+            FieldSelection::Bound(index) => index,
+        };
+        self.fields.get(index)
     }
 }
 
@@ -194,7 +213,8 @@ impl StagedProgram {
         // Exact cache membership proves the argument vector and its bounds were
         // verified for this application. An open declaration is not a layout.
         let fields = self
-            .reload
+            .image
+            .code
             .aggregates
             .struct_fields(application)
             .ok_or(TypeMetadataError::MissingApplication)?;

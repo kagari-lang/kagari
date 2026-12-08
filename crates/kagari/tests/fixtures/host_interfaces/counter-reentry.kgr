@@ -1,0 +1,11 @@
+use interfaces::Reader;
+
+pub host struct Counter {}
+
+impl Reader for Counter {
+    type Item = i32;
+
+    native fn read(self, amount: i32) -> i32;
+}
+
+pub native fn touch(counter: Counter) -> i32;

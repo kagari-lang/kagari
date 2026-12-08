@@ -3,8 +3,7 @@ use kagari_exec::declarations::executable::ExecutableModule;
 
 use kagari_source::source_database::SourceSnapshot;
 use kagari_std_source::{add_standard, output_modules};
-use kagari_stdlib::{io, portable};
-use std::sync::{Arc, LazyLock, Mutex};
+use kagari_stdlib::portable;
 
 pub(super) type ProviderEvidence = ExecutableModule;
 
@@ -23,18 +22,5 @@ pub(super) fn capture_with_io(source: SourceSnapshot) -> SourceSnapshot {
 }
 
 pub(crate) fn evidence() -> &'static [ProviderEvidence] {
-    static EVIDENCE: LazyLock<Arc<[ProviderEvidence]>> = LazyLock::new(|| {
-        let output = Mutex::new(String::new());
-        let sink = io::bindings(move |text, suffix| {
-            let mut output = output.lock().unwrap();
-            output.push_str(text);
-            output.push_str(suffix);
-            Ok(())
-        });
-        portable::installation(Some(sink), &Default::default())
-            .unwrap()
-            .executable_modules()
-            .clone()
-    });
-    &EVIDENCE
+    portable::evidence(&Default::default()).unwrap()
 }

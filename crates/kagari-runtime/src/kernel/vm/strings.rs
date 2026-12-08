@@ -1,6 +1,13 @@
-use kagari_bytecode::compact::program::SlotBank;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{program::SlotBank, word::formatting::BuiltinFormat};
+use kagari_exec::abi::representation::builtin_representation;
+use kagari_types::scalar::{BuiltinType, error::ScalarError};
+use std::fmt::{self, Write};
 
-use crate::kernel::heap::{GcError, GcSlot, storage::StringBuilder};
+use crate::{
+    kernel::heap::{GcError, GcSlot, storage::StringBuilder},
+    text::{compare_utf8, write_debug_string, write_scalar},
+};
 
 use super::{CallFrame, Execution, Fault, poll_heap};
 
@@ -18,26 +25,79 @@ impl Execution<'_> {
         let base = frame.ref_base as usize;
         let source = self.scratch.refs[base + source as usize];
         let len = self.string_input(source)?.len();
+        let mut builder = self.format_builder(len)?;
+        builder.push(self.string_input(source)?);
+        let result = self.heap.finish_string(builder)?;
+        self.scratch.refs[base + dst as usize] = result;
+        Ok(())
+    }
+
+    pub(super) fn format_builtin(
+        &mut self,
+        frame: CallFrame,
+        dst: u32,
+        source: u32,
+        format: BuiltinFormat,
+    ) -> Result<(), Fault> {
+        let base = frame.ref_base as usize;
+        let mut output = FormatBuffer {
+            cancel: self.cancel,
+            text: String::new(),
+            since_poll: 0,
+            failed: None,
+        };
+        let rendered = if format.ty == BuiltinType::String {
+            let source = self.scratch.refs[base + source as usize];
+            let input = self.string_input(source)?;
+            if input.len() > MAX_DISPLAY_BYTES {
+                return Err(Fault::StringFormatLimit);
+            }
+            write_debug_string(&mut output, input)
+        } else {
+            let bits = self.scratch.scalars[frame.scalar_base as usize + source as usize];
+            write_scalar(
+                &mut output,
+                builtin_representation(format.ty),
+                bits,
+                format.debug,
+            )
+        };
+        if let Some(failure) = output.failed {
+            return Err(failure);
+        }
+        rendered.map_err(|_| Fault::Numeric(ScalarError::InvalidOperandDomain))?;
+        let mut builder = self.format_builder(output.text.len())?;
+        builder.push(&output.text);
+        let result = self.heap.finish_string(builder)?;
+        self.scratch.refs[base + dst as usize] = result;
+        Ok(())
+    }
+
+    fn format_builder(&mut self, len: usize) -> Result<StringBuilder, Fault> {
         if len > MAX_DISPLAY_BYTES {
             return Err(Fault::StringFormatLimit);
         }
-        let mut builder = StringBuilder::new_with_poll(len as u32, |upcoming_bytes| {
-            // A small copy need not poll unless collection is due or the exact
+        StringBuilder::new_with_poll(len as u32, |upcoming_bytes| {
+            // A small result need not poll unless collection is due or the
             // allocation would exceed this actor's live-byte limit.
             if len >= COPY_BYTES
                 || self.heap.collection_due()
                 || self.heap.check_allocation(upcoming_bytes).is_err()
             {
-                // SAFETY: the source is still protected in the frame; do not
-                // lend its bytes until after the collecting safepoint.
+                // SAFETY: every input stays in the verified frame; no text
+                // borrowed from this heap crosses the collecting safepoint.
                 unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }?;
             }
             Ok::<(), Fault>(())
-        })?;
-        builder.push(self.string_input(source)?);
-        let result = self.heap.finish_string(builder)?;
-        self.scratch.refs[base + dst as usize] = result;
-        Ok(())
+        })
+    }
+
+    pub(super) fn string_equal(&self, left: GcSlot, right: GcSlot) -> Result<bool, Fault> {
+        compare_utf8(self.string_input(left)?, self.string_input(right)?, || {
+            // Only check cancellation while borrowing immutable string bytes.
+            self.cancel.check().map_err(|_| Fault::Cancelled)
+        })
+        .map(|order| order.is_eq())
     }
 
     pub(super) fn concat_strings(
@@ -144,6 +204,43 @@ impl Execution<'_> {
         // SAFETY: private callers pass a rooted local or a traced part.
         // Literal allocations are leased by the current image lineage.
         Ok(unsafe { self.heap.string(slot) }?)
+    }
+}
+
+struct FormatBuffer<'a> {
+    cancel: &'a CancellationToken,
+    text: String,
+    since_poll: usize,
+    failed: Option<Fault>,
+}
+
+impl Write for FormatBuffer<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        match self.append(text) {
+            Ok(()) => Ok(()),
+            Err(fault) => {
+                self.failed = Some(fault);
+                Err(fmt::Error)
+            }
+        }
+    }
+}
+
+impl FormatBuffer<'_> {
+    fn append(&mut self, text: &str) -> Result<(), Fault> {
+        if text.len() > MAX_DISPLAY_BYTES - self.text.len() {
+            return Err(Fault::StringFormatLimit);
+        }
+        self.since_poll += text.len();
+        if self.since_poll >= COPY_BYTES {
+            self.cancel.check().map_err(|_| Fault::Cancelled)?;
+            self.since_poll = 0;
+        }
+        self.text
+            .try_reserve(text.len())
+            .map_err(|_| GcError::AllocationFailure)?;
+        self.text.push_str(text);
+        Ok(())
     }
 }
 

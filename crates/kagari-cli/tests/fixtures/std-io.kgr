@@ -1,7 +1,15 @@
 use std::io::{print, println};
 
+fn matches_text(observed: String, equal: String, different: String) -> bool {
+    observed == equal && observed != different
+}
+
 fn main() {
     print("hello 😀");
     println(" from std::io");
-    print("done");
+    val number: i32 = -42;
+    val letter = '\n';
+    val escaped = "🦀\n";
+    val flag = matches_text(escaped, "🦀\n", "🦀\t");
+    print("done {number} {flag} {letter:?} {escaped:?}");
 }

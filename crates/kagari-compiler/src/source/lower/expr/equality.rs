@@ -230,7 +230,7 @@ impl FunctionLowerer<'_, '_> {
         let fail = self.new_block();
         for (variant, members) in variants {
             // A variant with a Never payload cannot be constructed or projected.
-            if protocol == Protocol::PartialEq && members.iter().any(Ty::is_never) {
+            if members.iter().any(Ty::is_never) {
                 continue;
             }
             let matched = self.new_block();

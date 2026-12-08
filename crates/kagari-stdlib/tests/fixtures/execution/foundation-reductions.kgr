@@ -33,11 +33,10 @@ impl Iterable for Factors {
     }
 }
 
-fn main() ->(i32, i32, i32, i32) {
-    (
-        <i32 as Sum<i32>>::sum(Factors { values: [20, 22] }),
-        <i32 as Product<i32>>::product(Factors { values: [2, 3, 4] }),
-        Cursor { values: [], index: 0 }.sum::<i32>(),
-        Cursor { values: [], index: 0 }.product::<i32>(),
-    )
+fn main() -> bool {
+    val sum = <i32 as Sum<i32>>::sum(Factors { values: [20, 22] });
+    val product = <i32 as Product<i32>>::product(Factors { values: [2, 3, 4] });
+    val empty_sum = Cursor { values: [], index: 0 }.sum::<i32>();
+    val empty_product = Cursor { values: [], index: 0 }.product::<i32>();
+    sum == 42 && product == 24 && empty_sum == 0 && empty_product == 1
 }

@@ -2,6 +2,7 @@
 use crate::{
     error::{RuntimeError, trap::TrapReason},
     resource::ResourceState,
+    text::compare_utf8,
     value::{
         aggregates::{enumerations::EnumObject, tuples::TupleObject},
         carriers::ScopedValue,
@@ -294,18 +295,7 @@ fn string_order<'gc>(
     // The outer semantic boundary admits the error after these payload loans end.
     cx.read(a, |a| {
         cx.read(b, |b| {
-            let a = a.as_str().as_bytes();
-            let b = b.as_str().as_bytes();
-            for (index, (a, b)) in a.chunks(4096).zip(b.chunks(4096)).enumerate() {
-                if index != 0 {
-                    resources.poll_closed()?;
-                }
-                let order = a.cmp(b);
-                if order != Ordering::Equal {
-                    return Ok(order);
-                }
-            }
-            Ok(a.len().cmp(&b.len()))
+            compare_utf8(a.as_str(), b.as_str(), || resources.poll_closed())
         })
     })
 }

@@ -6,15 +6,26 @@ use kagari_base::{
 };
 use kagari_derive::HostType;
 use kagari_exec::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
     executable::ExecutableModule,
     host::{
-        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
 };
-use kagari_runtime::compact::{HostFault, HostPackage, InstallError, Limits, StringRoot};
+use kagari_runtime::compact::{
+    Host, HostCtx, HostDeclaration, HostFault, HostFn, HostOutput, HostPackage, HostRoot,
+    InstallError, Limits, NativeFault, NativeRef, StringRoot,
+};
+use kagari_runtime::error::RuntimeErrorKind;
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+    visibility::Visibility,
+};
 
 use crate::compact_fixture::{compile_fixture, stripped_product};
 
@@ -32,13 +43,40 @@ struct RustPlayer {
 const DERIVED_URI: &str = "compact-kernel-host-derive.kgr";
 const DERIVED_SOURCE: &str = include_str!("../fixtures/compact-kernel-host-derive.kgr");
 
+struct Player;
+
+impl HostDeclaration for Player {
+    fn declaration() -> DefinitionId {
+        DefinitionId::root(SourceFile::new(DERIVED_URI, "").module_identity().clone())
+            .unwrap()
+            .child(DefinitionKind::HostType, "Player", 0)
+            .unwrap()
+    }
+}
+
+struct Forward;
+
+impl HostFn for Forward {
+    type Args = (Host<Player>,);
+    type Output = HostOutput<Player>;
+
+    fn call<'call>(
+        cx: &mut HostCtx<'_, 'call, '_>,
+        (player,): (NativeRef<'call, Host<Player>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        cx.forward(&player)
+    }
+}
+
 #[test]
 fn derived_host_fields_execute_through_the_compact_package() {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(DERIVED_URI, DERIVED_SOURCE);
     let (provider, hp, _) = derived_provider(file.module_identity());
     let (engine, schema) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
-        package.bind_derived::<RustPlayer>(hp.owner())
+        let schema = package.bind_derived::<RustPlayer>(hp.owner())?;
+        package.bind_host_native::<Forward>(&provider.native_declarations[0].declaration)?;
+        Ok(schema)
     })
     .unwrap();
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
@@ -69,6 +107,43 @@ fn derived_host_fields_execute_through_the_compact_package() {
     );
     assert_eq!(player.hp, -17);
     assert_eq!(player.internal, [1, 2]);
+
+    let root = runtime.register_host::<Player, _>(&schema, player).unwrap();
+    let set = shared
+        .bind::<(HostRoot<Player>, i32), i32>("update")
+        .unwrap();
+    let old = runtime.root_host(&root).unwrap();
+    let retained = shared
+        .bind::<(HostRoot<Player>,), HostRoot<Player>>("retained")
+        .unwrap();
+    let alias = runtime.call(retained, (&old,), &cancel).unwrap();
+    assert_eq!(runtime.call(set, (&alias, 42), &cancel).unwrap(), 42);
+    let mut sibling = shared.runtime(Limits::default());
+    let Err(error) = sibling.root_host(&root) else {
+        panic!("another actor rooted the registered payload");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("different actor"), "{error}");
+
+    runtime.remove_host(&root).unwrap();
+    let replacement = runtime
+        .register_host::<Player, _>(
+            &schema,
+            RustPlayer {
+                hp: 0,
+                label: "replacement".into(),
+                internal: vec![],
+            },
+        )
+        .unwrap();
+    let error = runtime.call(set, (&old, 17), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(
+        error.to_string().contains("stale Host capability"),
+        "{error}"
+    );
+    let current = runtime.root_host(&replacement).unwrap();
+    assert_eq!(runtime.call(set, (&current, 2), &cancel).unwrap(), 2);
 }
 
 #[test]
@@ -118,6 +193,38 @@ fn derived_provider(identity: &ModuleIdentity) -> (ExecutableModule, HostFieldRe
         host_policy: Some(HostFieldPolicy { readable: true }),
     });
     provider.host_fields.push(label.clone());
+    let id = DefinitionId::root(identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "forward", 0)
+        .unwrap();
+    let player = Ty::host(hp.owner().clone());
+    provider.native_declarations.push(NativeDeclaration {
+        declaration: id.clone(),
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: "forward".into(),
+                params: vec![Param {
+                    name: "player".into(),
+                    ty: player.clone(),
+                    mutable: false,
+                }],
+                generic_params: vec![],
+                bounds: vec![],
+                return_type: player,
+            },
+            implementation: CallableImplementation::Native(id),
+            method_policy: Default::default(),
+            host_policy: Some(HostCallPolicy {
+                passing: vec![HostPassingStyle::Owned],
+                effects: HostFunctionEffects {
+                    may_trap: true,
+                    ..Default::default()
+                },
+            }),
+        },
+        concrete_result: None,
+        callable_requirements: vec![],
+    });
     (provider, hp, label)
 }
 

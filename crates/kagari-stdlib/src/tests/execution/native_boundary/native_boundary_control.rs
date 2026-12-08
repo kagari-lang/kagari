@@ -505,7 +505,7 @@ fn cancellation_at_observed_boundaries_cleans_callback_scopes() {
     let native = module();
     let effects = Arc::new(Mutex::new(0));
     let sink = effects.clone();
-    let installation = portable::installation(
+    let installation = portable::legacy_installation(
         Some(io::bindings(move |_, _| {
             *sink.lock().unwrap() += 1;
             Ok(())

@@ -1,5 +1,7 @@
 //! Offline inspection of independently verified Compact artifacts.
 
+mod descriptors;
+
 use std::{
     io::{self, Write},
     ops::Range,
@@ -11,12 +13,14 @@ use thiserror::Error;
 
 use crate::compact::{
     artifact::{CompactArtifact, CompactArtifactError},
-    program::{CompactFunction, Origin, SlotType},
+    program::{CompactFunction, Origin, SlotBank, SlotType},
     verify::VerifiedCompactProgram,
+    word::{DecodedInstruction, Opcode, Operands},
 };
+use kagari_types::ty::Ty;
 
 use super::{
-    presentation::{DisplayContext, quoted},
+    presentation::{DisplayContext, quoted, values},
     selection::definition_name,
 };
 
@@ -81,6 +85,7 @@ impl PreparedDisassembly {
     ) -> Result<(), DisassemblyError> {
         let selected = self.select(selector)?;
         self.write_summary(writer)?;
+        descriptors::write(writer, &self.program, selected.clone())?;
         for index in selected {
             writeln!(writer, "\n{}", self.header(index))?;
             self.write_body(writer, index)?;
@@ -178,17 +183,10 @@ impl PreparedDisassembly {
                     context.definition(&identity.declaration)
                 }
             });
-        let render_types = |types: &[_]| {
-            types
-                .iter()
-                .map(|ty| context.ty(ty))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
         let arguments = if identity.arguments.is_empty() {
             String::new()
         } else {
-            format!("<{}>", render_types(&identity.arguments))
+            format!("<{}>", context.type_list(&identity.arguments))
         };
         let instructions = self
             .program
@@ -196,9 +194,14 @@ impl PreparedDisassembly {
             .expect("verified body index")
             .len();
         let prefix = if body.is_async { "async " } else { "" };
+        let role = if identity.initializes_static(&identity.declaration) {
+            " role=static-initializer"
+        } else {
+            ""
+        };
         format!(
-            "{prefix}fn @{index} {name}{arguments}({}) -> {} ; instructions={instructions} words={}",
-            render_types(&body.signature.params),
+            "{prefix}fn @{index} {name}{arguments}({}) -> {} ; instructions={instructions} words={}{role}",
+            context.type_list(&body.signature.params),
             context.ty(&body.signature.result),
             body.words.len()
         )
@@ -207,14 +210,26 @@ impl PreparedDisassembly {
     fn write_body(&self, writer: &mut impl Write, index: usize) -> io::Result<()> {
         let program = self.program.program();
         let body = &program.functions[index];
+        let function = FunctionRef::new(index);
         write_banks(writer, body)?;
+        if let Some(closure) = self.program.closure_entry(function) {
+            let (refs, scalars) = closure.capture_counts();
+            writeln!(writer, "  captures: {refs} refs, {scalars} scalars")?;
+        }
+        let owner = self
+            .program
+            .owner_module(function)
+            .expect("verified body owner");
         let mut origins = body.debug.origins.iter().peekable();
         for instruction in self
             .program
-            .instructions(FunctionRef::new(index))
+            .instructions(function)
             .expect("verified body index")
         {
-            writeln!(writer, "  {instruction}")?;
+            write!(writer, "  {instruction}")?;
+            descriptors::write_operand_names(writer, body, owner.index(), instruction)?;
+            writeln!(writer)?;
+            write_switch_cases(writer, body, instruction)?;
             while let Some(record) =
                 origins.next_if(|record| (record.pc as usize) < instruction.next_pc)
             {
@@ -242,6 +257,36 @@ impl PreparedDisassembly {
     }
 }
 
+fn write_switch_cases(
+    writer: &mut impl Write,
+    body: &CompactFunction,
+    instruction: &DecodedInstruction,
+) -> io::Result<()> {
+    let (Opcode::Switch, Operands::Index { index, .. }) =
+        (instruction.opcode, instruction.operands)
+    else {
+        return Ok(());
+    };
+    let table = &body.switches[index as usize];
+    let target = |offset: i32| {
+        instruction
+            .start_pc
+            .checked_add_signed(offset as isize)
+            .expect("verified Switch target")
+    };
+    let context = DisplayContext;
+    for case in &table.cases {
+        write!(
+            writer,
+            "    case -> {:04}: type={} literal=",
+            target(case.offset),
+            context.ty(&Ty::builtin(case.choice.ty))
+        )?;
+        values::literal(writer, &case.choice.value)?;
+    }
+    writeln!(writer, "    default -> {:04}", target(table.default))
+}
+
 fn write_banks(writer: &mut impl Write, body: &CompactFunction) -> io::Result<()> {
     let context = DisplayContext;
     for (name, slots, outgoing) in [
@@ -260,6 +305,20 @@ fn write_banks(writer: &mut impl Write, body: &CompactFunction) -> io::Result<()
                 SlotType::Cell(_) => writeln!(writer, "    {name}[{index}]: cell<{ty}>")?,
             }
         }
+    }
+    for local in &body.debug.locals {
+        let bank = match local.bank {
+            SlotBank::Ref => "ref",
+            SlotBank::Scalar => "scalar",
+        };
+        writeln!(
+            writer,
+            "  local {}: {bank}[{}] words {}..{}",
+            quoted(&local.name),
+            local.slot,
+            local.pcs.start,
+            local.pcs.end
+        )?;
     }
     Ok(())
 }

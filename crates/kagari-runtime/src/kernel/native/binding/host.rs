@@ -12,6 +12,7 @@ use kagari_exec::declarations::{NativeDeclaration, host::HostPassingStyle};
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::kernel::{
+    api::value::RegisteredHost,
     host::{HostBindings, HostBorrow, HostHandle},
     scalar::Scalar,
     vm::native::{NativeCtx, host::HostCtx},
@@ -25,23 +26,30 @@ use super::{
 };
 
 /// The exact script declaration, independent of the Rust payload type.
-pub(in crate::kernel) trait HostDeclaration: 'static {
+pub trait HostDeclaration: 'static {
     fn declaration() -> DefinitionId;
 }
 
 /// Parameter marker for a live opaque handle, durable or scoped.
-pub(in crate::kernel) struct Host<T>(PhantomData<T>);
+pub struct Host<T>(PhantomData<T>);
 
-pub(in crate::kernel) struct SharedHost<T, P>(PhantomData<(T, P)>);
+/// Parameter marker for a shared loan of payload `P` under declaration `T`.
+pub struct SharedHost<T, P>(PhantomData<(T, P)>);
 
-pub(in crate::kernel) struct UniqueHost<T, P>(PhantomData<(T, P)>);
+/// Parameter marker for an exclusive loan of payload `P` under declaration `T`.
+pub struct UniqueHost<T, P>(PhantomData<(T, P)>);
 
 /// A candidate Host return. It must not retain an active loan.
-pub(in crate::kernel) struct HostOutput<T>(HostHandle, PhantomData<T>);
+pub struct HostOutput<T>(HostHandle, PhantomData<T>);
 
 impl<T: HostDeclaration> HostOutput<T> {
-    /// Return an already issued capability, not a new registration or payload.
-    pub(in crate::kernel) fn registered(handle: HostHandle) -> Self {
+    /// Return an issued durable capability. The active actor validates identity,
+    /// generation and retention before publishing a script proxy.
+    pub fn registered(value: &RegisteredHost<T>) -> Self {
+        Self::from_handle(value.handle())
+    }
+
+    pub(in crate::kernel) fn from_handle(handle: HostHandle) -> Self {
         Self(handle, PhantomData)
     }
 }
@@ -97,18 +105,55 @@ impl<T: HostDeclaration> Output for HostOutput<T> {
     }
 }
 
-/// A Host callback can return only a scalar or a direct capability.
-pub(in crate::kernel) trait HostReturn: Output {}
+/// A checked scalar, durable Host capability, or tuple of checked results.
+#[allow(
+    private_bounds,
+    reason = "Host callback result encoding is runtime-owned"
+)]
+pub trait HostReturn: Output {}
 
 impl<T: Scalar> HostReturn for T {}
 
 impl<T: HostDeclaration> HostReturn for HostOutput<T> {}
 
-/// A synchronous Native callback with no runtime reentry or escaping payload loans.
-pub(in crate::kernel) trait HostFn {
+macro_rules! tuple_result {
+    ($($item:ident : $value:ident),+) => {
+        impl<$($item: HostReturn),+> Output for ($($item,)+) {
+            const BOXED_OPTION: bool = false;
+
+            fn ty() -> Ty {
+                Ty::tuple(vec![$($item::ty()),+])
+            }
+
+            fn encode(self) -> NativeOutput {
+                let ($($value,)+) = self;
+                NativeOutput::HostTuple(Box::new([$($value.encode()),+]))
+            }
+        }
+
+        impl<$($item: HostReturn),+> HostReturn for ($($item,)+) {}
+    };
+}
+
+tuple_result!(A: a);
+tuple_result!(A: a, B: b);
+tuple_result!(A: a, B: b, C: c);
+tuple_result!(A: a, B: b, C: c, D: d);
+
+/// A synchronous Native callback. Payload access is scoped to `read` or `write`.
+#[allow(private_bounds, reason = "Host callback carriers are runtime-owned")]
+pub trait HostFn {
     type Args: Parameters;
     type Output: HostReturn;
 
+    /// A checked reentrant callback can run an exported script entry of the
+    /// active program. Its authored contract must admit the entry's effects.
+    const REENTRANT: bool = false;
+
+    #[allow(
+        private_interfaces,
+        reason = "the private carrier projects a public argument type"
+    )]
     fn call<'call>(
         cx: &mut HostCtx<'_, 'call, '_>,
         args: <Self::Args as Parameters>::Decoded<'call>,
@@ -142,7 +187,25 @@ impl HostPassing {
 pub(in crate::kernel) struct HostPlan {
     pub(in crate::kernel) refs: Box<[(Ty, Option<HostBorrow>)]>,
     pub(in crate::kernel) loans: usize,
-    pub(in crate::kernel) result: Ty,
+    pub(in crate::kernel) result: HostReturnPlan,
+    pub(in crate::kernel) reentrant: bool,
+}
+
+pub(in crate::kernel) enum HostReturnPlan {
+    Scalar,
+    Handle(Ty),
+    Tuple(Box<[HostReturnPlan]>),
+}
+
+impl HostReturnPlan {
+    fn exact(ty: &Ty) -> Self {
+        match ty.kind() {
+            TyKind::Host(_) => Self::Handle(ty.clone()),
+            TyKind::Tuple(fields) => Self::Tuple(fields.iter().map(Self::exact).collect()),
+            TyKind::Builtin(_) => Self::Scalar,
+            _ => unreachable!("Host call admission checked the result shape"),
+        }
+    }
 }
 
 type HostThunk = fn(NativeCtx<'_, '_>, [usize; 2], &HostPlan) -> Result<NativeOutput, NativeFault>;
@@ -180,6 +243,14 @@ impl NativeBindings {
             .host_policy
             .as_ref()
             .expect("checked Host call policy");
+        if N::REENTRANT
+            && !(policy.effects.may_allocate
+                && policy.effects.may_trap
+                && policy.effects.may_call_host_services
+                && policy.effects.may_mutate_host_state)
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
         if !declared
             .params
             .iter()
@@ -214,7 +285,8 @@ impl NativeBindings {
         let plan = Arc::new(HostPlan {
             refs: refs.into_boxed_slice(),
             loans,
-            result: typed.result.clone(),
+            result: HostReturnPlan::exact(&typed.result),
+            reentrant: N::REENTRANT,
         });
         self.insert(
             authorized,

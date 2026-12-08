@@ -9,10 +9,15 @@ use std::{error::Error, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::verify::VerifiedCompactProgram;
+use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_exec::declarations::NativeDeclaration;
 use kagari_types::{callable::Signature, scalar::BuiltinType};
 
-use crate::{error::RuntimeError, host::HostError, native::bundled::collections::Shape};
+use crate::{
+    error::RuntimeError,
+    host::HostError,
+    native::bundled::{collections::Shape, installation::compact},
+};
 
 use super::{
     api::{engine::Engine, value::TaskScopeRoot},
@@ -118,6 +123,11 @@ impl NativeFn for StringDefault {
 pub struct CompactProviders(NativeBindings);
 
 impl CompactProviders {
+    /// Install the bundled Core and Alloc providers from their verified artifact and map.
+    pub fn core(cancel: &CancellationToken) -> Result<Self, RuntimeError> {
+        compact::install(CORE_PAIR, None, cancel)
+    }
+
     pub(crate) fn validate_task_storage(
         program: &VerifiedCompactProgram,
     ) -> Result<(), RuntimeError> {

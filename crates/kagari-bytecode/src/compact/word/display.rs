@@ -1,6 +1,11 @@
 use std::fmt;
 
-use super::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot};
+use crate::compact::program::SlotBank;
+
+use super::{
+    AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, formatting::BuiltinFormat,
+};
+use kagari_types::scalar::BuiltinType;
 
 impl fmt::Display for DecodedInstruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -9,6 +14,22 @@ impl fmt::Display for DecodedInstruction {
             Operands::None => Ok(()),
             Operands::A { a } => write!(f, " a={a}"),
             Operands::Ab { a, b } => write!(f, " a={a}, b={b}"),
+            Operands::Abc { a, b, c } if self.opcode == Opcode::FormatBuiltin => {
+                let Some(format) = BuiltinFormat::decode(c) else {
+                    return write!(f, " dst=ref[{a}], src={b}, invalid_format={c}");
+                };
+                let bank = if format.ty == BuiltinType::String {
+                    "ref"
+                } else {
+                    "scalar"
+                };
+                write!(
+                    f,
+                    " dst=ref[{a}], src={bank}[{b}], {:?}({:?})",
+                    format.protocol(),
+                    format.ty,
+                )
+            }
             Operands::Abc { a, b, c }
                 if matches!(
                     self.opcode,
@@ -69,8 +90,15 @@ impl fmt::Display for DecodedInstruction {
             Operands::MakeInterface {
                 dst,
                 receiver,
+                bank,
                 table,
-            } => write!(f, " r{dst}, r{receiver}, vtable[{table}]"),
+            } => {
+                let prefix = match bank {
+                    SlotBank::Ref => 'r',
+                    SlotBank::Scalar => 's',
+                };
+                write!(f, " r{dst}, {prefix}{receiver}, vtable[{table}]")
+            }
             Operands::CallInterface {
                 receiver,
                 ref_base,

@@ -9,18 +9,15 @@
 //! an external runner also includes checking, history, encoding and allocator
 //! retention; it cannot be attributed to lowering or an individual sample here.
 
-use super::{checked, insert, update_demands::history};
-use crate::tests::common::{bare_compilation, compilation};
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        admission::CheckedCompilation,
-        lower::instances::MirLoweringOptions,
-        program::lower_program_with_demands,
-        work_metrics::{self, Snapshot},
-    },
+use super::{checked, compact, insert, stripped, update_demands::history};
+use crate::source::{
+    admission::CheckedCompilation,
+    lower::instances::MirLoweringOptions,
+    program::lower_program_with_demands,
+    work_metrics::{self, Snapshot},
 };
-use kagari_bytecode::artifact::KbcArtifact;
+use crate::tests::common::{bare_compilation, compilation};
+use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem},
     updates::BodyClassification,
@@ -307,7 +304,6 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     assert!(has_late_body(&candidate));
     assert_eq!(wrapper_count(&candidate, "provider"), wrappers);
     assert_eq!(body_count(&candidate), body_count(&without_history) + 1);
-    lower_program_to_bytecode(&candidate, &Default::default()).unwrap();
     (candidate, counts)
 }
 
@@ -384,8 +380,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     let without_history = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     assert_fixed_slot_box_layout(&without_history);
     assert!(!has_late_body(&without_history));
-    lower_program_to_bytecode(&without_history, &Default::default())
-        .expect("fixed-slot source-only control must lower to bytecode");
+    stripped(&without_history, &Default::default());
     work_metrics::reset();
     let candidate =
         lower_program_with_demands(&input, &Default::default(), Some((&demands, &headers)))
@@ -401,7 +396,7 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
             })
     }));
     assert_eq!(body_count(&candidate), body_count(&without_history) + 1);
-    lower_program_to_bytecode(&candidate, &Default::default()).unwrap();
+    stripped(&candidate, &Default::default());
     (candidate, counts)
 }
 
@@ -446,12 +441,12 @@ fn bounded_worklist_measurements() {
                     .sum();
                 let cancel = Default::default();
                 let start = Instant::now();
-                let code = lower_program_to_bytecode(program, &cancel).unwrap();
+                let code = VerifiedCompactProgram::new(compact(program, &cancel), &cancel).unwrap();
                 let bytecode_time = start.elapsed();
                 let start = Instant::now();
-                let bytes = KbcArtifact::from_verified(code, Default::default(), &cancel)
+                let bytes = CompactArtifact::from_verified(code, &cancel)
                     .unwrap()
-                    .to_bytes()
+                    .to_bytes(&cancel)
                     .unwrap();
                 let export_time = start.elapsed();
                 if let Some(first) = &first_bytes {

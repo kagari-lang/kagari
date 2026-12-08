@@ -1,207 +1,160 @@
-//! Manual resumed-completion attribution; frozen lifecycle controls own acceptance.
-use kagari::{context::ExecutionContext, engine::KagariEngine, runtime::Runtime};
-use kagari_runtime::error::RuntimeErrorKind;
-use kagari_runtime::execution::owned::DriveResult;
+//! Manual Compact task timing with explicit suspension before and after the body.
+use kagari::engine::source::{SourceSession, prepare};
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    Runtime as CoreRuntime,
-    error::RuntimeError,
-    frame::ExecutionFrame,
-    module::InstalledProgram,
-    session::{ExecutionEvent, ExecutionObserver, owned::OwnedExecution},
-    value::carriers::RootedValue,
+    compact::{AsyncFunc, DriveStatus, FutureRoot, Runtime, ScalarCompletion, Task},
+    error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use std::{
-    env,
-    hint::black_box,
-    num::NonZeroUsize,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Instant,
-};
+use kagari_stdlib::portable;
+use std::{env, hint::black_box, time::Instant};
 
-const SOURCE: &str = r#"
-pub fn hold(n: i32) -> i32 {
-    var sum = 0; var i = 0;
-    while i < 8 { sum += n; i += 1; }
+const SOURCE: &str = r#"pub async fn hold(input: Future<i32>, finish: Future<()>) -> i32 {
+    val n = input.await;
+    var sum = 0;
+    var i = 0;
+    while i < 8 {
+        sum += n;
+        i += 1;
+    }
+    finish.await;
     sum
 }
 "#;
 const POPULATION: usize = 32;
 
-#[derive(Debug)]
-struct InstructionCount(Arc<AtomicUsize>);
-
-impl ExecutionObserver for InstructionCount {
-    fn observe(
-        &mut self,
-        _runtime: &CoreRuntime,
-        event: ExecutionEvent,
-        _frames: &[ExecutionFrame],
-    ) -> Result<(), RuntimeError> {
-        if event == ExecutionEvent::BeforeInstruction {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
-    Complete,
-    Body,
-    Return,
-    Cancel,
+    ResumeToTerminal,
+    BodyToSecondAwait,
+    ResumeAfterSecondAwait,
+    CancelParked,
 }
 
 impl Route {
     fn name(self) -> &'static str {
         match self {
-            Self::Complete => "complete",
-            Self::Body => "body",
-            Self::Return => "return",
-            Self::Cancel => "cancel",
+            Self::ResumeToTerminal => "resume_to_terminal",
+            Self::BodyToSecondAwait => "body_to_second_await",
+            Self::ResumeAfterSecondAwait => "resume_after_second_await",
+            Self::CancelParked => "cancel_parked",
         }
     }
+}
+
+struct Parked {
+    input: ScalarCompletion<i32>,
+    finish: ScalarCompletion<()>,
+    task: Task<i32>,
 }
 
 struct Fixture {
     runtime: Runtime,
-    module: InstalledProgram,
-    context: ExecutionContext,
-    instructions: usize,
+    hold: AsyncFunc<(FutureRoot<i32>, FutureRoot<()>), i32>,
+    cancel: CancellationToken,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let mut builder = KagariEngine::builder().unwrap();
-        builder
-            .install_standard_library(None, &Default::default())
+        let cancel = CancellationToken::default();
+        let source = SourceSession::standard(None, &cancel).unwrap();
+        let checked = source
+            .compile_source(SourceFile::new("completion.kgr", SOURCE))
             .unwrap();
-        let engine = builder.build().unwrap();
-        let program = engine
-            .compile_to_program(
-                SourceFile::new("completion.kgr", SOURCE),
-                Default::default(),
-            )
-            .unwrap();
-
-        let context = ExecutionContext::default();
-        let mut runtime = engine.runtime(context.clone());
-        let module = runtime.load_program(&program, Default::default()).unwrap();
-        let _selected_module = runtime.select_program(&module).unwrap();
-        let count = Arc::new(AtomicUsize::new(0));
-        runtime
-            .set_execution_observer(InstructionCount(count.clone()))
-            .unwrap();
-        let owner = runtime
-            .start(
-                &_selected_module,
-                "hold",
-                &[RootedValue::from(1i32)],
-                context.interpreter_options().unwrap(),
-            )
-            .unwrap();
-        let DriveResult::Complete(result) = runtime.drive(&owner, slice(10_000)).unwrap() else {
-            panic!("bounded instruction count must complete");
-        };
-        assert_eq!(result.unwrap().as_i32(), Some(8));
-        drop(owner);
-        let instructions = count.load(Ordering::Relaxed);
-        assert!(instructions > 2);
-        runtime.clear_execution_observer().unwrap();
-        runtime.collect_garbage().unwrap();
+        let verified = prepare(&checked, &Default::default()).unwrap();
+        let engine = portable::installation(None, &cancel).unwrap().into_engine();
+        let program = engine.link(verified, &cancel).unwrap();
         Self {
-            runtime,
-            module,
-            context,
-            instructions,
+            runtime: program.runtime(Default::default()),
+            hold: program.bind_async("hold").unwrap(),
+            cancel,
         }
     }
 
-    fn park(&mut self, roots: &mut Vec<OwnedExecution>, route: Route) {
+    fn park(&mut self, roots: &mut Vec<Parked>) {
         assert!(roots.is_empty());
-        let steps = if matches!(route, Route::Return) {
-            self.instructions - 1
-        } else {
-            1
-        };
-        for index in 0..POPULATION {
-            let owner = self
+        for _ in 0..POPULATION {
+            let (input_root, input) = self.runtime.pending_scalar().unwrap();
+            let (finish_root, finish) = self.runtime.pending_scalar().unwrap();
+            let task = self
                 .runtime
-                .start(
-                    &self.runtime.select_program(&self.module).unwrap(),
-                    "hold",
-                    &[RootedValue::from(index as i32 + 1)],
-                    self.context.interpreter_options().unwrap(),
-                )
+                .submit(self.hold, (&input_root, &finish_root), &self.cancel)
                 .unwrap();
-            assert!(matches!(
-                self.runtime.drive(&owner, slice(steps)).unwrap(),
-                DriveResult::Runnable
-            ));
-            roots.push(owner);
+            roots.push(Parked {
+                input,
+                finish,
+                task,
+            });
         }
+        self.assert_suspended(roots);
     }
 
-    fn finish(&mut self, owner: &OwnedExecution, index: usize, cancel: bool) -> i64 {
-        if cancel {
-            owner.cancel();
-        }
-        let DriveResult::Complete(result) = self.runtime.drive(owner, slice(10_000)).unwrap()
-        else {
-            panic!("bounded diagnostic must complete");
-        };
-        if cancel {
-            assert!(matches!(
-                result,
-                Err(ref error) if error.kind() == RuntimeErrorKind::Cancelled
-            ));
-            1
-        } else {
-            let expected = (index as i32 + 1) * 8;
-            assert_eq!(result.unwrap().as_i32(), Some(expected));
-            i64::from(expected)
-        }
+    fn assert_suspended(&mut self, roots: &[Parked]) {
+        assert_eq!(self.runtime.drive_ready().unwrap(), DriveStatus::Waiting);
+        assert!(roots.iter().all(|root| root.task.outcome().is_none()));
     }
 
-    fn cycle(&mut self, roots: &mut Vec<OwnedExecution>, route: Route) -> (u128, i64) {
-        self.park(roots, route);
+    fn cycle(&mut self, roots: &mut Vec<Parked>, route: Route) -> (u128, u128, i64) {
+        self.park(roots);
+        if route == Route::ResumeAfterSecondAwait {
+            supply_input(roots);
+            self.assert_suspended(roots);
+        }
         let start = Instant::now();
-        let mut checksum = 0;
-        if matches!(route, Route::Body) {
-            for owner in roots.iter().rev() {
-                assert!(matches!(
-                    self.runtime
-                        .drive(owner, slice(self.instructions - 2))
-                        .unwrap(),
-                    DriveResult::Runnable
-                ));
+        match route {
+            Route::ResumeToTerminal => {
+                supply_input(roots);
+                supply_finish(roots);
             }
+            Route::BodyToSecondAwait => supply_input(roots),
+            Route::ResumeAfterSecondAwait => supply_finish(roots),
+            Route::CancelParked => roots.iter().rev().for_each(|root| root.task.cancel()),
+        }
+        let signal = start.elapsed().as_nanos();
+
+        let start = Instant::now();
+        let status = self.runtime.drive_ready().unwrap();
+        let drive = start.elapsed().as_nanos();
+        if route == Route::BodyToSecondAwait {
+            assert_eq!(status, DriveStatus::Waiting);
+            assert!(roots.iter().all(|root| root.task.outcome().is_none()));
+            supply_finish(roots);
+            assert_eq!(self.runtime.drive_ready().unwrap(), DriveStatus::Idle);
         } else {
-            for index in (0..POPULATION).rev() {
-                let owner = roots.pop().unwrap();
-                checksum += self.finish(&owner, index, matches!(route, Route::Cancel));
-            }
+            assert_eq!(status, DriveStatus::Idle);
         }
-        let elapsed = start.elapsed().as_nanos();
-        if matches!(route, Route::Body) {
-            for index in (0..POPULATION).rev() {
-                let owner = roots.pop().unwrap();
-                checksum += self.finish(&owner, index, false);
-            }
-        }
-        assert_eq!(self.runtime.drain_retired_executions().unwrap(), 0);
-        assert_eq!(self.runtime.resources().counters().current_call_depth, 0);
-        self.runtime.collect_garbage().unwrap();
-        (elapsed, checksum)
+        let checksum = roots
+            .drain(..)
+            .enumerate()
+            .map(|(index, root)| {
+                let outcome = root.task.outcome().expect("terminal task");
+                if route == Route::CancelParked {
+                    assert_eq!(
+                        outcome.result().unwrap_err().kind(),
+                        RuntimeErrorKind::Cancelled
+                    );
+                    1
+                } else {
+                    let expected = (index as i32 + 1) * 8;
+                    assert_eq!(outcome.result().unwrap(), expected);
+                    i64::from(expected)
+                }
+            })
+            .sum();
+        (signal, drive, checksum)
     }
 }
 
-fn slice(instructions: usize) -> NonZeroUsize {
-    NonZeroUsize::new(instructions).unwrap()
+fn supply_input(roots: &[Parked]) {
+    for (index, root) in roots.iter().enumerate().rev() {
+        assert!(root.input.complete(index as i32 + 1).unwrap());
+    }
+}
+
+fn supply_finish(roots: &[Parked]) {
+    for root in roots.iter().rev() {
+        assert!(root.finish.complete(()).unwrap());
+    }
 }
 
 fn main() {
@@ -221,9 +174,14 @@ fn main() {
             _ => panic!("expected optional --reverse and --batch 1|16"),
         }
     }
+    println!("phase,route,population,batch,sample,ns,checksum");
     let mut fixture = Fixture::new();
-    println!("INSTRUCTIONS,{}", fixture.instructions);
-    let mut routes = [Route::Complete, Route::Body, Route::Return, Route::Cancel];
+    let mut routes = [
+        Route::ResumeToTerminal,
+        Route::BodyToSecondAwait,
+        Route::ResumeAfterSecondAwait,
+        Route::CancelParked,
+    ];
     if reverse {
         routes.reverse();
     }
@@ -232,18 +190,19 @@ fn main() {
         for _ in 0..3 {
             black_box(fixture.cycle(&mut roots, route));
         }
+        let name = route.name();
         for sample in 0..11 {
-            let mut elapsed = 0;
+            let mut signal = 0;
+            let mut drive = 0;
             let mut checksum = 0;
             for _ in 0..batch {
                 let result = fixture.cycle(&mut roots, route);
-                elapsed += result.0;
-                checksum += result.1;
+                signal += result.0;
+                drive += result.1;
+                checksum += result.2;
             }
-            println!(
-                "COMPLETION,{},{POPULATION},{batch},{sample},{elapsed},{checksum}",
-                route.name()
-            );
+            println!("host_signal,{name},{POPULATION},{batch},{sample},{signal},0");
+            println!("actor_drive,{name},{POPULATION},{batch},{sample},{drive},{checksum}");
         }
     }
 }

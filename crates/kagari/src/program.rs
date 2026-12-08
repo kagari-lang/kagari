@@ -3,12 +3,13 @@
 pub mod aot;
 #[cfg(feature = "native")]
 pub mod native;
-#[cfg(feature = "source")]
+#[cfg(all(test, feature = "source"))]
 pub mod update;
 
+#[cfg(test)]
 pub use kagari_runtime::program::{Program, ProgramPreparationError};
 
-#[cfg(feature = "source")]
+#[cfg(all(test, feature = "source"))]
 use crate::{
     CompileResult,
     engine::source::{
@@ -17,20 +18,30 @@ use crate::{
     },
     error::{CompilationPhase, EmbeddingError},
 };
+#[cfg(test)]
 use kagari_base::cancellation::CancellationToken;
+#[cfg(test)]
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
-#[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+#[cfg(all(
+    test,
+    feature = "source",
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-#[cfg(feature = "native")]
+#[cfg(all(test, feature = "native"))]
 use kagari_mir::program::VerifiedMirProgram;
-#[cfg(feature = "source")]
+#[cfg(all(test, feature = "source"))]
 use kagari_runtime::{error::RuntimeErrorKind, module::VerifiedProgram};
-#[cfg(any(feature = "source", feature = "native"))]
+#[cfg(all(test, any(feature = "source", feature = "native")))]
 use std::sync::Arc;
 
 /// Explicit source/MIR preparation for one canonical executable Program.
 /// Runtime accepts `program()` and never retains this preparation owner.
 /// Keep this value to prepare source edits or native code; installed code cannot recover it.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct Compilation {
     program: Program,
@@ -38,10 +49,18 @@ pub struct Compilation {
     compilation: Option<Arc<CompilationInputs>>,
     #[cfg(feature = "native")]
     mir: Option<Arc<VerifiedMirProgram>>,
-    #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+    #[cfg(all(
+        test,
+        feature = "source",
+        feature = "aot-build",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
     aot_bytecode: Option<Arc<VerifiedBytecodeProgram>>,
 }
 
+#[cfg(test)]
 impl Compilation {
     /// The exact canonical executable, independently shareable and installable.
     pub fn program(&self) -> &Program {
@@ -63,7 +82,14 @@ impl Compilation {
         let inputs = Arc::new(compilation.inputs().with_preparation(options));
         let (bytecode, mir, source) = compilation.into_parts();
         // Runtime adoption consumes the seal needed for bundle export.
-        #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+        #[cfg(all(
+            test,
+            feature = "source",
+            feature = "aot-build",
+            target_arch = "x86_64",
+            target_os = "windows",
+            target_env = "msvc"
+        ))]
         let aot_bytecode = options
             .retain_native_input
             .then(|| Arc::new(bytecode.clone()));
@@ -98,7 +124,14 @@ impl Compilation {
             compilation: Some(inputs),
             #[cfg(feature = "native")]
             mir: options.retain_native_input.then(|| Arc::new(mir)),
-            #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+            #[cfg(all(
+                test,
+                feature = "source",
+                feature = "aot-build",
+                target_arch = "x86_64",
+                target_os = "windows",
+                target_env = "msvc"
+            ))]
             aot_bytecode,
         })
     }
@@ -117,13 +150,27 @@ impl Compilation {
             compilation: None,
             #[cfg(feature = "native")]
             mir: None,
-            #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+            #[cfg(all(
+                test,
+                feature = "source",
+                feature = "aot-build",
+                target_arch = "x86_64",
+                target_os = "windows",
+                target_env = "msvc"
+            ))]
             aot_bytecode: None,
         })
     }
 
     /// Bytecode for bundle emission, sealed by the same lowering as the retained MIR.
-    #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+    #[cfg(all(
+        test,
+        feature = "source",
+        feature = "aot-build",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
     fn aot_bytecode(&self) -> Option<&VerifiedBytecodeProgram> {
         self.aot_bytecode.as_deref()
     }

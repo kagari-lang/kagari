@@ -9,6 +9,7 @@ use crate::source::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
     operations::{BinaryOp, UnaryOp},
 };
 use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
@@ -74,6 +75,12 @@ impl FunctionLowerer<'_, '_> {
         }
         if let MethodOperation::Protocol { protocol, receiver } = &plan.operation {
             return self.lower_protocol(*protocol, receiver, args, 0);
+        }
+        if let MethodOperation::Call(CallTarget::RuntimePrimitive(
+            primitive @ (RuntimePrimitive::ValuePartialCmp | RuntimePrimitive::ValueCmp),
+        )) = &plan.operation
+        {
+            return self.lower_builtin_order(args, *primitive == RuntimePrimitive::ValuePartialCmp);
         }
         let dst = self.alloc_temp(self.planner.encode_type(&plan.result));
         match plan.operation {

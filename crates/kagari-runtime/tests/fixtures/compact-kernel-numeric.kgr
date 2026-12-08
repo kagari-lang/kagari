@@ -10,6 +10,18 @@ pub fn remainder(value: u64, rhs: u64) -> u64 {
     value % rhs
 }
 
+pub fn remainder_imm(value: i32) -> i32 {
+    value % 65521
+}
+
+pub fn remainder_imm_zero(value: i32) -> i32 {
+    value % 0
+}
+
+pub fn remainder_imm_overflow(value: i32) -> i32 {
+    value % -1
+}
+
 pub fn narrow_add(value: i8, rhs: i8) -> i8 {
     value + rhs
 }

@@ -1,15 +1,11 @@
 //! Actual command/output contracts; semantic rule cases live in kagari-lint.
 
 use kagari::{
-    BytecodeArtifact,
-    context::ExecutionContext,
-    engine::{KagariEngine, source::ArtifactOptions},
+    engine::source::{SourceSession, prepare, standard},
     error::EmbeddingError,
-    program::Program,
-    runtime::LoadOptions,
 };
-use kagari_base::identity::MAX_IDENTITY_PATH_BYTES;
-use kagari_bytecode::artifact::ArtifactCompatibility;
+use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_BYTES};
+use kagari_bytecode::compact::artifact::CompactArtifact;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
@@ -17,21 +13,12 @@ use kagari_package::{
     workspace::MemberSelection,
 };
 use kagari_runtime::{
+    compact::{DriveStatus, Engine, LinkError, NativeLinkFault, TaskScopeRoot},
     error::RuntimeErrorKind,
-    execution::owned::DriveResult,
-    module::entry::ProgramEntry,
-    task::{CancellationCause, drive::TaskDriveResult},
-    value::carriers::RootedValue,
 };
 use kagari_stdlib::{io, portable};
 use serde_json::{Value as JsonValue, from_slice};
-use std::{
-    fs,
-    num::NonZeroUsize,
-    process::Output,
-    sync::Arc,
-    task::{Context, Waker},
-};
+use std::{fs, process::Output};
 
 mod support;
 mod ui;
@@ -54,7 +41,10 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
 
     let output = project.run(&["run", "single/output.kgr"]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, "hello 😀 from std::io\ndone".as_bytes());
+    assert_eq!(
+        output.stdout,
+        "hello 😀 from std::io\ndone -42 true '\\n' \"🦀\\n\"".as_bytes()
+    );
 
     let built = project.run(&["build", "single/output.kgr"]);
     assert!(built.status.success(), "{built:?}");
@@ -64,38 +54,111 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     assert!(artifact.status.success(), "{artifact:?}");
     assert_eq!(artifact.stdout, output.stdout);
 
+    let cancel = CancellationToken::default();
+    let bytes = fs::read(project.0.join("single/output.kbc")).unwrap();
+    let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(decoded.source_package().is_none());
+    let (verified, _) = decoded.into_parts();
+    let missing = portable::installation(None, &cancel).unwrap().into_engine();
+    assert!(matches!(
+        missing.link(verified, &cancel),
+        Err(LinkError::NativeImport {
+            source: NativeLinkFault::Missing,
+            ..
+        })
+    ));
+
     let rejected = project.run(&["run", "--jit", "single/output.kbc"]);
-    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
     assert!(rejected.stdout.is_empty(), "artifact must not execute");
     let diagnostic = String::from_utf8(rejected.stderr).unwrap();
-    assert!(
-        diagnostic.contains("`.kbc` artifacts are bytecode-only"),
-        "{diagnostic}"
-    );
-    assert!(
-        diagnostic.contains("kg run --jit <FILE.kgr>"),
-        "{diagnostic}"
-    );
+    if cfg!(feature = "jit") {
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(
+            diagnostic.contains("native preparation failed"),
+            "{diagnostic}"
+        );
+    } else {
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(
+            diagnostic.contains("without the `jit` feature"),
+            "{diagnostic}"
+        );
+    }
 
     let inspection = project.run(&["inspect", "single/output.kbc", "--list-functions"]);
     assert!(inspection.status.success(), "{inspection:?}");
     let listing = String::from_utf8(inspection.stdout).unwrap();
     assert!(listing.starts_with("artifact: "), "{listing}");
-    assert!(
-        listing
-            .lines()
-            .any(|line| line.starts_with("fn @") && line.contains("main"))
-    );
+    let header = listing
+        .lines()
+        .find(|line| line.starts_with("fn @") && line.contains("main"))
+        .expect("directory lists the main function");
     assert!(!listing.contains("hello 😀 from std::io"));
+    let selector = header.split_whitespace().nth(1).unwrap();
+    let inspection = project.run(&["inspect", "single/output.kbc", "--function", selector]);
+    assert!(inspection.status.success(), "{inspection:?}");
+    let selected = String::from_utf8(inspection.stdout).unwrap();
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("fn @"))
+            .collect::<Vec<_>>(),
+        [header],
+    );
+    assert!(selected.contains("origin @"), "{selected}");
+
+    let inspection = project.run(&["inspect", "single/output.kbc"]);
+    assert!(inspection.status.success(), "{inspection:?}");
+    let full = String::from_utf8(inspection.stdout).unwrap();
+    assert!(full.contains(header) && full.contains("origin @"), "{full}");
+    let invalid = project.run(&["inspect", "single/output.kbc", "--function", "@999999"]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(
+        invalid.stdout.is_empty(),
+        "selection must precede normal output"
+    );
 }
 
 #[cfg(feature = "jit")]
 #[test]
-fn source_accepts_explicit_jit() {
+fn source_and_artifact_accept_explicit_jit() {
     let project = Project::new();
     project.write("scalar.kgr", include_str!("fixtures/scalar-main.kgr"));
     let output = project.run(&["run", "--jit", "scalar.kgr"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let built = project.run(&["build", "scalar.kgr"]);
+    assert!(built.status.success(), "{built:?}");
+    fs::remove_file(project.0.join("scalar.kgr")).unwrap();
+    let output = project.run(&["run", "--jit", "scalar.kbc"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    let overflow =
+        include_str!("../../kagari-codegen-cranelift/tests/fixtures/scalar-overflow.kgr");
+    project.write("overflow.kgr", overflow);
+    let built = project.run(&["build", "overflow.kgr"]);
+    assert!(built.status.success(), "{built:?}");
+    fs::remove_file(project.0.join("overflow.kgr")).unwrap();
+    let interpreted = project.run(&["run", "overflow.kbc"]);
+    let compiled = project.run(&["run", "--jit", "overflow.kbc"]);
+    for output in [&interpreted, &compiled] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert_eq!(compiled.stderr, interpreted.stderr);
+    let message = String::from_utf8(compiled.stderr).unwrap();
+    let expression = "2147483647 + 1";
+    let start = overflow.find(expression).unwrap();
+    assert!(
+        message.starts_with("KG_RUNTIME_SCRIPT_TRAP: integer overflow\n"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "overflow.kgr at bytes {start}..{}",
+            start + expression.len()
+        )),
+        "{message}"
+    );
 }
 
 #[test]
@@ -109,95 +172,38 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
     assert!(built.status.success(), "{built:?}");
     assert!(!project.0.join("tasks.kbc").exists());
     fs::remove_file(project.0.join("tasks.kgr")).unwrap();
-    let artifact =
-        BytecodeArtifact::from_bytes(&fs::read(project.0.join("standalone.kbc")).unwrap())
-            .expect("decode the artifact built by kg");
-    assert!(artifact.source.is_none());
-    let program = Program::from_artifact(artifact, &Default::default(), &Default::default())
-        .expect("prepare the source-free program");
+    let cancel = CancellationToken::default();
+    let decoded = CompactArtifact::from_bytes(
+        &fs::read(project.0.join("standalone.kbc")).unwrap(),
+        &cancel,
+    )
+    .expect("decode the artifact built by kg");
+    assert!(decoded.source_package().is_none());
+    let (verified, _) = decoded.into_parts();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(verified, &cancel).unwrap();
+    let submit = program
+        .bind_async::<(TaskScopeRoot, bool), i32>("submit")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let scope = actor.task_scope();
+    let handle = scope.handle(&mut actor).unwrap();
 
-    // CLI emits an artifact against the standard installation that includes std::io.
-    // The artifact cannot authorize a missing provider, even without a call to it.
-    let mut missing = portable::installation(None, &Default::default())
-        .unwrap()
-        .runtime(Default::default());
-    let rejected = missing
-        .load_program(&program, LoadOptions::default())
-        .unwrap_err();
-    assert!(
-        rejected
-            .to_string()
-            .contains("native declaration is not installed"),
-        "{rejected}"
+    let success = actor.submit(submit, (&handle, false), &cancel).unwrap();
+    let stopped = actor.submit(submit, (&handle, true), &cancel).unwrap();
+    assert!(success.outcome().is_none());
+    assert!(stopped.outcome().is_none());
+    assert_eq!(actor.drive_bounded(1024).unwrap(), DriveStatus::Idle);
+    assert_eq!(success.outcome().unwrap().result().unwrap(), 42);
+    let stopped = stopped.outcome().unwrap();
+    let failure = stopped.result().unwrap_err();
+    assert_eq!(failure.kind(), RuntimeErrorKind::Cancelled);
+    assert_eq!(
+        failure.to_string(),
+        "Task dependency terminated: compact execution cancelled"
     );
-    let output = Arc::new(std::sync::Mutex::new(String::new()));
-    let seen = output.clone();
-    let bindings = io::bindings(move |text, suffix| {
-        let mut output = seen.lock().unwrap();
-        output.push_str(text);
-        output.push_str(suffix);
-        Ok(())
-    });
-    let installation = portable::installation(Some(bindings), &Default::default()).unwrap();
-    let mut runtime = installation.runtime(Default::default());
-    let installed = runtime
-        .load_program(&program, LoadOptions::default())
-        .unwrap();
-    let owner = runtime.select_program(&installed).unwrap();
-    let scope = runtime
-        .create_dispatched_task_scope(&owner, Default::default(), Arc::new(|_| Ok(())))
-        .unwrap();
-    let budget = NonZeroUsize::new(1024).unwrap();
-
-    for cancel in [false, true] {
-        let submit = runtime
-            .start(
-                &owner,
-                "submit",
-                &[scope.capability().clone(), RootedValue::from(cancel)],
-                Default::default(),
-            )
-            .unwrap();
-        let DriveResult::Complete(admitted) = runtime.drive(&submit, budget).unwrap() else {
-            panic!("the synchronous submission did not finish");
-        };
-        assert!(admitted.unwrap().as_bool().unwrap());
-        let [task] = runtime.ready_tasks(&scope).unwrap().try_into().unwrap();
-        assert!(runtime.take_task_report(&scope, task).unwrap().is_none());
-        for _ in 0..16 {
-            match runtime.drive_task(&scope, task, budget).unwrap() {
-                TaskDriveResult::Complete => break,
-                TaskDriveResult::Runnable => {}
-                TaskDriveResult::Waiting => {
-                    // `join` runs its internal branches on the Runtime scheduler.
-                    assert!(
-                        runtime
-                            .poll(&mut Context::from_waker(Waker::noop()))
-                            .is_pending()
-                    );
-                }
-                state => panic!("unexpected task state: {state:?}"),
-            }
-        }
-
-        let report = runtime
-            .take_task_report(&scope, task)
-            .unwrap()
-            .expect("task must finish within the bounded drive loop");
-        assert_eq!(report.task, task);
-        if cancel {
-            let failure = report.outcome.unwrap_err();
-            assert_eq!(failure.error.kind(), RuntimeErrorKind::Cancelled);
-            assert_eq!(failure.cancellation, Some(CancellationCause::Explicit));
-        } else {
-            assert_eq!(report.outcome.unwrap().as_i32().unwrap(), 42);
-        }
-        assert_eq!(
-            runtime.drive_task(&scope, task, budget).unwrap(),
-            TaskDriveResult::Stale
-        );
-    }
-    assert!(output.lock().unwrap().is_empty());
+    assert_eq!(actor.drive_bounded(1024).unwrap(), DriveStatus::Idle);
+    scope.close(&mut actor).unwrap();
 }
 
 #[test]
@@ -468,12 +474,9 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         ..Default::default()
     };
     let before = ProjectInputs::load(&input, "", &options, &Default::default()).unwrap();
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
-        .unwrap();
-    let engine = builder.build().unwrap();
-    assert_eq!(execute(&engine, &before.programs()["app"]), 43);
+    let cancel = CancellationToken::default();
+    let (session, engine) = standard(io::bindings(|_, _| Ok(())), None, &cancel).unwrap();
+    assert_eq!(execute(&session, &engine, &before.programs()["app"]), 43);
     assert_eq!(
         project
             .run(&["fmt", "--workspace", "--check"])
@@ -500,7 +503,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         formatted
     );
     let after = ProjectInputs::load(&input, "", &options, &Default::default()).unwrap();
-    assert_eq!(execute(&engine, &after.programs()["app"]), 43);
+    assert_eq!(execute(&session, &engine, &after.programs()["app"]), 43);
     let cli = project.run(&["check", "--workspace", "--message-format", "json"]);
     assert_eq!(cli.status.code(), Some(1));
     let json = records(&cli);
@@ -508,7 +511,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     assert_eq!(json.last().unwrap()["failed"], 1);
     assert_eq!(json.last().unwrap()["incomplete"], 0);
     for (member, inputs) in after.programs() {
-        let result = engine.compile_package(inputs, &Default::default());
+        let result = session.compile_package(inputs, &cancel);
         let errors: Vec<_> = json
             .iter()
             .filter(|record| record["context"] == *member && record["severity"] == "error")
@@ -541,26 +544,15 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     assert!(project.0.join("app.kbc").is_file());
 }
 
-fn execute(engine: &KagariEngine, inputs: &ProgramInputs) -> i32 {
-    let checked = engine.compile_package(inputs, &Default::default()).unwrap();
-    let artifact = engine
-        .emit_artifact(&checked, ArtifactOptions::default())
-        .unwrap();
-    let context = ExecutionContext::default();
-    let program = Program::from_artifact(
-        artifact,
-        &ArtifactCompatibility::default(),
-        &context.cancellation,
-    )
-    .unwrap();
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime
-        .load_program(&program, LoadOptions::default())
-        .unwrap();
-    runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
+fn execute(session: &SourceSession, engine: &Engine, inputs: &ProgramInputs) -> i32 {
+    let cancel = CancellationToken::default();
+    let checked = session.compile_package(inputs, &cancel).unwrap();
+    let verified = prepare(&checked, &Default::default()).unwrap();
+    let program = engine.link(verified, &cancel).unwrap();
+    program
+        .runtime(Default::default())
+        .run_entry(&cancel)
         .unwrap()
-        .return_value
-        .as_i32()
+        .scalar::<i32>()
         .unwrap()
 }

@@ -1,0 +1,222 @@
+//! Construct and inspect exact enum applications through one Native call.
+
+use std::marker::PhantomData;
+
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::layout::EnumVariantLayout;
+use kagari_types::ty::{Ty, TyKind};
+
+use crate::kernel::{
+    code::aggregate::FieldTag,
+    native::binding::{
+        Managed, ManagedOutput, NativeEnum, NativeFault, NativeNominalSchema, NativeRef,
+        ReferenceType, nominal_declaration,
+    },
+    scalar::Scalar,
+    vm::{
+        Fault, TypedRoot,
+        dto::{DtoLayout, DtoValue},
+    },
+};
+
+use super::NativeCtx;
+
+/// A variant name with its exact owning enum declaration.
+pub struct NativeEnumVariant {
+    declaration: DefinitionId,
+    name: &'static str,
+}
+
+impl NativeEnumVariant {
+    /// Select an authored name. The linked layout checks that it exists when
+    /// the provider constructs or inspects an enum.
+    pub fn new<S: NativeNominalSchema>(name: &'static str) -> Self {
+        Self {
+            declaration: nominal_declaration::<S>(DefinitionKind::Enum),
+            name,
+        }
+    }
+}
+
+/// One exact payload value. A reference remains rooted for this call.
+pub struct NativeEnumField<'call> {
+    value: DtoValue,
+    brand: PhantomData<fn(&'call ()) -> &'call ()>,
+}
+
+impl NativeEnumField<'_> {
+    /// Store a scalar with its exact script type.
+    pub fn scalar<T: Scalar>(value: T) -> Self {
+        Self {
+            value: DtoValue::from_scalar(value),
+            brand: PhantomData,
+        }
+    }
+
+    fn rooted(root: TypedRoot) -> Self {
+        Self {
+            value: DtoValue::from_root(root),
+            brand: PhantomData,
+        }
+    }
+}
+
+#[allow(private_bounds, reason = "Native carrier selection is sealed")]
+impl<'call> NativeCtx<'call, '_> {
+    /// Root a checked reference argument for use as a payload without copying it.
+    pub fn enum_reference_field<T: ReferenceType>(
+        &mut self,
+        value: &NativeRef<'call, Managed<T>>,
+    ) -> Result<NativeEnumField<'call>, NativeFault> {
+        Ok(NativeEnumField::rooted(self.root_argument(value)?))
+    }
+
+    /// Stage an owned result as a rooted payload of another enum.
+    pub fn enum_result_field<T: ReferenceType>(
+        &mut self,
+        value: ManagedOutput<T>,
+    ) -> NativeEnumField<'call> {
+        NativeEnumField::rooted(value.into_root())
+    }
+
+    /// Construct the exact enum application using the linked layout and
+    /// authored payload order. Reject a foreign variant, shape, or field type.
+    pub fn construct_enum<S, A, const N: usize>(
+        &mut self,
+        variant: &NativeEnumVariant,
+        fields: [NativeEnumField<'call>; N],
+    ) -> Result<ManagedOutput<NativeEnum<S, A>>, NativeFault>
+    where
+        NativeEnum<S, A>: ReferenceType,
+    {
+        let ty = NativeEnum::<S, A>::ty();
+        let (ordinal, _, variant) = self.enum_variant(&ty, variant)?;
+        let layout = self.enum_layout(ty, ordinal, variant)?;
+        let fields = fields.map(|field| field.value);
+        let root = self.execution.dto_construct(&layout, &fields)?;
+        Ok(ManagedOutput::new(root).expect("the exact Native enum type"))
+    }
+
+    /// Tell whether the checked argument has this variant of its own declaration.
+    pub fn enum_is_variant<S, A>(
+        &mut self,
+        value: &NativeRef<'call, Managed<NativeEnum<S, A>>>,
+        variant: &NativeEnumVariant,
+    ) -> Result<bool, NativeFault>
+    where
+        NativeEnum<S, A>: ReferenceType,
+    {
+        let (expected, variants, _) = self.enum_variant(&NativeEnum::<S, A>::ty(), variant)?;
+        let root = self.root_argument(value)?;
+        Ok(self.enum_tag(&root, variants)? == expected)
+    }
+
+    /// Copy the exact scalar at an authored index of the expected variant.
+    pub fn enum_scalar_field<S, A, T: Scalar>(
+        &mut self,
+        value: &NativeRef<'call, Managed<NativeEnum<S, A>>>,
+        variant: &NativeEnumVariant,
+        field: usize,
+    ) -> Result<T, NativeFault>
+    where
+        NativeEnum<S, A>: ReferenceType,
+    {
+        self.enum_field(value, variant, field)?
+            .value
+            .scalar()
+            .ok_or(NativeFault::Failed(
+                "Native enum field has a different scalar type",
+            ))
+    }
+
+    /// Root the exact payload at an authored index without copying a reference.
+    pub fn enum_field<S, A>(
+        &mut self,
+        value: &NativeRef<'call, Managed<NativeEnum<S, A>>>,
+        variant: &NativeEnumVariant,
+        field: usize,
+    ) -> Result<NativeEnumField<'call>, NativeFault>
+    where
+        NativeEnum<S, A>: ReferenceType,
+    {
+        let ty = NativeEnum::<S, A>::ty();
+        let (expected, _, variant) = self.enum_variant(&ty, variant)?;
+        let layout = self.enum_layout(ty, expected, variant)?;
+        let root = self.root_argument(value)?;
+        let value = self
+            .execution
+            .dto_snapshot(&layout, &root)?
+            .into_iter()
+            .nth(field)
+            .ok_or(NativeFault::Failed(
+                "Native enum field index is out of range",
+            ))?;
+        Ok(NativeEnumField {
+            value,
+            brand: PhantomData,
+        })
+    }
+
+    fn enum_variant(
+        &self,
+        ty: &Ty,
+        variant: &NativeEnumVariant,
+    ) -> Result<(u16, usize, &EnumVariantLayout), NativeFault> {
+        let TyKind::Enum(nominal) = ty.kind() else {
+            return Err(Fault::InvalidAggregateLayout.into());
+        };
+        if nominal.declaration != variant.declaration {
+            return Err(NativeFault::Failed(
+                "Native enum variant belongs to a different declaration",
+            ));
+        }
+        let frame = *self
+            .execution
+            .scratch
+            .frames
+            .last()
+            .ok_or(Fault::InvalidEntry)?;
+        let variants = self
+            .execution
+            .frame_lease(frame)
+            .aggregates
+            .variants(ty)
+            .map_err(|_| Fault::InvalidAggregateLayout)?;
+        for (index, candidate) in variants.iter().enumerate() {
+            self.execution
+                .cancel
+                .check()
+                .map_err(|_| Fault::Cancelled)?;
+            if candidate.declaration.name() == Some(variant.name) {
+                let ordinal = u16::try_from(index).map_err(|_| Fault::InvalidAggregateLayout)?;
+                return Ok((ordinal, variants.len(), candidate));
+            }
+        }
+        Err(NativeFault::Failed("Native enum variant is not declared"))
+    }
+
+    fn enum_layout(
+        &self,
+        ty: Ty,
+        ordinal: u16,
+        variant: &EnumVariantLayout,
+    ) -> Result<DtoLayout, Fault> {
+        DtoLayout::new(
+            ty,
+            FieldTag::Enum(ordinal),
+            variant.payload.iter().cloned(),
+            variant.reports_failure,
+            self.execution.cancel,
+        )
+    }
+
+    fn enum_tag(&self, root: &TypedRoot, variants: usize) -> Result<u16, Fault> {
+        let slot = self.execution.heap.root_slot(root.root())?;
+        // SAFETY: `root` belongs to this live call's exact admitted enum argument.
+        let tag = unsafe { self.execution.heap.layout_tag(slot) }?;
+        if usize::from(tag) >= variants {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        Ok(tag)
+    }
+}

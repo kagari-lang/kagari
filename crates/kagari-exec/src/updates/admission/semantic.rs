@@ -126,7 +126,12 @@ impl Validator<'_, '_> {
                     .catalog
                     .trait_contract(&call.interface.declaration)
                     .ok_or(UpdateError::InvalidEvidence)?;
-                call.check(contract, self.catalog, &[], &[], cancel)?
+                if call.operations.is_empty() && call.constructions.is_empty() {
+                    call.checked_dynamic_signature(contract, self.catalog, cancel)?
+                        .is_some()
+                } else {
+                    call.check(contract, self.catalog, &[], &[], cancel)?
+                }
             }
             CallRequirement::Native(witness) => {
                 let import = &witness.import;

@@ -1,0 +1,14 @@
+mod provider {
+    pub static var state: i32 = initialize();
+    pub static val unused: Payload = Payload { value: 42 };
+    pub struct Payload {
+        val value: i32
+    }
+    fn initialize() -> i32 {
+        42
+    }
+}
+
+fn main() -> i32 {
+    provider::state
+}

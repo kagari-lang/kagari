@@ -2,13 +2,16 @@
 
 use crate::compact::{
     catalog::{
-        callee, check, graph::Graph, interfaces, local_callable_owner, ordinary_native,
-        range_bound_import, require, result::origin_import, strings::display_member,
+        callee, check, graph::Graph, helper, interfaces, named_application, ordinary_native,
+        range_bound_import, require, result::origin_import, strings::format_member,
     },
     evidence::update_error,
-    program::{CompactFunction, CompactModule, SlotType, TypedConstant},
+    program::{CompactFunction, CompactModule, SlotBank, SlotType, TypedConstant},
     verify::{ClosureEntry, VerifyError},
-    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, read::Extension},
+    word::{
+        AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot,
+        formatting::BuiltinFormat, read::Extension,
+    },
 };
 use bincode::{DefaultOptions, Options};
 use kagari_base::{
@@ -25,7 +28,10 @@ use kagari_exec::{
         limits::{Budget, MAX_NESTED},
     },
 };
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty},
+};
 use std::collections::{HashMap, HashSet};
 
 const FORMAT: u32 = 0x4b424302;
@@ -234,6 +240,8 @@ impl<'a, 'g> Context<'a, 'g> {
             opcode,
             Opcode::StringPartsJoin
                 | Opcode::DisplayString
+                | Opcode::FormatBuiltin
+                | Opcode::HashValue
                 | Opcode::StrConcatN
                 | Opcode::HostGetFieldScalar
                 | Opcode::HostGetFieldRef
@@ -256,7 +264,7 @@ impl<'a, 'g> Context<'a, 'g> {
                 Operands::Ab { a, b } if opcode == Opcode::DisplayString => vec![
                     Operand::Local(a),
                     Operand::Local(b),
-                    Operand::Declaration(display_member(self.graph, body.owner)?),
+                    Operand::Declaration(format_member(self.graph, body.owner, Protocol::Display)?),
                 ],
                 Operands::Ab { a, b } if opcode == Opcode::UpcastInterface => {
                     let view = |register: u32| {
@@ -271,6 +279,28 @@ impl<'a, 'g> Context<'a, 'g> {
                     vec![Operand::Local(a), Operand::Local(b), view(b)?, view(a)?]
                 }
                 Operands::Ab { a, b } => vec![Operand::Local(a), Operand::Local(b)],
+                Operands::Abc { a, b, c } if opcode == Opcode::FormatBuiltin => {
+                    let format = BuiltinFormat::decode(c).ok_or(VerifyError::InvalidProduct(
+                        "invalid builtin formatting mode",
+                    ))?;
+                    vec![
+                        Operand::Local(a),
+                        Operand::Local(b),
+                        Operand::Unsigned(u64::from(c)),
+                        Operand::Declaration(format_member(
+                            self.graph,
+                            body.owner,
+                            format.protocol(),
+                        )?),
+                    ]
+                }
+                Operands::Abc { a, b, c } if opcode == Opcode::HashValue => {
+                    vec![
+                        Operand::Local(a),
+                        Operand::Local(b),
+                        Operand::Unsigned(u64::from(c)),
+                    ]
+                }
                 Operands::Abc { a, b, c } => {
                     vec![Operand::Local(a), Operand::Local(b), Operand::Local(c)]
                 }
@@ -287,7 +317,10 @@ impl<'a, 'g> Context<'a, 'g> {
                 Operands::AluImm { dst, lhs, imm }
                     if matches!(
                         opcode,
-                        Opcode::AddI32Imm | Opcode::SubI32Imm | Opcode::MulI32Imm
+                        Opcode::AddI32Imm
+                            | Opcode::SubI32Imm
+                            | Opcode::MulI32Imm
+                            | Opcode::RemI32Imm
                     ) =>
                 {
                     vec![
@@ -377,12 +410,19 @@ impl<'a, 'g> Context<'a, 'g> {
                     result,
                     target,
                 } => {
-                    let callee = self.callee(body, target)?;
+                    let callee = if opcode == Opcode::CallHelper {
+                        helper(self.graph, body.owner, target)?
+                    } else {
+                        self.callee(body, target)?
+                    };
                     if edges.targets.insert(target) {
                         budget.records(1).map_err(update_error)?;
-                        edges
-                            .calls
-                            .push(CallRequirement::Direct(callee.identity.clone()));
+                        let call = if opcode == Opcode::CallHelper {
+                            CallRequirement::RetainedBody(callee.identity.clone())
+                        } else {
+                            CallRequirement::Direct(named_application(&callee.identity))
+                        };
+                        edges.calls.push(call);
                     }
                     let mut operands = vec![Operand::Local(ref_base), Operand::Local(scalar_base)];
                     result_operands(&mut operands, result);
@@ -408,6 +448,7 @@ impl<'a, 'g> Context<'a, 'g> {
                 Operands::MakeInterface {
                     dst,
                     receiver,
+                    bank,
                     table,
                 } => {
                     let entry = body.module.vtables.get(table as usize).ok_or(
@@ -417,7 +458,7 @@ impl<'a, 'g> Context<'a, 'g> {
                     if edges.constructions.insert(table) {
                         budget.records(1).map_err(update_error)?;
                         edges.calls.push(CallRequirement::Construction(Box::new(
-                            body.construction(app, receiver, dst, self.cancel)?,
+                            body.construction(app, receiver, bank, dst, self.cancel)?,
                         )));
                     }
                     vec![
@@ -469,11 +510,10 @@ impl<'a, 'g> Context<'a, 'g> {
                     let (callee, retained) = self.callable_creation(body, target)?;
                     if edges.targets.insert(target) {
                         budget.records(1).map_err(update_error)?;
-                        let key = callee.identity.clone();
                         edges.calls.push(if retained {
-                            CallRequirement::RetainedBody(key)
+                            CallRequirement::RetainedBody(callee.identity.clone())
                         } else {
-                            CallRequirement::Direct(key)
+                            CallRequirement::Direct(named_application(&callee.identity))
                         });
                     }
                     vec![
@@ -734,16 +774,12 @@ impl<'a, 'g> Context<'a, 'g> {
                 .ok_or(VerifyError::InvalidProduct(
                     "compact MakeClosure target index",
                 ))?;
-        if target.identity.generated.is_none() {
-            let owner = self
-                .graph
-                .named(&target.identity.declaration)
-                .and_then(local_callable_owner);
+        if target.identity.named_declaration().is_some() {
             require(
                 !target.is_async
-                    && target.identity.arguments.is_empty()
-                    && body.function.identity.generated.is_none()
-                    && owner == Some(&body.function.identity.declaration),
+                    && self
+                        .graph
+                        .named_value_access(&body.function.identity, &target.identity),
                 "compact MakeClosure named target outside its declaring body",
             )?;
             return Ok((target, false));
@@ -811,24 +847,29 @@ struct Body<'a> {
     constructions: HashMap<&'a InterfaceTableApplication, &'a ConstructionWitness>,
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
     fn construction(
         &self,
         app: &InterfaceTableApplication,
         receiver: u32,
+        bank: SlotBank,
         dst: u32,
         cancel: &CancellationToken,
     ) -> Result<ConstructionWitness, VerifyError> {
-        let ty = |register: u32| {
-            self.function
-                .refs
+        let ty = |slots: &'a [SlotType], register: u32| {
+            slots
                 .get(register as usize)
                 .map(SlotType::semantic_type)
                 .ok_or(VerifyError::InvalidProduct(
                     "compact interface construction register",
                 ))
         };
-        let bare = interfaces::construction(app, ty(receiver)?, ty(dst)?)?;
+        let receivers = match bank {
+            SlotBank::Ref => &self.function.refs,
+            SlotBank::Scalar => &self.function.scalars,
+        };
+        let bare =
+            interfaces::construction(app, ty(receivers, receiver)?, ty(&self.function.refs, dst)?)?;
         // Evidence can supply the original bound capabilities, but not change
         // the instruction's receiver, view, or exact table application.
         let Some(&witness) = self

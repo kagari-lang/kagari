@@ -2,7 +2,7 @@ use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{
     BytecodeArtifact,
     context::ExecutionContext,
-    engine::source::ArtifactOptions,
+    engine::source::LegacyArtifactOptions,
     program::{Program, ProgramPreparationError},
     runtime::{LoadOptions, ReloadOptions},
 };
@@ -57,7 +57,7 @@ fn embedding_conformance_preserves_module_identity_through_artifact_loading() {
     let artifact = engine
         .emit_artifact(
             &checked,
-            ArtifactOptions {
+            LegacyArtifactOptions {
                 lowering: Default::default(),
                 build: ArtifactBuildOptions {
                     ..ArtifactBuildOptions::default()
@@ -115,7 +115,7 @@ fn preparation_rejects_incompatible_runtime_and_helper_abis() {
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new("stale.kgr", "fn main() -> i32 { 1 }"),
-            ArtifactOptions::default(),
+            LegacyArtifactOptions::default(),
         )
         .expect("source should compile to an artifact");
     let mut incompatible = artifact.clone();
@@ -159,7 +159,7 @@ fn embedding_conformance_executes_foundation_native_artifacts() {
                     "../../../../tests/fixtures/embedding/installation/foundation-artifact.kgr"
                 ),
             ),
-            ArtifactOptions::default(),
+            LegacyArtifactOptions::default(),
         )
         .expect("builtin source should compile to artifact");
     let mut runtime = engine.runtime(context.clone());
@@ -200,7 +200,7 @@ pub fn main() -> u64 {
 }
 "#,
             ),
-            ArtifactOptions::default(),
+            LegacyArtifactOptions::default(),
         )
         .expect("first standard artifact should compile");
     let second = engine
@@ -214,7 +214,7 @@ pub fn main() -> u64 {
 }
 "#,
             ),
-            ArtifactOptions::default(),
+            LegacyArtifactOptions::default(),
         )
         .expect("second standard artifact should compile");
     let mut invalid = second.clone();

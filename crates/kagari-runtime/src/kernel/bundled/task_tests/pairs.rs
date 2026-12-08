@@ -103,7 +103,7 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
             assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
             assert!(
                 matches!(&outer.outcome().unwrap().result().unwrap_err().fault,
-                Fault::TaskDependency(error) if matches!(error.fault, Fault::Cancelled))
+                Fault::TaskDependency(error) if matches!(error.original.fault, Fault::Cancelled))
             );
         } else {
             assert!(c_done.complete(3).unwrap());
@@ -141,7 +141,7 @@ fn pair_admission_claims_before_scope_spawn_returns_and_rejects_task_wait_cycles
     assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
     assert!(
         matches!(&parent.outcome().unwrap().result().unwrap_err().fault,
-        Fault::TaskDependency(cause) if matches!(cause.fault, Fault::TaskWaitCycle))
+        Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::TaskWaitCycle))
     );
 }
 

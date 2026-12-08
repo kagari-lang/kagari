@@ -11,13 +11,15 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import statistics
 import subprocess
 import time
+import tomllib
 
 from benchmark_results import (
-    MIGRATIONS, ORIGINAL, EvidenceError, forms_fixtures, process_summary, validate_baseline,
+    COMPACT_ORIGINAL, ORIGINAL, EvidenceError, forms_fixtures, process_summary, validate_baseline,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,19 +89,21 @@ def main() -> None:
     parser.add_argument("--interpreter-only", action="store_true",
                         help="Skip native backend preparation and execution")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--workload", choices=ORIGINAL, help="Select one original workload")
+    selection.add_argument("--workload", choices=COMPACT_ORIGINAL, help="Select one supported original workload")
     selection.add_argument("--numeric-matrix", action="store_true",
                            help="Measure bounded numeric/bit/cast loops in every numeric domain")
     selection.add_argument("--source-forms", action="store_true",
                            help="Measure unchanged recurrence forms, byte state, strings and host callbacks")
-    selection.add_argument("--shared-generic-migration", choices=MIGRATIONS,
-                           help="Measure the legacy or fixed-interface workload; not a strict pair")
+    selection.add_argument("--shared-generic-migration", choices=("fixed",),
+                           help="Measure the fixed-interface workload separately")
     selection.add_argument("--execution-controls", action="store_true",
                            help="Measure parked owned roots and ordered retirement separately")
     parser.add_argument("--baseline-executable", type=Path,
                         help="Interleave the selected unchanged workloads with a saved release binary")
     parser.add_argument("--baseline-report", type=Path,
                         help="Defaults to BASELINE.<suite>.json beside the baseline executable")
+    parser.add_argument("--runtime-cutover", action="store_true",
+                        help="Pair changed runtime adapters after verifying frozen Git inputs and external packages")
     parser.add_argument("--freeze-baseline", type=Path,
                         help="Save this ordinary binary and matrix report after successful measurements")
     args = parser.parse_args()
@@ -116,6 +120,8 @@ def main() -> None:
         parser.error("--runs must be positive")
     if args.baseline_report and not args.baseline_executable:
         parser.error("--baseline-report requires --baseline-executable")
+    if args.runtime_cutover and (not args.baseline_executable or suite not in ("original", "forms")):
+        parser.error("--runtime-cutover requires a paired original or source forms run")
     if args.freeze_baseline and (args.baseline_executable or args.check or args.numeric_matrix):
         parser.error("freeze an ordinary unpaired original/forms run")
     if args.freeze_baseline:
@@ -143,7 +149,7 @@ def main() -> None:
                 "workloads": {"controls": "owned execution controls", "numeric": "numeric matrix",
                               "forms": "unchanged source forms, byte state, strings and host callbacks",
                               "forms-migration": f"shared generic migration ({migration}); not a strict pair",
-                              "original": args.workload or "original seven"}[suite],
+                              "original": args.workload or "five available original workloads"}[suite],
                 "setup_scope": "excluded; lifecycle only" if args.execution_controls else
                                "per workload" if suite == "original" else "one matrix module per process",
                 "runs": args.runs, "check": args.check,
@@ -154,6 +160,10 @@ def main() -> None:
                 "environment": {key: os.environ[key] for key in (
                     "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "RUSTFLAGS", "CFLAGS", "CC", "DEVELOPER_DIR"
                 ) if key in os.environ}}
+    if suite == "original":
+        metadata["original_inventory"] = COMPACT_ORIGINAL
+    if suite == "controls":
+        metadata["controls_model"] = "compact-async"
     names = forms_fixtures(suite, migration)
     if migration:
         metadata["migration"] = migration
@@ -161,7 +171,7 @@ def main() -> None:
         metadata["fixture_sha256"] = fixture_hashes(names)
     metadata["workload_sha256"] = workload_digest(suite, migration)
     # Checkout newline conversion does not change Cargo's lockfile inputs.
-    lock = (ROOT / "Cargo.lock").read_bytes().replace(b"\r\n", b"\n")
+    lock = read_input(Path("Cargo.lock")).replace(b"\r\n", b"\n")
     metadata["lock_sha256"] = hashlib.sha256(lock).hexdigest()
     print(f"Output: {output}", flush=True)
     start = time.perf_counter()
@@ -181,6 +191,8 @@ def main() -> None:
         metadata["process_order"] = "baseline,candidate,candidate,baseline (alternating by pair)"
         baseline_path = args.baseline_report or Path(f"{args.baseline_executable}.{metadata['suite']}.json")
         baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        if args.runtime_cutover:
+            metadata["runtime_cutover"] = cutover_evidence(metadata, baseline["metadata"])
         validate_baseline(metadata, baseline)
     rows = []
     process_fixtures = []
@@ -237,6 +249,8 @@ def main() -> None:
             raise ValueError(f"benchmark image changed during measurement: {path}")
     if workload_digest(suite, migration) != metadata["workload_sha256"]:
         raise EvidenceError("benchmark inputs changed during build or measurement")
+    if read_input(Path("Cargo.lock")).replace(b"\r\n", b"\n") != lock:
+        raise EvidenceError("benchmark lockfile changed during build or measurement")
     summary = []
     for variant in sorted({row["variant"] for row in rows}):
         summary.extend(dict(row, variant=variant) for row in summarize([row for row in rows if row["variant"] == variant]))
@@ -275,7 +289,7 @@ def main() -> None:
     if args.workload:
         names = (args.workload,)
     elif suite == "original":
-        names = ORIGINAL
+        names = COMPACT_ORIGINAL
     else:
         names = sorted({name for name, engine in results if engine == "kagari_vm"})
     for name in names:
@@ -286,7 +300,19 @@ def main() -> None:
     print(f"Build wall time (excluded from execution): {metadata['build_wall_seconds']:.3f}s")
 
 
-def workload_digest(suite: str, migration: str | None = None) -> str:
+def read_input(path: Path) -> bytes:
+    return (ROOT / path).read_bytes()
+
+
+def digest_inputs(paths, read) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        data = read(path)
+        digest.update(path.as_posix().encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+    return digest.hexdigest()
+
+
+def workload_digest(suite: str, migration: str | None = None, read=read_input) -> str:
     """Hash the harness and selected suite inputs, not runtime sources."""
     source = BENCHMARK / "src"
     paths = [source / "main.rs"]
@@ -298,11 +324,67 @@ def workload_digest(suite: str, migration: str | None = None) -> str:
         paths.append(source / {"forms": "forms.rs", "forms-migration": "forms.rs",
                                "controls": "execution_controls.rs", "numeric": "numeric.rs"}[suite])
         paths.extend(WORKLOADS / name for name in forms_fixtures(suite, migration))
-    digest = hashlib.sha256()
-    for path in paths:
-        data = (ROOT / path).read_bytes()
-        digest.update(path.as_posix().encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
-    return digest.hexdigest()
+    if suite == "controls":
+        paths.append(WORKLOADS / "execution_controls.kgr")
+    return digest_inputs(paths, read)
+
+
+def cutover_inputs(suite: str, read) -> str:
+    if suite == "original":
+        paths = [BENCHMARK / "src/workloads.rs"]
+        paths.extend(WORKLOADS / f"{name}.{ext}" for name in ORIGINAL for ext in ("kgr", "lua"))
+        return digest_inputs(paths, read)
+
+    forms_path = BENCHMARK / "src/forms.rs"
+    forms = read(forms_path)
+
+    def section(first, last):
+        _, start, remainder = forms.partition(first)
+        body, end, _ = remainder.partition(last)
+        if not (start and end):
+            raise EvidenceError("source-form workload definitions could not be located")
+        return start + body
+
+    end_constants = b"#[derive(Clone, Copy)]" if b"enum Migration" in forms else b"fn emit_fixture("
+    constants = section(b"const N: i32", end_constants)
+    recurrence = section(b"fn reference(", b"fn compile_forms(")
+    paths = [WORKLOADS / name for name in forms_fixtures(suite)]
+    return digest_inputs([forms_path, *paths],
+                         lambda path: constants + recurrence if path == forms_path else read(path))
+
+
+def registry_digest(lock: bytes) -> str:
+    packages = tomllib.loads(lock.decode("utf-8"))["package"]
+    external = sorted((p["name"], p["version"], p["source"], p.get("checksum"))
+                      for p in packages if "source" in p)
+    return hashlib.sha256(json.dumps(external).encode()).hexdigest()
+
+
+def cutover_evidence(current: dict, frozen: dict) -> dict:
+    revision = frozen["revision"]
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
+        raise EvidenceError("cutover baseline requires an exact Git commit")
+    if frozen.get("git_status") != "":
+        raise EvidenceError("cutover baseline requires a clean frozen checkout")
+
+    def read_frozen(path: Path) -> bytes:
+        return subprocess.check_output(["git", "show", f"{revision}:{path.as_posix()}"], cwd=ROOT)
+
+    suite = current["suite"]
+    frozen_lock = read_frozen(Path("Cargo.lock")).replace(b"\r\n", b"\n")
+    if (workload_digest(suite, read=read_frozen) != frozen["workload_sha256"] or
+            hashlib.sha256(frozen_lock).hexdigest() != frozen["lock_sha256"]):
+        raise EvidenceError("frozen harness or lockfile does not match the baseline commit")
+    input_sha = cutover_inputs(suite, read_input)
+    if input_sha != cutover_inputs(suite, read_frozen):
+        raise EvidenceError("runtime cutover changed measured workload input")
+    registry_sha = registry_digest(read_input(Path("Cargo.lock")))
+    if registry_sha != registry_digest(frozen_lock):
+        raise EvidenceError("runtime cutover changed external package identities")
+    return {"baseline_revision": revision, "input_sha256": input_sha, "registry_sha256": registry_sha,
+            **{f"{variant}_{key}": metadata[key]
+               for variant, metadata in (("baseline", frozen), ("candidate", current))
+               for key in ("workload_sha256", "lock_sha256")}}
 
 
 if __name__ == "__main__":

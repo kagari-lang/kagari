@@ -1,6 +1,8 @@
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::artifact::limits::metadata_count_limit;
 use crate::module::BytecodeSemanticSlots;
 use crate::{
-    artifact::limits::{artifact_count_limit, metadata_count_limit, program_count_limit},
+    artifact::limits::{artifact_count_limit, program_count_limit},
     instruction::JumpTarget,
     module::{BytecodeDebugMetadata, BytecodeModule, RootSlotLayout},
     program::{
@@ -167,6 +169,8 @@ impl VerifiedArtifact {
 impl KbcArtifact {
     /// Consume the open artifact so checked executable data cannot change between
     /// loader validation and runtime adoption.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn into_verified(
         self,
         requirements: &ArtifactCompatibility,
@@ -181,6 +185,8 @@ impl KbcArtifact {
     }
 
     /// Validate editable executable records before constructing an export envelope.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn from_program(
         program: BytecodeProgram,
         options: ArtifactBuildOptions,
@@ -195,6 +201,8 @@ impl KbcArtifact {
     /// Export-only metadata, payload limits and canonical encoding remain checked.
     /// The resulting editable envelope carries identities but no execution seal;
     /// importing it requires independent validation even if it has not been edited.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn from_verified(
         program: VerifiedBytecodeProgram,
         options: ArtifactBuildOptions,
@@ -372,6 +380,8 @@ impl KbcArtifact {
         Ok(verification)
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn to_bytes(&self) -> Result<Vec<u8>, ArtifactCodecError> {
         if let Some(reason) = artifact_count_limit(self) {
             return Err(ArtifactCodecError {
@@ -394,6 +404,8 @@ impl KbcArtifact {
             .map_err(ArtifactCodecError::from)
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ArtifactCodecError> {
         if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
             return Err(ArtifactCodecError {

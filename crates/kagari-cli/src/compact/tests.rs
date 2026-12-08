@@ -1,6 +1,4 @@
-use super::Images;
-use crate::{Cli, CliError, args::DisassemblyMode, disassembly, run_cli_with};
-use kagari::engine::bundled_image::{CompactImage, generate_compact};
+use crate::{Cli, CliError, args::DisassemblyMode, disassembly, run_cli};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
     artifact::{CompactArtifact, CompactArtifactError},
@@ -12,33 +10,15 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process,
-    sync::{
-        OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 const RETURNED_ERROR: &str = include_str!("../../tests/fixtures/compact-returned-error.kgr");
 const SCALAR: &str = include_str!("../../tests/fixtures/scalar-main.kgr");
 
-fn images() -> Images<'static> {
-    static IMAGES: OnceLock<Vec<CompactImage>> = OnceLock::new();
-    let [core, standard] = IMAGES
-        .get_or_init(|| generate_compact(false, &CancellationToken::default()).unwrap())
-        .as_slice()
-    else {
-        panic!("expected the generator's Core and Std pairs");
-    };
-    assert_eq!((core.stem, standard.stem), ("core", "standard"));
-    Images {
-        core: (&core.bytes, &core.map),
-        standard: (&standard.bytes, &standard.map),
-    }
-}
-
 fn cli(args: &[&OsStr]) -> Result<(), CliError> {
     let args = std::iter::once(OsStr::new("kg")).chain(args.iter().copied());
-    run_cli_with(Cli::parse(args).unwrap(), Some(images()))
+    run_cli(Cli::parse(args).unwrap())
 }
 
 struct Directory(PathBuf);
@@ -100,7 +80,7 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     .unwrap();
     let mode = DisassemblyMode::Function(selector);
     let mut selected = Vec::new();
-    disassembly::run_with_writer(&artifact, &mode, true, &mut selected).unwrap();
+    disassembly::run_with_writer(&artifact, &mode, &mut selected).unwrap();
     let selected = String::from_utf8(selected).unwrap();
     assert!(selected.contains("format=2 validation=envelope+bytecode source=stripped"));
     let headers: Vec<_> = selected
@@ -148,7 +128,7 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     ));
     fs::write(&artifact, invalid).unwrap();
     let mut rejected = Vec::new();
-    let error = disassembly::run_with_writer(&artifact, &mode, true, &mut rejected).unwrap_err();
+    let error = disassembly::run_with_writer(&artifact, &mode, &mut rejected).unwrap_err();
     assert!(
         error
             .to_string()
@@ -162,10 +142,115 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
 }
 
 #[test]
+fn inspect_resolves_imported_static_and_unused_initializer_without_source() {
+    let dir = Directory::new();
+    let source = dir.0.join("statics.kgr");
+    let artifact = source.with_extension("kbc");
+    fs::write(
+        &source,
+        include_str!("../../tests/fixtures/inspect-statics.kgr"),
+    )
+    .unwrap();
+    cli(&["build".as_ref(), source.as_os_str()]).unwrap();
+    fs::remove_file(&source).unwrap();
+    let decoded =
+        CompactArtifact::from_bytes(&fs::read(&artifact).unwrap(), &Default::default()).unwrap();
+    let program = decoded.program().program();
+    let root = program.root.index();
+    let (imported_slot, imported) = program.modules[root]
+        .statics
+        .iter()
+        .enumerate()
+        .find(|(_, descriptor)| descriptor.contract.name == "state")
+        .unwrap();
+    let supplier = program
+        .modules
+        .iter()
+        .position(|module| module.identity == imported.contract.supplier)
+        .unwrap();
+    assert_ne!(root, supplier);
+    let entry = program.exports.entry.as_ref().unwrap();
+    let main = program
+        .functions
+        .iter()
+        .position(|body| body.identity.named_declaration() == Some(entry))
+        .unwrap();
+    let inspect = |index| {
+        let mut output = Vec::new();
+        let mode = DisassemblyMode::Function(format!("@{index}"));
+        disassembly::run_with_writer(&artifact, &mode, &mut output).unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    let output = inspect(main);
+    let descriptor = output
+        .lines()
+        .find(|line| line.starts_with(&format!("  @{root}:static#{imported_slot} ")))
+        .expect("selected main includes its imported static descriptor");
+    assert!(descriptor.contains("::provider::state"), "{descriptor}");
+    assert!(
+        descriptor.contains("type=i32 bank=scalar visibility=pub mutable=true"),
+        "{descriptor}"
+    );
+    assert!(
+        descriptor.contains(&format!("supplier=@{supplier} ")),
+        "{descriptor}"
+    );
+    assert!(
+        descriptor.ends_with(&format!(
+            "initializer=@{} state=runtime-only",
+            imported.initializer.index()
+        )),
+        "{descriptor}"
+    );
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("fn @"))
+            .count(),
+        1
+    );
+
+    let unused = program.modules[supplier]
+        .statics
+        .iter()
+        .find(|descriptor| descriptor.contract.name == "unused")
+        .unwrap();
+    let output = inspect(unused.initializer.index());
+    assert!(output.contains("role=static-initializer"), "{output}");
+    assert!(
+        output.contains("bank=ref visibility=pub mutable=false"),
+        "{output}"
+    );
+    assert!(output.contains("state=runtime-only"), "{output}");
+    assert!(output.contains("::provider::unused"), "{output}");
+    let layout = output
+        .lines()
+        .find(|line| {
+            line.trim_start()
+                .starts_with(&format!("@{supplier}:struct#"))
+        })
+        .expect("the initializer includes its referenced layout");
+    assert!(layout.contains("::provider::Payload"), "{layout}");
+}
+
+#[test]
+fn scalar_tail_trap_reports_elided_callers() {
+    let dir = Directory::new();
+    let source = dir.0.join("tail-trap.kgr");
+    fs::write(&source, include_str!("../../tests/fixtures/tail-trap.kgr")).unwrap();
+    let error = cli(&["run".as_ref(), source.as_os_str()]).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    let trace = error.to_string();
+    assert!(trace.contains("overflow"), "{trace}");
+    assert!(trace.contains("::recurse (word PC "), "{trace}");
+    assert!(trace.contains("[self-tail callers elided]"), "{trace}");
+}
+
+#[test]
 fn default_project_runs_without_export_and_build_publishes_compact() {
     let dir = Directory::new();
     let manifest = dir.0.join("Kagari.toml");
-    fs::write(&manifest, "[package]\nname = 'staged'\nversion = '1.0.0'\n").unwrap();
+    fs::write(&manifest, "[package]\nname = 'app'\nversion = '1.0.0'\n").unwrap();
     let source = dir.0.join("src/lib.kgr");
     fs::create_dir(source.parent().unwrap()).unwrap();
     fs::write(&source, SCALAR).unwrap();
@@ -225,39 +310,6 @@ fn file_and_project_analysis_use_the_selected_compact_task_contract() {
             manifest.as_os_str(),
         ])
         .unwrap();
-    }
-}
-
-#[test]
-fn explicit_jit_uses_compact_or_explains_why_it_cannot() {
-    let dir = Directory::new();
-    let source = dir.0.join("scalar.kgr");
-    let artifact = source.with_extension("kbc");
-    fs::write(&source, SCALAR).unwrap();
-    cli(&["build".as_ref(), source.as_os_str()]).unwrap();
-    let run_jit = |path: &Path| cli(&["run".as_ref(), "--jit".as_ref(), path.as_os_str()]);
-    #[cfg(feature = "jit")]
-    run_jit(&source).unwrap();
-    fs::remove_file(&source).unwrap();
-    #[cfg(feature = "jit")]
-    {
-        run_jit(&artifact).unwrap();
-        fs::write(&source, include_str!("../../tests/fixtures/std-io.kgr")).unwrap();
-        let rejected = run_jit(&source).unwrap_err();
-        assert_eq!(rejected.exit_code(), 1);
-        assert!(
-            rejected.to_string().contains("native preparation failed"),
-            "{rejected}"
-        );
-    }
-    #[cfg(not(feature = "jit"))]
-    {
-        let rejected = run_jit(&artifact).unwrap_err();
-        assert_eq!(rejected.exit_code(), 2);
-        assert!(
-            rejected.to_string().contains("without the `jit` feature"),
-            "{rejected}"
-        );
     }
 }
 

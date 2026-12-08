@@ -18,7 +18,7 @@ const playground = '[data-playground]';
 const sourceSelector = `${playground} [data-source]`;
 const simpleSource = 'fn main() -> i32 { 42 }';
 const loopSource = 'use std::io::print; fn main() { print("before stop 😀"); loop {} }';
-const measurementSource = 'fn main() -> i32 { var sum = 0; for i in 0..1000 { sum += i; } sum }';
+const measurementSource = 'fn main() -> i32 { var sum = 0; var i = 0; while i < 1000 { sum += i; i += 1; } sum }';
 const compressGzip = promisify(gzip);
 const compressBrotli = promisify(brotliCompress);
 const button = (page, action) => page.locator(`${playground} [data-action="${action}"]`);
@@ -340,11 +340,12 @@ async function main({ executablePath, samples }) {
 
     await browserCheck('bounded-output-visible-truncation', async (page) => {
       await openPlayground(page);
-      await run(page, 'use std::io::print; fn main() -> i32 { for i in 0..300 { print("x"); } 42 }');
+      await run(page, 'use std::io::print; fn main() -> i32 { var i = 0; while i < 300 { print("x"); i += 1; } 42 }');
       await success(page);
       assert.equal(await text(page, 'output'), 'x\n'.repeat(256));
       await page.locator(`${playground} [data-output-truncated]`).waitFor({ state: 'visible' });
-      await run(page, `use std::io::print; fn main() -> i32 { for i in 0..20 { print("${'😀'.repeat(1025)}"); } 42 }`);
+      const half = '😀'.repeat(512);
+      await run(page, `use std::io::print; fn main() -> i32 { val half = "${half}"; val text = "{half}{half}😀"; var i = 0; while i < 20 { print(text); i += 1; } 42 }`);
       await success(page);
       assert.equal(await text(page, 'output'), `${'😀'.repeat(1024)}\n`.repeat(16));
       await page.locator(`${playground} [data-output-truncated]`).waitFor({ state: 'visible' });

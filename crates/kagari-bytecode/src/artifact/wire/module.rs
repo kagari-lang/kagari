@@ -8,19 +8,20 @@ use crate::{
     module::{BytecodeModule, BytecodeTypeTable, ConstantPool},
     program::{BytecodeProgram, ModuleRef, updates::reference_error},
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_base::identity::wire::DefinitionDecoding;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        wire::{DefinitionEncoding, PortableDefinitionRef},
     },
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_exec::declarations::host::HostFieldRef;
 use kagari_exec::{
-    declarations::{
-        host::HostFieldRef,
-        wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
-    },
+    declarations::wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
     exec_types::{
         named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
         wire::{
@@ -78,6 +79,7 @@ impl BytecodeProgramRecord {
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::artifact) fn decode(
         self,
         decoding: &DefinitionDecoding,
@@ -253,6 +255,7 @@ impl BytecodeModuleRecord {
 
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(in crate::artifact) fn decode(
         self,
         decoding: &DefinitionDecoding,

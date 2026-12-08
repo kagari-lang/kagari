@@ -10,7 +10,10 @@ use crate::{
     },
     program::ModuleRef,
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_exec::{
     call_contracts::{
         construction::evidence::{
@@ -25,14 +28,19 @@ use kagari_exec::{
     decode_limits::MAX_NESTED_RECORDS,
     exec_types::{
         InterfaceTable, InterfaceTableApplication, PublicItem,
+        bridges::InterfaceTableKey,
         named::{FunctionOrigin, NamedContract},
         proofs::ProofCatalog,
     },
     updates::CallRequirement,
 };
-use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance::interface_upcast_targets,
-    substitution::TypeSubstitution, validation::types_in_scope,
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{
+        GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance::interface_upcast_targets,
+        substitution::TypeSubstitution, validation::types_in_scope,
+    },
 };
 use std::collections::{HashMap, HashSet};
 
@@ -75,7 +83,7 @@ pub(in crate::compact) fn call_trait<'a>(
             && call.constructions.is_empty(),
         "unsupported compact interface call contract",
     )?;
-    let abi = trait_abi(graph, owner, &call.interface)?;
+    let abi = trait_abi(graph, owner, &call.interface.declaration)?;
     let method = abi
         .methods
         .get(call.method_slot as usize)
@@ -83,13 +91,13 @@ pub(in crate::compact) fn call_trait<'a>(
     Ok((abi, method))
 }
 
-fn trait_abi<'a>(
+pub(in crate::compact) fn trait_abi<'a>(
     graph: &Graph<'a>,
     owner: usize,
-    interface: &NominalTy,
+    declaration: &DefinitionId,
 ) -> Result<&'a TraitDef, VerifyError> {
     graph
-        .callable_trait(&interface.declaration, owner)
+        .callable_trait(declaration, owner)
         .ok_or(VerifyError::InvalidProduct(
             "compact interface trait visibility",
         ))
@@ -113,18 +121,41 @@ fn template<'a>(
     app: &InterfaceTableApplication,
 ) -> Result<(usize, &'a InterfaceTable), VerifyError> {
     let module = &graph.program.modules[owner];
-    let id = app
-        .key
-        .authored()
-        .filter(|id| id.module() == &module.identity)
-        .ok_or(VerifyError::InvalidProduct(
-            "compact interface implementation must be local and authored",
-        ))?;
+    require(
+        app.key.module() == &module.identity,
+        "compact interface implementation must be local",
+    )?;
     graph
-        .interface_abi(owner, id)
+        .interface_abi(owner, &app.key)
         .ok_or(VerifyError::InvalidProduct(
             "compact interface implementation declaration",
         ))
+}
+
+pub(super) fn hash_bridge(table: &InterfaceTable) -> bool {
+    let InterfaceTableKey::Intrinsic(key) = &table.key else {
+        return false;
+    };
+    key.interface.declaration == Protocol::Hash.definition()
+        && key.interface.arguments.is_empty()
+        && key.interface.associated_types.is_empty()
+        && key.receiver == table.for_type
+        && table.trait_type == Ty::interface(key.interface.clone())
+        && table.generic_params.is_empty()
+        && table.bounds.is_empty()
+        && table.method_origins.is_empty()
+        && table.associated_type_families.is_empty()
+        && table.associated_consts.is_empty()
+        && matches!(key.receiver.kind(), TyKind::Tuple(_) | TyKind::Builtin(_))
+        && !key.receiver.is_never()
+        && matches!(table.methods.as_slice(), [method]
+            if method.implementation == CallableImplementation::Script
+                && method.signature.name == "hash"
+                && method.signature.generic_params.is_empty()
+                && method.signature.bounds.is_empty()
+                && method.signature.params.len() == 1
+                && method.signature.params[0].ty == key.receiver
+                && method.signature.return_type == Ty::builtin(BuiltinType::I64))
 }
 
 pub(in crate::compact) fn applied_abi(
@@ -463,6 +494,8 @@ pub(super) fn verify_tables(
         work.charge(table.targets.len())?;
         let app = &table.application;
         let valid_receiver = match abi.receiver.kind() {
+            TyKind::Builtin(_) => !abi.receiver.is_never(),
+            TyKind::Tuple(_) => app.key.is_bridge(),
             TyKind::Struct(ty) => {
                 ty.associated_types.is_empty()
                     && ty.declaration.module() == &module.identity
@@ -487,7 +520,7 @@ pub(super) fn verify_tables(
         )?;
         let witness = construction(app, &abi.receiver, &abi.interface)?;
         let interface = &witness.requirement.interface;
-        let trait_abi = trait_abi(graph, owner, interface)?;
+        let trait_abi = trait_abi(graph, owner, &interface.declaration)?;
         require(
             boxing.prove(graph, owner, &witness, catalog, &mut work, cancel)?,
             "compact interface construction witness",
@@ -519,12 +552,35 @@ pub(super) fn verify_tables(
             operations: vec![],
             normalizations: vec![],
         };
-        let implementation = app.key.authored().expect("checked authored application");
         for (slot, (method, target)) in trait_abi.methods.iter().zip(&table.targets).enumerate() {
             check(cancel)?;
+            if app.key.is_bridge() {
+                let invalid =
+                    VerifyError::InvalidProduct("compact Hash bridge target identity or role");
+                let member = interface
+                    .declaration
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
+                    .map_err(|_| invalid)?;
+                let expected = app.key.wrapper(&member).ok_or(invalid)?;
+                let CompactTarget::Function(target) = target else {
+                    return Err(invalid);
+                };
+                let body = graph.program.functions.get(target.index()).ok_or(invalid)?;
+                require(
+                    body.identity == expected
+                        && !body.is_async
+                        && body.signature.params == [abi.receiver.clone()]
+                        && body.signature.result == Ty::builtin(BuiltinType::I64),
+                    "compact Hash bridge target identity or role",
+                )?;
+                continue;
+            }
             // The impl child and its exact application arguments determine the
             // target; an equal erased signature cannot substitute for identity.
-            let declaration = implementation
+            let declaration = app
+                .key
+                .authored()
+                .expect("checked authored application")
                 .child(DefinitionKind::Method, &method.signature.name, 0)
                 .map_err(|_| VerifyError::InvalidProduct("compact interface method identity"))?;
             let invalid = VerifyError::InvalidProduct("compact interface target identity or role");

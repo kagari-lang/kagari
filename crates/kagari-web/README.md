@@ -3,8 +3,8 @@
 `kagari-web` builds an actual `cdylib` plus a native-testable `rlib`. Only
 `wasm32-unknown-unknown` exports wasm-bindgen bindings. Default `source` forwards
 `kagari/source`; `--no-default-features` has no compiler/frontend and **no JS
-`compile` method**. Both use `kagari` with defaults disabled and `web` enabled,
-validated bytecode, `PreparedProgram`, and SDK owned interpreter execution.
+`compile` method**. Both use the runtime's `web` clock, verified Compact `.kbc` v2,
+and the actor-owned interpreter. Source mode uses the SDK with defaults disabled.
 
 ## Platform model and references
 
@@ -40,12 +40,12 @@ After `await init(...)` from the generated ES module:
 | `new BrowserSession()` | Installs the authored standard library and a bounded `std::io` sink. The artifact-only product verifies its bundled provider image and does not load declaration source. Application artifact loads cannot change the host contracts. Construction failure throws a JSON response string. |
 | `compile(source: string): string` | Source feature only. Compile `memory://main.kgr`, validate, load; status `ready` or `error`. |
 | `load_artifact(bytes: Uint8Array): string` | Decode, validate, load; status `ready` or `error`. |
-| `start(): string` | Queue zero-argument `ProgramEntry::Main`; status `runnable` or `error`. No body executes yet. |
+| `start(): string` | Queue the verified zero-argument entry; status `runnable` or `error`. No body executes yet. |
 | `drive(slice: number): string` | Integer `u32`, 1 through 100000; status `runnable`, `waiting`, `complete`, or `error`. |
 | `cancel(): void` | Request cancellation; keep driving to receive `KG_RUNTIME_CANCELLED`. Idle is a no-op. |
-| `reset(): string` | Cancel/drop the normal owner, drain retired executions, release loaded runtime; status `idle` or cleanup `error`. |
+| `reset(): string` | Request cancellation, retire the actor's queued and parked work, and release its program; status `idle`. |
 | `drain_output(): string` | Drain without driving; status `output`. |
-| `free(): void` | wasm-bindgen destructor; retires normal owners but cannot report cleanup errors. Prefer explicit `reset()` first. |
+| `free(): void` | wasm-bindgen destructor; retires the actor and releases its roots. |
 
 All returned strings parse as the same JSON envelope in both feature modes:
 
@@ -76,8 +76,8 @@ fn main() -> u64 {
 - `f32`, `f64`: string `value`; Rust's shortest display, including `NaN`, `inf`,
   `-inf` and `-0`. Consumers choose whether/how to turn these into JS numbers.
 - `string`: string `value`, boolean `truncated`.
-- `opaque`: `kind` only (`char`, `tuple`, `range`, `array`, `map`, `set`, `enum`, `struct`,
-  `gc_handle`, `interface`, `closure`, `cell`, `host_root`, `host_path_view`).
+- `opaque`: `kind` only (`char`, `tuple`, `range`, `array`, `enum`, `struct`,
+  `gc_handle`, `interface`, `closure`, `host_root`).
   No graph traversal, heap addresses or retained JS object handles.
 
 Values remain rooted through conversion, then the root and terminal execution
@@ -118,7 +118,7 @@ start is byte 28, UTF-16 offset 26, line 1, character 19.
   chain. No external async providers are installed; `waiting` is reported without
   a JS wake callback. Cancellation/reset remains available; future async providers
   need an owned wake protocol rather than busy polling or reentrant JS callbacks.
-- Reset is normal SDK cancellation/retirement, **not** panic recovery. Rust panic,
+- Reset requests cooperative cancellation and drops the actor. A Rust panic,
   fatal WASM fault or unrecoverable allocation failure requires terminating and
   replacing the Worker/instance. Hard termination does not run cleanup or roll back
   completed effects. Compilation and long native operations are not preemptible.

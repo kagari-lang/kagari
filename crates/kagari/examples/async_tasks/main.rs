@@ -1,15 +1,18 @@
-//! Run with `cargo run -p kagari --example async_tasks --no-default-features --features stdlib`.
+//! Run with `cargo run -p kagari --no-default-features --features stdlib --example async_tasks`.
+//! Pass an output path to emit the same program for a source-free host.
 mod host;
 mod provider;
 mod source;
 
-use provider::FakeIo;
 use std::{env, error::Error, fs, path::Path};
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let io = FakeIo::default();
-    let (engine, checked) = source::compile(&io)?;
-    // The optional destination emits the exact product for source-free hosts.
+use kagari_base::cancellation::CancellationToken;
+
+type HostResult<T> = Result<T, Box<dyn Error>>;
+
+fn main() -> HostResult<()> {
+    let cancel = CancellationToken::default();
+    let bytes = source::artifact_bytes(&cancel)?;
     if let Some(destination) = env::args_os().nth(1) {
         let destination = Path::new(&destination);
         if let Some(parent) = destination
@@ -18,17 +21,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         {
             fs::create_dir_all(parent)?;
         }
-        fs::write(destination, source::artifact_bytes(&engine, &checked)?)?;
+        fs::write(destination, bytes)?;
         println!("Wrote {}", destination.display());
         Ok(())
     } else {
-        let program = engine
-            .prepare(&checked, Default::default())
-            .map_err(|error| format!("{error:?}"))?;
-        host::run_with_runtime(
-            engine.runtime(Default::default()),
-            program.into_program(),
-            io,
-        )
+        host::run_artifact(&bytes, &cancel)
     }
 }

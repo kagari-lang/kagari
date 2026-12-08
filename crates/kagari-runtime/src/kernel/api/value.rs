@@ -6,15 +6,129 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 
-use crate::kernel::{
-    scalar::Scalar,
-    task::scope::scope_type,
-    vm::{Argument, TypedRoot, Value},
+use crate::{
+    kernel::{
+        host::HostHandle,
+        native::binding::{ReferenceType, host::HostDeclaration},
+        scalar::Scalar,
+        task::scope::scope_type,
+        vm::{
+            Argument, TypedRoot, Value,
+            dto::types::{Codec, DtoReference},
+        },
+    },
+    native::managed::ManagedType,
 };
 
 /// An immutable managed string. The lease keeps it live, but only the actor
 /// that issued the lease may resolve it or pass it to script.
 pub struct StringRoot(pub(super) TypedRoot);
+
+/// An actor-owned array of one exact element type.
+pub struct ArrayRoot<T> {
+    pub(super) root: TypedRoot,
+    element: PhantomData<fn() -> T>,
+}
+
+impl<T: ValueType> Parameter for ArrayRoot<T> {
+    type Input<'a> = &'a Self;
+
+    fn ty() -> Ty {
+        Ty::array(Box::new(T::ty()))
+    }
+}
+
+impl<T: ValueType> sealed::Parameter for ArrayRoot<T> {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
+        Argument::Ref(&input.root)
+    }
+}
+
+impl<T: ValueType> ValueType for ArrayRoot<T> {}
+
+impl<T: ValueType> sealed::ValueType for ArrayRoot<T> {
+    fn read(value: &Value) -> Self {
+        let Value::Ref(root) = value else {
+            unreachable!("verified Array result of the bound signature");
+        };
+        debug_assert_eq!(root.ty(), &Self::ty());
+        Self {
+            root: TypedRoot {
+                ty: root.ty().clone(),
+                root: root.root().clone(),
+            },
+            element: PhantomData,
+        }
+    }
+}
+
+/// An actor-owned root for an exact structural DTO. Decode it with its actor.
+pub struct DtoRoot<T> {
+    pub(super) root: TypedRoot,
+    result: PhantomData<fn() -> T>,
+}
+
+impl<T> DtoRoot<T> {
+    pub(super) fn new(root: TypedRoot) -> Self {
+        Self {
+            root,
+            result: PhantomData,
+        }
+    }
+}
+
+/// Actor-local capability for a registered Rust payload. The actor retains the
+/// payload until explicit removal or shutdown. This token holds no Rust borrow.
+pub struct RegisteredHost<T> {
+    handle: HostHandle,
+    declaration: PhantomData<fn() -> T>,
+}
+
+impl<T> RegisteredHost<T> {
+    pub(super) fn new(handle: HostHandle) -> Self {
+        Self {
+            handle,
+            declaration: PhantomData,
+        }
+    }
+
+    pub(in crate::kernel) fn handle(&self) -> HostHandle {
+        self.handle
+    }
+}
+
+/// Rooted script proxy for an actor-local Host capability of declaration `T`.
+/// Keeping the proxy alive does not prevent explicit removal by its Rust owner.
+pub struct HostRoot<T> {
+    root: TypedRoot,
+    declaration: PhantomData<fn() -> T>,
+}
+
+impl<T> HostRoot<T> {
+    pub(super) fn new(root: TypedRoot) -> Self {
+        Self {
+            root,
+            declaration: PhantomData,
+        }
+    }
+}
+
+/// Actor-local lease for a registered Native payload of the exact Rust type.
+pub struct NativeRoot<T> {
+    pub(in crate::kernel) root: TypedRoot,
+    payload: PhantomData<fn() -> T>,
+}
+
+impl<T> NativeRoot<T> {
+    pub(in crate::kernel) fn new(root: TypedRoot) -> Self {
+        Self {
+            root,
+            payload: PhantomData,
+        }
+    }
+}
 
 /// Rooted permission to submit into a particular scope, not its owner.
 pub struct TaskScopeRoot(pub(super) TypedRoot);
@@ -117,6 +231,99 @@ impl sealed::ValueType for StringRoot {
         };
         debug_assert_eq!(root.ty(), &Self::ty());
         Self(TypedRoot {
+            ty: root.ty().clone(),
+            root: root.root().clone(),
+        })
+    }
+}
+
+impl<T: DtoReference> Parameter for DtoRoot<T> {
+    type Input<'a> = &'a Self;
+
+    fn ty() -> Ty {
+        <T as Codec>::ty()
+    }
+}
+
+impl<T: DtoReference> sealed::Parameter for DtoRoot<T> {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
+        Argument::Ref(&input.root)
+    }
+}
+
+impl<T: DtoReference> ValueType for DtoRoot<T> {}
+
+impl<T: DtoReference> sealed::ValueType for DtoRoot<T> {
+    fn read(value: &Value) -> Self {
+        let Value::Ref(root) = value else {
+            unreachable!("verified DTO result of the bound signature");
+        };
+        debug_assert_eq!(root.ty(), &Self::ty());
+        Self::new(TypedRoot {
+            ty: root.ty().clone(),
+            root: root.root().clone(),
+        })
+    }
+}
+
+impl<T: HostDeclaration> Parameter for HostRoot<T> {
+    type Input<'a> = &'a Self;
+
+    fn ty() -> Ty {
+        Ty::host(T::declaration())
+    }
+}
+
+impl<T: HostDeclaration> sealed::Parameter for HostRoot<T> {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
+        Argument::Ref(&input.root)
+    }
+}
+
+impl<T: HostDeclaration> ValueType for HostRoot<T> {}
+
+impl<T: HostDeclaration> sealed::ValueType for HostRoot<T> {
+    fn read(value: &Value) -> Self {
+        let Value::Ref(root) = value else {
+            unreachable!("verified Host result of the bound signature");
+        };
+        debug_assert_eq!(root.ty(), &Self::ty());
+        Self::new(TypedRoot {
+            ty: root.ty().clone(),
+            root: root.root().clone(),
+        })
+    }
+}
+
+impl<T: ManagedType> Parameter for NativeRoot<T> {
+    type Input<'a> = &'a Self;
+
+    fn ty() -> Ty {
+        T::ty()
+    }
+}
+
+impl<T: ManagedType> sealed::Parameter for NativeRoot<T> {
+    type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+    fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
+        Argument::Ref(&input.root)
+    }
+}
+
+impl<T: ManagedType> ValueType for NativeRoot<T> {}
+
+impl<T: ManagedType> sealed::ValueType for NativeRoot<T> {
+    fn read(value: &Value) -> Self {
+        let Value::Ref(root) = value else {
+            unreachable!("verified Native result of the bound signature");
+        };
+        debug_assert_eq!(root.ty(), &Self::ty());
+        Self::new(TypedRoot {
             ty: root.ty().clone(),
             root: root.root().clone(),
         })

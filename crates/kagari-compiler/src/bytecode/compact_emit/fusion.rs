@@ -19,7 +19,7 @@ pub(super) struct Immediate {
     pub(super) opcode: Opcode,
     pub(super) dst: MirValue,
     pub(super) lhs: MirValue,
-    pub(super) imm: i8,
+    pub(super) imm: i32,
 }
 
 pub(super) enum Selected<'a> {
@@ -40,6 +40,11 @@ pub(super) enum CompareRhs {
     Immediate(i8),
 }
 
+pub(super) enum LoopLimit {
+    Local(LocalId),
+    Constant(MirValue),
+}
+
 pub(super) enum TailKind {
     Compare {
         lhs: MirValue,
@@ -53,7 +58,7 @@ pub(super) enum TailKind {
     Loop {
         opcode: Opcode,
         index: LocalId,
-        limit: LocalId,
+        limit: LoopLimit,
         step: i8,
         head: BlockId,
         update: Span,
@@ -77,6 +82,10 @@ impl Tail {
                 },
             ],
             TailKind::Switch { selector, .. } => [Some(selector), None],
+            TailKind::Loop {
+                limit: LoopLimit::Constant(value),
+                ..
+            } => [Some(value), None],
             TailKind::Loop { .. } => [None, None],
         }
     }
@@ -95,6 +104,7 @@ impl Fusions {
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         let mut uses = vec![0u8; function.temps.len()];
+        let mut literals = vec![None; function.temps.len()];
         let mut use_value = |value: MirValue| -> Result<(), EmitError> {
             check_cancel(cancel)?;
             let count = &mut uses[value.temp.index()];
@@ -105,6 +115,13 @@ impl Fusions {
             check_cancel(cancel)?;
             for instruction in &block.instructions {
                 check_cancel(cancel)?;
+                if let Instruction::LoadConst { dst, constant } = instruction {
+                    literals[dst.temp.index()] = match constant {
+                        Constant::I32(value) => Some((BuiltinType::I32, i64::from(*value))),
+                        Constant::I64(value) => Some((BuiltinType::I64, *value)),
+                        _ => None,
+                    };
+                }
                 for value in instruction.inputs() {
                     use_value(value)?;
                 }
@@ -121,7 +138,7 @@ impl Fusions {
             }
         }
 
-        let (tails, skipped) = branches::select(function, &uses, cancel)?;
+        let (tails, skipped) = branches::select(function, &uses, &literals, cancel)?;
         let mut by_block = Vec::with_capacity(function.blocks.len());
         for (index, block) in function.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -217,7 +234,6 @@ fn select_pair(
     else {
         return None;
     };
-    let imm = i8::try_from(imm).ok()?;
     if uses[literal.temp.index()] != 1 {
         return None;
     }
@@ -243,14 +259,19 @@ fn select_pair(
         BinaryOp::Add => Opcode::AddI32Imm,
         BinaryOp::Sub => Opcode::SubI32Imm,
         BinaryOp::Mul => Opcode::MulI32Imm,
+        BinaryOp::Rem => Opcode::RemI32Imm,
         BinaryOp::Numeric(operation) if operation.input == BuiltinType::I32 => match operation.op {
             IntegerOp::CheckedAdd => Opcode::AddI32Imm,
             IntegerOp::CheckedSub => Opcode::SubI32Imm,
             IntegerOp::CheckedMul => Opcode::MulI32Imm,
+            IntegerOp::CheckedRem => Opcode::RemI32Imm,
             _ => return None,
         },
         _ => return None,
     };
+    if opcode != Opcode::RemI32Imm {
+        i8::try_from(imm).ok()?;
+    }
     Some(Immediate {
         opcode,
         dst,

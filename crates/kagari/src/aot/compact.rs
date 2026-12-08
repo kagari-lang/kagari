@@ -8,9 +8,10 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     abi::{native::ExecutableEntryPoint, native_call::JitCompiledFunction},
-    native::NativeCompilationProduct,
+    native::{ExecutableFunctionArtifact, NativeCompilationProduct},
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,
+        NativeBundleManifest,
     },
 };
 use kagari_runtime::compact::{Engine, Program};
@@ -19,13 +20,13 @@ use std::{path::Path, sync::Arc};
 /// One digest-bound Compact artifact and its verified native entry. The DLL
 /// owner stays with the exact verifier seal until both are linked into an engine.
 #[derive(Debug)]
-pub struct CompactAotBundle {
+pub struct AotBundle {
     artifact: CompactArtifact,
     owner_module: ModuleRef,
     native: NativeCompilationProduct,
 }
 
-impl CompactAotBundle {
+impl AotBundle {
     /// Independently verify the manifest, digests, complete Compact artifact,
     /// normal artifact entry, owner and exact word-PC metadata before opening
     /// the DLL. Named export bundles are not accepted by this entry path.
@@ -52,37 +53,11 @@ impl CompactAotBundle {
             ));
         }
         let directory = directory.canonicalize()?;
-        let manifest = bundle::decode_manifest(
-            &read_bounded(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?,
-            BUILD_CONTRACT,
-        )
-        .map_err(|error| AotError(error.to_string()))?;
-        if manifest.export.is_some() {
-            return Err(AotError(
-                "Compact AOT requires the normal artifact entry, not a named export".into(),
-            ));
-        }
-        let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_FILE_BYTES as u64)?;
-        if hash(&bytecode).as_bytes() != &manifest.bytecode_digest {
-            return Err(AotError("bundle bytecode digest mismatch".into()));
-        }
-        check_cancel(cancel)?;
-        let path = directory.join(IMAGE_FILE);
-        let image = read_bounded(&path, MAX_IMAGE_BYTES)?;
-        if image.is_empty() || hash(&image).as_bytes() != &manifest.image_digest {
-            return Err(AotError(
-                "bundle image is empty or its digest differs".into(),
-            ));
-        }
-        drop(image);
-        let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
-            .map_err(|error| AotError(error.to_string()))?;
-        let mut descriptor = bundle::verify_entry(&manifest, artifact.program(), cancel)
-            .map_err(|error| AotError(error.to_string()))?;
+        let (manifest, artifact, mut descriptor) = verify_deployment(&directory, cancel)?;
         check_cancel(cancel)?;
         // SAFETY: all correspondence checks are complete; load's caller guarantees
         // the same trusted image and dependencies remain at these paths.
-        let library = unsafe { load_library(&path) }
+        let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
             .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
         // SAFETY: the caller also vouches for the exported function's exact ABI.
         let address = *unsafe { library.get::<JitCompiledFunction>(manifest.symbol.as_bytes()) }
@@ -118,11 +93,45 @@ impl CompactAotBundle {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "source",
-    target_arch = "x86_64",
-    target_os = "windows",
-    target_env = "msvc"
-))]
+fn verify_deployment(
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> Result<
+    (
+        NativeBundleManifest,
+        CompactArtifact,
+        ExecutableFunctionArtifact,
+    ),
+    AotError,
+> {
+    let manifest = bundle::decode_manifest(
+        &read_bounded(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?,
+        BUILD_CONTRACT,
+    )
+    .map_err(|error| AotError(error.to_string()))?;
+    if manifest.export.is_some() {
+        return Err(AotError(
+            "Compact AOT requires the normal artifact entry, not a named export".into(),
+        ));
+    }
+    let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_FILE_BYTES as u64)?;
+    if hash(&bytecode).as_bytes() != &manifest.bytecode_digest {
+        return Err(AotError("bundle bytecode digest mismatch".into()));
+    }
+    check_cancel(cancel)?;
+    let image = read_bounded(&directory.join(IMAGE_FILE), MAX_IMAGE_BYTES)?;
+    if image.is_empty() || hash(&image).as_bytes() != &manifest.image_digest {
+        return Err(AotError(
+            "bundle image is empty or its digest differs".into(),
+        ));
+    }
+    drop(image);
+    let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
+        .map_err(|error| AotError(error.to_string()))?;
+    let descriptor = bundle::verify_entry(&manifest, artifact.program(), cancel)
+        .map_err(|error| AotError(error.to_string()))?;
+    Ok((manifest, artifact, descriptor))
+}
+
+#[cfg(all(test, feature = "source"))]
 mod tests;

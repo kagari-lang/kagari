@@ -179,7 +179,7 @@ async function readProducts() {
 const productHashes = (files) => Object.fromEntries([...files].map(([name, bytes]) => [name, { sha256: sha256(bytes), bytes: bytes.length }]));
 
 export function assertSourceFreeGraph(tree) {
-  const forbidden = /^(?:kagari-(?:core-source|source|syntax|hir|sema|package|compiler|mir|codegen(?:-cranelift)?|analyzer|format|lint|cli)|cranelift(?:-.*)?|libloading)$/u;
+  const forbidden = /^(?:kagari-(?:core-source|std-source|source|syntax|hir|sema|package|compiler|mir|codegen(?:-cranelift)?|analyzer|format|lint|cli)|cranelift(?:-.*)?|libloading)$/u;
   const names = tree.trim().split(/\r?\n/u).map((line) => line.trim().split(/\s/u)[0]);
   assert(names.includes('kagari-web') && names.includes('kagari-runtime'), 'Incomplete source-free cargo tree');
   assert.deepEqual(names.filter((name) => forbidden.test(name)), [], 'Source-free production graph contains frontend/native tooling');

@@ -1,4 +1,10 @@
-use std::cmp::{Ordering};
+use core::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
+
+use core::default::Default;
+
+use core::option::Option;
+
+use core::option::Option::{None, Some};
 
 trait Read {
     fn read(self) -> bool;
@@ -7,7 +13,9 @@ trait Read {
 trait Keep {
     fn keep<T: Ord + Default + Read>(self, a: T, b: T) -> fn(i32) -> bool {
         val early: Read = a;
-        |mode| if mode == 1 {
+        |mode| if mode == 4 {
+            false
+        } else if mode == 1 {
             T::default() == a
         } else if mode == 2 {
             early.read()
@@ -23,7 +31,9 @@ trait Keep {
 impl Keep for i32 {
     fn keep<T: Ord + Default + Read>(self, a: T, b: T) -> fn(i32) -> bool {
         val early: Read = a;
-        |mode| if mode == 1 {
+        |mode| if mode == 4 {
+            false
+        } else if mode == 1 {
             T::default() == a
         } else if mode == 2 {
             early.read()
@@ -80,6 +90,8 @@ trait Run {
     fn constructed(self) -> bool;
 
     fn late_constructed(self) -> bool;
+
+    fn authored(self) -> bool;
 }
 
 struct Saved {
@@ -102,9 +114,52 @@ impl Run for Saved {
     fn late_constructed(self) -> bool {
         (self.callback)(3)
     }
+
+    fn authored(self) -> bool {
+        (self.callback)(4)
+    }
 }
 
 pub fn make() -> Run {
     val keeper = 0;
     Saved { callback: keeper.keep(Rank { value: 1 }, Rank { value: 2 }) }
+}
+
+static var SAVED: Option<Run> = None;
+
+pub fn save() {
+    SAVED = Some(make());
+}
+
+pub fn release() {
+    SAVED = None;
+}
+
+fn call(value: Run, mode: i32) -> bool {
+    match mode {
+        1 => value.selected_default(),
+        2 => value.constructed(),
+        3 => value.late_constructed(),
+        4 => value.authored(),
+        _ => value.run(),
+    }
+}
+
+pub fn evaluate(mode: i32, fresh: bool) -> i32 {
+    if fresh {
+        if call(make(), mode) {
+            1
+        } else {
+            0
+        }
+    } else {
+        match SAVED {
+            Some(value) => if call(value, mode) {
+                1
+            } else {
+                0
+            },
+            None => -1,
+        }
+    }
 }

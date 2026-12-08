@@ -9,10 +9,9 @@ use kagari_bytecode::compact::{
 };
 use kagari_exec::native_import::{NativeImport, foundation::FoundationNative};
 use kagari_mir::{
-    function::{MirFunction, MirTy},
+    function::{BasicBlock, MirFunction, MirTy},
     instruction::{CallTarget, Instruction, MirValue, Terminator},
 };
-use kagari_types::language::binding::result_declaration;
 use std::collections::HashSet;
 
 impl Lowering<'_, '_> {
@@ -70,7 +69,7 @@ impl Lowering<'_, '_> {
 }
 
 // Keep diverging calls and awaits with their trap continuations, but do not
-// allocate a slot for their uninhabited output. Cut impossible Result payload
+// allocate a slot for their uninhabited output. Cut impossible enum payload
 // projections at their origin.
 pub(super) fn erase_uninhabited_results(
     function: &MirFunction,
@@ -82,14 +81,22 @@ pub(super) fn erase_uninhabited_results(
         return Ok(None);
     }
     let mut cuts = Vec::new();
-    let result = result_declaration();
     for (index, block) in function.emission_order() {
         for (point, instruction) in block.instructions.iter().enumerate() {
             check_cancel(cancel)?;
-            if let Instruction::ReadEnumPayload { dst, enumeration, variant: 0, index: 0, .. } = instruction
-                && enumeration.declaration == result
+            if let Instruction::ReadEnumPayload {
+                dst,
+                enumeration,
+                variant,
+                index: field,
+                ..
+            } = instruction
                 && matches!(function.temp_type(dst.temp), Some(MirTy::Value(ty)) if ty.is_never())
-                && links.enumeration(module, enumeration).is_some_and(|(_, layout)| matches!(layout.variants.first().map(|variant| variant.payload.as_slice()), Some([payload]) if payload.is_never()))
+                && links
+                    .enumeration(module, enumeration)
+                    .and_then(|(_, layout)| layout.variants.get(*variant))
+                    .and_then(|variant| variant.payload.get(*field))
+                    .is_some_and(|payload| payload.is_never())
             {
                 cuts.push((index, point));
                 break;
@@ -101,14 +108,7 @@ pub(super) fn erase_uninhabited_results(
         .transpose()?;
     let mut lowered = function.clone();
     for (index, point) in cuts {
-        let block = &mut lowered.blocks[index];
-        block.terminator_span = block.instruction_spans.get(point).copied();
-        block.terminator_scope = block.instruction_scopes.get(point).copied();
-        block.instructions.truncate(point);
-        block.instruction_spans.truncate(point);
-        block.instruction_scopes.truncate(point);
-        block.edge_arguments = Default::default();
-        block.terminator = Some(Terminator::Unreachable);
+        trap_from(&mut lowered.blocks[index], point);
     }
     let after = before
         .as_ref()
@@ -214,7 +214,7 @@ pub(super) fn erase_uninhabited_results(
         {
             if args.len() != lowered.blocks[target.index()].parameters.len() {
                 return Err(reject(
-                    "surviving edge into discarded Result projection continuation",
+                    "surviving edge into discarded enum projection continuation",
                 ));
             }
         }
@@ -222,6 +222,56 @@ pub(super) fn erase_uninhabited_results(
     lowered.semantic.registers.retain(|_, ty| !ty.is_never());
     lowered.semantic.locals.retain(|_, ty| !ty.is_never());
     Ok(Some(lowered))
+}
+
+/// Keep materialized parameters and the entry source site, but give the
+/// uncallable body no executable operations.
+pub(super) fn impossible_entry(
+    function: &MirFunction,
+    cancel: &CancellationToken,
+) -> Result<MirFunction, EmitError> {
+    let mut lowered = function.clone();
+    for block in &mut lowered.blocks {
+        check_cancel(cancel)?;
+        trap_from(block, 0);
+        block.parameters.clear();
+    }
+    lowered.params.retain(|param| {
+        function
+            .semantic
+            .locals
+            .get(&param.local.index())
+            .is_none_or(|ty| !ty.is_never())
+    });
+    let parameters = lowered
+        .params
+        .iter()
+        .map(|param| param.local.index())
+        .collect::<HashSet<_>>();
+    lowered
+        .semantic
+        .locals
+        .retain(|index, _| parameters.contains(index));
+    lowered.semantic.registers.clear();
+    Ok(lowered)
+}
+
+fn trap_from(block: &mut BasicBlock, point: usize) {
+    block.terminator_span = block
+        .instruction_spans
+        .get(point)
+        .copied()
+        .or(block.terminator_span);
+    block.terminator_scope = block
+        .instruction_scopes
+        .get(point)
+        .copied()
+        .or(block.terminator_scope);
+    block.instructions.truncate(point);
+    block.instruction_spans.truncate(point);
+    block.instruction_scopes.truncate(point);
+    block.edge_arguments = Default::default();
+    block.terminator = Some(Terminator::Unreachable);
 }
 
 fn reachable(

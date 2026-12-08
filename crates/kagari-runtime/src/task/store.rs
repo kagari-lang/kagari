@@ -1,9 +1,10 @@
 //! Bounded generational records. Terminal handles keep their cache in the heap.
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::resource::AsyncLimits;
 use crate::{
     error_trace::asynchronous::SpawnOrigin,
     frame::{factory::QueuedFactory, types::arguments::TypeArgument},
     module::ExecutableModule,
-    resource::AsyncLimits,
     session::{ExecutionOptions, owned::OwnedExecution},
     task::{
         ScopeId, SpawnError, TaskFailure,
@@ -11,10 +12,9 @@ use crate::{
     },
     value::carriers::RootedValue,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
+#[cfg(any(test, feature = "legacy-test-support"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Identity {
@@ -40,6 +40,7 @@ pub(crate) struct Slots<T> {
 }
 
 impl<T> Slots<T> {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     fn new(owner: u64, limit: usize) -> Self {
         Self {
             owner,
@@ -164,6 +165,7 @@ pub(crate) struct TaskStore {
 }
 
 impl TaskStore {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub fn new(limits: AsyncLimits) -> Self {
         static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
         let owner = NEXT_OWNER

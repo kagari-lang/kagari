@@ -1,4 +1,4 @@
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::program::tests::source_preparation::standard_engine;
 use kagari_bytecode::artifact::KbcArtifact;
 #[cfg(feature = "native")]
@@ -22,7 +22,7 @@ use crate::{
     engine::{KagariEngine, source::PreparationOptions},
     program::{
         Compilation,
-        native::{NativeCode, NativePreparationError},
+        native::legacy::{NativeCode, NativePreparationError},
     },
 };
 use kagari_codegen::{

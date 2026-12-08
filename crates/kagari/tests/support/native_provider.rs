@@ -1,18 +1,9 @@
-//! Application-owned provider shared by source emission and an independent
-//! source-free embedding consumer. No runtime-private APIs are used.
+//! Application-owned provider for the remaining v1 installation tests.
 
 use kagari_gc::{
     error::GcError,
     object::{Edge, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
-};
-#[cfg(test)]
-use kagari_runtime::native::{
-    builder::ModuleBuilder,
-    catalog::DeclarationCatalog,
-    declarations::{FunctionDecl, MethodDecl},
-    module::NativeModule,
-    types::Type,
 };
 use kagari_runtime::{
     error::RuntimeError,
@@ -45,26 +36,6 @@ pub fn fill<'call>(
         cx.collect_garbage()?;
     }
     cx.allocate_array(cx.result_type_parameter(0)?, &values)
-}
-
-#[cfg(test)]
-pub fn module(catalog: &DeclarationCatalog, drops: Arc<AtomicUsize>) -> NativeModule {
-    let mut module = ModuleBuilder::new("external::fixture", catalog).unwrap();
-    let function = module
-        .define_function(FunctionDecl::new("from_fn"))
-        .unwrap();
-    module
-        .function(&function, |function| {
-            let item = function.type_parameter("T")?;
-            function.parameter("count", Type::u64())?;
-            function.parameter("callback", Type::function([Type::u64()], item.ty())?)?;
-            function.returns(Type::array(item.ty())?)?;
-            Ok(())
-        })
-        .unwrap();
-    module.bind(function, fill).unwrap();
-    register_handler(&mut module, drops).unwrap();
-    module.finish().unwrap()
 }
 
 #[derive(Debug)]
@@ -137,30 +108,6 @@ impl Drop for Handler {
     fn drop(&mut self) {
         self.drops.fetch_add(1, Ordering::SeqCst);
     }
-}
-
-#[cfg(test)]
-fn register_handler(module: &mut ModuleBuilder, drops: Arc<AtomicUsize>) -> NativeResult<()> {
-    let mut declaration = module.define_type("Handler")?;
-    declaration.type_parameter("T")?;
-    declaration.native_storage(handler_storage())?;
-    let handler = declaration.finish()?;
-    module.implement(handler.clone(), |group| {
-        let item = group.parameter("T")?.ty();
-        group.inherent_impl(|methods| {
-            let method = methods.define_method(MethodDecl::instance("apply").returns(item))?;
-            methods.bind(method, apply)
-        })
-    })?;
-    let hold = module.define_function(FunctionDecl::new("hold"))?;
-    module.function(&hold, |function| {
-        let item = function.type_parameter("T")?.ty();
-        function.parameter("value", item.clone())?;
-        function.parameter("callback", Type::function([item.clone()], item.clone())?)?;
-        function.returns(handler.apply([item])?)?;
-        Ok(())
-    })?;
-    module.bind(hold, hold_binding(drops))
 }
 
 pub fn handler_storage() -> NativeStorage {

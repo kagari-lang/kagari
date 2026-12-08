@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::kernel::{
     code::{
         aggregate::{AggregateSite, FieldTag},
-        reflection::ReflectedStruct,
+        reflection::{FieldSelection, ReflectedStruct},
     },
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorTrace},
 };
@@ -39,6 +39,9 @@ pub enum ReflectionAccessError {
 
     #[error("target is read-only")]
     ReadOnly,
+
+    #[error("field binding belongs to another struct allocation generation")]
+    Generation,
 }
 
 impl From<Fault> for ReflectionAccessError {
@@ -60,6 +63,15 @@ impl Vm {
         self.struct_slot(layout, root).map(|_| ())
     }
 
+    pub(in crate::kernel) fn struct_generation(
+        &self,
+        layout: &ReflectedStruct,
+        root: &TypedRoot,
+    ) -> Result<u64, Fault> {
+        let slot = self.struct_slot(layout, root)?;
+        Ok(self.heap.structure_generation(slot))
+    }
+
     fn struct_slot(&self, layout: &ReflectedStruct, root: &TypedRoot) -> Result<GcSlot, Fault> {
         if !self.owns_struct_layout(layout) || root.ty() != layout.ty() {
             return Err(Fault::InvalidAggregateLayout);
@@ -71,14 +83,14 @@ impl Vm {
         &mut self,
         layout: &ReflectedStruct,
         root: &TypedRoot,
-        name: &str,
+        selection: FieldSelection<'_>,
         ty: &Ty,
         cancel: &CancellationToken,
     ) -> Result<Value, ReflectionAccessError> {
         self.read_public_field(
             layout,
             root,
-            name,
+            selection,
             |actual| check_reflection_type(actual, ty),
             cancel,
         )
@@ -94,7 +106,7 @@ impl Vm {
         let value = self.read_public_field(
             layout,
             root,
-            name,
+            FieldSelection::Name(name),
             |ty| match ty.kind() {
                 TyKind::Array(_) | TyKind::Tuple(_) => Ok(()),
                 _ => Err(ReflectionAccessError::NotIndexed),
@@ -111,12 +123,14 @@ impl Vm {
         &mut self,
         layout: &ReflectedStruct,
         root: &TypedRoot,
-        name: &str,
+        selection: FieldSelection<'_>,
         check: impl FnOnce(&Ty) -> Result<(), ReflectionAccessError>,
         cancel: &CancellationToken,
     ) -> Result<Value, ReflectionAccessError> {
         let receiver = self.struct_slot(layout, root)?;
-        let field = layout.field(name).ok_or(ReflectionAccessError::Missing)?;
+        let field = layout
+            .field(selection)
+            .ok_or(ReflectionAccessError::Missing)?;
         check(&field.ty)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
         // SAFETY: the typed receiver is live in this heap and the public field
@@ -137,12 +151,14 @@ impl Vm {
         &mut self,
         layout: &ReflectedStruct,
         root: &TypedRoot,
-        name: &str,
+        selection: FieldSelection<'_>,
         (ty, value): (&Ty, Argument<'_>),
         cancel: &CancellationToken,
     ) -> Result<(), ReflectionAccessError> {
         let receiver = self.struct_slot(layout, root)?;
-        let field = layout.field(name).ok_or(ReflectionAccessError::Missing)?;
+        let field = layout
+            .field(selection)
+            .ok_or(ReflectionAccessError::Missing)?;
         check_reflection_type(&field.ty, ty)?;
         if !field.mutable {
             return Err(ReflectionAccessError::ReadOnly);
@@ -218,6 +234,7 @@ fn is_unit(ty: &Ty) -> bool {
 
 pub(super) enum TailAllocation {
     Ordinary(u16),
+    Struct(u64),
     Tuple,
     Reporting(u16, Arc<ErrorTrace>),
 }
@@ -263,6 +280,7 @@ impl Execution<'_> {
         Ok(unsafe {
             match allocation {
                 TailAllocation::Ordinary(tag) => self.heap.alloc(tag, refs, scalars),
+                TailAllocation::Struct(epoch) => self.heap.alloc_struct(epoch, refs, scalars),
                 TailAllocation::Tuple => self.heap.alloc_tuple(refs, scalars),
                 TailAllocation::Reporting(tag, trace) => {
                     self.heap.alloc_with_error_trace(tag, refs, scalars, trace)
@@ -420,7 +438,11 @@ pub(super) unsafe fn read_tail_element(
 }
 
 // Caller keeps the receiver live in this heap through the check.
-unsafe fn check_field_tag(heap: &GcHeap, receiver: GcSlot, tag: FieldTag) -> Result<(), Fault> {
+pub(super) unsafe fn check_field_tag(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    tag: FieldTag,
+) -> Result<(), Fault> {
     if matches!(tag, FieldTag::Tuple) {
         return unsafe { heap.tuple_refs(receiver) }
             .map(|_| ())

@@ -6,6 +6,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::kernel::{
+    native::binding::NativeFault,
     task::{PendingFuture, PendingOutcome, Registration, ready::Ticket},
     vm::{Fault, TypedRoot, Value, Vm},
 };
@@ -34,8 +35,10 @@ impl Endpoint {
         if cancel.check().is_err() {
             return SliceOutcome::Terminal(Err(Fault::Cancelled.into()));
         }
-        if let Some(outcome) = self.pending.outcome() {
-            return SliceOutcome::Terminal(materialize(vm, cancel, outcome));
+        match self.pending.poll_outcome(cancel) {
+            Ok(Some(outcome)) => return SliceOutcome::Terminal(materialize(vm, cancel, outcome)),
+            Ok(None) => {}
+            Err(fault) => return SliceOutcome::Terminal(Err(fault.into())),
         }
         if self.registration.is_none() {
             match self.pending.wait().register(ticket) {
@@ -59,6 +62,9 @@ fn materialize(vm: &mut Vm, cancel: &CancellationToken, outcome: PendingOutcome)
         PendingOutcome::Unit => Ok(Value::Unit),
         PendingOutcome::Scalar(bits) => Ok(Value::Scalar(bits)),
         PendingOutcome::Cancelled => Err(Fault::Cancelled.into()),
+        PendingOutcome::HostFailure(error) => {
+            Err(Fault::from(NativeFault::Host(error.as_ref().clone())).into())
+        }
         PendingOutcome::String(text) => vm.with_execution([0, 0], cancel, |execution| {
             let slot = execution.materialize_pending_string(&text)?;
             // SAFETY: the new String belongs to the actor; no collection intervenes.

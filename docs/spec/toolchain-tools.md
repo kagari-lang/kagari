@@ -16,14 +16,18 @@ resolution, filesystem boundaries, output defaults and execution commands.
 
 ## Native execution options
 
-With the CLI `jit` feature, `kg run --jit <FILE.kgr>` requests source-backed JIT;
-unsupported functions can still fall back before native entry. During MC01–MC02,
-`.kbc` artifacts are bytecode-only. `kg run --jit <FILE.kbc>` exits 2 with a usage
-diagnostic; it does not silently interpret the artifact. Use `kg run <FILE.kbc>`
-for ordinary artifact interpretation, or `kg run --aot <BUNDLE_DIR>` for a trusted
-native bundle. `kg build --aot <FILE.kgr> -o <OUT_DIR>` uses a checked source
-compilation, not a `.kbc` input. See the [JIT](jit.md) and [AOT](aot.md) contracts
-for feature, preparation and deployment limits.
+With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact
+code from source, and `kg run --jit <FILE.kbc>` independently verifies an existing
+Compact artifact. Both require successful native preparation of the normal entry
+before execution. An unsupported entry returns a preparation error. Without the
+`jit` feature, `--jit` is a usage error. Use `kg run <FILE.kbc>` for ordinary
+artifact interpretation.
+
+On supported Windows hosts, `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a
+trusted native bundle from checked source. Use `kg run --aot <BUNDLE_DIR>` to
+load it explicitly. A successful AOT run reports the native route and value as
+`Some(Native): VALUE`. The [JIT](jit.md) and [AOT](aot.md) contracts describe
+preparation and deployment limits.
 
 ## Editor declaration inputs
 
@@ -292,7 +296,7 @@ do not imply that the analyzer implements new semantic LSP handlers.
 kg inspect artifact.kbc
 kg inspect artifact.kbc --list-functions
 kg inspect artifact.kbc --function 'game::add_one'
-kg inspect artifact.kbc --function '@0:3' > function.txt
+kg inspect artifact.kbc --function '@3' > function.txt
 ```
 
 `inspect` takes one explicit regular local file. It performs no source compilation,
@@ -302,21 +306,21 @@ All modes use the same [complete offline artifact validation](artifacts.md#offli
 before emitting normal output; selecting one function cannot hide invalid code in
 another function.
 
-- The default prints every script bytecode function in stored module/function
-  order, including private and generated bodies.
+- The default prints every script bytecode function in stored program body order,
+  including private and generated bodies. Offsets within a body are word PCs.
 - `--list-functions` prints the artifact summary and compact function headers:
   numeric selector, qualified identity, retained concrete instance arguments,
-  signature, instruction count, `may_suspend` and recorded effects. It omits
+  signature, asynchronous body marker, instruction count and encoded word count. It omits
   instruction bodies, descriptors/constants and detailed slot/debug tables.
 - `--function` prints one body and its referenced descriptors. The selector is an
-  exact underlying qualified name or `@<module-index>:<function-index>`. Both
-  indices are zero-based buffer slots in this artifact, not persistent identities
-  across rebuilds or reloads. Quote selectors for shell portability.
+  exact underlying qualified name or `@<function-index>`. The numeric index is
+  a zero-based slot in the artifact's program-wide body table and can change on
+  rebuild or reload. Quote selectors for shell portability.
 
 Static descriptors include declaration identity, semantic and physical type,
-visibility, mutability, supplier module and the supplier-local initializer selector.
-An imported descriptor resolves its initializer against the supplier, not the
-importer's function table. Selecting an otherwise-unused initializer still shows
+visibility, mutability, supplier module and the program-wide initializer selector.
+An imported descriptor identifies the initializer by its owning declaration.
+Selecting an otherwise-unused initializer still shows
 its owning descriptor and referenced layouts. `state=runtime-only` explicitly
 means no live cell state/value exists in the artifact; disassembly never initializes
 state. Retained initializer source metadata remains diagnostic, not type authority.

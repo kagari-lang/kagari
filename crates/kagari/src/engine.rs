@@ -1,7 +1,6 @@
 //! Engine configuration and sealed registration state.
-pub mod builder;
-#[doc(hidden)]
-pub mod compact;
+#[cfg(test)]
+mod builder;
 
 #[cfg(feature = "source")]
 pub mod packages;
@@ -15,22 +14,39 @@ pub mod source;
 pub mod source_bindings;
 #[cfg(feature = "source")]
 mod source_providers;
-#[cfg(feature = "source")]
+#[cfg(all(test, feature = "source"))]
 use crate::engine::source::SourceSession;
-use crate::{
-    context::ExecutionContext, engine::builder::KagariEngineBuilder, error::EmbeddingError,
-    runtime::Runtime,
-};
+use crate::error::EmbeddingError;
+#[cfg(test)]
+use crate::{context::ExecutionContext, engine::builder::KagariEngineBuilder, runtime::Runtime};
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::compact::{CompactProviders, Engine};
+#[cfg(test)]
 use kagari_runtime::{
     RuntimeConfig,
     native::{binding::NativeResult, installation::NativeInstallation},
 };
 
+/// Install the trusted embedded Core and Alloc providers without source support.
+pub fn core_engine(cancel: &CancellationToken) -> Result<Engine, EmbeddingError> {
+    CompactProviders::core(cancel)
+        .map(CompactProviders::into_engine)
+        .map_err(|error| {
+            if cancel.check().is_err() {
+                EmbeddingError::Cancelled
+            } else {
+                EmbeddingError::Registration { error }
+            }
+        })
+}
+
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub struct EngineConfig {
     pub default_runtime: RuntimeConfig,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub struct KagariEngine {
     config: EngineConfig,
@@ -39,6 +55,7 @@ pub struct KagariEngine {
     source: SourceSession,
 }
 
+#[cfg(test)]
 impl KagariEngine {
     /// Construct an empty registration transaction; providers are installed explicitly.
     pub fn builder() -> NativeResult<KagariEngineBuilder> {
@@ -103,6 +120,7 @@ impl KagariEngine {
     }
 }
 
+#[cfg(test)]
 impl Default for KagariEngine {
     fn default() -> Self {
         Self::new(EngineConfig::default())

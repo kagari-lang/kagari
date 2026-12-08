@@ -100,6 +100,9 @@ fn source_match_and_compare_have_verified_fused_and_unfused_routes() {
                 (Opcode::LoadConst, Operands::Index { index, .. }) => {
                     return module.constants[index as usize].value.clone();
                 }
+                (Opcode::LoadImmI, Operands::Imm { imm, .. }) => {
+                    return ConstantOperand::I32(imm);
+                }
                 _ => break,
             }
         }
@@ -242,9 +245,11 @@ fn real_induction_tail_keeps_distinct_update_and_back_edge_origins() {
             assert_eq!(actual_step, step);
             assert!(offset < 0);
             let head = (call.start_pc as i64 + offset) as usize;
+            let head_instruction = code.iter().find(|op| op.start_pc == head).unwrap();
+            assert_eq!(head_instruction.opcode, add);
             assert_eq!(
-                code.iter().find(|op| op.start_pc == head).unwrap().opcode,
-                Opcode::MoveScalar
+                origin(&fused, counted, head),
+                origin(&baseline, counted, instruction(unfused, add).start_pc)
             );
             assert!(code.iter().any(|op| op.start_pc == call.next_pc));
             assert!(!code.iter().any(|op| op.opcode == compare));

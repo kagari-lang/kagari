@@ -4,7 +4,10 @@ struct F {}
 
 impl Factory for F {}
 
-fn main() -> i32 {
+pub fn run() -> i32 {
     val f = F {};
-    f.one([42]).value()[0u64]
+    val original = [20];
+    val alias = f.one(original).value();
+    alias[0u64] = 42;
+    original[0u64]
 }

@@ -1,28 +1,37 @@
 //! Build and publish a single-entry deployment bundle.
 mod compact;
-use crate::{
-    aot::{AotError, BUILD_CONTRACT, check_cancel, read_bounded},
-    program::Compilation,
-};
+use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, read_bounded};
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::KbcArtifact, compact::native::bundle};
-use kagari_codegen::{BackendFunctionInput, object::ObjectBackend};
-use kagari_exec::{
-    abi::{
-        native::{ExecutableEntryPoint, NativeLinkDescription},
-        version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-    },
-    native_bundle::{
-        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBundleManifest, TARGET,
-    },
+use kagari_bytecode::compact::native::bundle;
+use kagari_exec::native_bundle::{
+    BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBundleManifest,
 };
-use kagari_mir::ids::InstanceId;
-use kagari_runtime::module::entry::ProgramEntry;
 use std::{
     fs,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
+};
+#[cfg(all(
+    test,
+    feature = "source",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+use {
+    crate::program::Compilation,
+    kagari_bytecode::artifact::KbcArtifact,
+    kagari_codegen::{BackendFunctionInput, object::ObjectBackend},
+    kagari_exec::{
+        abi::{
+            native::{ExecutableEntryPoint, NativeLinkDescription},
+            version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+        },
+        native_bundle::TARGET,
+    },
+    kagari_mir::ids::InstanceId,
+    kagari_runtime::module::entry::ProgramEntry,
 };
 
 /// Unpublished object and metadata, ready for a platform linker.
@@ -37,6 +46,13 @@ pub struct AotBuild {
 
 #[derive(Debug)]
 enum Points {
+    #[cfg(all(
+        test,
+        feature = "source",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
     MirOrigins,
     CompactWords,
 }
@@ -45,7 +61,14 @@ impl AotBuild {
     /// Emit one entry from a checked source compilation's matched bytecode and MIR.
     /// Requires source preparation with `retain_native_input: true`; missing input,
     /// unsupported entries and backend contract mismatches are build errors.
-    pub fn compile(
+    #[cfg(all(
+        test,
+        feature = "source",
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    ))]
+    pub(crate) fn compile(
         compilation: Compilation,
         entry: ProgramEntry<'_>,
         backend: &mut dyn ObjectBackend,
@@ -194,6 +217,13 @@ impl AotBuild {
             manifest.image_digest = *hash(&image_bytes).as_bytes();
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
             let manifest = match self.points {
+                #[cfg(all(
+                    test,
+                    feature = "source",
+                    target_arch = "x86_64",
+                    target_os = "windows",
+                    target_env = "msvc"
+                ))]
                 Points::MirOrigins => manifest.encode().map_err(AotError)?,
                 Points::CompactWords => bundle::encode_manifest(&manifest, BUILD_CONTRACT)
                     .map_err(|error| AotError(error.to_string()))?,

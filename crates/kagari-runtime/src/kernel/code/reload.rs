@@ -250,7 +250,7 @@ impl ReloadPlan {
         for binding in base.image.static_bindings() {
             old.add(&binding.contract)?;
         }
-        old.add(&base.reload.aggregates)?;
+        old.add(&base.image.code.aggregates)?;
         old.add(&base.reload.interface_slots)?;
         for witness in base.reload.native_slots.witnesses() {
             old.add(witness)?;

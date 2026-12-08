@@ -4,20 +4,18 @@ use kagari_analyzer::AnalyzerQueries;
 use kagari_types::ty::TyKind;
 
 use kagari_exec::exec_types::PublicItem;
-use kagari_runtime::module::entry::ProgramEntry;
 
-use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program};
+use kagari::engine::source::{SourceSession, export};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::artifact::KbcArtifact;
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_runtime::compact::Runtime;
+use kagari_stdlib::portable;
 
 use kagari_source::source_database::SourceLayer;
 
 fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
-        .unwrap();
-    let engine = builder.build().unwrap();
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
     for (name, text) in [
         (
             "shared",
@@ -31,13 +29,13 @@ fn main() {
         ),
     ] {
         let source = format!("memory://{name}");
-        engine.bind_module(&source, identity(name)).unwrap();
-        engine
+        session.bind_module(&source, identity(name)).unwrap();
+        session
             .set_source(&source, text.into(), SourceLayer::Base)
             .unwrap();
     }
-    let snapshot = engine
-        .analyze(engine.source_snapshot(), &CancellationToken::default())
+    let snapshot = session
+        .analyze(session.source_snapshot(), &CancellationToken::default())
         .unwrap();
     let root_identity = identity("root");
     for module in snapshot
@@ -87,26 +85,24 @@ fn main() {
         "imported type {} has a dependency-owned definition",
         declaration.name
     );
-    let checked = engine
-        .compile_snapshot(engine.source_snapshot(), root.file, &Default::default())
+    let checked = session
+        .compile_snapshot(session.source_snapshot(), root.file, &Default::default())
         .unwrap();
-    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    let encoded = artifact.to_bytes().unwrap();
-    let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
-    let decoded_program = &decoded.program;
-    for (slot, module) in decoded_program.modules.iter().enumerate() {
-        for function in &module.functions {
-            println!(
-                "{}::{} -> module {}, function {}",
-                module.identity,
-                function.name,
-                slot,
-                function.id.index()
-            );
-        }
+    let encoded = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let (decoded, attachment) = CompactArtifact::from_bytes(&encoded, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(attachment.is_none());
+    let decoded_program = decoded.program();
+    for (index, body) in decoded_program.functions.iter().enumerate() {
+        println!("{:?} -> function @{index}", body.identity);
     }
     let root_bytecode = &decoded_program.modules[decoded_program.root.index()];
     let PublicItem::Function(make) = root_bytecode
+        .contract
         .public_items
         .iter()
         .find(|item| item.name() == "make")
@@ -120,36 +116,14 @@ fn main() {
     let result_owner = result.declaration.module();
     assert_eq!(result_owner, &identity("shared"));
     println!("public return type belongs to {}", result_owner);
-    let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
-    let program =
-        Program::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    let _selected_loaded = runtime.select_program(&loaded).unwrap();
-    let report = runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
-        .unwrap();
-    assert_eq!(report.return_value.as_i32(), Some(42));
-    let mut second = engine.runtime(ExecutionContext::default());
-    assert!(
-        second
-            .execute(&loaded, ProgramEntry::Main, &[], &context)
-            .is_err()
-    );
-    let second_loaded = second.load_program(&program, Default::default()).unwrap();
-    assert_eq!(
-        second
-            .execute(&second_loaded, ProgramEntry::Main, &[], &context)
-            .unwrap()
-            .return_value
-            .as_i32(),
-        Some(42)
-    );
-    println!(
-        "{} modules, result {:?}",
-        _selected_loaded.members().count(),
-        report.return_value.as_i32()
-    );
+    let module_count = decoded_program.modules.len();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(decoded, &cancel).unwrap().into_shared();
+    let mut actor = program.runtime(Default::default());
+    let read = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();
+    assert_eq!(read(&mut actor), Some(42));
+    assert_eq!(read(&mut program.runtime(Default::default())), Some(42));
+    println!("{module_count} modules, result 42");
 }
 
 fn identity(name: &str) -> ModuleIdentity {

@@ -98,7 +98,12 @@ pub(super) fn validate(
                 let Some(contract) = catalog.trait_contract(&call.interface.declaration) else {
                     return Ok(false);
                 };
-                if !call.check(contract, catalog, &[], &[], cancel)? {
+                if !call.operations.is_empty()
+                    || !call.constructions.is_empty()
+                    || call
+                        .checked_dynamic_signature(contract, catalog, cancel)?
+                        .is_none()
+                {
                     return Ok(false);
                 }
             }

@@ -7,8 +7,9 @@ are not measurements of the consolidated harnesses. CM00-CM04 also moved VM
 execution/tests into kagari-runtime; historical kagari-vm labels below refer to
 their recorded revisions, not a current workspace package.
 
-The subsequent TC00 test-ownership correction moves provider-dependent targets
-(native_schema, allocation_contracts and library_measurements) to kagari-stdlib.
+The subsequent TC00 test-ownership correction moved provider-dependent targets
+to kagari-stdlib. The historical `library_measurements` sorting workload depends
+on the withdrawn concrete `Vec` library and belongs to its recorded revision.
 Runtime's provider-independent workload is now `cargo test -p kagari-runtime
 --release --test core_calls core_only_script_and_native_calls -- --ignored
 --nocapture --test-threads=1`. The recorded measurements below remain specific
@@ -593,7 +594,11 @@ Original runtime_storage Vec-backed recipes still fail source analysis with the
 ordinary installed standard declarations (unknown Vec/Vec::new). Their acceptance
 remains with the authorized NC deferral; no array replacement or historical-time
 denominator is used. RR05 remains open for failing root gates, integrated whole
-cost/memory/service reconciliation and separately pending CI.
+cost/memory/service reconciliation and separately pending CI. The original fixtures remain unchanged. Their runner is
+available in the [legacy checkout at be9ad49df](https://github.com/kagari-lang/kagari/tree/be9ad49df/benchmarks/lua-comparison/examples/runtime_storage).
+The Compact runtime_storage commands cover [image sharing and reload](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
+with new phase boundaries. The historical rows record the original runner's
+reclamation and MIR retention metrics.
 
 ### RR05 coalesced retirement requests and scalar entry
 
@@ -5150,7 +5155,7 @@ Compilation, verification, preparation and linking are outside execution timers;
 setup and Lua are diagnostics. This is regression acceptance and measured storage
 reduction, not a general execution speedup or Lua-parity claim.
 
-The [storage probe](../benchmarks/lua-comparison/examples/runtime_storage/main.rs)
+The [storage probe on the frozen OM harness](https://github.com/kagari-lang/kagari/blob/b5ab2bb9/benchmarks/lua-comparison/examples/runtime_storage/main.rs)
 keeps the original 26 rows: eight execution cases and construction/live-GC/release-GC
 for six 512-object populations. Scalar/field loops use 50,000 iterations; traversal
 uses 512 elements. Three separately compiled 2,000-element controls cover sequence
@@ -6109,7 +6114,7 @@ cargo run -p kagari-lua-benchmark --example runtime_storage --release
 cargo run -p kagari-lua-benchmark --example runtime_storage --release --features diagnostics
 ```
 
-The [probe](../benchmarks/lua-comparison/examples/runtime_storage/main.rs) reports
+The [probe on the frozen harness](https://github.com/kagari-lang/kagari/blob/afec4a3b/benchmarks/lua-comparison/examples/runtime_storage/main.rs) reports
 compilation, program preparation and linking separately. Field/scalar loops run
 50,000 iterations; traversals and lifecycle populations use 512 objects. Each
 ordinary workload uses three warmups and eleven measured samples, reporting
@@ -8795,6 +8800,11 @@ Separate cold setup, in milliseconds (median process; min-max):
 - publication_ns: 137.273 (130.757-188.684).
 
 ### Reproduction and acceptance limits
+
+Use the original runner at the historical revisions above for these saved
+images. The Compact `--sharing` probe has separate link and actor boundaries,
+and Compact `--reload` times release of the retained script edge. The historical
+MIR and old-collected rows require the original runner.
 
 Build ordinary and allocation storage executables separately and save each before
 the other build. Run the seven-case order above without overlaps, then repeat the

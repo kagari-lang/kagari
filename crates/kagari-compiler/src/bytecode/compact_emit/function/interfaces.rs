@@ -39,7 +39,9 @@ impl Lowering<'_, '_> {
         let dst = self.slots.value(dst);
         let receiver = self.slots.value(value);
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
-            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Struct(_) | TyKind::Host(_) | TyKind::NativeObject(_) | TyKind::Trait(_)))
+            || !matches!(self.slots.ty(receiver), SlotType::Value(ty)
+                if !ty.is_never() && matches!(ty.kind(), TyKind::Builtin(_) | TyKind::Struct(_)
+                    | TyKind::Host(_) | TyKind::NativeObject(_) | TyKind::Trait(_) | TyKind::Tuple(_)))
         {
             return Err(self.unsupported(span, "compact interface receiver or result"));
         }
@@ -48,6 +50,7 @@ impl Lowering<'_, '_> {
             Operands::MakeInterface {
                 dst: dst.index,
                 receiver: receiver.index,
+                bank: receiver.bank,
                 table,
             },
             span,

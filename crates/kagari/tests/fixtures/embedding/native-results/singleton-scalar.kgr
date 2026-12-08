@@ -1,5 +1,9 @@
-use example::results::singleton;
+use example::results::{Item, singleton};
 
-fn main() -> i32 {
+pub fn run() -> i32 {
     singleton(42).value()
+}
+
+pub fn boxed() -> Item<i32> {
+    singleton(42)
 }

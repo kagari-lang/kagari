@@ -1,10 +1,12 @@
+use self::list_witness::sequence;
+
 fn main() -> bool {
-    val calls = Vec::from([0]);
-    val offset = Vec::from([1]);
-    val mapped = Vec::from([10, 20, 30]).iter().map(
+    val calls = [0];
+    val offset = [1];
+    val mapped = sequence([10, 20, 30, 0], 3).iter().map(
         |item| {
             calls[0] += 1;
-            Vec::from([item + offset[0]])
+            [item + offset[0]]
         }
     );
     if calls[0] != 0 {

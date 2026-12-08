@@ -2,7 +2,8 @@ use crate::compact::{
     catalog::{
         check, direct_script,
         graph::Graph,
-        interfaces, layout_error, local_callable_owner, native_callable_access, require,
+        interfaces, layout_error, local_callable_owner, native_callable_access, protocol_helper,
+        require,
         storage::{self, Storage},
         type_error,
     },
@@ -15,6 +16,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     declarations::{
+        TraitDef,
         applications::ApplicationValidator,
         callable::CallableImplementation,
         host::{HostFunctionEffects, HostPassingStyle},
@@ -22,7 +24,9 @@ use kagari_exec::{
         verify::{DeclarationValidationError, validate_native_declarations},
     },
     exec_types::{
-        ClosureKind, GeneratedEntry, PublicItem, applications, inherent,
+        ClosureKind, GeneratedEntry, InterfaceTable, PublicItem, applications,
+        bridges::ProtocolHelper,
+        inherent,
         named::{NamedContract, correspondence, origins, verify as named_verify},
         proofs::{
             ProofCatalog,
@@ -38,12 +42,13 @@ use kagari_exec::{
 };
 use kagari_types::{
     language::{
+        Protocol,
         binding::{bound_declaration, future_declaration, result_declaration},
         operation::NativeCallableRequirement,
         schema::CoreEnum,
     },
     scalar::BuiltinType,
-    ty::{Ty, TyKind, substitution::TypeSubstitution},
+    ty::{GenericBound, NominalTy, Ty, TyKind, substitution::TypeSubstitution},
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -71,7 +76,7 @@ pub(super) fn proofs<'a>(
                 }
                 PublicItem::InterfaceTable(table) => {
                     require(
-                        !table.key.is_bridge(),
+                        !table.key.is_bridge() || interfaces::hash_bridge(table),
                         "intrinsic interface implementation unsupported in Slice 1",
                     )?;
                     implementations.push(Implementation::Interface(table));
@@ -96,6 +101,42 @@ pub(super) fn proofs<'a>(
     ProgramProofs::new(modules, cancel).map_err(type_error)
 }
 
+fn verify_associated_outputs(
+    table: &InterfaceTable,
+    interface: &NominalTy,
+    declaration: &TraitDef,
+    assumptions: &[GenericBound],
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let mut substitution =
+        TypeSubstitution::for_owner(&interface.declaration, &interface.arguments);
+    substitution.bind_receiver(&interface.declaration, &table.for_type);
+    for member in &declaration.associated_types {
+        check(cancel)?;
+        require(
+            member.generic_params.is_empty() && member.parameter_bounds.is_empty(),
+            "generic associated implementation types are unsupported",
+        )?;
+        if member.bounds.is_empty() {
+            continue;
+        }
+        let actual = interface.associated_types.get(&member.declaration).ok_or(
+            VerifyError::InvalidProduct("missing associated implementation type"),
+        )?;
+        let constraints = substitution
+            .apply_associated_bounds(&member.bounds, interface, &table.for_type, cancel)
+            .map_err(type_error)?;
+        require(
+            catalog
+                .constraints_hold(actual, &constraints, assumptions, cancel)
+                .map_err(type_error)?,
+            "associated implementation output bounds",
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn verify_module(
     graph: &Graph<'_>,
     index: usize,
@@ -109,10 +150,6 @@ pub(super) fn verify_module(
     let contract = &module.contract;
     let owner = &module.identity;
 
-    require(
-        contract.function_origins.is_empty(),
-        "relocated executable functions unsupported in Slice 1",
-    )?;
     verify::validate(&contract.public_items, owner, cancel).map_err(layout_error)?;
     private_types::validate(
         &contract.private_types,
@@ -189,17 +226,17 @@ pub(super) fn verify_module(
                     cancel,
                 )?;
             }
-            require(
-                declaration.associated_types.iter().all(|member| {
-                    member.generic_params.is_empty()
-                        && member.bounds.is_empty()
-                        && member.parameter_bounds.is_empty()
-                }),
-                "constrained or generic associated implementation types unsupported in Slice 1",
-            )?;
             let assumptions = catalog
                 .expand_bounds(&table.bounds, cancel)
                 .map_err(type_error)?;
+            verify_associated_outputs(
+                table,
+                interface,
+                declaration,
+                &assumptions,
+                catalog,
+                cancel,
+            )?;
             for parent in catalog
                 .ancestry(interface, &table.for_type, cancel)
                 .map_err(type_error)?
@@ -401,7 +438,12 @@ pub(super) fn verify_module(
         )?;
         require(
             match identity.generated.as_deref() {
-                None | Some(GeneratedEntry::ProtocolHelper(_)) => !function.is_async,
+                None
+                | Some(
+                    GeneratedEntry::ProtocolHelper(_)
+                    | GeneratedEntry::BridgeWrapper(_)
+                    | GeneratedEntry::RelocatedLocal { .. },
+                ) => !function.is_async,
                 Some(
                     entry @ (GeneratedEntry::AsyncResume { .. } | GeneratedEntry::Closure { .. }),
                 ) => function.is_async == entry.is_future_body(),
@@ -413,6 +455,46 @@ pub(super) fn verify_module(
             by_identity.insert(identity, function).is_none(),
             "duplicate compact body",
         )?;
+        if protocol_helper(identity, owner) {
+            let Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                protocol,
+                receiver,
+                ..
+            })) = identity.generated.as_deref()
+            else {
+                unreachable!("known helper role")
+            };
+            let declaration = protocol.definition();
+            let member = declaration
+                .child(
+                    DefinitionKind::Method,
+                    if *protocol == Protocol::Hash {
+                        "hash"
+                    } else {
+                        "eq"
+                    },
+                    0,
+                )
+                .map_err(|_| VerifyError::InvalidProduct("compact protocol helper member"))?;
+            let requirement = NativeCallableRequirement {
+                receiver: receiver.clone(),
+                interface: NominalTy {
+                    declaration,
+                    arguments: vec![],
+                    associated_types: Default::default(),
+                },
+                member,
+                arguments: vec![],
+            };
+            require(
+                catalog
+                    .implicit_callable_signature(&requirement, &[], cancel)
+                    .map_err(type_error)?
+                    .as_ref()
+                    == Some(&function.signature),
+                "compact protocol helper exact signature or proof",
+            )?;
+        }
         if matches!(
             identity.generated.as_deref(),
             Some(GeneratedEntry::Closure {
@@ -438,6 +520,16 @@ pub(super) fn verify_module(
         }
         applications::validate_slots(&validator, &facts_for_function, cancel)
             .map_err(type_error)?;
+        for call in &function.interface_calls {
+            graph.references(call, index, cancel)?;
+            let (abi, _) = interfaces::call_trait(graph, index, call)?;
+            require(
+                call.checked_dynamic_signature(abi, catalog, cancel)
+                    .map_err(type_error)?
+                    .is_some(),
+                "compact interface call application bounds",
+            )?;
+        }
         if identity.declaration.kind() == Some(DefinitionKind::Static) {
             require(
                 storage.has_initializer(&identity.declaration, slot),
@@ -510,14 +602,14 @@ fn verify_resume(
     // factories instead expose a checked function type at MakeClosure.
     require(
         !factory.is_async
-            && match factory.identity.generated.as_deref() {
-                None => factory.identity.named_declaration().is_some(),
-                Some(GeneratedEntry::Closure {
-                    kind: ClosureKind::AsyncFactory,
-                    ..
-                }) => true,
-                _ => false,
-            },
+            && (factory.identity.named_declaration().is_some()
+                || matches!(
+                    factory.identity.generated.as_deref(),
+                    Some(GeneratedEntry::Closure {
+                        kind: ClosureKind::AsyncFactory,
+                        ..
+                    })
+                )),
         "compact async factory role",
     )?;
     let TyKind::NativeObject(future) = factory.signature.result.kind() else {

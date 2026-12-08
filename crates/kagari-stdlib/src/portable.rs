@@ -1,35 +1,81 @@
 //! Source-free installation of the optional standard providers.
 use crate::{io::OutputBindings, namespaces, source};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::{CompactArtifact, provider};
+use kagari_core_image::PAIR as CORE_PAIR;
+use kagari_exec::declarations::executable::ExecutableModule;
+#[cfg(test)]
 use kagari_runtime::native::{
-    binding::NativeResult,
-    bundled::{
-        CompactProviders,
-        installation::{
-            OptionalImage,
-            compact::{self, StandardImage},
+    bundled::installation::OptionalImage, installation::NativeInstallation,
+};
+use kagari_runtime::{
+    error::{
+        RuntimeError,
+        reason::{CancellationReason, ErrorReason},
+    },
+    native::{
+        binding::NativeResult,
+        bundled::{
+            CompactProviders,
+            installation::compact::{self, StandardImage},
         },
     },
-    catalog::DeclarationCatalog,
-    installation::NativeInstallation,
 };
+use std::sync::LazyLock;
 
 const IMAGE: &[u8] = include_bytes!("../image/standard.kbc");
 const BINDING_MAP: &str = include_str!("../image/standard.map");
 
-/// Read Core and Alloc contracts and standard source headers for pre-seal authoring.
-/// Use the `checked_*` queries for standard types and traits. The catalog is not
-/// an executable dependency for structured registration and installs no callbacks or storage.
-/// The optional `std::io` provider is omitted.
-pub fn catalog(cancel: &CancellationToken) -> NativeResult<DeclarationCatalog> {
-    let mut image = OptionalImage::load(IMAGE, BINDING_MAP, cancel)?;
-    image.omit(&namespaces::module("std", "io").expect("bundled I/O owner"));
-    image.catalog(cancel)
+/// Trusted embedded Std image and its binding selector map.
+#[doc(hidden)]
+pub const PAIR: (&[u8], &str) = (IMAGE, BINDING_MAP);
+
+/// Callback-free Std contracts for source compilation. Linking separately checks
+/// these contracts against the callbacks installed by the host.
+pub fn evidence(cancel: &CancellationToken) -> NativeResult<&'static [ExecutableModule]> {
+    static EVIDENCE: LazyLock<NativeResult<Vec<ExecutableModule>>> = LazyLock::new(|| {
+        let cancel = CancellationToken::default();
+        let artifact = CompactArtifact::from_bytes(IMAGE, &cancel)
+            .map_err(|error| RuntimeError::module_validation(error.to_string()))?;
+        if artifact.source_package().is_some() {
+            return Err(RuntimeError::module_validation(
+                "bundled Std image must not carry source text",
+            ));
+        }
+        let verified = artifact.program();
+        let owners = verified
+            .program()
+            .modules
+            .iter()
+            .map(|module| &module.identity)
+            .filter(|owner| owner.package().as_str() == "kagari-std");
+        provider::project(verified, owners, &cancel)
+            .map_err(|error| RuntimeError::module_validation(error.to_string()))
+    });
+    let check_cancel = || {
+        cancel.check().map_err(|_| {
+            RuntimeError::new(ErrorReason::Cancelled(
+                CancellationReason::DeclarationCorrespondenceCancelled,
+            ))
+        })
+    };
+    check_cancel()?;
+    let evidence = EVIDENCE.as_ref().map_err(Clone::clone)?;
+    check_cancel()?;
+    Ok(evidence)
 }
 
 /// Seal the optional standard providers alongside runtime's built-in core and alloc.
 /// `None` leaves `std::io` uninstalled; supplied sink callbacks belong to this installation.
 pub fn installation(
+    output: Option<OutputBindings>,
+    cancel: &CancellationToken,
+) -> NativeResult<CompactProviders> {
+    compact_installation(CORE_PAIR, PAIR, output, cancel)
+}
+
+#[cfg(test)]
+pub(crate) fn legacy_installation(
     output: Option<OutputBindings>,
     cancel: &CancellationToken,
 ) -> NativeResult<NativeInstallation> {
@@ -42,7 +88,7 @@ pub fn installation(
     image.install(adapters, cancel)
 }
 
-/// Cold Compact installer for the staged pairs. The legacy portable entry is unchanged.
+/// Install independently supplied provider pairs for image generation tests.
 #[doc(hidden)]
 pub fn compact_installation(
     core: (&[u8], &str),
@@ -70,14 +116,12 @@ pub fn compact_installation(
 
 #[cfg(test)]
 mod tests {
-    use super::{BINDING_MAP, IMAGE, namespaces, source};
-    use kagari_runtime::{error::RuntimeErrorKind, native::bundled::installation::OptionalImage};
+    use super::{CORE_PAIR, PAIR, StandardImage, compact, source};
+    use kagari_runtime::error::RuntimeErrorKind;
 
     #[test]
     fn portable_image_rejects_stale_adapter_callable_requirements() {
         let cancel = Default::default();
-        let mut image = OptionalImage::load(IMAGE, BINDING_MAP, &cancel).unwrap();
-        image.omit(&namespaces::module("std", "io").unwrap());
         let mut adapters: Vec<_> = source::bindings().collect();
         let comparison = adapters
             .iter_mut()
@@ -85,7 +129,14 @@ mod tests {
             .find(|binding| binding.requirements.is_some())
             .expect("collection comparison");
         comparison.requirements = None;
-        let error = image.install(adapters, &cancel).unwrap_err();
+        let standard = StandardImage {
+            pair: PAIR,
+            adapters,
+            omit_output: true,
+        };
+        let Err(error) = compact::install(CORE_PAIR, Some(standard), &cancel) else {
+            panic!("accepted stale callable requirements");
+        };
         assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
         assert!(
             error.to_string().contains("callable requirements mismatch"),

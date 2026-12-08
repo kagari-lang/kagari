@@ -1,6 +1,6 @@
 use super::{Budget, ClosureEntry, VerifiedVTableAbi, VerifyError, require};
 use crate::compact::{
-    catalog::{graph::Graph, local_callable_owner, reference_error},
+    catalog::{graph::Graph, reference_error},
     program::{CompactFunction, CompactModule, CompactProgram},
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
@@ -129,16 +129,8 @@ impl<'a> Product<'a> {
                 .ok_or(VerifyError::InvalidProduct(
                     "named function value target index",
                 ))?;
-        let owner = self
-            .graph
-            .named(&callee.identity.declaration)
-            .and_then(local_callable_owner);
         require(
-            !callee.is_async
-                && callee.identity.generated.is_none()
-                && callee.identity.arguments.is_empty()
-                && creator.generated.is_none()
-                && owner == Some(&creator.declaration),
+            !callee.is_async && self.graph.named_value_access(creator, &callee.identity),
             "named function value target is not local to the creator's declaration",
         )?;
         Ok(callee)

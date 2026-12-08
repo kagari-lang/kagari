@@ -1,19 +1,21 @@
 //! Source-enabled runs emit then decode. The independent consumer only reads producer bytes.
 #[cfg(feature = "stdlib")]
-use kagari::engine::KagariEngine;
-use kagari::program::Program;
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_bytecode::{
-    artifact::KbcArtifact,
-    instruction::{BytecodeInstruction, CallTarget},
-    module::{BytecodeFunction, BytecodeModule},
-    program::{BytecodeProgram, ModuleRef, verify_program},
-    verifier::BytecodeVerificationError,
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_exec::exec_types::{InterfaceTable, PublicItem, named::NamedContract};
-use kagari_runtime::{
-    Runtime, RuntimeConfig, error::RuntimeErrorKind, module::entry::ProgramEntry,
+use kagari_bytecode::compact::{
+    artifact::CompactArtifact,
+    program::CompactModule,
+    verify::{VerifiedCompactProgram, VerifyError},
+    word::Operands,
 };
+use kagari_exec::{
+    exec_types::{InterfaceTable, PublicItem, named::NamedContract},
+    ids::FunctionRef,
+};
+use kagari_runtime::compact::{Engine, LinkError, NativeLinkFault};
 #[cfg(feature = "stdlib")]
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
@@ -24,108 +26,100 @@ use kagari_types::{
 };
 use std::sync::OnceLock;
 #[cfg(not(feature = "stdlib"))]
-use std::{fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 #[cfg(feature = "stdlib")]
 fn fixture_bytes() -> Vec<u8> {
     let source = include_str!(
         "../fixtures/language/conversion_traits/reverse-conversions-call-the-destination-implementation.kgr"
     );
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let checked = session
+        .analyze_source(SourceFile::new("reverse-conversions.kgr", source), &cancel)
+        .and_then(|analysis| analysis.check(&cancel))
         .unwrap();
-    let engine = builder.build().unwrap();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("reverse-conversions.kgr", source),
-            Default::default(),
-        )
-        .unwrap();
-    artifact.to_bytes().unwrap()
+    export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap()
 }
 
 #[cfg(not(feature = "stdlib"))]
 fn fixture_bytes() -> Vec<u8> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/reverse_conversions.kbc");
+    let path = env::var_os("KAGARI_CONVERSION_ARTIFACT").map_or_else(
+        || {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/fixtures/reverse_conversions.kbc")
+        },
+        PathBuf::from,
+    );
     fs::read(path).expect("emit reverse_conversions.kbc with regenerate_feature_artifact first")
 }
 
-fn artifact() -> KbcArtifact {
+fn artifact(cancel: &CancellationToken) -> CompactArtifact {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    KbcArtifact::from_bytes(BYTES.get_or_init(fixture_bytes)).unwrap()
+    CompactArtifact::from_bytes(BYTES.get_or_init(fixture_bytes), cancel).unwrap()
 }
 
 #[test]
 fn decoded_reverse_conversions_execute_once_with_exact_payloads() {
-    let program =
-        Program::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
-    assert!(program.bytecode().source_package().is_none());
+    let cancel = CancellationToken::default();
+    let artifact = artifact(&cancel);
+    assert!(artifact.source_package().is_none());
+    let (verified, _) = artifact.into_parts();
     // Application bytes do not supply an installation for their Native imports.
-    let error = Runtime::new(Default::default())
-        .load_program(&program, Default::default())
-        .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
-    assert!(
-        error
-            .to_string()
-            .contains("native declaration is not installed"),
-        "{error}"
-    );
+    let missing = Engine::default().link(artifact_program(&cancel), &cancel);
+    assert!(matches!(
+        missing,
+        Err(LinkError::NativeImport {
+            source: NativeLinkFault::Missing,
+            ..
+        })
+    ));
 
-    let mut config = RuntimeConfig::default();
-    config.gc.collection_threshold = Some(1);
-    let mut runtime = portable::installation(None, &Default::default())
-        .unwrap()
-        .runtime(config);
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    for entry in [ProgramEntry::Main, ProgramEntry::Export("checked_scalars")] {
-        assert_eq!(
-            runtime
-                .execute(&loaded, entry, &[], &Default::default())
-                .unwrap()
-                .return_value
-                .as_i32(),
-            Some(42),
-            "{entry:?}"
-        );
-    }
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(verified, &cancel).unwrap();
+    let checked_scalars = program.bind::<(), i32>("checked_scalars").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(actor.call(checked_scalars, (), &cancel).unwrap(), 42);
 }
 
-fn implementation(module: &BytecodeModule, interface: DefinitionId) -> &InterfaceTable {
-    module.public_items.iter().find_map(|item| match item {
+fn artifact_program(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    artifact(cancel).into_parts().0
+}
+
+fn implementation(module: &CompactModule, interface: DefinitionId) -> &InterfaceTable {
+    module.contract.public_items.iter().find_map(|item| match item {
         PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(t) if t.declaration == interface) => Some(table.as_ref()),
         _ => None,
     }).expect("missing ordinary conversion implementation")
 }
 
-fn callee<'a>(
-    program: &'a BytecodeProgram,
-    owner: ModuleRef,
-    caller: &BytecodeFunction,
+fn callee(
+    program: &VerifiedCompactProgram,
+    caller: FunctionRef,
     expected: DefinitionId,
-) -> (ModuleRef, &'a BytecodeFunction) {
-    caller
-        .instructions
+) -> FunctionRef {
+    program
+        .instructions(caller)
+        .unwrap()
         .iter()
         .find_map(|op| {
-            let BytecodeInstruction::Call { callee, .. } = op else {
+            let Operands::CallDirect { target, .. } = op.operands else {
                 return None;
             };
-            let (owner, function) = match callee {
-                CallTarget::Function(f) => (owner, *f),
-                CallTarget::ModuleFunction { module, function } => (*module, *function),
-                _ => return None,
-            };
-            let f = &program.modules[owner.index()].functions[function.index()];
-            (f.identity.as_ref()?.named_declaration()? == &expected).then_some((owner, f))
+            let function = FunctionRef::new(target as usize);
+            (program.function(function)?.identity.named_declaration()? == &expected)
+                .then_some(function)
         })
         .unwrap_or_else(|| {
-            panic!(
-                "{} does not call the selected method {expected:?}",
-                caller.name
-            )
+            let caller = &program.function(caller).unwrap().identity;
+            panic!("{caller:?} does not call the selected method {expected:?}")
         })
 }
 
@@ -136,15 +130,21 @@ fn interface(name: &str) -> DefinitionId {
 
 #[test]
 fn reverse_calls_select_the_core_blanket_then_the_user_method() {
-    let artifact = artifact();
-
-    let program = &artifact.program;
-    let core = program
+    let program = artifact_program(&Default::default());
+    let executable = program.program();
+    let core = executable
         .modules
         .iter()
         .find(|m| m.identity == Protocol::From.module())
         .unwrap();
-    let root = &program.modules[program.root.index()];
+    let root = &executable.modules[executable.root.index()];
+    let main = FunctionRef::new(
+        executable
+            .functions
+            .iter()
+            .position(|body| body.identity.named_declaration() == executable.exports.entry.as_ref())
+            .unwrap(),
+    );
     for (caller, reverse, reverse_method, forward, forward_method) in [
         ("convert", "Into", "into", "From", "from"),
         ("attempt", "TryInto", "try_into", "TryFrom", "try_from"),
@@ -161,19 +161,17 @@ fn reverse_calls_select_the_core_blanket_then_the_user_method() {
         };
         let owner = DefinitionId::root(root.identity.clone()).unwrap();
         let caller = owner.child(DefinitionKind::Function, caller, 0).unwrap();
-        let main = root.functions.iter().find(|f| f.name == "main").unwrap();
-        let (owner, caller) = callee(program, program.root, main, caller);
-        let (owner, body) = callee(program, owner, caller, method(blanket, reverse_method));
-        callee(program, owner, body, method(user, forward_method));
+        let caller = callee(&program, main, caller);
+        let body = callee(&program, caller, method(blanket, reverse_method));
+        callee(&program, body, method(user, forward_method));
     }
 }
 
 #[test]
 fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
-    let artifact = artifact();
-    let program = &artifact.program;
-
-    verify_program(program, &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let product = artifact_program(&cancel);
+    let program = product.program();
     let core = program
         .modules
         .iter()
@@ -201,7 +199,7 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
             *output = Ty::builtin(BuiltinType::Bool);
             *ty = Ty::interface(t);
         };
-        owner.public_items.retain_mut(|item| {
+        owner.contract.public_items.retain_mut(|item| {
             if let PublicItem::InterfaceTable(t) = item
                 && t.key.authored() == Some(&id)
             {
@@ -212,7 +210,7 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
             }
             true
         });
-        owner.named_declarations.retain_mut(|item| {
+        owner.contract.named_declarations.retain_mut(|item| {
             if item.declaration == id {
                 if missing {
                     return false;
@@ -224,14 +222,16 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
             }
             true
         });
-        let error = verify_program(&changed, &Default::default()).unwrap_err();
-        assert!(
-            matches!(
-                error,
-                BytecodeVerificationError::InvalidPublicAbi
-                    | BytecodeVerificationError::InvalidInterfaceTable
-            ),
-            "missing={missing}: {error}"
+        let error = VerifiedCompactProgram::new(changed, &cancel).unwrap_err();
+        let reason = if missing {
+            "definition references"
+        } else {
+            "trait overrides"
+        };
+        assert_eq!(
+            error,
+            VerifyError::InvalidProduct(reason),
+            "missing={missing}"
         );
     }
 }

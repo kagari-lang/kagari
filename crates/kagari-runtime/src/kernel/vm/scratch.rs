@@ -1,7 +1,7 @@
 use core::cell::Cell;
 use std::{mem, sync::Arc};
 
-use super::{CallFrame, Fault, Limits};
+use super::{CallFrame, ExecutionError, Fault, Limits};
 use crate::kernel::{code::CodeLease, heap::GcSlot};
 
 #[derive(Default)]
@@ -13,6 +13,7 @@ pub(super) struct Scratch {
     /// is index zero and does not occupy a slot here.
     pub(super) images: Vec<Arc<CodeLease>>,
     pub(super) reentry_depth: u8,
+    pub(super) reentry_failure: Option<Arc<ExecutionError>>,
     #[cfg(test)]
     pub(super) fail_frame_growth: bool,
 }
@@ -126,6 +127,7 @@ impl Scratch {
         self.frames.clear();
         self.images.clear();
         self.reentry_depth = 0;
+        self.reentry_failure = None;
         #[cfg(test)]
         {
             self.fail_frame_growth = false;

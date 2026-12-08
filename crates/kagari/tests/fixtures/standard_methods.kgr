@@ -1,0 +1,37 @@
+use std::num::TryFromIntError;
+
+use std::str::FromStr;
+
+fn main() -> i32 {
+    required_methods()
+}
+
+pub fn required_methods() -> i32 {
+    val text = "  β,a  ";
+    val clean = text.trim();
+    if clean.len() != 4u64 || clean.slice(0u64, 2u64) != "β" || text.is_empty() ||
+        !text.contains("β") ||
+        !text.starts_with("  ") ||
+        !text.ends_with("  ") ||
+        text.find("β") != Some(2u64) ||
+        text.trim_start() != "β,a  " ||
+        text.trim_end() != "  β,a" ||
+        "β".replace("", "-") != "-β-" {
+        return 0;
+    }
+    val values = [20, 22];
+    val total = values[0] + values[1];
+    val parsed = i32::from_str("42");
+    val narrow: Result<i8, TryFromIntError> = total.try_into();
+    match parsed {
+        Ok(n) => match narrow {
+            Ok(k) => if i32::from(k) == n {
+                n
+            } else {
+                0
+            },
+            Err(_) => 0
+        },
+        Err(_) => 0
+    }
+}

@@ -6,7 +6,7 @@
 //! a recycled address or non-null slot does not prove liveness or ownership.
 
 use core::{error::Error, fmt};
-use std::{alloc::Layout, sync::Arc};
+use std::{alloc::Layout, slice, sync::Arc};
 
 use crate::kernel::host::HostHandle;
 
@@ -20,6 +20,7 @@ use self::{
     page::{Classes, PagePool, SLOT_SIZES},
     roots::{Root, RootSlab},
     storage::{Block, GcPtr, HOST_PROXY_LAYOUT, ObjectLayout, StringBuilder},
+    structure_origins::StructureOrigins,
 };
 
 pub(super) mod callables;
@@ -30,11 +31,16 @@ pub(super) mod repeat;
 pub(super) mod roots;
 pub(super) mod storage;
 pub(super) mod strings;
+mod structure_origins;
 
 #[cfg(test)]
 mod tests;
 
 const MIN_THRESHOLD: usize = 256 * 1024;
+
+fn object_storage_bytes(layout: Layout, class: Option<usize>) -> usize {
+    class.map_or(layout.size(), |index| SLOT_SIZES[index])
+}
 
 /// A nullable, provenance-bearing entry in the internal reference bank or an
 /// object's traced tail. Copying or comparing a slot neither roots it nor
@@ -52,6 +58,26 @@ impl GcSlot {
 }
 
 const _: () = assert!(size_of::<GcSlot>() == size_of::<usize>());
+
+/// A copied, unrooted carrier from an immutable interface box.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InterfaceReceiver {
+    Ref(GcSlot),
+    Scalar(u64),
+}
+
+impl InterfaceReceiver {
+    pub(super) fn banks(&self) -> (&[GcSlot], &[u64]) {
+        match self {
+            Self::Ref(slot) => (slice::from_ref(slot), &[]),
+            Self::Scalar(bits) => (&[], slice::from_ref(bits)),
+        }
+    }
+
+    pub(super) fn is_null(self) -> bool {
+        matches!(self, Self::Ref(slot) if slot.is_null())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GcError {
@@ -84,6 +110,7 @@ pub(super) struct GcHeap {
     callables: CallableTable,
     error_origins: ErrorOrigins,
     futures: FutureTable,
+    structure_origins: StructureOrigins,
     classes: Classes,
     individual: Vec<Block>,
     pool: Option<PagePool>,
@@ -114,6 +141,7 @@ impl GcHeap {
             callables: CallableTable::default(),
             error_origins: ErrorOrigins::default(),
             futures: FutureTable::default(),
+            structure_origins: StructureOrigins::default(),
             classes: Classes::default(),
             individual: Vec::new(),
             pool: None,
@@ -135,6 +163,11 @@ impl GcHeap {
 
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_bytes(&self) -> usize {
+        self.live_bytes
     }
 
     pub(super) fn use_page_pool(&mut self, pool: PagePool) {
@@ -230,19 +263,20 @@ impl GcHeap {
         unsafe { self.alloc(0, refs, &[]) }
     }
 
-    /// Allocate an immutable interface box with one traced receiver edge. The
+    /// Allocate an immutable interface box with one exact receiver. The
     /// application identifies a witness in this actor's lineage, not an image.
     ///
     /// # Safety
-    /// `receiver` must be live and satisfy `alloc`'s edge contract.
+    /// A reference receiver must be live and satisfy `alloc`'s edge contract.
     pub(super) unsafe fn alloc_interface(
         &mut self,
         application: u32,
-        receiver: GcSlot,
+        receiver: InterfaceReceiver,
     ) -> Result<GcSlot, GcError> {
+        let (refs, scalars) = receiver.banks();
         // SAFETY: the caller establishes receiver liveness and ownership.
-        let slot = unsafe { self.alloc(0, &[receiver], &[]) }?;
-        // SAFETY: the fresh one-ref box hasn't been published or collected.
+        let slot = unsafe { self.alloc(0, refs, scalars) }?;
+        // SAFETY: the one-field box hasn't been published or collected.
         unsafe {
             slot.0
                 .expect("allocated interface box")
@@ -254,7 +288,7 @@ impl GcHeap {
     /// # Safety
     /// A non-null `slot` must be live in this heap or a leased literal. The
     /// recovered edge is not a root by itself.
-    pub(super) unsafe fn interface(&self, slot: GcSlot) -> Option<(u32, GcSlot)> {
+    pub(super) unsafe fn interface(&self, slot: GcSlot) -> Option<(u32, InterfaceReceiver)> {
         // SAFETY: the caller keeps any non-null slot live and readable.
         unsafe { slot.0?.interface() }
     }
@@ -369,7 +403,7 @@ impl GcHeap {
             return Err(GcError::AllocationFailure);
         }
         let class = Classes::class_for(layout);
-        let bytes = class.map_or(layout.size(), |index| SLOT_SIZES[index]);
+        let bytes = object_storage_bytes(layout, class);
         let live_bytes = self.admit_bytes(bytes)?;
         let (ptr, large) = if let Some(class) = class {
             (self.classes.allocate(class, self.pool.as_ref())?, false)
@@ -426,7 +460,14 @@ impl GcHeap {
             return Ok(0);
         }
         let layout = ObjectLayout::new(refs, scalars)?.complete();
-        Ok(Classes::class_for(layout).map_or(layout.size(), |index| SLOT_SIZES[index]))
+        Ok(self.upcoming_object_bytes(layout))
+    }
+
+    fn upcoming_object_bytes(&self, layout: Layout) -> usize {
+        if self.max_live_bytes == usize::MAX {
+            return 0;
+        }
+        object_storage_bytes(layout, Classes::class_for(layout))
     }
 
     /// # Safety
@@ -640,6 +681,7 @@ impl GcHeap {
             cycle.heap.callables.prune_marked();
             cycle.heap.error_origins.prune_marked();
             cycle.heap.futures.prune_marked();
+            cycle.heap.structure_origins.prune_marked();
         }
         // A destructor failure is reported after reclamation, not as an
         // aborted mark: weak entries are already pruned and Drop is irreversible.

@@ -24,8 +24,12 @@ fn main() -> i32 {
     consume(fail(values), later(values))
 }
 
-pub fn forever() -> ! {
+fn spin() -> ! {
     loop {}
+}
+
+pub async fn forever() -> i32 {
+    spin()
 }
 
 fn impossible(value: !) -> i32 {

@@ -3,10 +3,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_core_image as core_image;
+use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_core_source::include_foundation;
 use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
-use kagari_runtime::native::catalog::DeclarationCatalog;
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_types::{
     callable::CallableKind,
@@ -20,6 +20,14 @@ fn default_declaration() -> DefinitionId {
         .unwrap()
         .child(DefinitionKind::Trait, "Default", 0)
         .unwrap()
+}
+
+fn bundled_core(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let (program, source) = CompactArtifact::from_bytes(CORE_PAIR.0, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    program
 }
 
 #[test]
@@ -93,7 +101,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
         .collect()
     );
     // Option<T> has an unbounded Script default in core, not a native binding.
-    let core = &core_image::verified().unwrap().program;
+    let core = bundled_core(&cancel);
     let option_id = option_declaration();
     let option = core
         .program()
@@ -101,7 +109,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
         .iter()
         .find(|m| &m.identity == option_id.module())
         .unwrap();
-    let table = option.public_items.iter().find_map(|item| match item {
+    let table = option.contract.public_items.iter().find_map(|item| match item {
         PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(tr) if tr.declaration == path) => Some(table),
         _ => None,
     }).unwrap();
@@ -123,7 +131,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
 
 #[test]
 fn core_default_is_one_required_static_method() {
-    let core = &core_image::verified().unwrap().program;
+    let core = bundled_core(&CancellationToken::default());
     let path = default_declaration();
     let owner = core
         .program()
@@ -131,7 +139,7 @@ fn core_default_is_one_required_static_method() {
         .iter()
         .find(|m| &m.identity == path.module())
         .unwrap();
-    let [PublicItem::Trait(contract)] = owner.public_items.as_slice() else {
+    let [PublicItem::Trait(contract)] = owner.contract.public_items.as_slice() else {
         panic!("one authored Default trait")
     };
     assert_eq!(contract.name, "Default");
@@ -150,10 +158,4 @@ fn core_default_is_one_required_static_method() {
     assert!(method.signature.generic_params.is_empty());
     assert!(method.signature.bounds.is_empty());
     assert_eq!(method.signature.return_type, Ty::self_type(path.clone()));
-    let trusted = DeclarationCatalog::default()
-        .with_builtin_core(&CancellationToken::default())
-        .unwrap()
-        .trait_reference(&path)
-        .unwrap();
-    assert_eq!(trusted.id(), path);
 }

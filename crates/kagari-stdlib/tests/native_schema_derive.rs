@@ -1,128 +1,149 @@
-use super::program_for_source;
-use crate::bytecode_fixture::load_bytecode;
-use crate::standard_library::catalog;
-use kagari_derive::KagariValue;
-use kagari_runtime::{
-    Runtime, RuntimeConfig,
-    execution::memory::GcHeapConfig,
-    native::{
-        builder::ModuleBuilder,
-        catalog::DeclarationCatalog,
-        conversion::{KagariType, context::ConversionContext},
-        payload::Opaque,
-        storage::{NativePayload, NativeStorage},
-        typed::NativeContext,
-        types::Type,
-    },
+//! Derived records treat opaque Native handles as identity-preserving fields.
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::ty::TyKind;
+use kagari_derive::KagariValue;
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+    native::NativeStorageLayout,
+};
+use kagari_runtime::compact::{
+    DtoRoot, DtoSchema, InstallError, Limits, ManagedType, NamedDto, NativeRoot, NativeTarget,
+    Parameter, StringRoot,
+};
+
+use super::{declaration, install, product};
 
 kagari_runtime::native_data! { struct GameConfig { power: i32 } }
+kagari_runtime::native_data! { struct WrongConfig { power: i32 } }
+
+impl ManagedType for GameConfig {
+    const TARGET: NativeTarget = NativeTarget::new("game", &["mixed"], "GameConfig");
+}
+
+impl ManagedType for WrongConfig {
+    const TARGET: NativeTarget = NativeTarget::new("game", &["mixed"], "WrongConfig");
+}
 
 #[derive(KagariValue)]
 #[kagari(name = "Input")]
 struct BattleInput {
     label: String,
-    config: Opaque<GameConfig>,
+    config: NativeRoot<GameConfig>,
 }
 
-#[test]
-fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
-    let providers = catalog();
-    let mut builder = ModuleBuilder::new("game::mixed", providers).unwrap();
-    builder.register_type::<BattleInput>().unwrap();
-    assert!(builder.register_type::<Opaque<GameConfig>>().is_err());
-    let module = builder.finish().unwrap();
-    assert_eq!(module.declaration().types.len(), 2);
-    assert!(module.declaration().functions.is_empty());
-    assert!(module.declaration().implementations.is_empty());
-    let catalog = module.catalog();
-    let mapping = Opaque::<GameConfig>::kagari_type(&catalog).unwrap();
-    let program = program_for_source(
-        &module,
-        include_str!("fixtures/native/schema_mixed.kgr"),
-        include_str!("fixtures/native/schema-mixed-provider.kgr"),
-    );
-    let mut runtime = Runtime::new(RuntimeConfig {
-        gc: GcHeapConfig {
-            collection_threshold: Some(1),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    module.install(&mut runtime).unwrap();
-    let owner_program = load_bytecode(&mut runtime, "mixed", program).unwrap();
-    let owner = runtime.select_program(&owner_program).unwrap();
-    let TyKind::NativeObject(nominal) = mapping.abi().kind() else {
-        panic!("opaque mapping")
-    };
-    let declaration = catalog.type_reference(&nominal.declaration).unwrap();
-    let descriptor = runtime
-        .bind_native_type::<GameConfig>(&owner_program.root(), &declaration, &[])
-        .unwrap();
-    let config = descriptor
-        .create(
-            &mut NativeContext::new(&mut runtime, &owner).unwrap(),
-            GameConfig { power: 7 },
-        )
-        .unwrap();
-    let (root, mut decoded) = {
-        let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-        let root = cx
-            .encode(BattleInput {
-                label: "initial".into(),
-                config: config.clone(),
-            })
-            .unwrap();
-        let decoded: BattleInput = cx.decode(&root).unwrap();
-        (root, decoded)
-    };
-    let mut native = NativeContext::new(&mut runtime, &owner).unwrap();
-    decoded.label = "Rust snapshot".into();
-    decoded
-        .config
-        .edit(&mut native, |config| {
-            config.power = 12;
-            Ok(())
-        })
-        .unwrap();
-    native.collect_garbage().unwrap();
-    let again: BattleInput = ConversionContext::new(native.runtime_mut(), &owner)
-        .unwrap()
-        .decode(&root)
-        .unwrap();
-    assert_eq!(again.label, "initial");
-    assert_eq!(
-        again
-            .config
-            .read(&mut native, |config| Ok(config.power))
-            .unwrap(),
-        12
-    );
-    native.collect_garbage().unwrap();
-    assert!(!native.runtime().is_quarantined());
+struct InputSchema;
+
+impl DtoSchema for InputSchema {
+    fn declaration() -> DefinitionId {
+        declaration("mixed", DefinitionKind::Struct, "Input")
+    }
 }
 
-#[derive(Debug)]
-struct InvalidStorage;
-
-impl NativePayload for InvalidStorage {
-    fn registration_storage() -> NativeStorage {
-        NativeStorage::data::<GameConfig>()
+fn provider() -> ExecutableModule {
+    let declaration = declaration("mixed", DefinitionKind::NativeType, "GameConfig");
+    ExecutableModule {
+        identity: declaration.module().clone(),
+        native_declarations: Vec::new(),
+        host_schemas: Vec::new(),
+        host_fields: Vec::new(),
+        native_storage: vec![TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: "GameConfig".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+            },
+        }],
     }
 }
 
 #[test]
-fn automatic_opaque_storage_identity_rejects_without_publishing_a_mapping() {
-    let mut module = ModuleBuilder::new("game::invalid", &DeclarationCatalog::default()).unwrap();
-    assert!(module.register_type::<Opaque<InvalidStorage>>().is_err());
-    assert!(
-        module
-            .declarations()
-            .rust_type::<Opaque<InvalidStorage>>()
-            .is_err()
+fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
+    let cancel = CancellationToken::default();
+    let provider = provider();
+    let engine = install(Some(&provider), &cancel, |package| {
+        package.bind_native_storage::<GameConfig>(&provider.native_storage[0].declaration)?;
+        package.bind_derived_dto::<InputSchema, BattleInput>()
+    })
+    .unwrap();
+    let verified = product(
+        "mixed",
+        include_str!("fixtures/native/schema-mixed-provider.kgr"),
+        include_str!("fixtures/native/schema_mixed.kgr"),
+        Some(&provider),
+        &cancel,
     );
-    let good: Type = module.register_type::<Opaque<GameConfig>>().unwrap();
-    assert!(matches!((good.abi()).kind(), TyKind::NativeObject(_)));
-    assert_eq!(module.finish().unwrap().declaration().types.len(), 1);
+    let program = engine.link(verified, &cancel).unwrap();
+    let inspect = program
+        .bind::<(DtoRoot<NamedDto<InputSchema, BattleInput>>,), StringRoot>("inspect")
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
+        ..Default::default()
+    });
+    let config = actor.root_native(GameConfig { power: 7 }, &cancel).unwrap();
+    let root = actor
+        .encode_dto(
+            NamedDto::new(BattleInput {
+                label: "initial".into(),
+                config,
+            }),
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
+    let mut decoded = actor
+        .decode_dto(&root, Default::default(), &cancel)
+        .unwrap()
+        .0;
+    decoded.label = "Rust snapshot".into();
+    actor
+        .edit_native(&decoded.config, |config| config.power = 12)
+        .unwrap();
+    for _ in 0..256 {
+        actor
+            .root_string("force the managed heap to collect", &cancel)
+            .unwrap();
+    }
+    let again = actor
+        .decode_dto(&root, Default::default(), &cancel)
+        .unwrap()
+        .0;
+    let script = actor.call(inspect, (&root,), &cancel).unwrap();
+    assert_eq!(actor.string(&script).unwrap(), "initial");
+    assert_eq!(again.label, "initial");
+    assert_eq!(
+        actor
+            .read_native(&again.config, |config| config.power)
+            .unwrap(),
+        12
+    );
+}
+
+#[test]
+fn mismatched_native_storage_identity_does_not_publish_a_registration() {
+    let cancel = CancellationToken::default();
+    let provider = provider();
+    let id = &provider.native_storage[0].declaration;
+    assert_ne!(
+        NativeRoot::<WrongConfig>::ty(),
+        NativeRoot::<GameConfig>::ty()
+    );
+    let result = install(Some(&provider), &cancel, |package| {
+        package.bind_native_storage::<WrongConfig>(id)
+    });
+    assert!(
+        matches!(result, Err(InstallError::NativeStorage { declaration, .. }) if declaration == *id)
+    );
+    assert!(
+        install(Some(&provider), &cancel, |package| package
+            .bind_native_storage::<GameConfig>(id))
+        .is_ok()
+    );
 }

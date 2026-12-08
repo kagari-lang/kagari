@@ -48,7 +48,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         ));
     }
     let ident = &input.ident;
-    let (schema, encode, decode) = match &input.data {
+    let (kind, shape, select_variant, encode, decode) = match &input.data {
         Data::Struct(data) => {
             let Fields::Named(fields) = &data.fields else {
                 return Err(Error::new_spanned(
@@ -56,38 +56,24 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     "KagariValue structs require named fields",
                 ));
             };
-            let mut schemas = vec![];
-            let mut encoders = vec![];
-            let mut decoders = vec![];
-
+            let mut schemas = Vec::new();
+            let mut encoders = Vec::new();
+            let mut decoders = Vec::new();
             for field in &fields.named {
                 reject_attributes(&field.attrs)?;
                 let member = field.ident.as_ref().expect("named field");
                 let name = member.unraw().to_string();
                 let ty = &field.ty;
-                schemas.push(quote! { ::kagari_runtime::native::schema::ValueField::new(#name, registration.dependency::<#ty>()?) });
-                encoders.push(quote! { encoder.field(#name, self.#member)?; });
-                decoders.push(quote! { #member: decoder.field::<#ty>(#name)? });
+                schemas.push(quote! { (#name, registration.field::<#ty>()?) });
+                encoders.push(quote! { fields.field(#name, self.#member)?; });
+                decoders.push(quote! { #member: fields.field::<#ty>(#name)? });
             }
-            let encode = if fields.named.is_empty() {
-                quote! { cx.write_struct(expected)?.finish() }
-            } else {
-                quote! { let mut encoder = cx.write_struct(expected)?; #(#encoders)* encoder.finish() }
-            };
-            let decode = if fields.named.is_empty() {
-                quote! { let _decoder = cx.read_struct(expected, value)?; Ok(Self {}) }
-            } else {
-                quote! { let mut decoder = cx.read_struct(expected, value)?; Ok(Self { #(#decoders),* }) }
-            };
-            let registration = if fields.named.is_empty() {
-                quote! { _registration }
-            } else {
-                quote! { registration }
-            };
             (
-                quote! { registration.structure::<Self>(#script_name, |#registration| Ok(vec![#(#schemas),*])) },
-                encode,
-                decode,
+                quote! { Struct },
+                quote! { Struct(vec![#(#schemas),*]) },
+                quote! {},
+                quote! { #(#encoders)* Ok(()) },
+                quote! { Ok(Self { #(#decoders),* }) },
             )
         }
         Data::Enum(data) => {
@@ -97,15 +83,16 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     "KagariValue requires at least one enum variant",
                 ));
             }
-            let mut schemas = vec![];
-            let mut encoders = vec![];
-            let mut decoders = vec![];
+            let mut schemas = Vec::new();
+            let mut names = Vec::new();
+            let mut encoders = Vec::new();
+            let mut decoders = Vec::new();
             for variant in &data.variants {
                 reject_attributes(&variant.attrs)?;
                 let member = &variant.ident;
                 let name = member.unraw().to_string();
                 let fields = match &variant.fields {
-                    Fields::Unit => vec![],
+                    Fields::Unit => Vec::new(),
                     Fields::Unnamed(fields) if fields.unnamed.len() <= 12 => {
                         fields.unnamed.iter().collect()
                     }
@@ -120,36 +107,35 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     reject_attributes(&field.attrs)?;
                 }
                 let types: Vec<_> = fields.iter().map(|field| &field.ty).collect();
-                let names: Vec<_> = (0..fields.len())
-                    .map(|index| format_ident!("field_{index}"))
-                    .collect();
-                schemas.push(quote! { ::kagari_runtime::native::schema::ValueVariant::new(#name, [#(registration.dependency::<#types>()?),*]) });
+                schemas.push(quote! { (#name, vec![#(registration.field::<#types>()?),*]) });
                 if matches!(variant.fields, Fields::Unit) {
-                    encoders
-                        .push(quote! { Self::#member => cx.encode_variant(expected, #name, ()) });
-                    decoders.push(quote! { #name => { cx.decode_variant::<()>(expected, value, #name)?; Ok(Self::#member) } });
+                    names.push(quote! { Self::#member => #name });
+                    encoders.push(quote! { Self::#member => Ok(()) });
+                    decoders.push(quote! { Some(#name) => Ok(Self::#member) });
                 } else {
-                    encoders.push(quote! { Self::#member(#(#names),*) => cx.encode_variant(expected, #name, (#(#names,)*)) });
-                    decoders.push(quote! { #name => {
-                        let (#(#names,)*) = cx.decode_variant::<(#(#types,)*)>(expected, value, #name)?;
-                        Ok(Self::#member(#(#names),*))
-                    } });
+                    let indices = 0..fields.len();
+                    let variables = indices
+                        .clone()
+                        .map(|index| format_ident!("field_{index}"))
+                        .collect::<Vec<_>>();
+                    let writers = indices
+                        .clone()
+                        .zip(&variables)
+                        .map(|(index, field)| quote! { fields.element(#index, #field)?; });
+                    names.push(quote! { Self::#member(..) => #name });
+                    encoders
+                        .push(quote! { Self::#member(#(#variables),*) => { #(#writers)* Ok(()) } });
+                    decoders.push(quote! { Some(#name) => Ok(Self::#member(#(fields.element::<#types>(#indices)?),*)) });
                 }
             }
-            let registration = if data
-                .variants
-                .iter()
-                .any(|variant| !variant.fields.is_empty())
-            {
-                quote! { registration }
-            } else {
-                quote! { _registration }
-            };
             (
-                quote! { registration.enumeration::<Self>(#script_name, |#registration| Ok(vec![#(#schemas),*])) },
+                quote! { Enum },
+                quote! { Enum(vec![#(#schemas),*]) },
+                quote! { fn variant(&self) -> Option<&'static str> { Some(match self { #(#names),* }) } },
                 quote! { match self { #(#encoders),* } },
-                quote! { match cx.variant_name(expected, value)?.as_str() { #(#decoders,)*
-                    _ => Err(::kagari_runtime::error::RuntimeError::module_validation("enum variant differs from the registered Rust representation")),
+                quote! { match fields.variant() {
+                    #(#decoders,)*
+                    _ => Err(::kagari_runtime::compact::NativeFault::Failed("enum variant differs from the Rust DTO schema")),
                 } },
             )
         }
@@ -161,25 +147,26 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
-        impl ::kagari_runtime::native::conversion::KagariType for #ident {
-            fn kagari_type(catalog: &::kagari_runtime::native::catalog::DeclarationCatalog) -> ::kagari_runtime::native::binding::NativeResult<::kagari_runtime::native::types::Type> {
-                catalog.rust_type::<Self>()
-            }
+        impl ::kagari_runtime::compact::DtoDefinition for #ident {
+            const NAME: &'static str = #script_name;
+            const KIND: ::kagari_runtime::compact::DtoKind = ::kagari_runtime::compact::DtoKind::#kind;
 
-
-            fn register_type(registration: &mut ::kagari_runtime::native::schema::TypeRegistration<'_>) -> ::kagari_runtime::native::binding::NativeResult<::kagari_runtime::native::types::Type> {
-                #schema
+            fn dto_shape(registration: &mut ::kagari_runtime::compact::DtoRegistration<'_>) -> Result<::kagari_runtime::compact::DtoShape, ::kagari_runtime::compact::InstallError> {
+                let _ = &registration;
+                Ok(::kagari_runtime::compact::DtoShape::#shape)
             }
         }
 
-        impl ::kagari_runtime::native::conversion::IntoKagari for #ident {
-            fn into_kagari<'call>(self, cx: &mut ::kagari_runtime::native::conversion::context::ConversionContext<'call>, expected: &::kagari_runtime::frame::types::arguments::TypeArgument) -> ::kagari_runtime::native::binding::NativeResult<::kagari_runtime::value::view::ValueView<'call>> {
+        impl ::kagari_runtime::compact::DtoRecord for #ident {
+            #select_variant
+
+            fn write(self, fields: &mut ::kagari_runtime::compact::DtoWriter<'_, '_, '_>) -> Result<(), ::kagari_runtime::compact::NativeFault> {
+                let _ = &fields;
                 #encode
             }
-        }
 
-        impl ::kagari_runtime::native::conversion::FromKagari for #ident {
-            fn from_kagari(cx: &mut ::kagari_runtime::native::conversion::context::ConversionContext<'_>, expected: &::kagari_runtime::frame::types::arguments::TypeArgument, value: &::kagari_runtime::value::view::ValueView<'_>) -> ::kagari_runtime::native::binding::NativeResult<Self> {
+            fn read(fields: &mut ::kagari_runtime::compact::DtoReader<'_, '_, '_>) -> Result<Self, ::kagari_runtime::compact::NativeFault> {
+                let _ = &fields;
                 #decode
             }
         }

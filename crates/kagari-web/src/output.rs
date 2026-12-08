@@ -1,14 +1,7 @@
 //! Explicit script output, copied only up to the remaining transport budget.
 use crate::protocol::{Response, WebError, prefix};
-#[cfg(feature = "source")]
-use kagari::engine::KagariEngine;
-use kagari::error::EmbeddingError;
 use kagari_runtime::host::HostError;
-#[cfg(not(feature = "source"))]
-use kagari_runtime::native::installation::NativeInstallation;
 use kagari_stdlib::io;
-#[cfg(not(feature = "source"))]
-use kagari_stdlib::portable;
 
 use std::{
     mem,
@@ -52,24 +45,6 @@ impl Output {
         let previous = mem::take(self);
         (previous.messages, previous.truncated)
     }
-}
-
-#[cfg(feature = "source")]
-pub(crate) fn engine(output: Arc<Mutex<Output>>) -> Result<KagariEngine, EmbeddingError> {
-    let mut builder =
-        KagariEngine::builder().map_err(|error| EmbeddingError::Registration { error })?;
-    // The adapter owns this lexical root; memory:// inputs never access a filesystem.
-    builder.source_root("/kagari-browser")?;
-    builder.install_standard_library(Some(bindings(output)), &Default::default())?;
-    builder.build()
-}
-
-#[cfg(not(feature = "source"))]
-pub(crate) fn installation(
-    output: Arc<Mutex<Output>>,
-) -> Result<NativeInstallation, EmbeddingError> {
-    portable::installation(Some(bindings(output)), &Default::default())
-        .map_err(|error| EmbeddingError::Registration { error })
 }
 
 pub(crate) fn bindings(output: Arc<Mutex<Output>>) -> io::OutputBindings {

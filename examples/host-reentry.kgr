@@ -1,10 +1,10 @@
-use example::reentry::notify;
+use example::reentry::{Channel, notify};
 
-fn main() -> i32 {
-    notify("make");
+pub fn run(channel: Channel) -> i32 {
+    notify(channel);
     42
 }
 
-fn make() -> [i32] {
+pub fn make() -> [i32] {
     [7, 8]
 }

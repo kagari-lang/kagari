@@ -1,10 +1,6 @@
 //! Immutable build-input snapshots and selected-root invalidation, without publication.
 
-use crate::{
-    CompileResult,
-    engine::{KagariEngine, source::SourceSession},
-    error::EmbeddingError,
-};
+use crate::{CompileResult, engine::source::SourceSession, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{identity::PackageFamily, project::ProjectInputs, snapshot::ProgramInputs};
 use kagari_sema::analysis::inputs::AnalysisInputs;
@@ -76,21 +72,21 @@ pub struct PackageChanges {
 }
 
 impl PackageBuildSet {
-    /// Captures the engine's provider/settings identity for every selected Program.
+    /// Captures the source session's provider/settings identity for every selected Program.
     ///
     /// Returns cancellation or malformed provider inputs. Does not check source
-    /// bodies. Keep the engine environment unchanged while compiling candidates;
+    /// bodies. Keep the session environment unchanged while compiling candidates;
     /// each `CheckedModule::package_fingerprint` records what was actually checked.
     /// Only advance a host's installed baseline after its explicit reload/publication
     /// succeeds; failures leave existing installed generations usable.
     pub fn capture(
-        engine: &KagariEngine,
+        session: &SourceSession,
         project: &ProjectInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let mut programs = BTreeMap::new();
         for source in project.programs().values() {
-            let input = PackageBuildInput::capture(engine.source_session(), source, cancel)?;
+            let input = PackageBuildInput::capture(session, source, cancel)?;
             if programs
                 .insert(source.root().family.clone(), input)
                 .is_some()

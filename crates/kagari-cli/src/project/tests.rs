@@ -1,10 +1,9 @@
 use crate::{
-    CliError,
     args::{ProjectAction, ProjectArgs},
-    cli_engine,
-    project::{self, locate},
+    compact::runtime_engine,
+    project::{locate, run_from},
 };
-use kagari::{BytecodeArtifact, program::Program};
+use kagari_bytecode::compact::artifact::CompactArtifact;
 use std::{
     collections::BTreeSet,
     fs,
@@ -12,15 +11,6 @@ use std::{
     process,
     time::{SystemTime, UNIX_EPOCH},
 };
-
-fn run_from(
-    action: ProjectAction,
-    args: ProjectArgs,
-    jit: bool,
-    cwd: &Path,
-) -> Result<(), CliError> {
-    project::run_from(action, args, jit, cwd, None)
-}
 
 fn fixture() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -111,36 +101,30 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         3,
         "each selected root has a separate Program"
     );
-    // CLI artifacts carry std::io declarations even when the package does not call them.
-    let engine = cli_engine().unwrap();
+    let cancel = Default::default();
+    let engine = runtime_engine(&cancel).unwrap();
     let mut roots = BTreeSet::new();
     for path in &previous {
-        let artifact = BytecodeArtifact::from_bytes(&fs::read(path).unwrap()).unwrap();
-        assert!(roots.insert(artifact.header.module_identity.clone()));
-        let program =
-            Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-        let mut runtime = engine.runtime(Default::default());
-        let loaded = runtime.load_program(&program, Default::default()).unwrap();
+        let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
+        let executable = artifact.program().program();
+        assert!(roots.insert(executable.modules[executable.root.index()].identity.clone()));
+        let (verified, _) = artifact.into_parts();
+        let program = engine.link(verified, &cancel).unwrap();
         let entries = ["answer", "tool", "value"]
             .into_iter()
-            .filter(|entry| {
-                runtime
-                    .bind_function::<(), i32>(&loaded.root(), entry)
-                    .is_ok()
+            .filter_map(|entry| {
+                program
+                    .bind::<(), i32>(entry)
+                    .ok()
+                    .map(|handle| (entry, handle))
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            entries.len(),
-            1,
-            "dependency exports do not leak into the selected root"
-        );
-        let expected = if entries[0] == "tool" { 19 } else { 42 };
-        assert_eq!(
-            runtime
-                .execute_typed::<(), i32>(&loaded, entries[0], (), &Default::default())
-                .unwrap(),
-            expected
-        );
+        let Ok([(entry, handle)]) = <[_; 1]>::try_from(entries) else {
+            panic!("dependency exports must not leak into the selected root");
+        };
+        let expected = if entry == "tool" { 19 } else { 42 };
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(actor.call(handle, (), &cancel).unwrap(), expected);
     }
     run_from(
         ProjectAction::Run,
@@ -195,17 +179,12 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     assert_eq!(current.len(), 4);
     assert!(previous.is_subset(&current));
     let new_path = current.difference(&previous).next().unwrap();
-    let artifact = BytecodeArtifact::from_bytes(&fs::read(new_path).unwrap()).unwrap();
-    let program =
-        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-    let mut runtime = engine.runtime(Default::default());
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    assert_eq!(
-        runtime
-            .execute_typed::<(), i32>(&loaded, "answer", (), &Default::default())
-            .unwrap(),
-        43
-    );
+    let artifact = CompactArtifact::from_bytes(&fs::read(new_path).unwrap(), &cancel).unwrap();
+    let (verified, _) = artifact.into_parts();
+    let program = engine.link(verified, &cancel).unwrap();
+    let answer = program.bind::<(), i32>("answer").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call(answer, (), &cancel).unwrap(), 43);
     assert!(!directory.join("app/Kagari.lock").exists());
     assert!(!directory.join("app/src/target").exists());
 }
@@ -266,7 +245,7 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
         ..Default::default()
     };
     fs::write(directory.join("app/src/lib.kgr"), "mod hidden; fn broken(").unwrap();
-    let report = project_report(&all, &directory, None);
+    let report = project_report(&all, &directory);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(
         report.summary.failed, 1,
@@ -282,12 +261,12 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
         "pub fn answer() -> i32 { rules::value() }",
     )
     .unwrap();
-    let report = project_report(&all, &directory, None);
+    let report = project_report(&all, &directory);
     assert_eq!(report.summary.incomplete, 0);
     assert_eq!(report.summary.failed, 1);
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     fs::remove_file(directory.join("app/src/lib.kgr")).unwrap();
-    let report = project_report(&all, &directory, None);
+    let report = project_report(&all, &directory);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(report.summary.failed, 1);
     assert_eq!(report.summary.succeeded, 1);

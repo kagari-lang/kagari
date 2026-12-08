@@ -40,7 +40,9 @@ use kagari_source::{
 use kagari_types::{
     declaration::FnSignatureCore, language::operation::NativeCallableRequirement, ty::Ty,
 };
-use std::{collections::HashSet, fmt, mem};
+#[cfg(test)]
+use std::mem;
+use std::{collections::HashSet, fmt};
 use target::OwnedTarget;
 use thiserror::Error;
 
@@ -128,6 +130,7 @@ impl<'a> NativeBindings<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn take_storage(&mut self) -> Vec<(DefinitionId, NativeStorage)> {
         mem::take(&mut self.storage)
     }

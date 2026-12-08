@@ -1,13 +1,13 @@
 use super::{Checker, Layout};
 use crate::compact::{
-    catalog::strings::display_member,
+    catalog::strings::format_member,
     program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Effect, Window},
         require,
     },
-    word::Opcode,
+    word::{Opcode, formatting::BuiltinFormat},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -95,16 +95,25 @@ impl Checker<'_, '_> {
         })
     }
 
-    pub(super) fn display_string(&self, dst: u32, source: u32) -> Result<Effect, VerifyError> {
-        display_member(self.product.graph(), self.owner)?;
-        let string = Ty::builtin(BuiltinType::String);
+    pub(super) fn format_builtin(
+        &self,
+        dst: u32,
+        source: u32,
+        format: BuiltinFormat,
+    ) -> Result<Effect, VerifyError> {
+        format_member(self.product.graph(), self.owner, format.protocol())?;
+        let output = Ty::builtin(BuiltinType::String);
+        let input = Ty::builtin(format.ty);
         Ok(Effect {
             reads: [
-                Some(self.layout.value(SlotBank::Ref, source, &string)?),
+                Some(
+                    self.layout
+                        .value(SlotBank::for_value(&input), source, &input)?,
+                ),
                 None,
                 None,
             ],
-            write: Some(self.layout.value(SlotBank::Ref, dst, &string)?),
+            write: Some(self.layout.value(SlotBank::Ref, dst, &output)?),
             ..Effect::default()
         })
     }

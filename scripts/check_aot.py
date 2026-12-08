@@ -67,6 +67,23 @@ def main() -> None:
         assert "kg run --aot <BUNDLE_DIR>" in rejected.stderr, rejected.stderr
         cli = run(kg, "run", "--aot", str(bundle), capture_output=True)
         assert cli.stdout.strip() == "Some(Native): 42", cli.stdout
+
+        overflow = work / "overflow.kgr"
+        fixture = ROOT / "crates/kagari-codegen-cranelift/tests/fixtures/scalar-overflow.kgr"
+        overflow.write_bytes(fixture.read_bytes())
+        artifact = work / "overflow.kbc"
+        native_overflow = work / "native-overflow"
+        run(kg, "build", str(overflow), "-o", str(artifact))
+        run(kg, "build", "--aot", str(overflow), "-o", str(native_overflow))
+        overflow.unlink()
+        interpreted = subprocess.run([kg, "run", str(artifact)], cwd=ROOT, text=True, capture_output=True)
+        compiled = subprocess.run([kg, "run", "--aot", str(native_overflow)], cwd=ROOT, text=True, capture_output=True)
+        for trapped in (interpreted, compiled):
+            assert trapped.returncode == 1 and not trapped.stdout, trapped
+        assert compiled.stderr == interpreted.stderr, (interpreted.stderr, compiled.stderr)
+        assert compiled.stderr.startswith("KG_RUNTIME_SCRIPT_TRAP: integer overflow\n"), compiled.stderr
+        assert "(word PC " in compiled.stderr and "overflow.kgr at bytes " in compiled.stderr, compiled.stderr
+
         # The launched host searches no build tool directory; its graph contains
         # neither compiler libraries nor the source frontend. Only OS tools remain.
         environment = os.environ.copy()

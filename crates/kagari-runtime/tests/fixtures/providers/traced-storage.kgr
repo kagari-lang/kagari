@@ -1,0 +1,40 @@
+native struct Handler<T>;
+
+native fn hold<T>(value: T, callback: fn(T) -> T) -> Handler<T>;
+
+native fn apply<T>(handler: Handler<T>) -> T;
+
+static var STATE: i32 = 1;
+
+static val HANDLE: Handler<[i32]> = hold([2], |values| [values[0] + version() + STATE]);
+
+fn version() -> i32 {
+    10
+}
+
+pub fn read() -> i32 {
+    apply(HANDLE)[0]
+}
+
+pub fn fresh() -> i32 {
+    apply(hold([2], |values| [values[0] + version() + STATE]))[0]
+}
+
+pub fn update() {
+    STATE = 5;
+}
+
+pub fn retain() -> Handler<[i32]> {
+    val offset = [2];
+    hold(
+        [40],
+        |values| {
+            values[0] += offset[0];
+            values
+        }
+    )
+}
+
+pub fn use_retained(handler: Handler<[i32]>) -> i32 {
+    apply(handler)[0]
+}

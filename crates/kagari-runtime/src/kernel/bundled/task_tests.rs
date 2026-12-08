@@ -21,7 +21,7 @@ use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    error::reason::ErrorReason,
+    error::{RuntimeErrorKind, reason::ErrorReason},
     kernel::{
         api::{
             engine::Engine,
@@ -202,9 +202,8 @@ fn compile(
         .check_program(root.id(), cancel)
         .unwrap();
     // The execution fixtures also use Alloc's real String provider declarations.
-    let mut foundation: Vec<_> = kagari_core_image::verified()
+    let mut foundation: Vec<_> = kagari_core_image::evidence()
         .unwrap()
-        .evidence
         .iter()
         .filter(|record| {
             record.identity != evidence.identity && checked.dependencies(&record.identity).is_some()
@@ -235,10 +234,11 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let observer = actor.submit(wait, (&handle, &gate), &cancel).unwrap();
     let stopped = actor.submit(stop, (&handle, &other_gate), &cancel).unwrap();
     assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
-    assert!(
-        matches!(&stopped.outcome().unwrap().result().unwrap_err().fault,
-        Fault::TaskDependency(cause) if matches!(cause.fault, Fault::Cancelled))
-    );
+    let outcome = stopped.outcome().unwrap();
+    let stopped = outcome.result().unwrap_err();
+    assert_eq!(stopped.kind(), RuntimeErrorKind::Cancelled);
+    assert!(matches!(&stopped.fault,
+        Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::Cancelled)));
     assert!(observer.outcome().is_none());
     assert!(complete.complete(41).unwrap());
     assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
@@ -279,7 +279,7 @@ fn compact_spawn_transfers_an_external_future_and_cancel_retires_its_wait() {
             assert!(!complete.complete(42).unwrap());
             assert!(
                 matches!(&waiter.outcome().unwrap().result().unwrap_err().fault,
-                Fault::TaskDependency(cause) if matches!(cause.fault, Fault::Cancelled))
+                Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::Cancelled))
             );
         } else {
             assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);

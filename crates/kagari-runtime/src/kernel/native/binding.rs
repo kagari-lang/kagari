@@ -1,9 +1,12 @@
 //! Typed Native adapters and link-time matching against checked imports.
 
-pub(in crate::kernel) mod host;
+pub(crate) mod host;
 pub(crate) mod storage;
 
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::compact::program::SlotBank;
 use kagari_exec::{
     declarations::{
@@ -36,13 +39,20 @@ use crate::{
         heap::{GcError, roots::Root},
         host::HostHandle,
         scalar::Scalar,
-        vm::{ExecutionError, Fault, TypedRoot, native::NativeCtx},
+        vm::{
+            ExecutionError, Fault, TypedRoot,
+            dto::{
+                schema::DtoSchemas,
+                types::{Codec, Dto, DtoReference},
+            },
+            native::NativeCtx,
+        },
     },
     native::{bundled::collections::Shape, managed::ManagedType},
 };
 
 use self::{
-    carrier::{Output, Parameters, ReceiverLoan},
+    carrier::{NominalArguments, Output, Parameters, ReceiverLoan},
     host::HostAdapter,
     storage::{ManagedStorage, NativeStorageFault, StorageUse},
 };
@@ -73,15 +83,28 @@ pub enum NativeFault {
     Storage(#[from] NativeStorageFault),
 
     #[error(transparent)]
-    Execution(Box<ExecutionError>),
+    Execution(Arc<ExecutionError>),
 }
 
 impl From<Fault> for NativeFault {
     fn from(fault: Fault) -> Self {
-        Self::Execution(Box::new(ExecutionError {
+        Self::Execution(Arc::new(ExecutionError {
             fault,
             location: None,
         }))
+    }
+}
+
+impl NativeFault {
+    pub(in crate::kernel) fn into_fault(self) -> Fault {
+        match self {
+            Self::Execution(error) if error.location.is_none() => match Arc::try_unwrap(error) {
+                Ok(error) => error.fault,
+                Err(error) => Fault::NativeCallback(error),
+            },
+            Self::Execution(error) => Fault::NativeCallback(error),
+            error => Fault::Native(error),
+        }
     }
 }
 
@@ -154,6 +177,7 @@ pub(in crate::kernel) enum NativeOutput {
     Value(NativeValue),
     Option(Option<NativeValue>),
     Host(HostHandle),
+    HostTuple(Box<[NativeOutput]>),
     ScalarResult(Result<u64, u16>),
 }
 
@@ -273,7 +297,7 @@ pub(in crate::kernel) enum PreparedNativeResult {
 pub(in crate::kernel) enum PreparedRefResult {
     Direct,
     Option(NativeOptionLayout),
-    ScalarResult,
+    ScalarResult { error_variants: usize },
 }
 
 /// The exact script-side type of a provider's borrowed or returned reference.
@@ -281,11 +305,17 @@ pub(in crate::kernel) trait ReferenceType: 'static {
     fn ty() -> Ty;
 }
 
+impl<T: DtoReference> ReferenceType for Dto<T> {
+    fn ty() -> Ty {
+        <T as Codec>::ty()
+    }
+}
+
 impl<T: ManagedType> ReferenceType for T {
     fn ty() -> Ty {
         Ty::native_object(NominalTy {
             declaration: T::TARGET.declaration(),
-            arguments: vec![],
+            arguments: T::type_arguments(),
             associated_types: Default::default(),
         })
     }
@@ -294,10 +324,77 @@ impl<T: ManagedType> ReferenceType for T {
 /// Parameter marker for a managed Native payload of this exact installed type.
 pub struct Managed<T>(PhantomData<T>);
 
+/// Parameter marker for a checked array of one exact scalar type.
+pub struct NativeArray<T>(PhantomData<T>);
+
+impl<T: Scalar> ReferenceType for NativeArray<T> {
+    fn ty() -> Ty {
+        Ty::array(Box::new(Ty::builtin(T::TYPE)))
+    }
+}
+
+/// Identifies a top-level script aggregate by its owning package, module, and name.
+pub trait NativeNominalSchema: 'static {
+    const PACKAGE: &'static str;
+    const MODULE: &'static [&'static str];
+    const NAME: &'static str;
+}
+
+pub(in crate::kernel) fn nominal_declaration<S: NativeNominalSchema>(
+    kind: DefinitionKind,
+) -> DefinitionId {
+    let owner =
+        ModuleIdentity::new(S::PACKAGE, S::MODULE).expect("bounded Native aggregate module path");
+    DefinitionId::root(owner)
+        .and_then(|root| root.child(kind, S::NAME, 0))
+        .expect("bounded top-level Native aggregate identity")
+}
+
+/// A checked script enum application. Argument carriers in `A` describe
+/// its exact type arguments, independently of the active variant.
+pub struct NativeEnum<S, A = ()>(PhantomData<fn() -> (S, A)>);
+
+impl<S: NativeNominalSchema, A: NominalArguments + 'static> ReferenceType for NativeEnum<S, A> {
+    fn ty() -> Ty {
+        Ty::enumeration(nominal_type::<S, A>(DefinitionKind::Enum))
+    }
+}
+
+/// A checked ordinary script struct argument or result. The marker preserves
+/// its identity when forwarding an existing reference without an owned codec.
+pub struct NativeStruct<S, A = ()>(PhantomData<fn() -> (S, A)>);
+
+impl<S: NativeNominalSchema, A: NominalArguments + 'static> ReferenceType for NativeStruct<S, A> {
+    fn ty() -> Ty {
+        Ty::structure(nominal_type::<S, A>(DefinitionKind::Struct))
+    }
+}
+
+fn nominal_type<S: NativeNominalSchema, A: NominalArguments>(kind: DefinitionKind) -> NominalTy {
+    NominalTy {
+        declaration: nominal_declaration::<S>(kind),
+        arguments: A::types(),
+        associated_types: Default::default(),
+    }
+}
+
 /// An opaque, rooted return value created by the checked Native context.
 pub struct ManagedOutput<T>(TypedRoot, PhantomData<T>);
 
+/// A rooted `Future<T>` minted by the checked Native context.
+pub struct PendingNative<T>(Root, PhantomData<fn() -> T>);
+
+impl<T> PendingNative<T> {
+    pub(in crate::kernel) fn new(root: Root) -> Self {
+        Self(root, PhantomData)
+    }
+}
+
 impl<T> ManagedOutput<T> {
+    pub(in crate::kernel) fn into_root(self) -> TypedRoot {
+        self.0
+    }
+
     pub(in crate::kernel) fn new(root: TypedRoot) -> Option<Self>
     where
         T: ReferenceType,
@@ -326,6 +423,7 @@ impl<T: ?Sized> NativeRef<'_, T> {
 pub(in crate::kernel) struct NativeBindings {
     providers: HashMap<DefinitionId, Provider>,
     storage: ManagedStorage,
+    pub(in crate::kernel) dtos: DtoSchemas,
 }
 
 #[derive(Debug)]
@@ -472,7 +570,7 @@ pub enum NativeLinkFault {
 
 impl NativeBindings {
     pub(in crate::kernel) fn is_empty(&self) -> bool {
-        self.providers.is_empty() && self.storage.is_empty()
+        self.providers.is_empty() && self.storage.is_empty() && self.dtos.is_empty()
     }
 
     pub(in crate::kernel) fn contains_declaration(&self, id: &DefinitionId) -> bool {
@@ -769,13 +867,16 @@ mod carrier {
 
     use kagari_types::language::binding;
 
-    use crate::kernel::heap::storage::native::NativePayload;
+    use crate::kernel::{
+        api::value::{FutureRoot, Parameter as ApiParameter, ValueType},
+        heap::storage::native::NativePayload,
+    };
 
     use super::host::HostPassing;
     use super::{
-        Arguments, BuiltinType, Managed, ManagedOutput, MutableReceiver, NativeCtx, NativeFault,
-        NativeOutput, NativeRef, NativeValue, ReferenceAccess, ReferenceType, Scalar, Script,
-        SharedReceiver, SlotBank, StorageUse, Ty, TyKind,
+        Arguments, BuiltinType, Managed, ManagedOutput, MutableReceiver, NativeArray, NativeCtx,
+        NativeFault, NativeOutput, NativeRef, NativeValue, PendingNative, ReferenceAccess,
+        ReferenceType, Scalar, Script, SharedReceiver, SlotBank, StorageUse, Ty, TyKind,
     };
 
     pub(in crate::kernel) trait ReceiverLoan {
@@ -844,6 +945,18 @@ mod carrier {
 
         fn encode(self) -> NativeOutput {
             match self {}
+        }
+    }
+
+    impl<T: ValueType> Output for PendingNative<T> {
+        const BOXED_OPTION: bool = false;
+
+        fn ty() -> Ty {
+            <FutureRoot<T> as ApiParameter>::ty()
+        }
+
+        fn encode(self) -> NativeOutput {
+            NativeOutput::Value(NativeValue::Ref(self.0))
         }
     }
 
@@ -965,6 +1078,18 @@ mod carrier {
         }
     }
 
+    impl<T: Scalar> Parameter for NativeArray<T> {
+        type Decoded<'a> = NativeRef<'a, Self>;
+
+        fn ty() -> Ty {
+            <Self as ReferenceType>::ty()
+        }
+
+        fn decode<'a>(args: &mut Arguments<'_, 'a, '_>) -> Result<Self::Decoded<'a>, NativeFault> {
+            Ok(args.reference())
+        }
+    }
+
     impl<T: ReferenceType> Parameter for Managed<T> {
         type Decoded<'a> = NativeRef<'a, Self>;
 
@@ -1030,8 +1155,41 @@ mod carrier {
         }
     }
 
+    pub(in crate::kernel) trait NominalArguments {
+        fn types() -> Vec<Ty>;
+    }
+
+    trait NominalArgument {
+        fn argument_type() -> Ty;
+    }
+
+    impl<T: Parameter> NominalArgument for T {
+        fn argument_type() -> Ty {
+            T::ty()
+        }
+    }
+
+    // Never describes a type argument without occupying a Native value slot.
+    impl NominalArgument for Infallible {
+        fn argument_type() -> Ty {
+            Ty::builtin(BuiltinType::Never)
+        }
+    }
+
+    impl NominalArguments for () {
+        fn types() -> Vec<Ty> {
+            vec![]
+        }
+    }
+
     macro_rules! parameters {
         ($($param:ident),+ $(,)?) => {
+            impl<$($param: NominalArgument),+> NominalArguments for ($($param,)+) {
+                fn types() -> Vec<Ty> {
+                    vec![$($param::argument_type()),+]
+                }
+            }
+
             impl<$($param: Parameter),+> Parameters for ($($param,)+) {
                 type Decoded<'a> = ($($param::Decoded<'a>,)+);
 

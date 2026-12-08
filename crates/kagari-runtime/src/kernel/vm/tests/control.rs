@@ -217,6 +217,10 @@ fn switch_compare_and_induction_match_the_unfused_program() {
             ("less_small", Opcode::JumpIfLtI32Imm, &[7], 4),
             ("counted", Opcode::ForLoopI32, &[-2, 3], 0),
             ("counted", Opcode::ForLoopI32, &[3, 3], 3),
+            ("rotated", Opcode::ForLoopI32, &[2, 5], 8),
+            ("rotated", Opcode::ForLoopI32, &[5, 5], 0),
+            ("rotated_literal", Opcode::ForLoopI32, &[4], 47),
+            ("rotated_literal", Opcode::ForLoopI32, &[6], 0),
             (
                 "counted_wide",
                 Opcode::ForLoopI64,

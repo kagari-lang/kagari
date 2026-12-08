@@ -146,14 +146,18 @@ impl InstancePlanner<'_> {
             && !dynamic
             && !self.has_custom_protocol(ty, bounds)?
         {
-            // Tuples and the core enums use member equality even if all their
-            // leaves are primitive. No declared protocol method is needed here.
-            let structural = match ty.kind() {
-                TyKind::Tuple(_) => true,
-                TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
+            let members = match protocol {
+                Protocol::PartialEq => match ty.kind() {
+                    TyKind::Tuple(_) => true,
+                    TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
+                    _ => false,
+                },
+                // A Core enum's selected variant uses a symbolic tag. Lower it
+                // explicitly even inside an otherwise primitive tuple.
+                Protocol::Hash => contains_core_enum(ty),
                 _ => false,
             };
-            return if protocol == Protocol::PartialEq && structural {
+            return if members {
                 self.member_protocol_plan(ty)
             } else {
                 Ok(ProtocolPlan::Primitive)
@@ -321,5 +325,13 @@ impl InstancePlanner<'_> {
             }
         }
         Ok(false)
+    }
+}
+
+fn contains_core_enum(ty: &Ty) -> bool {
+    match ty.kind() {
+        TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
+        TyKind::Tuple(fields) => fields.iter().any(contains_core_enum),
+        _ => false,
     }
 }

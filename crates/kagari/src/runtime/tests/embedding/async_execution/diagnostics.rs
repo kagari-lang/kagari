@@ -1,305 +1,276 @@
-//! Detached failure origins survive shared waits, report retirement and stripped debug records.
-use super::{Fixture, lifecycle::providers};
-use crate::{BytecodeArtifact, program::Compilation};
-use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
-use kagari_runtime::execution::owned::DriveResult;
+//! A source-free actor keeps the child's exact fault when independent waiters observe it.
+use crate::engine::{
+    core_engine,
+    source::{ArtifactOptions, SourceSession, export},
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::CompactArtifact;
+use kagari_exec::exec_types::GeneratedEntry;
 use kagari_runtime::{
+    compact::{
+        AsyncBoundary, DriveStatus, FutureRoot, Location, Program, TaskCancellation, TaskEvent,
+        TaskScopeRoot,
+    },
     error::RuntimeErrorKind,
-    error_trace::asynchronous::{AsyncBoundary, MAX_ASYNC_BOUNDARIES},
-    task::{CancellationCause, TaskId, control::TaskScopeOwner, drive::TaskDriveResult},
-    value::carriers::RootedValue,
 };
+use kagari_source::source::SourceFile;
+use rstest::rstest;
 
-use std::{
-    num::NonZeroUsize,
-    slice,
-    sync::{Arc, atomic::Ordering},
-};
-
-// Block-bodied waiters give Await an explicit tail-expression source span.
 const SOURCE: &str =
-    include_str!("../../../../../tests/fixtures/embedding/async/failure-provenance.kgr");
+    include_str!("../../../../../tests/fixtures/embedding/async/compact-failure-provenance.kgr");
 
-fn fixture(stripped: bool) -> Fixture {
-    Fixture::with_authored(
-        Default::default(),
-        Vec::new(),
-        Default::default(),
-        |engine, packages| {
-            let checked = providers::check(engine, "async-diagnostic.kgr", SOURCE, packages);
-            let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-            let artifact = if stripped {
-                let mut artifact = artifact;
-                for module in &mut artifact.program.modules {
-                    for function in &mut module.functions {
-                        function.metadata.debug = Default::default();
-                    }
-                }
-                BytecodeArtifact::from_program(
-                    artifact.program,
-                    Default::default(),
-                    &Default::default(),
-                )
-                .unwrap()
-            } else {
-                artifact
-            };
-            let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-            Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap()
-        },
-    )
+fn source_expression(location: &Location) -> &'static str {
+    let source = location.source().unwrap();
+    assert!(source.uri().ends_with("async-diagnostic.kgr"));
+    let span = source.span();
+    &SOURCE[span.start as usize..span.end as usize]
 }
 
-fn id(f: &mut Fixture, handle: &RootedValue) -> TaskId {
-    f.runtime.task_id(handle).unwrap()
+fn linked(retain_source: bool, cancel: &CancellationToken) -> Program {
+    let session = SourceSession::core(None, cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new("async-diagnostic.kgr", SOURCE))
+        .unwrap();
+    let options = ArtifactOptions {
+        retain_source,
+        ..Default::default()
+    };
+    let bytes = export(&checked, options).unwrap().to_bytes(cancel).unwrap();
+    let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert_eq!(source.is_some(), retain_source);
+    core_engine(cancel).unwrap().link(product, cancel).unwrap()
 }
 
-fn drive(f: &mut Fixture, scope: &TaskScopeOwner, id: TaskId) -> TaskDriveResult {
-    for _ in 0..1000 {
-        f.runtime.collect_garbage().unwrap();
-        let result = f
-            .runtime
-            .drive_task(scope, id, NonZeroUsize::new(1).unwrap())
-            .unwrap();
-        if result != TaskDriveResult::Runnable {
-            return result;
-        }
+#[rstest]
+#[case::stripped(false)]
+#[case::attached(true)]
+fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_source: bool) {
+    let cancel = CancellationToken::default();
+    let program = linked(retain_source, &cancel);
+    let mut actor = program.runtime(Default::default());
+    let submit = program
+        .bind::<(TaskScopeRoot, FutureRoot<i32>), bool>("submit")
+        .unwrap();
+    let relay = program.bind::<(TaskScopeRoot,), bool>("relay").unwrap();
+    let cancel_current = program.bind::<(), ()>("cancel_current").unwrap();
+    let observe = program.bind_async::<(), i32>("observe").unwrap();
+    let other = program.bind_async::<(), i32>("other").unwrap();
+    let scope = actor.task_scope();
+    let capability = scope.handle(&mut actor).unwrap();
+    let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+    assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+    let [left, right] = [observe, other].map(|waiter| actor.submit(waiter, (), &cancel).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert!(complete.complete(4).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    let late = actor.submit(observe, (), &cancel).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+
+    let mut producer_site = None;
+    let mut source_task = None;
+    for (waiter, observer) in [(left, "observe"), (right, "other"), (late, "observe")] {
+        let outcome = waiter.outcome().unwrap();
+        let error = outcome.result().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert!(error.to_string().contains("Task dependency terminated"));
+        let location = error.location().unwrap();
+        assert!(matches!(
+            location.function().generated.as_deref(),
+            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("crash")
+        ));
+        assert_eq!(source_expression(location), "10 / (value - 4)");
+        let site = (
+            location.image_id(),
+            location.body_index(),
+            location.word_pc(),
+        );
+        assert_eq!(*producer_site.get_or_insert(site), site);
+        let boundaries = error.async_boundaries().collect::<Vec<_>>();
+        let [
+            AsyncBoundary::Spawn {
+                task: producer,
+                site: Some(spawn),
+            },
+            AsyncBoundary::Await { task, site: wait },
+        ] = boundaries.as_slice()
+        else {
+            panic!("expected exact producer and observer sites, got {boundaries:?}");
+        };
+        assert_eq!(error.source_task(), Some(*producer));
+        assert_eq!(error.source_cancellation(), None);
+        assert_eq!(*source_task.get_or_insert(*producer), *producer);
+        assert_eq!(producer, task);
+        assert_eq!(source_expression(spawn), "scope.spawn(crash(input))");
+        assert_eq!(source_expression(wait), "task.await");
+        assert!(matches!(
+            wait.function().generated.as_deref(),
+            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some(observer)
+        ));
+        assert_eq!(error.omitted_async_boundaries(), 0);
     }
-    panic!("bounded diagnostic execution");
+    let Some(TaskEvent::Failed(reported)) = actor.take_task_event() else {
+        panic!("a failure already observed by script must still be reported");
+    };
+    assert_eq!(Some(reported.task), source_task);
+    assert_eq!(reported.source_task(), reported.task);
+    assert_eq!(reported.scope, scope.id());
+    assert_eq!(reported.error().kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(reported.error().to_string(), "integer division by zero");
+    assert_eq!(reported.async_boundaries().len(), 1);
+    assert!(actor.take_task_event().is_none());
+
+    let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+    assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+    for _ in 0..20 {
+        assert!(actor.call(relay, (&capability,), &cancel).unwrap());
+    }
+    let chained = actor.submit(observe, (), &cancel).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert!(complete.complete(4).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    let outcome = chained.outcome().unwrap();
+    let error = outcome.result().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        source_expression(error.location().unwrap()),
+        "10 / (value - 4)"
+    );
+    assert_ne!(source_task, error.source_task());
+    let boundaries = error.async_boundaries().collect::<Vec<_>>();
+    assert_eq!(boundaries.len(), 32);
+    assert_eq!(error.omitted_async_boundaries(), 10);
+    let AsyncBoundary::Spawn {
+        task: first,
+        site: Some(spawn),
+    } = boundaries[0]
+    else {
+        panic!("the boundary budget must keep the first producer");
+    };
+    assert_eq!(Some(*first), error.source_task());
+    assert_eq!(source_expression(spawn), "scope.spawn(crash(input))");
+    for &[from, to] in boundaries.as_chunks::<2>().0 {
+        let (AsyncBoundary::Spawn { task: producer, .. }, AsyncBoundary::Await { task, site }) =
+            (from, to)
+        else {
+            panic!("each forwarded failure keeps the Spawn/Await order");
+        };
+        assert_eq!(producer, task);
+        assert_eq!(source_expression(site), "previous.await");
+    }
+
+    for cause in [TaskCancellation::ScopeClose, TaskCancellation::Explicit] {
+        let scope = actor.task_scope();
+        let capability = scope.handle(&mut actor).unwrap();
+        let peer_scope = actor.task_scope();
+        let peer = peer_scope.handle(&mut actor).unwrap();
+        let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+        assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+        if cause == TaskCancellation::Explicit {
+            actor.call(cancel_current, (), &cancel).unwrap();
+        }
+        assert!(actor.call(relay, (&peer,), &cancel).unwrap());
+        scope.close(&mut actor).unwrap();
+        let dependent = actor.submit(observe, (), &cancel).unwrap();
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+        let outcome = dependent.outcome().unwrap();
+        let error = outcome.result().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+        assert_eq!(error.source_cancellation(), Some(cause));
+        assert_eq!(error.async_boundaries().len(), 4);
+        assert!(matches!(
+            error.location().unwrap().function().generated.as_deref(),
+            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("observe")
+        ));
+        // The cancelled producer never entered its frame to claim this
+        // separate cold input. Completing the input cannot restart the Task.
+        assert!(complete.complete(4).unwrap());
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    }
 }
 
 #[test]
-fn async_failure_provenance_contract() {
-    for stripped in [false, true] {
-        let mut f = fixture(stripped);
-        f.runtime.collect_garbage().unwrap();
-        let baseline = f.runtime.gc_stats();
+fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_once() {
+    let cancel = CancellationToken::default();
+    let program = linked(false, &cancel);
+    let mut actor = program.runtime(Default::default());
+    let submit = program
+        .bind::<(TaskScopeRoot, FutureRoot<i32>), bool>("submit")
+        .unwrap();
+    let business = program
+        .bind::<(TaskScopeRoot,), bool>("submit_business_error")
+        .unwrap();
+    let scope = actor.task_scope();
+    let capability = scope.handle(&mut actor).unwrap();
 
-        let scope = f
-            .runtime
-            .create_dispatched_task_scope(
-                &f.runtime.select_program(&f.module).unwrap(),
-                Default::default(),
-                Arc::new(|_| Ok(())),
-            )
-            .unwrap();
-        let capability = (scope.capability()).clone();
-        let producer = f.invoke("submit", slice::from_ref(&capability));
-        let producer_id = id(&mut f, &producer);
-        assert_eq!(drive(&mut f, &scope, producer_id), TaskDriveResult::Waiting);
-        let left = f.invoke("observe", &[capability.clone(), producer.clone()]);
-        let right = f.invoke("other", &[capability.clone(), producer.clone()]);
-        for waiter in [&left, &right] {
-            let waiter = id(&mut f, waiter);
-            assert_eq!(drive(&mut f, &scope, waiter), TaskDriveResult::Waiting);
-        }
-        f.sent.lock().unwrap().pop().unwrap().complete(Ok(4));
-        assert_eq!(
-            drive(&mut f, &scope, producer_id),
-            TaskDriveResult::Complete
-        );
-        let report = f
-            .runtime
-            .take_task_report(&scope, producer_id)
-            .unwrap()
-            .unwrap();
-        let site = report.origin.site.as_ref().unwrap();
-        assert_eq!(site.function_name, "submit");
-        // The executable origin identifies the spawn, not the enclosing unwrap,
-        // independently of optional debug records.
-        let span = site.source_span.unwrap();
-        assert_eq!(
-            &SOURCE[span.start..span.end],
-            "scope.spawn(async || crash().await)"
-        );
-        assert_eq!(
-            report.origin.factory.code_fingerprint,
-            f.runtime
-                .select_program(&f.module)
-                .unwrap()
-                .program_fingerprint()
-        );
-        let original = report.outcome.unwrap_err();
-        assert_eq!(original.error.kind(), RuntimeErrorKind::ScriptTrap);
-        let trace = original.error.trace().unwrap();
-        assert!(trace.frames[0].function_name.contains("crash"), "{trace:?}");
-        assert_eq!(trace.async_boundaries.len(), 1);
-        let mut wait_sites = Vec::new();
-        for (waiter, name) in [(&left, "observe"), (&right, "other")] {
-            let waiter_id = id(&mut f, waiter);
-            assert_eq!(drive(&mut f, &scope, waiter_id), TaskDriveResult::Complete);
-            let failure = f
-                .runtime
-                .take_task_report(&scope, waiter_id)
-                .unwrap()
-                .unwrap()
-                .outcome
-                .unwrap_err();
-            assert_eq!(failure.source_task, producer_id);
-            let observed = failure.error.trace().unwrap();
-            assert_eq!(
-                observed.frames, trace.frames,
-                "keep the original failure stack"
-            );
-            assert_eq!(observed.async_boundaries.len(), 3);
-            let AsyncBoundary::Await {
-                task,
-                site: Some(site),
-            } = &observed.async_boundaries[1]
-            else {
-                panic!("await site: {observed:?}")
-            };
-            assert_eq!(*task, producer_id);
-            let span = site.source_span.unwrap();
-            assert_eq!(&SOURCE[span.start..span.end], "task.await");
-            let CallableTarget::Script(function) = site.target else {
-                panic!("script await")
-            };
-            let owner = f
-                .runtime
-                .select_program(&f.module)
-                .unwrap()
-                .member(site.module)
-                .unwrap();
-            assert!(matches!(
-                owner.bytecode.functions[function.index()].instructions[site.instruction_offset],
-                BytecodeInstruction::Await { .. }
-            ));
-            wait_sites.push((site.module, site.target, site.instruction_offset));
-            assert!(
-                matches!(&observed.async_boundaries[2], AsyncBoundary::Spawn { task, scope: owner, origin } if *task == waiter_id && *owner == scope.id() && origin.site.as_ref().unwrap().function_name == name)
-            );
-            assert!(observed.to_string().contains("awaited"));
-        }
-        assert_ne!(
-            wait_sites[0], wait_sites[1],
-            "independent waiters keep distinct portable sites"
-        );
-        assert_eq!(
-            trace.async_boundaries.len(),
-            1,
-            "waiters cannot mutate the cached failure"
-        );
-        let future = f.invoke("direct", slice::from_ref(&producer));
-        let execution = f.start_future(&future);
-        let DriveResult::Complete(Err(error)) = f
-            .runtime
-            .drive(&execution, NonZeroUsize::new(100).unwrap())
-            .unwrap()
-        else {
-            panic!("cached failed Task propagates to the SDK")
-        };
+    assert!(actor.call(business, (&capability,), &cancel).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert!(
+        actor.take_task_event().is_none(),
+        "a returned Err is a successful Task"
+    );
 
-        assert_eq!(error.task_origin().unwrap().task, producer_id);
-        assert_eq!(error.trace().unwrap().async_boundaries.len(), 2);
-        drop((future, execution));
-        // Cancellation before first drive has a spawn origin even without a body stack.
-        let queued = f.invoke("submit", slice::from_ref(&capability));
-        let queued_id = id(&mut f, &queued);
-        f.runtime.cancel_task(&queued).unwrap();
-        f.runtime.drain_cancelled_tasks().unwrap();
-        let cancelled = f
-            .runtime
-            .take_task_report(&scope, queued_id)
-            .unwrap()
-            .unwrap()
-            .outcome
-            .unwrap_err();
-        assert_eq!(cancelled.cancellation, Some(CancellationCause::Explicit));
-        assert!(cancelled.error.trace().unwrap().frames.is_empty());
-        let dependent = f.invoke("observe", &[capability.clone(), queued.clone()]);
-        let dependent_id = id(&mut f, &dependent);
-        assert_eq!(
-            drive(&mut f, &scope, dependent_id),
-            TaskDriveResult::Complete
-        );
-        let cancellation = f
-            .runtime
-            .take_task_report(&scope, dependent_id)
-            .unwrap()
-            .unwrap()
-            .outcome
-            .unwrap_err();
-        assert_eq!(cancellation.source_task, queued_id);
-        assert_eq!(
-            cancellation.error.trace().unwrap().async_boundaries.len(),
-            3,
-            "capturing the waiter's frame must retain the queued target's spawn origin"
-        );
-        assert_eq!(f.starts.load(Ordering::SeqCst), 1);
-        // Retired report slots cannot make a cached failure's causal chain unbounded.
-        let mut tail = producer;
-        let mut bounded = None;
-        for _ in 0..MAX_ASYNC_BOUNDARIES {
-            let next = f.invoke("observe", &[capability.clone(), tail.clone()]);
-            let next_id = id(&mut f, &next);
-            assert_eq!(drive(&mut f, &scope, next_id), TaskDriveResult::Complete);
-            bounded = Some(
-                f.runtime
-                    .take_task_report(&scope, next_id)
-                    .unwrap()
-                    .unwrap()
-                    .outcome
-                    .unwrap_err(),
-            );
-            tail = next;
-        }
-        let bounded = bounded.unwrap();
-        let bounded_trace = bounded.error.trace().unwrap();
-        assert_eq!(bounded_trace.async_boundaries.len(), MAX_ASYNC_BOUNDARIES);
-        assert_eq!(
-            bounded_trace.omitted_async_boundaries,
-            MAX_ASYNC_BOUNDARIES + 1
-        );
-        assert!(bounded_trace.incomplete);
-        assert_eq!(bounded.source_task, producer_id);
-        // Host admission has no script spawn site, but always retains factory identity.
-        let factory = f.invoke("factory", &[]);
-        let hosted = f
-            .runtime
-            .spawn_task(&capability, &factory)
-            .unwrap()
-            .unwrap();
-        let hosted_id = id(&mut f, &hosted);
-        assert_eq!(drive(&mut f, &scope, hosted_id), TaskDriveResult::Complete);
-        let host_report = f
-            .runtime
-            .take_task_report(&scope, hosted_id)
-            .unwrap()
-            .unwrap();
-        assert!(host_report.origin.site.is_none());
-        assert_eq!(
-            host_report.origin.factory.code_fingerprint,
-            f.runtime
-                .select_program(&f.module)
-                .unwrap()
-                .program_fingerprint()
-        );
-        assert_eq!(host_report.outcome.unwrap().as_i32().unwrap(), 7);
-        drop((
-            factory, hosted, tail, left, right, queued, dependent, capability,
-        ));
-        scope.close();
-        f.runtime.drain_cancelled_tasks().unwrap();
-        drop(scope);
-        f.runtime.collect_garbage().unwrap();
-        assert_eq!(
-            f.runtime.gc_stats().root_registrations,
-            baseline.root_registrations,
-            "retained diagnostics own no GC roots"
-        );
-        assert_eq!(
-            f.runtime.gc_stats().objects,
-            baseline.objects,
-            "diagnostic sites own no script objects"
-        );
-        assert_eq!(
-            f.runtime
-                .modules()
-                .retention_counts(f.runtime.select_program(&f.module).unwrap().key())
-                .runtime_values,
-            0,
-            "diagnostics own no executable-version leases"
-        );
+    for _ in 0..258 {
+        let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+        assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+        assert!(complete.complete(4).unwrap());
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     }
+    let Some(TaskEvent::Failed(first)) = actor.take_task_event() else {
+        panic!("an unawaited producer failure must be reported");
+    };
+    let origin = first.origin.as_ref().unwrap();
+    assert!(matches!(
+        origin.callable.generated.as_deref(),
+        Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("crash")
+    ));
+    assert_eq!(origin.image_id, first.site.as_ref().unwrap().image_id());
+    assert_eq!(first.scope, scope.id());
+    for offset in 1..256 {
+        let Some(TaskEvent::Failed(event)) = actor.take_task_event() else {
+            panic!("the bounded queue must deliver retained failures in order");
+        };
+        assert_eq!(event.task, first.task + offset);
+        assert_eq!(event.scope, first.scope);
+    }
+    assert!(matches!(
+        actor.take_task_event(),
+        Some(TaskEvent::Suppressed { count: 2 })
+    ));
+    assert!(actor.take_task_event().is_none());
+
+    let peer = actor.task_scope();
+    let peer_id = peer.id();
+    let handle = peer.handle(&mut actor).unwrap();
+    let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+    assert!(actor.call(submit, (&handle, &input), &cancel).unwrap());
+    drop(peer);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    let Some(TaskEvent::Failed(closed)) = actor.take_task_event() else {
+        panic!("scope drop must report its unfinished Task");
+    };
+    assert_ne!(closed.scope, first.scope);
+    assert_eq!(closed.scope, peer_id);
+    assert_eq!(
+        closed.source_cancellation(),
+        Some(TaskCancellation::ScopeClose)
+    );
+    assert_eq!(closed.error().kind(), RuntimeErrorKind::Cancelled);
+    assert!(
+        closed.error().location().is_none(),
+        "the cancelled body never ran"
+    );
+    assert!(closed.origin.is_some());
+    assert!(closed.site.is_some());
+    assert!(complete.complete(4).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert!(actor.take_task_event().is_none());
+    drop((scope, actor, program));
+
+    assert_eq!(first.error().to_string(), "integer division by zero");
+    assert_eq!(
+        source_expression(first.site.as_ref().unwrap()),
+        "scope.spawn(crash(input))"
+    );
 }

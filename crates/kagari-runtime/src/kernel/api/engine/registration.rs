@@ -30,6 +30,7 @@ use crate::{
             host::HostFn,
             storage::{NativeStorageFault, valid_storage},
         },
+        vm::dto::{derive::DtoDefinition, named::DtoSchema},
     },
 };
 
@@ -72,6 +73,9 @@ pub enum InstallError {
     #[error("declaration {0:?} is not authorized by the Host package")]
     Undeclared(DefinitionId),
 
+    #[error("invalid or duplicate DTO schema {0:?}")]
+    DtoSchema(DefinitionId),
+
     #[error("cannot register Host declaration {declaration:?}: {source}")]
     Host {
         declaration: DefinitionId,
@@ -86,6 +90,22 @@ pub enum InstallError {
 }
 
 impl<'a> HostPackage<'a> {
+    /// Stage Rust's complete derived schema graph as ordinary writable script
+    /// declarations. Linking checks it against the independently compiled owner.
+    pub fn bind_derived_dto<S: DtoSchema, T: DtoDefinition>(&mut self) -> Result<(), InstallError> {
+        self.native.dtos.bind_derived::<S, T>(&S::declaration())
+    }
+
+    /// Authorize an exact owned DTO schema independently of an artifact being linked.
+    pub fn bind_dto<S: DtoSchema>(&mut self, schema: TypeDeclaration) -> Result<(), InstallError> {
+        let id = S::declaration();
+        if self.native.dtos.bind::<S>(&id, schema) {
+            Ok(())
+        } else {
+            Err(InstallError::DtoSchema(id))
+        }
+    }
+
     /// Validate local provider records before configuration, and publish no
     /// engine unless every authorized registration slot is bound. `R` can
     /// return installed schema handles for later typed Rust entry.
@@ -281,10 +301,8 @@ impl<'a> HostPackage<'a> {
             .map_err(|source| native_error(id, source))
     }
 
-    pub(in crate::kernel) fn bind_host_native<N: HostFn>(
-        &mut self,
-        id: &DefinitionId,
-    ) -> Result<(), InstallError> {
+    /// Bind a Native callback with the exact validated Host passing policy.
+    pub fn bind_host_native<N: HostFn>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
         let authorized = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
         self.native
             .bind_host::<N>((*authorized).clone(), self.host.as_ref())

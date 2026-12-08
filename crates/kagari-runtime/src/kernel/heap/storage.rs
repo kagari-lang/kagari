@@ -12,7 +12,7 @@ use crate::kernel::{
     host::HostHandle,
 };
 
-use super::{GcError, GcSlot, repeat::RepeatValue};
+use super::{GcError, GcSlot, InterfaceReceiver, repeat::RepeatValue};
 
 pub(in crate::kernel) mod native;
 
@@ -24,6 +24,7 @@ const GC_LARGE: u8 = 1 << 2;
 const GC_IMMORTAL: u8 = 1 << 3;
 // Semantic flag, independent of collector state and physical tail kind.
 const TUPLE_VALUE: u8 = 1 << 4;
+const INTERFACE_SCALAR: u16 = 1;
 
 /// Owns exactly one allocator block and its deallocation layout.
 #[derive(Debug)]
@@ -100,7 +101,8 @@ impl ObjHeader {
             | ObjKind::Native
             | ObjKind::RetiredNative => (0, 0),
             ObjKind::Refs => (SINGLE_REFS, self.aux as usize),
-            ObjKind::Interface => (SINGLE_REFS, 1),
+            ObjKind::Interface if self.layout_tag != INTERFACE_SCALAR => (SINGLE_REFS, 1),
+            ObjKind::Interface => (0, 0),
             ObjKind::WithTailHeader | ObjKind::Future => (MIXED_REFS, self.aux as usize),
         }
     }
@@ -142,6 +144,11 @@ const _: () = assert!(HEADER_SIZE == 8);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(transparent)]
 pub(super) struct GcPtr(NonNull<ObjHeader>);
+
+// SAFETY: a pointer carries neither a borrow nor shared access to mutable
+// storage. Dereference requires a live allocation from the exclusive actor
+// heap (whose Native payloads are Send) or a leased immutable literal.
+unsafe impl Send for GcPtr {}
 
 impl GcPtr {
     /// Initialize the complete matching layout in exclusive, uninitialized storage.
@@ -270,23 +277,34 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color &= !GC_MARKED };
     }
 
-    /// Change a fresh, unpublished one-ref allocation into an immutable box.
+    /// Seal a fresh one-field allocation without changing its tail layout.
     pub(super) unsafe fn seal_interface(self, application: u32) {
         // SAFETY: caller owns the freshly allocated, unpublished object.
         let header = unsafe { &mut *self.0.as_ptr() };
-        debug_assert!(matches!(header.kind, ObjKind::Refs) && header.aux == 1);
+        debug_assert!(matches!(header.kind, ObjKind::Refs | ObjKind::Scalar) && header.aux == 1);
+        if matches!(header.kind, ObjKind::Scalar) {
+            header.layout_tag = INTERFACE_SCALAR;
+        }
         header.kind = ObjKind::Interface;
         header.aux = application;
     }
 
-    pub(super) unsafe fn interface(self) -> Option<(u32, GcSlot)> {
+    pub(super) unsafe fn interface(self) -> Option<(u32, InterfaceReceiver)> {
         // SAFETY: caller keeps the initialized object live and readable.
         let header = unsafe { &*self.0.as_ptr() };
         if !matches!(header.kind, ObjKind::Interface) {
             return None;
         }
-        // SAFETY: only a sealed one-ref allocation has this kind.
-        Some((header.aux, unsafe { self.at::<GcSlot>(SINGLE_REFS).read() }))
+        // SAFETY: sealing records the exact original one-field tail. GC uses
+        // the same immutable tag and never visits a scalar tail as an edge.
+        let receiver = unsafe {
+            if header.layout_tag == INTERFACE_SCALAR {
+                InterfaceReceiver::Scalar(self.at::<u64>(SINGLE_SCALARS).read())
+            } else {
+                InterfaceReceiver::Ref(self.at::<GcSlot>(SINGLE_REFS).read())
+            }
+        };
+        Some((header.aux, receiver))
     }
 
     pub(super) unsafe fn is_future(self) -> bool {

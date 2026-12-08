@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from benchmark_lua import process_fixture_hashes, summarize, workload_digest
+from benchmark_lua import cutover_evidence, process_fixture_hashes, summarize, workload_digest
 from benchmark_results import ORIGINAL, EvidenceError, compare, expected_rows, validate_baseline, validate_report
 
 
@@ -47,6 +47,43 @@ def fixture(before=None, after=None):
 
 
 class BenchmarkResultsTests(unittest.TestCase):
+    def test_runtime_cutover_requires_frozen_harness_and_identical_workload_inputs(self):
+        lock = b'[[package]]\nname = "fixture"\nversion = "1.0.0"\nsource = "registry"\n'
+        changed_lock = lock + b'[[package]]\nname = "workspace"\nversion = "0.1.0"\n'
+
+        def frozen(path):
+            return lock if path == Path("Cargo.lock") else str(path).encode()
+
+        def candidate(path):
+            if path == Path("Cargo.lock"):
+                return changed_lock
+            return frozen(path) + (b"Compact adapter" if path.name == "main.rs" else b"")
+
+        revision = "a" * 40
+        baseline = dict(metadata(), revision=revision, git_status="", lock_sha256=hashlib.sha256(lock).hexdigest(),
+                        workload_sha256=workload_digest("original", read=frozen))
+        current = dict(metadata(), lock_sha256=hashlib.sha256(changed_lock).hexdigest(),
+                       workload_sha256=workload_digest("original", read=candidate))
+
+        def git_show(args, cwd):
+            self.assertEqual(args[:2], ["git", "show"])
+            before, path = args[2].split(":", 1)
+            self.assertEqual(before, revision)
+            return frozen(Path(path))
+
+        with patch("benchmark_lua.subprocess.check_output", side_effect=git_show), \
+                patch("benchmark_lua.read_input", side_effect=candidate) as read:
+            evidence = cutover_evidence(current, baseline)
+            self.assertNotEqual(evidence["baseline_workload_sha256"], evidence["candidate_workload_sha256"])
+            with self.assertRaisesRegex(EvidenceError, "frozen harness or lockfile"):
+                cutover_evidence(current, dict(baseline, workload_sha256="f" * 64))
+            read.side_effect = lambda path: candidate(path) + (b"new input" if path.name == "calls.kgr" else b"")
+            with self.assertRaisesRegex(EvidenceError, "changed measured workload input"):
+                cutover_evidence(current, baseline)
+            read.side_effect = lambda path: candidate(path).replace(b'1.0.0', b'1.0.1')
+            with self.assertRaisesRegex(EvidenceError, "changed external package identities"):
+                cutover_evidence(current, baseline)
+
     def test_workload_identity_tracks_inputs_without_tracking_runtime_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -7,6 +7,8 @@ mod storage_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::native::{installation::PreparedInstallation, module::NativeModule};
 use crate::{
     host::{HostRegistry, fields::HostFieldBinding},
     native::{
@@ -17,8 +19,7 @@ use crate::{
             DeclarationCatalog,
             source::{CheckedSource, check_cancel, check_record_limits, conflict},
         },
-        installation::{NativeInstallation, PreparedInstallation},
-        module::NativeModule,
+        installation::NativeInstallation,
         registry::{BindingRegistration, NativeRegistry},
         storage::NativeStorage,
         types::CheckedTypeRef,
@@ -98,6 +99,8 @@ impl NativeInstallation {
     /// `modules` supplies independently prepared structured Native providers; the
     /// source projection must not claim their definitions. Source provenance and
     /// selection of the provider closure are the caller's responsibility.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn prepare_checked_source(
         modules: &[NativeModule],
         catalog: DeclarationCatalog,
@@ -224,7 +227,10 @@ impl NativeInstallation {
             registry.install(Arc::new(registration))?;
         }
         check_cancel(cancel)?;
+        #[cfg(not(any(test, feature = "legacy-test-support")))]
+        let _ = host_types;
         Ok(Self {
+            #[cfg(any(test, feature = "legacy-test-support"))]
             prepared: Arc::new(PreparedInstallation {
                 registry,
                 host_types,

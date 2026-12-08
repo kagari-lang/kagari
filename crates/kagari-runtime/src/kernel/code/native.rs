@@ -10,7 +10,10 @@ use std::{
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId,
+        references::DefinitionReferenceError,
+    },
 };
 use kagari_bytecode::{
     compact::{
@@ -51,7 +54,7 @@ use crate::kernel::{
 };
 
 use super::{
-    BodyIndex, ClosureTarget, LinkError, SlotPlan,
+    BodyIndex, ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, SlotPlan,
     aggregate::AggregateContracts,
     interfaces::InterfaceLink,
     poll,
@@ -61,12 +64,25 @@ use super::{
 #[derive(Debug, Default)]
 pub(super) struct NativeSlots {
     by_witness: HashMap<NativeWitness, u32>,
+    retained_members: HashSet<u32>,
     len: usize,
 }
 
 impl NativeSlots {
     pub(super) fn witnesses(&self) -> impl Iterator<Item = &NativeWitness> {
         self.by_witness.keys()
+    }
+
+    pub(in crate::kernel::code) fn retained_member(
+        &self,
+        importer: &ModuleIdentity,
+        instance: &ConcreteFunctionIdentity,
+    ) -> Option<u32> {
+        let mut matches = self.by_witness.iter().filter_map(|(witness, &slot)| {
+            (witness.importer == *importer && witness.import.instance == *instance).then_some(slot)
+        });
+        let slot = matches.next()?;
+        (matches.next().is_none() && self.retained_members.contains(&slot)).then_some(slot)
     }
 }
 
@@ -92,6 +108,18 @@ impl NativeDispatch {
     }
 }
 
+impl ProgramImage {
+    pub(in crate::kernel) fn check_native_member(
+        &self,
+        entry: NativeMemberEntry,
+    ) -> Option<&PreparedNativeCall> {
+        if entry.lineage != self.code.lineage_id() {
+            return None;
+        }
+        self.natives.calls.get(entry.slot as usize)?.as_ref()
+    }
+}
+
 pub(super) struct AdmittedNatives {
     pub(super) imports: Vec<Box<[NativeAdmission]>>,
     pub(super) slots: NativeSlots,
@@ -103,7 +131,7 @@ impl AdmittedNatives {
     /// ones contribute coverage, and every executable site must resolve before
     /// a body is relocated (whether reachable or not).
     pub(super) fn require_calls(
-        &self,
+        &mut self,
         program: &CompactProgram,
         owners: &[ModuleRef],
         decoded: &[Vec<DecodedInstruction>],
@@ -113,17 +141,27 @@ impl AdmittedNatives {
             let owner = owner.index();
             for op in instructions.iter() {
                 poll(cancel)?;
-                if let Operands::CallNative { import, .. } = op.operands
-                    && let NativeAdmission::Unavailable(source) =
-                        self.imports[owner][import as usize]
-                {
-                    return Err(LinkError::NativeImport {
-                        declaration: program.modules[owner].native_imports[import as usize]
-                            .instance
-                            .declaration
-                            .clone(),
-                        source,
-                    });
+                let Operands::CallNative { import, .. } = op.operands else {
+                    continue;
+                };
+                let id = &program.modules[owner].native_imports[import as usize]
+                    .instance
+                    .declaration;
+                match self.imports[owner][import as usize] {
+                    NativeAdmission::Unavailable(source) => {
+                        return Err(LinkError::NativeImport {
+                            declaration: id.clone(),
+                            source,
+                        });
+                    }
+                    NativeAdmission::Ordinary(slot)
+                        if id.kind() == Some(DefinitionKind::Method) =>
+                    {
+                        // The independently verified body summary retains this exact
+                        // importer-owned witness even if a successor removes the site.
+                        self.slots.retained_members.insert(slot);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -161,6 +199,9 @@ impl AdmittedNatives {
         let mut slots = NativeSlots::default();
         if let Some(previous) = previous {
             slots.len = previous.len;
+            slots
+                .retained_members
+                .clone_from(&previous.retained_members);
             for (witness, &slot) in &previous.by_witness {
                 poll(cancel)?;
                 if inherited
@@ -482,7 +523,9 @@ impl<'a> NativeTargets<'a> {
                 ResultEncoding::ScalarResult(variants) => {
                     self.aggregates
                         .check_scalar_result(provider_result, variants)?;
-                    PreparedRefResult::ScalarResult
+                    PreparedRefResult::ScalarResult {
+                        error_variants: variants.len(),
+                    }
                 }
             };
             Ok(PreparedNativeResult::Ref { encoding, vtable })

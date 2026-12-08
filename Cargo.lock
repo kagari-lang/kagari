@@ -575,6 +575,7 @@ dependencies = [
  "kagari-codegen",
  "kagari-codegen-cranelift",
  "kagari-compiler",
+ "kagari-core-image",
  "kagari-core-source",
  "kagari-derive",
  "kagari-exec",
@@ -822,9 +823,11 @@ dependencies = [
  "kagari-base",
  "kagari-bytecode",
  "kagari-codegen-cranelift",
- "kagari-gc",
+ "kagari-exec",
  "kagari-runtime",
  "kagari-source",
+ "kagari-stdlib",
+ "kagari-types",
  "mlua",
 ]
 
@@ -929,6 +932,7 @@ dependencies = [
  "kagari-base",
  "kagari-bytecode",
  "kagari-compiler",
+ "kagari-core-image",
  "kagari-core-source",
  "kagari-derive",
  "kagari-exec",

@@ -1,103 +1,43 @@
-//! Independent execution sessions and cooperative cancellation.
+//! Independent actors, typed entry selection, and cooperative cancellation.
 
-use kagari::{
-    BytecodeArtifact,
-    context::ExecutionContext,
-    engine::{KagariEngine, source::ArtifactOptions},
-    program::Program,
-    runtime::LoadOptions,
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, export},
 };
-use kagari_runtime::module::entry::ProgramEntry;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::artifact::CompactArtifact;
 use kagari_source::source::SourceFile;
 
 fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new("scoped.kgr", "fn main() -> i32 { 42 }"))
         .unwrap();
-    let engine = builder.build().unwrap();
-    let program = engine
-        .compile_to_program(
-            SourceFile::new("scoped.kgr", "fn main() -> i32 { 42 }"),
-            Default::default(),
-        )
-        .unwrap();
-    let mut runtime = engine.runtime(ExecutionContext::default());
-    let loaded = runtime
-        .load_program(&program, LoadOptions::default())
-        .unwrap();
-    assert!(
-        runtime
-            .execute(&loaded, "missing", &[], &ExecutionContext::default())
-            .is_err()
-    );
+    let artifact = export(&checked, Default::default()).unwrap();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    drop((session, checked, artifact));
 
-    println!("missing entry was rejected before any initializer instruction");
-    let context = ExecutionContext::default();
+    let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let engine = core_engine(&cancel).unwrap();
+    let program = engine.link(verified, &cancel).unwrap().into_shared();
+    assert!(program.bind::<(), i32>("missing").is_err());
 
-    for _ in 0..2 {
-        let report = runtime
-            .execute(&loaded, ProgramEntry::Main, &[], &context)
-            .unwrap();
-        assert_eq!(report.return_value.as_i32(), Some(42));
-    }
+    let mut left = program.runtime(Default::default());
+    let mut right = program.runtime(Default::default());
+    assert_eq!(left.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(right.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
 
-    // A host can keep a clone of this token to request cancellation.
-    context.cancellation.cancel();
-    assert_eq!(
-        runtime
-            .execute(&loaded, ProgramEntry::Main, &[], &context)
-            .unwrap_err()
-            .code(),
-        "KG_RUNTIME_CANCELLED"
-    );
-    let fresh = ExecutionContext::default();
-    assert_eq!(
-        runtime
-            .execute(&loaded, ProgramEntry::Main, &[], &fresh)
-            .unwrap()
-            .return_value
-            .as_i32(),
-        Some(42)
-    );
-    println!(
-        "two independent execution sessions completed; cancellation left the runtime reusable"
-    );
-    // A crafted product with two equally named entry functions must not pick one.
-    let relabeled = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "relabeled.kgr",
-                "fn main() -> i32 { 42 } fn alternative() -> i32 { 43 }",
-            ),
-            ArtifactOptions::default(),
-        )
-        .unwrap();
-    let mut program = relabeled.program;
-    let root = program.root.index();
-    let alternative = program.modules[root]
-        .functions
-        .iter()
-        .position(|function| function.name == "alternative")
-        .unwrap();
-    program.modules[root].functions[alternative].name = "main".into();
-    program.modules[root].function_table[alternative].name = "main".into();
-    let relabeled =
-        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
-    let program =
-        Program::from_artifact(relabeled, &Default::default(), &Default::default()).unwrap();
-    let loaded = runtime
-        .load_program(&program, LoadOptions::default())
-        .unwrap();
-
-    // Execution uses the verified entry capability, not these display labels.
-    assert_eq!(
-        runtime
-            .execute(&loaded, ProgramEntry::Main, &[], &fresh)
-            .unwrap()
-            .return_value
-            .as_i32(),
-        Some(42)
-    );
-    println!("display labels leave the verified entry selection unchanged");
+    // The host can keep a clone of this token to request cancellation.
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    let Err(error) = left.run_entry(&cancelled) else {
+        panic!("the actor accepted a cancelled execution");
+    };
+    assert_eq!(error.code(), "KG_RUNTIME_CANCELLED");
+    assert_eq!(left.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    println!("Both actors ran the stripped artifact. The cancelled actor ran again.");
 }

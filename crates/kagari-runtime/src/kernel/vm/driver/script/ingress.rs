@@ -15,7 +15,7 @@ use crate::kernel::{
     },
 };
 
-use super::TaskRuntime;
+use super::{ScriptAdmission, TaskRuntime};
 
 #[test]
 fn failed_result_preparation_does_not_claim_or_enqueue() {
@@ -33,10 +33,13 @@ fn failed_result_preparation_does_not_claim_or_enqueue() {
     for cancel_before_commit in [false, true] {
         let result = runtime.admit_script(
             &mut heap,
-            &scope,
             future.clone(),
-            &output,
-            &cancel,
+            ScriptAdmission {
+                scope: &scope,
+                output: &output,
+                cancel: &cancel,
+                site: None,
+            },
             |_, _| {
                 if cancel_before_commit {
                     cancel.cancel();
@@ -59,10 +62,13 @@ fn failed_result_preparation_does_not_claim_or_enqueue() {
     assert!(matches!(
         runtime.admit_script::<()>(
             &mut heap,
-            &scope,
             future,
-            &output,
-            &CancellationToken::default(),
+            ScriptAdmission {
+                scope: &scope,
+                output: &output,
+                cancel: &CancellationToken::default(),
+                site: None
+            },
             |_, _| { panic!("a closed dispatcher must not prepare a result") }
         ),
         Ok(Err(SpawnError::DispatchUnavailable))
@@ -84,10 +90,13 @@ impl Vm {
         runtime
             .admit_script(
                 &mut self.heap,
-                &scope.capability(),
                 future,
-                output,
-                &CancellationToken::default(),
+                ScriptAdmission {
+                    scope: &scope.capability(),
+                    output,
+                    cancel: &CancellationToken::default(),
+                    site: None,
+                },
                 |heap, task| {
                     // SAFETY: the prepared task remains live in this heap.
                     Ok(TypedRoot {

@@ -238,8 +238,9 @@ pub(crate) fn lower_protocol<'a>(
         | Protocol::From => {
             lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
         }
-        Protocol::PartialOrd => lowerer.emit_intrinsic(RuntimePrimitive::ValuePartialCmp, &args),
-        Protocol::Ord => lowerer.emit_intrinsic(RuntimePrimitive::ValueCmp, &args),
+        Protocol::PartialOrd | Protocol::Ord => {
+            lowerer.lower_builtin_order(&args, protocol == Protocol::PartialOrd)?
+        }
         Protocol::Debug | Protocol::Display => lowerer.emit_intrinsic(
             if protocol == Protocol::Debug {
                 RuntimePrimitive::ValueDebug

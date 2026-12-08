@@ -1,28 +1,30 @@
 //! Emit SDK feature fixtures, or compile `<source.kgr> <output.kbc>` with `stdlib`.
-//! With `--no-providers`, the `source` feature alone is sufficient.
-use kagari::engine::KagariEngine;
+//! The `source` feature alone supports `--fixture`, `--core-only`,
+//! `--native-async` and `--native-enums`.
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
-// Share fixture emission and the real callbacks with the integration target.
-#[cfg(feature = "stdlib")]
+#[path = "../tests/support/async_fixture.rs"]
+mod async_fixture;
+
+#[path = "../tests/support/native_enum_fixture.rs"]
+mod native_enum_fixture;
+
+// Share fixture emission and the independently authorized contracts.
 #[path = "../tests/artifact_features/fixture_source.rs"]
 mod fixture_source;
-#[cfg(feature = "stdlib")]
-#[path = "../tests/support/native_enums.rs"]
-mod native_enums;
-#[cfg(feature = "stdlib")]
-#[path = "../tests/support/native_provider.rs"]
-mod provider;
-#[cfg(feature = "stdlib")]
 #[path = "../tests/support/try_carrier.rs"]
 mod try_carrier;
 
 enum Providers {
-    None,
+    Core,
+    NativeAsync,
+    NativeEnums,
     Authored,
     Fixture,
 }
@@ -52,46 +54,40 @@ fn main() {
         [flag, source, output] if flag == "--fixture" => {
             emit(source.into(), output.into(), Providers::Fixture)
         }
-        [flag, source, output] if flag == "--no-providers" => {
-            emit(source.into(), output.into(), Providers::None)
+        [flag, source, output] if flag == "--core-only" => {
+            emit(source.into(), output.into(), Providers::Core)
+        }
+        [flag, source, output] if flag == "--native-async" => {
+            emit(source.into(), output.into(), Providers::NativeAsync)
+        }
+        [flag, source, output] if flag == "--native-enums" => {
+            emit(source.into(), output.into(), Providers::NativeEnums)
         }
         _ => panic!(
-            "usage: regenerate_feature_artifact [[--fixture | --no-providers] <source.kgr> <output.kbc>]"
+            "usage: regenerate_feature_artifact [[--fixture | --core-only | --native-async | --native-enums] <source.kgr> <output.kbc>]"
         ),
     }
 }
 
 fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
     let text = fs::read_to_string(&source_path).expect("read artifact source");
-    let artifact = match providers {
-        Providers::Fixture => {
+    let cancel = CancellationToken::default();
+    let bytes = match providers {
+        Providers::Fixture => fixture_source::emit(&text, &cancel),
+        Providers::Core => {
+            let session = SourceSession::core(None, &cancel).unwrap();
+            source_bytes(&session, &source_path, text, &cancel)
+        }
+        Providers::NativeAsync => async_fixture::emit(&text, &cancel),
+        Providers::NativeEnums => native_enum_fixture::emit(&text, &cancel),
+        Providers::Authored => {
             #[cfg(feature = "stdlib")]
             {
-                fixture_source::emit(&text)
+                let session = SourceSession::standard(None, &cancel).unwrap();
+                source_bytes(&session, &source_path, text, &cancel)
             }
             #[cfg(not(feature = "stdlib"))]
-            panic!("enable the stdlib feature to compile the mixed feature fixture");
-        }
-        Providers::None | Providers::Authored => {
-            let builder = KagariEngine::builder().unwrap();
-            #[cfg(feature = "stdlib")]
-            let mut builder = builder;
-            if matches!(providers, Providers::Authored) {
-                #[cfg(feature = "stdlib")]
-                builder
-                    .install_standard_library(None, &Default::default())
-                    .expect("install the authored standard library");
-                #[cfg(not(feature = "stdlib"))]
-                panic!("enable the stdlib feature to compile with standard providers");
-            }
-            builder
-                .build()
-                .unwrap()
-                .compile_to_artifact(
-                    SourceFile::new(source_path.to_string_lossy(), text),
-                    Default::default(),
-                )
-                .unwrap()
+            panic!("enable the stdlib feature to compile with standard providers");
         }
     };
     if let Some(parent) = output
@@ -100,5 +96,22 @@ fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
     {
         fs::create_dir_all(parent).unwrap();
     }
-    fs::write(output, artifact.to_bytes().unwrap()).unwrap();
+    fs::write(output, bytes).unwrap();
+}
+
+fn source_bytes(
+    session: &SourceSession,
+    path: &Path,
+    text: String,
+    cancel: &CancellationToken,
+) -> Vec<u8> {
+    let source = SourceFile::new(path.to_string_lossy(), text);
+    let checked = session
+        .analyze_source(source, cancel)
+        .and_then(|analysis| analysis.check(cancel))
+        .unwrap();
+    export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap()
 }

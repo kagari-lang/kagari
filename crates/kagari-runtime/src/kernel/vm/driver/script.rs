@@ -18,11 +18,16 @@ use crate::kernel::{
         scope::{ScopeCapability, SpawnError, scope_type},
         script::{ScriptTask, TaskResult},
     },
-    vm::{Execution, Fault, TypedRoot, Value, Vm, valid_scalar},
+    vm::{
+        Execution, Fault, FaultOrigin, Location, TypedRoot, Value, Vm,
+        async_failure::TaskCancellation, valid_scalar,
+    },
 };
 
 use super::{
-    MAX_ACTIVE_TASKS, Phase, ScopeMembership, Task, TaskOutcome, TaskOwner, TaskRuntime, TaskScope,
+    MAX_ACTIVE_TASKS, Phase, ScopeMembership, Task, TaskOrigin, TaskOutcome, TaskOwner,
+    TaskRuntime, TaskScope,
+    events::{TaskEvents, TaskFailureEvent},
     input::FutureInput,
     join::{Parent, owned::ColdPair},
 };
@@ -39,7 +44,7 @@ impl Wake for ScopeWake {
 
     fn wake_by_ref(self: &Arc<Self>) {
         if let Some(state) = self.state.upgrade() {
-            state.cancel.cancel();
+            state.request_cancel(TaskCancellation::ScopeClose);
         }
         if let Some(ticket) = self.ticket.upgrade() {
             ticket.wake();
@@ -94,13 +99,17 @@ impl Execution<'_> {
             // SAFETY: validation authenticated the live Future in this heap.
             self.check_parkable(unsafe { self.heap.refs(slot) }?, false)?;
         }
+        let site = self.location(FaultOrigin::Instruction);
         let runtime = self.tasks.as_deref_mut().expect("validated scope runtime");
         runtime.admit_script(
             self.heap,
-            &scope,
             future,
-            output,
-            self.cancel,
+            ScriptAdmission {
+                scope: &scope,
+                output,
+                cancel: self.cancel,
+                site,
+            },
             |heap, task| {
                 // SAFETY: `admit_script` roots the fresh Task before preparing Ok.
                 let result = unsafe { heap.alloc(0, &[task], &[]) }?;
@@ -114,7 +123,7 @@ impl Execution<'_> {
         let state = self.heap.script_task(task).ok_or(Fault::InvalidEntry)?;
         if !state.is_terminal() {
             let runtime = self.tasks.as_deref().ok_or(Fault::InvalidEntry)?;
-            state.cancel.cancel();
+            state.request_cancel(TaskCancellation::Explicit);
             if let Some(producer) = runtime.tasks.get(&state.id) {
                 producer.ticket.wake_by_ref();
             }
@@ -127,6 +136,8 @@ impl Execution<'_> {
 
 pub(super) struct ScriptOwner {
     pub(super) scope: ScopeMembership,
+    scope_id: u64,
+    origin: Option<TaskOrigin>,
     state: Arc<ScriptTask>,
     root: Root,
 }
@@ -136,14 +147,33 @@ impl ScriptOwner {
         &self.state.cancel
     }
 
-    pub(super) fn finish(&self, heap: &mut GcHeap, outcome: TaskOutcome) {
+    pub(super) fn finish(
+        &mut self,
+        heap: &mut GcHeap,
+        outcome: TaskOutcome,
+        events: &mut TaskEvents,
+    ) {
         let result = outcome.and_then(|value| {
             // Scope cancellation before the terminal commit wins over success.
             self.scope.closed.check().map_err(|_| Fault::Cancelled)?;
             self.cancel_token().check().map_err(|_| Fault::Cancelled)?;
             Ok(self.store(heap, value)?)
         });
-        self.state.publish(result);
+        let fallback = self
+            .scope
+            .closed
+            .check()
+            .is_err()
+            .then_some(TaskCancellation::ScopeClose);
+        if let Some(failure) = self.state.publish(result, fallback) {
+            events.push(TaskFailureEvent {
+                task: self.state.id,
+                scope: self.scope_id,
+                origin: self.origin.take(),
+                site: self.state.spawn_site.clone(),
+                failure,
+            });
+        }
     }
 
     fn store(&self, heap: &mut GcHeap, value: Value) -> Result<TaskResult, Fault> {
@@ -174,23 +204,36 @@ impl Drop for ScriptOwner {
     }
 }
 
+struct ScriptAdmission<'a> {
+    scope: &'a ScopeCapability,
+    output: &'a Ty,
+    cancel: &'a CancellationToken,
+    site: Option<Location>,
+}
+
 impl TaskRuntime {
     fn admit_script<R>(
         &mut self,
         heap: &mut GcHeap,
-        scope: &ScopeCapability,
         future: FutureInput,
-        output: &Ty,
-        cancel: &CancellationToken,
+        admission: ScriptAdmission<'_>,
         prepare_result: impl FnOnce(&mut GcHeap, GcSlot) -> Result<R, Fault>,
     ) -> Result<Result<R, SpawnError>, Fault> {
+        let ScriptAdmission {
+            scope,
+            output,
+            cancel,
+            site,
+        } = admission;
         if self.ready.is_closed() {
             return Ok(Err(SpawnError::DispatchUnavailable));
         }
         if self.ready.active_count() >= MAX_ACTIVE_TASKS {
             return Ok(Err(SpawnError::CapacityExceeded));
         }
-        let state = Arc::new(ScriptTask::new(self.next_id, output.clone()));
+        let origin = future.origin(heap);
+        let scope_id = scope.id;
+        let state = Arc::new(ScriptTask::new(self.next_id, output.clone(), site));
         let slot = heap.alloc_script_task(state.clone())?;
         // SAFETY: both slots are live in this heap; the Future remains cold.
         let (root, future_root) = unsafe { (heap.root(slot)?, heap.root(future.slot())?) };
@@ -254,7 +297,13 @@ impl TaskRuntime {
             id,
             Task {
                 phase: Some(phase),
-                owner: TaskOwner::Script(ScriptOwner { state, root, scope }),
+                owner: TaskOwner::Script(ScriptOwner {
+                    scope,
+                    scope_id,
+                    origin,
+                    state,
+                    root,
+                }),
                 ticket,
             },
         );

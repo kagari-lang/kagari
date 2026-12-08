@@ -1,13 +1,10 @@
-use super::{checked, insert};
-use crate::tests::common::{compilation, source_free_bytecode};
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_with_demands},
-        work_metrics,
-    },
+use super::{checked, insert, stripped};
+use crate::source::{
+    lower::{MirLoweringError, instances::MirLoweringOptions},
+    program::{SourceProgramError, lower_program_with_demands},
+    work_metrics,
 };
+use crate::tests::common::compilation;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     exec_types::named::{
@@ -103,7 +100,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
             .iter()
             .any(|target| target.body == kept.instance)
     );
-    let bytecode = source_free_bytecode(&candidate, &Default::default());
+    let bytecode = stripped(&candidate, &Default::default());
     assert!(
         bytecode
             .program()
@@ -215,7 +212,7 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
             .map(|token| token.text.as_str())
             .eq(["(", "(", "1", "+", "2", ")", ")"])
     }));
-    let bytecode = lower_program_to_bytecode(&program, &Default::default()).unwrap();
+    let bytecode = stripped(&program, &Default::default());
     let projected = bytecode
         .program()
         .update_evidence

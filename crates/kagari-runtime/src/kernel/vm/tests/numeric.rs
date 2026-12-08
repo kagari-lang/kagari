@@ -68,6 +68,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         let cases: [(&str, &[u64], u64); _] = [
             ("divide", &[(-43i32) as u64, 2], (-21i32) as u64),
             ("remainder", &[u64::MAX, 2], 1),
+            ("remainder_imm", &[(-65524_i32) as u64], (-3_i32) as u64),
             ("narrow_add", &[(-2i8) as u64, 3], 1),
             ("narrow_negate", &[(-127i8) as u64], 127),
             ("negate", &[(-511i64) as u64], 511),
@@ -102,6 +103,11 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             );
         }
 
+        let remainder_imm = if level == OptLevel::Release {
+            Opcode::RemI32Imm
+        } else {
+            Opcode::NumericBinary
+        };
         let failures: [(&str, &[u64], ScalarError, &str, Opcode); _] = [
             (
                 "divide",
@@ -109,6 +115,20 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 ArithmeticError::DivisionByZero.into(),
                 "value / rhs",
                 Opcode::NumericBinary,
+            ),
+            (
+                "remainder_imm_zero",
+                &[1],
+                ArithmeticError::RemainderByZero.into(),
+                "value % 0",
+                remainder_imm,
+            ),
+            (
+                "remainder_imm_overflow",
+                &[i32::MIN as u64],
+                ArithmeticError::Overflow.into(),
+                "value % -1",
+                remainder_imm,
             ),
             (
                 "divide",

@@ -1,5 +1,13 @@
 use example::results::singleton;
 
-fn main() -> i32 {
-    singleton([42]).value()[0u64]
+pub fn run() -> i32 {
+    val boxed = singleton([20]);
+    var rounds = 0;
+    while rounds != 64 {
+        rounds += singleton([1]).value()[0u64];
+    }
+    val original = boxed.value();
+    val alias = singleton(original).value();
+    alias[0u64] = 42;
+    original[0u64]
 }

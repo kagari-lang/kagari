@@ -7,5 +7,3 @@ impl Reader<i32> for Counter {
 
     native fn read(self, amount: i32) -> i32;
 }
-
-pub native fn make() -> Counter;

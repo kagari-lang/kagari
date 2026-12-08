@@ -54,17 +54,16 @@ pub enum SpawnError {
 }
 
 impl TaskScope {
-    /// Admit a zero-argument factory returning Future<T>. The factory runs once on the first
-    /// host drive, after admission. Closures and checked Fn implementations use ordinary
-    /// callable coercion. Admission failures return SpawnError; execution failures terminate the Task.
+    /// Admit a cold Future<T> into this scope. Its body runs when the host drives the task.
+    /// Admission failures return SpawnError; execution failures terminate the Task.
     ///
     /// # Examples
     ///
     /// ```kgr
     /// async fn answer() -> i32 { 42 }
-    /// fn submit(scope: TaskScope) -> Result<Task<i32>, SpawnError> { scope.spawn(|| answer()) }
+    /// fn submit(scope: TaskScope) -> Result<Task<i32>, SpawnError> { scope.spawn(answer()) }
     /// ```
-    pub native fn spawn<T>(self, arg1: fn() -> Future<T>) -> Result<Task<T>, SpawnError>;
+    pub native fn spawn<T>(self, future: Future<T>) -> Result<Task<T>, SpawnError>;
 }
 
 impl<T> Task<T> {

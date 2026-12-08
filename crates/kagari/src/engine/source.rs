@@ -1,36 +1,45 @@
 //! Optional source analysis, direct executable preparation and artifact export.
 
 pub mod analysis;
-#[doc(hidden)]
-pub mod compact;
 pub(crate) mod compilation;
+mod exports;
 pub(crate) mod inputs;
 
+#[cfg(feature = "stdlib")]
+pub use exports::standard;
+pub use exports::{ArtifactOptions, SourceUpdateError, export, prepare};
+
 use crate::{
-    BytecodeArtifact, CompileResult,
+    CompileResult,
     engine::{
-        KagariEngine,
         packages::PackageBuildInput,
-        source::{analysis::SourceAnalysis, compilation::Compilation, inputs::CheckedInputs},
+        source::{analysis::SourceAnalysis, inputs::CheckedInputs},
         source_providers::{ProviderSelection, SourceProviders},
     },
     error::{CompilationPhase, EmbeddingError},
-    program::{Compilation as PreparedCompilation, Program},
 };
 
+#[cfg(test)]
+use crate::{
+    BytecodeArtifact,
+    engine::{KagariEngine, source::compilation::Compilation},
+    program::{Compilation as PreparedCompilation, Program},
+};
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KAGARI_COMPILER_FINGERPRINT};
-use kagari_compiler::source::{
-    admission::{AdmissionError, CheckedCompilation},
-    lower::instances::MirLoweringOptions,
-};
+#[cfg(test)]
+use kagari_bytecode::artifact::ArtifactBuildOptions;
+use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
+use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+#[cfg(test)]
+use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_core_source::{
     LIBRARY as FOUNDATION, add_foundation, foundation_fingerprint, packaged_modules,
 };
+#[cfg(test)]
 use kagari_mir::passes::PassOptions;
 use kagari_package::snapshot::ProgramInputs;
 use kagari_sema::{
@@ -116,7 +125,10 @@ impl CheckedModule {
     ) -> CompileResult<CheckedCompilation<'_>> {
         let admitted = match &self.inputs.source_providers {
             Some(selection) => selection.providers.admit(&self.program, cancel),
+            #[cfg(test)]
             None => CheckedCompilation::from_program(&self.program, cancel),
+            #[cfg(not(test))]
+            None => return Err(EmbeddingError::MissingCompilationContext),
         };
         admitted.map_err(|error| match error {
             AdmissionError::Cancelled => EmbeddingError::Cancelled,
@@ -152,6 +164,7 @@ impl CheckedModule {
 ///
 /// Bounded MIR simplification is enabled by default. Native support being built
 /// into the SDK does not retain compiler input unless this request asks for it.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct PreparationOptions {
     pub lowering: MirLoweringOptions,
@@ -159,6 +172,7 @@ pub struct PreparationOptions {
     pub retain_native_input: bool,
 }
 
+#[cfg(test)]
 impl Default for PreparationOptions {
     fn default() -> Self {
         Self {
@@ -173,8 +187,9 @@ impl Default for PreparationOptions {
 }
 
 /// Options for bytecode export with optional debug and source attachments.
+#[cfg(test)]
 #[derive(Debug, Clone)]
-pub struct ArtifactOptions {
+pub struct LegacyArtifactOptions {
     /// Export the exact authored source package, independently of debug information
     /// and editor declaration export.
     pub retain_source: bool,
@@ -182,7 +197,8 @@ pub struct ArtifactOptions {
     pub lowering: MirLoweringOptions,
 }
 
-impl Default for ArtifactOptions {
+#[cfg(test)]
+impl Default for LegacyArtifactOptions {
     fn default() -> Self {
         Self {
             retain_source: false,
@@ -197,7 +213,6 @@ impl Default for ArtifactOptions {
 
 /// Source and analysis state with callback-free provider contracts. It owns no
 /// runtime installation or actor, and preparing one does not create either.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct SourceSession {
     source_providers: Option<Arc<SourceProviders>>,
@@ -526,6 +541,7 @@ impl SourceSession {
     }
 }
 
+#[cfg(test)]
 impl KagariEngine {
     /// Identifies captured package inputs without checking source bodies.
     pub fn package_fingerprint(
@@ -701,7 +717,7 @@ impl KagariEngine {
     pub fn emit_artifact(
         &self,
         checked: &CheckedModule,
-        options: ArtifactOptions,
+        options: LegacyArtifactOptions,
     ) -> CompileResult<BytecodeArtifact> {
         Compilation::lower(checked, &options.lowering)?.export(options)
     }
@@ -709,7 +725,7 @@ impl KagariEngine {
     pub fn compile_to_artifact(
         &self,
         source: SourceFile,
-        artifact_options: ArtifactOptions,
+        artifact_options: LegacyArtifactOptions,
     ) -> CompileResult<BytecodeArtifact> {
         let checked = self
             .analyze_source(source, &artifact_options.lowering.cancel)?

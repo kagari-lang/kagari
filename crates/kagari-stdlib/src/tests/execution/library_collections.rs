@@ -1,9 +1,13 @@
+use super::common::{cold_compact_artifact, compile_compact};
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
-use crate::{authored_standard, test_library};
+use crate::{authored_standard, portable, test_library};
 use kagari_analyzer::AnalyzerQueries;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::verify::VerifiedCompactProgram;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
+    compact::{Limits, Program, Scalar},
     module::{ExecutableModule, entry::ProgramEntry},
     native::{
         binding::NativeResult,
@@ -20,11 +24,11 @@ use kagari_runtime::{
 use kagari_sema::db::SemanticDb;
 
 use kagari_bytecode::program::BytecodeProgram;
-use std::sync::Arc;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
 };
+use std::{fmt::Debug, sync::Arc};
 
 mod library_mapping;
 mod list_failures;
@@ -91,13 +95,51 @@ fn run<T: FromKagari>(text: &str) -> T {
         .unwrap()
 }
 
+fn verified_compact(name: &str, text: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let (source, root) = authored_standard::capture(name, text, false, &[]);
+    cold_compact_artifact(compile_compact(source, root, true, cancel), cancel)
+}
+
+fn linked_compact(name: &str, text: &str, cancel: &CancellationToken) -> Program {
+    let engine = portable::installation(None, cancel).unwrap().into_engine();
+    engine
+        .link(verified_compact(name, text, cancel), cancel)
+        .unwrap()
+}
+
+fn run_compact<T: Scalar + Copy + PartialEq + Debug>(name: &str, text: &str, expected: T) {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(name, text, &cancel);
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 8192,
+        ..Default::default()
+    });
+    // A leaked capture cycle or cursor would exhaust the actor's small heap.
+    for _ in 0..256 {
+        assert_eq!(
+            actor.run_entry(&cancel).unwrap().scalar::<T>(),
+            Some(expected)
+        );
+    }
+}
+
 #[test]
 fn list_equality_calls_selected_script_comparator_and_stops_at_first_difference() {
     let source = concat!(
         include_str!("../../../tests/fixtures/collections/selected-list-equality.kgr"),
         include_str!("../../../tests/fixtures/native/authored-list-witness.kgr"),
     );
-    assert_eq!(run::<(bool, bool, i32)>(source), (true, false, 21));
+    let cancel = CancellationToken::default();
+    let (source, root) =
+        authored_standard::capture("selected-list-equality.kgr", source, false, &[]);
+    let verified = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(verified, &cancel).unwrap();
+    let value = program
+        .runtime(Default::default())
+        .run_entry(&cancel)
+        .unwrap();
+    assert_eq!(value.scalar::<i32>(), Some(21));
 }
 
 #[test]

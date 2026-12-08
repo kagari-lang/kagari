@@ -61,9 +61,8 @@ fn string_slice_providers() -> (CompactProviders, &'static NativeDeclaration) {
         .into_iter()
         .find(|entry| matches!(&entry.target, Target::Method { header, method } if header == "impl String" && method == "slice"))
         .unwrap();
-    let declaration = kagari_core_image::verified()
+    let declaration = kagari_core_image::evidence()
         .unwrap()
-        .evidence
         .iter()
         .find(|entry| entry.identity == owner)
         .unwrap()

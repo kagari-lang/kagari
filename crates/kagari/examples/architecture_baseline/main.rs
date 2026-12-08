@@ -1,31 +1,24 @@
 //! O1 architecture baseline; run with the native backend and standard library.
 //! `cargo run -p kagari --example architecture_baseline --features stdlib`
 //! Timings include the counting allocator's atomic bookkeeping overhead.
-#[cfg(feature = "native")]
-use kagari::program::native::NativeCompiler;
-use kagari_exec::abi::native::NativeLinkDescription;
-use kagari_runtime::module::entry::ProgramEntry;
-
 mod memory;
 
 use kagari::{
-    context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::PreparationOptions},
-    program::Program,
+    Engine,
+    engine::source::{SourceSession, export},
+    program::native::link_entry,
 };
-use kagari_bytecode::artifact::KbcArtifact;
-use kagari_codegen::{BackendFunctionInput, CodegenBackend};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
-use kagari_exec::native::NativeCompilationProduct;
-
-use kagari_mir::{ids::InstanceId, verify::verify_mir};
-use kagari_runtime::execution::JitExecutionStatus;
+use kagari_mir::verify::verify_mir;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
+use kagari_stdlib::portable;
 use memory::{CountingAllocator, live_bytes};
 use std::{hint::black_box, time::Instant};
 
@@ -50,76 +43,53 @@ fn sample(mut action: impl FnMut(), label: &str, count: usize) {
     );
 }
 
-fn prepare(bytes: &[u8]) -> Program {
-    Program::from_artifact(
-        KbcArtifact::from_bytes(bytes).unwrap(),
-        &Default::default(),
-        &Default::default(),
-    )
-    .unwrap()
+fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let (verified, attachment) = CompactArtifact::from_bytes(bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(attachment.is_none());
+    verified
 }
 
-fn context() -> ExecutionContext {
-    ExecutionContext::default()
-}
-
-fn standard_engine() -> KagariEngine {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
-        .unwrap();
-    builder.build().unwrap()
-}
-
-fn sharing(engine: &KagariEngine, bytes: &[u8], count: usize, shared: bool) {
-    let mut runtimes = Vec::with_capacity(count);
-    let mut programs = Vec::with_capacity(count);
+fn sharing(engine: &Engine, bytes: &[u8], count: usize, shared: bool, cancel: &CancellationToken) {
+    let mut actors = Vec::with_capacity(count);
     let before = live_bytes();
-    if shared {
-        programs.push(prepare(bytes));
-    }
+    let program = shared.then(|| engine.link(decode(bytes, cancel), cancel).unwrap());
     for _ in 0..count {
-        if !shared {
-            programs.push(prepare(bytes));
-        }
-        let program = programs.last().unwrap();
-        let mut runtime = engine.runtime(context());
-        let loaded = runtime.load_program(program, Default::default()).unwrap();
-        runtimes.push((runtime, loaded));
+        let actor = match &program {
+            Some(program) => program.runtime(Default::default()),
+            None => engine
+                .link(decode(bytes, cancel), cancel)
+                .unwrap()
+                .runtime(Default::default()),
+        };
+        actors.push(actor);
     }
     let bytes = live_bytes() - before;
-    let first = runtimes[0].0.select_program(&runtimes[0].1).unwrap();
-    for (index, (runtime, loaded)) in runtimes.iter().enumerate() {
-        let selected = runtime.select_program(loaded).unwrap();
-        assert_eq!(
-            selected
-                .verified_program()
-                .same_version(first.verified_program()),
-            shared || index == 0
-        );
+    for actor in &mut actors {
+        assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
     }
-    println!("retained_rust_heap_bytes={bytes} runtimes={count} shared_preparation={shared}");
-    black_box((&programs, &runtimes));
+    println!("retained_rust_heap_bytes={bytes} actors={count} shared_program={shared}");
+    black_box((&program, &actors));
 }
 
 fn main() {
-    let engine = standard_engine();
+    let cancel = CancellationToken::default();
+    let emit = || {
+        let session = SourceSession::standard(None, &cancel).unwrap();
+        let checked = session
+            .compile_source(SourceFile::new("baseline.kgr", SOURCE))
+            .unwrap();
+        export(&checked, Default::default()).unwrap()
+    };
     sample(
         || {
-            black_box(
-                standard_engine()
-                    .compile_to_artifact(
-                        SourceFile::new("baseline.kgr", SOURCE),
-                        Default::default(),
-                    )
-                    .unwrap(),
-            );
+            black_box(emit());
         },
-        "cold_engine_source_to_artifact",
+        "cold_source_session_to_artifact",
         21,
     );
     // Measure diagnostic MIR analysis on the provider-free scalar body.
-    let cancel = Default::default();
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("baseline.kgr", SOURCE.into(), SourceLayer::Base)
@@ -149,138 +119,80 @@ fn main() {
         "mir_verify_analysis_median_ns={} samples=101 clone_excluded=true",
         analysis_times[50]
     );
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new("baseline.kgr", SOURCE), Default::default())
-        .unwrap();
-    let bytes = artifact.to_bytes().unwrap();
+    let bytes = emit().to_bytes(&cancel).unwrap();
     println!("artifact_bytes={}", bytes.len());
     sample(
         || {
-            black_box(prepare(&bytes));
+            black_box(decode(&bytes, &cancel));
         },
         "decode_and_verify_bytecode",
         101,
     );
-    let program = prepare(&bytes);
-    sample(
-        || {
-            let mut runtime = engine.runtime(context());
-            black_box(runtime.load_program(&program, Default::default()).unwrap());
-        },
-        "new_runtime_and_shared_program_link",
-        101,
-    );
-    let links = NativeLinkDescription::scalar();
-    let input = BackendFunctionInput::new(mir, InstanceId::new(0), &links).unwrap();
-    let mut backend = CraneliftBackend::for_host().unwrap();
-    // Retain products outside timed calls so page freeing is not compile time.
-    let mut products: Vec<NativeCompilationProduct> = Vec::with_capacity(22);
-    sample(
-        || {
-            products.push(backend.compile_function(input).unwrap());
-        },
-        "native_compile",
-        21,
-    );
-    drop(products);
-    let context = context();
-    let native_context = ExecutionContext {
-        jit_policy: JitPolicy::Enabled,
-        ..context.clone()
-    };
-    let program = engine
-        .compile(
-            SourceFile::new("baseline.kgr", SOURCE),
-            PreparationOptions {
-                retain_native_input: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let mut runtime = engine.runtime(native_context.clone());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
-        .unwrap();
-    let before_native = live_bytes();
-    let native = NativeCompiler::default()
-        .prepare(
-            &program,
-            ProgramEntry::Main,
-            &mut backend,
-            &Default::default(),
-        )
-        .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-        .unwrap();
-    let cache_and_install_bytes = live_bytes() - before_native;
-    drop(native);
-    let cache_bytes = live_bytes() - before_native;
-    println!(
-        "native_cache_rust_heap_bytes={cache_bytes} cache_plus_install_bytes={cache_and_install_bytes} executable_mappings_excluded=true"
-    );
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let mut products_to_link: Vec<_> = (0..102).map(|_| decode(&bytes, &cancel)).collect();
     sample(
         || {
             black_box(
-                {
-                    let native_code = NativeCompiler::default().prepare(
-                        &program,
-                        ProgramEntry::Main,
-                        &mut backend,
-                        &Default::default(),
-                    );
-                    native_code.and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-                }
-                .unwrap(),
+                engine
+                    .link(products_to_link.pop().unwrap(), &cancel)
+                    .unwrap(),
             );
         },
-        "cached_preparation_and_install",
+        "link_verified_program",
         101,
     );
-    let native = NativeCompiler::default()
-        .prepare(
-            &program,
-            ProgramEntry::Main,
-            &mut backend,
-            &Default::default(),
-        )
-        .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-        .unwrap();
-    for use_native in [false, true] {
+    let interpreted = engine.link(decode(&bytes, &cancel), &cancel).unwrap();
+    sample(
+        || {
+            black_box(interpreted.runtime(Default::default()));
+        },
+        "new_actor_on_linked_program",
+        101,
+    );
+
+    let backend = CraneliftBackend::for_host().unwrap();
+    let mut products = Vec::with_capacity(22);
+    let mut products_to_compile: Vec<_> = (0..22).map(|_| decode(&bytes, &cancel)).collect();
+    let before_native = live_bytes();
+    sample(
+        || {
+            products.push(
+                link_entry(
+                    &engine,
+                    products_to_compile.pop().unwrap(),
+                    &backend,
+                    &cancel,
+                )
+                .unwrap(),
+            )
+        },
+        "compile_and_link_native_entry",
+        21,
+    );
+    let live = live_bytes() - before_native;
+    println!(
+        "native_programs={} retained_rust_heap_bytes={live} executable_mappings_excluded=true",
+        products.len()
+    );
+    let native = products.pop().unwrap();
+    drop(products);
+    for (label, program) in [("interpreter_entry", interpreted), ("native_entry", native)] {
+        let mut actor = program.runtime(Default::default());
         let mut checksum = 0;
         sample(
             || {
-                let report = if use_native {
-                    runtime
-                        .execute_prepared(
-                            &loaded,
-                            ProgramEntry::Main,
-                            &[],
-                            &native_context,
-                            &native,
-                        )
-                        .unwrap()
-                } else {
-                    runtime
-                        .execute(&loaded, ProgramEntry::Main, &[], &context)
-                        .unwrap()
-                };
-                if use_native {
-                    assert_eq!(report.jit.unwrap().status, JitExecutionStatus::Native);
-                }
-                assert_eq!(report.return_value.as_i32(), Some(42));
-                checksum += 42;
-                black_box(report.return_value.as_i32());
+                let value = actor.run_entry(&cancel).unwrap().scalar::<i32>().unwrap();
+                assert_eq!(value, 42);
+                checksum += value;
+                black_box(value);
             },
-            if use_native {
-                "sdk_native_call"
-            } else {
-                "sdk_interpreter_call"
-            },
+            label,
             10_001,
         );
         assert_eq!(checksum, 42 * 10_002);
     }
     for count in [1, 8, 32] {
-        sharing(&engine, &bytes, count, true);
-        sharing(&engine, &bytes, count, false);
+        sharing(&engine, &bytes, count, true, &cancel);
+        sharing(&engine, &bytes, count, false, &cancel);
     }
 }

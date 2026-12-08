@@ -3,14 +3,17 @@ use example::results::Factory;
 struct F {}
 
 struct Payload {
-    val value: i32
+    var value: i32,
 }
 
 impl Factory for F {}
 
-fn main() -> i32 {
+pub fn run() -> i32 {
     val f = F {};
+    val original = Payload { value: 1 };
     val a = f.one(20);
-    val b = f.one(Payload { value: 22 });
-    a.value() + b.value().value
+    val b = f.one(original);
+    val alias = b.value();
+    alias.value = 22;
+    a.value() + original.value
 }

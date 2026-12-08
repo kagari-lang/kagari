@@ -1,9 +1,14 @@
 //! Run collection operations on verified Compact interface boxes.
+use std::sync::Arc;
+
 use kagari_bytecode::compact::program::SlotBank;
 
 use crate::{
     kernel::{
-        code::interfaces::{InterfaceCall, InterfaceTarget, ViewId},
+        code::{
+            ClosureTarget,
+            interfaces::{InterfaceCall, InterfaceTarget, ViewId},
+        },
         heap::{GcError, GcSlot, roots::Root},
         native::{
             binding::{NativeFault, NativeOutput, NativeValue},
@@ -91,17 +96,20 @@ impl CompactComparison<'_, '_, '_> {
             .image
             .interface_method(application, source, call)
             .ok_or(Fault::InvalidInterface)?;
-        let arguments = EntryArguments::Selected {
-            refs: &[receiver],
-            scalars: &[],
-        };
+        let (refs, scalars) = receiver.banks();
+        let arguments = EntryArguments::Selected { refs, scalars };
         let result = match target {
-            InterfaceTarget::Script(slot) => execution.reenter_named(slot, arguments),
+            InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
+                execution.reenter_named(slot, arguments)
+            }
+            InterfaceTarget::Script(ClosureTarget::Exact(body)) => {
+                execution.reenter_exact(body, arguments)
+            }
             InterfaceTarget::Native(slot) => execution
                 .call_native_selected(slot, arguments)
                 .map_err(Into::into),
         };
-        result.map_err(|error| Fault::NativeCallback(Box::new(error)))
+        result.map_err(|error| Fault::NativeCallback(Arc::new(error)))
     }
 
     fn field(&mut self, parent: &Root, (bank, offset): (SlotBank, usize)) -> Result<Item, Fault> {

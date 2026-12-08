@@ -1,7 +1,6 @@
 //! Structural builtin value hashing, independent of collection key/table policy.
 use crate::{
     error::RuntimeError,
-    host::HostRegistryId,
     resource::ResourceState,
     value::{
         aggregates::{enumerations::EnumObject, tuples::TupleObject},
@@ -9,13 +8,12 @@ use crate::{
         kind::ObjectKind,
         strings::StringObject,
     },
+    value_hash::Part as KeyPart,
     value_semantics::storage_error,
 };
-use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{access::Scope, error::GcError};
-use kagari_types::ty::Ty;
 use std::{
+    borrow::Cow,
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     slice,
@@ -28,30 +26,17 @@ struct StructuralKey {
 
 #[derive(Debug, Clone)]
 enum KeyParts {
-    Single(KeyPart),
-    Aggregate(Box<[KeyPart]>),
+    Single(KeyPart<'static>),
+    Aggregate(Box<[KeyPart<'static>]>),
 }
 
 impl KeyParts {
-    fn as_slice(&self) -> &[KeyPart] {
+    fn as_slice(&self) -> &[KeyPart<'static>] {
         match self {
             Self::Single(part) => slice::from_ref(part),
             Self::Aggregate(parts) => parts,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum KeyPart {
-    Unit,
-    Bool(bool),
-    Char(char),
-    I32(i32),
-    I64(i64),
-    U64(u64),
-    Str(String),
-    Tuple(usize),
-    DeclaredEnum(HostRegistryId, DefinitionId, Vec<Ty>, DefinitionId),
 }
 
 impl Hash for StructuralKey {
@@ -181,20 +166,15 @@ fn reserve_children(
     Ok(true)
 }
 
-fn scalar_part(value: ScopedValue<'_>) -> Option<KeyPart> {
+fn scalar_part(value: ScopedValue<'_>) -> Option<KeyPart<'static>> {
     let (kind, bits) = value.scalar_payload()?;
-    Some(match kind {
-        ValueType::Unit => KeyPart::Unit,
-        ValueType::Bool => KeyPart::Bool(bits != 0),
-        ValueType::Char => KeyPart::Char(u32::try_from(bits).ok().and_then(char::from_u32)?),
-        ValueType::I32 => KeyPart::I32(bits as i32),
-        ValueType::I64 => KeyPart::I64(bits as i64),
-        ValueType::U64 => KeyPart::U64(bits),
-        _ => return None,
-    })
+    KeyPart::scalar(kind, bits)
 }
 
-fn string_part<'gc>(cx: &Scope<'gc>, value: ScopedValue<'gc>) -> Result<KeyPart, RuntimeError> {
+fn string_part<'gc>(
+    cx: &Scope<'gc>,
+    value: ScopedValue<'gc>,
+) -> Result<KeyPart<'static>, RuntimeError> {
     let object = cx
         .downcast::<StringObject>(
             value
@@ -208,7 +188,7 @@ fn string_part<'gc>(cx: &Scope<'gc>, value: ScopedValue<'gc>) -> Result<KeyPart,
             .try_reserve_exact(text.as_str().len())
             .map_err(|_| RuntimeError::resource_limit("value hashing string"))?;
         owned.push_str(text.as_str());
-        Ok(KeyPart::Str(owned))
+        Ok(KeyPart::Str(Cow::Owned(owned)))
     })
 }
 
@@ -227,12 +207,17 @@ pub(crate) fn builtin_hash<'gc>(
 
 #[cfg(test)]
 mod tests {
-    use super::builtin_hash;
+    use super::{KeyPart, builtin_hash};
     use crate::{
         resource::ResourceState,
         value::{aggregates::tuples::TupleObject, carriers::ScopedValue, strings::StringObject},
+        value_hash,
     };
     use kagari_gc::{error::GcError, heap::Heap};
+    use std::{
+        borrow::Cow,
+        hash::{Hash, Hasher},
+    };
 
     #[test]
     fn builtin_hash_uses_value_content_and_rejects_unsupported_domains() -> Result<(), GcError> {
@@ -262,6 +247,15 @@ mod tests {
                 builtin_hash(cx, &resources, ScopedValue::managed(left))
                     .unwrap()
                     .is_some()
+            );
+            // Compact streams the same atoms held by the legacy aggregate key.
+            let mut compact = value_hash::structural(3);
+            KeyPart::Tuple(2).hash(&mut compact);
+            KeyPart::Str(Cow::Borrowed("é🙂")).hash(&mut compact);
+            KeyPart::I32(7).hash(&mut compact);
+            assert_eq!(
+                builtin_hash(cx, &resources, ScopedValue::managed(left)).unwrap(),
+                Some(compact.finish() as i64)
             );
             assert!(
                 builtin_hash(cx, &resources, ScopedValue::from(1.0_f64))

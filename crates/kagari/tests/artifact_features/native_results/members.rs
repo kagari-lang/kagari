@@ -1,0 +1,436 @@
+//! Prepared opaque Native members reuse exact rooted CallNative witnesses.
+
+use std::slice;
+
+use kagari::engine::source::export;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+        native::NativeStorageLayout, reference::ReferenceAccess,
+    },
+    updates::limits::UpdateError,
+};
+use kagari_runtime::{
+    compact::{
+        CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
+        ManagedType, MutableReceiver, NativeCtx, NativeFault, NativeFn, NativeLoanFn,
+        NativeMemberBindError,
+        NativeMemberSelector::{Declaration, Name},
+        NativeRef, NativeRoot, NativeStorageFault, NativeTarget, Parameter, SharedReceiver,
+        StringRoot,
+    },
+    native_data,
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use super::{authored_client, child, generic, native};
+
+const CLIENT: &str = "native-methods-client";
+const PROVIDER: &str =
+    include_str!("../../../../kagari-stdlib/tests/fixtures/native/payload-methods-provider.kgr");
+const SOURCE: &str =
+    include_str!("../../../../kagari-stdlib/tests/fixtures/native/payload-registered-methods.kgr");
+
+native_data! { struct Player { hp: i32 } }
+
+impl ManagedType for Player {
+    const TARGET: NativeTarget = NativeTarget::new("example", &["methods"], "Player");
+}
+
+native_data! { struct Other {} }
+
+impl ManagedType for Other {
+    const TARGET: NativeTarget = NativeTarget::new("example", &["methods"], "Other");
+}
+
+native_data! { struct WrongPlayer {} }
+
+impl ManagedType for WrongPlayer {
+    const TARGET: NativeTarget = Player::TARGET;
+}
+
+struct New;
+
+impl NativeFn for New {
+    type Args = (i32,);
+    type Output = ManagedOutput<Player>;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (hp,): (i32,)) -> Result<Self::Output, NativeFault> {
+        cx.alloc_payload(Player { hp })
+    }
+}
+
+struct Damage;
+
+impl NativeLoanFn for Damage {
+    type Receiver = MutableReceiver<Player>;
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call(
+        cancel: &CancellationToken,
+        player: &mut Player,
+        (amount,): (i32,),
+    ) -> Result<i32, NativeFault> {
+        cancel
+            .check()
+            .map_err(|_| NativeFault::Failed("cancelled before damage"))?;
+        player.hp -= amount;
+        Ok(player.hp)
+    }
+}
+
+struct Echo;
+
+impl NativeFn for Echo {
+    type Args = (Managed<Player>, i32);
+    type Output = i32;
+
+    fn call<'call>(
+        _: &mut NativeCtx<'call, '_>,
+        (_, value): (NativeRef<'call, Managed<Player>>, i32),
+    ) -> Result<i32, NativeFault> {
+        Ok(value)
+    }
+}
+
+struct Inspect;
+
+impl NativeLoanFn for Inspect {
+    type Receiver = SharedReceiver<Player>;
+    type Args = ();
+    type Output = String;
+
+    fn call(_: &CancellationToken, player: &Player, (): ()) -> Result<String, NativeFault> {
+        Ok(format!("hp={}", player.hp))
+    }
+}
+
+struct Describe;
+
+impl NativeLoanFn for Describe {
+    type Receiver = SharedReceiver<Player>;
+    type Args = ();
+    type Output = String;
+
+    fn call(_: &CancellationToken, player: &Player, (): ()) -> Result<String, NativeFault> {
+        Ok(format!("trait hp={}", player.hp))
+    }
+}
+
+struct Provider {
+    evidence: ExecutableModule,
+    damage: DefinitionId,
+}
+
+fn provider() -> Provider {
+    let identity = ModuleIdentity::new("example", ["methods"]).unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let describe_impl = child(&root, DefinitionKind::Impl, "");
+    let inherent = root.child(DefinitionKind::Impl, "", 1).unwrap();
+    let new = child(&inherent, DefinitionKind::Method, "new");
+    let damage = child(&inherent, DefinitionKind::Method, "damage");
+    let echo = child(&inherent, DefinitionKind::Method, "echo");
+    let inspect = child(&inherent, DefinitionKind::Method, "inspect");
+    let describe = child(&describe_impl, DefinitionKind::Method, "describe");
+    let player_type = NativeRoot::<Player>::ty();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let string = Ty::builtin(BuiltinType::String);
+    let loan = |id, access, arguments: Vec<(&str, Ty)>, result| {
+        let receiver = ("self", player_type.clone());
+        let mut member = native(
+            id,
+            vec![],
+            std::iter::once(receiver).chain(arguments).collect(),
+            result,
+            None,
+        );
+        member.function.method_policy.receiver_access = Some(access);
+        member
+    };
+    let echo_param = generic(&echo);
+    let echo_type = Ty::parameter(echo_param.clone());
+    let storage = |name: &str| TypeDeclaration {
+        declaration: child(&root, DefinitionKind::NativeType, name),
+        definition: TypeDef {
+            name: name.into(),
+            kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+            generic_params: Vec::new(),
+            bounds: Vec::new(),
+            fields: Vec::new(),
+            variants: Vec::new(),
+        },
+    };
+    let evidence = ExecutableModule {
+        identity,
+        native_declarations: vec![
+            native(
+                new,
+                vec![],
+                vec![("hp", scalar.clone())],
+                player_type.clone(),
+                None,
+            ),
+            loan(
+                damage.clone(),
+                ReferenceAccess::Mutable,
+                vec![("amount", scalar.clone())],
+                scalar,
+            ),
+            native(
+                echo,
+                vec![echo_param],
+                vec![("self", player_type.clone()), ("value", echo_type.clone())],
+                echo_type,
+                None,
+            ),
+            loan(inspect, ReferenceAccess::Shared, vec![], string.clone()),
+            loan(describe, ReferenceAccess::Shared, vec![], string),
+        ],
+        native_storage: vec![storage("Player"), storage("Other")],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    Provider { evidence, damage }
+}
+
+fn engine(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::default(),
+        slice::from_ref(provider),
+        cancel,
+        |host| {
+            host.bind_native_storage::<Player>(&provider.native_storage[0].declaration)?;
+            host.bind_native_storage::<Other>(&provider.native_storage[1].declaration)?;
+            let declarations = &provider.native_declarations;
+            host.bind_native::<New>(&declarations[0].declaration)?;
+            host.bind_native_loan::<Damage>(&declarations[1].declaration)?;
+            host.bind_native::<Echo>(&declarations[2].declaration)?;
+            host.bind_native_loan::<Inspect>(&declarations[3].declaration)?;
+            host.bind_native_loan::<Describe>(&declarations[4].declaration)
+        },
+    )
+    .unwrap();
+    engine
+}
+
+fn artifact(
+    source: &str,
+    provider: &ExecutableModule,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let (_, checked) = authored_client(CLIENT, source, PROVIDER, provider.clone(), cancel).unwrap();
+    let bytes = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap();
+    decode(&bytes, cancel)
+}
+
+fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let decoded = CompactArtifact::from_bytes(bytes, cancel).unwrap();
+    assert!(decoded.source_package().is_none());
+    decoded.into_parts().0
+}
+
+#[test]
+fn native_inherent_members_support_prepared_calls_and_method_parameters() {
+    let cancel = CancellationToken::default();
+    let Provider { evidence, damage } = provider();
+    let client = ModuleIdentity::root(CLIENT);
+    let original = artifact(SOURCE, &evidence, &cancel);
+    let original_root = original.program().root.index();
+    let echo_import = original.program().modules[original_root]
+        .native_imports
+        .iter()
+        .find(|import| import.instance.declaration.name() == Some("echo"))
+        .unwrap()
+        .clone();
+    let engine = engine(&evidence, &cancel);
+    let program = engine.link(original, &cancel).unwrap().into_shared();
+    let construct = program
+        .bind_native_associated_function::<Player, (i32,), NativeRoot<Player>>(
+            &client,
+            Name("new"),
+            &[],
+        )
+        .unwrap();
+    let by_declaration = program
+        .bind_native_method::<Player, (i32,), i32>(&client, Declaration(&damage), &[])
+        .unwrap();
+    let by_name = program
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("damage"), &[])
+        .unwrap();
+    let echo_arguments = [Ty::builtin(BuiltinType::I32)];
+    let echo = program
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &echo_arguments)
+        .unwrap();
+    let inspect = program
+        .bind_native_method::<Player, (), StringRoot>(&client, Name("inspect"), &[])
+        .unwrap();
+    let hit = program
+        .bind::<(NativeRoot<Player>, i32), i32>("hit")
+        .unwrap();
+    let describe = program
+        .bind::<(NativeRoot<Player>,), StringRoot>("describe")
+        .unwrap();
+    let ordinary = program.bind::<(), StringRoot>("ordinary").unwrap();
+
+    assert!(matches!(
+        program.bind_native_method::<Player, (bool,), i32>(&client, Name("damage"), &[]),
+        Err(NativeMemberBindError::Signature)
+    ));
+    assert!(matches!(
+        program.bind_native_method::<Player, (i32,), i32>(&client, Name("new"), &[]),
+        Err(NativeMemberBindError::ReceiverKind)
+    ));
+    assert!(matches!(
+        program.bind_native_associated_function::<Player, (NativeRoot<Player>, i32), i32>(
+            &client,
+            Name("damage"),
+            &[]
+        ),
+        Err(NativeMemberBindError::ReceiverKind)
+    ));
+    assert!(matches!(
+        program.bind_native_method::<Player, (i32,), i32>(&evidence.identity, Name("damage"), &[]),
+        Err(NativeMemberBindError::Missing)
+    ));
+    assert!(matches!(
+        program.bind_native_method::<Player, (bool,), bool>(
+            &client,
+            Name("echo"),
+            &[Ty::builtin(BuiltinType::Bool)]
+        ),
+        Err(NativeMemberBindError::Missing)
+    ));
+    assert!(matches!(
+        program.bind_native_method::<WrongPlayer, (i32,), i32>(&client, Name("damage"), &[]),
+        Err(NativeMemberBindError::Storage(NativeStorageFault::Mismatch))
+    ));
+
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    let player = actor
+        .call_native_associated(&construct, (100,), &cancel)
+        .unwrap();
+    assert_eq!(actor.call(hit, (&player, 5), &cancel).unwrap(), 95);
+    assert_eq!(
+        actor
+            .call_native_method(&player, &by_declaration, (10,), &cancel)
+            .unwrap(),
+        85
+    );
+    let scratch = " ".repeat(20 * 1024);
+    for _ in 0..3 {
+        drop(actor.root_string(&scratch, &cancel).unwrap());
+    }
+    assert_eq!(
+        actor
+            .call_native_method(&player, &by_name, (15,), &cancel)
+            .unwrap(),
+        70
+    );
+    assert_eq!(
+        actor
+            .call_native_method(&player, &echo, (42,), &cancel)
+            .unwrap(),
+        42
+    );
+
+    // The same checked import is metadata-only in this candidate, since its
+    // explicit calling body has changed. A new installation cannot expose it.
+    let replacement = SOURCE.replace("player.echo::<i32>(7)", "7");
+    assert_ne!(replacement, SOURCE);
+    let candidate = artifact(&replacement, &evidence, &cancel);
+    assert!(matches!(
+        program.prepare_update(candidate.program().clone(), &cancel),
+        Err(LinkError::RetainedDemand(UpdateError::MissingNative(instance)))
+            if instance.declaration.name() == Some("echo")
+    ));
+    let mut candidate = candidate.program().clone();
+    let candidate_root = candidate.root.index();
+    candidate.modules[candidate_root]
+        .native_imports
+        .push(echo_import);
+    let verified = VerifiedCompactProgram::new(candidate, &cancel).unwrap();
+    let bytes = CompactArtifact::from_verified(verified, &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let successor = decode(&bytes, &cancel);
+    let candidate = successor.program().clone();
+    let new_lineage = engine.link(successor, &cancel).unwrap();
+    assert!(matches!(
+        new_lineage.bind_native_method::<Player, (i32,), i32>(
+            &client,
+            Name("echo"),
+            &echo_arguments
+        ),
+        Err(NativeMemberBindError::Missing)
+    ));
+
+    let update = program.prepare_update(candidate, &cancel).unwrap();
+    program.publish(update).unwrap();
+    let current = program
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("damage"), &[])
+        .unwrap();
+    assert_eq!(
+        actor
+            .call_native_method(&player, &current, (1,), &cancel)
+            .unwrap(),
+        69
+    );
+    assert_eq!(
+        actor
+            .call_native_method(&player, &by_declaration, (1,), &cancel)
+            .unwrap(),
+        68
+    );
+    assert_eq!(
+        actor
+            .call_native_method(&player, &echo, (42,), &cancel)
+            .unwrap(),
+        42
+    );
+    let held_echo = program
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &echo_arguments)
+        .unwrap();
+    assert_eq!(
+        actor
+            .call_native_method(&player, &held_echo, (7,), &cancel)
+            .unwrap(),
+        7
+    );
+
+    let mut sibling = program.runtime(Default::default());
+    let error = sibling
+        .call_native_method(&player, &by_name, (1,), &cancel)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("root owned by this heap"),
+        "{error}"
+    );
+    assert!(
+        new_lineage
+            .runtime(Default::default())
+            .call_native_method(&player, &by_name, (1,), &cancel)
+            .is_err()
+    );
+    assert_eq!(actor.read_native(&player, |state| state.hp).unwrap(), 68);
+    let text = actor
+        .call_native_method(&player, &inspect, (), &cancel)
+        .unwrap();
+    assert_eq!(actor.string(&text).unwrap(), "hp=68");
+    let text = actor.call(describe, (&player,), &cancel).unwrap();
+    assert_eq!(actor.string(&text).unwrap(), "trait hp=68");
+    let text = actor.call(ordinary, (), &cancel).unwrap();
+    assert_eq!(actor.string(&text).unwrap(), "script");
+}

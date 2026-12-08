@@ -411,7 +411,34 @@ impl ProofCatalog<'_> {
             budget.step(depth)?;
             let actual = self.normalize_with(&bound.ty, assumptions, search, budget, depth)?;
             for required in &bound.constraints {
-                if !self.prove(required, &actual, assumptions, search, budget, depth)? {
+                if self.prove(required, &actual, assumptions, search, budget, depth)? {
+                    continue;
+                }
+                // A concrete impl can match a trait argument such as
+                // `Cursor::Item` only after its scoped projection is resolved.
+                if !required
+                    .arguments
+                    .iter()
+                    .chain(required.associated_types.values())
+                    .any(Ty::contains_projection)
+                {
+                    return Ok(false);
+                }
+                let TyKind::Trait(normalized) = self
+                    .normalize_with(
+                        &Ty::interface(required.clone()),
+                        assumptions,
+                        search,
+                        budget,
+                        depth,
+                    )?
+                    .into_kind()
+                else {
+                    return Err(TypeTransformError::InvalidContract);
+                };
+                if normalized == *required
+                    || !self.prove(&normalized, &actual, assumptions, search, budget, depth)?
+                {
                     return Ok(false);
                 }
             }

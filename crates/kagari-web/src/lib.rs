@@ -1,18 +1,12 @@
 //! Browser-owned, bounded JSON adapter over verified entry execution.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "staged until the CP3 image swap")
-)]
-mod compact_session;
 mod diagnostics;
-mod legacy;
 mod output;
 mod protocol;
+mod session;
 #[cfg(test)]
 mod tests;
 
-// CP3: select compact_session::Session here when new() can supply the v2 pairs.
-use crate::legacy::Session;
+use crate::session::Session;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen::prelude::wasm_bindgen;
 

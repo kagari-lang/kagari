@@ -1,12 +1,15 @@
-use test::probe::tick;
+static var SAVED: Option<Iterator<Item = (i32, i32)>> = None;
+
+static var CALLS: i32 = 0;
 
 struct Source {
     val scale: i32,
-    var position: i32
+    var position: i32,
 }
 
 impl Iterator for Source {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.position == 2 {
             return None;
@@ -16,15 +19,36 @@ impl Iterator for Source {
     }
 }
 
-pub fn make() -> Iterator<Item = (i32, i32)> {
-    Source { scale: 100, position: 0 }.map(|item| item).zip(
-        Source { scale: 10, position: 0 }.map(
-            |item| {
-                if tick() == 1u64 {
-                    val fail = 1 / 0;
-                };
-                item + 1
-            }
+pub fn start() {
+    CALLS = 0;
+    val offset = [1];
+    SAVED = Some(
+        Source { scale: 100, position: 0 }.map(|item| item).zip(
+            Source { scale: 10, position: 0 }.map(
+                |item| {
+                    CALLS += 1;
+                    if CALLS == 1 {
+                        val zero = 0;
+                        val fail = 1 / zero;
+                    }
+                    item + offset[0]
+                }
+            )
         )
-    )
+    );
+}
+
+pub fn pull() -> Option<(i32, i32)> {
+    if val Some(cursor) = SAVED {
+        return cursor.next();
+    }
+    None
+}
+
+pub fn calls() -> i32 {
+    CALLS
+}
+
+pub fn clear() {
+    SAVED = None;
 }

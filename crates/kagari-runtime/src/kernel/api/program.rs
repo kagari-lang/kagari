@@ -1,3 +1,7 @@
+pub(crate) mod inherent;
+pub(crate) mod interface;
+pub(crate) mod native_members;
+
 #[cfg(test)]
 mod reflection_tests;
 
@@ -22,7 +26,10 @@ use crate::kernel::{
 };
 
 use super::{
-    runtime::Runtime,
+    runtime::{
+        Runtime,
+        reflection::{StructField, StructFieldBindError},
+    },
     value::{FutureRoot, Parameter, Parameters, ValueType},
 };
 
@@ -153,6 +160,16 @@ impl Program {
         self.linked.public_type(path, arguments)
     }
 
+    /// Bind a public field for objects allocated by this publication.
+    pub fn bind_struct_field<T: ValueType>(
+        &self,
+        type_path: &str,
+        arguments: &[Ty],
+        field: &str,
+    ) -> Result<StructField<T>, StructFieldBindError> {
+        bind_struct_field(&self.linked, type_path, arguments, field)
+    }
+
     /// Bind a named function with the exact result of a verified public struct path.
     pub fn bind_struct<A: Parameters>(
         &self,
@@ -222,6 +239,16 @@ impl SharedProgram {
         arguments: &[Ty],
     ) -> Result<TypeMetadata, TypeMetadataError> {
         self.publication.committed().public_type(path, arguments)
+    }
+
+    /// Bind a public field for objects allocated by this publication.
+    pub fn bind_struct_field<T: ValueType>(
+        &self,
+        type_path: &str,
+        arguments: &[Ty],
+        field: &str,
+    ) -> Result<StructField<T>, StructFieldBindError> {
+        bind_struct_field(&self.publication.committed(), type_path, arguments, field)
     }
 
     /// Resolve both paths against the same committed publication.
@@ -308,6 +335,16 @@ impl SharedProgram {
     pub fn publish(&self, update: Update) -> Result<(), ExecutionError> {
         self.publication.publish(update.0).map_err(Into::into)
     }
+}
+
+fn bind_struct_field<T: ValueType>(
+    program: &StagedProgram,
+    type_path: &str,
+    arguments: &[Ty],
+    field: &str,
+) -> Result<StructField<T>, StructFieldBindError> {
+    let layout = program.reflected_struct(type_path, arguments)?;
+    StructField::bind(Arc::new(layout), program.image.epoch(), field)
 }
 
 fn bind_struct<A: Parameters>(

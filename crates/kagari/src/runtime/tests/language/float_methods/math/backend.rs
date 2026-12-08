@@ -1,5 +1,5 @@
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::source::PreparationOptions,

@@ -1,6 +1,7 @@
 //! Bounded, non-executing previews read protected immutable fields in place.
 use crate::{
     error::{RuntimeError, trap::TrapReason},
+    text::write_scalar,
     value::{
         aggregates::{enumerations::EnumObject, tuples::TupleObject},
         carriers::ScopedValue,
@@ -10,7 +11,6 @@ use crate::{
     },
     value_semantics::storage_error,
 };
-use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{access::Scope, error::GcError};
 use kagari_types::ty::TyKind;
 use std::fmt::{self, Write};
@@ -96,27 +96,7 @@ fn render<'gc>(
         return Err(unsupported());
     }
     if let Some((kind, bits)) = value.scalar_payload() {
-        let rendered = match kind {
-            ValueType::Unit => output.write_str("()"),
-            ValueType::Bool => write!(output, "{}", bits != 0),
-            ValueType::Char => {
-                let value = u32::try_from(bits)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .ok_or_else(unsupported)?;
-                if debug {
-                    write!(output, "{value:?}")
-                } else {
-                    output.write_char(value)
-                }
-            }
-            ValueType::I32 | ValueType::I64 => write!(output, "{}", bits as i64),
-            ValueType::U64 => write!(output, "{bits}"),
-            ValueType::F32 => write!(output, "{}", f32::from_bits(bits as u32)),
-            ValueType::F64 => write!(output, "{}", f64::from_bits(bits)),
-            _ => return Err(unsupported()),
-        };
-        return rendered.map_err(|_| unsupported());
+        return write_scalar(output, kind, bits, debug).map_err(|_| unsupported());
     }
     let object = value.object();
     let required = || object.ok_or_else(|| storage_error(GcError::Representation));

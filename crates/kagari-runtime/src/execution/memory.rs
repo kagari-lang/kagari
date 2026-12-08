@@ -12,12 +12,14 @@ use crate::{
     resource::ResourceState,
     value::view::ValueView,
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_gc::heap::HeapConfig;
 #[cfg(feature = "execution-diagnostics")]
 use kagari_gc::heap::metadata::MetadataStats;
 use kagari_gc::{
     access::Scope,
     error::GcError,
-    heap::{CollectionReport, HeapConfig, HeapStats, Phase},
+    heap::{CollectionReport, HeapStats, Phase},
     root_source::{RootAccess, RootDriver},
     scan::WorkBudget,
 };
@@ -64,6 +66,7 @@ impl fmt::Debug for ManagedMemory {
 }
 
 impl ManagedMemory {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn new(config: GcHeapConfig) -> Self {
         Self {
             // The default core configuration has no admission limits. Exhausting

@@ -1,5 +1,5 @@
 use crate::{
-    engine::source::ArtifactOptions,
+    engine::source::LegacyArtifactOptions,
     runtime::tests::language::library_namespaces::standard_session, test_support::execution,
 };
 use kagari_bytecode::{
@@ -12,7 +12,7 @@ use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 #[test]
 fn iterable_parent_upcast_rejects_a_forged_item_binding() {
     let engine = standard_session(Default::default());
-    let mut options = ArtifactOptions::default();
+    let mut options = LegacyArtifactOptions::default();
     options.lowering.optimization.level = OptLevel::None;
     let artifact = engine
         .compile_to_artifact(

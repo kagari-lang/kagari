@@ -24,10 +24,9 @@ use crate::{
         types::{FunctionRef, Receiver},
     },
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::declarations::{
     callable::CallableImplementation, host::HostFieldRef, module::ModuleDecl,
 };
@@ -47,6 +46,8 @@ pub struct ModuleBuilder {
 
 impl ModuleBuilder {
     /// Use exact declaration records and binding keys. Full validation runs at finish.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn from_declaration(
         declaration: ModuleDecl,
         providers: &DeclarationCatalog,
@@ -67,6 +68,8 @@ impl ModuleBuilder {
         })
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn new(identity: &str, providers: &DeclarationCatalog) -> NativeResult<Self> {
         let mut path = identity.split("::");
         let identity =

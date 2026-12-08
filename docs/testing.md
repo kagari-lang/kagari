@@ -342,7 +342,6 @@ The workspace keeps nine integration targets for concrete boundaries:
 | `kagari-analyzer` / `stdio` | Launches the actual analyzer process to verify framed stdio messages, synchronization, bounded transport and shutdown. |
 | `kagari-stdlib` / `native_schema` | External derive, `native_data!` and Serde expansion against ordinary runtime visibility. Manual rollback cases live beside schema registration. |
 | `kagari-stdlib` / `allocation_contracts` | A single custom global allocator with thread-local measurement windows for the existing native/interface allocation assertions. |
-| `kagari-stdlib` / `library_measurements` | Ignored manual timing workload with a separate allocator process; ordinary test success is not a performance result. |
 | `kagari-runtime` / `core_calls` | Provider-independent whole-call measurement with an explicitly authored application Native module and a separate allocator process. |
 
 Runtime's unit/test/example graph excludes kagari-stdlib. Standard-library-dependent

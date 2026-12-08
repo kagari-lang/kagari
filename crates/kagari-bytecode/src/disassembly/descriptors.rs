@@ -4,7 +4,6 @@ mod collect;
 mod contracts;
 mod interfaces;
 mod native;
-
 mod values;
 
 #[cfg(test)]
@@ -12,7 +11,7 @@ mod tests;
 
 use crate::{
     disassembly::{
-        presentation::DisplayContext,
+        presentation::{DisplayContext, values as shared_values},
         resolution::{Resolution, TraitReference, TraitSource},
     },
     instruction::HostFieldId,
@@ -107,14 +106,23 @@ impl References {
             }
             match category {
                 Category::Constant => {
-                    values::constant(writer, owner, slot, &module.constants[slot])?
+                    write!(writer, "  @{owner}:const#{slot} ")?;
+                    shared_values::literal(writer, &module.constants[slot])?
                 }
-                Category::Struct => {
-                    values::structure(writer, context, owner, slot, &module.structures[slot])?
-                }
-                Category::Enum => {
-                    values::enumeration(writer, context, owner, slot, &module.enumerations[slot])?
-                }
+                Category::Struct => shared_values::structure(
+                    writer,
+                    context,
+                    owner,
+                    slot,
+                    &module.structures[slot],
+                )?,
+                Category::Enum => shared_values::enumeration(
+                    writer,
+                    context,
+                    owner,
+                    slot,
+                    &module.enumerations[slot],
+                )?,
                 Category::Interface => interfaces::write(writer, context, resolution, owner, slot)?,
                 Category::PublicTrait | Category::TraitContract => {
                     let source = if category == Category::PublicTrait {

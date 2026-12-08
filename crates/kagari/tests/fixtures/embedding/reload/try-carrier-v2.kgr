@@ -1,3 +1,7 @@
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
 use core::ops::{Try, FromResidual, ControlFlow};
 
 enum Carrier {
@@ -60,4 +64,38 @@ pub fn make() -> Run {
 pub fn make_stopped() -> Run {
     val keeper = 0;
     Saved { callback: keeper.keep(Carrier::Stopped, |value| Some(value + 22)) }
+}
+
+static var SAVED: Option<Run> = None;
+
+static var STOPPED: Option<Run> = None;
+
+pub fn save() {
+    SAVED = Some(make());
+    STOPPED = Some(make_stopped());
+}
+
+pub fn release() {
+    SAVED = None;
+    STOPPED = None;
+}
+
+pub fn evaluate(stopped: bool, fresh: bool) -> i32 {
+    if fresh {
+        if stopped {
+            make_stopped().run()
+        } else {
+            make().run()
+        }
+    } else {
+        val saved = if stopped {
+            STOPPED
+        } else {
+            SAVED
+        };
+        match saved {
+            Some(value) => value.run(),
+            None => -1,
+        }
+    }
 }

@@ -80,7 +80,7 @@ enum LayoutContract {
 /// Retained contracts keyed by nominal application, independent of module-local
 /// wire numbering or the module in which an application was used.
 #[derive(Debug, Default)]
-pub(super) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
+pub(in crate::kernel) struct AggregateContracts(HashMap<LayoutKey, LayoutContract>);
 
 impl DefinitionReferences for AggregateContracts {
     fn visit_definition_ids(
@@ -186,7 +186,10 @@ impl AggregateContracts {
         }
     }
 
-    pub(super) fn native_option(&self, ty: &Ty) -> Result<NativeOptionLayout, NativeLinkFault> {
+    pub(in crate::kernel) fn native_option(
+        &self,
+        ty: &Ty,
+    ) -> Result<NativeOptionLayout, NativeLinkFault> {
         let option = binding::option_declaration();
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(NativeLinkFault::Mismatch);
@@ -225,8 +228,8 @@ impl AggregateContracts {
         })
     }
 
-    /// A scalar success and an empty enum error payload. These adapters emit
-    /// authored error ordinals, so validate the complete order before linking.
+    /// A scalar success and either Never or an enum with fieldless errors.
+    /// These adapters emit authored error ordinals, checked here before linking.
     pub(super) fn check_scalar_result(
         &self,
         ty: &Ty,
@@ -253,10 +256,17 @@ impl AggregateContracts {
                 && variant.reports_failure == reporting
                 && variant.shape.labels().is_none()
         };
-        let errors = self.variants(error)?;
         if !member(ok, "Ok", slice::from_ref(value), false)
             || !member(err, "Err", slice::from_ref(error), true)
-            || errors.len() != names.len()
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let errors = if error.is_never() {
+            &[]
+        } else {
+            self.variants(error)?
+        };
+        if errors.len() != names.len()
             || !errors
                 .iter()
                 .zip(names)
@@ -267,7 +277,10 @@ impl AggregateContracts {
         Ok(())
     }
 
-    fn variants(&self, ty: &Ty) -> Result<&[EnumVariantLayout], NativeLinkFault> {
+    pub(in crate::kernel) fn variants(
+        &self,
+        ty: &Ty,
+    ) -> Result<&[EnumVariantLayout], NativeLinkFault> {
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(NativeLinkFault::Mismatch);
         };
@@ -406,7 +419,7 @@ impl TupleSites {
 }
 
 /// Advance the verified dual-bank layout by one field in declaration order.
-pub(super) fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
+pub(in crate::kernel) fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
     let bank = SlotBank::for_value(ty);
     let count = &mut counts[match bank {
         SlotBank::Ref => 0,

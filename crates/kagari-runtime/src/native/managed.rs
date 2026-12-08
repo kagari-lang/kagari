@@ -4,6 +4,7 @@ use kagari_base::identity::{
     DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
     definition::DefinitionId,
 };
+use kagari_types::ty::Ty;
 
 /// The script declaration of a Rust managed Native carrier. This describes a
 /// type, not a payload layout, storage registration, or capability.
@@ -16,6 +17,12 @@ use kagari_base::identity::{
 /// ```
 pub trait ManagedType: 'static {
     const TARGET: NativeTarget;
+
+    /// The closed script arguments of this Rust carrier, in declaration order.
+    /// Each Rust carrier names a single application for its entire lifetime.
+    fn type_arguments() -> Vec<Ty> {
+        Vec::new()
+    }
 }
 
 /// The exact package, lexical module path, and name of a top-level opaque
@@ -28,7 +35,7 @@ pub struct NativeTarget {
 }
 
 impl NativeTarget {
-    /// Construct a target for a concrete, nongeneric Native declaration.
+    /// Identify the authored Native declaration for this carrier.
     /// Panics on empty components or a module path beyond the identity limits.
     /// Registration still checks that the authorized declaration actually exists.
     pub const fn new(

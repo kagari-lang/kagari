@@ -1,5 +1,5 @@
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::execution::prepare_source_jit;
 use crate::{

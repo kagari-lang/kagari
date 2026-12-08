@@ -28,6 +28,7 @@ pub enum NumericOp {
 pub enum NumericEvaluation {
     Scalar(ScalarOperation),
     NegateInteger(ScalarOperation),
+    I32Remainder,
 }
 
 pub struct NumericContract {
@@ -125,12 +126,16 @@ impl NumericBinaryOp {
                 rhs: Some(rhs),
             }
             .contract()?;
-            let operation = ScalarOperation::integer(op, input, Some(rhs))?;
+            let evaluation = if input == BuiltinType::I32 && op == IntegerOp::CheckedRem {
+                NumericEvaluation::I32Remainder
+            } else {
+                NumericEvaluation::Scalar(ScalarOperation::integer(op, input, Some(rhs))?)
+            };
             return Some(NumericContract {
                 input,
                 rhs: Some(rhs),
                 output: input,
-                evaluation: NumericEvaluation::Scalar(operation),
+                evaluation,
                 can_trap: !matches!(op, IntegerOp::BitAnd | IntegerOp::BitOr | IntegerOp::BitXor),
             });
         }
@@ -250,7 +255,7 @@ impl NumericOp {
 }
 
 // Explicit Compact tags, independent of the declaration order of BuiltinType.
-const TYPES: [BuiltinType; 13] = [
+pub(super) const TYPES: [BuiltinType; 13] = [
     BuiltinType::Bool,
     BuiltinType::I8,
     BuiltinType::I16,
@@ -266,7 +271,7 @@ const TYPES: [BuiltinType; 13] = [
     BuiltinType::Unit,
 ];
 
-fn type_tag(ty: BuiltinType) -> Option<u8> {
+pub(super) fn type_tag(ty: BuiltinType) -> Option<u8> {
     TYPES.iter().position(|&kind| kind == ty).map(|i| i as u8)
 }
 

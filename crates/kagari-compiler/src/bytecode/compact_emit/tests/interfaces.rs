@@ -229,7 +229,10 @@ fn interface_admission_rejects_wrong_witness_and_call_evidence() {
     reject(missing_target, "compact interface method table arity");
 
     let create = instruction(verified.instructions(main).unwrap(), Opcode::MakeInterface);
-    let Operands::MakeInterface { dst, table, .. } = create.operands else {
+    let Operands::MakeInterface {
+        dst, bank, table, ..
+    } = create.operands
+    else {
         unreachable!()
     };
     let mut wrong_receiver = program.clone();
@@ -239,6 +242,7 @@ fn interface_admission_rejects_wrong_witness_and_call_evidence() {
         Operands::MakeInterface {
             dst,
             receiver: dst,
+            bank,
             table,
         },
     );

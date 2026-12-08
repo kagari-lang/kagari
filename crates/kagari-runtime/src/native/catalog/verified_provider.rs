@@ -34,15 +34,13 @@ impl DeclarationCatalog {
     /// The caller must trust this as dedicated provider bytecode compiled from the intended
     /// source: verification checks consistency, not authorship. Only explicitly selected
     /// owners contribute contracts; neither dependencies nor re-exports select other owners.
-    /// For authoring with bundled core and alloc, use [`Self::with_builtin_core`].
-    /// Keep that enriched view separate from the provider catalog passed to installation;
-    /// Runtime supplies its own built-in contracts.
+    /// The legacy fixture installer keeps the Core and Alloc authoring view
+    /// separate from the provider catalog and supplies its own built-in contracts.
     ///
     /// The keys are exact declaration names, including lexical owner and occurrence. Source
     /// selector spelling is not reconstructed; keep selector-to-path mappings paired with
-    /// the matching image. Supply one matching adapter per record and any required Host
-    /// and Native storage registrations to
-    /// [`NativeInstallation::prepare_checked_source`](crate::native::installation::NativeInstallation::prepare_checked_source).
+    /// the matching image. Legacy fixture installation requires an exact adapter
+    /// per record and all required Host and Native storage registrations.
     /// This projection installs nothing. Missing or repeated owners, invalid checked
     /// source records and cancellation are errors.
     pub fn from_verified_provider_modules<'a>(

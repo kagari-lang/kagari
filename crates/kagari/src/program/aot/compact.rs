@@ -12,7 +12,7 @@ impl AotBuild {
     /// exact body before invoking any linker.
     /// These checks establish correspondence of metadata, not correctness of the
     /// native bytes; deployment still requires a trusted producer and linker.
-    pub fn from_compact_object(
+    pub fn from_object(
         artifact: CompactArtifact,
         configuration: BackendConfiguration,
         product: NativeObjectProduct,

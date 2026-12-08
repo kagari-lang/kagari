@@ -12,7 +12,7 @@ fn parse(args: &[&str]) -> Result<Cli, Error> {
 #[rstest]
 #[case::default(&[], DisassemblyMode::All)]
 #[case::list(&["--list-functions"], DisassemblyMode::ListFunctions)]
-#[case::slot(&["--function", "@0:3"], DisassemblyMode::Function("@0:3".into()))]
+#[case::slot(&["--function", "@3"], DisassemblyMode::Function("@3".into()))]
 #[case::raw_name(&["--function", "module::名前\u{202e}"], DisassemblyMode::Function("module::名前\u{202e}".into()))]
 #[case::invalid_slot_passes_through(&["--function", "@bad"], DisassemblyMode::Function("@bad".into()))]
 fn inspection_preserves_raw_selectors(
@@ -45,7 +45,7 @@ fn inspection_accepts_dash_path_after_terminator() {
 #[case::stdin(&["inspect", "-"], ErrorKind::ValueValidation)]
 #[case::empty_selector(&["inspect", "file.kbc", "--function", ""], ErrorKind::InvalidValue)]
 #[case::repeated_mode(&["inspect", "file.kbc", "--list-functions", "--list-functions"], ErrorKind::ArgumentConflict)]
-#[case::combined_modes(&["inspect", "file.kbc", "--function", "@0:3", "--list-functions"], ErrorKind::ArgumentConflict)]
+#[case::combined_modes(&["inspect", "file.kbc", "--function", "@3", "--list-functions"], ErrorKind::ArgumentConflict)]
 #[case::trailing_extra_operand(&["inspect", "file.kbc", "--", "--list-functions"], ErrorKind::UnknownArgument)]
 #[case::list_on_run(&["run", "file.kbc", "--list-functions"], ErrorKind::UnknownArgument)]
 #[case::jit_on_inspect(&["inspect", "file.kbc", "--jit"], ErrorKind::UnknownArgument)]

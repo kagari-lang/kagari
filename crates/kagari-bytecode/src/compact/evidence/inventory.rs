@@ -1,10 +1,10 @@
 use crate::compact::{
     catalog::{
-        check, direct_script, graph::Graph, interfaces, local_callable_owner,
-        native_callable_access, require, strings::display_member,
+        check, direct_script, graph::Graph, interfaces, local_callable_owner, named_application,
+        native_callable_access, protocol_helper, require, strings::format_member,
     },
     evidence::{canonical::Context, update_error},
-    program::CompactFunction,
+    program::{CompactFunction, CompactTarget},
     verify::{ClosureEntry, VerifyError},
     word::DecodedInstruction,
 };
@@ -24,6 +24,7 @@ use kagari_exec::{
         UnknownReason, UpdateEvidence, admission::Inventory, limits::Budget,
     },
 };
+use kagari_types::language::Protocol;
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Index<'a> {
@@ -119,20 +120,23 @@ impl<'a> Index<'a> {
                     });
                     continue;
                 }
-                Some(GeneratedEntry::ProtocolHelper(_)) if !function.is_async => {
+                Some(GeneratedEntry::ProtocolHelper(_) | GeneratedEntry::BridgeWrapper(_))
+                    if !function.is_async =>
+                {
                     index
                         .classifications
                         .push(BodyClassification::IntrinsicAdapter(identity.clone()));
                     continue;
                 }
-                None if !function.is_async => {}
+                None | Some(GeneratedEntry::RelocatedLocal { .. }) if !function.is_async => {}
                 _ => {
                     return Err(VerifyError::InvalidProduct(
                         "unsupported compact evidence body",
                     ));
                 }
             }
-            let declaration = &identity.declaration;
+            let application = named_application(identity);
+            let declaration = &application.declaration;
             let target = FunctionRef::new(slot);
             if statics.get(declaration) == Some(&target) && identity.initializes_static(declaration)
             {
@@ -140,6 +144,16 @@ impl<'a> Index<'a> {
                     .classifications
                     .push(BodyClassification::StaticInitializer(declaration.clone()));
             } else {
+                if let Some(local) = identity.relocated_local() {
+                    require(
+                        graph.named(local).is_some_and(|record| {
+                            matches!(&record.contract, NamedContract::Function(function)
+                                if function.implementation == CallableImplementation::Script)
+                        }),
+                        "compact relocated body has no authored script declaration",
+                    )?;
+                    index.direct.insert(local.clone());
+                }
                 require(
                     index.direct.contains(declaration),
                     "compact body has no source callable declaration",
@@ -147,9 +161,9 @@ impl<'a> Index<'a> {
                 index
                     .classifications
                     .push(BodyClassification::Named(declaration.clone()));
-                let module = graph.owner(declaration.module())?;
+                let module = graph.owner(identity.module())?;
                 index.targets.push(CurrentTarget {
-                    application: identity.clone(),
+                    application,
                     body: identity.clone(),
                     module: u32::try_from(module)
                         .map_err(|_| VerifyError::Limit("compact module index"))?,
@@ -295,10 +309,10 @@ pub(super) fn validate_references<'a>(
         for classification in &inventory.classifications {
             budget.visit().map_err(update_error)?;
             if let BodyClassification::Resume(factory) = classification
-                && factory.generated.is_none()
+                && let Some(authored) = factory.named_declaration()
             {
                 require(
-                    async_declarations.contains(&factory.declaration),
+                    async_declarations.contains(authored),
                     "compact async factory authored role",
                 )?;
             }
@@ -310,9 +324,17 @@ pub(super) fn validate_references<'a>(
             }
         }
     }
+    let mut relocated = HashMap::new();
+    for target in &inventory.targets {
+        budget.visit().map_err(update_error)?;
+        if target.body.relocated_local().is_some() {
+            relocated.insert(&target.application, &target.body);
+        }
+    }
     let mut checks = PreservedCallChecks {
         natives: HashSet::new(),
         historical_reentry: HashSet::new(),
+        relocated,
         catalog,
         cancel,
     };
@@ -331,7 +353,7 @@ pub(super) fn validate_references<'a>(
             }
         }
     }
-    validate_native_targets(graph, inventory, &native_targets, budget)?;
+    validate_executable_targets(graph, inventory, &native_targets, evidence, actual, budget)?;
 
     let mut reentry_sources = HashSet::new();
     let mut reentry_bodies = HashSet::new();
@@ -392,14 +414,33 @@ pub(super) fn validate_references<'a>(
 
 // The catalog proves the selection, but only the executable inventory can prove
 // that the selected body or owner-local Native import is actually present.
-fn validate_native_targets(
+fn validate_executable_targets(
     graph: &Graph<'_>,
     inventory: &Index<'_>,
     natives: &HashMap<&ConcreteFunctionIdentity, &NativeImport>,
+    evidence: &UpdateEvidence,
+    actual: &[BodyRecord],
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
-    let mut selected_helpers = HashSet::new();
+    let mut pending_helpers = HashSet::new();
+    for classification in &inventory.classifications {
+        budget.visit().map_err(update_error)?;
+        if let BodyClassification::IntrinsicAdapter(id) = classification {
+            pending_helpers.insert(id);
+        }
+    }
     for module in &graph.program.modules {
+        if !pending_helpers.is_empty() {
+            for vtable in &module.vtables {
+                budget.visit().map_err(update_error)?;
+                if vtable.application.key.is_bridge()
+                    && let [CompactTarget::Function(target)] = vtable.targets.as_slice()
+                    && let Some(body) = graph.program.functions.get(target.index())
+                {
+                    pending_helpers.remove(&body.identity);
+                }
+            }
+        }
         for import in &module.native_imports {
             budget.visit().map_err(update_error)?;
             for selected in &import.callables {
@@ -410,7 +451,7 @@ fn validate_native_targets(
                         id.module() == &module.identity,
                         "native protocol helper owner",
                     )?;
-                    selected_helpers.insert(id);
+                    pending_helpers.remove(id);
                 }
                 let present = match &selected.implementation {
                     CallableImplementation::Script => inventory
@@ -428,21 +469,59 @@ fn validate_native_targets(
             }
         }
     }
-    for classification in &inventory.classifications {
-        budget.visit().map_err(update_error)?;
-        if let BodyClassification::IntrinsicAdapter(id) = classification {
-            require(
-                selected_helpers.contains(id),
-                "unselected native protocol helper body",
-            )?;
+    if !pending_helpers.is_empty() {
+        for body in actual {
+            for call in &body.requirement.calls {
+                budget.visit().map_err(update_error)?;
+                if let CallRequirement::RetainedBody(target) = call {
+                    pending_helpers.remove(target);
+                }
+            }
         }
     }
-    Ok(())
+    if !pending_helpers.is_empty() {
+        let preserved = evidence
+            .bodies
+            .iter()
+            .flat_map(|body| &body.requirement.calls)
+            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
+            .chain(&evidence.selections);
+        for call in preserved {
+            budget.visit().map_err(update_error)?;
+            if let CallRequirement::Construction(witness) = call {
+                let mut pending = vec![witness.as_ref()];
+                while let Some(witness) = pending.pop() {
+                    budget.visit().map_err(update_error)?;
+                    if let ConstructionSelection::Declared {
+                        operations,
+                        constructions,
+                        ..
+                    } = &witness.selection
+                    {
+                        for operation in operations {
+                            budget.visit().map_err(update_error)?;
+                            if operation.origin == NativeCallableOrigin::ProtocolAdapter {
+                                // Semantic admission separately authenticates these
+                                // proofs. Static comparison bounds need no call site.
+                                pending_helpers.remove(&operation.instance);
+                            }
+                        }
+                        pending.extend(constructions);
+                    }
+                }
+            }
+        }
+    }
+    require(
+        pending_helpers.is_empty(),
+        "unselected compact generated callable body",
+    )
 }
 
 struct PreservedCallChecks<'a, 'p> {
     natives: HashSet<(usize, &'a NativeImport)>,
     historical_reentry: HashSet<usize>,
+    relocated: HashMap<&'p ConcreteFunctionIdentity, &'p ConcreteFunctionIdentity>,
     catalog: &'p ProofCatalog<'a>,
     cancel: &'p CancellationToken,
 }
@@ -459,9 +538,14 @@ impl PreservedCallChecks<'_, '_> {
         if !self.historical_reentry.insert(owner) {
             return Ok(());
         }
-        let Err(display_error) = display_member(graph, owner) else {
+        let Err(display_error) = format_member(graph, owner, Protocol::Display) else {
             return Ok(());
         };
+        if format_member(graph, owner, Protocol::Debug).is_ok()
+            || interfaces::trait_abi(graph, owner, &Protocol::Hash.definition()).is_ok()
+        {
+            return Ok(());
+        }
         // Catalog verification has already matched these schemas to their reachable owners.
         let importer = &graph.program.modules[owner];
         for schema in &importer.external_types {
@@ -529,6 +613,19 @@ fn validate_preserved_calls(
         match call {
             CallRequirement::Direct(instance) => {
                 let id = &instance.declaration;
+                if let Some(placement) = checks.relocated.get(instance) {
+                    let accessible = match origin {
+                        DemandOrigin::Source(source) => Graph::relocated_local_visible(id, source),
+                        DemandOrigin::Body(caller) => {
+                            graph.relocated_access(id, caller, placement.module())
+                        }
+                    };
+                    require(
+                        accessible,
+                        "preserved relocated call outside authored scope",
+                    )?;
+                    continue;
+                }
                 let arity = if let Some(record) = graph.named(id) {
                     let locally_owned = local_callable_owner(record)
                         .is_some_and(|owner| origin.declaring_body() == Some(owner));
@@ -573,7 +670,8 @@ fn validate_preserved_calls(
                 };
                 require(
                     bodies.contains_key(target)
-                        && creator.is_some_and(|creator| origin.owns(creator, graph)),
+                        && (creator.is_some_and(|creator| origin.owns(creator, graph))
+                            || protocol_helper(target, &graph.program.modules[owner].identity)),
                     "preserved compact retained body ownership",
                 )?;
             }

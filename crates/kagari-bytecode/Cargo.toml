@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Historical fixture consumers only. Remove with the v1 codec in RE04.
+legacy-test-support = []
+
 [dependencies]
 kagari-types.workspace = true
 kagari-exec.workspace = true

@@ -1,16 +1,27 @@
 use super::{CompactOp, DecodeError, Opcode, Operands, ResultSlot, decode_at, golden};
+use crate::compact::program::SlotBank;
 
 #[test]
 fn interface_words_keep_the_receiver_and_contract_explicit() {
-    golden(
-        Opcode::MakeInterface,
-        Opcode::MakeInterface,
-        Operands::MakeInterface {
-            dst: 0x101,
-            receiver: 0x202,
-            table: 0x9876,
-        },
-        &[[0, 1, 2, 0], [0x4e, 1, 2, 0], [0x76, 0x98, 0, 0]],
+    for (bank, flag) in [(SlotBank::Ref, 0), (SlotBank::Scalar, 1)] {
+        golden(
+            Opcode::MakeInterface,
+            Opcode::MakeInterface,
+            Operands::MakeInterface {
+                dst: 0x101,
+                receiver: 0x202,
+                bank,
+                table: 0x9876,
+            },
+            &[[0, 1, 2, 0], [0x4e, 1, 2, flag], [0x76, 0x98, 0, 0]],
+        );
+    }
+    assert_eq!(
+        decode_at(&[CompactOp(0x0200_004e), CompactOp(0)], 0),
+        Err(DecodeError::InvalidFlags {
+            opcode: Opcode::MakeInterface,
+            flags: 2
+        })
     );
     golden(
         Opcode::UpcastInterface,

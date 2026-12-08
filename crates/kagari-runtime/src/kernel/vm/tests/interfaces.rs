@@ -3,6 +3,7 @@ mod native_defaults;
 
 use std::sync::Arc;
 
+use crate::kernel::heap::InterfaceReceiver;
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::compact::{
     program::{CompactTarget, CompactVTable},
@@ -409,6 +410,7 @@ fn reverse_wire_tables(mut product: CompactProgram) -> CompactProgram {
             if let Operands::MakeInterface {
                 dst,
                 receiver,
+                bank,
                 table,
             } = op.operands
             {
@@ -417,6 +419,7 @@ fn reverse_wire_tables(mut product: CompactProgram) -> CompactProgram {
                     Operands::MakeInterface {
                         dst,
                         receiver,
+                        bank,
                         table: 1 - table,
                     },
                 )
@@ -498,7 +501,10 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     // SAFETY: the rooted box is live, so its receiver is allocated before marking.
     let receiver = unsafe {
         let boxed = vm.heap.root_slot(&old_box.root).unwrap();
-        vm.heap.interface(boxed).unwrap().1
+        let (_, InterfaceReceiver::Ref(receiver)) = vm.heap.interface(boxed).unwrap() else {
+            panic!("the retained struct receiver must be a reference");
+        };
+        receiver
     };
     // SAFETY: execution is idle and the callback queries the receiver before sweep.
     unsafe {

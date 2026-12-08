@@ -27,6 +27,7 @@ use kagari_bytecode::{
         },
         word::{
             CompactOp, DecodedInstruction, Opcode, Operands,
+            hashing::HashInput,
             numeric::NumericEvaluation,
             read::{Extension, InstructionWords, Lanes},
         },
@@ -49,6 +50,7 @@ use self::{
     aot::{LinkInput, MountedAot},
     control::PreparedSwitch,
     demand::{PublicationDemands, RetainedDemands},
+    hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
@@ -64,12 +66,14 @@ use super::{
     },
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
+    vm::{dispatch, dto::schema::DtoSchemas},
 };
 
 pub(super) mod aggregate;
 pub(crate) mod aot;
 mod control;
 mod demand;
+pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
 mod native;
@@ -185,6 +189,9 @@ pub enum LinkError {
     #[error("cannot link native storage {0:?}: its declaration differs from the installation")]
     NativeStorage(DefinitionId),
 
+    #[error("cannot link DTO schema {0:?}: its declaration differs from the installation")]
+    DtoSchema(DefinitionId),
+
     #[error("compact lineage native slot limit exceeded")]
     NativeSlotLimit,
 
@@ -238,7 +245,7 @@ impl BodyIndex {
 const EXACT_BODY: u32 = 1 << 23;
 const _: () = assert!(MAX_FUNCTIONS <= EXACT_BODY as usize);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClosureTarget {
     Named(FunctionRef),
     Exact(BodyIndex),
@@ -268,6 +275,8 @@ pub(super) struct CodeLease {
     epoch: u64,
     bodies: Box<[PreparedFunc]>,
     documents: Box<[SourceDocumentAnchor]>,
+    pub(super) aggregates: AggregateContracts,
+    pub(super) dto_schemas: DtoSchemas,
     aot: Option<Box<MountedAot>>,
 }
 
@@ -298,6 +307,13 @@ struct ActiveSlot {
     body: BodyIndex,
     // A sibling draft may reuse this slot, but never this introduction ID.
     introduced_in: u64,
+}
+
+/// A retained member slot qualified by the actor's execution lineage.
+#[derive(Clone, Copy)]
+pub(in crate::kernel) struct NativeMemberEntry {
+    pub(in crate::kernel) lineage: u64,
+    pub(in crate::kernel) slot: u32,
 }
 
 type StaticBinding = StaticDescriptor<BodyIndex>;
@@ -403,7 +419,6 @@ pub(super) struct LineageReloadState {
     facts: ReloadFacts,
     demands: RetainedDemands,
     slots: FunctionSlots,
-    aggregates: AggregateContracts,
     static_slots: StaticSlots,
     static_evidence: StaticReloadEvidence,
     interface_slots: InterfaceSlots,
@@ -520,6 +535,10 @@ impl StagedProgram {
             ..
         } = product.into_parts();
         let root = program.modules[program.root.index()].identity.clone();
+        let dto_schemas = match &native_bindings {
+            Some(bindings) => bindings.dtos.admit(&program.modules, cancel)?,
+            None => DtoSchemas::default(),
+        };
         if previous.is_some_and(|base| base.reload.root != root) {
             return Err(LinkError::DifferentRoot);
         }
@@ -566,9 +585,9 @@ impl StagedProgram {
             cancel,
         )?;
         if let Some(base) = previous {
-            aggregates.check_reload(&base.reload.aggregates, &plan, cancel)?;
+            aggregates.check_reload(&base.image.code.aggregates, &plan, cancel)?;
         }
-        let natives = AdmittedNatives::link(
+        let mut natives = AdmittedNatives::link(
             &program,
             native_bindings.as_deref(),
             previous.map(|base| &base.reload.native_slots),
@@ -646,6 +665,8 @@ impl StagedProgram {
                     epoch,
                     bodies: bodies.into_boxed_slice(),
                     documents,
+                    aggregates,
+                    dto_schemas,
                     aot: aot.map(|pending| pending.mount(image_id)),
                 }),
                 literals,
@@ -661,7 +682,6 @@ impl StagedProgram {
                 facts,
                 demands,
                 slots: slots.by_identity,
-                aggregates,
                 static_slots,
                 static_evidence,
                 interface_slots,
@@ -856,6 +876,7 @@ pub(super) struct PreparedFunc {
     words: Box<[CompactOp]>,
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[NumericEvaluation]>,
+    hash_plans: Box<[Option<HashPlan>]>,
     closure_types: Box<[Option<Ty>]>,
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
@@ -881,6 +902,7 @@ impl PreparedFunc {
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
         let mut numeric_sites = Vec::new();
+        let mut hash_plans = Vec::new();
         let mut closure_types = Vec::new();
         let interface_calls = body
             .interface_calls
@@ -897,7 +919,7 @@ impl PreparedFunc {
                 // not executable code. The VM binds it at frame admission.
                 continue;
             }
-            if !supported(instruction.opcode) {
+            if !dispatch::supports(instruction.opcode) {
                 return Err(LinkError::UnsupportedOpcode {
                     function: wire,
                     pc: instruction.start_pc,
@@ -908,7 +930,7 @@ impl PreparedFunc {
             // static accesses whose optional Wide precedes the primary.
             let last = &mut body.words[instruction.next_pc - 1];
             match instruction.operands {
-                Operands::CallDirect { target, .. } => {
+                Operands::CallDirect { target, .. } if instruction.opcode == Opcode::CallDirect => {
                     let target = link.slots.wire_to_stable[target as usize]
                         .expect("verified named direct target");
                     *last = Extension(*last)
@@ -1002,6 +1024,20 @@ impl PreparedFunc {
                     numeric_sites
                         .push(op.contract().expect("verified numeric contract").evaluation);
                 }
+                Operands::Abc { b, c, .. }
+                    if instruction.opcode == Opcode::HashValue
+                        && matches!(HashInput::decode(c), Some(HashInput::Tuple)) =>
+                {
+                    if hash_plans.is_empty() {
+                        hash_plans.resize_with(body.refs.len(), || None);
+                    }
+                    if hash_plans[b as usize].is_none() {
+                        hash_plans[b as usize] = Some(HashPlan::new(
+                            body.refs[b as usize].semantic_type(),
+                            cancel,
+                        )?);
+                    }
+                }
                 operands => {
                     let site = match link.linked.aggregates.site(operands) {
                         Some(site) => Some(site),
@@ -1057,6 +1093,7 @@ impl PreparedFunc {
             words: body.words.into_boxed_slice(),
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
+            hash_plans: hash_plans.into_boxed_slice(),
             closure_types: closure_types.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
@@ -1097,6 +1134,12 @@ impl PreparedFunc {
 
     pub(super) fn numeric_site(&self, index: u32) -> NumericEvaluation {
         self.numeric_sites[index as usize]
+    }
+
+    pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {
+        self.hash_plans[source as usize]
+            .as_ref()
+            .expect("linked tuple hash plan")
     }
 
     pub(super) fn closure_type(&self, receiver: u32) -> &Ty {
@@ -1169,105 +1212,6 @@ impl PreparedFunc {
             .ok()?;
         Some(&self.origins[index].origin)
     }
-}
-
-fn supported(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::LoadImmI
-            | Opcode::LoadConst
-            | Opcode::LoadConstWide
-            | Opcode::LoadString
-            | Opcode::LoadStringWide
-            | Opcode::MakeArrayScalar
-            | Opcode::MakeArrayRef
-            | Opcode::ArrayRepeatScalar
-            | Opcode::ArrayRepeatRef
-            | Opcode::ArrayGetScalar
-            | Opcode::ArrayGetRef
-            | Opcode::ArraySetScalar
-            | Opcode::ArraySetRef
-            | Opcode::StringPartsJoin
-            | Opcode::DisplayString
-            | Opcode::StrConcatN
-            | Opcode::LoadStaticScalar
-            | Opcode::LoadStaticRef
-            | Opcode::StoreStaticScalar
-            | Opcode::StoreStaticRef
-            | Opcode::MakeClosure
-            | Opcode::CallClosure
-            | Opcode::MakeFuture
-            | Opcode::Await
-            | Opcode::HostGetFieldScalar
-            | Opcode::HostGetFieldRef
-            | Opcode::HostSetFieldScalar
-            | Opcode::HostSetFieldRef
-            | Opcode::MakeInterface
-            | Opcode::UpcastInterface
-            | Opcode::CallInterface
-            | Opcode::MakeCellScalar
-            | Opcode::MakeCellRef
-            | Opcode::ReadCellScalar
-            | Opcode::ReadCellRef
-            | Opcode::WriteCellScalar
-            | Opcode::WriteCellRef
-            | Opcode::MoveRef
-            | Opcode::MoveScalar
-            | Opcode::MoveToOutRef
-            | Opcode::MoveToOutScalar
-            | Opcode::AddI32
-            | Opcode::SubI32
-            | Opcode::MulI32
-            | Opcode::AddI64
-            | Opcode::SubI64
-            | Opcode::EqI32
-            | Opcode::LtI32
-            | Opcode::LtI64
-            | Opcode::AddI32Imm
-            | Opcode::SubI32Imm
-            | Opcode::MulI32Imm
-            | Opcode::NumericUnary
-            | Opcode::NumericConvert
-            | Opcode::NumericBinary
-            | Opcode::Jump
-            | Opcode::JumpLong
-            | Opcode::JumpBack
-            | Opcode::JumpBackLong
-            | Opcode::JumpIfTrue
-            | Opcode::JumpIfTrueLong
-            | Opcode::JumpIfFalse
-            | Opcode::JumpIfFalseLong
-            | Opcode::JumpIfLtI32
-            | Opcode::JumpIfLtI32Imm
-            | Opcode::ForLoopI32
-            | Opcode::ForLoopI64
-            | Opcode::Switch
-            | Opcode::CallDirect
-            | Opcode::CallNative
-            | Opcode::MakeStruct
-            | Opcode::MakeTuple
-            | Opcode::MakeRange
-            | Opcode::RangeBound
-            | Opcode::GetTupleFieldScalar
-            | Opcode::GetTupleFieldRef
-            | Opcode::MakeEnum
-            | Opcode::MakeResultErr
-            | Opcode::MakeErrResidual
-            | Opcode::ForwardErrOrigin
-            | Opcode::GetStructFieldRef
-            | Opcode::GetStructFieldScalar
-            | Opcode::SetStructFieldRef
-            | Opcode::SetStructFieldScalar
-            | Opcode::GetEnumPayloadRef
-            | Opcode::GetEnumPayloadScalar
-            | Opcode::EnumTag
-            | Opcode::TestEnumVariant
-            | Opcode::ReturnUnit
-            | Opcode::ReturnRef
-            | Opcode::ReturnScalar
-            | Opcode::Poll
-            | Opcode::Trap
-    )
 }
 
 struct LinkModule<'a> {

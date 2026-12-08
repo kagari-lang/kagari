@@ -1,56 +1,35 @@
 //! Bounded local artifact input and fallible buffered output for offline inspection.
 
 use crate::{CliError, args::DisassemblyMode};
-use kagari_bytecode::{
-    artifact::MAX_ARTIFACT_BYTES,
-    compact::wire::MAX_FILE_BYTES,
-    disassembly::{PreparedDisassembly, compact::PreparedDisassembly as CompactDisassembly},
-};
+use kagari_bytecode::{compact::wire::MAX_FILE_BYTES, disassembly::compact::PreparedDisassembly};
 use std::{
     fs::File,
     io::{self, BufWriter, Error, ErrorKind, Read, Write},
     path::Path,
 };
 
-pub(crate) fn run(path: &Path, mode: &DisassemblyMode, compact: bool) -> Result<(), CliError> {
-    run_with_writer(path, mode, compact, &mut io::stdout().lock())
+pub(crate) fn run(path: &Path, mode: &DisassemblyMode) -> Result<(), CliError> {
+    run_with_writer(path, mode, &mut io::stdout().lock())
 }
 
 pub(crate) fn run_with_writer(
     path: &Path,
     mode: &DisassemblyMode,
-    compact: bool,
     writer: &mut impl Write,
 ) -> Result<(), CliError> {
     let selector = match mode {
         DisassemblyMode::Function(selector) => Some(selector.as_str()),
         _ => None,
     };
-    if compact {
-        let bytes = read_artifact(path, MAX_FILE_BYTES as u64)?;
-        let prepared = CompactDisassembly::from_bytes(&bytes, &Default::default())
-            .map_err(|error| CliError::message(1, error.to_string()))?;
-        buffered_output(writer, |writer| match mode {
-            DisassemblyMode::ListFunctions => {
-                prepared.write_directory(writer).map_err(output_error)
-            }
-            _ => prepared
-                .write_disassembly(writer, selector)
-                .map_err(|error| CliError::message(1, error.to_string())),
-        })
-    } else {
-        let bytes = read_artifact(path, MAX_ARTIFACT_BYTES)?;
-        let prepared = PreparedDisassembly::from_bytes(&bytes)
-            .map_err(|error| CliError::message(1, error.to_string()))?;
-        buffered_output(writer, |writer| match mode {
-            DisassemblyMode::ListFunctions => {
-                prepared.write_directory(writer).map_err(output_error)
-            }
-            _ => prepared
-                .write_disassembly(writer, selector)
-                .map_err(|error| CliError::message(1, error.to_string())),
-        })
-    }
+    let bytes = read_artifact(path, MAX_FILE_BYTES as u64)?;
+    let prepared = PreparedDisassembly::from_bytes(&bytes, &Default::default())
+        .map_err(|error| CliError::message(1, error.to_string()))?;
+    buffered_output(writer, |writer| match mode {
+        DisassemblyMode::ListFunctions => prepared.write_directory(writer).map_err(output_error),
+        _ => prepared
+            .write_disassembly(writer, selector)
+            .map_err(|error| CliError::message(1, error.to_string())),
+    })
 }
 
 pub(crate) fn read_artifact(path: &Path, limit: u64) -> Result<Vec<u8>, CliError> {

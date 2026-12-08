@@ -1,6 +1,6 @@
 //! Debug observation follows an owned root across slices and observer replacement.
 use super::{Fixture, lifecycle::providers};
-use crate::engine::source::ArtifactOptions;
+use crate::engine::source::LegacyArtifactOptions;
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
     debug::{DebugPauseReason, DebugSession, DebugWatch, SourceBreakpoint},
@@ -32,7 +32,7 @@ fn drive(f: &mut Fixture, execution: &OwnedExecution) -> DriveResult {
 #[case::none(OptLevel::None)]
 #[case::release(OptLevel::Release)]
 fn async_debugger_drive_contract(#[case] level: OptLevel) {
-    let mut options = ArtifactOptions::default();
+    let mut options = LegacyArtifactOptions::default();
     options.lowering.optimization.level = level;
     let mut f = Fixture::with_authored(
         Default::default(),

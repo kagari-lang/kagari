@@ -1,5 +1,5 @@
 #[cfg(feature = "native")]
-use crate::program::native::NativeCompiler;
+use crate::program::native::legacy::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::execution::prepare_source_jit;
 use crate::{
@@ -14,7 +14,6 @@ use kagari_source::source::SourceFile;
 
 mod diagnostics;
 mod evaluation;
-mod lifecycle;
 
 fn execute_entries(source: &str, entries: &[(ProgramEntry<'_>, i32)]) {
     let mut config = EngineConfig::default();

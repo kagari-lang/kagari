@@ -15,11 +15,10 @@ mod selection;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::artifact::{ArtifactCompatibility, KbcArtifact};
 use crate::{
-    artifact::{
-        ArtifactCodecError, ArtifactCompatibility, ArtifactHeader, ArtifactValidationError,
-        KbcArtifact,
-    },
+    artifact::{ArtifactCodecError, ArtifactHeader, ArtifactValidationError},
     disassembly::{
         descriptors::References,
         presentation::{DisplayContext, quoted},
@@ -49,6 +48,8 @@ impl PreparedDisassembly {
     /// Uses the codec's byte/count/depth limits and current compatibility defaults.
     /// Every function is validated before any selection or output is possible.
     /// Returns decode or envelope/bytecode validation errors.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DisassemblyError> {
         let artifact = KbcArtifact::from_bytes(bytes).map_err(DisassemblyError::Decode)?;
         let header = artifact.header.clone();

@@ -1,0 +1,162 @@
+use super::compact::{self, Counter, READER};
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::{
+    compact::{
+        CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, Limits,
+        LinkError, NativeFault, NativeRef, SharedHost, TypedFunc, UniqueHost,
+    },
+    error::RuntimeErrorKind,
+};
+use std::{
+    slice,
+    sync::{Arc, Mutex},
+};
+
+const PROVIDER: &str = include_str!("../../fixtures/host_interfaces/counter-reentry.kgr");
+const FIRST: &str = include_str!("../../fixtures/host_interfaces/client-reentry.kgr");
+const SECOND: &str = include_str!("../../fixtures/host_interfaces/client-reloaded.kgr");
+
+type HostArgument = (HostRoot<Counter>,);
+type RetainedRoot = Arc<Mutex<Option<Arc<HostRoot<Counter>>>>>;
+
+struct CounterState {
+    answer: TypedFunc<(), i32>,
+    mutate: TypedFunc<HostArgument, i32>,
+    retained: RetainedRoot,
+    writes: i32,
+}
+
+struct ReentrantRead;
+
+impl HostFn for ReentrantRead {
+    const REENTRANT: bool = true;
+
+    type Args = (SharedHost<Counter, CounterState>, i32);
+    type Output = i32;
+
+    fn call<'call>(
+        ctx: &mut HostCtx<'_, 'call, '_>,
+        (receiver, amount): (NativeRef<'call, SharedHost<Counter, CounterState>>, i32),
+    ) -> Result<i32, NativeFault> {
+        match amount {
+            -1 => Err(NativeFault::Failed("expected host trap")),
+            21 => {
+                let answer = ctx.read(&receiver, |state| state.answer)?;
+                ctx.reenter(answer, ())
+            }
+            22 => {
+                let (mutate, root) = ctx.read(&receiver, |state| {
+                    (
+                        state.mutate,
+                        state.retained.lock().unwrap().as_ref().unwrap().clone(),
+                    )
+                })?;
+                let Err(NativeFault::Execution(error)) = ctx.reenter(mutate, (root.as_ref(),))
+                else {
+                    panic!("nested unique Host call accepted an already borrowed receiver");
+                };
+                assert_eq!(
+                    error.kind(),
+                    RuntimeErrorKind::HostBorrowConflict,
+                    "{error}"
+                );
+                Ok(amount)
+            }
+            _ => Ok(amount),
+        }
+    }
+}
+
+struct Touch;
+
+impl HostFn for Touch {
+    type Args = (UniqueHost<Counter, CounterState>,);
+    type Output = i32;
+
+    fn call<'call>(
+        ctx: &mut HostCtx<'_, 'call, '_>,
+        (receiver,): (NativeRef<'call, UniqueHost<Counter, CounterState>>,),
+    ) -> Result<i32, NativeFault> {
+        ctx.write(&receiver, |state| {
+            state.writes += 1;
+            state.writes
+        })
+    }
+}
+
+#[test]
+fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup() {
+    let cancel = CancellationToken::default();
+    let evidence = compact::reentry_evidence();
+    let emit = |client| compact::emit(&[], READER, PROVIDER, client, evidence.clone(), &cancel);
+    let first = emit(FIRST);
+    let second = emit(SECOND);
+    let (engine, schema) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&evidence),
+        &cancel,
+        |package| {
+            let schema = package.bind_type::<CounterState>(&Counter::declaration())?;
+            package
+                .bind_host_native::<ReentrantRead>(&evidence.native_declarations[0].declaration)?;
+            package.bind_host_native::<Touch>(&evidence.native_declarations[1].declaration)?;
+            Ok(schema)
+        },
+    )
+    .unwrap();
+    let program = engine
+        .link(compact::decode(&first, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let save = program.bind::<HostArgument, ()>("save").unwrap();
+    let saved = program.bind::<(i32,), i32>("read_saved").unwrap();
+    let fresh = program
+        .bind::<(HostRoot<Counter>, i32), i32>("read_fresh")
+        .unwrap();
+    let clear = program.bind::<(), ()>("clear").unwrap();
+    let mutate = program.bind::<HostArgument, i32>("mutate").unwrap();
+    let answer = program.bind::<(), i32>("answer").unwrap();
+
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    let retained = RetainedRoot::default();
+    let registration = actor
+        .register_host::<Counter, _>(
+            &schema,
+            CounterState {
+                answer,
+                mutate,
+                retained: retained.clone(),
+                writes: 0,
+            },
+        )
+        .unwrap();
+    let root = Arc::new(actor.root_host(&registration).unwrap());
+    *retained.lock().unwrap() = Some(root.clone());
+    actor.call(save, (root.as_ref(),), &cancel).unwrap();
+    assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), 42);
+    assert_eq!(actor.call(saved, (22,), &cancel).unwrap(), 22);
+    assert_eq!(actor.call(mutate, (root.as_ref(),), &cancel).unwrap(), 1);
+
+    let error = actor.call(saved, (-1,), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("expected host trap"), "{error}");
+    assert_eq!(actor.call(mutate, (root.as_ref(),), &cancel).unwrap(), 2);
+
+    drop(retained.lock().unwrap().take());
+    drop(root);
+    let update = program
+        .prepare_update_with(&cancel, |_, _| {
+            Ok::<_, LinkError>(compact::decode(&second, &cancel))
+        })
+        .unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), 43);
+
+    let root = actor.root_host(&registration).unwrap();
+    assert_eq!(actor.call(fresh, (&root, 21), &cancel).unwrap(), 43);
+    actor.call(clear, (), &cancel).unwrap();
+    assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), -1);
+}

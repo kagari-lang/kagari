@@ -1,24 +1,18 @@
-use demo::{Counter, make};
+use demo::Counter;
 
 use interfaces::Reader;
 
-fn read<R: Reader<Item = (Counter, i32)>>(value: R) -> R::Item {
-    val eraser = 0;
-    eraser.erase(value).read(20)
+fn static_read<R: Reader<Item = (Counter, i32)>>(reader: R) -> R::Item {
+    reader.read(20)
 }
 
-trait EraseReader {
-    fn erase<R: Reader<Item = (Counter, i32)>>(self, value: R) -> Reader<Item = (Counter, i32)> {
-        value
-    }
+pub fn run(counter: Counter) -> i32 {
+    val direct = static_read(counter);
+    val boxed: Reader<Item = (Counter, i32)> = counter;
+    direct[1] + boxed.read(22)[1]
 }
 
-impl EraseReader for i32 {}
-
-pub fn boxed() -> Reader<Item = (Counter, i32)> {
-    make()
-}
-
-fn main() -> i32 {
-    read(make())[1] + boxed().read(22)[1]
+pub fn project(counter: Counter) -> Counter {
+    val boxed: Reader<Item = (Counter, i32)> = counter;
+    boxed.read(0)[0]
 }

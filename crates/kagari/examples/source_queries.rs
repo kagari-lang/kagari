@@ -16,36 +16,34 @@ use {
 };
 use {kagari_sema::typeck::const_budget::ConstLimits, kagari_syntax::parser::ParseLimits};
 
-use kagari::engine::KagariEngine;
+use kagari::engine::source::SourceSession;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let cancel = Default::default();
-    let mut builder = KagariEngine::builder().unwrap();
-    builder.install_standard_library(None, &cancel).unwrap();
-    let engine = builder.build().unwrap();
+    let session = SourceSession::standard(None, &cancel)?;
     // Bound parser recovery for incomplete editor input. A limit error prevents
     // compilation while retaining the parsed prefix for navigation.
-    engine.set_parse_limits(ParseLimits {
+    session.set_parse_limits(ParseLimits {
         max_diagnostics: 64,
         max_nesting: 32,
         max_tree_depth: 96,
     });
-    engine.set_const_limits(ConstLimits {
+    session.set_const_limits(ConstLimits {
         max_steps: 10_000,
         max_depth: 32,
     });
     let source_name = "editor://game/main.kgr";
-    engine.bind_module(source_name, ModuleIdentity::new("game", ["main"]).unwrap())?;
+    session.bind_module(source_name, ModuleIdentity::new("game", ["main"]).unwrap())?;
     // An erroneous neighbor does not prevent navigation in the correct function.
     let text = "struct Point { var x: i32 }\r\nfn bad() { missing() }\r\nfn good(value: i32) -> i32 { val answer = value + 1; answer }\r\nfn read(p: Point) -> i32 { p.x }\r\ntrait Show { fn show(self) -> i32; }\r\nfn inspect<T: Show>(value: T) -> i32 { value.show() }\r\nenum Mode { Ready, Running(Point, [String]) }\r\nfn mode(p: Point) -> Mode { Mode::Running(p, [\"active\"]) }";
     // Invalid array indices retain the known element type for editor recovery.
     let text = &format!(
         "{text}\r\nimpl Show for Point {{ fn show(self) -> i32 {{ self.x }} }}\r\nfn broken_target(p: Point) {{ missing[p.x] = 1; p.x = 2; }}\r\nfn readonly_target(p: Point) {{ p = Point {{ x: 2 }}; }}\r\nfn broken_index(items: [Point]) {{ items[true].x; items[true].x = 1; }}"
     );
-    let file = engine.set_source(source_name, text.into(), SourceLayer::Overlay)?;
-    let source = engine.prepare_session_snapshot(&cancel)?;
+    let file = session.set_source(source_name, text.into(), SourceLayer::Overlay)?;
+    let source = session.prepare_session_snapshot(&cancel)?;
     // Declaration discovery does not resolve bodies or evaluate constants.
-    let headers = engine.declarations(source.clone(), &cancel)?;
+    let headers = session.declarations(source.clone(), &cancel)?;
     let header = headers.module(file).expect("source declarations");
     assert!(
         header
@@ -120,7 +118,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .queries()
             .body_type_at(&body, text.rfind("answer }").expect("reference"))
     );
-    let snapshot = engine.analyze(source, &cancel)?;
+    let snapshot = session.analyze(source, &cancel)?;
     let analysis = snapshot.module(file).expect("source belongs to snapshot");
     let queries = snapshot
         .queries()
@@ -314,12 +312,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         implementation.name, implementation.id
     );
 
-    engine.set_source(
+    session.set_source(
         source_name,
         text.replace("value + 1", "value + 2"),
         SourceLayer::Overlay,
     )?;
-    let edited = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
+    let edited = session.analyze(session.prepare_session_snapshot(&cancel)?, &cancel)?;
     assert!(edited.declaration(&target.id).is_none());
     let old_facts = analysis.analyze(&Default::default()).unwrap().facts();
     let old_expr = old_facts
@@ -341,12 +339,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     assert!(edited.declaration(&field.id).is_some());
     assert_eq!(snapshot.declaration(&target.id), Some(target));
     println!("local bindings belong to their own analysis; the old snapshot remains queryable");
-    engine.set_source(
+    session.set_source(
         source_name,
         format!("{text}\r\nenum Point {{ Origin }}"),
         SourceLayer::Overlay,
     )?;
-    let ambiguous = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
+    let ambiguous = session.analyze(session.prepare_session_snapshot(&cancel)?, &cancel)?;
     let ambiguous_file = ambiguous.module(file).expect("edited source");
     let ambiguous_queries = ambiguous
         .queries()
@@ -367,8 +365,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "type collision has no selected declaration; the good function and old snapshot remain queryable"
     );
     let applied_text = format!("{text}\r\nfn applied<T>(value: T<>) {{}}");
-    engine.set_source(source_name, applied_text.clone(), SourceLayer::Overlay)?;
-    let applied = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
+    session.set_source(source_name, applied_text.clone(), SourceLayer::Overlay)?;
+    let applied = session.analyze(session.prepare_session_snapshot(&cancel)?, &cancel)?;
     let applied_queries = applied
         .queries()
         .module(file, &cancel)?
@@ -388,9 +386,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let bounded = format!(
         "use std::hash::{{Hash}};\n{text}\r\nstruct Key<T: Eq + Hash> {{ val value: T }}\r\nfn invalid_key(value: Key<f32>) {{}}"
     );
-    engine.set_source(source_name, bounded, SourceLayer::Overlay)?;
-    let source = engine.prepare_session_snapshot(&cancel)?;
-    let bounded = engine.declarations(source, &cancel)?;
+    session.set_source(source_name, bounded, SourceLayer::Overlay)?;
+    let source = session.prepare_session_snapshot(&cancel)?;
+    let bounded = session.declarations(source, &cancel)?;
     let signature = bounded.module(file).expect("signature query");
     assert_eq!(signature.signature_diagnostics(&cancel)?.len(), 2);
     for (diagnostic, expected_trait) in signature
@@ -415,8 +413,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     let incomplete = "struct Damaged { val : i32, val intact: i32 } enum State { (i32), Ready }";
-    engine.set_source(source_name, incomplete.into(), SourceLayer::Overlay)?;
-    let headers = engine.declarations(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
+    session.set_source(source_name, incomplete.into(), SourceLayer::Overlay)?;
+    let headers = session.declarations(session.prepare_session_snapshot(&cancel)?, &cancel)?;
     let header = headers.module(file).expect("incomplete declarations");
     assert!(
         headers

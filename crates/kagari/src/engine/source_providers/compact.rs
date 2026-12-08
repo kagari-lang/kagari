@@ -15,7 +15,7 @@ use kagari_source::{package::PackageEnvironment, source_database::SourceSnapshot
 use std::{collections::BTreeSet, fmt::Display, sync::Arc};
 
 impl SourceProviders {
-    pub(in crate::engine) fn stage_compact_core(
+    pub(in crate::engine) fn load_core(
         core_bytes: &[u8],
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
@@ -31,7 +31,7 @@ impl SourceProviders {
 
     /// Stage the full Core/Std source profile without installing any runtime providers.
     #[cfg(feature = "stdlib")]
-    pub(in crate::engine) fn stage_compact_source_libraries(
+    pub(in crate::engine) fn load_standard(
         core_bytes: &[u8],
         standard_bytes: &[u8],
         cancel: &CancellationToken,
@@ -207,7 +207,7 @@ fn staging_error(error: impl Display, cancel: &CancellationToken) -> EmbeddingEr
         EmbeddingError::Cancelled
     } else {
         EmbeddingError::Source {
-            message: format!("staged Compact source providers: {error}"),
+            message: format!("bundled source providers: {error}"),
         }
     }
 }
@@ -217,10 +217,7 @@ mod tests {
     use crate::{
         engine::{
             bundled_image::generate_compact,
-            source::{
-                SourceSession,
-                compact::{CompactArtifactOptions, export},
-            },
+            source::{ArtifactOptions, SourceSession, export},
             source_bindings::BindingError,
             source_providers::SourceProviders,
         },
@@ -247,15 +244,11 @@ mod tests {
         let task_owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
         let bytes = {
             assert!(matches!(
-                SourceProviders::stage_compact_source_libraries(&core.bytes, &core.bytes, &cancel),
+                SourceProviders::load_standard(&core.bytes, &core.bytes, &cancel),
                 Err(EmbeddingError::Source { message }) if message.contains("missing library image owner")
             ));
-            let providers = SourceProviders::stage_compact_source_libraries(
-                &core.bytes,
-                &standard.bytes,
-                &cancel,
-            )
-            .unwrap();
+            let providers =
+                SourceProviders::load_standard(&core.bytes, &standard.bytes, &cancel).unwrap();
             let checked = {
                 let engine = SourceSession::new(None, Some(providers)).unwrap();
                 let checked = engine.compile_source(SourceFile::new(URI, SOURCE)).unwrap();
@@ -278,7 +271,7 @@ mod tests {
             let checked = checked.inputs().recheck(&cancel).unwrap();
             let encoded = export(
                 &checked,
-                CompactArtifactOptions {
+                ArtifactOptions {
                     retain_source: true,
                     ..Default::default()
                 },

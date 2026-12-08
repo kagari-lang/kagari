@@ -1,16 +1,20 @@
 //! Acquire and pin authored provider sources separately from Rust implementations.
 
+#[cfg(test)]
+use crate::engine::{
+    builder::KagariEngineBuilder,
+    source::{
+        assembly_error,
+        inputs::{SourceTextBudget, copy_source_text},
+    },
+    source_bindings::check_bindings,
+};
 use crate::{
     CompileResult,
     declaration_export::ModuleDecl,
     engine::{
-        builder::KagariEngineBuilder,
-        source::{
-            analysis_error, assembly_error,
-            inputs::{SourceTextBudget, copy_source_text},
-            is_foundation_file,
-        },
-        source_bindings::{BindingError, NativeBindings, check_bindings},
+        source::{analysis_error, is_foundation_file},
+        source_bindings::{BindingError, NativeBindings},
     },
     error::EmbeddingError,
 };
@@ -23,12 +27,15 @@ use kagari_base::{
     },
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+#[cfg(test)]
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
     executable::ExecutableModule,
     wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
 };
+#[cfg(test)]
 use kagari_package::snapshot::ProgramInputs;
+#[cfg(test)]
 use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::{
@@ -37,20 +44,21 @@ use kagari_runtime::native::{
     },
 };
 use kagari_sema::{
-    analysis::error::AnalysisError,
-    compile_input::{program::SourceInputError, provider::project_provider_modules},
-    db::SemanticDb,
+    analysis::error::AnalysisError, compile_input::program::SourceInputError,
     program::CheckedProgram,
 };
+#[cfg(test)]
+use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
+#[cfg(test)]
+use kagari_source::source_database::{CapturedSource, SourceDatabase};
 use kagari_source::{
-    package::PackageEnvironment,
-    source::SourceFile,
-    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+    package::PackageEnvironment, source::SourceFile, source_database::SourceSnapshot,
 };
+#[cfg(test)]
+use std::iter;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fmt::Debug,
-    iter,
     sync::Arc,
 };
 
@@ -61,6 +69,7 @@ mod standard;
 use crate::engine::source_bindings::{NativeCallableContract, NativeTarget};
 use kagari_runtime::native::bundled::{Binding, Target};
 
+#[cfg(test)]
 impl KagariEngineBuilder {
     /// Check a manifest-free provider closure and prepare its Rust adapters once.
     ///
@@ -258,7 +267,7 @@ impl KagariEngineBuilder {
 }
 
 /// Source-side selection made by the convenience SDK bundle entry point.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct InstalledBundle {
     owners: BTreeSet<PackageId>,
     pub(super) aliases: BTreeMap<String, PackageId>,
@@ -313,6 +322,80 @@ impl ProviderSelection {
 }
 
 impl SourceProviders {
+    pub(super) fn extend(
+        &self,
+        source: SourceSnapshot,
+        mut evidence: Vec<ExecutableModule>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
+        let mut scopes = self.packages.scopes().clone();
+        for (owner, scope) in source.packages().scopes() {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            match scopes.entry(owner.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(scope.clone());
+                }
+                Entry::Occupied(entry) if entry.get() == scope => {}
+                Entry::Occupied(_) => {
+                    return Err(EmbeddingError::Source {
+                        message: format!("conflicting provider package scope for {owner}"),
+                    });
+                }
+            }
+        }
+
+        let mut roots = self.roots.clone();
+        for file in source.files() {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            let owner = file.module_identity();
+            if self.is_bundled(owner.package()) || self.files.contains_key(owner) {
+                return Err(EmbeddingError::Source {
+                    message: format!("duplicate provider owner {owner}"),
+                });
+            }
+            if !scopes.contains_key(owner.package()) {
+                return Err(EmbeddingError::Source {
+                    message: format!("missing provider package scope for {owner}"),
+                });
+            }
+            roots.insert(owner.package().clone());
+        }
+        for module in &evidence {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if source.module(&module.identity).is_none() {
+                return Err(EmbeddingError::Source {
+                    message: format!("missing source for provider {}", module.identity),
+                });
+            }
+        }
+        evidence.extend(self.evidence.iter().cloned());
+        evidence.sort_unstable_by(|left, right| left.identity.cmp(&right.identity));
+        if let Some(duplicate) = evidence
+            .windows(2)
+            .find(|pair| pair[0].identity == pair[1].identity)
+        {
+            return Err(EmbeddingError::Source {
+                message: format!("duplicate provider evidence for {}", duplicate[0].identity),
+            });
+        }
+
+        let packages = PackageEnvironment::from_projection(scopes).map_err(|error| {
+            EmbeddingError::Source {
+                message: error.to_string(),
+            }
+        })?;
+        let source = source
+            .include_files(self.files.values().cloned(), cancel)?
+            .with_packages(packages);
+        let capture = ProviderCapture {
+            source,
+            roots,
+            standalone: true,
+            bundled: self.bundled.clone(),
+        };
+        Self::new(capture, evidence.into(), true, cancel).map(Arc::new)
+    }
+
     fn new(
         capture: ProviderCapture,
         evidence: Arc<[ExecutableModule]>,
@@ -488,7 +571,9 @@ impl SourceProviders {
             if !matched.insert(identity)
                 || self.files.get(identity).is_none_or(|expected| {
                     expected.text() != file.text()
-                        || (self.compact_foundation && expected.name() != file.name())
+                        || (self.compact_foundation
+                            && self.is_bundled(identity.package())
+                            && expected.name() != file.name())
                 })
             {
                 return Err(binding_error(BindingError::CaptureMismatch(
@@ -525,11 +610,13 @@ impl SourceProviders {
                 evidence.push((owner, &self.evidence[index]));
             }
         }
-        if self.compact_foundation {
-            CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
-        } else {
-            CheckedCompilation::from_program_with_provider_evidence(program, &evidence, cancel)
+        #[cfg(test)]
+        if !self.compact_foundation {
+            return CheckedCompilation::from_program_with_provider_evidence(
+                program, &evidence, cancel,
+            );
         }
+        CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
     }
 }
 

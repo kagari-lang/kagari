@@ -1,5 +1,15 @@
+use core::option::Option;
+
 use game::serde::Graph;
 
 pub fn inspect(input: Graph) -> i32 {
     input.value
+}
+
+pub fn cycle(input: Graph) {
+    input.children = Option::Some(input);
+}
+
+pub fn clear(input: Graph) {
+    input.children = Option::None;
 }

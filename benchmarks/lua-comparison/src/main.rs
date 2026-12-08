@@ -1,7 +1,4 @@
 //! Matched Lua/Kagari execution with setup separated and every checksum verified.
-use kagari::program::native::NativeCompiler;
-#[cfg(feature = "diagnostics")]
-mod diagnostic_forms;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod execution_controls;
@@ -13,17 +10,16 @@ mod workloads;
 use std::{env, hint::black_box, time::Instant};
 
 use kagari::{
-    context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, builder::KagariEngineBuilder},
-    program::Compilation,
-    runtime::Runtime,
+    engine::source::{self, SourceSession},
+    program::native::{CompactJitError, link_entry},
 };
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
-use kagari_runtime::module::{InstalledProgram, entry::ProgramEntry};
+use kagari_runtime::compact::{Engine, Runtime};
 use kagari_source::source::SourceFile;
+use kagari_stdlib::io;
 
-use forms::Migration;
 use mlua::{Function, Lua};
 use workloads::{WORKLOADS, Workload};
 
@@ -36,7 +32,7 @@ struct Options {
     workload: Option<String>,
     numeric_matrix: bool,
     source_forms: bool,
-    shared_generic_migration: Option<Migration>,
+    shared_generic_migration: bool,
     fixture_evidence: bool,
     diagnostics: bool,
     execution_controls: bool,
@@ -53,7 +49,7 @@ impl Options {
             workload: None,
             numeric_matrix: false,
             source_forms: false,
-            shared_generic_migration: None,
+            shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
             execution_controls: false,
@@ -68,11 +64,8 @@ impl Options {
                 "--interpreter-only" => options.interpreter_only = true,
                 "--numeric-matrix" => options.numeric_matrix = true,
                 "--source-forms" => options.source_forms = true,
-                "--shared-generic-migration=legacy" => {
-                    options.shared_generic_migration = Some(Migration::Legacy);
-                }
                 "--shared-generic-migration=fixed" => {
-                    options.shared_generic_migration = Some(Migration::Fixed);
+                    options.shared_generic_migration = true;
                 }
                 "--fixture-evidence" => options.fixture_evidence = true,
                 "--execution-controls" => options.execution_controls = true,
@@ -92,7 +85,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --shared-generic-migration=legacy|fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }
@@ -118,7 +111,7 @@ impl Options {
             "--workload selects the original suite and cannot be combined with a matrix or profile"
         );
         assert!(
-            options.shared_generic_migration.is_none()
+            !options.shared_generic_migration
                 || (!options.source_forms
                     && !options.numeric_matrix
                     && !options.execution_controls
@@ -128,9 +121,7 @@ impl Options {
             "shared generic migration requires a separate timing run"
         );
         assert!(
-            !options.fixture_evidence
-                || options.source_forms
-                || options.shared_generic_migration.is_some(),
+            !options.fixture_evidence || options.source_forms || options.shared_generic_migration,
             "fixture evidence is available for source forms and migration"
         );
         options
@@ -177,35 +168,19 @@ impl Record<'_> {
 
 struct ExecutionRoutes {
     runtime: Runtime,
-    module: InstalledProgram,
-    context: ExecutionContext,
-    native_context: ExecutionContext,
+    cancel: CancellationToken,
     lua_entry: Function,
-    native: Option<PreparedNativeEntry>,
+    native: Option<Runtime>,
 }
 
 impl ExecutionRoutes {
     fn kagari(&mut self, native: bool) -> i32 {
-        let report = if native {
-            self.runtime.execute_prepared(
-                &self.module,
-                ProgramEntry::Main,
-                &[],
-                &self.native_context,
-                self.native.as_ref().expect("prepared native entry"),
-            )
+        let runtime = if native {
+            self.native.as_mut().expect("prepared native entry")
         } else {
-            self.runtime
-                .execute(&self.module, ProgramEntry::Main, &[], &self.context)
-        }
-        .expect("Kagari execution");
-        if native {
-            assert_eq!(
-                report.jit.expect("native report").status,
-                JitExecutionStatus::Native
-            );
-        }
-        report.return_value.as_i32().expect("i32 benchmark result")
+            &mut self.runtime
+        };
+        run_entry(runtime, &self.cancel)
     }
 
     fn lua(&self) -> i32 {
@@ -217,29 +192,20 @@ impl ExecutionRoutes {
         #[cfg(feature = "diagnostics")]
         if options.diagnostics {
             println!("DIAGNOSTIC_WORKLOAD,{}", workload.name);
-            diagnostics::measure(
-                &mut self.runtime,
-                &self.module,
-                &self.context,
-                ProgramEntry::Main,
-                ProgramEntry::Main.label(),
-                expected,
-            );
+            diagnostics::measure(workload.name, expected, || {
+                run_entry(&mut self.runtime, &self.cancel)
+            });
             return;
         }
         if options.profile.is_some() {
-            profile::run(
-                &mut self.runtime,
-                &self.module,
-                &self.context,
-                ProgramEntry::Main,
-                workload.name,
-                expected,
-            );
+            profile::run(workload.name, expected, || {
+                run_entry(&mut self.runtime, &self.cancel)
+            });
+            profile::count_entry(&mut self.runtime, expected);
             return;
         }
         let mut engines = vec!["kagari_vm", "lua54"];
-        if matches!(self.native, Some(PreparedNativeEntry::Native(_))) {
+        if self.native.is_some() {
             engines.push("kagari_jit");
         }
         for _ in 0..options.warmups {
@@ -273,46 +239,36 @@ impl ExecutionRoutes {
     }
 }
 
+fn original_available(name: &str) -> bool {
+    !matches!(name, "arrays" | "maps")
+}
+
 fn run(workload: &Workload, options: &Options) {
+    assert!(
+        original_available(workload.name),
+        "{} needs a withdrawn concrete collection provider",
+        workload.name
+    );
     let kagari_source = workload.kagari.replace("__N__", &workload.size.to_string());
     let lua_source = workload.lua.replace("__N__", &workload.size.to_string());
     let record = Record {
         workload,
         sample: 0,
     };
-    let engine = record.setup("engine_init", "kagari_vm", || {
-        standard_builder().build().unwrap()
-    });
-    let source = SourceFile::new(
-        format!("benchmark_{}.kgr", workload.name),
-        kagari_source.clone(),
-    );
+    let cancel = CancellationToken::default();
+    let (source, engine) = record.setup("engine_init", "kagari_vm", benchmark_sdk);
+    let source_file = SourceFile::new(format!("benchmark_{}.kgr", workload.name), kagari_source);
     let artifact = record.setup("source_to_artifact", "kagari_vm", || {
-        engine
-            .compile_to_artifact(source, Default::default())
-            .expect("Kagari compilation")
+        compile_artifact(&source, source_file, &cancel)
     });
-    let program = record.setup("artifact_prepare", "kagari_vm", || {
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default())
-            .expect("artifact verification")
+    let verified = record.setup("artifact_prepare", "kagari_vm", || {
+        verify_artifact(&artifact, &cancel)
     });
-    let context = ExecutionContext::default();
-    let native_context = ExecutionContext {
-        jit_policy: JitPolicy::Enabled,
-        ..context.clone()
-    };
-    let default_context = if options.interpreter_only {
-        &context
-    } else {
-        &native_context
-    };
-    let mut runtime = record.setup("runtime_init", "kagari_vm", || {
-        engine.runtime(default_context.clone())
+    let program = record.setup("program_link", "kagari_vm", || {
+        engine.link(verified, &cancel).expect("program link")
     });
-    let module = record.setup("program_link", "kagari_vm", || {
-        runtime
-            .load_program(program.program(), Default::default())
-            .expect("program link")
+    let runtime = record.setup("runtime_init", "kagari_vm", || {
+        program.runtime(Default::default())
     });
     let lua = record.setup("engine_init", "lua54", Lua::new);
     assert_eq!(lua.globals().get::<String>("_VERSION").unwrap(), "Lua 5.4");
@@ -328,54 +284,72 @@ fn run(workload: &Workload, options: &Options) {
     let native = if options.interpreter_only {
         None
     } else {
-        let mut backend = record.setup("native_backend_init", "kagari_jit", || {
+        let backend = record.setup("native_backend_init", "kagari_jit", || {
             CraneliftBackend::for_host().unwrap()
         });
+        let verified = verify_artifact(&artifact, &cancel);
         let start = Instant::now();
-        let native = NativeCompiler::default()
-            .prepare(
-                &program,
-                ProgramEntry::Main,
-                &mut backend,
-                &Default::default(),
-            )
-            .and_then(|native_code| native_code.install(&mut runtime, &module))
-            .expect("native preparation");
+        let native = link_entry(&engine, verified, &backend, &cancel);
         let elapsed = start.elapsed().as_nanos();
-        let phase = match &native {
-            PreparedNativeEntry::Native(_) => "native_prepare",
-            PreparedNativeEntry::Unsupported { diagnostics, .. } => {
-                eprintln!(
-                    "JIT unsupported {}: {}",
-                    workload.name,
-                    diagnostics.join("; ")
-                );
-                "native_unsupported_probe"
+        match native {
+            Ok(program) => {
+                record.emit("native_prepare", "kagari_jit", 1, elapsed, 0);
+                Some(program.runtime(Default::default()))
             }
-        };
-        record.emit(phase, "kagari_jit", 1, elapsed, 0);
-        Some(native)
+            Err(CompactJitError::Compile(error)) if error.is_unsupported() => {
+                eprintln!("JIT unsupported {}: {:?}", workload.name, error.diagnostics);
+                record.emit("native_unsupported_probe", "kagari_jit", 1, elapsed, 0);
+                None
+            }
+            Err(error) => panic!("native preparation: {error}"),
+        }
     };
     if options.profile.is_some() && !options.diagnostics {
         profile::count_lua(&lua, &lua_entry, (workload.reference)(workload.size));
     }
     ExecutionRoutes {
         runtime,
-        module,
-        context,
-        native_context,
+        cancel,
         lua_entry,
         native,
     }
     .measure(workload, options);
 }
 
-fn standard_builder() -> KagariEngineBuilder {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_library(None, &Default::default())
-        .expect("checked standard library installation");
-    builder
+fn unused_output() -> io::OutputBindings {
+    io::bindings(|_, _| panic!("benchmark does not produce script output"))
+}
+
+fn benchmark_sdk() -> (SourceSession, Engine) {
+    source::standard(unused_output(), None, &CancellationToken::default())
+        .expect("checked standard library installation")
+}
+
+fn compile_artifact(
+    source: &SourceSession,
+    file: SourceFile,
+    cancel: &CancellationToken,
+) -> Vec<u8> {
+    let checked = source.compile_source(file).expect("Kagari compilation");
+    source::export(&checked, Default::default())
+        .expect("Kagari artifact")
+        .to_bytes(cancel)
+        .expect("Kagari artifact encoding")
+}
+
+fn verify_artifact(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let (program, _) = CompactArtifact::from_bytes(bytes, cancel)
+        .expect("Compact artifact verification")
+        .into_parts();
+    program
+}
+
+fn run_entry(runtime: &mut Runtime, cancel: &CancellationToken) -> i32 {
+    runtime
+        .run_entry(cancel)
+        .expect("Kagari execution")
+        .scalar::<i32>()
+        .expect("i32 benchmark result")
 }
 
 fn main() {
@@ -385,12 +359,8 @@ fn main() {
         execution_controls::run(&options);
         return;
     }
-    if options.source_forms || options.shared_generic_migration.is_some() {
+    if options.source_forms || options.shared_generic_migration {
         forms::run(&options);
-        #[cfg(feature = "diagnostics")]
-        if options.source_forms && options.diagnostics && options.profile.is_none() {
-            diagnostic_forms::run();
-        }
         return;
     }
     if options.numeric_matrix {
@@ -413,14 +383,15 @@ fn main() {
         run(workload, &options);
         return;
     }
+    let mut workloads: Vec<_> = WORKLOADS
+        .iter()
+        .filter(|workload| original_available(workload.name))
+        .collect();
     if options.reverse {
-        for workload in WORKLOADS.iter().rev() {
-            run(workload, &options);
-        }
-    } else {
-        for workload in WORKLOADS {
-            run(workload, &options);
-        }
+        workloads.reverse();
+    }
+    for workload in workloads {
+        run(workload, &options);
     }
 }
 
@@ -439,7 +410,7 @@ mod tests {
             workload: None,
             numeric_matrix: false,
             source_forms: false,
-            shared_generic_migration: None,
+            shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
             execution_controls: false,

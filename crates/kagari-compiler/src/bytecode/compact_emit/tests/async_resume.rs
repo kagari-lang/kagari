@@ -231,13 +231,13 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
                 ..
             }
         ));
-        assert_eq!(
+        assert!(matches!(
             code.iter()
                 .find(|op| op.start_pc == noop.next_pc)
                 .unwrap()
                 .opcode,
-            Opcode::LoadConst
-        );
+            Opcode::LoadConst | Opcode::LoadImmI
+        ));
     }
 }
 

@@ -2,31 +2,32 @@
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics;
 
-use crate::{Options, profile, standard_builder};
-use kagari::{
-    BytecodeArtifact,
-    context::ExecutionContext,
-    declaration_export::ModuleDecl,
-    engine::{
-        KagariEngine,
-        source_bindings::{NativeBindings, NativeTarget},
+use crate::{Options, benchmark_sdk, compile_artifact, profile, unused_output, verify_artifact};
+use kagari::engine::source::{self, SourceSession};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
-    program::Program,
+    native_import::binding_id,
 };
-use kagari_base::identity::{ModuleIdentity, PackageId};
-use kagari_bytecode::instruction::BinaryOp;
-use kagari_runtime::{
-    native::{binding::NativeResult, context::NativeCall},
-    numeric,
-    value::view::ValueView,
-};
+use kagari_runtime::compact::{Engine, HostPackage, NativeCtx, NativeFault, NativeFn};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase},
 };
+use kagari_stdlib::portable;
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+};
 use mlua::{Error as LuaError, Function, Lua};
-use std::{fmt::Write, hint::black_box, slice, time::Instant};
+use std::{fmt::Write, hint::black_box, time::Instant};
 
 const N: i32 = 5_000;
 const SOURCE: &str = include_str!("../workloads/source_forms.kgr");
@@ -45,27 +46,6 @@ const FORMS: &[&str] = &[
     "string_calls",
 ];
 
-#[derive(Clone, Copy)]
-pub(super) enum Migration {
-    Legacy,
-    Fixed,
-}
-
-impl Migration {
-    fn fixture(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Legacy => (
-                "source_forms_shared_generic_legacy.kgr",
-                include_str!("../workloads/source_forms_shared_generic_legacy.kgr"),
-            ),
-            Self::Fixed => (
-                "source_forms_shared_generic_fixed.kgr",
-                include_str!("../workloads/source_forms_shared_generic_fixed.kgr"),
-            ),
-        }
-    }
-}
-
 fn emit_fixture(enabled: bool, name: &str, source: &str) {
     if enabled {
         // Report the embedded compiler inputs, not a second read from the working tree.
@@ -77,18 +57,23 @@ fn emit_fixture(enabled: bool, name: &str, source: &str) {
     }
 }
 
-fn native_step(_: &mut NativeCall<'_>, state: i32) -> NativeResult<i32> {
-    host_step(state)
+struct NativeStep;
+
+impl NativeFn for NativeStep {
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call<'call>(_: &mut NativeCtx<'call, '_>, (state,): (i32,)) -> Result<i32, NativeFault> {
+        host_step(state)
+    }
 }
 
-fn host_step(state: i32) -> NativeResult<i32> {
-    let multiplied = numeric::binary(BinaryOp::Mul, ValueView::from(state), ValueView::from(3i32))?;
-    let added = numeric::binary(BinaryOp::Add, multiplied, ValueView::from(7i32))?;
-    Ok(
-        numeric::binary(BinaryOp::Rem, added, ValueView::from(251i32))?
-            .as_i32()
-            .expect("checked scalar recurrence"),
-    )
+fn host_step(state: i32) -> Result<i32, NativeFault> {
+    state
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(7))
+        .and_then(|value| value.checked_rem(251))
+        .ok_or(NativeFault::Failed("checked scalar recurrence"))
 }
 
 fn reference(name: &str) -> i32 {
@@ -166,42 +151,16 @@ fn lua_source(name: &str) -> String {
     )
 }
 
-fn compile_forms(options: &Options) -> (KagariEngine, BytecodeArtifact) {
+fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
     emit_fixture(options.fixture_evidence, "source_forms.kgr", SOURCE);
     emit_fixture(
         options.fixture_evidence,
         "source_forms_numeric.kgr",
         NATIVE_SOURCE,
     );
-    let cancel = Default::default();
+    let cancel = CancellationToken::default();
     let bench = PackageId::new("bench");
-    let native = ModuleDecl::from_source(
-        ModuleIdentity::new(bench.clone(), ["numeric"]).unwrap(),
-        NATIVE_SOURCE,
-    )
-    .unwrap();
-    let mut bindings = NativeBindings::new(&native);
-    bindings
-        .bind(
-            NativeTarget::Function {
-                name: "native_step",
-            },
-            native_step,
-        )
-        .unwrap();
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_and_providers(
-            None,
-            slice::from_ref(&native),
-            PackageEnvironment::new([(bench.clone(), Default::default())].into()).unwrap(),
-            vec![bindings],
-            Default::default(),
-            &cancel,
-        )
-        .unwrap();
-    let engine = builder.build().unwrap();
-    let start = Instant::now();
+    let native = ModuleIdentity::new(bench.clone(), ["numeric"]).unwrap();
     let root = ModuleIdentity::root("source-forms");
     let packages = PackageEnvironment::new(
         [
@@ -217,45 +176,91 @@ fn compile_forms(options: &Options) -> (KagariEngine, BytecodeArtifact) {
         .into(),
     )
     .unwrap();
-    let snapshot = SourceDatabase::default()
-        .replace_captured(
-            vec![
-                CapturedSource {
-                    key: "memory://source_forms.kgr".into(),
-                    display_name: "source_forms.kgr".into(),
-                    module: root.clone(),
-                    text: SOURCE.into(),
+    let text = options.profile.as_ref().map_or_else(
+        || SOURCE.to_owned(),
+        |name| {
+            assert!(
+                FORMS.contains(&name.as_str()),
+                "unknown source-form workload"
+            );
+            format!("{SOURCE}\nfn main() -> i32 {{ {}() }}\n", export_name(name))
+        },
+    );
+    let capture = |name: &str, module, text: &str| {
+        SourceDatabase::default()
+            .replace_captured(
+                vec![CapturedSource {
+                    key: format!("memory://{name}"),
+                    display_name: name.into(),
+                    module,
+                    text: text.into(),
+                }],
+                packages.clone(),
+                &cancel,
+            )
+            .unwrap()
+    };
+    let providers = capture("source_forms_numeric.kgr", native.clone(), NATIVE_SOURCE);
+    let application = capture("source_forms.kgr", root.clone(), &text);
+    let binding = binding_id(&native, "native_step").unwrap();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let contract = ExecutableModule {
+        identity: native,
+        native_declarations: vec![NativeDeclaration {
+            declaration: binding.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: "native_step".into(),
+                    params: vec![Param {
+                        name: "state".into(),
+                        ty: scalar.clone(),
+                        mutable: false,
+                    }],
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: scalar,
                 },
-                CapturedSource {
-                    key: "memory://source_forms_numeric.kgr".into(),
-                    display_name: "source_forms_numeric.kgr".into(),
-                    module: native.identity().clone(),
-                    text: native.text().into(),
-                },
-            ],
-            packages,
-            &cancel,
-        )
+                implementation: CallableImplementation::Native(binding.clone()),
+                method_policy: Default::default(),
+                host_policy: None,
+            },
+            concrete_result: None,
+            callable_requirements: vec![],
+        }],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let source = SourceSession::standard(None, &cancel)
+        .unwrap()
+        .with_providers(providers, vec![contract.clone()], &cancel)
         .unwrap();
-    let file = snapshot.module(&root).unwrap().id();
-    let checked = engine
-        .compile_snapshot(snapshot, file, &cancel)
+    let providers = portable::installation(Some(unused_output()), &cancel).unwrap();
+    let (engine, ()) =
+        HostPackage::install_with_providers(providers, &[contract], &cancel, |host| {
+            host.bind_native::<NativeStep>(&binding)
+        })
+        .unwrap();
+
+    let start = Instant::now();
+    let file = application.module(&root).unwrap().id();
+    let checked = source
+        .compile_snapshot(application, file, &cancel)
         .expect("source forms compilation");
-    let artifact = engine
-        .emit_artifact(&checked, Default::default())
-        .expect("source forms emission");
+    let artifact = source::export(&checked, Default::default()).expect("source forms emission");
+    let bytes = artifact.to_bytes(&cancel).expect("source forms encoding");
     setup("source_to_artifact", "forms_module", start);
-    (engine, artifact)
+    (engine, bytes)
 }
 
-fn compile_migration(options: &Options, migration: Migration) -> (KagariEngine, BytecodeArtifact) {
-    let (name, source) = migration.fixture();
+fn compile_migration(options: &Options) -> (Engine, Vec<u8>) {
+    let name = "source_forms_shared_generic_fixed.kgr";
+    let source = include_str!("../workloads/source_forms_shared_generic_fixed.kgr");
     emit_fixture(options.fixture_evidence, name, source);
-    let engine = standard_builder().build().unwrap();
+    let (sdk, engine) = benchmark_sdk();
+    let cancel = CancellationToken::default();
     let start = Instant::now();
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new(name, source), Default::default())
-        .expect("shared generic migration compilation");
+    let artifact = compile_artifact(&sdk, SourceFile::new(name, source), &cancel);
     setup("source_to_artifact", "forms_migration_module", start);
     (engine, artifact)
 }
@@ -268,25 +273,25 @@ fn setup(phase: &str, module: &str, start: Instant) {
 }
 
 pub(super) fn run(options: &Options) {
-    let (module, names, (engine, artifact)) = match options.shared_generic_migration {
-        Some(migration) => (
+    let (module, names, (engine, artifact)) = if options.shared_generic_migration {
+        (
             "forms_migration_module",
             ["shared_generic"].as_slice(),
-            compile_migration(options, migration),
-        ),
-        None => ("forms_module", FORMS, compile_forms(options)),
+            compile_migration(options),
+        )
+    } else {
+        ("forms_module", FORMS, compile_forms(options))
     };
+    let cancel = CancellationToken::default();
     let start = Instant::now();
-    let prepared = Program::from_artifact(artifact, &Default::default(), &Default::default())
-        .expect("forms verification");
+    let verified = verify_artifact(&artifact, &cancel);
     setup("artifact_prepare", module, start);
-    let context = ExecutionContext::default();
     let start = Instant::now();
-    let mut runtime = engine.runtime(context.clone());
-    setup("runtime_init", module, start);
-    let start = Instant::now();
-    let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
+    let program = engine.link(verified, &cancel).unwrap();
     setup("program_link", module, start);
+    let start = Instant::now();
+    let mut runtime = program.runtime(Default::default());
+    setup("runtime_init", module, start);
     let lua = Lua::new();
     lua.globals()
         .set(
@@ -314,35 +319,18 @@ pub(super) fn run(options: &Options) {
             continue;
         }
         let entry: Function = lua.load(lua_source(name)).eval().unwrap();
-        // Keep the benchmark row name stable; `native` is a Kagari keyword.
-        let export = if name == "native" {
-            "native_call"
-        } else {
-            name
-        };
+        let function = program.bind::<(), i32>(export_name(name)).unwrap();
         let expected = reference(name);
         let mut execute = |engine: &str| {
             if engine == "lua54" {
                 return entry.call::<i32>(()).unwrap();
             }
-            let report = runtime.execute(&loaded, export, &[], &context).unwrap();
-            report.return_value.as_i32().expect("i32 forms result")
+            runtime.call(function, (), &cancel).unwrap()
         };
         #[cfg(feature = "diagnostics")]
         if options.diagnostics {
             assert_eq!(execute("lua54"), expected);
-            let mut diagnostic_runtime = engine.runtime(context.clone());
-            let diagnostic_module = diagnostic_runtime
-                .load_program(&prepared, Default::default())
-                .unwrap();
-            diagnostics::measure(
-                &mut diagnostic_runtime,
-                &diagnostic_module,
-                &context,
-                export.into(),
-                name,
-                expected,
-            );
+            diagnostics::measure(name, expected, || execute("kagari_vm"));
             continue;
         }
         for _ in 0..options.warmups {
@@ -352,14 +340,8 @@ pub(super) fn run(options: &Options) {
         }
         if options.profile.is_some() {
             profile::count_lua(&lua, &entry, expected);
-            profile::run(
-                &mut runtime,
-                &loaded,
-                &context,
-                export.into(),
-                name,
-                expected,
-            );
+            profile::run(name, expected, || execute("kagari_vm"));
+            profile::count_entry(&mut runtime, expected);
             continue;
         }
         for sample in 0..options.samples {
@@ -375,5 +357,13 @@ pub(super) fn run(options: &Options) {
                 println!("execute,forms_{name},{engine},{N},1,{sample},{elapsed},{value}");
             }
         }
+    }
+}
+
+fn export_name(name: &str) -> &str {
+    if name == "native" {
+        "native_call"
+    } else {
+        name
     }
 }

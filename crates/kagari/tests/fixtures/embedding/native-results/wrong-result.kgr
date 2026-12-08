@@ -1,5 +1,5 @@
 use example::results::wrong;
 
-fn main() -> i32 {
+pub fn run() -> i32 {
     wrong().value()
 }

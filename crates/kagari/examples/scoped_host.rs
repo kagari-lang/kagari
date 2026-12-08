@@ -1,163 +1,204 @@
-//! Runtime-owned Opaque payloads use checked Rust loans and retain shared identity.
-#[path = "support/authored.rs"]
-mod authored;
-
+//! Runtime-owned Native data with typed Rust loans and shared identity.
 use kagari::{
-    context::ExecutionContext,
-    declaration_export::ModuleDecl,
-    engine::{
-        KagariEngine,
-        source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
-    },
+    HostPackage,
+    engine::source::{SourceSession, prepare},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::declarations::{
-    module::ModuleDecl as NativeModuleDecl, reference::ReferenceAccess,
+    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::{CallableImplementation, MethodPolicy},
+    executable::ExecutableModule,
+    native::NativeStorageLayout,
+    reference::ReferenceAccess,
 };
-use kagari_runtime::native::{
-    assembly::authoring::PendingBinding,
-    payload::Opaque,
-    storage::NativeStorage,
-    typed::{NativeContext, loans::LoanContext},
-    types::TypeRef,
+use kagari_runtime::{
+    compact::{
+        CompactProviders, ManagedType, MutableReceiver, NativeFault, NativeLoanFn, NativeRoot,
+        NativeTarget, Parameter, SharedReceiver,
+    },
+    native_data,
 };
-use kagari_source::package::PackageEnvironment;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+};
+use std::{slice, sync::Arc};
 
-kagari_runtime::native_data! { struct Player { hp: i32 } }
+native_data! { struct Player { hp: i32 } }
 
-fn bind_actors(declaration: &ModuleDecl) -> NativeBindings<'_> {
-    let mut bindings = NativeBindings::new(declaration);
-    bindings
-        .bind_storage("Player", NativeStorage::data::<Player>())
-        .unwrap();
-    let heal = PendingBinding::implementation(
-        |cx: &mut LoanContext<'_>, (player, amount): (&mut Player, i32)| {
-            cx.poll()?;
-            player.hp += amount;
-            Ok(player.hp)
-        },
-    );
-    let inspect =
-        PendingBinding::implementation(|_: &mut LoanContext<'_>, (player,): (&Player,)| {
-            Ok(player.hp)
-        });
-    for (method, receiver_access, adapter) in [
-        ("heal", ReferenceAccess::Mutable, heal),
-        ("inspect", ReferenceAccess::Shared, inspect),
-    ] {
-        bindings
-            .bind_contract(
-                NativeTarget::ImplMethod {
-                    header: "impl Player",
-                    method,
-                },
-                move |_, _| {
-                    Ok(NativeCallableContract {
-                        receiver_access: Some(receiver_access),
-                        ..Default::default()
-                    })
-                },
-                adapter,
-            )
-            .unwrap();
+impl ManagedType for Player {
+    const TARGET: NativeTarget = NativeTarget::new("game", &["actors"], "Player");
+}
+
+struct Heal;
+
+impl NativeLoanFn for Heal {
+    type Receiver = MutableReceiver<Player>;
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call(
+        cancel: &CancellationToken,
+        player: &mut Player,
+        (amount,): (i32,),
+    ) -> Result<i32, NativeFault> {
+        if cancel.check().is_err() {
+            return Err(NativeFault::Failed("heal cancelled"));
+        }
+        player.hp = player
+            .hp
+            .checked_add(amount)
+            .ok_or(NativeFault::Failed("health overflow"))?;
+        Ok(player.hp)
     }
-    bindings
+}
+
+struct Inspect;
+
+impl NativeLoanFn for Inspect {
+    type Receiver = SharedReceiver<Player>;
+    type Args = ();
+    type Output = i32;
+
+    fn call(_: &CancellationToken, player: &Player, (): ()) -> Result<i32, NativeFault> {
+        Ok(player.hp)
+    }
+}
+
+fn declarations(identity: ModuleIdentity) -> ExecutableModule {
+    let root = DefinitionId::root(identity.clone()).unwrap();
+    let player = root.child(DefinitionKind::NativeType, "Player", 0).unwrap();
+    let methods = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let method = |name: &str, access: ReferenceAccess, argument: Option<Param>| {
+        let id = methods.child(DefinitionKind::Method, name, 0).unwrap();
+        let receiver = Param {
+            name: "self".into(),
+            ty: NativeRoot::<Player>::ty(),
+            mutable: false,
+        };
+        NativeDeclaration {
+            declaration: id.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: name.into(),
+                    params: [receiver].into_iter().chain(argument).collect(),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: i32_ty.clone(),
+                },
+                implementation: CallableImplementation::Native(id),
+                method_policy: MethodPolicy {
+                    receiver_access: Some(access),
+                },
+                host_policy: None,
+            },
+            concrete_result: None,
+            callable_requirements: vec![],
+        }
+    };
+    ExecutableModule {
+        identity,
+        native_declarations: vec![
+            method(
+                "heal",
+                ReferenceAccess::Mutable,
+                Some(Param {
+                    name: "amount".into(),
+                    ty: i32_ty.clone(),
+                    mutable: false,
+                }),
+            ),
+            method("inspect", ReferenceAccess::Shared, None),
+        ],
+        native_storage: vec![TypeDeclaration {
+            declaration: player,
+            definition: TypeDef {
+                name: "Player".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_schemas: vec![],
+        host_fields: vec![],
+    }
 }
 
 fn main() {
-    let cancel = Default::default();
-    let actors = authored::module("game", &["actors"]);
-    let declarations =
+    let cancel = CancellationToken::default();
+    let owner = ModuleIdentity::new("game", ["actors"]).unwrap();
+    let app = ModuleIdentity::root("scoped-host-client");
+    let scopes = PackageEnvironment::new(
         [
-            ModuleDecl::from_source(actors.clone(), include_str!("scoped_host/actors.kgr"))
-                .unwrap(),
-        ];
-    let mut builder = KagariEngine::builder().unwrap();
-    builder
-        .install_standard_and_providers(
-            None,
-            &declarations,
-            PackageEnvironment::new([(actors.package().clone(), Default::default())].into())
-                .unwrap(),
-            vec![bind_actors(&declarations[0])],
-            Default::default(),
-            &cancel,
-        )
-        .unwrap();
-    let engine = builder.build().unwrap();
-    let client = authored::module("scoped-host-client", &[]);
-    let packages = PackageEnvironment::new(
-        [
-            (actors.package().clone(), Default::default()),
+            (owner.package().clone(), PackageScope::default()),
             (
-                client.package().clone(),
-                authored::depends_on([("game", actors.package())]),
+                app.package().clone(),
+                PackageScope {
+                    dependency_aliases: [("game".into(), owner.package().clone())].into(),
+                    ..Default::default()
+                },
             ),
         ]
         .into(),
     )
     .unwrap();
-    let (source, file) = authored::capture(
-        &client,
-        include_str!("../../../examples/scoped-host.kgr"),
-        &declarations,
-        packages,
-        &cancel,
+    let provider_source = SourceFile::new_in_module(
+        "memory://game/actors.kgr",
+        include_str!("scoped_host/actors.kgr"),
+        owner.clone(),
     )
     .unwrap();
-    let source = engine
-        .prepare_snapshot(source, [client.package()], &cancel)
+    let provider_source =
+        SourceSnapshot::single_file(Arc::new(provider_source)).with_packages(scopes.clone());
+    let provider = declarations(owner);
+    let source = SourceSession::core(None, &cancel)
+        .unwrap()
+        .with_providers(provider_source, vec![provider.clone()], &cancel)
         .unwrap();
-    let checked = engine.compile_snapshot(source, file, &cancel).unwrap();
-    let program = engine.prepare(&checked, Default::default()).unwrap();
+    let client = SourceFile::new_in_module(
+        "memory://scoped-host.kgr",
+        include_str!("../../../examples/scoped-host.kgr"),
+        app,
+    )
+    .unwrap();
+    let entry = client.id();
+    let client = SourceSnapshot::single_file(Arc::new(client)).with_packages(scopes);
+    let checked = source.compile_snapshot(client, entry, &cancel).unwrap();
+    let verified = prepare(&checked, &Default::default()).unwrap();
+    let core = CompactProviders::core(&cancel).unwrap();
+    let (engine, ()) =
+        HostPackage::install_with_providers(core, slice::from_ref(&provider), &cancel, |package| {
+            package.bind_native_storage::<Player>(&provider.native_storage[0].declaration)?;
+            package.bind_native_loan::<Heal>(&provider.native_declarations[0].declaration)?;
+            package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration)
+        })
+        .unwrap();
 
-    let context = ExecutionContext::default();
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
+    let program = engine.link(verified, &cancel).unwrap();
+    let heal = program.bind::<(NativeRoot<Player>,), i32>("owned").unwrap();
+    let inspect = program
+        .bind::<(NativeRoot<Player>,), i32>("inspect")
         .unwrap();
-    let selected = runtime.select_program(&loaded).unwrap();
-    let provider = engine
-        .native_installation()
-        .executable_modules()
-        .iter()
-        .find(|module| module.identity == actors)
-        .unwrap();
-    let player = provider
-        .native_storage
-        .iter()
-        .find(|entry| entry.definition.name == "Player")
-        .unwrap();
-    let mut player_owner = NativeModuleDecl::new(provider.identity.clone());
-    player_owner.types.push(player.definition.clone());
-    let player = TypeRef::from_module(&player_owner, "Player").unwrap();
-    let descriptor = runtime
-        .bind_native_type::<Player>(&loaded.root(), &player, &[])
-        .unwrap();
-    let owned: Opaque<Player> = descriptor
-        .create(
-            &mut NativeContext::new(&mut runtime, &selected).unwrap(),
-            Player { hp: 60 },
-        )
-        .unwrap();
-    let owned_hp: i32 = runtime
-        .execute_typed(&loaded, "owned", (owned.clone(),), &context)
-        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let player = actor.root_native(Player { hp: 60 }, &cancel).unwrap();
+    let owned_hp = actor.call(heal, (&player,), &cancel).unwrap();
     assert_eq!(owned_hp, 70);
-    let alias = owned.clone();
-    {
-        let mut cx = NativeContext::new(&mut runtime, &selected).unwrap();
-        assert_eq!(owned.read(&mut cx, |player| Ok(player.hp)).unwrap(), 70);
-        owned
-            .edit(&mut cx, |player| {
-                player.hp += 1;
-                Ok(())
-            })
-            .unwrap();
-    }
-    let alias_hp: i32 = runtime
-        .execute_typed(&loaded, "inspect", (alias,), &context)
-        .unwrap();
+    assert_eq!(actor.read_native(&player, |data| data.hp).unwrap(), 70);
+    actor.edit_native(&player, |data| data.hp += 1).unwrap();
+    let alias_hp = actor.call(inspect, (&player,), &cancel).unwrap();
     assert_eq!(alias_hp, 71);
     println!("opaque hp after script heal={owned_hp}");
-    println!("opaque alias hp after Rust edit={alias_hp}");
+    println!("opaque hp after Rust edit={alias_hp}");
 }

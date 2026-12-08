@@ -8,6 +8,8 @@ native fn observed(offset: i32, left: Player, right: Player) -> i32;
 
 native fn edit(target: Player, source: Player, mode: i32, keep: Player) -> Player;
 
+native fn reentrant(player: Player) -> i32;
+
 pub fn update(first: Player, second: Player, index: i32) -> i32 {
     val selected = choose(first, index, second);
     selected.hp = 19;
@@ -24,4 +26,16 @@ pub fn escape(player: Player) -> i32 {
 
 pub fn adjust(target: Player, source: Player, mode: i32, keep: Player) -> i32 {
     edit(target, source, mode, keep).hp
+}
+
+pub fn enter_host(player: Player) -> i32 {
+    reentrant(player)
+}
+
+pub fn recursive(depth: i32) -> i32 {
+    if depth == 0 {
+        1
+    } else {
+        1 + recursive(depth - 1)
+    }
 }

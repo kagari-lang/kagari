@@ -2,8 +2,9 @@
 
 Run with `uv run python scripts/check_features.py`. Generated manifests and logs
 live under target/; Cargo uses the repository's normal target directory and O1.
-Use --core-only for the provider-free Point comparison or --numeric-only for the
-source-free numeric workload. The full CI invocation also runs both once.
+Use --core-only for the Core-only Point comparison, --numeric-only for the
+numeric workload, or --standard-only for Std method and installed-binding
+contracts. The full CI invocation also runs these source-free checks once.
 Use --boundaries-only to check dependency graphs without compiling anything.
 """
 from __future__ import annotations
@@ -109,7 +110,8 @@ def check_semantic_feature_boundaries(output: Path) -> None:
         ("compiler-artifact", "kagari-compiler", ("--no-default-features",), "normal,build",
          set(), semantic | {"kagari-source", "kagari-syntax"}),
         ("compiler-source", "kagari-compiler", ("--no-default-features", "--features", "source"), "normal,build",
-         semantic | {"kagari-source", "kagari-syntax"}, {"kagari-stdlib", "kagari-std-source"}),
+         semantic | {"kagari-source", "kagari-syntax", "kagari-core-image"},
+         {"kagari-core-source", "kagari-stdlib", "kagari-std-source"}),
         ("sdk-artifact", "kagari", ("--no-default-features",), "normal,build",
          set(), semantic | {"kagari-source", "kagari-syntax", "kagari-package"}),
         ("sdk-native-artifact", "kagari", ("--no-default-features", "--features", "native,aot-load"), "normal,build",
@@ -189,12 +191,38 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     print(f"{len(constraints)} production crate boundaries pass", flush=True)
 
 
+def check_legacy_fixture_feature_boundary(output: Path) -> None:
+    cases = [
+        ("runtime", "kagari-runtime", ()),
+        ("compiler-source", "kagari-compiler", ("--features", "source")),
+        ("sdk-artifact", "kagari", ()),
+        ("sdk-source", "kagari", ("--features", "source,native,stdlib,aot-load")),
+        ("stdlib", "kagari-stdlib", ()),
+        ("cli", "kagari-cli", ("--features", "jit,aot")),
+        ("web-artifact", "kagari-web", ()),
+        ("web-source", "kagari-web", ("--features", "source")),
+    ]
+    for label, package, features in cases:
+        graph = subprocess.check_output([
+            "cargo", "tree", "--locked", "--offline", "-p", package,
+            "--edges", "normal,build", "--prefix", "none", "--format", "{p} {f}",
+            "--no-default-features", *features,
+        ], cwd=ROOT, text=True)
+        (output / f"{label}-legacy-fixture-feature-graph.log").write_text(graph)
+        assert "legacy-test-support" not in graph, (label, "legacy feature on a normal/build edge")
+    print("Public compilation and execution graphs exclude legacy fixture entrypoints", flush=True)
+
+
 def write_consumer_manifest(output: Path, mode: str) -> Path:
     lines = [
         '[workspace]', '[package]', 'name = "kagari-feature-consumer"',
         'version = "0.0.0"', 'edition = "2024"', '[features]', 'default = []',
     ]
-    minimal = mode in {"numeric", "core"}
+    minimal = mode in {"numeric", "core", "conversions", "standard", "native-enums"}
+    if mode == "conversions":
+        lines += ['stdlib = ["kagari/stdlib", "dep:kagari-source"]']
+    if mode == "native-enums":
+        lines += ['source = ["kagari/source", "dep:kagari-source"]']
     if not minimal:
         lines += [
             'source = ["kagari/source", "dep:kagari-source"]',
@@ -202,13 +230,19 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
             'native = ["kagari/native", "dep:kagari-codegen", "dep:kagari-mir", "dep:kagari-codegen-cranelift"]',
         ]
     lines.append('[dependencies]')
-    dependencies = ["kagari", "kagari-runtime"]
+    dependencies = ["kagari", "kagari-base", "kagari-bytecode"]
     if mode != "core":
+        dependencies.append("kagari-runtime")
+    if mode not in {"core", "native-enums"}:
         dependencies.append("kagari-stdlib")
+    if mode in {"conversions", "native-enums"}:
+        dependencies += ["kagari-exec", "kagari-types", "kagari-source"]
+    if mode == "standard":
+        dependencies.append("kagari-exec")
     if not minimal:
         dependencies += [
-            "kagari-base", "kagari-source", "kagari-exec", "kagari-types",
-            "kagari-bytecode", "kagari-gc", "kagari-codegen", "kagari-mir", "kagari-codegen-cranelift",
+            "kagari-source", "kagari-exec", "kagari-types", "kagari-gc",
+            "kagari-codegen", "kagari-mir", "kagari-codegen-cranelift",
         ]
     for name in dependencies:
         options = [f'path = {json.dumps(str(ROOT / "crates" / name))}']
@@ -226,6 +260,17 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         targets = {"authored_point": "artifact_features/authored_point.rs"}
     elif mode == "numeric":
         targets = {"numeric_artifact": "artifact_features/numeric.rs"}
+    elif mode == "conversions":
+        targets = {"reverse_conversions": "artifact_features/reverse_conversions.rs"}
+    elif mode == "standard":
+        targets = {"standard_contracts": "artifact_features/standard_contracts.rs"}
+    elif mode == "native-enums":
+        targets = {"native_enums": "artifact_features/native_enums.rs"}
+    elif mode == "async":
+        targets = {
+            "async_execution": "async_execution.rs",
+            "async_tasks": "artifact_features/async_tasks.rs",
+        }
     else:
         targets = {"artifact_features": "artifact_features.rs", "async_execution": "async_execution.rs"}
     for target, path in targets.items():
@@ -243,7 +288,8 @@ def emit_fixture(source: Path, name: str, *, provider_flag: str | None = None) -
     artifact.unlink(missing_ok=True)
     subprocess.run([
         "cargo", "run", "--locked", "--offline", "-p", "kagari",
-        "--no-default-features", "--features", "source" if provider_flag == "--no-providers" else "stdlib",
+        "--no-default-features", "--features",
+        "source" if provider_flag else "stdlib",
         "--example", "regenerate_feature_artifact", "--",
         *([provider_flag] if provider_flag else []), str(source), str(artifact),
     ], cwd=ROOT, check=True)
@@ -259,10 +305,11 @@ def run(mode: str) -> None:
     if mode == "emit-mixed":
         emit_mixed_fixture()
         return
-    output = OUTPUT / mode if mode in {"core", "numeric"} else OUTPUT
+    output = OUTPUT / mode if mode in {"core", "numeric", "conversions", "standard", "native-enums", "async"} else OUTPUT
     output.mkdir(parents=True, exist_ok=True)
     if mode in {"boundaries", "matrix", "async"}:
         check_crate_boundaries(output)
+        check_legacy_fixture_feature_boundary(output)
     if mode == "boundaries":
         return
     manifest = write_consumer_manifest(output, mode)
@@ -276,26 +323,46 @@ def run(mode: str) -> None:
     if mode == "core":
         test_env["KAGARI_POINT_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/embedding/installation/authored-point.kgr",
-            "authored_point.kbc", provider_flag="--no-providers"))
+            "authored_point.kbc", provider_flag="--core-only"))
     elif mode == "numeric":
         test_env["KAGARI_NUMERIC_ARTIFACT"] = str(emit_fixture(
             ROOT / "examples/numeric-sampling.kgr", "numeric_sampling.kbc"))
+    elif mode == "standard":
+        test_env["KAGARI_STANDARD_METHODS_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/standard_methods.kgr", "standard_methods.kbc"))
+    elif mode == "native-enums":
+        test_env["KAGARI_NATIVE_ENUM_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/feature_providers/enum-client.kgr",
+            "native_enums.kbc", provider_flag="--native-enums"))
     if mode in {"mixed", "matrix"}:
         emit_mixed_fixture()
     if mode in {"conversions", "matrix"}:
-        emit_fixture(ROOT / "crates/kagari/tests/fixtures/language/conversion_traits"
-                     / "reverse-conversions-call-the-destination-implementation.kgr", "reverse_conversions.kbc")
-    if mode == "matrix":
-        emit_fixture(ROOT / "crates/kagari/tests/fixtures/async_pairs.kgr", "async_pairs.kbc")
+        test_env["KAGARI_CONVERSION_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/language/conversion_traits"
+            / "reverse-conversions-call-the-destination-implementation.kgr",
+            "reverse_conversions.kbc"))
     if mode in {"matrix", "async"}:
+        test_env["KAGARI_ASYNC_PAIRS_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/async_pairs.kgr", "async_pairs.kbc"))
+        async_tasks = ROOT / "target/fixtures/async_tasks.kbc"
+        async_tasks.unlink(missing_ok=True)
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
             "--no-default-features", "--features", "stdlib", "--example", "async_tasks",
-            "--", str(ROOT / "target/fixtures/async_tasks.kbc"),
+            "--", str(async_tasks),
         ], cwd=ROOT, check=True)
+        test_env["KAGARI_ASYNC_TASKS_ARTIFACT"] = str(async_tasks)
+    if mode in {"matrix", "async"}:
+        test_env["KAGARI_NATIVE_ASYNC_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/embedding/async/compact-string-consumer.kgr",
+            "native_async.kbc", provider_flag="--native-async"))
     focused = mode != "matrix"
-    edges = "normal,build,dev" if mode in {"core", "conversions", "mixed"} else "normal,build" if mode == "numeric" else "normal"
-    for features in ([""] if focused else ["", "source", "native", "source,native"]):
+    dev_graph = {"core", "conversions", "mixed", "standard", "native-enums"}
+    edges = "normal,build,dev" if mode in dev_graph else "normal,build" if mode == "numeric" else "normal"
+    feature_sets = ["", "source", "native", "source,native"]
+    if focused:
+        feature_sets = ["", "source"] if mode == "mixed" else [""]
+    for features in feature_sets:
         label = features.replace(",", "-") or "artifact-only"
         args = ["--manifest-path", str(manifest), "--no-default-features"]
         if features:
@@ -310,9 +377,9 @@ def run(mode: str) -> None:
         (output / f"{label}-graph.log").write_text(graph)
         packages = {line.split()[0] for line in graph.splitlines() if line}
         forbidden = {"kagari-format", "kagari-lint", "kagari-std-source"}
-        if mode == "core":
+        if mode in {"core", "native-enums"}:
             forbidden |= {"kagari-stdlib", "kagari-analyzer"}
-            assert {"kagari", "kagari-runtime", "kagari-bytecode"} <= packages, label
+            assert {"kagari", "kagari-runtime", "kagari-core-image", "kagari-bytecode"} <= packages, label
         if "source" not in features:
             forbidden |= {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package"}
         if not features:
@@ -331,13 +398,23 @@ def run(mode: str) -> None:
             selected = ["--test", "numeric_artifact"]
         elif mode == "conversions":
             log_label += "-conversions"
-            selected = ["--test", "artifact_features", "reverse_conversions::"]
+            selected = ["--test", "reverse_conversions"]
+        elif mode == "standard":
+            log_label += "-standard"
+            selected = ["--test", "standard_contracts"]
+        elif mode == "native-enums":
+            log_label += "-native-enums"
+            selected = ["--test", "native_enums"]
         elif mode == "mixed":
             log_label += "-mixed"
-            selected = ["--test", "artifact_features", "--", "--skip", "async_tasks::", "--skip", "reverse_conversions::"]
+            selected = ["--test", "artifact_features"]
+            if features:
+                selected += ["portable_fixture_matches_source_emission", "--", "--exact"]
+            else:
+                selected += ["--", "--skip", "async_tasks::", "--skip", "reverse_conversions::"]
         elif mode == "async":
             log_label += "-async"
-            selected = ["--test", "artifact_features", "source_free_async_execution_contract"]
+            selected = ["--test", "async_execution", "--test", "async_tasks", "--no-fail-fast"]
         else:
             selected = []
 
@@ -355,6 +432,8 @@ def run(mode: str) -> None:
     if not focused:
         run("numeric")
         run("core")
+        run("standard")
+        run("native-enums")
 
 
 if __name__ == "__main__":
@@ -363,16 +442,20 @@ if __name__ == "__main__":
     mode.add_argument("--boundaries-only", dest="mode", action="store_const", const="boundaries",
                       help="check workspace dependency boundaries without compiling or running tests")
     mode.add_argument("--core-only", dest="mode", action="store_const", const="core",
-                      help="emit Point without providers and run its ordinary KBC without source or stdlib")
+                      help="emit Point with Core and run stripped KBC v2 without source or stdlib")
     mode.add_argument("--async-only", dest="mode", action="store_const", const="async",
                       help="run only the source-free async consumer contract, not the CI feature matrix")
     mode.add_argument("--numeric-only", dest="mode", action="store_const", const="numeric",
                       help="emit and execute only the numeric example in a source-free consumer")
     mode.add_argument("--conversions-only", dest="mode", action="store_const", const="conversions",
                       help="emit and verify the reverse conversion fixture in the frontend-free consumer")
+    mode.add_argument("--standard-only", dest="mode", action="store_const", const="standard",
+                      help="verify Std method execution and installed bindings in the frontend-free consumer")
+    mode.add_argument("--native-enums-only", dest="mode", action="store_const", const="native-enums",
+                      help="verify nested Native enum returns and rejection in the frontend-free consumer")
     mode.add_argument("--emit-mixed", dest="mode", action="store_const", const="emit-mixed",
                       help="emit the mixed-provider feature fixture before workspace tests")
     mode.add_argument("--mixed-only", dest="mode", action="store_const", const="mixed",
-                      help="emit and verify the mixed-provider fixture in the frontend-free consumer")
+                      help="verify source-free linking and reproducible emission of the mixed-provider fixture")
     parser.set_defaults(mode="matrix")
     run(parser.parse_args().mode)

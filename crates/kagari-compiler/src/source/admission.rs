@@ -163,7 +163,7 @@ pub struct CheckedCompilation<'a> {
 }
 
 impl<'a> CheckedCompilation<'a> {
-    /// Admits a program without independent provider records.
+    /// Admits a program with the bundled Core and Alloc records only.
     /// Missing required provider evidence still causes an error.
     pub fn from_program(
         program: &'a CheckedProgram,
@@ -181,8 +181,8 @@ impl<'a> CheckedCompilation<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        let core = core_image::verified().map_err(AdmissionError::InvalidModule)?;
-        let builtins = core.evidence.iter().filter_map(|record| {
+        let core = core_image::evidence().map_err(AdmissionError::InvalidModule)?;
+        let builtins = core.iter().filter_map(|record| {
             program
                 .dependencies(&record.identity)
                 .map(|_| (&record.identity, record))

@@ -1,17 +1,25 @@
 //! Core execution contracts and matched call workloads.
+#[cfg(feature = "legacy-test-support")]
 #[path = "support/authored.rs"]
 mod authored_fixture;
+#[cfg(feature = "legacy-test-support")]
 #[path = "support/bytecode.rs"]
 mod bytecode_fixture;
 mod compact_facade;
 #[path = "support/compact.rs"]
 mod compact_fixture;
 mod core_foundation;
+#[cfg(feature = "legacy-test-support")]
 mod internal_calls;
+#[cfg(feature = "legacy-test-support")]
 mod native_allocations_counter;
+#[cfg(feature = "legacy-test-support")]
 mod native_scope;
+#[cfg(feature = "legacy-test-support")]
 use crate::bytecode_fixture::load_bytecode;
+#[cfg(feature = "legacy-test-support")]
 use crate::native_allocations_counter::{measured, verify_counter};
+#[cfg(feature = "legacy-test-support")]
 use kagari_runtime::{
     Runtime,
     native::{
@@ -20,10 +28,13 @@ use kagari_runtime::{
     },
 };
 
+#[cfg(feature = "legacy-test-support")]
 use std::{hint::black_box, time::Instant};
 
+#[cfg(feature = "legacy-test-support")]
 type CallCase<'a> = (&'a str, &'a dyn Fn(&mut Runtime));
 
+#[cfg(feature = "legacy-test-support")]
 #[test]
 #[ignore = "manual call performance evidence; compilation and binding are excluded"]
 fn core_only_script_and_native_calls() {

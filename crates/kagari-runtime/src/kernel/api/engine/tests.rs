@@ -30,14 +30,21 @@ use kagari_types::{
     visibility::Visibility,
 };
 
-use crate::kernel::{
-    api::{compact_fixture::compile_fixture, tests::stripped},
-    host::{HostFault, HostFieldBinding, HostHandle, HostSchema},
-    native::binding::{
-        NativeFault, NativeRef,
-        host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost},
+use crate::{
+    error::RuntimeErrorKind,
+    kernel::{
+        api::{
+            compact_fixture::compile_fixture, program::TypedFunc, tests::stripped, value::HostRoot,
+        },
+        host::{HostFault, HostFieldBinding, HostHandle, HostSchema},
+        native::binding::{
+            NativeFault, NativeRef,
+            host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost},
+        },
+        vm::{
+            Argument, Fault, Limits, Value, Vm, native::host::HostCtx, publication::SharedProgram,
+        },
     },
-    vm::{Argument, Fault, Limits, Value, Vm, native::host::HostCtx, publication::SharedProgram},
 };
 
 use super::{Engine, registration::HostPackage};
@@ -64,6 +71,7 @@ impl HostDeclaration for Player {
 thread_local! {
     static ISSUED: Cell<Option<HostHandle>> = const { Cell::new(None) };
     static EDIT_CALLS: Cell<u32> = const { Cell::new(0) };
+    static RECURSIVE: Cell<Option<TypedFunc<(i32,), i32>>> = const { Cell::new(None) };
 }
 
 struct Choose;
@@ -79,7 +87,7 @@ impl HostFn for Choose {
         match index {
             0 => cx.forward(&first),
             1 => cx.forward(&second),
-            2 => Ok(HostOutput::registered(ISSUED.take().unwrap())),
+            2 => Ok(HostOutput::from_handle(ISSUED.take().unwrap())),
             _ => {
                 cx.cancel().cancel();
                 Err(NativeFault::Failed("cancelled Host callback"))
@@ -128,13 +136,38 @@ impl HostFn for Edit {
         match mode {
             1 => Err(NativeFault::Failed("edit rejected after mutation")),
             2 => panic!("edit panicked after mutation"),
-            3 => Ok(HostOutput::registered(ISSUED.take().unwrap())),
+            3 => Ok(HostOutput::from_handle(ISSUED.take().unwrap())),
             4 => {
                 cx.cancel().cancel();
                 Err(NativeFault::Failed("edit cancelled after mutation"))
             }
             _ => cx.forward(&keep),
         }
+    }
+}
+
+struct Reentrant;
+
+impl HostFn for Reentrant {
+    type Args = (SharedHost<Player, i32>,);
+    type Output = i32;
+
+    const REENTRANT: bool = true;
+
+    fn call<'call>(
+        cx: &mut HostCtx<'_, 'call, '_>,
+        (player,): (PlayerRead<'call>,),
+    ) -> Result<i32, NativeFault> {
+        assert_eq!(cx.read(&player, |hp| *hp)?, 7);
+        let recursive = RECURSIVE.get().unwrap();
+        let Err(NativeFault::Execution(error)) = cx.reenter(recursive, (64,)) else {
+            panic!("nested call must exhaust the actor's frame budget");
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+        assert!(
+            matches!(cx.read(&player, |hp| *hp), Err(NativeFault::Execution(prior)) if Arc::ptr_eq(&error, &prior))
+        );
+        Ok(99)
     }
 }
 
@@ -154,9 +187,50 @@ fn install(
         package.bind_host_native::<Choose>(&id("choose"))?;
         package.bind_host_native::<Observed>(&id("observed"))?;
         package.bind_host_native::<Edit>(&id("edit"))?;
+        package.bind_host_native::<Reentrant>(&id("reentrant"))?;
         Ok(player)
     })
     .unwrap()
+}
+
+#[test]
+fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(URI, SOURCE);
+    let (provider, field) = provider(file.module_identity());
+    let (engine, player) = install(&provider, &field, &cancel);
+    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
+    let program = engine.link(stripped(draft, &cancel), &cancel).unwrap();
+    let call = program
+        .bind::<(HostRoot<Player>,), i32>("enter_host")
+        .unwrap();
+    let adjust = program
+        .bind::<(HostRoot<Player>, HostRoot<Player>, i32, HostRoot<Player>), i32>("adjust")
+        .unwrap();
+    RECURSIVE.set(Some(program.bind::<(i32,), i32>("recursive").unwrap()));
+    let mut actor = program.runtime(Limits {
+        frames: 4,
+        ..Limits::default()
+    });
+    let [player, source, keep] = [7_i32, 3, 23].map(|hp| {
+        let registration = actor.register_host::<Player, _>(&player, hp).unwrap();
+        actor.root_host(&registration).unwrap()
+    });
+    let error = actor.call(call, (&player,), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(
+        error.location().unwrap().function().declaration.name(),
+        Some("recursive")
+    );
+    // A unique reservation on the same object must work after unwinding the
+    // failed shared call. The independent returned object remains unchanged.
+    assert_eq!(
+        actor
+            .call(adjust, (&player, &source, 0, &keep), &cancel)
+            .unwrap(),
+        23
+    );
+    RECURSIVE.set(None);
 }
 
 #[test]
@@ -342,9 +416,10 @@ fn provider(identity: &ModuleIdentity) -> (ExecutableModule, HostFieldRef) {
                     passing: params.iter().map(|(_, _, style)| *style).collect(),
                     effects: HostFunctionEffects {
                         may_trap: true,
-                        may_mutate_host_state: params
-                            .iter()
-                            .any(|(_, _, style)| *style == UniqueBorrow),
+                        may_allocate: name == "reentrant",
+                        may_call_host_services: name == "reentrant",
+                        may_mutate_host_state: name == "reentrant"
+                            || params.iter().any(|(_, _, style)| *style == UniqueBorrow),
                         ..Default::default()
                     },
                 }),
@@ -384,6 +459,11 @@ fn provider(identity: &ModuleIdentity) -> (ExecutableModule, HostFieldRef) {
                         ("keep", &host, Owned),
                     ],
                     host.clone(),
+                ),
+                native(
+                    "reentrant",
+                    &[("player", &host, SharedBorrow)],
+                    i32_ty.clone(),
                 ),
             ],
             native_storage: vec![],

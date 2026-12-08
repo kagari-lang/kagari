@@ -1,9 +1,11 @@
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::host::HostRegistryId;
 use crate::{
     error::{RuntimeError, fault::EngineFault},
     host::{
         ActiveBorrowFrame, BorrowEpoch, FrameBorrowRecord, FrameHostBorrowToken, HostBorrowKind,
         HostBorrowOwner, HostBorrowTable, HostCallGuard, HostFrameAccess, HostFrameId,
-        HostFrameMark, HostObjectId, HostRegistryId, HostRootHandle,
+        HostFrameMark, HostObjectId, HostRootHandle,
     },
     metadata::TypeId,
     resource::ResourceState,
@@ -58,6 +60,7 @@ impl FrameBorrowRecord {
 }
 
 impl HostBorrowTable {
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn for_registry(registry: HostRegistryId) -> Self {
         Self {
             registry: Some(registry),

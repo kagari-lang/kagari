@@ -16,12 +16,17 @@ impl Checker<'_, '_> {
         &self,
         dst: u32,
         receiver: u32,
+        bank: SlotBank,
         table: u32,
     ) -> Result<Effect, VerifyError> {
         let abi = self.product.interface_vtable(self.owner, table)?;
+        require(
+            bank == SlotBank::for_value(&abi.receiver),
+            "compact interface receiver bank",
+        )?;
         Ok(Effect {
             reads: [
-                Some(self.layout.value(SlotBank::Ref, receiver, &abi.receiver)?),
+                Some(self.layout.value(bank, receiver, &abi.receiver)?),
                 None,
                 None,
             ],

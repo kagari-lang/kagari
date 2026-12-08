@@ -11,17 +11,19 @@ pub mod source;
 mod validation;
 mod verified_provider;
 use crate::{
-    error::{RuntimeError, reason::CancellationReason},
-    native::{
-        bundled::installation::builtin as builtin_installation,
-        catalog::{rust_types::RustTypes, source::CheckedSource},
-    },
+    error::RuntimeError,
+    native::catalog::{rust_types::RustTypes, source::CheckedSource},
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
+#[cfg(any(test, feature = "legacy-test-support"))]
+use crate::{
+    error::reason::CancellationReason,
+    native::bundled::installation::builtin as builtin_installation,
 };
+#[cfg(any(test, feature = "legacy-test-support"))]
+use kagari_base::cancellation::CancellationToken;
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
+#[cfg(any(test, feature = "legacy-test-support"))]
 use kagari_core_image::owns as is_builtin_owner;
 use kagari_exec::{
     declarations::{NativeDeclaration, TraitDef, TypeDef, host::HostFieldRef, module::ImplDecl},
@@ -66,6 +68,8 @@ impl DeclarationCatalog {
     /// Do not pass this enriched catalog to
     /// [`NativeInstallation::prepare_checked_source`](crate::native::installation::NativeInstallation::prepare_checked_source):
     /// installation adds its own built-in contracts and rejects batches that claim their owners.
+    #[cfg(any(test, feature = "legacy-test-support"))]
+    #[doc(hidden)]
     pub fn with_builtin_core(mut self, cancel: &CancellationToken) -> Result<Self, RuntimeError> {
         cancel
             .check()
@@ -77,6 +81,7 @@ impl DeclarationCatalog {
         Ok(self)
     }
 
+    #[cfg(any(test, feature = "legacy-test-support"))]
     pub(crate) fn claims_builtin_source(&self) -> bool {
         self.module_owners.iter().any(is_builtin_owner)
     }

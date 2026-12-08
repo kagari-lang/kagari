@@ -1,13 +1,10 @@
 //! Bounded, owned wire records; heap graphs and runtime identities never cross JS.
 use crate::diagnostics::Diagnostic;
+#[cfg(feature = "source")]
 use kagari::error::EmbeddingError;
-use kagari_runtime::{
-    Runtime,
-    compact::ExecutionError,
-    error::RuntimeError,
-    host_scope::HostResourceScope,
-    value::{carriers::RootedValue, kind::ObjectKind, view::ValueView},
-};
+use kagari_runtime::compact::ExecutionError;
+#[cfg(not(feature = "source"))]
+use kagari_runtime::error::RuntimeError;
 use serde::Serialize;
 use serde_json::to_string;
 use std::fmt::{self, Write};
@@ -63,6 +60,7 @@ impl WebError {
         }
     }
 
+    #[cfg(not(feature = "source"))]
     pub(crate) fn runtime(error: &RuntimeError) -> Self {
         Self::new(error.code(), error)
     }
@@ -71,6 +69,7 @@ impl WebError {
         Self::new(error.code(), error)
     }
 
+    #[cfg(feature = "source")]
     pub(crate) fn sdk(error: &EmbeddingError) -> Self {
         Self::new(&error.code(), format_args!("{error:?}"))
     }
@@ -96,66 +95,6 @@ impl OwnedResult {
             value: prefix(text, RESULT_BYTES).to_owned(),
             truncated: text.len() > RESULT_BYTES,
         }
-    }
-
-    pub(crate) fn rooted(root: &RootedValue, runtime: &mut Runtime) -> Result<Self, WebError> {
-        let mut scope = runtime
-            .host_scope(&[])
-            .map_err(|error| WebError::runtime(&error))?;
-        let value = scope
-            .import(root)
-            .map_err(|error| WebError::runtime(&error))?;
-        Self::value(value, &mut scope)
-    }
-
-    fn value(value: ValueView<'_>, scope: &mut HostResourceScope<'_>) -> Result<Self, WebError> {
-        if value.is_unit() {
-            return Ok(Self::Unit);
-        }
-        if let Some(value) = value.as_bool() {
-            return Ok(Self::Bool { value });
-        }
-        macro_rules! scalar {
-            ($accessor:ident, $variant:ident) => {
-                if let Some(value) = value.$accessor() {
-                    return Ok(Self::$variant {
-                        value: value.to_string(),
-                    });
-                }
-            };
-        }
-        scalar!(as_i32, I32);
-        scalar!(as_i64, I64);
-        scalar!(as_u64, U64);
-        scalar!(as_f32, F32);
-        scalar!(as_f64, F64);
-        if value.as_char().is_some() {
-            return Ok(Self::Opaque { kind: "char" });
-        }
-        let kind = value
-            .kind()
-            .ok_or_else(|| WebError::new("WEB_RESULT_ROOT", "invalid result representation"))?;
-        if kind == ObjectKind::String {
-            return scope
-                .read_string(&value, Self::string)
-                .map_err(|error| WebError::runtime(&error));
-        }
-        Ok(Self::Opaque {
-            kind: match kind {
-                ObjectKind::Tuple => "tuple",
-                ObjectKind::Range => "range",
-                ObjectKind::Array => "array",
-                ObjectKind::Enum => "enum",
-                ObjectKind::Struct => "struct",
-                ObjectKind::Native => "gc_handle",
-                ObjectKind::Interface => "interface",
-                ObjectKind::Closure => "closure",
-                ObjectKind::Cell => "cell",
-                ObjectKind::HostRoot => "host_root",
-
-                ObjectKind::String => unreachable!("String handled above"),
-            },
-        })
     }
 }
 
@@ -200,64 +139,6 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "source")]
-    use crate::BrowserSession;
-    use kagari_runtime::Runtime;
-    #[cfg(feature = "source")]
-    use kagari_runtime::native::conversion::context::ConversionContext;
-
-    #[test]
-    fn integers_are_tagged_lossless_decimal_strings() {
-        let mut runtime = Runtime::default();
-        for (value, tag, expected) in [
-            (RootedValue::from(i64::MIN), "i64", "-9223372036854775808"),
-            (RootedValue::from(i64::MAX), "i64", "9223372036854775807"),
-            (RootedValue::from(u64::MAX), "u64", "18446744073709551615"),
-            (RootedValue::from(-7i32), "i32", "-7"),
-        ] {
-            let owned =
-                OwnedResult::rooted(&value, &mut runtime).unwrap_or_else(|_| panic!("scalar"));
-            let json = serde_json::to_value(owned).unwrap();
-            assert_eq!(json["tag"], tag);
-            assert_eq!(json["value"], expected);
-        }
-    }
-
-    #[cfg(feature = "source")]
-    #[test]
-    fn strings_are_bounded_owned_copies_not_retained_heap_handles() {
-        let mut session = BrowserSession::new().unwrap();
-        let prepared: serde_json::Value = serde_json::from_str(
-            &session.compile(include_str!("../tests/fixtures/protocol-owner.kgr")),
-        )
-        .unwrap();
-        assert_eq!(prepared["status"], "ready");
-        let owner = session
-            .session
-            .runtime
-            .select_program(session.session.module.as_ref().unwrap())
-            .unwrap();
-        let runtime = &mut session.session.runtime;
-        runtime.collect_garbage().unwrap();
-        let baseline = runtime.gc_stats();
-        let root = ConversionContext::new(runtime, &owner)
-            .unwrap()
-            .encode("😀".repeat(RESULT_BYTES))
-            .unwrap();
-        runtime.collect_garbage().unwrap();
-        let owned = OwnedResult::rooted(&root, runtime).unwrap_or_else(|_| panic!("rooted String"));
-        drop(root);
-        runtime.collect_garbage().unwrap();
-        assert_eq!(runtime.gc_stats().objects, baseline.objects);
-        assert_eq!(
-            runtime.gc_stats().root_registrations,
-            baseline.root_registrations
-        );
-        let json = serde_json::to_value(owned).unwrap();
-        assert_eq!(json["tag"], "string");
-        assert_eq!(json["value"].as_str().unwrap().len(), RESULT_BYTES);
-        assert_eq!(json["truncated"], true);
-    }
 
     #[test]
     fn errors_and_unicode_prefixes_are_bounded() {

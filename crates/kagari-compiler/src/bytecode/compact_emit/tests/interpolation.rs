@@ -1,7 +1,7 @@
 use super::source::{function_index, replace};
 use crate::{
     bytecode::compact_emit::{
-        EmitError, FunctionError, emit, emit_with_level,
+        emit, emit_with_level,
         fusion::{Fusions, Selected},
     },
     source::{
@@ -14,7 +14,7 @@ use kagari_bytecode::compact::{
     program::{CompactProgram, Origin, SlotType},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
-    word::{DecodedInstruction, Opcode, Operands},
+    word::{DecodedInstruction, Opcode, Operands, formatting::BuiltinFormat},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
@@ -27,6 +27,7 @@ use kagari_mir::{
     passes::OptLevel,
     program::VerifiedMirProgram,
 };
+use kagari_runtime::compact::{Engine, StringRoot};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
@@ -251,20 +252,63 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
 }
 
 #[test]
-fn real_debug_and_non_string_display_are_not_admitted() {
+fn builtin_interpolation_keeps_exact_format_modes() {
     let cancel = CancellationToken::default();
-    for (text, expected) in [
-        (SOURCE.replace("{right}", "{right:?}"), "runtime call"),
-        (
-            SOURCE.replace("right: String", "right: i32"),
-            "only builtin Display(String) is supported",
-        ),
+    let product = emit(&authored_mir(SOURCE, &cancel), &cancel).unwrap();
+    let verified = roundtrip(&product, &cancel);
+    let render = FunctionRef::new(function_index(&product.functions, "render_builtin"));
+    let formats = verified
+        .instructions(render)
+        .unwrap()
+        .iter()
+        .filter(|op| op.opcode == Opcode::FormatBuiltin)
+        .collect::<Vec<_>>();
+    let [debug, display] = formats.as_slice() else {
+        panic!("expected one String Debug and one scalar Display");
+    };
+    for (op, ty, protocol, text) in [
+        (debug, BuiltinType::String, Protocol::Debug, "{left:?}"),
+        (display, BuiltinType::I32, Protocol::Display, "{right}"),
     ] {
-        let mir = authored_mir(&text, &cancel);
-        assert!(
-            matches!(emit(&mir, &cancel), Err(EmitError::Function { problem: FunctionError::Unsupported(reason), .. }) if reason == expected)
+        let Operands::Abc { c, .. } = op.operands else {
+            unreachable!()
+        };
+        let mode = BuiltinFormat::decode(c).unwrap();
+        assert_eq!((mode.ty, mode.protocol()), (ty, protocol));
+        assert_eq!(source(&verified, render, op.start_pc), text);
+    }
+    let Operands::Abc { a, b, .. } = display.operands else {
+        unreachable!()
+    };
+    let unsigned = BuiltinFormat {
+        ty: BuiltinType::U32,
+        debug: false,
+    }
+    .encode()
+    .unwrap();
+    for (c, reason) in [
+        (unsigned, "local operand exact type"),
+        (u32::from(u8::MAX), "invalid builtin formatting mode"),
+    ] {
+        let mut forged = product.clone();
+        replace(
+            &mut forged.functions[render.index()],
+            display,
+            Operands::Abc { a, b, c },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct(reason)
         );
     }
+    let program = Engine::default().link(verified, &cancel).unwrap();
+    let render = program
+        .bind::<(StringRoot, i32), StringRoot>("render_builtin")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let left = actor.root_string("left\n", &cancel).unwrap();
+    let value = actor.call(render, (&left, -42), &cancel).unwrap();
+    assert_eq!(actor.string(&value).unwrap(), "«\"left\\n\"|-42»");
 }
 
 #[test]

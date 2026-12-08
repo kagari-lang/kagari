@@ -14,15 +14,17 @@ impl PartialEq for Item {
     }
 }
 
-fn main() ->(bool, bool, i32) {
+fn main() -> i32 {
     val first = Item { key: 1, calls: 0 };
     val second = Item { key: 2, calls: 0 };
     val left = sequence([first, second], 2);
     val equal = sequence([Item { key: 1, calls: 0 }, Item { key: 2, calls: 0 }], 2);
     val different = sequence([Item { key: 3, calls: 0 }, Item { key: 2, calls: 0 }], 2);
-    (
-        list_content_equal(left, equal),
-        list_content_equal(left, different),
+    val matches = list_content_equal(left, equal);
+    val differs = !list_content_equal(left, different);
+    if matches && differs {
         first.calls * 10 + second.calls
-    )
+    } else {
+        -1
+    }
 }

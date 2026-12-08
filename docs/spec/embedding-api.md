@@ -1478,19 +1478,24 @@ restores the external driver's route on completion/drop, notifying remaining wor
 Host adapters must explicitly handle disconnection; Waker cannot report dropped
 messages. Wakes never execute script, including completion from another thread.
 
-`create_task_scope(&mut self, &module)` uses the default context; its
-`create_task_scope_with_context(&mut self, &module, &context)` variant takes an explicit
-context. Both return `Result<TaskScopeOwner, RuntimeError>`. Pass `scope.handle()` through a
-typed call as `kagari_runtime::task::value::TaskScope`. Script `scope.spawn(factory)`
-admits without executing the factory. Shared scheduling automatically retires terminal
-admission slots; retained script Task handles still cache their result for multiple
-awaits. `take_task_event(&self) -> Option<TaskEvent>` returns bounded diagnostics
-from `kagari_runtime::scheduler::tasks`: `Failed(Box<TaskFailureEvent>)` holds task,
-scope, origin and failure; `Suppressed { count: u64 }` follows buffered failures on
-overflow. Script-observed failures are included; successful outputs (including business
-Err) are not. Ignoring events does not hold admission capacity.
-`TaskScopeOwner::close`/drop requests cancellation; Runtime polling or close acknowledges
-cleanup. Keeping a capability or dropping a script Task does not change owner lifetime.
+`Runtime::task_scope(&mut self)` opens an actor-owned `TaskScope`. Pass
+`scope.handle(&mut runtime)?` through a typed call as a `TaskScopeRoot`.
+`TaskScope::spawn` on the host and `scope.spawn(Future)` in script admit an
+already evaluated Future without executing its body. Shared scheduling
+retires terminal admission slots, and retained script Task handles cache the
+result for multiple awaits. `TaskScope::close(&mut runtime)` retires active
+tasks. Dropping the scope requests cancellation, which the actor acknowledges
+while driving or shutting down. Keeping a capability or dropping a script
+Task leaves the scope owner's lifetime independent.
+
+`Runtime::take_task_event(&mut self) -> Option<TaskEvent>` drains bounded
+managed script Task diagnostics from `kagari_runtime::compact`.
+`TaskEvent::Failed` carries detached task and scope identities, callable and
+spawn origin when available, and the original failure. A trailing
+`TaskEvent::Suppressed { count }` reports overflow after buffered failures.
+An already awaited failure is reported once. A Task that returns a business
+`Err` completes successfully and produces no failure event. Event retention
+does not consume admission capacity.
 
 For retained objects and interfaces, binding uses `&self`; access/invocation uses
 `&mut self`:

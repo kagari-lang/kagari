@@ -18,6 +18,7 @@ native = ["dep:kagari-codegen", "dep:kagari-compiler", "dep:kagari-mir"]
 libloading = { version = "0.9", optional = true }
 
 [dependencies]
+kagari-core-image.workspace = true
 kagari-core-source = { workspace = true, optional = true }
 kagari-std-source = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
@@ -41,7 +42,10 @@ smallvec = { workspace = true, optional = true }
 
 [dev-dependencies]
 kagari-analyzer.workspace = true
+kagari-bytecode = { workspace = true, features = ["legacy-test-support"] }
+kagari-compiler = { workspace = true, features = ["legacy-test-support"] }
 kagari-gc.workspace = true
+kagari-runtime = { workspace = true, features = ["legacy-test-support"] }
 kagari-stdlib = { workspace = true, features = ["authored-source"] }
 kagari-std-source.workspace = true
 rstest.workspace = true
@@ -109,7 +113,7 @@ required-features = ["stdlib"]
 
 [[example]]
 name = "enum_layout_baseline"
-required-features = ["stdlib", "kagari-runtime/execution-diagnostics"]
+required-features = ["kagari-runtime/execution-diagnostics"]
 
 [[example]]
 name = "architecture_baseline"

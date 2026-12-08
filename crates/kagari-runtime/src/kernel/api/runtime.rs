@@ -1,12 +1,15 @@
 mod debug;
 mod diagnostics;
 pub(crate) mod entry;
+mod host;
+mod native;
 pub(crate) mod reflection;
 
 use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
 use kagari_base::cancellation::CancellationToken;
 
+use crate::host::HostError;
 use crate::kernel::{
     code::ProgramImage,
     heap::{page::PagePool, storage::StringBuilder},
@@ -14,7 +17,8 @@ use crate::kernel::{
     task::Completion,
     vm::{
         ExecutionError, Fault, Limits, TypedRoot, Value, Vm,
-        driver::{DriveStatus, TaskHandle, TaskOutcome, TaskScope},
+        driver::{DriveStatus, TaskHandle, TaskOutcome, TaskScope, events::TaskEvent},
+        dto::types::{DtoDecode, DtoEncode, DtoLimits, DtoReference},
         poll_heap,
         publication::SharedProgram as Publication,
         watchdog::{ExecutionCancel, Watch, Watchdog},
@@ -23,7 +27,7 @@ use crate::kernel::{
 
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+    value::{DtoRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
 };
 
 const STRING_COPY_BYTES: usize = 4096;
@@ -163,6 +167,12 @@ impl Runtime {
         self.vm.open_task_scope()
     }
 
+    /// Drain a managed script Task failure or the trailing overflow count.
+    /// Failure reporting does not depend on whether script awaited the Task.
+    pub fn take_task_event(&mut self) -> Option<TaskEvent> {
+        self.vm.take_task_event()
+    }
+
     /// Drive ready work with a budget for dispatches and interpreter transfers.
     /// Zero only observes readiness. Non-yielding work may overrun the budget.
     pub fn drive_bounded(&mut self, budget: usize) -> Result<DriveStatus, ExecutionError> {
@@ -190,13 +200,7 @@ impl Runtime {
         &mut self,
     ) -> Result<(FutureRoot<T>, ScalarCompletion<T>), ExecutionError> {
         let (root, endpoint) = self.vm.pending_future(T::ty())?;
-        Ok((
-            FutureRoot::new(root),
-            ScalarCompletion {
-                endpoint,
-                output: PhantomData,
-            },
-        ))
+        Ok((FutureRoot::new(root), ScalarCompletion::new(endpoint)))
     }
 
     /// Create an actor-local, one-shot `Future<String>` and its detached producer.
@@ -206,7 +210,7 @@ impl Runtime {
         &mut self,
     ) -> Result<(FutureRoot<StringRoot>, StringCompletion), ExecutionError> {
         let (root, endpoint) = self.vm.pending_future(StringRoot::ty())?;
-        Ok((FutureRoot::new(root), StringCompletion { endpoint }))
+        Ok((FutureRoot::new(root), StringCompletion::new(endpoint)))
     }
 
     /// Create a separate one-shot input in this actor for an existing producer.
@@ -219,6 +223,33 @@ impl Runtime {
         Ok(FutureRoot::new(
             self.vm.pending_string_waiter(&producer.endpoint)?,
         ))
+    }
+
+    /// Convert a Rust structural value into an independently rooted script value.
+    pub fn encode_dto<T: DtoReference + DtoEncode>(
+        &mut self,
+        value: T,
+        limits: DtoLimits,
+        cancel: &CancellationToken,
+    ) -> Result<DtoRoot<T>, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| vm.encode_dto(value, limits, cancel))
+            .map(DtoRoot::new)
+            .map_err(Into::into)
+    }
+
+    /// Copy a DTO from a verified root owned by this actor.
+    pub fn decode_dto<T: DtoReference + DtoDecode>(
+        &mut self,
+        value: &DtoRoot<T>,
+        limits: DtoLimits,
+        cancel: &CancellationToken,
+    ) -> Result<T, ExecutionError> {
+        let root = TypedRoot {
+            ty: value.root.ty().clone(),
+            root: value.root.root().clone(),
+        };
+        self.with_execution_cancel(cancel, |vm, cancel| vm.decode_dto(root, limits, cancel))
+            .map_err(Into::into)
     }
 
     /// Allocate and root a Rust string in this actor without entering script.
@@ -299,6 +330,13 @@ pub struct ScalarCompletion<T> {
 }
 
 impl<T: Scalar> ScalarCompletion<T> {
+    pub(in crate::kernel) fn new(endpoint: Completion) -> Self {
+        Self {
+            endpoint,
+            output: PhantomData,
+        }
+    }
+
     /// Returns false when completion or retirement already won.
     pub fn complete(&self, value: T) -> Result<bool, ExecutionError> {
         let value = if T::TYPE == <() as Scalar>::TYPE {
@@ -307,6 +345,11 @@ impl<T: Scalar> ScalarCompletion<T> {
             Value::Scalar(value.encode())
         };
         self.endpoint.complete(value).map_err(Into::into)
+    }
+
+    /// Publish a host failure. Returns false after completion or retirement.
+    pub fn fail(&self, error: HostError) -> bool {
+        self.endpoint.fail(error)
     }
 }
 
@@ -318,12 +361,21 @@ pub struct StringCompletion {
 }
 
 impl StringCompletion {
+    pub(in crate::kernel) fn new(endpoint: Completion) -> Self {
+        Self { endpoint }
+    }
+
     /// Publish an owned Rust string from any thread without driving an actor.
     /// `Ok(true)` means the Rust value was accepted, not that any actor is
     /// still waiting or has materialized it. A second call returns `Ok(false)`
     /// without replacing the first value.
     pub fn complete(&self, value: String) -> Result<bool, ExecutionError> {
         self.endpoint.complete_string(value).map_err(Into::into)
+    }
+
+    /// Publish a host failure to every outstanding input for this producer.
+    pub fn fail(&self, error: HostError) -> bool {
+        self.endpoint.fail(error)
     }
 }
 

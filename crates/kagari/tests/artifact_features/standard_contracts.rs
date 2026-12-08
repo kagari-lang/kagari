@@ -1,0 +1,132 @@
+//! Stripped Std product and engine installation, built in a frontend-free consumer.
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{
+    artifact::CompactArtifact, evidence::project_evidence, verify::VerifiedCompactProgram,
+};
+use kagari_exec::{
+    declarations::callable::CallableImplementation,
+    exec_types::{PublicItem, named::NamedContract},
+    updates::CallRequirement,
+};
+use kagari_runtime::compact::{Limits, LinkError, NativeLinkFault};
+use kagari_stdlib::portable;
+use std::{env, fs};
+
+fn fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let path = env::var_os("KAGARI_STANDARD_METHODS_ARTIFACT")
+        .expect("run scripts/check_features.py --standard-only to emit the Std artifact");
+    let bytes = fs::read(path).expect("read the freshly emitted Std artifact");
+    let artifact = CompactArtifact::from_bytes(&bytes, cancel).unwrap();
+    assert!(artifact.source_package().is_none());
+    artifact.into_parts().0
+}
+
+#[test]
+fn source_free_native_bindings_execute_and_release_scopes() {
+    let cancel = CancellationToken::default();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(fixture(&cancel), &cancel).unwrap();
+    let methods = program.bind::<(), i32>("required_methods").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 64,
+        max_heap_bytes: 8 * 1024,
+        ..Limits::default()
+    });
+    // Each invocation allocates new String results, the array and boxed Results.
+    // Leaked roots or retained scopes exhaust this budget across invocations.
+    for _ in 0..128 {
+        assert_eq!(actor.call(methods, (), &cancel).unwrap(), 42);
+    }
+}
+
+#[test]
+fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
+    let cancel = CancellationToken::default();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let mut forged = fixture(&cancel).into_parts().program;
+    let imports = forged
+        .modules
+        .iter()
+        .flat_map(|module| &module.native_imports);
+    let trim = imports
+        .clone()
+        .find(|import| import.instance.declaration.name() == Some("trim"))
+        .unwrap();
+    let replace = imports
+        .filter(|import| import.instance.declaration.name() == Some("replace"))
+        .find(|import| import.instance.declaration.parent() == trim.instance.declaration.parent())
+        .unwrap();
+    assert_eq!(trim.signature.params.len(), 1);
+    assert_eq!(replace.signature.params.len(), 3);
+    let declaration = trim.instance.declaration.clone();
+    let original_binding = CallableImplementation::Native(trim.binding.clone());
+    let replace_binding = replace.binding.clone();
+    let replacement = CallableImplementation::Native(replace_binding.clone());
+
+    // Preserve the exact trim callable and its signature. Make both executable
+    // metadata and historical call evidence consistently ask for replace.
+    for module in &mut forged.modules {
+        for import in &mut module.native_imports {
+            if import.instance.declaration == declaration {
+                import.binding.clone_from(&replace_binding);
+            }
+        }
+        if &module.identity != declaration.module() {
+            continue;
+        }
+        let native = module
+            .contract
+            .native_declarations
+            .iter_mut()
+            .find(|native| native.declaration == declaration)
+            .unwrap();
+        assert_eq!(native.function.implementation, original_binding);
+        native.function.implementation = replacement.clone();
+        for named in &mut module.contract.named_declarations {
+            if named.declaration == declaration
+                && let NamedContract::Function(function) = &mut named.contract
+            {
+                function.implementation = replacement.clone();
+            }
+        }
+        for item in &mut module.contract.public_items {
+            if let PublicItem::InherentTable(table) = item {
+                for method in &mut table.methods {
+                    if method.implementation == original_binding {
+                        method.implementation = replacement.clone();
+                    }
+                }
+            }
+        }
+    }
+    for body in &mut forged.update_evidence.bodies {
+        for call in &mut body.requirement.calls {
+            if let CallRequirement::Native(witness) = call
+                && witness.import.instance.declaration == declaration
+            {
+                witness.import.binding.clone_from(&replace_binding);
+            }
+        }
+    }
+    project_evidence(&mut forged, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(forged, &cancel).unwrap();
+    let forged_bytes = CompactArtifact::from_verified(verified, &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let (forged, source) = CompactArtifact::from_bytes(&forged_bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let error = engine
+        .link(forged, &cancel)
+        .err()
+        .expect("forged Native binding");
+    assert_eq!(
+        error,
+        LinkError::NativeImport {
+            declaration,
+            source: NativeLinkFault::Mismatch,
+        }
+    );
+}

@@ -687,6 +687,20 @@ fn pending_fusion_formats_keep_immediates_and_flags_out_of_wide() {
         &[[0, 1, 3, 0], [0x24, 2, 4, 0x80]],
     );
     golden(
+        Opcode::RemI32Imm,
+        Opcode::RemI32Imm,
+        Operands::AluImm {
+            dst: 0x1122,
+            lhs: 0x44,
+            imm: -65521,
+        },
+        &[
+            [0, 0x11, 0, 0],
+            [0x69, 0x22, 0x44, 0],
+            [0x0f, 0, 0xff, 0xff],
+        ],
+    );
+    golden(
         Opcode::JumpIfLtI32,
         Opcode::JumpIfLtI32,
         Operands::CompareBranch {

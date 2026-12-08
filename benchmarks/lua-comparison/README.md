@@ -1,8 +1,26 @@
 # Kagari and Lua comparison
 
-Runtime detachment has withdrawn the concrete Kagari collection providers.
-The original `arrays` and `maps` fixtures still depend on those providers.
-Historical measurements retain their recorded revision and are not current results.
+The Compact benchmark runs the original `entry`, `arithmetic`, `branches`,
+`calls`, and `fibonacci` workloads, plus the source-form and numeric suites.
+The archived `arrays` and `maps` fixtures depend on withdrawn concrete collection
+providers. Use their historical revision to reproduce earlier results.
+
+Pair a Compact workload with the separately frozen pre-cutover binary and report:
+
+```text
+uv run python scripts/benchmark_lua.py --workload entry --runtime-cutover --baseline-executable <frozen>
+uv run python scripts/benchmark_lua.py --source-forms --runtime-cutover --baseline-executable <frozen-forms>
+```
+
+Both commands verify the frozen harness and lockfile against the baseline Git
+commit. They check identical workloads, Rust reference checksums, Lua recurrence
+source, and external package identities. `--runtime-cutover` permits different
+Rust runtime adapters and workspace dependency edges. The Compact setup stages
+time encoding and decoding the actual v2 envelope. Source-form host-callback
+results include the switch from generic value carriers to exact `i32` adapters.
+The Compact execution-controls suite submits tasks parked on separate host
+completions, then measures ordered completion or cancellation. The legacy
+execution-controls report measures a different lifecycle.
 
 For a focused PUC Lua table-field access measurement, build and run the
 [lua_field_access example](examples/lua_field_access/main.rs):
@@ -54,10 +72,10 @@ For correctness checks without a performance claim:
 
 ```text
 uv run python scripts/benchmark_lua.py --check --runs 1
-cargo test -p kagari-lua-benchmark -- --test-threads=1
+uv run python scripts/benchmark_lua.py --source-forms --check --runs 1
 ```
 
-The [current-revision cost attribution](../../docs/performance-baseline.md#bo08-kagarilua-cost-attribution-windows-2026-10-27)
+The [October Windows cost attribution](../../docs/performance-baseline.md#bo08-kagarilua-cost-attribution-windows-2026-10-27)
 records 29 original/source-form/numeric rows and independent instruction/lifetime
 observations at `03246d94` on Windows 10 / i7-10700F. The 16 matched non-entry
 workloads take 1.47-100.84x PUC Lua 5.4.9 time. Current native-frame routing and
@@ -75,17 +93,15 @@ establish Lua parity or substitute for complete GitHub CI acceptance.
 
 Kagari and Lua have different grammars. The paired `.kgr` and `.lua` files use
 equivalent source constructs, loop bounds, algorithms, constants and inputs.
-For the seven original workloads, neither language delegates the workload to a
-Rust helper. Both use explicit `while` loops rather than comparing different
-iterator or numeric-for machinery.
-All seven results are checked against independent Rust reference calculations.
-The regression test additionally checks empty and single-element inputs.
+The original workloads use explicit `while` loops in both languages. The scripts
+perform the measured work, and independent Rust reference calculations verify
+each result.
 
-The original workloads retain private `main` functions and select
-`ProgramEntry::Main` for interpreter, native, profiling and diagnostic execution.
-The numeric, source-form and protocol matrices select named public exports;
-their internal helper functions remain private. All routes use the same verified
-Program entry boundary as ordinary SDK consumers.
+The original workloads execute private `main` as the verified Compact entry.
+Numeric and source-form workloads bind named public exports through `TypedFunc`.
+The profiler counts Compact opcodes in a separate observed task drive after the
+sampling window. For a named export, an entry wrapper calls that export during
+the counting pass.
 
 The strict `--source-forms` suite measures eleven workloads: direct, helper,
 concrete generic, interface, captured cell, field, byte state, native,
@@ -168,21 +184,13 @@ runtime checkout with the same toolchain and fixtures; do not substitute the new
 runtime as the baseline for an existing optimization. Timing checks do not establish
 memory, semantic correctness or CI acceptance.
 
-`--execution-controls` is a separate Kagari-only lifecycle matrix, outside Lua
-parity. It parks 1/32/256 owned executions after one instruction, then completes
-or cancels them in tail, forward or seeded random order (seed `0x4b4147415249`).
-Admission, retirement and explicit post-retirement collection have separate rows;
-compilation/setup is outside these control timers. Diagnostic mode repeats each
-case with three independent complete Runtime lifetimes, each with three equal
-churn cycles, recording setup/live/empty/reused requested bytes and zero-net
-teardown. Allocator-event peaks cover setup, post-setup and the whole lifetime;
-the peak reset preserves request/net totals. Source/artifact preparation and the
-preallocated outer Host-handle Vec are outside those counts. These are owned
-requested bytes, not allocator internals or RSS.
-Run the diagnostic build with `--execution-controls --diagnostics`; never use
-instrumented timings. Runtime owner tests cover scalar/managed banks, stack-space
-limits, suffix retirement/reuse and independent execution ownership. Those tests
-are correctness evidence, separate from the full owned-execution control timings.
+`--execution-controls` measures a separate Kagari actor lifecycle matrix. It
+admits 1, 32, or 256 tasks, each waiting on a separate scalar completion, then
+completes or cancels them in tail, forward, or seeded random order. Admission
+includes submitting and driving tasks to `Waiting`. Retirement includes
+signalling and driving each outcome, with checksums for success or cancellation.
+The diagnostic build records allocator requests and bytes for both phases with
+`--execution-controls --diagnostics`. Measure throughput with the ordinary build.
 
 | Workload | Input | Measured script work |
 | --- | ---: | --- |
@@ -191,8 +199,8 @@ are correctness evidence, separate from the full owned-execution control timings
 | branches | 30,000 iterations | Bounded integer recurrence and two-way branch |
 | calls | 10,000 iterations | Call a script arithmetic helper once per iteration |
 | fibonacci | n = 20 | Recursive Fibonacci, without memoization |
-| arrays | 2,000 elements | Append, mutate each indexed element, then sum |
-| maps | 1,000 keys | Insert, read/update, then read/sum sparse integer keys |
+| arrays (archived) | 2,000 elements | Append, mutate each indexed element, then sum |
+| maps (archived) | 1,000 keys | Insert, read/update, then read/sum sparse integer keys |
 
 Measured execution starts after source compilation, artifact verification,
 runtime construction, linking and native preparation. Each supported route gets
@@ -209,20 +217,19 @@ No profiler or counting allocator is installed.
 
 Setup is recorded once per workload per process, using a fresh Kagari engine
 and Lua state. The resulting program and runtime are then reused for warmups and
-execution samples; the driver does not repeatedly compile just to measure execution. Kagari source-to-artifact includes static analysis, MIR, bytecode,
-verification and portable MIR emission. Lua source-to-chunk compiles the source;
+execution samples. Kagari source-to-artifact includes static analysis, MIR,
+Compact emission, verification and v2 envelope encoding. Artifact preparation
+decodes and independently verifies those bytes. Lua source-to-chunk compiles the source;
 its separate module-init stage creates the script functions. These stages provide
 startup cost context, rather than identical compiler responsibilities. Engine
 initialization for the first workload also includes Kagari's cold fixed foundation
 caches; later workloads in the same process can reuse them. These diagnostic
 startup rows are not a controlled cold-start comparison.
 
-The native route requires `JitExecutionStatus::Native` on every execution. A
-`PreparedNativeEntry::Unsupported` is logged and omitted from JIT timing, without
-executing a fallback as if it were native code. Currently only the entry workload
-fits Cranelift's zero-argument, straight-line i32 scalar subset. The other entries
-call a script function and are rejected by the native compiler; their bodies also
-use control flow or collections outside the subset.
+The native route requires an installed Compact JIT entry. Unsupported bodies
+produce a `native_unsupported_probe` row and a backend diagnostic. The entry
+workload fits Cranelift's zero-argument, straight-line i32 scalar subset. The
+other original workloads require script calls or control flow outside that subset.
 
 ### RE00 baseline and shared generic migration
 
@@ -708,47 +715,57 @@ violations/exceptions), empty/single-element regression, all fifteen ordinary
 release smoke routes, Python syntax/document links and diff checks pass. No
 production source changed, and the full language-contract matrix was not rerun.
 
-## Shared-program installation scaling
+## Compact image sharing and reload
 
-The existing `runtime_storage` example accepts a bounded sharing probe:
+Build the ordinary storage probe separately from its allocation-counting image.
 
 ```sh
 cargo build --release --locked -p kagari-lua-benchmark --example runtime_storage
 target/release/examples/runtime_storage --sharing 32 32 shared bytecode
-```
-
-Arguments are Runtime count (1..128), additional function count (0, 32 or 128),
-definition-domain control (`shared` or `fresh`) and optional MIR retention
-(`bytecode` or `mir`). Zero functions selects a tiny fixed control; the other
-sizes use the fixed struct/trait/static/generic fixture plus generated functions.
-Three lifecycle warmups precede eleven measured empty/load/initialize/release
-samples. Every player checks its own static counter. Root module backing counts
-diagnose duplicate identity-bearing records; they are not total memory accounting.
-
-Build separately with `--features diagnostics` for allocation requests, cumulative
-requested bytes and live-byte deltas. Save/rebuild the ordinary executable before
-timing. The warmed allocation lifecycle asserts balanced local teardown. Preallocated
-container buffers are outside phase snapshots, so printed release deltas alone
-are not a leak check. `fresh` includes creation of an independent engine/provider
-per Runtime in its empty phase. Shared source/MIR inputs stay outside recipient
-snapshots. See the [frozen sharing protocol and results](../../docs/performance-baseline.md#shared-program-and-prepared-reload-acceptance-windows-2026-11-09)
-for the finite matrix, baseline environment, attribution limits and acceptance gates.
-
-The ordinary build also accepts a bounded retained-body probe:
-
-```sh
+target/release/examples/runtime_storage --sharing 32 32 fresh bytecode
 target/release/examples/runtime_storage --reload
 ```
 
-It separates original/candidate preparation, compatibility preparation and local
-publication from five 5000-helper execution samples (three warmups, eleven samples).
-Fresh current code, current with an old closure alive, that exact old closure and
-current after old collection are separate rows. Checksums require the old closure
-body to survive while its ordinary helper selects new code; dropping it and GC must
-remove the old physical module key. The fixture deliberately has no static retention
-edge, so this is not type/code lifetime separation or a universal version bound.
-Run seven processes serially for the recorded process-median comparison; do not use
-the diagnostic allocation build for timing or infer pure lookup cost from host calls.
+The sharing arguments select 1–128 actors and 0, 32 or 128 extra functions.
+Zero selects the fixed scalar control. The other sizes add public functions to
+the fixed struct, trait, static and generic fixture. Each run exports one
+stripped Compact artifact and reports its executable fingerprint. In shared
+mode the host links it once before recipient sampling and creates actors on
+that exact linked image. In fresh mode each recipient gets an independent
+provider installation and independently decodes and links the same bytes.
+The fresh-only `install` row includes these costs. The `attach` row covers actor
+creation and typed binding. Each actor returns 42, and actors in the static
+fixture each observe their own counter advance to 1.
+
+Three warmups precede eleven lifecycle samples. With `--features diagnostics`
+the same sharing modes report allocation requests and byte deltas. The warmed
+lifecycle asserts balanced teardown. Shared code and its warmed page pool live
+outside the recipient samples. In fresh mode, each linked program is dropped
+within the measured release. MIR retention and raw backing-address observations
+belong to the legacy runner.
+
+The reload mode checks and links the original and a fresh candidate, prepares
+an update against the original lineage, then measures publication separately.
+Its five timed routes use 5,000 helper calls each. A script static retains the
+old closure between calls. It checks that the old body keeps +10 across
+publication, while its ordinary helper changes from +1 to +2. A freshly created
+candidate closure adds +100. The after-release row verifies that clearing the
+static removes the callable before measuring current code again. Its timing
+covers execution after the host has released the script root. GC and retired-code
+reclamation checks live with the Runtime's retained-body tests.
+
+Prefix either mode with `--check` to run the behavioral assertions once without
+printing timings. The sharing check also verifies that a typed entry handle from
+one fresh installation is rejected by a different installation of the same
+artifact. The shared actors use entry handles from their common lineage.
+
+The original default storage, revision and memory fixtures remain under
+`examples/runtime_storage` for the documented NC collection deferral. They rely
+on the withdrawn concrete `Vec` provider. The original storage runner and MIR
+mode are available in the [legacy checkout at be9ad49df](https://github.com/kagari-lang/kagari/tree/be9ad49df/benchmarks/lua-comparison/examples/runtime_storage).
+The [previous sharing and reload results](../../docs/performance-baseline.md#shared-program-and-prepared-reload-acceptance-windows-2026-11-09)
+used different installation and reclamation boundaries. Freeze new Compact
+baselines before measuring regressions.
 
 ## Execution architecture diagnostics (HP00)
 
@@ -793,17 +810,12 @@ successful growth; it does not measure physical copying or force a move.
 Borrowed direct Native arguments are not counted as frame copies. Scalar paths
 without collection can legitimately report zero root examinations/admissions.
 
-The `runtime_storage` example uses the nonallocating `execution_backing` snapshot
-for initialized/reserved execution and control buffers, active and parked. Runtime
-inline size already includes resource and heap/source headers; do not add their
-individual descriptive sizes again. Collector metadata is reported separately;
-managed payload backing, individual Arc allocations, immutable code, external Rust
-state and allocator overhead are outside those buffer totals. This is retained
-backing at a boundary, not peak memory or RSS. The detailed `execution_usage`
-description allocates its output Vec and must stay outside allocation samples.
-The existing complete storage workload currently fails source analysis at missing
-`Vec` providers, before Runtime execution; the backing observation itself is
-covered by its Runtime owner test. Do not infer whole-workload results from it.
+The legacy storage probe used a nonallocating `execution_backing` snapshot for
+initialized and reserved execution and control buffers. These historical
+snapshots exclude managed payload backing, immutable code, external Rust state
+and allocator overhead. The Compact sharing probe reports allocation requests
+and net byte deltas at its recipient boundaries. The original storage workload
+and its retained-backing measurements remain with the NC deferral.
 
 Source-form diagnostics also run a separate 2,500/5,000-iteration protocol matrix:
 fixed versus alternating interface receivers, and fixed versus alternating receiver
