@@ -149,6 +149,7 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
         statics: &mut vm.statics,
         limits: vm.limits,
         cancel: &cancel,
+        host: None,
         before_instruction: Some(&mut collect),
     }
     .run(function, &[])
@@ -201,6 +202,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
             statics: &mut vm.statics,
             limits: vm.limits,
             cancel: &cancel,
+            host: None,
             before_instruction: Some(&mut interrupt),
         };
         execution.enter(call_slot, &args).unwrap();

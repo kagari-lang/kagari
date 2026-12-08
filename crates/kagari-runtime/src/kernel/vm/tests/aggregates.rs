@@ -76,6 +76,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         statics: &mut vm.statics,
         limits: vm.limits,
         cancel: &cancel,
+        host: None,
         before_instruction: Some(&mut observe),
     };
     assert!(matches!(

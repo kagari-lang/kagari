@@ -134,6 +134,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             statics: &mut vm.statics,
             limits: vm.limits,
             cancel: &cancel,
+            host: None,
             before_instruction: None,
         };
         execution
@@ -190,6 +191,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
             statics: &mut vm.statics,
             limits: vm.limits,
             cancel: &cancel,
+            host: None,
             before_instruction: Some(&mut inject),
         };
         execution

@@ -281,16 +281,16 @@ pub(super) fn validate_references(
         }
     }
 
-    let mut intrinsic_sources = HashSet::new();
-    let mut intrinsic_bodies = HashSet::new();
+    let mut reentry_sources = HashSet::new();
+    let mut reentry_bodies = HashSet::new();
     for body in actual {
         budget.visit().map_err(update_error)?;
         for call in &body.requirement.calls {
             budget.visit().map_err(update_error)?;
             if matches!(call, CallRequirement::Unknown(UnknownReason::NativeReentry)) {
                 let id = &body.requirement.origin;
-                intrinsic_bodies.insert(id);
-                intrinsic_sources.extend(id.enclosing_declaration());
+                reentry_bodies.insert(id);
+                reentry_sources.extend(id.enclosing_declaration());
             }
         }
     }
@@ -305,7 +305,7 @@ pub(super) fn validate_references(
             &inventory.body_keys,
             (
                 DemandOrigin::Source(&source.declaration),
-                intrinsic_sources.contains(&source.declaration),
+                reentry_sources.contains(&source.declaration),
             ),
             budget,
         )?;
@@ -321,7 +321,7 @@ pub(super) fn validate_references(
             &inventory.body_keys,
             (
                 DemandOrigin::Body(&body.requirement.origin),
-                intrinsic_bodies.contains(&body.requirement.origin),
+                reentry_bodies.contains(&body.requirement.origin),
             ),
             budget,
         )?;
@@ -360,7 +360,7 @@ fn validate_preserved_calls(
     calls: &[CallRequirement],
     natives: &NativePlacements<'_>,
     bodies: &HashSet<&ConcreteFunctionIdentity>,
-    (origin, has_string_primitive): (DemandOrigin<'_>, bool),
+    (origin, has_native_reentry): (DemandOrigin<'_>, bool),
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
     for call in calls {
@@ -396,7 +396,7 @@ fn validate_preserved_calls(
             CallRequirement::Unknown(UnknownReason::NativeReentry) => {
                 // A pre-optimization DisplayString may have been removed. This
                 // conservative demand grants no authority to any instruction.
-                if !has_string_primitive {
+                if !has_native_reentry {
                     display_member(graph, owner)?;
                 }
             }

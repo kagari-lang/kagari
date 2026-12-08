@@ -1,3 +1,5 @@
+mod re02;
+
 use super::{LinkError, StagedProgram};
 use crate::kernel::vm::{Argument, Fault, Limits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
@@ -11,7 +13,7 @@ use kagari_bytecode::{
             CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, PcOrigin,
             SlotType, TypedConstant,
         },
-        verify::VerifiedCompactProgram,
+        verify::{ParkKind, VerifiedCompactProgram},
         wire,
         word::{Opcode, Operands, ResultSlot, encode},
     },
@@ -251,6 +253,19 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
             Some(ResultSlot::Scalar(0))
         );
         assert_eq!(call.next_pc, 2);
+        assert_eq!(
+            caller.park(0, ParkKind::Before).unwrap().kind,
+            ParkKind::Before
+        );
+        assert_eq!(
+            caller.park(0, ParkKind::Continuation).unwrap().kind,
+            ParkKind::Continuation,
+        );
+        assert!(
+            caller
+                .park(call.next_pc as u32, ParkKind::Continuation)
+                .is_none()
+        );
         assert_eq!(size_of_val(caller.words.as_ref()), 12);
     }
     let old_body = first.image.function(slot).unwrap();

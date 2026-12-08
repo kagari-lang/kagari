@@ -250,6 +250,10 @@ impl Watches {
         Ok(Self(masks))
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn advance(&self, mut index: u32, pc: u32) -> u32 {
         while self.0.get(index as usize).is_some_and(|mask| mask.pc <= pc) {
             index += 1;

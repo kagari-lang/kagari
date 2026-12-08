@@ -169,6 +169,7 @@ impl Execution<'_> {
                         if value.is_null() {
                             return Err(Fault::InvalidStaticValue(slot));
                         }
+                        self.reject_host_storage(&[value])?;
                         // SAFETY: verification and admission establish exact type
                         // and liveness; GC cannot run between load and root commit.
                         unsafe { self.heap.set_static_root(slot, value) };
@@ -208,6 +209,9 @@ impl Execution<'_> {
     }
 
     pub(super) fn finish_static(&mut self, slot: u32, returned: Returned) -> Result<(), Fault> {
+        if let Returned::Ref(value) = returned {
+            self.reject_host_storage(&[value])?;
+        }
         let cell = &mut self.statics.cells[slot as usize];
         match cell {
             Cell::Initializing => {}

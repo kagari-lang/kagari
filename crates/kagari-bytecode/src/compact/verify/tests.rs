@@ -1,4 +1,5 @@
 mod async_cases;
+mod park_cases;
 mod tail_cases;
 
 use super::{
@@ -681,7 +682,7 @@ fn checked_i32_immediates_require_exact_slots_and_an_origin() {
         let body = &mut program.functions[0];
         with_origin(body, opcode, arithmetic);
         with_origin(body, Opcode::ReturnScalar, Operands::A { a: 1 });
-        assert!(check_body(&program, 0).unwrap().park_liveness.is_none());
+        assert!(check_body(&program, 0).is_ok());
 
         program.functions[0].scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::I64));
         assert_eq!(

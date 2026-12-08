@@ -2,10 +2,10 @@ use super::project_evidence;
 use crate::{
     compact::{
         program::{
-            CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, SlotType,
-            TypedConstant,
+            CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank,
+            SlotType, TypedConstant,
         },
-        verify::{VerifiedCompactProgram, VerifyError},
+        verify::{ParkKind, VerifiedCompactProgram, VerifyError},
         wire,
         word::{Opcode, Operands, ResultSlot, encode},
     },
@@ -27,7 +27,7 @@ use kagari_exec::{
         native::NativeStorageLayout,
     },
     exec_types::{
-        ConcreteFunctionIdentity, GeneratedEntry, PublicItem, TraitContract,
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem, TraitContract,
         named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
@@ -38,7 +38,8 @@ use kagari_exec::{
     statics::{StaticContract, StaticDescriptor},
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
+        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, UnknownReason,
+        UpdateEvidence,
     },
 };
 use kagari_types::{
@@ -46,7 +47,7 @@ use kagari_types::{
     declaration::{FnSignatureCore, Param},
     language::binding,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 
@@ -344,9 +345,16 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
             params: captures.clone(),
             result: output.clone(),
         },
-        refs: vec![SlotType::Value(future)],
-        scalars: vec![SlotType::Value(output); 3],
-        max_out_refs: 0,
+        refs: vec![
+            SlotType::Value(future),
+            SlotType::Cell(output.clone()),
+            SlotType::Value(Ty::new(TyKind::Function {
+                params: vec![],
+                result: Box::new(Ty::builtin(BuiltinType::Unit)),
+            })),
+        ],
+        scalars: vec![SlotType::Value(output.clone()); 3],
+        max_out_refs: 1,
         max_out_scalars: 0,
         is_async: true,
         words: Vec::new(),
@@ -356,11 +364,50 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     };
     emit(
         &mut body,
+        Opcode::MakeCellScalar,
+        Operands::Ab { a: 1, b: 0 },
+    );
+    emit(&mut body, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 1 });
+    emit(
+        &mut body,
+        Opcode::MakeClosure,
+        Operands::MakeClosure {
+            ref_base: 3,
+            scalar_base: 0,
+            dst: 2,
+            target: 2,
+        },
+    );
+    let await_pc = body.words.len() as u32;
+    emit(
+        &mut body,
         Opcode::Await,
         Operands::Await {
             future: 0,
             result: ResultSlot::Scalar(1),
         },
+    );
+    let call_pc = body.words.len() as u32;
+    body.debug.locals.push(DebugLocal {
+        name: "pending".into(),
+        bank: SlotBank::Ref,
+        slot: 0,
+        pcs: await_pc..call_pc,
+    });
+    emit(
+        &mut body,
+        Opcode::CallClosure,
+        Operands::CallClosure {
+            receiver: 2,
+            ref_base: 0,
+            scalar_base: 0,
+            result: ResultSlot::Unit,
+        },
+    );
+    emit(
+        &mut body,
+        Opcode::ReadCellScalar,
+        Operands::Ab { a: 1, b: 0 },
     );
     emit(
         &mut body,
@@ -378,15 +425,48 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         .bodies
         .push(resume.clone());
     program.functions.push(body);
+    let closure = add_cell_closure(&mut program, &resume, &output);
 
     project_evidence(&mut program, &cancel).unwrap();
     let bytes = wire::encode(&program, &cancel).unwrap();
     let verified =
         VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    let resume_id = FunctionRef::new(1);
+    assert_eq!(
+        verified.function(resume_id).unwrap().refs[1],
+        SlotType::Cell(output.clone())
+    );
+    let parks = verified.park_liveness(resume_id).unwrap();
+    let expected = [
+        (0, ParkKind::Before, 0b001, 0),
+        (await_pc, ParkKind::Continuation, 0b110, 0b001),
+        (call_pc, ParkKind::Continuation, 0b010, 0),
+    ];
+    assert_eq!(parks.len(), expected.len());
+    for (park, (pc, kind, refs, watches)) in parks.iter().zip(expected) {
+        assert_eq!((park.pc, park.kind), (pc, kind));
+        assert_eq!(park.ref_mask(), &[refs]);
+        assert_eq!(park.watch_mask(), &[watches]);
+    }
+    let closure_id = FunctionRef::new(2);
+    let entry = verified.closure_entry(closure_id).unwrap();
+    assert_eq!(entry.captures(), &[SlotType::Cell(output)]);
+    assert_eq!(entry.entry_pc(), 1);
+    let parks = verified.park_liveness(closure_id).unwrap();
+    assert_eq!(parks.len(), 1);
+    assert_eq!((parks[0].pc, parks[0].kind), (1, ParkKind::Before));
+    assert_eq!(parks[0].ref_mask(), &[1]);
+
     let evidence = &verified.program().update_evidence;
     assert_eq!(evidence.targets.len(), 1);
     assert_eq!(evidence.targets[0].function, FunctionRef::new(0));
     assert_eq!(evidence.bodies[1].captures, captures);
+    assert!(
+        evidence.bodies[1]
+            .requirement
+            .calls
+            .contains(&CallRequirement::RetainedBody(closure.clone()))
+    );
     assert_eq!(
         evidence.bodies[0].requirement.calls,
         [CallRequirement::RetainedBody(resume.clone())]
@@ -476,6 +556,48 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         VerifyError::InvalidProduct("compact async factory Future ABI")
     );
 
+    let mut bad_parameter = program.clone();
+    bad_parameter.functions[1].refs[0] = SlotType::Cell(captures[1].clone());
+    assert_eq!(
+        VerifiedCompactProgram::new(bad_parameter, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("parameter slot prefix type")
+    );
+
+    let mut bad_carrier = program.clone();
+    bad_carrier.functions[2].refs[0] = SlotType::Cell(Ty::builtin(BuiltinType::I64));
+    assert_eq!(
+        VerifiedCompactProgram::new(bad_carrier, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("uninitialized or mistyped closure capture")
+    );
+
+    let mut bad_creator = program.clone();
+    bad_creator.functions[2].identity.generated = Some(
+        GeneratedEntry::Closure {
+            owner: program.functions[0].identity.clone().into(),
+            site: 0,
+            kind: ClosureKind::Sync,
+        }
+        .into(),
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(bad_creator, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("MakeClosure target must belong to this exact creator")
+    );
+
+    let mut async_closure = program.clone();
+    async_closure.functions[2].identity.generated = Some(
+        GeneratedEntry::Closure {
+            owner: resume.clone().into(),
+            site: 0,
+            kind: ClosureKind::AsyncFactory,
+        }
+        .into(),
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(async_closure, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("unsupported compact body suspension role")
+    );
+
     let mut bad_captures = program.clone();
     bad_captures.update_evidence.bodies[1].captures.swap(0, 1);
     assert_eq!(
@@ -522,6 +644,67 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("compact async resume has no MakeFuture construction")
     );
+}
+
+fn add_cell_closure(
+    program: &mut CompactProgram,
+    owner: &ConcreteFunctionIdentity,
+    payload: &Ty,
+) -> ConcreteFunctionIdentity {
+    let identity = ConcreteFunctionIdentity {
+        declaration: owner.declaration.clone(),
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: owner.clone().into(),
+                site: 0,
+                kind: ClosureKind::Sync,
+            }
+            .into(),
+        ),
+    };
+    let mut body = CompactFunction {
+        identity: identity.clone(),
+        signature: Signature {
+            params: vec![],
+            result: Ty::builtin(BuiltinType::Unit),
+        },
+        refs: vec![SlotType::Cell(payload.clone())],
+        scalars: vec![SlotType::Value(payload.clone())],
+        max_out_refs: 0,
+        max_out_scalars: 0,
+        is_async: false,
+        words: vec![],
+        switches: vec![],
+        interface_calls: vec![],
+        debug: Default::default(),
+    };
+    emit(&mut body, Opcode::CaptureRef, Operands::A { a: 0 });
+    emit(
+        &mut body,
+        Opcode::LoadImmI,
+        Operands::Imm { dst: 0, imm: 42 },
+    );
+    emit(
+        &mut body,
+        Opcode::WriteCellScalar,
+        Operands::Ab { a: 0, b: 0 },
+    );
+    emit(&mut body, Opcode::ReturnUnit, Operands::None);
+    let mut evidence = program.update_evidence.bodies[1].clone();
+    evidence.requirement.origin = identity.clone();
+    evidence.classification = BodyClassification::Closure(owner.clone());
+    evidence.signature = Signature {
+        params: vec![payload.clone()],
+        result: body.signature.result.clone(),
+    };
+    evidence.captures = vec![payload.clone()];
+    program.update_evidence.bodies.push(evidence);
+    program.update_evidence.sources[0]
+        .bodies
+        .push(identity.clone());
+    program.functions.push(body);
+    identity
 }
 
 #[test]
@@ -706,7 +889,21 @@ fn catalog_resolves_host_field_against_the_reachable_owner_schema() {
     );
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
     project_evidence(&mut program, &cancel).unwrap();
+    assert_eq!(
+        program.update_evidence.bodies[0].requirement.calls,
+        [CallRequirement::Unknown(UnknownReason::NativeReentry)]
+    );
     VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+
+    let mut missing_edge = program.clone();
+    missing_edge.update_evidence.bodies[0]
+        .requirement
+        .calls
+        .clear();
+    assert_eq!(
+        VerifiedCompactProgram::new(missing_edge, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("compact update evidence")
+    );
 
     program.modules[0].external_types[0].definition.fields[0].mutable = true;
     assert_eq!(

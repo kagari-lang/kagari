@@ -1,11 +1,15 @@
-//! Synchronous execution on the verified compact product, without legacy fallback.
+//! Execution on the verified compact product, without legacy fallback.
 
 mod aggregate;
 mod arrays;
 mod call;
 mod closures;
 mod control;
+mod driver;
+mod futures;
+mod host;
 mod interfaces;
+mod parking;
 pub(super) mod publication;
 mod result;
 mod scratch;
@@ -15,7 +19,7 @@ mod strings;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
@@ -39,6 +43,7 @@ use kagari_types::{
 use thiserror::Error;
 
 use self::{
+    futures::Await,
     publication::{SharedProgram, Subscription},
     result::capture_source,
     scratch::{Loan, Scratch},
@@ -50,6 +55,8 @@ use super::{
         aggregate::AggregateSite,
     },
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
+    host::{HostAccess, HostFault, HostStore},
+    task::{FutureWait, PendingFuture},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +124,18 @@ pub(super) enum Fault {
     #[error("compact image does not match the publication base")]
     StaleImage,
 
+    #[error("Future is already claimed")]
+    FutureClaimed,
+
+    #[error("compact execution cannot suspend at this boundary")]
+    SuspensionUnavailable,
+
+    #[error("direct Host capabilities cannot enter ordinary script storage")]
+    HostStorage,
+
+    #[error(transparent)]
+    Host(#[from] HostFault),
+
     #[error("initialization cycle at static slot {0}")]
     StaticCycle(u32),
 
@@ -172,6 +191,7 @@ impl TypedRoot {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Argument<'a> {
     Unit,
     Scalar(u64),
@@ -191,28 +211,36 @@ pub(super) struct Vm {
     subscription: Option<Subscription>,
     statics: StaticCells,
     dedicated: Option<Box<Scratch>>,
+    host: Option<HostStore>,
+    tasks: Option<Box<driver::TaskRuntime>>,
     limits: Limits,
 }
 
 impl Vm {
     pub(super) fn actor(shared: Arc<SharedProgram>, limits: Limits) -> Self {
         let (active, subscription) = shared.subscribe();
+        let host = active.host_bindings().map(HostStore::new);
         Self {
             active,
             subscription: Some(subscription),
             statics: StaticCells::default(),
             dedicated: None,
+            host,
+            tasks: None,
             heap: GcHeap::new(),
             limits,
         }
     }
 
     pub(super) fn dedicated(image: Arc<ProgramImage>, limits: Limits) -> Self {
+        let host = image.host_bindings().map(HostStore::new);
         Self {
             active: image,
             subscription: None,
             statics: StaticCells::default(),
             dedicated: Some(Box::default()),
+            host,
+            tasks: None,
             heap: GcHeap::new(),
             limits,
         }
@@ -285,6 +313,7 @@ impl Vm {
             statics: &mut self.statics,
             limits: self.limits,
             cancel,
+            host: self.host.as_mut().map(HostStore::access),
             #[cfg(test)]
             before_instruction: None,
         };
@@ -387,6 +416,19 @@ impl CallFrame {
 #[cfg(test)]
 type InstructionObserver<'a> = dyn FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode) + 'a;
 
+enum RunOutcome {
+    Complete(Value),
+    Waiting(PendingAwait),
+    Yielded,
+}
+
+struct PendingAwait {
+    future: GcSlot,
+    result: ResultSlot,
+    wait: FutureWait,
+    pending: PendingFuture,
+}
+
 struct Execution<'a> {
     image: &'a Arc<ProgramImage>,
     scratch: &'a mut Scratch,
@@ -394,6 +436,7 @@ struct Execution<'a> {
     statics: &'a mut StaticCells,
     limits: Limits,
     cancel: &'a CancellationToken,
+    host: Option<HostAccess<'a>>,
     #[cfg(test)]
     before_instruction: Option<&'a mut InstructionObserver<'a>>,
 }
@@ -448,7 +491,9 @@ impl<'a> Execution<'a> {
                 Argument::Ref(value)
                     if SlotBank::for_value(ty) == SlotBank::Ref && value.ty() == ty =>
                 {
-                    self.scratch.refs[r] = self.heap.root_slot(value.root())?;
+                    let slot = self.heap.root_slot(value.root())?;
+                    self.validate_host_entry(slot, ty)?;
+                    self.scratch.refs[r] = slot;
                     r += 1;
                 }
                 Argument::Scalar(bits) if valid_scalar(ty, *bits) => {
@@ -464,6 +509,17 @@ impl<'a> Execution<'a> {
     }
 
     fn run_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
+        match self.drive_loop(fault_origin, &mut None)? {
+            RunOutcome::Complete(value) => Ok(value),
+            RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
+        }
+    }
+
+    fn drive_loop(
+        &mut self,
+        fault_origin: &mut FaultOrigin,
+        budget: &mut Option<usize>,
+    ) -> Result<RunOutcome, Fault> {
         loop {
             let frame = *self.scratch.frames.last().expect("active compact frame");
             let instruction = self.body(frame).instruction(frame.pc as usize);
@@ -533,6 +589,33 @@ impl<'a> Execution<'a> {
                         ClosureTarget::decode(ext.function_target()),
                     )?;
                 }
+                Opcode::MakeFuture => self.make_future(
+                    frame,
+                    lanes.c(),
+                    [lanes.a(), lanes.b()],
+                    BodyIndex::new(ext.function_target()),
+                )?,
+                Opcode::Await => {
+                    match self.await_future(
+                        frame,
+                        lanes.a(),
+                        lanes.await_result().expect("verified Await result"),
+                    )? {
+                        Await::Ready => {}
+                        Await::Entered => {
+                            if self.yield_after_transfer(budget) {
+                                return Ok(RunOutcome::Yielded);
+                            }
+                            continue;
+                        }
+                        Await::Pending(pending) => {
+                            return Ok(RunOutcome::Waiting(pending));
+                        }
+                    }
+                }
+                Opcode::HostGetFieldScalar | Opcode::HostSetFieldScalar => {
+                    self.host_field(frame, op, lanes.a(), lanes.b(), ext.bits())?;
+                }
                 Opcode::CallClosure => {
                     self.poll()?;
                     self.call_closure(
@@ -541,6 +624,9 @@ impl<'a> Execution<'a> {
                         [lanes.b(), lanes.c()],
                         ext.closure_result().expect("verified closure result"),
                     )?;
+                    if self.yield_after_transfer(budget) {
+                        return Ok(RunOutcome::Yielded);
+                    }
                     continue;
                 }
                 Opcode::MakeInterface => {
@@ -555,6 +641,9 @@ impl<'a> Execution<'a> {
                         [lanes.b(), lanes.c()],
                         ext.interface_result().expect("verified interface result"),
                     )?;
+                    if self.yield_after_transfer(budget) {
+                        return Ok(RunOutcome::Yielded);
+                    }
                     continue;
                 }
                 Opcode::MakeCellRef
@@ -590,6 +679,9 @@ impl<'a> Execution<'a> {
                 JumpBack | JumpBackLong => {
                     self.poll()?;
                     self.jump(frame, instruction.relative_offset());
+                    if self.yield_after_transfer(budget) {
+                        return Ok(RunOutcome::Yielded);
+                    }
                     continue;
                 }
                 JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
@@ -618,6 +710,9 @@ impl<'a> Execution<'a> {
                             return Err(fault);
                         }
                         self.jump(frame, ext.signed_offset());
+                        if self.yield_after_transfer(budget) {
+                            return Ok(RunOutcome::Yielded);
+                        }
                         continue;
                     }
                 }
@@ -636,6 +731,9 @@ impl<'a> Execution<'a> {
                         [lanes.a(), lanes.b()],
                         ext.direct_result(lanes).expect("verified direct result"),
                     )?;
+                    if self.yield_after_transfer(budget) {
+                        return Ok(RunOutcome::Yielded);
+                    }
                     continue;
                 }
                 ReturnUnit | ReturnScalar | ReturnRef => {
@@ -647,7 +745,7 @@ impl<'a> Execution<'a> {
                         _ => unreachable!("verified return"),
                     };
                     if self.scratch.frames.len() == 1 {
-                        return self.finish(frame, returned);
+                        return self.finish(frame, returned).map(RunOutcome::Complete);
                     }
                     self.return_to_caller(frame, returned)?;
                     continue;
@@ -695,6 +793,22 @@ impl<'a> Execution<'a> {
         }
     }
 
+    #[inline]
+    fn yield_after_transfer(&self, budget: &mut Option<usize>) -> bool {
+        let Some(remaining) = budget else {
+            return false;
+        };
+        *remaining = remaining.saturating_sub(1);
+        *remaining == 0 && !self.in_static_initializer()
+    }
+
+    fn in_static_initializer(&self) -> bool {
+        self.scratch
+            .frames
+            .iter()
+            .any(|frame| matches!(frame.destination(), ReturnTo::Static(_)))
+    }
+
     fn frame_lease(&self, frame: CallFrame) -> &Arc<CodeLease> {
         if frame.image == 0 {
             &self.image.code
@@ -729,6 +843,7 @@ impl<'a> Execution<'a> {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
             Returned::Ref(slot) => {
+                self.check_parkable(slice::from_ref(&slot), false)?;
                 let ty = self.body(frame).signature.result.clone();
                 // SAFETY: the return is live in the bank or leased by the
                 // active lineage. There is no safepoint before registration.
@@ -797,7 +912,7 @@ enum Returned {
     Ref(GcSlot),
 }
 
-fn valid_scalar(ty: &Ty, bits: u64) -> bool {
+pub(super) fn valid_scalar(ty: &Ty, bits: u64) -> bool {
     match ty.kind() {
         TyKind::Builtin(BuiltinType::Unit) => bits == 0,
         TyKind::Builtin(BuiltinType::Bool) => bits <= 1,

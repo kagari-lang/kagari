@@ -34,7 +34,11 @@ impl Execution<'_> {
         let count = u32::try_from(self.scratch.scalars[scalars + count as usize])
             .map_err(|_| Fault::ArrayTooLong)?;
         let value = match bank {
-            SlotBank::Ref => RepeatValue::Ref(self.scratch.refs[refs + src as usize]),
+            SlotBank::Ref => {
+                let value = self.scratch.refs[refs + src as usize];
+                self.reject_host_storage(&[value])?;
+                RepeatValue::Ref(value)
+            }
             SlotBank::Scalar => RepeatValue::Scalar(self.scratch.scalars[scalars + src as usize]),
         };
         // SAFETY: a reference input stays in its verified frame local through
@@ -90,6 +94,7 @@ impl Execution<'_> {
             }
             Opcode::ArraySetRef => {
                 let edge = self.scratch.refs[refs + value as usize];
+                self.reject_host_storage(&[edge])?;
                 unsafe { self.heap.set_ref(array, index, edge) }.map_err(store_fault)?;
             }
             Opcode::ArraySetScalar => {

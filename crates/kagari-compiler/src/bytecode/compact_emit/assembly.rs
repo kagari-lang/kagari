@@ -113,6 +113,8 @@ pub(super) struct Assembled {
     pub(super) words: Vec<CompactOp>,
     pub(super) origins: Vec<PcOrigin>,
     pub(super) switches: Vec<SwitchTable>,
+    /// Word PC for each instruction boundary, followed by the end PC.
+    pub(super) pcs: Vec<usize>,
 }
 
 impl<'a> Assembly<'a> {
@@ -124,6 +126,10 @@ impl<'a> Assembly<'a> {
             switch_count: 0,
             switch_cases: 0,
         }
+    }
+
+    pub(super) fn position(&self) -> usize {
+        self.points.len()
     }
 
     pub(super) fn label(&mut self) -> Label {
@@ -306,6 +312,7 @@ impl<'a> Assembly<'a> {
             words,
             origins,
             switches,
+            pcs,
         })
     }
 

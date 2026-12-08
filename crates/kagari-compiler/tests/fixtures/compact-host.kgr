@@ -1,0 +1,9 @@
+pub use game::actors::Player as Actor;
+
+pub type Handle = Actor;
+
+pub fn update(actor: Actor, samples: [i32]) -> [i32] {
+    actor.samples = samples;
+    actor.hp = actor.hp + 1;
+    actor.samples
+}

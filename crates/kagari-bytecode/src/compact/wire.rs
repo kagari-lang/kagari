@@ -11,9 +11,11 @@
 //! native imports, and Host field IDs. A function starts with its raw words,
 //! then identity, signature, outgoing bank sizes, async flag, ref and scalar
 //! slot types, switches (default and cases), interface calls, origins, and watch
-//! locals. Slot vector lengths give local bank totals; no parameter counts or park masks
-//! are stored. Origin keys are word PCs, including the offset extension
-//! for a `ForLoop`'s back-edge origin. See [`super::program`] for the records.
+//! locals. Slot vector lengths give local bank totals. Value and Cell slot
+//! tags have the same encoding in synchronous and async bodies. Parameter
+//! counts and both park masks are derived, not stored. Origin keys are word PCs,
+//! including the offset extension for a `ForLoop`'s back-edge origin.
+//! See [`super::program`] for the records.
 //!
 //! Decoding checks shape and bounds, not word grammar, instruction starts,
 //! origin coverage, call-window state or executable semantics.

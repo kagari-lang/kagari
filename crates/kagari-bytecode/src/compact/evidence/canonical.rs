@@ -193,13 +193,19 @@ impl<'a, 'g> Context<'a, 'g> {
         let branch = |offset| body.branch(instruction.start_pc, offset);
         if matches!(
             opcode,
-            Opcode::StringPartsJoin | Opcode::DisplayString | Opcode::StrConcatN
-        ) && !edges.string_primitive
+            Opcode::StringPartsJoin
+                | Opcode::DisplayString
+                | Opcode::StrConcatN
+                | Opcode::HostGetFieldScalar
+                | Opcode::HostGetFieldRef
+                | Opcode::HostSetFieldScalar
+                | Opcode::HostSetFieldRef
+        ) && !edges.native_reentry
         {
-            // MIR uses a coarse primitive demand. The instruction, and for
-            // display its checked declaration, determine the actual authority.
+            // Match MIR's coarse demand. Admission still checks each instruction's
+            // own authority, such as the Display declaration or Host field schema.
             budget.records(1).map_err(update_error)?;
-            edges.string_primitive = true;
+            edges.native_reentry = true;
             edges
                 .calls
                 .push(CallRequirement::Unknown(UnknownReason::NativeReentry));
@@ -661,7 +667,7 @@ struct Edges {
     interfaces: HashSet<u32>,
     layouts: HashSet<Ty>,
     dynamic_function: bool,
-    string_primitive: bool,
+    native_reentry: bool,
 }
 
 impl Edges {

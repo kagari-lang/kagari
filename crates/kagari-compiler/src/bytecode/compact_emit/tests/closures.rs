@@ -2,7 +2,7 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
-    program::{CompactProgram, DebugLocal, SlotBank, SlotType},
+    program::{CompactProgram, SlotBank, SlotType},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
@@ -159,14 +159,15 @@ fn closure_watches_begin_at_executable_entry() {
     let entry_pc = verified.closure_entry(target).unwrap().entry_pc() as u32;
     let body = &mut program.functions[target.index()];
     assert!(entry_pc > 0);
-    body.debug.locals.push(DebugLocal {
-        name: "capture".into(),
-        bank: SlotBank::Ref,
-        slot: 0,
-        pcs: entry_pc..body.words.len() as u32,
-    });
-    VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
-    program.functions[target.index()].debug.locals[0].pcs.start = 0;
+    let capture = body
+        .debug
+        .locals
+        .iter_mut()
+        .find(|local| local.name == "total")
+        .expect("authored captured local");
+    assert_eq!((capture.bank, capture.slot), (SlotBank::Ref, 0));
+    assert_eq!(capture.pcs.start, entry_pc);
+    capture.pcs.start = 0;
     assert_eq!(
         VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("watch local PC interval")

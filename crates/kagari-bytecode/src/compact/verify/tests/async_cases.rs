@@ -1,7 +1,7 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::compact::{
     program::{CompactFunction, CompactProgram, DebugLocal, SlotBank, SlotType},
-    verify::VerifyError,
+    verify::{ParkKind, VerifyError},
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
@@ -60,7 +60,11 @@ fn await_requires_exact_resume_identity_and_future_result_bank() {
     let pc = await_(body, 0, ResultSlot::Scalar(0));
     with_origin(body, Opcode::ReturnUnit, Operands::None);
     let verified = check_body(&program, 0).unwrap();
-    assert_eq!(verified.park_liveness.unwrap()[0].ref_mask(), &[0]);
+    let parks = verified.park_liveness.unwrap();
+    assert_eq!((parks[0].pc, parks[0].kind), (pc, ParkKind::Before));
+    assert_eq!(parks[0].ref_mask(), &[1]);
+    assert_eq!((parks[1].pc, parks[1].kind), (pc, ParkKind::Continuation));
+    assert_eq!(parks[1].ref_mask(), &[0]);
 
     let mut named = program.clone();
     let body = &mut named.functions[0];
@@ -164,7 +168,7 @@ fn await_rejects_a_join_with_partial_or_conflicting_window_writes() {
 }
 
 #[test]
-fn dirty_back_edge_revisits_a_previously_clean_await() {
+fn async_back_edge_cannot_park_with_staged_arguments() {
     let mut program = await_fixture(Ty::builtin(Unit));
     let body = &mut program.functions[0];
     body.max_out_refs = 1;
@@ -174,7 +178,7 @@ fn dirty_back_edge_revisits_a_previously_clean_await() {
     assert_eq!(
         check(&program),
         Err(VerifyError::InvalidProduct(
-            "dirty outgoing window at Await"
+            "dirty outgoing window at back edge"
         ))
     );
 }
@@ -219,10 +223,8 @@ fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
         if let Some(reason) = expected {
             assert_eq!(check(&program), Err(VerifyError::InvalidProduct(reason)));
         } else {
-            assert_eq!(
-                check_body(&program, 0).unwrap().park_liveness.unwrap()[0].pc,
-                pc
-            );
+            let parks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+            assert_eq!((parks[1].pc, parks[1].kind), (pc, ParkKind::Continuation));
         }
     }
     program.functions[0].words.pop();
@@ -279,7 +281,7 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
     emit(body, Opcode::MoveRef, Operands::Ab { a: 6, b: 3 });
     let loop_await = await_(body, 4, ResultSlot::Unit);
     emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 65, b: 1 });
-    with_origin(
+    let call = with_origin(
         body,
         Opcode::CallDirect,
         Operands::CallDirect {
@@ -329,15 +331,32 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
 
     let verified = check_body(&program, 0).unwrap();
     let parks = verified.park_liveness.unwrap();
-    assert_eq!(
-        parks.iter().map(|park| park.pc).collect::<Vec<_>>(),
-        [first, loop_await, dead]
-    );
     // The staged call argument crosses both awaits. The first awaitable is
     // separately rooted; slot 4 is needed again on the loop back edge.
-    assert_eq!(parks[0].ref_mask(), &[(1 << 1) | (1 << 3) | (1 << 4), 1]);
-    assert_eq!(parks[1].ref_mask(), &[(1 << 1) | (1 << 3) | (1 << 4), 1]);
-    assert_eq!(parks[2].ref_mask(), &[0, 0]);
+    let loop_refs = (1 << 1) | (1 << 3) | (1 << 4);
+    let expected = [
+        (0, ParkKind::Before, [0b1_0111, 0], [1 << 3, 0]),
+        (
+            first,
+            ParkKind::Continuation,
+            [(1 << 1) | (1 << 4), 0],
+            [1 << 3, 1],
+        ),
+        (loop_await, ParkKind::Before, [loop_refs, 0], [0, 1]),
+        (loop_await, ParkKind::Continuation, [loop_refs, 0], [0, 1]),
+        (call, ParkKind::Continuation, [loop_refs, 0], [0, 1]),
+        (dead, ParkKind::Continuation, [0, 0], [0, 0]),
+    ];
+    assert_eq!(parks.len(), expected.len());
+    for (park, (pc, kind, refs, watches)) in parks.iter().zip(expected) {
+        assert_eq!((park.pc, park.kind), (pc, kind));
+        assert_eq!(park.ref_mask(), &refs, "program liveness at {pc} {kind:?}");
+        assert_eq!(
+            park.watch_mask(),
+            &watches,
+            "Watch liveness at {pc} {kind:?}"
+        );
+    }
 }
 
 #[test]
@@ -378,8 +397,9 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
     // The resume join needs slot 2 solely for Watch. Slot 1 will be written by
     // Await, and the scalar watch sharing the packed word isn't a GC root.
     let masks = check_body(&program, 0).unwrap().park_liveness.unwrap();
-    assert_eq!(masks[0].pc, park);
-    assert_eq!(masks[0].ref_mask(), &[1 << 2]);
+    assert_eq!((masks[1].pc, masks[1].kind), (park, ParkKind::Continuation));
+    assert_eq!(masks[1].ref_mask(), &[0]);
+    assert_eq!(masks[1].watch_mask(), &[1 << 2]);
 
     program.functions[0].debug.locals.push(DebugLocal {
         name: "old_result".into(),
@@ -388,7 +408,8 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
         pcs: park..resume,
     });
     let masks = check_body(&program, 0).unwrap().park_liveness.unwrap();
-    assert_eq!(masks[0].ref_mask(), &[(1 << 1) | (1 << 2)]);
+    assert_eq!(masks[1].ref_mask(), &[0]);
+    assert_eq!(masks[1].watch_mask(), &[(1 << 1) | (1 << 2)]);
 }
 
 #[test]

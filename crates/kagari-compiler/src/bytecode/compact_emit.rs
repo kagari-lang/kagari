@@ -1,6 +1,7 @@
 //! Lowering from sealed whole-program MIR to editable compact bytecode.
 
 mod assembly;
+mod debug;
 mod function;
 mod fusion;
 mod liveness;
@@ -12,7 +13,7 @@ mod tests;
 
 use self::{
     function::Optimization,
-    metadata::{Constants, Links, Origins},
+    metadata::{Links, ModuleTables, Origins},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::compact::{
@@ -50,8 +51,9 @@ pub enum FunctionError {
     Encoding(#[from] EncodeError),
 }
 
-/// Emit the synchronous Slice 1 subset, with fresh exact-typed slots and dense
-/// global function IDs. The result carries projected update evidence but must
+/// Emit the compact subset, including named async functions and single-level
+/// Host fields, with fresh exact-typed slots and dense global function IDs.
+/// The result carries projected update evidence but must
 /// still pass independent compact verification before execution.
 ///
 /// Returns an error for unsupported MIR, encoding limits, invalid origin
@@ -63,10 +65,11 @@ pub fn emit(
     emit_with_level(mir, OptLevel::None, cancel)
 }
 
-/// Emit the same synchronous subset as [`emit`], without rerunning MIR passes.
+/// Emit the same subset as [`emit`], without rerunning MIR passes.
 /// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots.
 /// `Release` also selects checked i32 immediates, literal switches, and verified
-/// compare-branch and induction-tail patterns. Mutable locals keep dedicated slots.
+/// compare-branch and induction-tail patterns. Named locals retain watch ranges
+/// over dedicated slots regardless of emission level.
 ///
 /// Returns the same errors as [`emit`]. Independently verify the result before
 /// execution.
@@ -82,12 +85,11 @@ pub fn emit_with_level(
     let mut modules = Vec::with_capacity(mir.modules().len());
     for (index, module) in mir.modules().iter().enumerate() {
         check_cancel(cancel)?;
-        let mut constants = Constants::default();
+        let mut tables = ModuleTables::new(module, cancel)?;
         for function in &module.functions {
             let optimization = match level {
                 OptLevel::None => Optimization::None,
                 OptLevel::Debug | OptLevel::Release => Optimization::Reuse {
-                    analysis: module.analysis(function.id).expect("sealed liveness"),
                     fuse: level == OptLevel::Release,
                 },
             };
@@ -96,12 +98,12 @@ pub fn emit_with_level(
                 index,
                 &links,
                 &origins,
-                &mut constants,
+                &mut tables,
                 optimization,
                 cancel,
             )?);
         }
-        modules.push(links.module(module, constants.finish(), cancel)?);
+        modules.push(links.module(module, tables, cancel)?);
     }
     let mut program = CompactProgram {
         root: links.module_ref(mir.root()),

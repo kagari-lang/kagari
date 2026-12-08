@@ -27,6 +27,7 @@ pub(super) struct Captures<'a> {
 pub(super) enum CallPrefix<'a> {
     None,
     Closure(Captures<'a>),
+    Future(Captures<'a>),
     Interface(GcSlot),
 }
 
@@ -152,6 +153,14 @@ impl Execution<'_> {
 }
 
 impl CallHandoff {
+    pub(super) fn entry() -> Self {
+        Self {
+            outgoing: [0, 0],
+            arguments: [0, 0],
+            caller_ends: [0, 0],
+        }
+    }
+
     /// Reserve both banks, the frame, and any exact lease without consuming
     /// staged arguments. Only spare capacity can change on failure.
     pub(super) fn reserve<'a>(
@@ -162,9 +171,10 @@ impl CallHandoff {
         limits: Limits,
     ) -> Result<ReservedCall<'a>, Fault> {
         let mut users = [target.body.ref_param_count, target.body.scalar_param_count];
-        if matches!(target.prefix, CallPrefix::Interface(_)) {
-            // The method ABI counts `self` as its first ref parameter.
-            users[0] -= 1;
+        match target.prefix {
+            CallPrefix::Interface(_) => users[0] -= 1,
+            CallPrefix::Future(_) => users = [0, 0],
+            CallPrefix::None | CallPrefix::Closure(_) => {}
         }
         let base = |bank: usize| {
             if users[bank] == 0 {
@@ -221,7 +231,9 @@ impl ReservedCall<'_> {
         let scalar_base = self.frame.scalar_base as usize;
         let (prefix_refs, prefix_scalars): (&[_], &[_]) = match &self.prefix {
             CallPrefix::None => (&[], &[]),
-            CallPrefix::Closure(captures) => (captures.refs, captures.scalars),
+            CallPrefix::Closure(captures) | CallPrefix::Future(captures) => {
+                (captures.refs, captures.scalars)
+            }
             CallPrefix::Interface(receiver) => (slice::from_ref(receiver), &[]),
         };
         scratch.refs.resize(refs, GcSlot::NULL);

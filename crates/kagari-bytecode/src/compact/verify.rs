@@ -32,20 +32,38 @@ use kagari_exec::{
 };
 use thiserror::Error;
 
-/// References to retain when parking at one `Await` in a verified function.
+/// When a parked frame resumes relative to the instruction at its savepoint PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParkKind {
+    /// Execute this instruction next: function entry or a taken back-edge target.
+    Before,
+    /// Finish a pending call or `Await` without executing the instruction again.
+    Continuation,
+}
+
+/// Reference-local liveness at a verified savepoint.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParkLiveness {
     /// Function-relative word PC of the instruction start (including a `Wide` prefix).
     pub pc: u32,
+    pub kind: ParkKind,
     refs: Box<[u64]>,
+    watched: Box<[u64]>,
 }
 
 impl ParkLiveness {
-    /// Bit `slot % 64` of word `slot / 64` identifies a live reference local.
-    /// The snapshot is taken before the result is written. Pending awaitables
-    /// are rooted separately; the operand slot is kept only if otherwise live.
+    /// Bit `slot % 64` of word `slot / 64` identifies a program-live reference local.
+    /// Continuations exclude the old result value and do not retain operands just
+    /// for the pending operation: callee inputs and pending awaitables are owned separately.
     pub fn ref_mask(&self) -> &[u64] {
         &self.refs
+    }
+
+    /// Reference locals needed only by the debugger, with the same bit layout as
+    /// `ref_mask`. Includes pre-operation watches and watches reachable on resume.
+    /// These bits are disjoint from `ref_mask` and are not required for execution.
+    pub fn watch_mask(&self) -> &[u64] {
+        &self.watched
     }
 }
 
@@ -123,7 +141,8 @@ pub struct VerifiedCompactParts {
     pub vtable_abis: Vec<Vec<usize>>,
     /// Capture layouts indexed by program-wide `FunctionRef`.
     pub closures: Vec<Option<ClosureEntry>>,
-    /// Await masks indexed by program-wide `FunctionRef`.
+    /// Savepoints indexed by program-wide `FunctionRef`. Every verified body has
+    /// a slice sorted by `(pc, kind)`, including synchronous bodies.
     pub park_liveness: Vec<Option<Box<[ParkLiveness]>>>,
     /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
@@ -333,9 +352,9 @@ impl VerifiedCompactProgram {
         self.function(function)?.interface_calls.get(index as usize)
     }
 
-    /// Derived masks in increasing word-PC order, one per `Await`.
-    /// Unreachable sites have empty live sets. Returns `None` for synchronous
-    /// bodies and unknown function IDs.
+    /// Derived masks sorted by `(pc, kind)`, with `Before` preceding `Continuation`
+    /// at a shared PC. Unreachable sites have empty live sets. Returns `None`
+    /// for unknown function IDs.
     pub fn park_liveness(&self, function: FunctionRef) -> Option<&[ParkLiveness]> {
         self.park_liveness.get(function.index())?.as_deref()
     }

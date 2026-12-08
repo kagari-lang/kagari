@@ -161,11 +161,19 @@ impl Checker<'_, '_> {
             }
             (Jump | JumpLong | JumpBack | JumpBackLong, Operands::Jump { offset }) => {
                 let back = matches!(opcode, JumpBack | JumpBackLong);
-                control = Control::Jump(self.starts.target(pc, offset)?);
+                let target = self.starts.target(pc, offset)?;
                 require(
                     back == is_back_edge_offset(offset),
                     "jump direction does not match opcode",
                 )?;
+                control = if back {
+                    Control::BackEdge {
+                        target,
+                        fallthrough: false,
+                    }
+                } else {
+                    Control::Jump(target)
+                };
                 origin = back;
             }
             (
@@ -212,7 +220,10 @@ impl Checker<'_, '_> {
                 effect.reads[0] = Some(index);
                 effect.reads[1] = Some(layout.scalar(limit, ty)?);
                 effect.write = Some(index);
-                control = Control::Branch(self.starts.target(pc, offset)?);
+                control = Control::BackEdge {
+                    target: self.starts.target(pc, offset)?,
+                    fallthrough: true,
+                };
                 origin = true;
             }
             (Switch, Operands::Index { reg, index }) => {
@@ -329,7 +340,7 @@ impl Checker<'_, '_> {
                     result,
                     "Await result does not match Future payload",
                 )?;
-                effect.window = Window::Await;
+                effect.window = Window::Clean("dirty outgoing window at Await");
                 origin = true;
             }
             (
@@ -503,6 +514,10 @@ impl Checker<'_, '_> {
                 ));
             }
         }
+        // Even a conditional back edge may park, so every arrival must be clean.
+        if matches!(control, Control::BackEdge { .. }) {
+            effect.window = Window::Clean("dirty outgoing window at back edge");
+        }
         Ok((
             Step {
                 effect,
@@ -514,10 +529,6 @@ impl Checker<'_, '_> {
     }
 
     fn static_access(&self, opcode: Opcode, reg: u32, index: u32) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "static access outside synchronous body",
-        )?;
         let slot = self
             .product
             .module(self.owner)
@@ -531,7 +542,7 @@ impl Checker<'_, '_> {
         };
         let local = self.layout.value(bank, reg, &slot.contract.ty)?;
         let mut effect = Effect {
-            window: Window::StaticAccess,
+            window: Window::Clean("dirty outgoing window at static access"),
             ..Effect::default()
         };
         if matches!(opcode, Opcode::StoreStaticScalar | Opcode::StoreStaticRef) {

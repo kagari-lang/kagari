@@ -86,6 +86,7 @@ fn run_observed(
         statics: &mut vm.statics,
         limits: vm.limits,
         cancel,
+        host: None,
         before_instruction: Some(&mut observe),
     }
     .run(

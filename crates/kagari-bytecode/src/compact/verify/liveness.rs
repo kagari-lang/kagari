@@ -1,9 +1,9 @@
 use super::{
-    Budget, ParkLiveness, VerifyError, charge,
-    flow::{Cfg, Step, Window},
+    Budget, ParkKind, ParkLiveness, VerifyError, charge,
+    flow::{Cfg, Control, Step},
     origins::Watches,
 };
-use crate::compact::word::DecodedInstruction;
+use crate::compact::word::{DecodedInstruction, Opcode};
 use std::{collections::VecDeque, mem::size_of, ops::Range};
 
 const MAX_LIVE_STATE_BYTES: usize = 32 * 1024 * 1024;
@@ -11,58 +11,47 @@ const MAX_LIVE_STATE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Default)]
 struct Block {
     predecessors: Vec<usize>,
+    // Program demand followed by Watch demand (the latter only if watches exist).
     live_out: Box<[u64]>,
     parks: Range<usize>,
+    back_target: bool,
     queued: bool,
 }
 
 pub(super) fn derive(
     ref_count: usize,
+    entry_pc: usize,
     decoded: &[DecodedInstruction],
     steps: &[Step],
     flow: &Cfg,
     watches: &Watches,
     budget: &mut Budget<'_>,
 ) -> Result<Box<[ParkLiveness]>, VerifyError> {
-    if !steps
-        .iter()
-        .any(|step| matches!(step.effect.window, Window::Await))
-    {
-        return Ok(Box::default());
-    }
     let width = ref_count.div_ceil(64);
-    let mut parks = Vec::new();
     let mut blocks: Vec<Block> = (0..flow.block_count()).map(|_| Block::default()).collect();
-    let mut can_park = false;
-    for (block, range, reachable) in flow.blocks() {
-        budget.work(range.len())?;
-        let start = parks.len();
-        for index in range {
-            if matches!(steps[index].effect.window, Window::Await) {
-                budget.park_bytes(size_of::<ParkLiveness>() + width * size_of::<u64>())?;
-                budget.work(width)?;
-                parks.push(ParkLiveness {
-                    pc: decoded[index].start_pc as u32,
-                    refs: vec![0; width].into_boxed_slice(),
-                });
-                can_park |= reachable;
-            }
+    for (_, range, _) in flow.blocks() {
+        budget.work(1)?;
+        if let Control::BackEdge { target, .. } = steps[range.end - 1].control {
+            blocks[flow.block_index(target)].back_target = true;
         }
-        blocks[block].parks = start..parks.len();
     }
-    if !can_park {
+    let mut parks = collect_parks(width, entry_pc, decoded, flow, &mut blocks, budget)?;
+    if width == 0 {
         return Ok(parks.into_boxed_slice());
     }
+
+    let state_words = if watches.is_empty() { width } else { 2 * width };
+    let state_bytes = state_words * size_of::<u64>();
+    let mut bytes_left = MAX_LIVE_STATE_BYTES - state_bytes;
     let mut pending = VecDeque::new();
-    let mut bytes_left = MAX_LIVE_STATE_BYTES;
     for (id, range) in flow.reachable() {
-        budget.work(1 + width)?;
+        budget.work(1 + state_words)?;
         charge(
             &mut bytes_left,
-            width * size_of::<u64>(),
+            state_bytes,
             "park liveness state per function",
         )?;
-        blocks[id].live_out = vec![0; width].into_boxed_slice();
+        blocks[id].live_out = vec![0; state_words].into_boxed_slice();
         blocks[id].queued = true;
         pending.push_front(id);
         for successor in steps[range.end - 1].control.successors(range.end) {
@@ -70,25 +59,28 @@ pub(super) fn derive(
             blocks[flow.block_index(successor)].predecessors.push(id);
         }
     }
-    let mut live = vec![0; width];
+    let mut live = vec![0; state_words];
     while let Some(id) = pending.pop_front() {
         let block = &mut blocks[id];
         block.queued = false;
-        budget.work(width)?;
+        budget.work(state_words)?;
         live.copy_from_slice(&block.live_out);
+        let range = flow.range(id);
         visit_block(
-            &steps[flow.range(id)],
-            None,
+            &steps[range.clone()],
+            &decoded[range],
+            &mut [],
             &mut live,
             ref_count,
             watches,
             budget,
         )?;
-        // Monotonically union each block's live-in into the outgoing set of its predecessors.
+        // Both demand sets grow independently at joins. Subtract program demand
+        // from Watch demand only when taking a snapshot, not during propagation.
         for index in 0..blocks[id].predecessors.len() {
             let predecessor = blocks[id].predecessors[index];
             let block = &mut blocks[predecessor];
-            budget.work(width)?;
+            budget.work(state_words)?;
             if union(&mut block.live_out, &live) && !block.queued {
                 block.queued = true;
                 pending.push_back(predecessor);
@@ -98,11 +90,12 @@ pub(super) fn derive(
     for (id, range) in flow.reachable() {
         let block = &blocks[id];
         if !block.parks.is_empty() {
-            budget.work(width)?;
+            budget.work(state_words)?;
             live.copy_from_slice(&block.live_out);
             visit_block(
-                &steps[range],
-                Some(&mut parks[block.parks.clone()]),
+                &steps[range.clone()],
+                &decoded[range],
+                &mut parks[block.parks.clone()],
                 &mut live,
                 ref_count,
                 watches,
@@ -113,18 +106,75 @@ pub(super) fn derive(
     Ok(parks.into_boxed_slice())
 }
 
+fn collect_parks(
+    width: usize,
+    entry_pc: usize,
+    decoded: &[DecodedInstruction],
+    flow: &Cfg,
+    blocks: &mut [Block],
+    budget: &mut Budget<'_>,
+) -> Result<Vec<ParkLiveness>, VerifyError> {
+    let mut parks = Vec::new();
+    for (id, range, _) in flow.blocks() {
+        let block = &mut blocks[id];
+        let start = parks.len();
+        for index in range.clone() {
+            budget.work(1)?;
+            let instruction = &decoded[index];
+            if instruction.start_pc == entry_pc || (index == range.start && block.back_target) {
+                push_park(&mut parks, instruction, ParkKind::Before, width, budget)?;
+            }
+            if matches!(
+                instruction.opcode,
+                Opcode::Await | Opcode::CallDirect | Opcode::CallClosure | Opcode::CallInterface
+            ) {
+                push_park(
+                    &mut parks,
+                    instruction,
+                    ParkKind::Continuation,
+                    width,
+                    budget,
+                )?;
+            }
+        }
+        block.parks = start..parks.len();
+    }
+    Ok(parks)
+}
+
+fn push_park(
+    parks: &mut Vec<ParkLiveness>,
+    instruction: &DecodedInstruction,
+    kind: ParkKind,
+    width: usize,
+    budget: &mut Budget<'_>,
+) -> Result<(), VerifyError> {
+    budget.park_bytes(size_of::<ParkLiveness>() + 2 * width * size_of::<u64>())?;
+    budget.work(2 * width)?;
+    parks.push(ParkLiveness {
+        pc: instruction.start_pc as u32,
+        kind,
+        refs: vec![0; width].into_boxed_slice(),
+        watched: vec![0; width].into_boxed_slice(),
+    });
+    Ok(())
+}
+
 fn visit_block(
     steps: &[Step],
-    parks: Option<&mut [ParkLiveness]>,
+    decoded: &[DecodedInstruction],
+    parks: &mut [ParkLiveness],
     live: &mut [u64],
     ref_count: usize,
     watches: &Watches,
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
-    let mut parks = parks.into_iter().flat_map(|parks| parks.iter_mut().rev());
+    let mut parks = parks.iter_mut().rev().peekable();
+    let (refs, watched_refs) = live.split_at_mut(ref_count.div_ceil(64));
     let full_words = ref_count / 64;
     let tail_mask = (1u64 << (ref_count % 64)) - 1;
-    for step in steps.iter().rev() {
+    for (step, instruction) in steps.iter().zip(decoded).rev() {
+        let pc = instruction.start_pc as u32;
         let watched = watches.words(step.watch);
         budget.work(1 + watched.len())?;
         let effect = &step.effect;
@@ -133,12 +183,15 @@ fn visit_block(
             .flatten()
             .filter(|&slot| (slot as usize) < ref_count)
         {
-            set(live, slot, false);
+            set(refs, slot, false);
+            if !watched_refs.is_empty() {
+                set(watched_refs, slot, false);
+            }
         }
-        // The write kills the old value needed only after the instruction.
-        // An active watch instead observes the pre-instruction value.
+        // A future watch of a written slot needs the new value, but an active
+        // pre-instruction watch observes the old value even at a continuation.
         for &(word, bits) in watched {
-            let Some(live_word) = live.get_mut(word) else {
+            let Some(live_word) = watched_refs.get_mut(word) else {
                 break;
             };
             *live_word |= if word < full_words {
@@ -147,22 +200,39 @@ fn visit_block(
                 bits & tail_mask
             };
         }
-        if matches!(effect.window, Window::Await)
-            && let Some(park) = parks.next()
+        if let Some(park) =
+            parks.next_if(|park| park.pc == pc && park.kind == ParkKind::Continuation)
         {
-            budget.work(live.len())?;
-            park.refs.copy_from_slice(live);
+            save(park, refs, watched_refs, budget)?;
         }
-        // The current Await reads the operand before parking. Earlier Awaits
-        // need that read for liveness, but this site's park mask does not.
+        // Include instruction inputs only when it will still execute. An
+        // admitted callee or pending awaitable owns inputs to an in-flight op.
         for slot in effect
             .reads
             .into_iter()
             .flatten()
-            .filter(|slot| (*slot as usize) < ref_count)
+            .filter(|&slot| (slot as usize) < ref_count)
         {
-            set(live, slot, true);
+            set(refs, slot, true);
         }
+        if let Some(park) = parks.next_if(|park| park.pc == pc && park.kind == ParkKind::Before) {
+            save(park, refs, watched_refs, budget)?;
+        }
+    }
+    debug_assert!(parks.next().is_none());
+    Ok(())
+}
+
+fn save(
+    park: &mut ParkLiveness,
+    refs: &[u64],
+    watched: &[u64],
+    budget: &mut Budget<'_>,
+) -> Result<(), VerifyError> {
+    budget.work(refs.len() + watched.len())?;
+    park.refs.copy_from_slice(refs);
+    for ((out, &watch), &live) in park.watched.iter_mut().zip(watched).zip(refs) {
+        *out = watch & !live;
     }
     Ok(())
 }

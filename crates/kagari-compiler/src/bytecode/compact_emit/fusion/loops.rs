@@ -23,6 +23,10 @@ pub(super) fn select(
     block_id: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<(Tail, BlockId)>, EmitError> {
+    // Compact ForLoop is currently restricted to synchronous frames.
+    if function.effects.may_suspend {
+        return Ok(None);
+    }
     let block = &function.blocks[block_id];
     let head = BlockId::new(block_id);
     let Some(&Terminator::Branch {

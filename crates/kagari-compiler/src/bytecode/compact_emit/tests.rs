@@ -6,9 +6,11 @@ use kagari_bytecode::compact::{
 };
 
 mod arrays;
+mod async_resume;
 mod branches;
 mod closures;
 mod field_writes;
+mod host;
 mod interfaces;
 mod interpolation;
 mod result;

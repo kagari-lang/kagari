@@ -7,9 +7,7 @@ mod ops;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
-    Budget, ClosureEntry, ParkLiveness, SelfTailCall, VerifyError,
-    flow::{self, Control},
-    liveness,
+    Budget, ClosureEntry, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
     origins::{Origins, Watches},
     product::Product,
     require, tail,
@@ -77,7 +75,7 @@ pub(super) fn verify_function<'a>(
     for instruction in &decoded {
         budget.work(1)?;
         let (mut step, origin_required) = checker.instruction(instruction, budget)?;
-        if matches!(step.control, Control::Next | Control::Branch(_)) {
+        if step.control.falls_through() {
             require(
                 starts.contains(instruction.next_pc),
                 "function falls through its end",
@@ -100,15 +98,14 @@ pub(super) fn verify_function<'a>(
             .map(|slot| slot as u32),
         budget,
     )?;
-    let park_liveness = function
-        .is_async
-        .then(|| liveness::derive(ref_count, &decoded, &steps, &flow, &watches, budget))
-        .transpose()?;
+    let park_liveness = liveness::derive(
+        ref_count, entry_pc, &decoded, &steps, &flow, &watches, budget,
+    )?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     Ok(VerifiedBody {
         decoded,
         owner,
-        park_liveness,
+        park_liveness: Some(park_liveness),
         self_tail_calls,
     })
 }

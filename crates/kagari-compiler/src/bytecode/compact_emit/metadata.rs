@@ -14,6 +14,7 @@ use kagari_bytecode::{
     program::ModuleRef,
 };
 use kagari_exec::{
+    declarations::{FieldDef, TypeDeclaration, host::HostFieldRef},
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_TABLE_RECORDS},
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     ids::FunctionRef,
@@ -128,7 +129,14 @@ impl<'a> Links<'a> {
 
     pub(super) fn capture_count(&self, module: usize, body: &MirFunction) -> Option<usize> {
         match body.instance.generated.as_deref() {
-            None => Some(0),
+            None if !body.effects.may_suspend => Some(0),
+            Some(GeneratedEntry::AsyncResume { factory })
+                if body.effects.may_suspend
+                    && factory.generated.is_none()
+                    && factory.named_declaration().is_some() =>
+            {
+                Some(0)
+            }
             Some(GeneratedEntry::Closure {
                 kind: ClosureKind::Sync,
                 ..
@@ -174,7 +182,7 @@ impl<'a> Links<'a> {
     pub(super) fn module(
         &self,
         module: &VerifiedMirModule,
-        constants: Vec<TypedConstant>,
+        tables: ModuleTables<'_>,
         cancel: &CancellationToken,
     ) -> Result<CompactModule, EmitError> {
         let mut statics = Vec::new();
@@ -203,11 +211,11 @@ impl<'a> Links<'a> {
                 .iter()
                 .map(|layout| (*layout).clone())
                 .collect(),
-            constants,
+            constants: tables.constants.finish(),
             statics,
             vtables: self.vtables[index].clone(),
             native_imports: self.natives[index].values.clone(),
-            host_fields: vec![],
+            host_fields: tables.host_fields,
         })
     }
 }
@@ -308,6 +316,52 @@ pub(super) fn signature(function: &MirFunction) -> Signature {
             .result
             .clone()
             .expect("sealed result type"),
+    }
+}
+
+pub(super) struct ModuleTables<'a> {
+    pub(super) constants: Constants,
+    host_schemas: HashMap<&'a DefinitionId, &'a TypeDeclaration>,
+    host_fields: Vec<HostFieldRef>,
+    host_field_ids: HashMap<HostFieldRef, u32>,
+}
+
+impl<'a> ModuleTables<'a> {
+    pub(super) fn new(
+        module: &'a VerifiedMirModule,
+        cancel: &CancellationToken,
+    ) -> Result<Self, EmitError> {
+        let mut host_schemas = HashMap::new();
+        for schema in &module.external_types {
+            check_cancel(cancel)?;
+            host_schemas.insert(&schema.declaration, schema);
+        }
+        Ok(Self {
+            constants: Constants::default(),
+            host_schemas,
+            host_fields: vec![],
+            host_field_ids: HashMap::new(),
+        })
+    }
+
+    pub(super) fn host_field(&self, reference: &HostFieldRef) -> Option<&'a FieldDef> {
+        reference
+            .resolve(self.host_schemas.get(reference.owner())?)
+            .ok()
+    }
+
+    pub(super) fn intern_host_field(
+        &mut self,
+        reference: &HostFieldRef,
+    ) -> Result<u32, EncodeError> {
+        if let Some(&id) = self.host_field_ids.get(reference) {
+            return Ok(id);
+        }
+        let index = self.host_fields.len();
+        check_limit(index + 1, u16::MAX as usize, "compact Host fields")?;
+        self.host_fields.push(reference.clone());
+        self.host_field_ids.insert(reference.clone(), index as u32);
+        Ok(index as u32)
     }
 }
 

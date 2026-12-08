@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use kagari_bytecode::compact::word::{Opcode, ResultSlot};
 use kagari_types::ty::TyKind;
@@ -42,6 +42,7 @@ impl Execution<'_> {
         };
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
+        self.check_parkable(&self.scratch.refs[ref_start..ref_start + refs], false)?;
         // SAFETY: the verifier checks the exact capture carriers in these
         // outgoing windows. Allocation does not collect or change the banks.
         let object = unsafe {
@@ -147,6 +148,7 @@ impl Execution<'_> {
             Opcode::MakeCellRef => {
                 self.poll()?;
                 let payload = self.scratch.refs[reference];
+                self.check_parkable(slice::from_ref(&payload), false)?;
                 // SAFETY: the exact payload is live in the verified ref local.
                 self.scratch.refs[cell] = unsafe { self.heap.alloc(0, &[payload], &[]) }?;
             }
@@ -166,6 +168,7 @@ impl Execution<'_> {
                 self.scratch.scalars[scalar] = *scalars.first().ok_or(GcError::InvalidIndex)?;
             }
             Opcode::WriteCellRef => {
+                self.check_parkable(slice::from_ref(&self.scratch.refs[reference]), false)?;
                 // SAFETY: both operands are verified live; the STW heap stores
                 // the same-heap edge without collecting or reentering.
                 unsafe {

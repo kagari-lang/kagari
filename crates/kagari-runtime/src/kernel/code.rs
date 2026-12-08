@@ -18,11 +18,12 @@ use kagari_base::{
 use kagari_bytecode::{
     compact::{
         program::{
-            CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, SlotType,
+            CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotType,
             TypedConstant,
         },
         verify::{
-            ClosureEntry, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram, VerifyError,
+            ClosureEntry, ParkKind, ParkLiveness, SelfTailCall, VerifiedCompactParts,
+            VerifiedCompactProgram, VerifyError,
         },
         word::{
             CompactOp, DecodedInstruction, Opcode, Operands,
@@ -42,19 +43,24 @@ use thiserror::Error;
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates},
     control::PreparedSwitch,
+    host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     interfaces::{
         InterfaceCall, InterfaceMethod, InterfaceModule, InterfaceSlots, InterfaceTables,
     },
     reload::{ReloadFacts, ReloadPlan},
     statics::{StaticReloadEvidence, StaticSlots},
 };
-use super::heap::{
-    GcError, GcSlot,
-    strings::{Literal, StringLiteralPool},
+use super::{
+    heap::{
+        GcError, GcSlot,
+        strings::{Literal, StringLiteralPool},
+    },
+    host::{BoundHostField, HostBindings, HostFault},
 };
 
 pub(super) mod aggregate;
 mod control;
+mod host;
 mod interfaces;
 mod reload;
 mod statics;
@@ -138,8 +144,17 @@ pub(super) enum LinkError {
     #[error("compact lineage interface slot limit exceeded")]
     InterfaceSlotLimit,
 
-    #[error("compact kernel does not support asynchronous body {function:?}")]
-    UnsupportedAsync { function: FunctionRef },
+    #[error("cannot link Host schema {declaration:?}: {source}")]
+    HostSchema {
+        declaration: DefinitionId,
+        source: HostFault,
+    },
+
+    #[error("cannot link Host field {field:?}: {source}")]
+    HostField {
+        field: DefinitionId,
+        source: HostFault,
+    },
 
     #[error("compact kernel does not support {opcode} in body {function:?} at word PC {pc}")]
     UnsupportedOpcode {
@@ -171,8 +186,14 @@ pub(super) struct NamedEntry {
 pub(super) struct BodyIndex(u32);
 
 impl BodyIndex {
+    /// Construct an exact address from a prepared `MakeFuture` target. Resolve
+    /// it in the lease containing that instruction, never in active dispatch.
+    pub(super) fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
     fn from_wire(wire: FunctionRef) -> Self {
-        Self(wire.index() as u32)
+        Self::new(wire.index() as u32)
     }
 }
 
@@ -254,6 +275,7 @@ pub(super) struct ProgramImage {
     active_funcs: Box<[ActiveSlot]>,
     interfaces: InterfaceTables,
     statics: Box<[StaticBinding]>,
+    host: HostInstallation,
     entry: Option<FunctionRef>,
 }
 
@@ -303,6 +325,12 @@ impl ProgramImage {
         &self.statics
     }
 
+    /// Installation to use when creating the actor-local Host store. A reload
+    /// preserves this installation, so existing actors keep their stores.
+    pub(super) fn host_bindings(&self) -> Option<&HostBindings> {
+        self.host.bindings()
+    }
+
     #[cfg(test)]
     pub(super) fn named_slot_count(&self) -> usize {
         self.active_funcs.len()
@@ -317,13 +345,13 @@ impl ProgramImage {
 ///
 /// This kernel admits module/declaration/export correspondence, named signature
 /// continuity, aggregate layouts, static contracts and lexical recipes, and
-/// verified synchronous script interface tables. General Native/Host/async
-/// execution is rejected by executable verification or linking; reserved
-/// inline operations do not dispatch to such targets. This is not a complete
-/// retained-demand proof. If those target kinds are admitted, the coordinator
-/// must retain the `kagari_exec::updates::DemandEnvelope` and stage the
-/// retained-demand proof against candidate coverage before committing, as the
-/// legacy `RetainedDemands` owner does. Code leases are not that history.
+/// verified script interface tables. Generated async resumes are exact bodies,
+/// and scalar Host fields keep their installed adapters across reloads. This is
+/// not a complete retained-demand proof for general Native or Host dispatch.
+/// Before that admission, the coordinator must retain the
+/// `kagari_exec::updates::DemandEnvelope` and stage the retained-demand proof
+/// against candidate coverage, as the legacy `RetainedDemands` owner does.
+/// Code leases are not that history.
 #[derive(Debug)]
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
@@ -350,7 +378,16 @@ impl StagedProgram {
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        Self::link_against(product, None, cancel)
+        Self::link_against(product, None, HostInstallation::default(), cancel)
+    }
+
+    /// Link against an immutable Host installation shared by this lineage's actors.
+    pub(super) fn link_with_bindings(
+        product: VerifiedCompactProgram,
+        bindings: Arc<HostBindings>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        Self::link_against(product, None, HostInstallation::new(bindings), cancel)
     }
 
     pub(super) fn prepare_successor(
@@ -364,12 +401,13 @@ impl StagedProgram {
             VerifyError::Cancelled => LinkError::Cancelled,
             error => LinkError::CandidateVerification(error),
         })?;
-        Self::link_against(verified, Some(self), cancel)
+        Self::link_against(verified, Some(self), self.image.host.clone(), cancel)
     }
 
     fn link_against(
         product: VerifiedCompactProgram,
         previous: Option<&Self>,
+        host: HostInstallation,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
@@ -379,6 +417,7 @@ impl StagedProgram {
             owners,
             vtable_abis,
             closures,
+            park_liveness,
             self_tail_calls,
             ..
         } = product.into_parts();
@@ -420,12 +459,24 @@ impl StagedProgram {
         let mut literals = previous
             .map(|base| base.image.literals.clone())
             .unwrap_or_default();
-        let modules = link_modules(&program, &mut aggregates, &mut literals, cancel)?;
+        let mut modules = link_modules(
+            &program.modules,
+            &mut aggregates,
+            &mut literals,
+            &host,
+            cancel,
+        )?;
         if let Some((base, plan)) = previous.zip(plan.as_ref()) {
             aggregates.check_reload(&base.reload.aggregates, plan, cancel)?;
         }
         let mut bodies = Vec::with_capacity(program.functions.len());
-        for (i, (body, owner)) in program.functions.into_iter().zip(owners).enumerate() {
+        for (i, ((body, owner), parks)) in program
+            .functions
+            .into_iter()
+            .zip(owners)
+            .zip(park_liveness)
+            .enumerate()
+        {
             poll(cancel)?;
             let owner = owner.index();
             bodies.push(PreparedFunc::link(
@@ -434,13 +485,14 @@ impl StagedProgram {
                     wire: FunctionRef::new(i),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
+                    parks: parks.expect("verified body has park liveness"),
                     tail_calls: &self_tail_calls[i],
                 },
                 BodyLink {
                     slots: &slots,
                     statics: &static_slots,
                     module: &program.modules[owner],
-                    linked: &modules[owner],
+                    linked: &mut modules[owner],
                     interfaces: &interface_modules[owner],
                 },
                 cancel,
@@ -478,6 +530,7 @@ impl StagedProgram {
                 active_funcs,
                 interfaces,
                 statics,
+                host,
                 entry,
             }),
             reload: Arc::new(LineageReloadState {
@@ -550,7 +603,7 @@ impl SlotPlan {
             if body.identity.named_declaration().is_none() {
                 continue;
             }
-            let linked_body = Some(BodyIndex(wire as u32));
+            let linked_body = Some(BodyIndex::new(wire as u32));
             let inherited = if let Some(plan) = plan {
                 let key = plan.candidate.normalize(&body.identity, cancel)?;
                 match stable_slots.entry(key) {
@@ -629,14 +682,15 @@ struct BodyFacts<'a> {
     wire: FunctionRef,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
+    parks: Box<[ParkLiveness]>,
     tail_calls: &'a [SelfTailCall],
 }
 
-struct BodyLink<'a> {
+struct BodyLink<'a, 'module> {
     slots: &'a SlotPlan,
     statics: &'a StaticSlots,
     module: &'a CompactModule,
-    linked: &'a LinkModule,
+    linked: &'a mut LinkModule<'module>,
     interfaces: &'a InterfaceModule<'a>,
 }
 
@@ -655,8 +709,9 @@ pub(super) struct PreparedFunc {
     pub(super) signature: Signature,
     pub(super) identity: Arc<ConcreteFunctionIdentity>,
     pub(super) entry_pc: u32,
-    // Same word spans as the verified body, but linked aggregate and interface
-    // creation extensions carry full image-local indices, not wire operands.
+    pub(super) is_async: bool,
+    // Same word spans as the verified body. Prepared operands can address
+    // stable slots or exact data in this lease instead of their wire tables.
     words: Box<[CompactOp]>,
     aggregate_sites: Box<[AggregateSite]>,
     closure_types: Box<[Option<Ty>]>,
@@ -665,25 +720,26 @@ pub(super) struct PreparedFunc {
     tail_calls: Box<[u32]>,
     constants: Constants,
     origins: Box<[PcOrigin]>,
+    debug_locals: Box<[DebugLocal]>,
+    parks: Box<[ParkLiveness]>,
+    host_fields: HostFields,
 }
 
 impl PreparedFunc {
     fn link(
         mut body: CompactFunction,
         facts: BodyFacts<'_>,
-        link: BodyLink<'_>,
+        link: BodyLink<'_, '_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
-        if body.is_async {
-            return Err(LinkError::UnsupportedAsync { function: wire });
-        }
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
         let mut closure_types = Vec::new();
         let mut interface_calls = Vec::new();
         let mut interface_call_indices = HashMap::new();
+        let mut host_fields = BodyHostFields::default();
         for instruction in facts.decoded {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
@@ -707,6 +763,14 @@ impl PreparedFunc {
                         .expect("verified named direct target");
                     *last = Extension(*last)
                         .replace_function_target(target.index() as u32)
+                        .ok_or(LinkError::FunctionSlotLimit)?;
+                }
+                Operands::MakeFuture { target, .. } => {
+                    // This opcode always names an exact body. Dense body order
+                    // currently matches wire order; no named-slot lookup applies.
+                    let target = BodyIndex::new(target);
+                    *last = Extension(*last)
+                        .replace_function_target(target.0)
                         .ok_or(LinkError::FunctionSlotLimit)?;
                 }
                 Operands::MakeClosure { target, .. } => {
@@ -767,6 +831,14 @@ impl PreparedFunc {
                         .replace_interface_contract(linked)
                         .ok_or(LinkError::InterfaceSlotLimit)?;
                 }
+                Operands::Field { field, .. }
+                    if matches!(
+                        instruction.opcode,
+                        Opcode::HostGetFieldScalar | Opcode::HostSetFieldScalar
+                    ) =>
+                {
+                    *last = CompactOp(host_fields.link(field, &mut link.linked.host)?);
+                }
                 operands => {
                     if let Some(site) = link.linked.aggregates.site(operands) {
                         let index = u32::try_from(aggregate_sites.len())
@@ -802,6 +874,7 @@ impl PreparedFunc {
             signature: body.signature,
             identity: Arc::new(body.identity),
             entry_pc: u32::try_from(entry_pc).expect("verified compact entry word PC"),
+            is_async: body.is_async,
             words: body.words.into_boxed_slice(),
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             closure_types: closure_types.into_boxed_slice(),
@@ -810,6 +883,9 @@ impl PreparedFunc {
             tail_calls: tail_calls.into_boxed_slice(),
             constants: link.linked.constants.clone(),
             origins: body.debug.origins.into_boxed_slice(),
+            debug_locals: body.debug.locals.into_boxed_slice(),
+            parks: facts.parks,
+            host_fields: host_fields.finish(),
         })
     }
 
@@ -853,6 +929,26 @@ impl PreparedFunc {
 
     pub(super) fn is_self_tail_call(&self, pc: u32) -> bool {
         self.tail_calls.binary_search(&pc).is_ok()
+    }
+
+    /// Verified liveness for a savepoint, or `None` if no such site is certified.
+    /// The PC is the logical instruction start, including any `Wide` prefix.
+    pub(super) fn park(&self, pc: u32, kind: ParkKind) -> Option<&ParkLiveness> {
+        let index = self
+            .parks
+            .binary_search_by_key(&(pc, kind), |park| (park.pc, park.kind))
+            .ok()?;
+        Some(&self.parks[index])
+    }
+
+    /// Original watch intervals in this body's unchanged word-PC space.
+    pub(super) fn debug_locals(&self) -> &[DebugLocal] {
+        &self.debug_locals
+    }
+
+    /// Operand of a prepared scalar Host field instruction, not a wire descriptor.
+    pub(super) fn host_field(&self, index: u32) -> &BoundHostField {
+        self.host_fields.get(index)
     }
 
     /// Scalar bits in the function's owning module's constant table.
@@ -905,6 +1001,10 @@ fn supported(opcode: Opcode) -> bool {
             | Opcode::StoreStaticRef
             | Opcode::MakeClosure
             | Opcode::CallClosure
+            | Opcode::MakeFuture
+            | Opcode::Await
+            | Opcode::HostGetFieldScalar
+            | Opcode::HostSetFieldScalar
             | Opcode::MakeInterface
             | Opcode::CallInterface
             | Opcode::MakeCellScalar
@@ -963,19 +1063,21 @@ fn supported(opcode: Opcode) -> bool {
     )
 }
 
-struct LinkModule {
+struct LinkModule<'a> {
     constants: Constants,
     aggregates: ModuleAggregates,
+    host: ModuleHostFields<'a>,
 }
 
-fn link_modules(
-    program: &CompactProgram,
+fn link_modules<'a>(
+    product_modules: &'a [CompactModule],
     aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
+    host: &'a HostInstallation,
     cancel: &CancellationToken,
-) -> Result<Vec<LinkModule>, LinkError> {
-    let mut modules = Vec::with_capacity(program.modules.len());
-    for module in &program.modules {
+) -> Result<Vec<LinkModule<'a>>, LinkError> {
+    let mut modules = Vec::with_capacity(product_modules.len());
+    for module in product_modules {
         poll(cancel)?;
 
         let mut constants = Vec::with_capacity(module.constants.len());
@@ -990,6 +1092,7 @@ fn link_modules(
         modules.push(LinkModule {
             constants: Arc::from(constants),
             aggregates: aggregates.module(module, cancel)?,
+            host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });
     }
     Ok(modules)

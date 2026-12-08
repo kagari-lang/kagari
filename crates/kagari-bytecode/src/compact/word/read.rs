@@ -63,6 +63,11 @@ impl Lanes {
     pub fn flags_c(self) -> u8 {
         self.low[3]
     }
+
+    #[inline]
+    pub fn await_result(self) -> Option<ResultSlot> {
+        result_slot(self.flags_c(), self.b())
+    }
 }
 
 /// Raw payload of an extension word. Its interpretation depends on the opcode.

@@ -5,4 +5,6 @@
 
 mod code;
 mod heap;
+mod host;
+mod task;
 mod vm;

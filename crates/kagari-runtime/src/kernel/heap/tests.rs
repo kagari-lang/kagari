@@ -1,10 +1,30 @@
 use std::{
     collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
     thread,
 };
 
-use crate::kernel::heap::page::{DATA_OFFSET, PAGE_BYTES, PageHeader, SLOT_SIZES};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::kernel::{
+    code::{
+        BodyIndex, CodeLease, StagedProgram,
+        tests::{calling_product, i32_constant, verify},
+    },
+    heap::page::{DATA_OFFSET, PAGE_BYTES, PageHeader, SLOT_SIZES},
+    host::{HostBindings, HostStore},
+    task::PendingFuture,
+    vm::Value,
+};
 
 use super::{
     GcError, GcHeap, GcSlot, ObjectLayout, PagePool, StringBuilder, repeat::RepeatValue,
@@ -264,6 +284,210 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
     assert_eq!(heap.live_bytes, 0);
 }
 
+// The body is an opaque identity here; bytecode execution is tested by the VM.
+fn future_target() -> (Arc<CodeLease>, BodyIndex) {
+    let image = StagedProgram::link(
+        verify(calling_product(i32_constant(9), false)),
+        &CancellationToken::default(),
+    )
+    .unwrap()
+    .image;
+    (
+        image.code.clone(),
+        image.body_index(image.entry().unwrap()).unwrap(),
+    )
+}
+
+#[test]
+fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
+    let mut heap = GcHeap::new();
+    let (lease, body) = future_target();
+    let old_code = Arc::downgrade(&lease);
+    let child = heap.alloc_leaf(0, &[23]).unwrap();
+    // SAFETY: allocation does not collect and the child is from this heap.
+    let future = unsafe { heap.alloc_script_future(lease, body, &[child], &[71]) }.unwrap();
+    let alias = future;
+    // SAFETY: the Future and child remain live through the first collection.
+    // The simulated VM roots the copied capture before claiming. After the
+    // second collection the child is only examined before the final sweep.
+    unsafe {
+        heap.collect(&[future]).unwrap();
+        assert!(heap.is_future(alias));
+        let (selected, selected_body) = heap.script_future(future).unwrap();
+        assert_eq!(selected_body, body);
+        assert!(Arc::ptr_eq(&selected, &old_code.upgrade().unwrap()));
+        assert_eq!(heap.scalars(future), Ok(&[71][..]));
+        let capture = heap.refs(future).unwrap()[0];
+        assert_eq!(capture, child);
+        assert_eq!(
+            heap.set_ref(future, 0, GcSlot::NULL),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(heap.set_scalar(future, 0, 0), Err(GcError::InvalidSlot));
+
+        let vm_roots = [future, capture];
+        heap.claim_script_future(future);
+        assert!(heap.script_future(alias).is_none());
+        heap.claim_script_future(alias);
+        assert!(heap.is_future(alias));
+        assert_eq!(heap.refs(alias), Ok(&[][..]));
+        assert_eq!(heap.scalars(alias), Ok(&[][..]));
+        drop(selected);
+        assert!(old_code.upgrade().is_none());
+
+        heap.collect(&vm_roots).unwrap();
+        assert_eq!(heap.scalars(capture), Ok(&[23][..]));
+        heap.collect_with_weak(&[alias], |marked| assert!(!marked.is_marked(capture)))
+            .unwrap();
+    }
+}
+
+#[test]
+fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
+    let mut heap = GcHeap::new();
+    let (lease, body) = future_target();
+    let old_code = Arc::downgrade(&lease);
+    let child = heap.alloc_leaf(0, &[17]).unwrap();
+    // SAFETY: child is live in this heap; allocating the Future cannot collect.
+    let future = unsafe { heap.alloc_script_future(lease, body, &[child], &[37]) }.unwrap();
+    let alias = future;
+    // SAFETY: the queued Future remains rooted through both collections. Its
+    // captured child is inspected only before cancellation and the final sweep.
+    unsafe {
+        assert!(heap.queued_script_future(future).is_none());
+        assert!(heap.reserve_script_future(future));
+        assert!(!heap.reserve_script_future(alias));
+        assert!(heap.script_future(alias).is_none());
+
+        heap.collect(&[future]).unwrap();
+        let (selected, selected_body) = heap.queued_script_future(future).unwrap();
+        assert_eq!(selected_body, body);
+        assert!(Arc::ptr_eq(&selected, &old_code.upgrade().unwrap()));
+        assert_eq!(heap.refs(future), Ok(&[child][..]));
+        assert_eq!(heap.scalars(child), Ok(&[17][..]));
+        assert_eq!(heap.scalars(future), Ok(&[37][..]));
+        drop(selected);
+
+        // Cancel the queued entry without running it or transferring captures.
+        heap.claim_script_future(future);
+        assert!(heap.queued_script_future(alias).is_none());
+        assert!(heap.script_future(alias).is_none());
+        assert!(!heap.reserve_script_future(alias));
+        assert_eq!(heap.refs(alias), Ok(&[][..]));
+        assert_eq!(heap.scalars(alias), Ok(&[][..]));
+        assert!(old_code.upgrade().is_none());
+        heap.collect_with_weak(&[alias], |marked| assert!(!marked.is_marked(child)))
+            .unwrap();
+    }
+}
+
+#[test]
+fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
+    let mut heap = GcHeap::new();
+    let (lease, body) = future_target();
+    let old_code = Arc::downgrade(&lease);
+    let result = Ty::builtin(BuiltinType::I32);
+    let (pending, completion) = PendingFuture::new(result.clone()).unwrap();
+    let pending = heap.alloc_pending_future(pending).unwrap();
+    let (orphan, _orphan_completion) = PendingFuture::new(result).unwrap();
+    let orphan = heap.alloc_pending_future(orphan).unwrap();
+    let orphan_address = address(orphan);
+    let ordinary = heap.alloc_leaf(0, &[]).unwrap();
+    // SAFETY: both ref banks contain only objects allocated by this heap.
+    let cold = unsafe { heap.alloc_script_future(lease, body, &[ordinary], &[1; 64]) }.unwrap();
+    let root = unsafe { heap.alloc_parked_refs(&[pending]) }.unwrap();
+    heap.fail_mark_growth = true;
+    // SAFETY: the failed collection performs no sweep, so the original keys
+    // remain live. The successful collection only needs the pending aggregate.
+    unsafe {
+        assert_eq!(heap.collect(&[root]), Err(GcError::AllocationFailure));
+        assert!(heap.claim_pending_future(cold).is_none());
+        assert!(heap.script_future(cold).is_some());
+        heap.claim_script_future(pending);
+        assert!(heap.is_future(pending));
+        assert!(!heap.is_future(ordinary));
+        assert!(!heap.is_future(GcSlot::NULL));
+        assert!(heap.script_future(pending).is_none());
+        heap.collect_with_weak(&[root], |marked| {
+            assert!(marked.is_marked(pending));
+            assert!(!marked.is_marked(orphan));
+            assert!(!marked.is_marked(cold));
+            assert!(!marked.is_marked(ordinary));
+        })
+        .unwrap();
+        let claimed = heap.claim_pending_future(pending).unwrap();
+        assert!(heap.claim_pending_future(pending).is_none());
+        assert!(heap.is_future(pending));
+        assert!(completion.complete(Value::Scalar(49)).unwrap());
+        assert!(matches!(claimed.outcome(), Some(Ok(Value::Scalar(49)))));
+
+        let replacement = heap.alloc_leaf(0, &[]).unwrap();
+        assert_eq!(address(replacement), orphan_address);
+        assert!(heap.claim_pending_future(replacement).is_none());
+    }
+    assert!(old_code.upgrade().is_none());
+    assert!(heap.individual.is_empty());
+}
+
+#[test]
+fn parked_refs_trace_beyond_a_single_frames_slot_index_range() {
+    let mut heap = GcHeap::new();
+    let child = heap.alloc_leaf(0, &[31]).unwrap();
+    let mut bank = vec![GcSlot::NULL; usize::from(u16::MAX) + 2];
+    *bank.last_mut().unwrap() = child;
+    // SAFETY: the bank's only non-null edge is a live same-heap child, kept
+    // live across the collection solely by its aggregate.
+    unsafe {
+        let parked = heap.alloc_parked_refs(&bank).unwrap();
+        heap.collect(&[parked]).unwrap();
+        let refs = heap.refs(parked).unwrap();
+        assert_eq!(refs.len(), bank.len());
+        assert_eq!(refs.last(), Some(&child));
+        assert_eq!(heap.scalars(child), Ok(&[31][..]));
+    }
+}
+
+#[test]
+fn host_proxy_preserves_the_exact_capability_as_a_traced_leaf() {
+    let declaration = DefinitionId::root(ModuleIdentity::single_file("heap-host"))
+        .unwrap()
+        .child(DefinitionKind::HostType, "Counter", 0)
+        .unwrap();
+    let mut bindings = HostBindings::default();
+    let schema = bindings
+        .install_type::<i32>(TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: "Counter".to_owned(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+            },
+        })
+        .unwrap();
+    let mut store = HostStore::new(&bindings);
+    let handle = store.insert_host(&schema, 13).unwrap().readonly();
+    let mut heap = GcHeap::new();
+    let proxy = heap.alloc_host_handle(handle).unwrap();
+    // SAFETY: the aggregate's edge points to a live object in this heap. The
+    // successful collection preserves both objects via the aggregate root.
+    unsafe {
+        let aggregate = heap.alloc(0, &[proxy], &[]).unwrap();
+        heap.collect(&[aggregate]).unwrap();
+        let edge = heap.refs(aggregate).unwrap()[0];
+        assert_eq!(heap.host_handle(edge), Some(handle));
+        assert_eq!(heap.refs(edge), Ok(&[][..]));
+        assert_eq!(heap.scalars(edge), Ok(&[][..]));
+        assert_eq!(heap.host_handle(aggregate), None);
+        assert_eq!(heap.host_handle(GcSlot::NULL), None);
+    }
+}
+
 #[test]
 fn leased_literals_are_marked_without_joining_the_heap() {
     let mut literals = StringLiteralPool::default();
@@ -277,6 +501,8 @@ fn leased_literals_are_marked_without_joining_the_heap() {
             .unwrap();
         assert_eq!(heap.set_scalar(slot, 0, 42), Err(GcError::InvalidSlot));
         assert_eq!(heap.string(slot), Ok("κ"));
+        assert_eq!(heap.refs(slot), Ok(&[][..]));
+        assert_eq!(heap.host_handle(slot), None);
     }
     assert!(heap.individual.is_empty());
     assert_eq!(heap.live_bytes, 0);

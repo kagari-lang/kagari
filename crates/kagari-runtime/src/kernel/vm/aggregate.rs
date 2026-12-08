@@ -37,6 +37,7 @@ impl Execution<'_> {
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
         let refs = &self.scratch.refs[ref_start..ref_start + refs];
         let scalars = &self.scratch.scalars[scalar_start..scalar_start + scalars];
+        self.reject_host_storage(refs)?;
         // SAFETY: staging holds verified live edges, and the verified Result
         // constructor is the only path supplying a trace. Neither allocation
         // collects. The caller publishes success before another safepoint.
@@ -136,16 +137,15 @@ impl Execution<'_> {
         check_field_tag(unsafe { self.heap.layout_tag(parent) }?, None)?;
         // SAFETY: no safepoint follows the check. The child is a same-heap edge
         // or a leased immutable literal, and the store checks its tail bounds.
-        let published = unsafe {
-            match bank {
-                SlotBank::Ref => {
-                    self.heap
-                        .set_ref(parent, offset, self.scratch.refs[refs + src as usize])
-                }
-                SlotBank::Scalar => {
-                    let bits = self.scratch.scalars[frame.scalar_base as usize + src as usize];
-                    self.heap.set_scalar(parent, offset, bits)
-                }
+        let published = match bank {
+            SlotBank::Ref => {
+                let child = self.scratch.refs[refs + src as usize];
+                self.reject_host_storage(&[child])?;
+                unsafe { self.heap.set_ref(parent, offset, child) }
+            }
+            SlotBank::Scalar => {
+                let bits = self.scratch.scalars[frame.scalar_base as usize + src as usize];
+                unsafe { self.heap.set_scalar(parent, offset, bits) }
             }
         };
         published.map_err(|error| match error {

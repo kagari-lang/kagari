@@ -1,0 +1,477 @@
+use std::{
+    any::{Any, TypeId},
+    cell::Cell,
+    marker::PhantomData,
+    mem,
+    sync::Arc,
+};
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_types::ty::Ty;
+
+use super::{
+    BoundHostField, HostAccess, HostBindings, HostBorrow, HostFault, HostHandle, HostKind,
+    HostSchema, HostStore, Payload, ScopedHost, binding::new_authority,
+};
+
+pub(super) struct Slot {
+    generation: u32,
+    state: SlotState,
+}
+
+pub(super) struct ScopedPayload<'scope> {
+    handle: HostHandle,
+    value: &'scope mut Payload,
+}
+
+enum SlotState {
+    Vacant(Option<u32>),
+    Live(Entry),
+    Retired,
+}
+
+struct Entry {
+    schema: Arc<HostSchema>,
+    borrow: Cell<BorrowState>,
+    payload: StoredPayload,
+}
+
+enum StoredPayload {
+    Durable(Box<Payload>),
+    Scoped,
+}
+
+#[derive(Clone, Copy)]
+enum BorrowState {
+    Free,
+    Shared(u32),
+    Unique,
+}
+
+struct Reservation<'a> {
+    state: &'a Cell<BorrowState>,
+    kind: HostBorrow,
+}
+
+struct ScopeSlot<'a> {
+    store: &'a mut HostStore,
+    slot: u32,
+}
+
+impl HostHandle {
+    pub(in crate::kernel) fn kind(self) -> HostKind {
+        self.kind
+    }
+
+    pub(in crate::kernel) fn is_readonly(self) -> bool {
+        self.readonly
+    }
+
+    /// Restrict this capability without freezing the object or its other aliases.
+    pub(in crate::kernel) fn readonly(self) -> Self {
+        Self {
+            readonly: true,
+            ..self
+        }
+    }
+}
+
+impl HostStore {
+    pub(in crate::kernel) fn new(bindings: &HostBindings) -> Self {
+        Self {
+            registry: bindings.registry,
+            actor: new_authority(),
+            slots: Vec::new(),
+            free: None,
+        }
+    }
+
+    pub(in crate::kernel) fn access(&mut self) -> HostAccess<'_> {
+        HostAccess {
+            store: self,
+            scoped: None,
+        }
+    }
+
+    /// Move actor-owned Rust state outside the GC heap. A Host proxy does not
+    /// pin the registration; the actor can revoke it independently of the proxy.
+    pub(in crate::kernel) fn insert_host<T: Any + Send>(
+        &mut self,
+        schema: &Arc<HostSchema>,
+        value: T,
+    ) -> Result<HostHandle, HostFault> {
+        self.check_registration::<T>(schema)?;
+        self.insert(schema, StoredPayload::Durable(Box::new(value)))
+    }
+
+    /// Lend a Rust value for a single, non-swappable execution scope. Both
+    /// capabilities are branded with the invocation lifetime; `R` is outside it.
+    /// Only the private guard owns slot cleanup, even if the callback forgets
+    /// its view. The slab never contains a pointer to `value`.
+    pub(in crate::kernel) fn scope_host<T: Any + Send, R>(
+        &mut self,
+        schema: &Arc<HostSchema>,
+        value: &mut T,
+        run: impl for<'scope> FnOnce(HostAccess<'scope>, ScopedHost<'scope>) -> R,
+    ) -> Result<R, HostFault> {
+        self.check_registration::<T>(schema)?;
+        let handle = self.insert(schema, StoredPayload::Scoped)?;
+        let guard = ScopeSlot {
+            store: self,
+            slot: handle.slot,
+        };
+        let access = HostAccess {
+            store: &mut *guard.store,
+            scoped: Some(ScopedPayload { handle, value }),
+        };
+        Ok(run(
+            access,
+            ScopedHost {
+                handle,
+                brand: PhantomData,
+            },
+        ))
+    }
+
+    fn check_registration<T: Any + Send>(&self, schema: &HostSchema) -> Result<(), HostFault> {
+        if self.registry != schema.registry {
+            return Err(HostFault::RegistryMismatch);
+        }
+        if TypeId::of::<T>() != schema.rust_type {
+            return Err(HostFault::WrongRustType);
+        }
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        schema: &Arc<HostSchema>,
+        payload: StoredPayload,
+    ) -> Result<HostHandle, HostFault> {
+        let kind = payload.kind();
+        let state = SlotState::Live(Entry {
+            schema: Arc::clone(schema),
+            borrow: Cell::new(BorrowState::Free),
+            payload,
+        });
+        let (slot, generation) = if let Some(index) = self.free {
+            let slot = &mut self.slots[index as usize];
+            let SlotState::Vacant(next) = slot.state else {
+                unreachable!("Host free list")
+            };
+            self.free = next;
+            slot.state = state;
+            (index, slot.generation)
+        } else {
+            let index = u32::try_from(self.slots.len()).map_err(|_| HostFault::SlotCapacity)?;
+            self.slots
+                .try_reserve(1)
+                .map_err(|_| HostFault::SlotCapacity)?;
+            self.slots.push(Slot {
+                generation: 1,
+                state,
+            });
+            (index, 1)
+        };
+        Ok(HostHandle {
+            registry: self.registry,
+            actor: self.actor,
+            slot,
+            generation,
+            kind,
+            readonly: false,
+        })
+    }
+
+    fn check_authority(&self, handle: HostHandle) -> Result<(), HostFault> {
+        if self.registry != handle.registry {
+            return Err(HostFault::RegistryMismatch);
+        }
+        if self.actor != handle.actor {
+            return Err(HostFault::ActorMismatch);
+        }
+        Ok(())
+    }
+
+    fn entry(&self, handle: HostHandle) -> Result<&Entry, HostFault> {
+        self.check_authority(handle)?;
+        self.slots
+            .get(handle.slot as usize)
+            .ok_or(HostFault::StaleHandle)?
+            .entry(handle)
+    }
+
+    fn entry_mut(&mut self, handle: HostHandle) -> Result<&mut Entry, HostFault> {
+        self.check_authority(handle)?;
+        self.slots
+            .get_mut(handle.slot as usize)
+            .ok_or(HostFault::StaleHandle)?
+            .entry_mut(handle)
+    }
+
+    fn revoke(&mut self, index: u32) {
+        let slot = &mut self.slots[index as usize];
+        let next = if let Some(generation) = slot.generation.checked_add(1) {
+            slot.generation = generation;
+            let next = SlotState::Vacant(self.free);
+            self.free = Some(index);
+            next
+        } else {
+            SlotState::Retired
+        };
+        // Invalidate the identity before dropping a potentially unwinding payload.
+        drop(mem::replace(&mut slot.state, next));
+    }
+}
+
+impl HostAccess<'_> {
+    /// Check the actor-local, live capability against the exact declared Host Ty.
+    /// This does not require write permission: readonly aliases are valid inputs.
+    pub(in crate::kernel) fn validate_ingress(
+        &self,
+        handle: HostHandle,
+        expected: &Ty,
+    ) -> Result<(), HostFault> {
+        let entry = self.store.entry(handle)?;
+        if &entry.schema.ty != expected {
+            return Err(HostFault::SchemaMismatch);
+        }
+        if handle.kind == HostKind::Scoped {
+            checked_scope(self.scoped.as_ref(), handle)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::kernel) fn admit_scoped(
+        &self,
+        scoped: &ScopedHost<'_>,
+        expected: &Ty,
+    ) -> Result<HostHandle, HostFault> {
+        self.validate_ingress(scoped.handle, expected)?;
+        Ok(scoped.handle)
+    }
+
+    /// Unlike access, computation retention does not require a durable handle
+    /// to still be registered. Revocation cannot turn it into a new capability.
+    pub(in crate::kernel) fn check_retention(&self, handle: HostHandle) -> Result<(), HostFault> {
+        self.store.check_authority(handle)?;
+        if handle.kind == HostKind::Scoped {
+            return Err(HostFault::ScopedRetention);
+        }
+        if self.store.entry(handle).is_ok_and(Entry::is_borrowed) {
+            return Err(HostFault::BorrowConflict);
+        }
+        Ok(())
+    }
+
+    /// Reserve access for the duration of a kernel operation. Even a panic or
+    /// callback error releases it, and the callback cannot mutate the store.
+    pub(in crate::kernel) fn with_reservation<R>(
+        &self,
+        handle: HostHandle,
+        kind: HostBorrow,
+        run: impl FnOnce(&Self) -> Result<R, HostFault>,
+    ) -> Result<R, HostFault> {
+        let entry = self.store.entry(handle)?;
+        if handle.kind == HostKind::Scoped {
+            checked_scope(self.scoped.as_ref(), handle)?;
+        }
+        let _loan = Reservation::acquire(&entry.borrow, handle, kind)?;
+        run(self)
+    }
+
+    pub(in crate::kernel) fn remove_host(&mut self, handle: HostHandle) -> Result<(), HostFault> {
+        let entry = self.store.entry(handle)?;
+        if handle.is_readonly() {
+            return Err(HostFault::Readonly);
+        }
+        if handle.kind == HostKind::Scoped || entry.is_borrowed() {
+            return Err(HostFault::BorrowConflict);
+        }
+        self.store.revoke(handle.slot);
+        Ok(())
+    }
+
+    /// Execute a linked scalar get. The Rust return type fixes the exact Ty and
+    /// the adapter emits canonical bits for that type.
+    pub(in crate::kernel) fn get_scalar(
+        &self,
+        handle: HostHandle,
+        field: &BoundHostField,
+    ) -> Result<u64, HostFault> {
+        let entry = self.store.entry(handle)?;
+        entry.check_binding(field)?;
+        let _loan = Reservation::acquire(&entry.borrow, handle, HostBorrow::Shared)?;
+        let value = match &entry.payload {
+            StoredPayload::Durable(value) => &**value,
+            StoredPayload::Scoped => &*checked_scope(self.scoped.as_ref(), handle)?.value,
+        };
+        (field.get)(value)
+    }
+
+    /// `bits` comes from the verified operand with the exact field Ty. The
+    /// adapter checks its representation before preparation. The exclusive
+    /// store borrow and operation reservation keep the receiver live through
+    /// commit; there is no runtime reentry or revocation between the two stages.
+    pub(in crate::kernel) fn set_scalar(
+        &mut self,
+        handle: HostHandle,
+        field: &BoundHostField,
+        bits: u64,
+        cancel: &CancellationToken,
+    ) -> Result<(), HostFault> {
+        cancel.check().map_err(|_| HostFault::Cancelled)?;
+        let entry = self.store.entry_mut(handle)?;
+        entry.check_binding(field)?;
+        let prepare = field.prepare.as_ref().ok_or(HostFault::Readonly)?;
+        let _loan = Reservation::acquire(&entry.borrow, handle, HostBorrow::Unique)?;
+        let value = match &mut entry.payload {
+            StoredPayload::Durable(value) => &mut **value,
+            StoredPayload::Scoped => {
+                let scope = self
+                    .scoped
+                    .as_mut()
+                    .filter(|scope| scope.matches(handle))
+                    .ok_or(HostFault::StaleHandle)?;
+                &mut *scope.value
+            }
+        };
+        let commit = prepare(&*value, bits)?;
+        cancel.check().map_err(|_| HostFault::Cancelled)?;
+        commit(value);
+        Ok(())
+    }
+}
+
+fn checked_scope<'a, 'scope>(
+    scope: Option<&'a ScopedPayload<'scope>>,
+    handle: HostHandle,
+) -> Result<&'a ScopedPayload<'scope>, HostFault> {
+    scope
+        .filter(|scope| scope.matches(handle))
+        .ok_or(HostFault::StaleHandle)
+}
+
+impl ScopedPayload<'_> {
+    fn matches(&self, handle: HostHandle) -> bool {
+        handle == self.handle || handle == self.handle.readonly()
+    }
+}
+
+impl Slot {
+    fn entry(&self, handle: HostHandle) -> Result<&Entry, HostFault> {
+        match &self.state {
+            SlotState::Live(entry)
+                if self.generation == handle.generation && entry.payload.kind() == handle.kind =>
+            {
+                Ok(entry)
+            }
+            _ => Err(HostFault::StaleHandle),
+        }
+    }
+
+    fn entry_mut(&mut self, handle: HostHandle) -> Result<&mut Entry, HostFault> {
+        self.entry(handle)?;
+        let SlotState::Live(entry) = &mut self.state else {
+            unreachable!("validated Host slot")
+        };
+        Ok(entry)
+    }
+}
+
+impl Entry {
+    fn check_binding(&self, field: &BoundHostField) -> Result<(), HostFault> {
+        if self.schema.registry != field.schema.registry {
+            return Err(HostFault::RegistryMismatch);
+        }
+        if !Arc::ptr_eq(&self.schema, &field.schema) {
+            return Err(HostFault::SchemaMismatch);
+        }
+        Ok(())
+    }
+
+    fn is_borrowed(&self) -> bool {
+        !matches!(self.borrow.get(), BorrowState::Free)
+    }
+}
+
+impl StoredPayload {
+    fn kind(&self) -> HostKind {
+        match self {
+            Self::Durable(_) => HostKind::Durable,
+            Self::Scoped => HostKind::Scoped,
+        }
+    }
+}
+
+impl<'a> Reservation<'a> {
+    fn acquire(
+        state: &'a Cell<BorrowState>,
+        handle: HostHandle,
+        kind: HostBorrow,
+    ) -> Result<Self, HostFault> {
+        let next = match (state.get(), kind) {
+            (_, HostBorrow::Unique) if handle.is_readonly() => return Err(HostFault::Readonly),
+            (BorrowState::Free, HostBorrow::Unique) => BorrowState::Unique,
+            (BorrowState::Free, HostBorrow::Shared) => BorrowState::Shared(1),
+            (BorrowState::Shared(count), HostBorrow::Shared) => {
+                BorrowState::Shared(count.checked_add(1).ok_or(HostFault::BorrowConflict)?)
+            }
+            _ => return Err(HostFault::BorrowConflict),
+        };
+        state.set(next);
+        Ok(Self { state, kind })
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let next = match (self.state.get(), self.kind) {
+            (BorrowState::Shared(1), HostBorrow::Shared)
+            | (BorrowState::Unique, HostBorrow::Unique) => BorrowState::Free,
+            (BorrowState::Shared(count), HostBorrow::Shared) => BorrowState::Shared(count - 1),
+            _ => unreachable!("unbalanced Host operation reservation"),
+        };
+        self.state.set(next);
+    }
+}
+
+impl Drop for ScopeSlot<'_> {
+    fn drop(&mut self) {
+        self.store.revoke(self.slot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_types::scalar::BuiltinType;
+
+    use crate::kernel::host::{HostBindings, HostFault, HostStore, tests::declaration};
+
+    #[test]
+    fn the_final_generation_retires_the_slot_without_wrapping() {
+        let mut bindings = HostBindings::default();
+        let (decl, _) = declaration("Counter", BuiltinType::I32, false);
+        let schema = bindings.install_type::<i32>(decl).unwrap();
+        let mut store = HostStore::new(&bindings);
+        let first = store.insert_host(&schema, 1).unwrap();
+        store.access().remove_host(first).unwrap();
+        store.slots[first.slot as usize].generation = u32::MAX;
+        let last = store.insert_host(&schema, 2).unwrap();
+        assert_eq!(first.slot, last.slot);
+        assert_eq!(last.generation, u32::MAX);
+        store.access().remove_host(last).unwrap();
+        let new = store.insert_host(&schema, 3).unwrap();
+        assert_ne!(new.slot, last.slot);
+        let access = store.access();
+        assert_eq!(
+            access.validate_ingress(last, schema.ty()),
+            Err(HostFault::StaleHandle)
+        );
+        assert_eq!(
+            access.validate_ingress(first, schema.ty()),
+            Err(HostFault::StaleHandle)
+        );
+        assert_eq!(access.validate_ingress(new, schema.ty()), Ok(()));
+    }
+}

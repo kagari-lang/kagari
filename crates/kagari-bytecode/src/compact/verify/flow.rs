@@ -29,8 +29,7 @@ pub(super) enum Window {
         inputs: Box<[(u32, u32)]>,
         mismatch: &'static str,
     },
-    Await,
-    StaticAccess,
+    Clean(&'static str),
 }
 
 pub(super) enum Control {
@@ -38,6 +37,7 @@ pub(super) enum Control {
     Stop,
     Jump(usize),
     Branch(usize),
+    BackEdge { target: usize, fallthrough: bool },
     Switch(Box<[usize]>),
 }
 
@@ -48,9 +48,25 @@ impl Control {
             Self::Stop => (None, None, &[]),
             Self::Jump(target) => (Some(*target), None, &[]),
             Self::Branch(target) => (Some(next), Some(*target), &[]),
+            Self::BackEdge {
+                target,
+                fallthrough,
+            } => (fallthrough.then_some(next), Some(*target), &[]),
             Self::Switch(targets) => (None, None, targets),
         };
         first.into_iter().chain(second).chain(rest.iter().copied())
+    }
+
+    pub(super) fn falls_through(&self) -> bool {
+        matches!(
+            self,
+            Self::Next
+                | Self::Branch(_)
+                | Self::BackEdge {
+                    fallthrough: true,
+                    ..
+                }
+        )
     }
 }
 
@@ -107,11 +123,7 @@ impl State {
                 self.window.fill(0);
                 self.window_may_be_dirty = false;
             }
-            Window::Await => require(!self.window_may_be_dirty, "dirty outgoing window at Await")?,
-            Window::StaticAccess => require(
-                !self.window_may_be_dirty,
-                "dirty outgoing window at static access",
-            )?,
+            Window::Clean(reason) => require(!self.window_may_be_dirty, reason)?,
         }
         for local in [effect.write, effect.temporary_write].into_iter().flatten() {
             self.initialize(local);

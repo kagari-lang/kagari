@@ -179,6 +179,7 @@ mod tests {
             statics: &mut vm.statics,
             limits: vm.limits,
             cancel: &cancel,
+            host: None,
             before_instruction: None,
         };
         assert!(matches!(

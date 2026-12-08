@@ -1,8 +1,10 @@
 use crate::kernel::code::StagedProgram;
 mod aggregates;
 mod arrays_strings;
+mod async_execution;
 mod closures;
 mod control;
+mod host;
 mod interfaces;
 mod interpolation;
 mod mutations;
@@ -53,7 +55,7 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
-use crate::kernel::code::LinkError;
+use crate::kernel::{code::LinkError, host::HostBindings};
 use std::sync::Arc;
 
 const SCALARS: &str = include_str!("../../../tests/fixtures/compact-kernel.kgr");
@@ -248,15 +250,15 @@ fn parameter(program: &mut CompactProgram, function: usize, name: &str, ty: &Ty)
 }
 
 #[test]
-fn a_verified_host_field_read_is_rejected_before_execution() {
+fn a_verified_reference_host_field_read_is_rejected_before_execution() {
     let cancel = CancellationToken::default();
     let mut program = empty_product("kernel-host-admission");
     program
         .modules
         .extend(empty_product("kernel-host-provider").modules);
     program.modules[0].dependencies.push(ModuleRef::new(1));
-    let i32_ty = Ty::builtin(BuiltinType::I32);
-    let read = add_body(&mut program, "read", i32_ty.clone());
+    let string = Ty::builtin(BuiltinType::String);
+    let read = add_body(&mut program, "read", string.clone());
     let owner = DefinitionId::root(program.modules[1].identity.clone())
         .unwrap()
         .child(DefinitionKind::HostType, "Counter", 0)
@@ -275,7 +277,7 @@ fn a_verified_host_field_read_is_rejected_before_execution() {
             host_policy: Some(HostFieldPolicy { readable: true }),
             visibility: Visibility::Public,
             name: "value".into(),
-            ty: i32_ty.clone(),
+            ty: string.clone(),
             mutable: false,
         }],
     };
@@ -284,29 +286,33 @@ fn a_verified_host_field_read_is_rejected_before_execution() {
         .public_items
         .push(PublicItem::Type(definition.clone()));
     parameter(&mut program, read, "counter", &Ty::host(owner.clone()));
-    program.modules[0].external_types.push(TypeDeclaration {
+    let schema = TypeDeclaration {
         declaration: owner,
         definition,
-    });
+    };
+    program.modules[0].external_types.push(schema.clone());
     program.modules[0].host_fields.push(field);
     let body = &mut program.functions[read];
-    body.scalars.push(SlotType::Value(i32_ty));
+    body.refs.push(SlotType::Value(string));
     emit(
         body,
-        Opcode::HostGetFieldScalar,
+        Opcode::HostGetFieldRef,
         Operands::Field {
             receiver: 0,
-            value: 0,
+            value: 1,
             field: 0,
         },
     );
-    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    emit(body, Opcode::ReturnRef, Operands::A { a: 1 });
+    let mut bindings = HostBindings::default();
+    bindings.install_type::<String>(schema).unwrap();
     assert_eq!(
-        StagedProgram::link(verify(program), &cancel).unwrap_err(),
+        StagedProgram::link_with_bindings(verify(program), Arc::new(bindings), &cancel)
+            .unwrap_err(),
         LinkError::UnsupportedOpcode {
             function: FunctionRef::new(read),
             pc: 0,
-            opcode: Opcode::HostGetFieldScalar,
+            opcode: Opcode::HostGetFieldRef,
         }
     );
 }
@@ -463,6 +469,7 @@ fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
         statics: &mut vm.statics,
         limits: Limits::default(),
         cancel: &cancel,
+        host: None,
         before_instruction: Some(&mut observe),
     };
     execution.enter(entry, &[Argument::Ref(&value)]).unwrap();
@@ -502,6 +509,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         statics: &mut StaticCells::default(),
         limits: Limits::default(),
         cancel: &cancel,
+        host: None,
         before_instruction: None,
     };
     execution.enter(entry, &args).unwrap();
@@ -622,6 +630,7 @@ fn cancellation_stops_at_entry_call_back_edge_poll_and_callee_return() {
             statics: &mut StaticCells::default(),
             limits: Limits::default(),
             cancel: &cancel,
+            host: None,
             before_instruction: Some(&mut observe),
         };
         let Err(error) = execution.run(entry, &[Argument::Ref(&value)]) else {

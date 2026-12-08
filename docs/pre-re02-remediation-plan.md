@@ -15,6 +15,7 @@ This gate is strictly scoped to:
 - **Three lineage-wide runtime type/signature interners** (`SignatureId` / `InterfaceCallId` / `TypeId` with candidate staging & atomic publication): premature complexity; pairwise `DeclarationCorrespondence` stays at link time.
 - **Changing `LoadString` to allocate on `GcHeap`**: currently `LoadString` is an infallible, non-allocating, non-polling slot load ([vm.rs](../crates/kagari-runtime/src/kernel/vm.rs), lines 467–469). Reclaiming `StringLiteralPool` requires an explicit benchmarked design comparing actor-local cached materialization vs epoch-reclaimable leased chunks—do **not** silently alter `LoadString` execution/safepoint semantics here.
 - **Deleting `actual_instructions` from wire `BodyRecord`s**: decouple executable tables from `UpdateEvidence` now (§2.4), and defer wire evidence shrinking to a dedicated slice with an explicit replacement proof for static recipe equality.
+- **Removing encode-time readback for shared owner records and `PortableDefinitionTable`** ([wire/io.rs](../crates/kagari-bytecode/src/compact/wire/io.rs), lines 183–202): compact-owned signature, aggregate layout, and source manifest write-side bounds are checked directly on write, while shared `kagari-exec`/`kagari-base` owner records and `PortableDefinitionTable` retain safe readback verification as non-blocking technical debt owned by `RE04` (§9 in [backend-implementation-plan.md](backend-implementation-plan.md)) when wire codecs are consolidated.
 - **Heap micro-optimizations & `RE03` prep**: `PageHeader` cache-line/division tuning, small-page runtime `String` allocation, `mark_stack` reuse, `ErrorSource.uri` `Arc<str>` sharing, `VM run_loop` dispatch hoisting, `RE03` multi-root-slice host reentry, and `Cranelift` `compact.rs` overflow/cancel parity (`compact.rs` is `#[cfg(test)]`-only until Cranelift cutover).
 - **Broader MIR optimizer rewrites** (`cfg.rs` / `licm.rs` / `cse.rs` redesign) and **legacy v1 / `legacy_bridge` deletion** (owned by `RE04`).
 - **Empty marker traits and shared default methods in KBC2**: [catalog/interfaces.rs](../crates/kagari-bytecode/src/compact/catalog/interfaces.rs) (lines 98–120) intentionally excludes them in the current compact subset; fix the vtable key without expanding the supported interface domain.
@@ -80,7 +81,7 @@ This gate is strictly scoped to:
 
 **Root cause:**
 - [verify/operation.rs](../crates/kagari-mir/src/verify/operation.rs) (lines 145–631) checks only erased `ValueType` for `Convert`, `Numeric`, `LoadConst` (missing narrow-integer value-range checks), `CallTarget::Function` return `dst`, `SourceFunction`/`InterfaceMethod`/`Native`/`Closure` calls, `MakeStruct`/`ReadAggregateField`/`WriteAggregateField`, `MakeEnum`/`TestEnumVariant`/`ReadEnumPayload`, `MakeArray`/`RepeatArray`, `MakeTuple`, `MakeInterface`/`UpcastInterface`, `Unary`/`Binary`, and checks neither `ValueType` nor `MirTy` on `ReadAggregateIndex`/`WriteAggregateIndex` destinations/values.
-- [passes/promotion.rs](../crates/kagari-mir/src/passes/promotion.rs) (583 LOC + 464 LOC tests) always returns immediately at line 37 (`function.locals.len() == function.debug.locals.len()`) on real lowered source ([source/lower/state.rs](../crates/kagari-compiler/src/source/lower/state.rs), lines 409–434).
+- `crates/kagari-mir/src/passes/promotion.rs` (583 LOC + 464 LOC tests, retired in Checkpoint 1) always returned immediately at line 37 (`function.locals.len() == function.debug.locals.len()`) on real lowered source ([source/lower/state.rs](../crates/kagari-compiler/src/source/lower/state.rs), lines 409–434).
 - [passes/copies.rs](../crates/kagari-mir/src/passes/copies.rs) (lines 144–188, active even in `OptLevel::Debug`), [passes/memory.rs](../crates/kagari-mir/src/passes/memory.rs) (lines 47–79), [passes/memory/constructors.rs](../crates/kagari-mir/src/passes/memory/constructors.rs) (lines 89–91), and [passes/constants.rs](../crates/kagari-mir/src/passes/constants.rs) (lines 301–313) + [passes/dead.rs](../crates/kagari-mir/src/passes/dead.rs) (lines 250–273) can drop reachable statement `instruction_spans` when eliminating redundant/folded instructions.
 
 **Required changes:**
@@ -183,7 +184,7 @@ This gate is strictly scoped to:
 3. **Eliminate double `Graph` + `ProgramProofs` build**: pass `&Graph` and the root `ProofCatalog` from `catalog::verify_product` into `evidence::verify_evidence` inside `VerifiedCompactProgram::new` (`verify.rs:115-131`).
 4. **Drop `Flow` forward states before `liveness::derive`**: extract only the CFG/reachability summary needed by `liveness` and `tail` before allocating `liveness` tables (`verify/structure.rs:121-135`), and split `verify/structure.rs` (1,165 raw LOC) into focused submodules (`control.rs`, `aggregates.rs`, `ops.rs`).
 5. **Add `VerifiedCompactProgram::into_parts(self)`** for zero-clone kernel linking, plus `owner_module(FunctionRef)` and indexed `interface_vtable`.
-6. **Remove encode-then-decode roundtrip in `wire/io.rs:183-202`**: enforce write-side nested bounds directly during encoding.
+6. **Write-side wire bounds (`wire/io.rs:183-202`)**: enforce write-side bounds directly on compact-owned signatures, aggregate layouts, and source manifests; retain readback for shared `kagari-exec`/`kagari-base` owner records and `PortableDefinitionTable` as non-blocking technical debt deferred to `RE04` when shared wire codecs are consolidated.
 
 ---
 
@@ -346,8 +347,8 @@ git diff --check
 Plus focused `cargo test` runs for affected packages (`kagari-sema`, `kagari-exec`, `kagari-mir`, `kagari-bytecode`, `kagari-compiler`, `kagari-runtime`) and Miri on `kagari-runtime`'s `kernel::heap` and `kernel::vm::scratch` tests. Full-workspace `cargo test --workspace --no-fail-fast` remains CI-only.
 
 ### Exit Criteria to Enter `RE02`
-- All Checkpoint 1–5 items above implemented and covered by focused regressions
-  (see the open write-side bounds item below).
+- All non-deferred Checkpoint 1–5 items above implemented and covered by focused
+  regressions.
 - `CompactProgram` owns the executable source manifest, and each `CompactFunction`
   owns its `interface_calls`, independently of `UpdateEvidence`.
 - `ProgramImage` split into `CodeLease` (zero reload metadata) / `ProgramImage` (generated closures outside lineage-stable `active_funcs`, explicit addressing domains) / `LineageReloadState`.
@@ -382,13 +383,10 @@ Plus focused `cargo test` runs for affected packages (`kagari-sema`, `kagari-exe
   Adoption reserves before committing one captured publication, bounds idle TLS
   scratch, and retains literal lineage independently of old code leases.
 
-**Open gate item (§2.5, write-side bounds):** Signatures, struct/enum layouts,
-and the executable source manifest now enforce their nested bounds on write.
-`compact::wire::io::Output` still reads back shared owner records and the portable
-definition table. Remove those checks only after the owning codecs enforce
-their nested reader limits (including expanded definition-name bytes) during
-encoding. Dropping the checks in compact framing would make it emit records its
-own reader rejects. This item is not marked complete.
+**Deferred to RE04 (§2.5, write-side bounds):** Signatures, struct/enum layouts,
+and the executable source manifest enforce their nested bounds on write.
+`compact::wire::io::Output` retains readback for shared owner records and the
+portable definition table until those codecs enforce equivalent writer bounds.
 
 **Local validation:** The structure, formatting, workspace Clippy and whitespace
 checks passed. The runtime kernel/reload selection passed 79 tests; strict

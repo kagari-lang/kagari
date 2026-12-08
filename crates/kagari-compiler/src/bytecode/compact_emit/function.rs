@@ -1,5 +1,7 @@
 mod arrays;
 mod closures;
+mod futures;
+mod host;
 mod interfaces;
 mod result;
 
@@ -7,10 +9,12 @@ use self::closures::CellAccess;
 use crate::bytecode::compact_emit::{
     EmitError, FunctionError,
     assembly::{Assembled, Assembly, Label, Relative},
-    check_cancel, check_limit, function_error,
+    check_cancel, check_limit,
+    debug::Watches,
+    function_error,
     fusion::{CompareRhs, Fusions, Selected, TailKind},
     liveness::intervals,
-    metadata::{Constants, Links, Origins, signature},
+    metadata::{Links, ModuleTables, Origins, signature},
     slots::{EdgeCopy, Slot, Slots},
 };
 use kagari_base::{
@@ -28,9 +32,8 @@ use kagari_exec::{
     exec_types::ConcreteFunctionIdentity, operations::BinaryOp,
 };
 use kagari_mir::{
-    analysis::FunctionAnalysis,
     function::MirFunction,
-    ids::ModuleSlotId,
+    ids::{BlockId, ModuleSlotId},
     instruction::{
         AggregateFieldRef, CallTarget, Constant, Instruction as MirInstruction, MirValue,
         StructFieldInit, Terminator,
@@ -46,31 +49,28 @@ use kagari_types::{
 
 use std::collections::HashMap;
 
-pub(super) enum Optimization<'a> {
+pub(super) enum Optimization {
     None,
-    Reuse {
-        analysis: &'a FunctionAnalysis,
-        fuse: bool,
-    },
+    Reuse { fuse: bool },
 }
 
-pub(super) fn lower(
+pub(super) fn lower<'p>(
     function: &MirFunction,
     module: usize,
-    links: &Links<'_>,
+    links: &Links<'p>,
     origins: &Origins<'_>,
-    constants: &mut Constants,
-    optimization: Optimization<'_>,
+    tables: &mut ModuleTables<'p>,
+    optimization: Optimization,
     cancel: &CancellationToken,
 ) -> Result<CompactFunction, EmitError> {
     let span = function.debug.source_span;
     let unsupported = |what| function_error(function, span, FunctionError::Unsupported(what));
-    if function.effects.may_suspend {
-        return Err(unsupported("async function"));
-    }
     let count = links
         .capture_count(module, function)
-        .ok_or_else(|| unsupported("generated function without a supported closure creator"))?;
+        .ok_or_else(|| unsupported("function role outside named async and synchronous closures"))?;
+    let analysis = links.mir.modules()[module]
+        .analysis(function.id)
+        .expect("sealed function analysis");
     let mut signature = signature(function);
     if count > signature.params.len() {
         return Err(unsupported("closure capture arity"));
@@ -87,7 +87,7 @@ pub(super) fn lower(
     let mut fusions = Fusions::default();
     let ranges = match optimization {
         Optimization::None => None,
-        Optimization::Reuse { analysis, fuse } => {
+        Optimization::Reuse { fuse } => {
             if fuse {
                 fusions = Fusions::select(function, cancel)?;
             }
@@ -104,6 +104,7 @@ pub(super) fn lower(
         .function(function)
         .map_err(|e| function_error(function, span, e))?;
     let edges = plan_edges(function, &mut slots, cancel)?;
+    let mut watches = Watches::new(function, &slots, count, cancel)?;
     let mut asm = Assembly::new(function);
     closures::emit_captures(function, &slots, &mut asm, count, cancel)?;
     let labels: Vec<_> = function.blocks.iter().map(|_| asm.label()).collect();
@@ -111,7 +112,7 @@ pub(super) fn lower(
         function,
         module,
         links,
-        constants,
+        tables,
         slots: &slots,
         asm,
         max_out: Window::default(),
@@ -124,12 +125,22 @@ pub(super) fn lower(
         if fusions.skips(index) {
             continue;
         }
+        let points = analysis
+            .block(BlockId::new(index))
+            .expect("sealed block analysis");
         lower.asm.bind(labels[index]);
         if index == function.entry.index() {
+            let entry = points.instruction(0).unwrap_or_else(|| points.terminator());
+            watches.observe(lower.asm.position(), entry, cancel)?;
             lower.asm.op(Opcode::Poll, Operands::None, span)?;
         }
         for (i, instruction) in fusions.instructions(index, block) {
             check_cancel(cancel)?;
+            watches.observe(
+                lower.asm.position(),
+                points.instruction(i).expect("emitted MIR instruction"),
+                cancel,
+            )?;
             let span = block.instruction_spans.get(i).copied().unwrap_or(span);
             match instruction {
                 Selected::Mir(instruction) => lower.instruction(instruction, span)?,
@@ -147,6 +158,11 @@ pub(super) fn lower(
                 )?,
             }
         }
+        // A cut at an impossible Result projection replaces that point with a trap.
+        let tail = points
+            .instruction(block.instructions.len())
+            .unwrap_or_else(|| points.terminator());
+        watches.observe(lower.asm.position(), tail, cancel)?;
         lower.terminator(
             block.terminator.as_ref().expect("sealed terminator"),
             fusions.tail(index).map(|tail| &tail.kind),
@@ -166,6 +182,7 @@ pub(super) fn lower(
         words,
         origins,
         switches,
+        pcs,
     } = asm.finish(
         |span| {
             origin
@@ -181,13 +198,13 @@ pub(super) fn lower(
         scalars: slots.scalars,
         max_out_refs: max_out.refs as u16,
         max_out_scalars: max_out.scalars as u16,
-        is_async: false,
+        is_async: function.effects.may_suspend,
         words,
         switches,
         interface_calls,
         debug: FuncDebugInfo {
             origins,
-            locals: vec![],
+            locals: watches.finish(&pcs, cancel)?,
         },
     })
 }
@@ -250,7 +267,7 @@ struct Lowering<'a, 'p> {
     function: &'a MirFunction,
     module: usize,
     links: &'a Links<'p>,
-    constants: &'a mut Constants,
+    tables: &'a mut ModuleTables<'p>,
     slots: &'a Slots,
     asm: Assembly<'a>,
     max_out: Window,
@@ -286,9 +303,17 @@ impl Lowering<'_, '_> {
                 ref callee,
                 ref args,
             } => self.call(dst, callee, args, span),
-            MirInstruction::Await { .. } | MirInstruction::MakeFuture { .. } => {
-                Err(self.unsupported(span, "Await/MakeFuture"))
-            }
+            MirInstruction::Await {
+                dst,
+                value,
+                ref future,
+            } => self.await_future(dst, value, future, span),
+            MirInstruction::MakeFuture {
+                dst,
+                function,
+                ref arguments,
+                ref future,
+            } => self.make_future(dst, function, arguments, future, span),
             MirInstruction::MakeClosure {
                 dst,
                 function,
@@ -304,9 +329,16 @@ impl Lowering<'_, '_> {
                 self.static_access(dst, slot, false, span)
             }
             MirInstruction::StoreModule { slot, src } => self.static_access(src, slot, true, span),
-            MirInstruction::HostGetField { .. } | MirInstruction::HostSetField { .. } => {
-                Err(self.unsupported(span, "Host field access"))
-            }
+            MirInstruction::HostGetField {
+                dst,
+                receiver,
+                ref field,
+            } => self.host_field(false, receiver, dst, field, span),
+            MirInstruction::HostSetField {
+                receiver,
+                ref field,
+                value,
+            } => self.host_field(true, receiver, value, field, span),
             MirInstruction::MakeCell { dst, value } => {
                 self.cell(CellAccess::Make, dst, value, span)
             }
@@ -422,6 +454,7 @@ impl Lowering<'_, '_> {
             return Err(self.unsupported(span, "constant payload does not fit its exact type"));
         }
         let index = self
+            .tables
             .constants
             .insert(constant)
             .map_err(|e| function_error(self.function, span, e))?;

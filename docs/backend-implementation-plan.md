@@ -3,8 +3,9 @@
 **Status:** `RE00`, `MC01` and `MC02` are implemented. `MC03` implements the
 Host contraction and internal compact product through Slice 2; see its local
 evidence, unsupported cases and carried baseline failures below. `RE01`
-implements the internal synchronous kernel; its local evidence and limits are
-recorded below. `RE02` and later phases are not activated.
+implements the internal synchronous kernel. `RE02` implements private Compact
+async execution and scalar Host field access; see its local evidence and cutover
+limits below. `RE03` and later phases are not activated.
 Prerequisite milestones complete on branch `design/hir-native-model`:
 `FA01`–`FA06` (`f66cff432`), `SY01`–`SY04` (`089370cb8`), `SE01`–`SE04`
 (`2faa82413`), and subsequent sema hardening up to **`d8962fdd1`**.
@@ -2004,63 +2005,127 @@ implemented here.
 
 ---
 
-## 7. Phase `RE02` — Async `kernel/task/` & Host `kernel/host/`
+## 7. Phase `RE02` — Compact Async/Host Pipeline, `kernel/task/` & `kernel/host/`
 
 ### Entry Gate (Pre-RE02 Remediation)
-Before starting `RE02` implementation, complete the single pre-`RE02` remediation gate in [pre-re02-remediation-plan.md](pre-re02-remediation-plan.md) (Checkpoints 1–5 are internal implementation checkpoints, not separate approval gates). Do not begin `kernel/task/` or `kernel/host/` until its exit criteria and local acceptance checks pass.
+The pre-`RE02` remediation gate in [pre-re02-remediation-plan.md](pre-re02-remediation-plan.md) is complete (with shared owner/definition write-side codec bounds explicitly deferred to `RE04`). `RE02` executes as one continuous phase across the three internal checkpoints below, without intermediate approval stops.
 
-### Objective
-Complete the async execution (`kernel/task/`) and external host object
-(`kernel/host/`) subsystems on the new kernel and prove all async parking,
-bounded driving, cancellation, 3-generation reload GC, and host-borrow
-invariants.
+### Objective & Scope Split (`RE02` vs. `RE03`)
+Wire real Kagari source through compact emission, verification, and kernel linking for named async functions and single-level host fields, and complete the private `kernel/task/` and `kernel/host/` subsystems—proving unified suspension/resume, bounded scheduling, cancellation, watch separation, host authority/scoped borrow soundness, and 3-generation `CodeLease` reload GC.
 
+- **In `RE02` (private kernel admission, zero public SDK cutover):**
+  - Source → compact emit → wire encode/decode → source-free verify → `kernel/code` link → kernel execute for **named `async fn`** (`MakeFuture`, `Await`, dual-bank parameter capture, plus `Cell` locals created by a sync closure inside a named `async fn`) and **narrow `HostGetField` / `HostSetField`** bindings.
+  - Private checked task/completion admission inside `kernel/task/` (including a controllable pending `Future` entrypoint for true `Await` testing, without `RE03` Native adapters) covering shared waits, wait-vs-complete/cancel races, and pre-resume + pre-`Completed` arbitration.
+- **Explicitly deferred to `RE03` (before public runtime cutover):**
+  - Public `scope.spawn` API change (replacing factory-based `scope.spawn(factory)` with evaluated `Future` admission), public `Task.await`, `core.kbc`/`standard.kbc` refresh, and Tier-2 Native return cancellation checkpoint.
+  - Any async surface not explicitly opened here (`async {}` blocks, async closures, public `Task` combinators) must be completed in `RE03` before public cutover. Remove the remaining synchronous-only Compact instruction restrictions for otherwise supported operations before exposing async execution through the public facade; named `async fn` witnesses do not establish general async parity.
 - **Design reference:**
   [Runtime §3 `host/` & `task/`](runtime-execution-architecture-design.md#native-shared-nativeentry--hosttypemeta-actor-local-hoststore-and-ergonomic-nativectx),
   [Runtime §6 `host struct`](runtime-execution-architecture-design.md#62-symmetrical-native-object-models-native-struct-vs-host-struct),
   [Runtime §7 Async & Scheduling](runtime-execution-architecture-design.md#7-async-execution-and-host-scheduling-design-task),
   [Runtime §8.3 Verification Gates](runtime-execution-architecture-design.md#83-falsifiable-engineering-verification-gates).
 
-### Owned Files & Key Changes
-1. **`kernel/task/`:**
-   - Inline-tail Dual-Bank GC `FutureObj` (`[saved_refs][saved_scalars]`, zero
-     `Box<[u64]>`, zero Rust `Drop`, traced over `0..total_refs` via
-     `self.func`).
-   - Lazy `Option<Box<TaskRuntime>>` on `Runtime` (8B cost for sync actors).
-   - 4-step overlapping-window-safe parking protocol using verifier-derived
-     `PreparedFunc::park_liveness` (over `0..total_refs`): (1) protect
-     awaitable → (2) live-value snapshot (live-wins / non-overlapping resume
-     write-back invariant) → (3) validate parkability on live-value graph → (4)
-     commit `Waiting`/`Runnable` and release `VmScratch` to TLS pool.
-   - `drive_bounded(budget)` decrementing on every taken back-edge (incl.
-     `ForLoop*`), `TailCallSelf`, script call, and task switch, plus the 3
-     mandatory per-task cancellation checkpoints (Tier-2 Native return, before
-     resuming continuation, before publishing `Completed`).
-   - `scope.spawn(Future)` following left-to-right arg evaluation before spawn.
-2. **`kernel/host/`:**
-   - Dense `HostStore` slab (`HostSlot { generation, borrow_state, type_id, flags, payload: HostPayload::{Empty, Owned, Scoped} }`,
-     empty until first `insert_host` / `scope_host`), 16B `HostHandleObj` with
-     `readonly_flag` preserving alias-mutable readonly-view semantics,
-     `rt.scope_host(&mut data, |rt, handle| ...)` RAII generational scoped
-     borrows (~40 lines, clearing pointer + bumping `generation` on exit/trap),
-     and `HostGetField`/`HostSetField` (`.field` / `.field_mut`).
+### Owned Files & Three Internal Checkpoints
+1. **Checkpoint 1 — Executable Input (`compact_emit`, `kagari-bytecode`, `kernel/code`):**
+   - Enable compact emission, wire codec, verification, and `kernel/code` linking for named `async fn` (`is_async`, `MakeFuture`, `Await`, dual-bank parameters) and narrow single-level `HostGetField`/`HostSetField` bindings—without switching public CLI/SDK entrypoints.
+   - **Verifier clean-window proof for yieldable back-edges:** update `crates/kagari-bytecode/src/compact/verify/structure.rs` so `JumpBack`, `JumpBackLong`, `ForLoopI32`, and `ForLoopI64` require a clean outgoing window (`Window::Clean`), matching `Await` and static accesses (preventing staged arguments from being lost on back-edge yields).
+   - **Per-savepoint liveness & watch separation (`verify/liveness.rs`):** derive or provide exact liveness masks for **every** savepoint class (not top-frame `Await` alone), and keep **program-live refs** separate from **watch-only refs** across both top and caller frames:
+     - `Await`: live-after-`Await` refs, excluding the old value of the overwritten `Await` result destination.
+     - Suspended callers (`Call*`): live-after-call refs, excluding the old value of the overwritten call-return destination and excluding staged args already transferred to the callee (owned by the callee frame).
+     - Back-edge yield (`JumpBack*` / `ForLoop*`): live refs at the jump target (`start_pc + offset`).
+     - Call / tail-call entry yield: live refs at `callee.entry_pc` (its admitted parameters/captures).
+     - Debug watches must never cause a legal suspension to fail parkability due to a dead-for-execution scoped host handle; watch-only unparkable values are omitted from the parked snapshot and reported as unavailable to the debugger, while normal watched values remain readable.
+2. **Checkpoint 2 — Unified Suspension, Bounded Scheduling & Cancellation (`kernel/task/`, `kernel/vm`):**
+   - Lazy `Option<Box<TaskRuntime>>` on the actor runtime (8 B cost for sync actors).
+   - **Task GC rooting & lifecycle ownership:** `TaskRuntime` (actor-owned runnable/waiting/terminal task state) supplies all active execution roots (queued/waiting tasks, parked frames, captures, awaited operands) **and** surviving terminal cached-result roots to **every** `GcHeap::collect` / `poll_heap` entrypoint (not only scheduler or `Execution::poll`—including direct `poll_heap` paths such as `ArrayRepeat` and `StringPartsJoin`; the `FutureObj` weak-keyed side table owns `Arc<CodeLease>` leases only, never execution roots). On completion, transfer the result to the terminal owner *before* notifying waiters and release only execution roots (frames/captures/awaited operand), so any surviving task alias can re-read the exact same cached result after a forced GC (shared wait contract); release terminal roots when the task/handle dies, and ensure late completion signals after cancellation/teardown never resurrect a finished task.
+   - **Single unified per-frame logical-local spill/restore protocol** (never two separate spill mechanisms) covering both `Await` and `drive_bounded(budget)` yields:
+     - **Consumed/clean outgoing-window yield timing:** every suspension point guarantees no unconsumed staged arguments remain in any frame's outgoing window so only live logical locals (`0..total_refs`, `0..total_scalars`) are spilled. **Each frame—whether top or parent—selects its liveness mask and result slot from its own pending operation** (e.g., in `A` awaiting `B` where `B` suspends, parent `A` is suspended at `Await`, not `Call*`):
+       - `Await` (top or parent frame): outgoing window is verified clean; apply that `Await` site's live mask (plus watch-only filtering); on resume write `A`'s result once and advance to the next instruction (never re-running `Await` or skipping).
+       - `Call*` (suspended parent frame): apply that call site's live mask (plus watch-only filtering).
+       - `JumpBack` / `JumpBackLong` / `ForLoop*`: outgoing window is verified clean by Checkpoint 1; advance `frame.pc = start_pc + offset` **before** yielding (so `ForLoop*`, whose index update has already committed, never double-increments and `JumpBack*` never double-charges on resume), using target-PC liveness.
+       - `Call*` / `TailCallSelf` entry yield: keep cancellation polling before call admission; trigger budget yield at `callee.entry_pc` **after** `CallHandoff::enter` or scalar tail-arg copy has consumed the caller's outgoing window (leaving stale scalar bits in the consumed scalar outgoing area is fine—do not add extra physical zeroing for yielding), using `callee.entry_pc` liveness for the top frame and each parent frame's own pending-operation mask.
+     - **Explicit `CodeLease` binding & drop-free GC ownership:** before spilling, bind every `frame.image == 0` frame to the current `Arc<CodeLease>` (since `0` means "current image" and would silently rebind after reload). Keep parked `FutureObj` payload drop-free in `GcHeap`, storing its `Arc<CodeLease>` references in a weak-keyed side table pruned before GC sweep (same contract as `CallableTable`) so dropped/uncompleted `Future`s release old `CodeLease`s on GC.
+     - **Upfront chain-wide resume reservation:** before restoring frames onto a freshly loaned `Scratch`, reserve capacity for the **maximum `bank_ends` across every frame in the restored chain** (not merely the top frame) so `CallHandoff::restore` never lacks caller outgoing capacity after a TLS `Scratch` swap; handle resume `StackOverflow`/`AllocationFailure` cleanly without corrupting task state.
+     - **Static initialization boundary:** active static initializer chains (`Cell::Initializing`) are **non-yielding** (still cancellable) in `RE02` so another task accessing the same static cannot trigger a false `StaticCycle`.
+   - `drive_bounded(budget)` decrementing on every taken back-edge (incl. `ForLoop*`), `TailCallSelf`, script call, and task switch, plus private checked admission for shared waits, wait-commit vs. completion/cancellation races, and pre-resume + pre-`Completed` cancellation arbitration.
+3. **Checkpoint 3 — Host Authority, Field Binding, Scoped Borrow Soundness & 3-Generation `CodeLease` Reload (`kernel/host/`, `kernel/code`, Miri):**
+   - **Host field binding admission:** `kernel/code` / `kernel/host` binds installed single-level host field getters/setters against the exact verified `HostType` schema (declaration, field name/type, mutability) at link/admission time—rejecting missing or mismatched bindings before execution—and preserves **pre-commit cancellation** before setter side effects (alias-mutable readonly views preserved).
+   - Dense `HostStore` slab (empty until first `insert_host` / `scope_host`, retiring exhausted `u32` slot generations without wrapping) + `HostHandleObj` enforcing full host authority: registry identity, object identity, schema, readonly permission, and actor authority on external tokens (never reducing checks to raw `(slot, generation)` alone).
+   - **Sound `scope_host` borrow boundary:** pass a non-swappable scoped execution handle (never an unrestricted `&mut Vm`/`&mut Runtime` that safe Rust could `mem::swap` to leak a dangling pointer) whose lifetime prevents the capability from escaping the scope, and forbid slot revocation or reuse while borrowed; unconditionally clear the pointer and bump `generation` on both normal exit and trap/panic unwind.
+   - **Two distinct storage vs. computation-retention contracts (per [host-interop.md](spec/host-interop.md)):**
+     1. **Ordinary script storage** (`static`, struct fields, array elements): reject **any direct Host root** (owned or scoped, including nested inside tuples) **at write time**, never after scope exit.
+     2. **Computation retention** (closures, cold `Future`s, capture `Cell`s, parked frames): permit persistent same-registry Host roots, while rejecting active scoped loans and operation guards (including inside tuples or behind mutable aliases).
 
 ### Local Acceptance (`RE02`)
-- Mandatory falsifiable tests from Runtime §8.3:
-  1. **2-GC 3-generation `spawn_func` reload test** (`v1` spawns `FutureObj` →
-     reload `v2` reusing `v1` fn → reload `v3` replacing it → GC #1 & GC #2 →
-     verify zero UAF on `spawn_func` and `RawTrace`, and `retained_images`
-     reclaimed once `FutureObj` dies).
-  2. **Overlapping-window nested `await` test** (caller & callee share physical
-     `refs` window slots; verify live-wins snapshot + non-overlapping resume
-     write-back preserves live refs and clears dead refs).
-  3. **`drive_bounded(budget)` fairness & 3-checkpoint cancellation tests**
-     (tight `ForLoop`, `TailCallSelf`, async suspension, cancel before resume /
-     before `Completed`).
-  4. **`HostHandleObj` generation/stale-handle, `rt.scope_host` escaped-handle
-     invalidation (normal exit & trap unwind), scoped borrow conflict, and
-     alias-mutable readonly-view tests.**
-- Required quality gates.
+- Mandatory falsifiable tests:
+  1. **Three distinct constructible source/kernel witnesses:**
+     - **Named `async fn` + `Cell`:** dual-bank (ref + scalar) parameters preserved through a cold `FutureObj`, plus a `Cell` local created by a sync closure inside the named `async fn` surviving across `await`; narrow `HostGetField`/`HostSetField` compiled from real source → encode/decode → source-free verify & link → execute; negative verifier tests rejecting non-clean outgoing windows at `JumpBack*` / `ForLoop*`.
+     - **True async `Await` chain:** `async A → await async B → await pending Future` (pending `Future` supplied by private checked kernel admission, zero `RE03` Native dependency), confirming parent `A`'s `Await` result is written once and resumes at the next instruction, proving a dead caller ref is reclaimed by GC while the callee's live arg survives, and proving shared-wait cached results survive forced GC across surviving task aliases. For Watch: test normal watched values end-to-end along real source → Compact (`DebugLocal` intervals emitted) → suspend, and verify watch-only unparkable scoped host values report unavailable while program-live scoped host values reject parking (testing at the save boundary directly if private admission forbids scoped handles from entering cold `Future`s—never weaken admission to construct the test).
+     - **Sync-subchain budget yield & fairness:** `async A → sync B → sync C` yielding mid-stack via `drive_bounded(budget)` on `ForLoop*` (verifying no double-increment), `JumpBack`, `Call*`, and `TailCallSelf`, resuming on a freshly loaned TLS `Scratch` (covering chain-wide `max(bank_ends)` reservation and resume `StackOverflow`/`AllocationFailure`); **two-runnable-task fairness test** (tight-loop task repeatedly exhausting budget while sibling task advances); non-yielding cancellable static initialization; wait-commit vs. completion/cancellation races; pre-resume & pre-`Completed` cancellation arbitration; dropped external task handle completing/cleaning up per scope semantics without late-completion resurrection.
+  2. **3-generation `CodeLease` reload GC test** (anchored to `CodeLease`, without reviving `retained_images` or cross-epoch `PreparedFunc` reuse): `v1` creates/parks a `FutureObj` and admitted frame → reload `v2` → reload `v3` → verify old `Future` and admitted frames keep executing their bound `CodeLease` while resumed ordinary inner calls select current `v3` dispatch → drop/complete (and separately GC an uncompleted `Future`) → verify old `CodeLease` is reclaimed while detached error/spawn origin metadata remains readable.
+  3. **Host binding, authority & scoped borrow soundness tests:** missing/mismatched host field binding rejection before execution; setter pre-commit cancellation; store-time rejection of **any** direct Host root (owned or scoped, including tuple-wrapped) into `static`/struct/array; computation retention accepting persistent same-registry Host root while rejecting active scoped loans (incl. tuple/mutable-alias); same-slot generation bump invalidating surviving handles on normal exit and trap/panic unwind; non-wrapping generation exhaustion retirement; cross-actor / foreign-registry / schema / readonly permission checks; scoped borrow conflict; alias-mutable readonly view; and a `compile_fail` witness proving the `scope_host` capability cannot escape or swap the actor.
+  4. **Directed Miri** on `kernel/host` and `kernel/task` (plus `kernel/heap` and `kernel/vm::scratch`), synchronous-path parity check, and required local quality gates (`check_structure.py`, `cargo fmt --check`, workspace Clippy, `git diff --check`).
+
+### RE02 implementation and local evidence
+
+- **Executable input:** `compact_emit` lowers named async factories and their
+  separate resume bodies, with typed dual-bank captures, `MakeFuture`, `Await`,
+  sync closure Cells, and `DebugLocal` intervals. After wire decoding, the
+  source-free verifier derives before/continuation liveness, separates program
+  and Watch roots, and enforces clean outgoing windows at back-edges. Static
+  accesses in resume bodies retain exact slot, mutability and clean-window
+  checks; initializer bodies remain synchronous. Host field descriptors carry
+  exact owner/field/operand facts. Update evidence derives the Host effect
+  independently as `Unknown(NativeReentry)`. No wire version or embedded image
+  was changed.
+- **Execution:** `kernel/vm` uses one parking path for pending `Await` and
+  bounded dispatch. It saves each frame at its own continuation, registers a
+  heap-visible aggregate root, and reserves the recovered chain before restoring
+  locals. Rooted terminal results follow surviving handles, not the queue.
+  The private pending endpoint admits scalar/Unit completions; task results can
+  also carry managed roots. Waiting scopes retire abandoned endpoints, and
+  closing one scope does not cancel another. Static initialization can run past
+  the transfer budget without yielding, but still polls cancellation. Across
+  three generations, cold Futures and parked frames execute their selected
+  `CodeLease`; ordinary inner calls select current code. Collection can reclaim
+  the old lease while detached diagnostic metadata remains readable.
+- **Host boundary:** `kernel/code` links exact installed scalar field adapters
+  before execution. The private adapter cannot reenter; reference field
+  operands fail linking rather than falling back. `kernel/host` keeps payloads
+  actor-local, validates the complete proxy authority, and revokes scoped loans
+  on return, trap and unwind. Setter cancellation is checked before commit.
+  Ordinary storage rejects Host roots; computation retention permits owned
+  roots and rejects scoped loans and active guards. Watch-only values that
+  cannot be retained report unavailable rather than blocking a legal park.
+  Tuple lowering and general Native adapters are not part of this checkpoint.
+
+**Local validation (Windows x64):**
+
+- `cargo test -p kagari-runtime -p kagari-bytecode -p kagari-compiler --lib
+  --no-fail-fast -- kernel:: compact:: compact_emit`: **104 Runtime, 63
+  Bytecode, 37 Compiler** passed. The runtime selection includes the RE01
+  synchronous behavior regressions and RE02 source-to-wire execution: nested
+  waits, forced GC and Watch, bounded fairness, non-yielding static initialization,
+  resume stack exhaustion, scope isolation after dropping a handle, late
+  completion retirement, Host binding/authority, and three-generation reload.
+- **28 directed strict-provenance Miri tests** passed across `kernel::heap::tests`,
+  `kernel::host::tests`, `kernel::task::tests`, and `kernel::vm::scratch::tests`.
+  The broader source-backed Host integration under Miri timed out at 180 seconds
+  with isolation disabled. Both cases in the [scoped Host compile-fail fixture](../crates/kagari-runtime/src/kernel/host/tests/scope_compile_fail.rs)
+  failed with lifetime errors in a separate harness using the real scoped API;
+  this fixture is not a normal Cargo test target.
+- Structure check, `cargo fmt --all -- --check`, workspace Clippy with
+  `-D warnings`, `git diff --check`, and `kg fmt --check` for the seven new
+  source fixtures passed. `cargo check -p kagari-runtime --no-default-features
+  --features web --target wasm32-unknown-unknown` passed (build only).
+  `cargo run -p kagari --example generate_standard_image --features stdlib
+  -- --check` passed without regenerating images.
+
+**Limits:** No full-workspace test or platform matrix ran locally. The sync
+regressions establish behavioral coverage, not measured performance parity;
+no paired throughput result is claimed for RE02. The public SDK, CLI, and
+legacy runtime routes are unchanged; RE03 owns the cutover and missing public
+async and Native surfaces.
 
 ---
 
@@ -2186,7 +2251,11 @@ architecture/spec docs.
      `VTableSpec`, `StaticDescriptor`, `NativeSignature`,
      `NativeCallableApplication`, `HostTypeDescriptor`, `RetainedDemandSet`,
      `NumericOp`, `AbiVersion`), deleting duplicate wire codecs, shadow
-     declaration/update verifiers. Typed Path Mutation retired in `MC03`
+     declaration/update verifiers. As part of wire codec consolidation, enforce
+     equivalent write-side nested/size bounds on the remaining shared owner
+     record codecs and `PortableDefinitionTable`, then delete the encode-time
+     readback in `kagari-bytecode/src/compact/wire/io.rs` (`Output::owner` and
+     `Output::definitions`). Typed Path Mutation retired in `MC03`
      Slice 0A; retain the direct Host field contract.
 3. **Test suite hygiene (`AGENTS.md` Test Consolidation):**
    - Preserve 100% of `.kgr` behavioral, semantic, GC, borrow, cancellation,

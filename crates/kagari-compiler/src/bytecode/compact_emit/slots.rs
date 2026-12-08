@@ -125,7 +125,12 @@ impl Slots {
     }
 
     pub(super) fn local(&self, local: LocalId) -> Slot {
-        self.locals[local.index()].expect("sealed local operand")
+        self.local_if_materialized(local)
+            .expect("sealed local operand")
+    }
+
+    pub(super) fn local_if_materialized(&self, local: LocalId) -> Option<Slot> {
+        self.locals[local.index()]
     }
 
     pub(super) fn value(&self, value: MirValue) -> Slot {

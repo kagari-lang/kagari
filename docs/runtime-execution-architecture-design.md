@@ -14,6 +14,11 @@ The active image still inherits literal leases: an escaped string does not pin
 its old code lease, and `LoadString` stays non-allocating. These ownership rules
 supersede older whole-image retention sketches below; see the
 [pre-RE02 gate](pre-re02-remediation-plan.md#checkpoint-4-code-leases-addressing-separation-and-coherent-reload-linking-kernelcode).
+Likewise, older sketches below referencing `retained_images`, `spawn_func`,
+`RawTrace`, unrestricted `&mut Runtime` `scope_host` callbacks, or immediate
+public `scope.spawn(Future)` cutover are historical design drafts superseded by
+the authoritative `RE02` contract in
+[backend-implementation-plan.md](backend-implementation-plan.md#entry-gate-pre-re02-remediation).
 
 ## 1. Problem Statement and Root-Cause Diagnosis
 

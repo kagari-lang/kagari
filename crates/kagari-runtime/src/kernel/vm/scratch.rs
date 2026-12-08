@@ -30,12 +30,22 @@ impl Scratch {
         .is_ok_and(|bytes| bytes <= REUSE_BYTES)
     }
 
-    pub(super) fn fits_entry(&self, bytes: usize, [refs, scalars]: [usize; 2]) -> bool {
+    pub(super) fn fits_entry(&self, bytes: usize, banks: [usize; 2]) -> bool {
+        self.fits_chain(bytes, banks, 1, 0)
+    }
+
+    fn fits_chain(
+        &self,
+        bytes: usize,
+        [refs, scalars]: [usize; 2],
+        frames: usize,
+        images: usize,
+    ) -> bool {
         stack_bytes(
             self.refs.capacity().max(refs),
             self.scalars.capacity().max(scalars),
-            self.frames.capacity().max(1),
-            self.images.capacity(),
+            self.frames.capacity().max(frames),
+            self.images.capacity().max(images),
         )
         .is_ok_and(|committed| committed <= bytes)
     }
@@ -68,7 +78,23 @@ impl Scratch {
             .len()
             .checked_add(usize::from(retain_image))
             .ok_or(Fault::StackOverflow)?;
-        if frames > limits.frames || refs > u32::MAX as usize || scalars > u32::MAX as usize {
+        self.reserve_chain([refs, scalars], frames, images, limits)
+    }
+
+    /// Reserve absolute physical bank ends and total frame/lease counts. Only
+    /// spare capacity may change on failure; callers commit lengths afterward.
+    pub(super) fn reserve_chain(
+        &mut self,
+        [refs, scalars]: [usize; 2],
+        frames: usize,
+        images: usize,
+        limits: Limits,
+    ) -> Result<(), Fault> {
+        if frames > limits.frames
+            || refs > u32::MAX as usize
+            || scalars > u32::MAX as usize
+            || images > u32::MAX as usize
+        {
             return Err(Fault::StackOverflow);
         }
         // Check all minimum requirements before any allocation. Reserved spare
@@ -146,11 +172,20 @@ pub(super) struct Loan(Scratch);
 
 impl Loan {
     pub(super) fn take(bytes: usize, banks: [usize; 2]) -> Self {
+        Self::take_chain(bytes, banks, 1, 0)
+    }
+
+    pub(super) fn take_chain(
+        bytes: usize,
+        banks: [usize; 2],
+        frames: usize,
+        images: usize,
+    ) -> Self {
         let scratch = POOL.with(|pool| {
             let mut entries = pool.take();
             let result = entries
                 .iter()
-                .rposition(|entry| entry.fits_entry(bytes, banks))
+                .rposition(|entry| entry.fits_chain(bytes, banks, frames, images))
                 .map(|index| entries.swap_remove(index));
             pool.set(entries);
             result
@@ -194,7 +229,7 @@ mod tests {
         vm::{Fault, Limits, Value, Vm},
     };
 
-    use super::{Loan, MAX_POOL_ENTRIES, POOL, REUSE_BYTES, Scratch};
+    use super::{Loan, MAX_POOL_ENTRIES, POOL, REUSE_BYTES, Scratch, stack_bytes};
 
     #[test]
     fn thread_cache_bounds_count_and_committed_capacity() {
@@ -259,5 +294,41 @@ mod tests {
         ));
         assert!(scratch.frames.is_empty());
         assert!(scratch.scalars.is_empty());
+    }
+
+    #[test]
+    fn chain_loan_accounts_for_all_banks_and_retained_frame_images() {
+        POOL.with(|pool| drop(pool.take()));
+        let mut cached = Loan::take(usize::MAX, [0, 0]);
+        cached
+            .scratch()
+            .reserve(8, 1, false, Limits::default())
+            .unwrap();
+        drop(cached);
+
+        // The pooled entry still fits a single admission at this limit, but
+        // keeping its spare ref capacity leaves no headroom for the chain.
+        let banks = [3, 7];
+        let limits = Limits {
+            frames: 3,
+            bytes: stack_bytes(3, 7, 3, 2).unwrap(),
+        };
+        let mut loan = Loan::take_chain(limits.bytes, banks, 3, 2);
+        let scratch = loan.scratch();
+        assert_eq!(scratch.refs.capacity(), 0);
+        assert!(matches!(
+            scratch.reserve_chain(banks, 4, 2, limits),
+            Err(Fault::StackOverflow)
+        ));
+        scratch.fail_frame_growth = true;
+        assert!(matches!(
+            scratch.reserve_chain(banks, 3, 2, limits),
+            Err(Fault::AllocationFailure)
+        ));
+        assert!(scratch.frames.is_empty() && scratch.images.is_empty());
+        assert!(scratch.refs.is_empty() && scratch.scalars.is_empty());
+        scratch.reserve_chain(banks, 3, 2, limits).unwrap();
+        assert!(scratch.refs.capacity() >= banks[0] && scratch.scalars.capacity() >= banks[1]);
+        assert!(scratch.frames.capacity() >= 3 && scratch.images.capacity() >= 2);
     }
 }

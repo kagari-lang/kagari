@@ -389,10 +389,7 @@ pub(super) fn verify_module(
         )?;
         for local in function.refs.iter().chain(&function.scalars) {
             check(cancel)?;
-            require(
-                !function.is_async || matches!(local, SlotType::Value(_)),
-                "cell slots unsupported in async bodies",
-            )?;
+
             graph.references(local.semantic_type(), index, cancel)?;
         }
         applications::validate_slots(&validator, &facts_for_function, cancel)

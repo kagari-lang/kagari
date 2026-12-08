@@ -83,6 +83,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         statics: &mut StaticCells::default(),
         limits: Limits::default(),
         cancel: &cancel,
+        host: None,
         before_instruction: Some(&mut observe),
     })
     .run(entry, &[]) else {
@@ -280,6 +281,7 @@ fn observe_fault(
         statics: &mut vm.statics,
         limits: vm.limits,
         cancel: &cancel,
+        host: None,
         before_instruction: Some(&mut observe),
     };
     execution

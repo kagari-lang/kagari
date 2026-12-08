@@ -6,7 +6,9 @@
 //! address or a non-null slot is not evidence of liveness or heap ownership.
 
 use core::{error::Error, fmt};
-use std::sync::Arc;
+use std::{alloc::Layout, sync::Arc};
+
+use crate::kernel::host::HostHandle;
 
 #[cfg(test)]
 use std::mem;
@@ -14,13 +16,15 @@ use std::mem;
 use self::{
     callables::{Callable, CallableTable, NAMED_CALLABLE_TAG, read_named},
     error_origins::{ErrorOrigins, ErrorTrace},
+    futures::FutureTable,
     page::{Classes, PagePool, SLOT_SIZES},
     roots::{Root, RootSlab},
-    storage::{Block, GcPtr, ObjectLayout, StringBuilder},
+    storage::{Block, GcPtr, HOST_PROXY_LAYOUT, ObjectLayout, StringBuilder},
 };
 
 pub(super) mod callables;
 pub(super) mod error_origins;
+mod futures;
 pub(super) mod page;
 pub(super) mod repeat;
 pub(super) mod roots;
@@ -75,6 +79,7 @@ impl Error for GcError {}
 pub(super) struct GcHeap {
     callables: CallableTable,
     error_origins: ErrorOrigins,
+    futures: FutureTable,
     classes: Classes,
     individual: Vec<Block>,
     pool: Option<PagePool>,
@@ -95,6 +100,7 @@ impl Default for GcHeap {
         Self {
             callables: CallableTable::default(),
             error_origins: ErrorOrigins::default(),
+            futures: FutureTable::default(),
             classes: Classes::default(),
             individual: Vec::new(),
             pool: None,
@@ -130,6 +136,26 @@ impl GcHeap {
         unsafe { self.allocate(tag, &[], scalars) }
     }
 
+    /// Allocate an unrooted proxy for a capability, not its Rust payload.
+    /// Allocation never runs GC. The proxy does not pin a HostStore entry.
+    pub(super) fn alloc_host_handle(&mut self, handle: HostHandle) -> Result<GcSlot, GcError> {
+        let (ptr, large) = self.reserve_object_storage(HOST_PROXY_LAYOUT)?;
+        // SAFETY: this fresh unpublished slot has the exact Host proxy layout.
+        unsafe { ptr.initialize_host_handle(handle, large) };
+        Ok(GcSlot(Some(ptr)))
+    }
+
+    /// Read the capability only from a managed Host proxy. This does not
+    /// validate its authority, generation, or permission against the HostStore.
+    ///
+    /// # Safety
+    /// `slot` must be null, a live object of this heap, or a leased immutable
+    /// literal. Null and all other object kinds return `None`.
+    pub(super) unsafe fn host_handle(&self, slot: GcSlot) -> Option<HostHandle> {
+        // SAFETY: the caller keeps the non-null object live and readable.
+        unsafe { slot.0?.host_handle() }
+    }
+
     /// Allocate an unrooted object with typed reference and scalar tails.
     /// Allocation does not run GC. To use the result after a safepoint, keep it
     /// reachable through a supplied root, a scope, or a live object edge.
@@ -146,6 +172,17 @@ impl GcHeap {
     ) -> Result<GcSlot, GcError> {
         // SAFETY: the caller validates the traced edges.
         unsafe { self.allocate(tag, refs, scalars) }
+    }
+
+    /// Copy the parked reference bank into one traced aggregate. Its length is
+    /// independent of a single frame's slot indices. Allocation never runs GC.
+    ///
+    /// # Safety
+    /// The edges must satisfy `alloc`'s liveness and ownership contract. The
+    /// caller must keep the aggregate reachable at later safepoints.
+    pub(super) unsafe fn alloc_parked_refs(&mut self, refs: &[GcSlot]) -> Result<GcSlot, GcError> {
+        // SAFETY: the caller validates the parked bank's traced edges.
+        unsafe { self.alloc(0, refs, &[]) }
     }
 
     /// Allocate an immutable interface box with one traced receiver edge. The
@@ -261,12 +298,32 @@ impl GcHeap {
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
         let layout = ObjectLayout::new(refs.len(), scalars.len())?;
+        // SAFETY: this layout was built for the supplied, caller-validated tails.
+        unsafe { self.allocate_tails(layout, tag, refs, scalars) }
+    }
+
+    // The layout must match the supplied tails, with valid traced edges.
+    unsafe fn allocate_tails(
+        &mut self,
+        layout: ObjectLayout,
+        tag: u16,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<GcSlot, GcError> {
+        let (ptr, large) = self.reserve_object_storage(layout.complete())?;
+        // SAFETY: the new slot/block is exclusive, aligned, and fits this layout.
+        unsafe { ptr.initialize(layout, tag, refs, scalars, large) };
+        Ok(GcSlot(Some(ptr)))
+    }
+
+    // Callers must initialize the returned object before it can be observed.
+    fn reserve_object_storage(&mut self, layout: Layout) -> Result<(GcPtr, bool), GcError> {
         #[cfg(test)]
         if mem::take(&mut self.fail_object_allocation) {
             return Err(GcError::AllocationFailure);
         }
-        let class = Classes::class_for(layout.complete());
-        let bytes = class.map_or(layout.complete().size(), |index| SLOT_SIZES[index]);
+        let class = Classes::class_for(layout);
+        let bytes = class.map_or(layout.size(), |index| SLOT_SIZES[index]);
         let live_bytes = self
             .live_bytes
             .checked_add(bytes)
@@ -277,15 +334,13 @@ impl GcHeap {
             self.individual
                 .try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
-            let block = Block::new(layout.complete())?;
+            let block = Block::new(layout)?;
             let ptr = block.object_ptr();
             self.individual.push(block);
             (ptr, true)
         };
-        // SAFETY: the new slot/block is exclusive, aligned, and fits this layout.
-        unsafe { ptr.initialize(layout, tag, refs, scalars, large) };
         self.live_bytes = live_bytes;
-        Ok(GcSlot(Some(ptr)))
+        Ok((ptr, large))
     }
 
     /// Publish a complete, flat UTF-8 allocation as a collectible leaf.
@@ -327,15 +382,22 @@ impl GcHeap {
         Ok(unsafe { ptr.tag() })
     }
 
+    /// Borrow the traced edges of any managed object for this shared heap
+    /// borrow. Leaves (including strings and Host proxies) return an empty
+    /// slice. A copied edge isn't itself a root.
+    ///
     /// # Safety
-    /// A non-null `slot` must refer to its original, currently live object in
-    /// this heap. Null returns an error. A copied edge isn't itself a root.
+    /// `slot` must be null, an original live object in this heap, or a leased
+    /// immutable literal kept alive through the borrow. Null returns an error.
     pub(super) unsafe fn refs(&self, slot: GcSlot) -> Result<&[GcSlot], GcError> {
         let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
         // SAFETY: the caller established liveness, and the borrow excludes mutation/GC.
         Ok(unsafe { ptr.refs() })
     }
 
+    /// Borrow the inline scalar tail (including cold Future captures) for
+    /// this shared heap borrow.
+    ///
     /// # Safety
     /// A non-null `slot` must refer to its original, currently live object in
     /// this heap. Null returns an error.
@@ -363,7 +425,7 @@ impl GcHeap {
 
     /// # Safety
     /// `parent` must refer to an original live object owned by this heap or to
-    /// a leased immutable literal (which returns an error).
+    /// a leased immutable literal. Immutable objects return an error.
     pub(super) unsafe fn set_scalar(
         &mut self,
         parent: GcSlot,
@@ -479,6 +541,7 @@ impl GcHeap {
         unsafe {
             cycle.heap.callables.prune_marked();
             cycle.heap.error_origins.prune_marked();
+            cycle.heap.futures.prune_marked();
         }
         cycle.heap.sweep();
         cycle.finished = true;

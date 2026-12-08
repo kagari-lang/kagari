@@ -7,7 +7,10 @@ use std::{
     slice,
 };
 
-use crate::kernel::heap::page::{PAGE_BYTES, PageHeader};
+use crate::kernel::{
+    heap::page::{PAGE_BYTES, PageHeader},
+    host::HostHandle,
+};
 
 use super::{GcError, GcSlot, repeat::RepeatValue};
 
@@ -65,8 +68,10 @@ enum ObjKind {
     Scalar,
     Refs,
     WithTailHeader,
+    Future,
     String,
     Interface,
+    HostHandle,
 }
 
 /// `aux` is the single-tail length or the reference count when both tails exist.
@@ -81,10 +86,10 @@ struct ObjHeader {
 impl ObjHeader {
     fn ref_shape(&self) -> (usize, usize) {
         match self.kind {
-            ObjKind::Scalar | ObjKind::String => (0, 0),
+            ObjKind::Scalar | ObjKind::String | ObjKind::HostHandle => (0, 0),
             ObjKind::Refs => (SINGLE_REFS, self.aux as usize),
             ObjKind::Interface => (SINGLE_REFS, 1),
-            ObjKind::WithTailHeader => (MIXED_REFS, self.aux as usize),
+            ObjKind::WithTailHeader | ObjKind::Future => (MIXED_REFS, self.aux as usize),
         }
     }
 }
@@ -94,6 +99,16 @@ impl ObjHeader {
 struct TailHeader {
     scalar_count: u32,
 }
+
+// Store the initialized capability as a Rust value, not a numeric bank or a
+// byte encoding of its fields. The payload has no destructor or GC edges.
+#[repr(C)]
+struct HostProxy {
+    header: ObjHeader,
+    handle: HostHandle,
+}
+
+pub(super) const HOST_PROXY_LAYOUT: Layout = Layout::new::<HostProxy>();
 
 const HEADER_SIZE: usize = size_of::<ObjHeader>();
 pub(super) const SINGLE_REFS: usize = HEADER_SIZE.next_multiple_of(align_of::<GcSlot>());
@@ -124,8 +139,10 @@ impl GcPtr {
         let gc_color = if large { GC_LARGE } else { 0 };
         let aux = match layout.kind {
             ObjKind::Scalar => layout.scalar_count,
-            ObjKind::Refs | ObjKind::WithTailHeader => layout.ref_count,
-            ObjKind::String | ObjKind::Interface => unreachable!("specialized object initializer"),
+            ObjKind::Refs | ObjKind::WithTailHeader | ObjKind::Future => layout.ref_count,
+            ObjKind::String | ObjKind::Interface | ObjKind::HostHandle => {
+                unreachable!("specialized object initializer")
+            }
         };
         // SAFETY: the caller owns a block sufficient for this exact layout.
         // Offsets come from Layout, and the initializer slices don't alias it.
@@ -136,7 +153,7 @@ impl GcPtr {
                 layout_tag: tag,
                 aux,
             });
-            if let ObjKind::WithTailHeader = layout.kind {
+            if matches!(layout.kind, ObjKind::WithTailHeader | ObjKind::Future) {
                 self.at::<TailHeader>(TAIL_HEADER).write(TailHeader {
                     scalar_count: layout.scalar_count,
                 });
@@ -152,6 +169,33 @@ impl GcPtr {
                 );
             }
         }
+    }
+
+    /// Initialize exclusive, uninitialized storage of `HOST_PROXY_LAYOUT`.
+    pub(super) unsafe fn initialize_host_handle(self, handle: HostHandle, large: bool) {
+        // SAFETY: the caller reserved matching, aligned storage. The #[repr(C)]
+        // prefix is the same header used for all heap allocations.
+        unsafe {
+            self.0.cast::<HostProxy>().as_ptr().write(HostProxy {
+                header: ObjHeader {
+                    gc_color: if large { GC_LARGE } else { 0 },
+                    kind: ObjKind::HostHandle,
+                    layout_tag: 0,
+                    aux: 0,
+                },
+                handle,
+            });
+        }
+    }
+
+    pub(super) unsafe fn host_handle(self) -> Option<HostHandle> {
+        // SAFETY: the caller keeps the initialized header readable.
+        if !matches!(unsafe { (*self.0.as_ptr()).kind }, ObjKind::HostHandle) {
+            return None;
+        }
+        // SAFETY: only the typed initializer sets this kind. This copies the
+        // initialized capability and does not depend on its internal layout.
+        Some(unsafe { (*self.0.cast::<HostProxy>().as_ptr()).handle })
     }
 
     /// Mark a live object and report whether its tail needs scanning. Only
@@ -222,14 +266,30 @@ impl GcPtr {
         Some((header.aux, unsafe { self.at::<GcSlot>(SINGLE_REFS).read() }))
     }
 
+    pub(super) unsafe fn is_future(self) -> bool {
+        // SAFETY: the caller keeps the initialized header readable.
+        matches!(unsafe { (*self.0.as_ptr()).kind }, ObjKind::Future)
+    }
+
+    /// Truncate both typed tails. The allocation retains its original size.
+    pub(super) unsafe fn clear_future_captures(self) {
+        // SAFETY: the caller has exclusive access to a live Future, whose
+        // layout always has a TailHeader even when one or both banks are empty.
+        unsafe {
+            debug_assert!(self.is_future());
+            (*self.0.as_ptr()).aux = 0;
+            (*self.at::<TailHeader>(TAIL_HEADER)).scalar_count = 0;
+        }
+    }
+
     pub(super) unsafe fn tag(self) -> u16 {
         // SAFETY: caller keeps the initialized object readable.
         unsafe { (*self.0.as_ptr()).layout_tag }
     }
 
     pub(super) unsafe fn refs<'a>(self) -> &'a [GcSlot] {
-        // SAFETY: caller ties the result lifetime to nonmutating access to the
-        // initialized object and its tail. Shape metadata is immutable.
+        // SAFETY: the caller ties the result lifetime to shared access to the
+        // initialized object, excluding shape changes and tail writes.
         let (offset, count) = unsafe { self.ref_shape() };
         if count == 0 {
             return &[];
@@ -239,8 +299,8 @@ impl GcPtr {
     }
 
     pub(super) unsafe fn scalars<'a>(self) -> &'a [u64] {
-        // SAFETY: caller ties the result lifetime to nonmutating access to the
-        // initialized object and its tail. Shape metadata is immutable.
+        // SAFETY: the caller ties the result lifetime to shared access to the
+        // initialized object, excluding shape changes and tail writes.
         let (offset, count) = unsafe { self.scalar_shape() };
         if count == 0 {
             return &[];
@@ -251,7 +311,10 @@ impl GcPtr {
 
     pub(super) unsafe fn set_scalar(self, index: usize, bits: u64) -> Result<(), GcError> {
         // SAFETY: the initialized header is live, including for shared literals.
-        if unsafe { (*self.0.as_ptr()).gc_color } & GC_IMMORTAL != 0 {
+        let header = unsafe { &*self.0.as_ptr() };
+        if header.gc_color & GC_IMMORTAL != 0
+            || matches!(header.kind, ObjKind::Future | ObjKind::HostHandle)
+        {
             return Err(GcError::InvalidSlot);
         }
         // SAFETY: for remaining objects the caller owns the live scalar tail.
@@ -269,8 +332,8 @@ impl GcPtr {
         let header = unsafe { &*self.0.as_ptr() };
         match header.kind {
             ObjKind::Scalar => (SINGLE_SCALARS, header.aux as usize),
-            ObjKind::Refs | ObjKind::String | ObjKind::Interface => (0, 0),
-            ObjKind::WithTailHeader => {
+            ObjKind::Refs | ObjKind::String | ObjKind::Interface | ObjKind::HostHandle => (0, 0),
+            ObjKind::WithTailHeader | ObjKind::Future => {
                 // SAFETY: this object kind has an initialized tail shape header.
                 let tail = unsafe { &*self.at::<TailHeader>(TAIL_HEADER) };
                 let refs_end = MIXED_REFS + header.aux as usize * size_of::<GcSlot>();
@@ -284,7 +347,10 @@ impl GcPtr {
 
     pub(super) unsafe fn set_ref(self, index: usize, child: GcSlot) -> Result<(), GcError> {
         // SAFETY: caller owns a live, exclusively accessible object.
-        if matches!(unsafe { (*self.0.as_ptr()).kind }, ObjKind::Interface) {
+        if matches!(
+            unsafe { (*self.0.as_ptr()).kind },
+            ObjKind::Interface | ObjKind::Future | ObjKind::HostHandle
+        ) {
             return Err(GcError::InvalidSlot);
         }
         // SAFETY: same exclusive access, now to a mutable ref tail.
@@ -473,18 +539,26 @@ pub(super) struct ObjectLayout {
 
 impl ObjectLayout {
     pub(super) fn new(refs: usize, scalars: usize) -> Result<Self, GcError> {
+        Self::with_tails(refs, scalars, false)
+    }
+
+    pub(super) fn future(refs: usize, scalars: usize) -> Result<Self, GcError> {
+        Self::with_tails(refs, scalars, true)
+    }
+
+    fn with_tails(refs: usize, scalars: usize, future: bool) -> Result<Self, GcError> {
         let ref_count = u32::try_from(refs).map_err(|_| GcError::LayoutOverflow)?;
         let scalar_count = u32::try_from(scalars).map_err(|_| GcError::LayoutOverflow)?;
         let refs = Layout::array::<GcSlot>(refs).map_err(|_| GcError::LayoutOverflow)?;
         let scalars = Layout::array::<u64>(scalars).map_err(|_| GcError::LayoutOverflow)?;
         let header = Layout::new::<ObjHeader>();
-        let (layout, kind, refs_offset, scalars_offset) = if ref_count == 0 {
+        let (layout, kind, refs_offset, scalars_offset) = if !future && ref_count == 0 {
             let (layout, offset) = header
                 .extend(scalars)
                 .map_err(|_| GcError::LayoutOverflow)?;
             debug_assert_eq!(offset, SINGLE_SCALARS);
             (layout, ObjKind::Scalar, 0, offset)
-        } else if scalar_count == 0 {
+        } else if !future && scalar_count == 0 {
             let (layout, offset) = header.extend(refs).map_err(|_| GcError::LayoutOverflow)?;
             debug_assert_eq!(offset, SINGLE_REFS);
             (layout, ObjKind::Refs, offset, 0)
@@ -498,7 +572,12 @@ impl ObjectLayout {
                 .map_err(|_| GcError::LayoutOverflow)?;
             debug_assert_eq!(shape, TAIL_HEADER);
             debug_assert_eq!(refs_offset, MIXED_REFS);
-            (layout, ObjKind::WithTailHeader, refs_offset, scalars_offset)
+            let kind = if future {
+                ObjKind::Future
+            } else {
+                ObjKind::WithTailHeader
+            };
+            (layout, kind, refs_offset, scalars_offset)
         };
         Ok(Self {
             complete: layout.pad_to_align(),

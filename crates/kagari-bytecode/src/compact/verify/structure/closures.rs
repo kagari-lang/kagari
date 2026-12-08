@@ -19,10 +19,6 @@ impl Checker<'_, '_> {
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "closure creation outside synchronous body",
-        )?;
         let entry = self.product.closure(target as usize);
         let callee = if entry.is_some() {
             let callee = &self.product.program().functions[target as usize];
@@ -61,10 +57,6 @@ impl Checker<'_, '_> {
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "closure call outside synchronous body",
-        )?;
         let (local, params, ty) = self.layout.function_value(receiver)?;
         Ok(Effect {
             reads: [Some(local), None, None],
@@ -87,10 +79,6 @@ impl Checker<'_, '_> {
         cell: u32,
         value: u32,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "cell operation outside synchronous body",
-        )?;
         let (cell, carrier) = self.layout.local(SlotBank::Ref, cell)?;
         let SlotType::Cell(payload) = carrier else {
             return Err(VerifyError::InvalidProduct(

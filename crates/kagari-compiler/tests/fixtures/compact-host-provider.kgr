@@ -1,0 +1,5 @@
+pub host struct Player {
+    pub var hp: i32,
+    pub var samples: [i32],
+    pub val unused: i32,
+}

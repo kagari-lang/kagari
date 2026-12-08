@@ -1,0 +1,35 @@
+pub host struct Player {
+    pub var hp: i32
+}
+
+pub fn read(player: Player) -> i32 {
+    player.hp
+}
+
+pub fn update(player: Player, first: i32, second: i32) -> i32 {
+    player.hp = first;
+    player.hp = second;
+    player.hp
+}
+
+pub fn watch_only(player: Player, marker: i32, again: bool) -> i32 {
+    var repeat = again;
+    loop {
+        if repeat {
+            repeat = false;
+            continue;
+        }
+        return marker;
+    }
+}
+
+pub fn watch_program_live(player: Player, marker: i32, again: bool) -> i32 {
+    var repeat = again;
+    loop {
+        if repeat {
+            repeat = false;
+            continue;
+        }
+        return player.hp;
+    }
+}

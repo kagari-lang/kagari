@@ -148,6 +148,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
                 statics: &mut vm.statics,
                 limits: vm.limits,
                 cancel: &cancel,
+                host: None,
                 before_instruction: Some(&mut observe),
             };
             execution
@@ -246,6 +247,7 @@ fn formatter_poll_and_limit_precede_the_join() {
                 statics: &mut vm.statics,
                 limits: vm.limits,
                 cancel: &cancel,
+                host: None,
                 before_instruction: Some(&mut observe),
             }
             .run(render, &[Argument::Ref(&left), Argument::Ref(&right)]);
