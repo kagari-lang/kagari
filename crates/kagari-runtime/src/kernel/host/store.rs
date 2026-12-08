@@ -1,17 +1,11 @@
-use std::{
-    any::{Any, TypeId},
-    cell::Cell,
-    marker::PhantomData,
-    mem,
-    sync::Arc,
-};
+use std::{any::Any, cell::Cell, marker::PhantomData, mem, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::Ty;
 
 use super::{
-    BoundHostField, HostAccess, HostBindings, HostBorrow, HostFault, HostHandle, HostKind,
-    HostSchema, HostStore, Payload, ScopedHost, binding::new_authority,
+    BoundHostField, FieldValue, HostAccess, HostBindings, HostBorrow, HostFault, HostHandle,
+    HostKind, HostRefValue, HostSchema, HostStore, Payload, ScopedHost, binding::new_authority,
 };
 
 pub(super) struct Slot {
@@ -100,7 +94,7 @@ impl HostStore {
         schema: &Arc<HostSchema>,
         value: T,
     ) -> Result<HostHandle, HostFault> {
-        self.check_registration::<T>(schema)?;
+        schema.check_registration::<T>(self.registry)?;
         self.insert(schema, StoredPayload::Durable(Box::new(value)))
     }
 
@@ -114,7 +108,7 @@ impl HostStore {
         value: &mut T,
         run: impl for<'scope> FnOnce(HostAccess<'scope>, ScopedHost<'scope>) -> R,
     ) -> Result<R, HostFault> {
-        self.check_registration::<T>(schema)?;
+        schema.check_registration::<T>(self.registry)?;
         let handle = self.insert(schema, StoredPayload::Scoped)?;
         let guard = ScopeSlot {
             store: self,
@@ -131,16 +125,6 @@ impl HostStore {
                 brand: PhantomData,
             },
         ))
-    }
-
-    fn check_registration<T: Any + Send>(&self, schema: &HostSchema) -> Result<(), HostFault> {
-        if self.registry != schema.registry {
-            return Err(HostFault::RegistryMismatch);
-        }
-        if TypeId::of::<T>() != schema.rust_type {
-            return Err(HostFault::WrongRustType);
-        }
-        Ok(())
     }
 
     fn insert(
@@ -299,6 +283,31 @@ impl HostAccess<'_> {
         handle: HostHandle,
         field: &BoundHostField,
     ) -> Result<u64, HostFault> {
+        match self.get_field(handle, field)? {
+            FieldValue::Scalar(bits) => Ok(bits),
+            FieldValue::Ref(_) => Err(HostFault::FieldBindingMismatch),
+        }
+    }
+
+    pub(in crate::kernel) fn get_ref(
+        &self,
+        handle: HostHandle,
+        field: &BoundHostField,
+    ) -> Result<HostRefValue, HostFault> {
+        let FieldValue::Ref(value) = self.get_field(handle, field)? else {
+            return Err(HostFault::FieldBindingMismatch);
+        };
+        // The getter loan is over before the result crosses the boundary. A
+        // field can refer to its own receiver, but cannot export a scoped loan.
+        self.validate_ref(&value, field)?;
+        Ok(value)
+    }
+
+    fn get_field(
+        &self,
+        handle: HostHandle,
+        field: &BoundHostField,
+    ) -> Result<FieldValue, HostFault> {
         let entry = self.store.entry(handle)?;
         entry.check_binding(field)?;
         let _loan = Reservation::acquire(&entry.borrow, handle, HostBorrow::Shared)?;
@@ -309,10 +318,6 @@ impl HostAccess<'_> {
         (field.get)(value)
     }
 
-    /// `bits` comes from the verified operand with the exact field Ty. The
-    /// adapter checks its representation before preparation. The exclusive
-    /// store borrow and operation reservation keep the receiver live through
-    /// commit; there is no runtime reentry or revocation between the two stages.
     pub(in crate::kernel) fn set_scalar(
         &mut self,
         handle: HostHandle,
@@ -320,7 +325,42 @@ impl HostAccess<'_> {
         bits: u64,
         cancel: &CancellationToken,
     ) -> Result<(), HostFault> {
+        self.set_field(handle, field, FieldValue::Scalar(bits), cancel)
+    }
+
+    pub(in crate::kernel) fn set_ref(
+        &mut self,
+        handle: HostHandle,
+        field: &BoundHostField,
+        value: HostRefValue,
+        cancel: &CancellationToken,
+    ) -> Result<(), HostFault> {
+        self.set_field(handle, field, FieldValue::Ref(value), cancel)
+    }
+
+    fn validate_ref(&self, value: &HostRefValue, field: &BoundHostField) -> Result<(), HostFault> {
+        if let HostRefValue::Handle(handle) = *value {
+            // Retention alone permits revoked handles; a transfer must also
+            // authenticate the live registration and exact nominal type.
+            self.validate_ingress(handle, field.ty())?;
+            self.check_retention(handle)?;
+        }
+        Ok(())
+    }
+
+    /// The reservation and exclusive store borrow keep both capabilities live
+    /// through commit; preparation cannot reenter or change the store.
+    fn set_field(
+        &mut self,
+        handle: HostHandle,
+        field: &BoundHostField,
+        next: FieldValue,
+        cancel: &CancellationToken,
+    ) -> Result<(), HostFault> {
         cancel.check().map_err(|_| HostFault::Cancelled)?;
+        if let FieldValue::Ref(value) = &next {
+            self.validate_ref(value, field)?;
+        }
         let entry = self.store.entry_mut(handle)?;
         entry.check_binding(field)?;
         let prepare = field.prepare.as_ref().ok_or(HostFault::Readonly)?;
@@ -336,7 +376,7 @@ impl HostAccess<'_> {
                 &mut *scope.value
             }
         };
-        let commit = prepare(&*value, bits)?;
+        let commit = prepare(&*value, next)?;
         cancel.check().map_err(|_| HostFault::Cancelled)?;
         commit(value);
         Ok(())

@@ -16,7 +16,7 @@ pub(super) struct Origins<'a> {
 
 impl<'a> Origins<'a> {
     pub(super) fn new(product: &Product<'a>, function: &'a CompactFunction) -> Self {
-        let declaration = function.identity.enclosing_declaration();
+        let declaration = product.graph().authored_source(&function.identity);
         Self {
             entries: function.debug.origins.iter().peekable(),
             manifest: product.program().source_manifest.as_ref(),

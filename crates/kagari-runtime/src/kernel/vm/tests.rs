@@ -8,8 +8,11 @@ mod host;
 mod interfaces;
 mod interpolation;
 mod mutations;
+mod native;
+mod numeric;
 #[cfg(not(debug_assertions))]
 mod probes;
+mod ranges;
 mod result;
 mod statics;
 mod tail;
@@ -55,7 +58,10 @@ use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
-use crate::kernel::{code::LinkError, host::HostBindings};
+use crate::kernel::{
+    code::{Bindings, LinkError},
+    host::{HostBindings, HostFault},
+};
 use std::sync::Arc;
 
 const SCALARS: &str = include_str!("../../../tests/fixtures/compact-kernel.kgr");
@@ -250,15 +256,15 @@ fn parameter(program: &mut CompactProgram, function: usize, name: &str, ty: &Ty)
 }
 
 #[test]
-fn a_verified_reference_host_field_read_is_rejected_before_execution() {
+fn a_verified_host_field_without_a_supported_carrier_fails_linking() {
     let cancel = CancellationToken::default();
     let mut program = empty_product("kernel-host-admission");
     program
         .modules
         .extend(empty_product("kernel-host-provider").modules);
     program.modules[0].dependencies.push(ModuleRef::new(1));
-    let string = Ty::builtin(BuiltinType::String);
-    let read = add_body(&mut program, "read", string.clone());
+    let array = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    let read = add_body(&mut program, "read", array.clone());
     let owner = DefinitionId::root(program.modules[1].identity.clone())
         .unwrap()
         .child(DefinitionKind::HostType, "Counter", 0)
@@ -277,7 +283,7 @@ fn a_verified_reference_host_field_read_is_rejected_before_execution() {
             host_policy: Some(HostFieldPolicy { readable: true }),
             visibility: Visibility::Public,
             name: "value".into(),
-            ty: string.clone(),
+            ty: array.clone(),
             mutable: false,
         }],
     };
@@ -291,9 +297,9 @@ fn a_verified_reference_host_field_read_is_rejected_before_execution() {
         definition,
     };
     program.modules[0].external_types.push(schema.clone());
-    program.modules[0].host_fields.push(field);
+    program.modules[0].host_fields.push(field.clone());
     let body = &mut program.functions[read];
-    body.refs.push(SlotType::Value(string));
+    body.refs.push(SlotType::Value(array));
     emit(
         body,
         Opcode::HostGetFieldRef,
@@ -305,14 +311,17 @@ fn a_verified_reference_host_field_read_is_rejected_before_execution() {
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 1 });
     let mut bindings = HostBindings::default();
-    bindings.install_type::<String>(schema).unwrap();
+    bindings.install_type::<Vec<i32>>(schema).unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(verify(program), Arc::new(bindings), &cancel)
-            .unwrap_err(),
-        LinkError::UnsupportedOpcode {
-            function: FunctionRef::new(read),
-            pc: 0,
-            opcode: Opcode::HostGetFieldRef,
+        StagedProgram::link_with_bindings(
+            verify(program),
+            Bindings::host(Arc::new(bindings)),
+            &cancel
+        )
+        .unwrap_err(),
+        LinkError::HostField {
+            field: field.field().clone(),
+            source: HostFault::UnsupportedFieldType,
         }
     );
 }

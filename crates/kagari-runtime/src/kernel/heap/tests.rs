@@ -22,7 +22,7 @@ use crate::kernel::{
     },
     heap::page::{DATA_OFFSET, PAGE_BYTES, PageHeader, SLOT_SIZES},
     host::{HostBindings, HostStore},
-    task::PendingFuture,
+    task::{PendingFuture, PendingOutcome},
     vm::Value,
 };
 
@@ -419,7 +419,10 @@ fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
         assert!(heap.claim_pending_future(pending).is_none());
         assert!(heap.is_future(pending));
         assert!(completion.complete(Value::Scalar(49)).unwrap());
-        assert!(matches!(claimed.outcome(), Some(Ok(Value::Scalar(49)))));
+        assert!(matches!(
+            claimed.outcome(),
+            Some(PendingOutcome::Scalar(49))
+        ));
 
         let replacement = heap.alloc_leaf(0, &[]).unwrap();
         assert_eq!(address(replacement), orphan_address);

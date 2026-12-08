@@ -25,10 +25,11 @@ use kagari_exec::{
         },
     },
     exports::ProgramExports,
+    updates::DemandEnvelope,
 };
 use kagari_types::ty::TyKind;
 
-use super::{LinkError, StagedProgram, poll, statics::StaticReloadEvidence};
+use super::{LinkError, StagedProgram, poll};
 
 #[derive(Debug)]
 pub(super) struct ReloadFacts {
@@ -61,11 +62,29 @@ impl ReloadFacts {
             exports: program.exports.clone(),
         })
     }
+
+    pub(super) fn exported_function(
+        &self,
+        root: &ModuleIdentity,
+        path: &str,
+    ) -> Option<DefinitionId> {
+        self.exports.function(root, path)
+    }
+
+    pub(super) fn implementation_headers(&self) -> impl Iterator<Item = &NamedDeclaration> {
+        self.modules.iter().flat_map(|(_, contract)| {
+            contract
+                .named_declarations
+                .iter()
+                .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
+        })
+    }
 }
 
 /// A pair-specific projection, never an executable identity or an error ID.
 /// Only IDs are imported so every consumer can use the same mapping without
 /// retaining duplicates of the normalized contracts or re-importing headers.
+#[derive(Default)]
 pub(super) struct Projection(HashMap<DefinitionId, DefinitionId>);
 
 struct References(Vec<DefinitionId>);
@@ -101,17 +120,8 @@ impl Projection {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let ids = References(ids.into_iter().collect());
-        let mapped = correspondence.import(
-            &ids,
-            facts.modules.iter().flat_map(|(_, contract)| {
-                contract
-                    .named_declarations
-                    .iter()
-                    .filter(|record| matches!(record.contract, NamedContract::Implementation(_)))
-                    .cloned()
-            }),
-            cancel,
-        )?;
+        let mapped =
+            correspondence.import(&ids, facts.implementation_headers().cloned(), cancel)?;
         Ok(Self(ids.0.into_iter().zip(mapped.0).collect()))
     }
 
@@ -135,6 +145,7 @@ impl Projection {
 pub(super) struct ReloadPlan {
     pub(super) previous: Projection,
     pub(super) candidate: Projection,
+    pub(super) history: DemandEnvelope,
 }
 
 struct Inventory<'a> {
@@ -143,11 +154,7 @@ struct Inventory<'a> {
 }
 
 impl<'a> Inventory<'a> {
-    fn new(
-        facts: &ReloadFacts,
-        recipes: &StaticReloadEvidence,
-        cancel: &'a CancellationToken,
-    ) -> Result<Self, LinkError> {
+    fn new(facts: &ReloadFacts, cancel: &'a CancellationToken) -> Result<Self, LinkError> {
         let mut inventory = Self {
             ids: HashSet::new(),
             cancel,
@@ -155,7 +162,6 @@ impl<'a> Inventory<'a> {
         for (_, contract) in &facts.modules {
             inventory.add(contract)?;
         }
-        inventory.add(recipes)?;
         Ok(inventory)
     }
 
@@ -178,13 +184,56 @@ impl<'a> Inventory<'a> {
 
 impl ReloadPlan {
     pub(super) fn new(
-        base: &StagedProgram,
+        base: Option<&StagedProgram>,
         candidate: &ReloadFacts,
         program: &CompactProgram,
-        recipes: &StaticReloadEvidence,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut old = Inventory::new(&base.reload.facts, &base.reload.static_evidence, cancel)?;
+        let mut correspondence = DeclarationCorrespondence::new();
+        let (previous, history) = if let Some(base) = base {
+            let old = Self::previous_inventory(base, cancel)?;
+            let previous =
+                Projection::import(&base.reload.facts, old.ids, &mut correspondence, cancel)?;
+            let history = base.reload.demands.import(&mut correspondence, cancel)?;
+            (previous, history)
+        } else {
+            (Projection::default(), DemandEnvelope::default())
+        };
+        let mut new = Inventory::new(candidate, cancel)?;
+        new.add(&program.update_evidence)?;
+        for body in &program.functions {
+            poll(cancel)?;
+            if body.identity.named_declaration().is_some() {
+                new.add(&body.identity)?;
+                new.add(&body.signature)?;
+            }
+        }
+        for module in &program.modules {
+            poll(cancel)?;
+            new.add(&module.structures)?;
+            new.add(&module.enumerations)?;
+            new.add(&module.native_imports)?;
+            for table in &module.vtables {
+                poll(cancel)?;
+                new.add(&table.application)?;
+            }
+            for binding in &module.statics {
+                new.add(&binding.contract)?;
+            }
+        }
+        Ok(Self {
+            previous,
+            candidate: Projection::import(candidate, new.ids, &mut correspondence, cancel)?,
+            history,
+        })
+    }
+
+    fn previous_inventory<'a>(
+        base: &StagedProgram,
+        cancel: &'a CancellationToken,
+    ) -> Result<Inventory<'a>, LinkError> {
+        let mut old = Inventory::new(&base.reload.facts, cancel)?;
+        old.add(&base.reload.static_evidence)?;
         for (identity, &slot) in &base.reload.slots {
             poll(cancel)?;
             old.add(identity)?;
@@ -201,28 +250,10 @@ impl ReloadPlan {
         }
         old.add(&base.reload.aggregates)?;
         old.add(&base.reload.interface_slots)?;
-
-        let mut new = Inventory::new(candidate, recipes, cancel)?;
-        for body in &program.functions {
-            poll(cancel)?;
-            if body.identity.named_declaration().is_some() {
-                new.add(&body.identity)?;
-                new.add(&body.signature)?;
-            }
+        for witness in base.reload.native_slots.witnesses() {
+            old.add(witness)?;
         }
-        for module in &program.modules {
-            poll(cancel)?;
-            new.add(&module.structures)?;
-            new.add(&module.enumerations)?;
-            for binding in &module.statics {
-                new.add(&binding.contract)?;
-            }
-        }
-        let mut correspondence = DeclarationCorrespondence::new();
-        Ok(Self {
-            previous: Projection::import(&base.reload.facts, old.ids, &mut correspondence, cancel)?,
-            candidate: Projection::import(candidate, new.ids, &mut correspondence, cancel)?,
-        })
+        Ok(old)
     }
 
     pub(super) fn equivalent<T: NormalizeDefinitions + PartialEq>(

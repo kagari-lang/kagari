@@ -11,16 +11,12 @@ use crate::compact::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{Ty, TyKind, access::supports_array_repetition},
 };
 use std::iter::repeat_n;
 
 impl Checker<'_, '_> {
     pub(super) fn load_string(&self, dst: u32, index: u32) -> Result<u32, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "string literal outside synchronous body",
-        )?;
         let literal = self
             .product
             .module(self.owner)
@@ -40,10 +36,6 @@ impl Checker<'_, '_> {
         count: usize,
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "array construction outside synchronous body",
-        )?;
         let (local, element) = self.layout.array(dst)?;
         require(
             bank == SlotBank::for_value(element),
@@ -69,17 +61,26 @@ impl Checker<'_, '_> {
         dst: u32,
         src: u32,
         count: u32,
+        budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "array construction outside synchronous body",
-        )?;
         let (local, element) = self.layout.array(dst)?;
-        // Builtins (including immutable String) are a subset of the shared
-        // repetition rule. Do not admit composite values without payload checks.
+        let repeatable = match element.kind() {
+            TyKind::Builtin(_) => !element.is_never(),
+            TyKind::Tuple(_) => {
+                let nodes = element
+                    .wire_node_count(None)
+                    .map_err(|_| VerifyError::Limit("array repeat tuple type"))?;
+                budget.work(nodes)?;
+                // Nominal enum payloads aren't part of this structural subset.
+                let repeatable = supports_array_repetition(element, |_| None, budget.cancel);
+                budget.check()?;
+                repeatable
+            }
+            _ => false,
+        };
         require(
-            matches!(element.kind(), TyKind::Builtin(_)) && !element.is_never(),
-            "array repeat requires an inhabited builtin element",
+            repeatable,
+            "array repeat requires an inhabited builtin or repeatable tuple element",
         )?;
         require(
             bank == SlotBank::for_value(element),
@@ -95,10 +96,6 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn display_string(&self, dst: u32, source: u32) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "String display outside synchronous body",
-        )?;
         display_member(self.product.graph(), self.owner)?;
         let string = Ty::builtin(BuiltinType::String);
         Ok(Effect {
@@ -138,10 +135,6 @@ impl Checker<'_, '_> {
         parts: u32,
         separator: u32,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "string join outside synchronous body",
-        )?;
         let string = Ty::builtin(BuiltinType::String);
         let (parts, element) = self.layout.array(parts)?;
         require(
@@ -166,10 +159,6 @@ impl Checker<'_, '_> {
         index: u32,
         value: u32,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "array access outside synchronous body",
-        )?;
         let (array, element) = self.layout.array(array)?;
         let (index, ty) = self.layout.local(SlotBank::Scalar, index)?;
         require(

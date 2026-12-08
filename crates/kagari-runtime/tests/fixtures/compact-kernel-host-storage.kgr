@@ -11,6 +11,19 @@ pub fn make_array(player: Player) -> [Player] {
     [player]
 }
 
+pub fn store_nested(player: Player) {
+    val value = ((player, 11), true);
+    value[0][0].hp = 23;
+    val items = [value];
+}
+
+pub fn call_opaque(player: Player) -> i32 {
+    val closure = || player.hp;
+    val items = [(true, (closure, 7))];
+    val (_, (get, _)) = items[0];
+    get()
+}
+
 pub enum Label {
     Original,
     Replacement

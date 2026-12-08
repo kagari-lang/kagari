@@ -1,0 +1,8 @@
+use alloc::string::String;
+
+native fn write(text: String);
+
+pub fn output(text: String) {
+    write(text);
+    write("done");
+}

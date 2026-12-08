@@ -1,7 +1,7 @@
 use super::Checker;
 use crate::compact::{
     catalog::interfaces,
-    program::SlotBank,
+    program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Effect, Window},
@@ -9,6 +9,7 @@ use crate::compact::{
     },
     word::ResultSlot,
 };
+use kagari_types::ty::{NominalTy, TyKind};
 
 impl Checker<'_, '_> {
     pub(super) fn make_interface(
@@ -17,28 +18,54 @@ impl Checker<'_, '_> {
         receiver: u32,
         table: u32,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "interface construction outside synchronous body",
-        )?;
-        let table = self
-            .product
-            .module(self.owner)
-            .vtables
-            .get(table as usize)
-            .ok_or(VerifyError::InvalidProduct(
-                "compact interface vtable index",
-            ))?;
-        let abi = interfaces::applied_abi(self.product.graph(), self.owner, &table.application)?;
+        let abi = self.product.interface_vtable(self.owner, table)?;
         Ok(Effect {
             reads: [
-                Some(self.layout.value(SlotBank::Ref, receiver, &abi.for_type)?),
+                Some(self.layout.value(SlotBank::Ref, receiver, &abi.receiver)?),
                 None,
                 None,
             ],
-            write: Some(self.layout.value(SlotBank::Ref, dst, &abi.trait_type)?),
+            write: Some(self.layout.value(SlotBank::Ref, dst, &abi.interface)?),
             ..Effect::default()
         })
+    }
+
+    pub(super) fn upcast_interface(
+        &self,
+        dst: u32,
+        receiver: u32,
+        budget: &mut Budget<'_>,
+    ) -> Result<Effect, VerifyError> {
+        let (read, source) = self.interface_local(receiver)?;
+        let (write, target) = self.interface_local(dst)?;
+        self.require_interface_view(source, target, budget)?;
+        Ok(Effect {
+            reads: [Some(read), None, None],
+            write: Some(write),
+            ..Effect::default()
+        })
+    }
+
+    fn interface_local(&self, register: u32) -> Result<(u32, &NominalTy), VerifyError> {
+        let (local, ty) = self.layout.local(SlotBank::Ref, register)?;
+        if let SlotType::Value(ty) = ty
+            && let TyKind::Trait(view) = ty.kind()
+        {
+            return Ok((local, view));
+        }
+        Err(VerifyError::InvalidProduct("compact interface view slot"))
+    }
+
+    fn require_interface_view(
+        &self,
+        source: &NominalTy,
+        target: &NominalTy,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        let views =
+            interfaces::upcast_targets(self.product.graph(), self.owner, source, budget.cancel)?;
+        budget.work(views.len())?;
+        require(views.contains(target), "compact interface upcast ancestry")
     }
 
     pub(super) fn call_interface(
@@ -49,10 +76,6 @@ impl Checker<'_, '_> {
         index: u32,
         budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "interface call outside synchronous body",
-        )?;
         let (call, declaration, method) = interfaces::call(
             self.product.graph(),
             self.owner,
@@ -61,18 +84,18 @@ impl Checker<'_, '_> {
         )?;
         budget.work(method.signature.params.len())?;
         let signature = interfaces::call_signature(call, declaration, budget.cancel)?;
-        let [self_ty, args @ ..] = signature.params.as_slice() else {
+        let [_, args @ ..] = signature.params.as_slice() else {
             return Err(VerifyError::InvalidProduct(
                 "compact interface call receiver",
             ));
         };
 
+        let (read, source) = self.interface_local(receiver)?;
+        if source != &call.interface {
+            self.require_interface_view(source, &call.interface, budget)?;
+        }
         Ok(Effect {
-            reads: [
-                Some(self.layout.value(SlotBank::Ref, receiver, self_ty)?),
-                None,
-                None,
-            ],
+            reads: [Some(read), None, None],
             write: self.layout.result_slot(
                 &signature.result,
                 result,

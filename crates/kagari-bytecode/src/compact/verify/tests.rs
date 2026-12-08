@@ -1,4 +1,5 @@
 mod async_cases;
+mod numeric_cases;
 mod park_cases;
 mod tail_cases;
 
@@ -137,7 +138,7 @@ fn check_body(program: &CompactProgram, index: usize) -> Result<VerifiedBody, Ve
     let mut budget = Budget::new(&cancel);
     let closures = super::closures::collect(program, &cancel)?;
     let graph = Graph::new(program, &cancel)?;
-    let mut product = Product::new(graph, &closures, &budget).unwrap();
+    let mut product = Product::new(graph, &closures, &[], &budget).unwrap();
     verify_function(&mut product, index, &mut budget)
 }
 

@@ -3,7 +3,11 @@ mod closures;
 mod futures;
 mod host;
 mod interfaces;
+mod native;
+mod numeric;
+mod ranges;
 mod result;
+mod structural;
 
 use self::closures::CellAccess;
 use crate::bytecode::compact_emit::{
@@ -17,13 +21,11 @@ use crate::bytecode::compact_emit::{
     metadata::{Links, ModuleTables, Origins, signature},
     slots::{EdgeCopy, Slot, Slots},
 };
-use kagari_base::{
-    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
-};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
     compact::{
         program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
-        word::{AggregateMember, MAX_BANK, Opcode, Operands, ResultSlot},
+        word::{AggregateMember, MAX_BANK, Opcode, Operands, ResultSlot, numeric::NumericOp},
     },
     instruction::ConstantOperand,
 };
@@ -41,7 +43,6 @@ use kagari_mir::{
     program::ProgramFunctionRef,
 };
 use kagari_types::{
-    integer::IntegerOp,
     language::binding::result_declaration,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
@@ -67,7 +68,7 @@ pub(super) fn lower<'p>(
     let unsupported = |what| function_error(function, span, FunctionError::Unsupported(what));
     let count = links
         .capture_count(module, function)
-        .ok_or_else(|| unsupported("function role outside named async and synchronous closures"))?;
+        .ok_or_else(|| unsupported("function role or missing capture layout"))?;
     let analysis = links.mir.modules()[module]
         .analysis(function.id)
         .expect("sealed function analysis");
@@ -101,7 +102,7 @@ pub(super) fn lower<'p>(
         }
     }
     let origin = origins
-        .function(function)
+        .function(function, links.authored_source(&function.instance))
         .map_err(|e| function_error(function, span, e))?;
     let edges = plan_edges(function, &mut slots, cancel)?;
     let mut watches = Watches::new(function, &slots, count, cancel)?;
@@ -136,14 +137,13 @@ pub(super) fn lower<'p>(
         }
         for (i, instruction) in fusions.instructions(index, block) {
             check_cancel(cancel)?;
-            watches.observe(
-                lower.asm.position(),
-                points.instruction(i).expect("emitted MIR instruction"),
-                cancel,
-            )?;
+            let point = points.instruction(i).expect("emitted MIR instruction");
+            watches.observe(lower.asm.position(), point, cancel)?;
             let span = block.instruction_spans.get(i).copied().unwrap_or(span);
             match instruction {
-                Selected::Mir(instruction) => lower.instruction(instruction, span)?,
+                Selected::Mir(instruction) => {
+                    lower.instruction(instruction, point.tuple_field(), span)?
+                }
                 Selected::Concat(concat) => {
                     lower.str_concat(concat.dst, concat.array, concat.fragments, span)?
                 }
@@ -272,12 +272,17 @@ struct Lowering<'a, 'p> {
     asm: Assembly<'a>,
     max_out: Window,
     interface_calls: Vec<InterfaceCallContract>,
-    interface_call_ids: HashMap<(DefinitionId, u32), u32>,
+    interface_call_ids: HashMap<(NominalTy, u32), u32>,
     cancel: &'a CancellationToken,
 }
 
 impl Lowering<'_, '_> {
-    fn instruction(&mut self, instruction: &MirInstruction, span: Span) -> Result<(), EmitError> {
+    fn instruction(
+        &mut self,
+        instruction: &MirInstruction,
+        tuple_field: Option<usize>,
+        span: Span,
+    ) -> Result<(), EmitError> {
         match *instruction {
             MirInstruction::LoadConst { dst, ref constant } => {
                 self.load(self.slots.value(dst), constant, span)
@@ -319,10 +324,18 @@ impl Lowering<'_, '_> {
                 function,
                 ref captures,
             } => self.make_closure(dst, function, captures, span),
-            MirInstruction::Convert { .. } => Err(self.unsupported(span, "numeric conversion")),
-            MirInstruction::Numeric { .. } | MirInstruction::Unary { .. } => {
-                Err(self.unsupported(span, "unary operation"))
-            }
+            MirInstruction::Convert {
+                dst,
+                src,
+                conversion,
+            } => self.numeric(dst, src, None, NumericOp::Convert(conversion), span),
+            MirInstruction::Numeric {
+                dst,
+                operation,
+                lhs,
+                rhs: None,
+            } => self.bit_not(dst, lhs, operation, span),
+            MirInstruction::Unary { dst, op, operand } => self.unary(dst, op, operand, span),
             MirInstruction::LoadModule { dst, slot } => {
                 // The load can run an initializer even when the destination is dead,
                 // for example before evaluating the RHS of a plain assignment.
@@ -351,8 +364,8 @@ impl Lowering<'_, '_> {
                 value,
                 ref target,
             } => self.make_interface(dst, value, target, span),
-            MirInstruction::UpcastInterface { .. } => {
-                Err(self.unsupported(span, "interface upcast"))
+            MirInstruction::UpcastInterface { dst, value, .. } => {
+                self.upcast_interface(dst, value, span)
             }
             MirInstruction::MakeStruct {
                 dst,
@@ -393,9 +406,10 @@ impl Lowering<'_, '_> {
                 ref element,
                 ref elements,
             } => self.make_array(dst, element, elements, span),
-            MirInstruction::ReadAggregateIndex { dst, base, index } => {
-                self.array_access(false, base, index, dst, span)
-            }
+            MirInstruction::ReadAggregateIndex { dst, base, index } => match tuple_field {
+                Some(field) => self.tuple_read(dst, base, field, span),
+                None => self.array_access(false, base, index, dst, span),
+            },
             MirInstruction::WriteAggregateIndex { base, index, value } => {
                 self.array_access(true, base, index, value, span)
             }
@@ -405,9 +419,13 @@ impl Lowering<'_, '_> {
                 value,
                 count,
             } => self.array_repeat(dst, element, value, count, span),
-            MirInstruction::MakeTuple { .. } | MirInstruction::MakeRange { .. } => {
-                Err(self.unsupported(span, "aggregate construction"))
-            }
+            MirInstruction::MakeTuple { dst, ref elements } => self.make_tuple(dst, elements, span),
+            MirInstruction::MakeRange {
+                dst,
+                start,
+                end,
+                ref ty,
+            } => self.make_range(dst, start, end, ty, span),
         }
     }
 
@@ -511,79 +529,6 @@ impl Lowering<'_, '_> {
         )
     }
 
-    fn binary(
-        &mut self,
-        dst: MirValue,
-        op: BinaryOp,
-        lhs: MirValue,
-        rhs: MirValue,
-        span: Span,
-    ) -> Result<(), EmitError> {
-        let (dst, lhs, rhs) = (
-            self.slots.value(dst),
-            self.slots.value(lhs),
-            self.slots.value(rhs),
-        );
-        let input = self.slots.ty(lhs);
-        let output = self.slots.ty(dst);
-        if input != self.slots.ty(rhs) || lhs.bank != SlotBank::Scalar {
-            return Err(self.unsupported(span, "binary operand types"));
-        }
-        let ty = input.semantic_type().kind();
-        let op = match op {
-            BinaryOp::Numeric(operation) if *ty == TyKind::Builtin(operation.input) => {
-                match operation.op {
-                    IntegerOp::CheckedAdd => BinaryOp::Add,
-                    IntegerOp::CheckedSub => BinaryOp::Sub,
-                    IntegerOp::CheckedMul => BinaryOp::Mul,
-                    _ => return Err(self.unsupported(span, "numeric operator")),
-                }
-            }
-            op => op,
-        };
-        let (opcode, lhs, rhs) = match (ty, op) {
-            (TyKind::Builtin(BuiltinType::I32), BinaryOp::Eq | BinaryOp::Lt | BinaryOp::Gt)
-                if *output.semantic_type().kind() == TyKind::Builtin(BuiltinType::Bool) =>
-            {
-                match op {
-                    BinaryOp::Eq => (Opcode::EqI32, lhs, rhs),
-                    BinaryOp::Lt => (Opcode::LtI32, lhs, rhs),
-                    _ => (Opcode::LtI32, rhs, lhs),
-                }
-            }
-            (TyKind::Builtin(BuiltinType::I64), BinaryOp::Lt | BinaryOp::Gt)
-                if *output.semantic_type().kind() == TyKind::Builtin(BuiltinType::Bool) =>
-            {
-                if op == BinaryOp::Lt {
-                    (Opcode::LtI64, lhs, rhs)
-                } else {
-                    (Opcode::LtI64, rhs, lhs)
-                }
-            }
-            _ if input == output => {
-                let opcode = match (ty, op) {
-                    (TyKind::Builtin(BuiltinType::I32), BinaryOp::Add) => Opcode::AddI32,
-                    (TyKind::Builtin(BuiltinType::I32), BinaryOp::Sub) => Opcode::SubI32,
-                    (TyKind::Builtin(BuiltinType::I32), BinaryOp::Mul) => Opcode::MulI32,
-                    (TyKind::Builtin(BuiltinType::I64), BinaryOp::Add) => Opcode::AddI64,
-                    (TyKind::Builtin(BuiltinType::I64), BinaryOp::Sub) => Opcode::SubI64,
-                    _ => return Err(self.unsupported(span, "binary operator for exact type")),
-                };
-                (opcode, lhs, rhs)
-            }
-            _ => return Err(self.unsupported(span, "binary operator for exact type")),
-        };
-        self.asm.op(
-            opcode,
-            Operands::Abc {
-                a: dst.index,
-                b: lhs.index,
-                c: rhs.index,
-            },
-            span,
-        )
-    }
-
     fn call(
         &mut self,
         dst: Option<MirValue>,
@@ -605,7 +550,7 @@ impl Lowering<'_, '_> {
                     generated: None,
                 })
                 .expect("sealed source call target"),
-            CallTarget::Native(import) => return self.result_origin(dst, import, args, span),
+            CallTarget::Native(import) => return self.call_native(dst, import, args, span),
             CallTarget::InterfaceMethod(contract) => {
                 return self.call_interface(dst, contract, args, span);
             }

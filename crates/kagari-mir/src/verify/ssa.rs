@@ -1,6 +1,6 @@
 use crate::{
     function::{MirFunction, MirTy},
-    ids::TempId,
+    ids::{BlockId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
     verify::{
         Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::Budget,
@@ -25,6 +25,8 @@ enum Definition {
     Index(usize),
     Alias(TempId),
 }
+
+pub(super) type TupleFields = Vec<(BlockId, usize, usize)>;
 
 impl<'a> Definitions<'a> {
     pub(super) fn new(
@@ -96,8 +98,16 @@ impl<'a> Definitions<'a> {
     pub(super) fn verify_tuple_reads(
         &self,
         function: &MirFunction,
+        context: Context<'_>,
         budget: &mut Budget,
-    ) -> Result<(), MirVerificationError> {
+    ) -> Result<TupleFields, MirVerificationError> {
+        budget.scratch(
+            self.tuple_reads
+                .len()
+                .saturating_mul(size_of::<(BlockId, usize, usize)>()),
+            context,
+        )?;
+        let mut fields = Vec::with_capacity(self.tuple_reads.len());
         for &(context, base, index, dst) in &self.tuple_reads {
             budget.work(1, context)?;
             let Some(MirTy::Value(base_ty)) = function.temp_type(base.temp) else {
@@ -124,8 +134,13 @@ impl<'a> Definitions<'a> {
                 .get(position)
                 .ok_or_else(|| operation::invalid_type(context, "tuple index out of bounds"))?;
             operation::expect_value(function, dst, item, "tuple indexed value", context)?;
+            fields.push((
+                context.block.unwrap(),
+                context.instruction.unwrap(),
+                position,
+            ));
         }
-        Ok(())
+        Ok(fields)
     }
 
     pub(super) fn parameters(

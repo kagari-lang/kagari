@@ -1,0 +1,31 @@
+use alloc::string::String;
+
+pub host struct Holder {
+    pub var name: String,
+    pub var peer: Peer,
+}
+
+pub host struct Peer {
+    pub var value: i32
+}
+
+pub fn read_name(holder: Holder) -> String {
+    holder.name
+}
+
+pub fn rename(holder: Holder, first: String, second: String) {
+    holder.name = first;
+    holder.name = second;
+}
+
+pub fn read_peer(holder: Holder) -> Peer {
+    holder.peer
+}
+
+pub fn set_peer(peer: Peer, holder: Holder) {
+    holder.peer = peer;
+}
+
+pub fn write_peer(peer: Peer, value: i32) {
+    peer.value = value;
+}

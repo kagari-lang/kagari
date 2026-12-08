@@ -56,6 +56,7 @@ pub struct PointAnalysis {
     pub(crate) roots: SlotSet,
     pub(crate) debug_available: SlotSet,
     pub(crate) safepoint: SafepointKind,
+    pub(crate) tuple_field: Option<usize>,
 }
 
 impl PointAnalysis {
@@ -80,6 +81,11 @@ impl PointAnalysis {
 
     pub fn safepoint(&self) -> SafepointKind {
         self.safepoint
+    }
+
+    /// Exact structural field selected by a checked tuple index instruction.
+    pub fn tuple_field(&self) -> Option<usize> {
+        self.tuple_field
     }
 }
 

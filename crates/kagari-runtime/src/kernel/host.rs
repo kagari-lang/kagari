@@ -13,18 +13,16 @@
 //! - Heap/VM own the managed proxy and graph traversal. Store the opaque, drop-free
 //!   `HostHandle` or an actor-local reference to it; do not mint handles from raw
 //!   slab coordinates. Check entry through `HostAccess::validate_ingress` (or
-//!   `admit_scoped` to obtain the internal token), and dispatch scalar fields
-//!   with `get_scalar` / `set_scalar`.
+//!   `admit_scoped` to obtain the internal token), and dispatch fields through
+//!   the linked adapter and its checked carrier.
 //! - A Host proxy is never ordinary script storage. Computation retention uses
 //!   `check_retention` on every reachable Host proxy; it is not an access check.
 //!   `HostHandle::kind` distinguishes scoped from durable even after revocation.
 //!
-//! Reference fields are not admitted here. A future adapter can return an owned
-//! snapshot or a separately issued durable token for the VM to validate and root
-//! after the operation loan ends. It must not turn a Rust loan into a GC object.
+//! Reference field adapters exchange owned String snapshots or already issued
+//! durable Host tokens, never GC pointers or loans into a Rust payload.
 
 mod binding;
-mod scalar;
 mod store;
 
 #[cfg(test)]
@@ -51,8 +49,24 @@ type Payload = dyn Any + Send;
 type Getter<T, V> = dyn Fn(&T) -> Result<V, HostError> + Send + Sync;
 type Prepare<T, V> = dyn Fn(&T, V) -> Result<Commit<T>, HostError> + Send + Sync;
 type Commit<T> = Box<dyn FnOnce(&mut T)>;
-type ErasedGetter = dyn Fn(&Payload) -> Result<u64, HostFault> + Send + Sync;
-type ErasedPrepare = dyn Fn(&Payload, u64) -> Result<Commit<Payload>, HostFault> + Send + Sync;
+type ErasedGetter = dyn Fn(&Payload) -> Result<FieldValue, HostFault> + Send + Sync;
+type ErasedPrepare =
+    dyn Fn(&Payload, FieldValue) -> Result<Commit<Payload>, HostFault> + Send + Sync;
+
+pub(super) enum HostRefValue {
+    String(String),
+    Handle(HostHandle),
+}
+
+pub(super) enum HostRefKind {
+    String,
+    Handle,
+}
+
+pub(super) enum FieldValue {
+    Scalar(u64),
+    Ref(HostRefValue),
+}
 
 /// Identity of one installed set of exact Rust schemas and field adapters.
 pub(super) struct HostBindings {
@@ -70,8 +84,8 @@ pub(super) struct HostSchema {
     rust_type: TypeId,
 }
 
-/// A nonreentrant scalar adapter. Its only inputs are the installed Rust payload
-/// and, for write preparation, a checked scalar. Neither callback receives a VM.
+/// A nonreentrant adapter. Its only inputs are the installed Rust payload and,
+/// for write preparation, the checked field value. Neither callback receives a VM.
 pub(super) struct HostFieldBinding<T, V> {
     get: Box<Getter<T, V>>,
     prepare: Option<Box<Prepare<T, V>>>,
@@ -143,7 +157,7 @@ pub(super) enum HostFault {
     SchemaMismatch,
     #[error("invalid or unreadable Host field")]
     InvalidField,
-    #[error("Host field type is not supported by the compact scalar adapter")]
+    #[error("Host field type has no supported Compact carrier")]
     UnsupportedFieldType,
     #[error("Host field adapter does not match the exact type or mutability")]
     FieldBindingMismatch,

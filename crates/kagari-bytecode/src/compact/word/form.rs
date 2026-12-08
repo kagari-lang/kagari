@@ -2,6 +2,7 @@ use self::Lane::{Data, Register, Zero};
 use super::{
     AggregateMember, CompactOp, DecodeError, EncodeError, EncodedInstruction, MAX_INDEX24,
     MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot,
+    numeric::NumericOp,
     read::{
         Extension, FUNCTION_FLAGS_SHIFT, INTERFACE_CONTRACT_SHIFT, Lanes, REF_RESULT_FLAG,
         RESULT_KIND_SHIFT, result_slot,
@@ -17,6 +18,8 @@ pub(super) enum Form {
     Abc,
     Imm16,
     AluImm8,
+    NumericUnary,
+    NumericBinary,
     Index16,
     Index24,
     Jump16,
@@ -38,6 +41,8 @@ pub(super) enum Form {
     Array,
     Concat,
     ResultOrigin,
+    MakeRange,
+    RangeBound,
 }
 
 #[derive(Clone, Copy)]
@@ -53,16 +58,22 @@ impl Form {
             Self::Prefix | Self::NoOperands | Self::Jump32 => [Zero, Zero, Zero],
             Self::Jump16 => [Zero, Data, Data],
             Self::A | Self::Index24 | Self::Branch32 => [Register, Zero, Zero],
-            Self::Ab | Self::Field | Self::Array | Self::MakeInterface | Self::StructFieldWrite => {
-                [Register, Register, Zero]
-            }
+            Self::Ab
+            | Self::Field
+            | Self::Array
+            | Self::MakeInterface
+            | Self::StructFieldWrite
+            | Self::NumericUnary => [Register, Register, Zero],
             Self::Abc
+            | Self::NumericBinary
             | Self::Call
             | Self::CallClosure
             | Self::CallInterface
             | Self::Construct
             | Self::Concat
-            | Self::ResultOrigin => [Register, Register, Register],
+            | Self::ResultOrigin
+            | Self::MakeRange
+            | Self::RangeBound => [Register, Register, Register],
             Self::Index16 | Self::Imm16 | Self::Branch16 | Self::CompareBranchImm => {
                 [Register, Data, Data]
             }
@@ -94,6 +105,10 @@ impl Form {
                 | Self::Array
                 | Self::Concat
                 | Self::ResultOrigin
+                | Self::MakeRange
+                | Self::RangeBound
+                | Self::NumericUnary
+                | Self::NumericBinary
         )
     }
 
@@ -154,6 +169,49 @@ impl Form {
             (Self::A, Operands::A { a }) => Ok(([a, 0, 0], 0)),
             (Self::Ab, Operands::Ab { a, b }) => Ok(([a, b, 0], 0)),
             (Self::Abc, Operands::Abc { a, b, c }) => Ok(([a, b, c], 0)),
+            (
+                Self::MakeRange,
+                Operands::MakeRange {
+                    dst,
+                    start,
+                    end,
+                    kind,
+                },
+            ) if kind.has_start() == start.is_some() && kind.has_end() == end.is_some() => Ok((
+                [dst, start.unwrap_or(0), end.unwrap_or(0)],
+                Extension::for_range(kind).bits(),
+            )),
+            (
+                Self::RangeBound,
+                Operands::RangeBound {
+                    dst,
+                    range,
+                    upper,
+                    import,
+                    layout,
+                },
+            ) => {
+                let import = unsigned(
+                    "compact range bound import index",
+                    import,
+                    u32::from(u16::MAX),
+                )?;
+                let layout = unsigned(
+                    "compact range bound layout index",
+                    layout,
+                    u32::from(u16::MAX),
+                )?;
+                Ok(([dst, range, upper], (layout << 16) | import))
+            }
+            (Self::NumericUnary | Self::NumericBinary, Operands::Numeric { dst, lhs, rhs, op })
+                if opcode == op.opcode()
+                    && rhs.is_some() == matches!(self, Self::NumericBinary) =>
+            {
+                let bits = op
+                    .extension_bits()
+                    .ok_or(EncodeError::OperandMismatch { opcode })?;
+                Ok(([dst, lhs, rhs.unwrap_or(0)], bits))
+            }
             (Self::Imm16, Operands::Imm { dst, imm }) => {
                 let value = signed16("compact integer immediate", i64::from(imm))?;
                 Ok((split_bx(dst, value), 0))
@@ -234,6 +292,22 @@ impl Form {
                 Ok((
                     [ref_base, scalar_base, ret],
                     flags << FUNCTION_FLAGS_SHIFT | target,
+                ))
+            }
+            (
+                Self::Call,
+                Operands::CallNative {
+                    ref_base,
+                    scalar_base,
+                    result,
+                    import,
+                },
+            ) if opcode == Opcode::CallNative => {
+                let (flags, ret) = result_fields(result);
+                let import = unsigned("compact native import index", import, u32::from(u16::MAX))?;
+                Ok((
+                    [ref_base, scalar_base, ret],
+                    flags << FUNCTION_FLAGS_SHIFT | import,
                 ))
             }
             (
@@ -356,10 +430,37 @@ impl Form {
                     value,
                     field,
                 },
-            ) => {
+            ) if !matches!(
+                opcode,
+                Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef
+            ) =>
+            {
                 let field = unsigned("compact host field table index", field, u32::from(u16::MAX))?;
                 Ok(([receiver, value, 0], field))
             }
+            (
+                Self::Field,
+                Operands::TupleField {
+                    receiver,
+                    dst,
+                    field,
+                },
+            ) if matches!(
+                opcode,
+                Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef
+            ) =>
+            {
+                let field = unsigned("compact tuple field index", field, u32::from(u16::MAX))?;
+                Ok(([receiver, dst, 0], field))
+            }
+            (
+                Self::Construct,
+                Operands::MakeTuple {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                },
+            ) if opcode == Opcode::MakeTuple => Ok(([ref_base, scalar_base, dst], 0)),
             (
                 Self::Construct,
                 Operands::Construct {
@@ -454,6 +555,43 @@ impl Form {
             Self::A => Operands::A { a },
             Self::Ab => Operands::Ab { a, b },
             Self::Abc => Operands::Abc { a, b, c },
+            Self::MakeRange => {
+                let kind = extension
+                    .range_kind()
+                    .ok_or(DecodeError::ReservedExtensionBits { opcode })?;
+                for (present, lane, register) in
+                    [(kind.has_start(), 'B', b), (kind.has_end(), 'C', c)]
+                {
+                    if !present && register != 0 {
+                        return Err(DecodeError::DirtyLane {
+                            lane,
+                            wide: register > u32::from(u8::MAX),
+                        });
+                    }
+                }
+                Operands::MakeRange {
+                    dst: a,
+                    start: kind.has_start().then_some(b),
+                    end: kind.has_end().then_some(c),
+                    kind,
+                }
+            }
+            Self::RangeBound => {
+                let (import, layout) = aggregate_indices(bits);
+                Operands::RangeBound {
+                    dst: a,
+                    range: b,
+                    upper: c,
+                    import,
+                    layout,
+                }
+            }
+            Self::NumericUnary | Self::NumericBinary => Operands::Numeric {
+                dst: a,
+                lhs: b,
+                rhs: matches!(self, Self::NumericBinary).then_some(c),
+                op: NumericOp::from_extension(opcode, bits)?,
+            },
             Self::Imm16 => Operands::Imm {
                 dst: a,
                 imm: i32::from(lanes.signed_bx()),
@@ -545,6 +683,16 @@ impl Form {
                         dst: c,
                         target,
                     }
+                } else if opcode == Opcode::CallNative {
+                    if target > u32::from(u16::MAX) {
+                        return Err(DecodeError::ReservedExtensionBits { opcode });
+                    }
+                    Operands::CallNative {
+                        ref_base: a,
+                        scalar_base: b,
+                        result: decode_result(opcode, flags, c, 'C')?,
+                        import: target,
+                    }
                 } else {
                     Operands::CallDirect {
                         ref_base: a,
@@ -617,10 +765,31 @@ impl Form {
                 if bits > u32::from(u16::MAX) {
                     return Err(DecodeError::ReservedExtensionBits { opcode });
                 }
-                Operands::Field {
-                    receiver: a,
-                    value: b,
-                    field: bits,
+                if matches!(
+                    opcode,
+                    Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef
+                ) {
+                    Operands::TupleField {
+                        receiver: a,
+                        dst: b,
+                        field: bits,
+                    }
+                } else {
+                    Operands::Field {
+                        receiver: a,
+                        value: b,
+                        field: bits,
+                    }
+                }
+            }
+            Self::Construct if opcode == Opcode::MakeTuple => {
+                if bits != 0 {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::MakeTuple {
+                    ref_base: a,
+                    scalar_base: b,
+                    dst: c,
                 }
             }
             Self::Construct => {

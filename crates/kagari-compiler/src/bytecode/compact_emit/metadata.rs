@@ -19,9 +19,10 @@ use kagari_exec::{
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
-    native_import::{NativeImport, foundation::FoundationNative},
+    native_import::NativeImport,
     source::{AuthoredDeclaration, manifest::SourceManifest},
     statics::StaticDescriptor,
+    updates::CallRequirement,
 };
 use kagari_mir::{
     function::MirFunction,
@@ -32,7 +33,6 @@ use kagari_mir::{
 };
 use kagari_types::{
     callable::Signature,
-    language::binding::result_declaration,
     ty::{NominalTy, Ty},
 };
 use std::collections::HashMap;
@@ -51,6 +51,27 @@ struct NativeImports<'a> {
     indices: HashMap<&'a ConcreteFunctionIdentity, usize>,
 }
 
+impl<'a> NativeImports<'a> {
+    fn insert(&mut self, import: &'a NativeImport) -> Result<(), EmitError> {
+        if let Some(&index) = self.indices.get(&import.instance) {
+            if &self.values[index] != import {
+                return Err(EmitError::UnsupportedMetadata(
+                    "conflicting compact native import",
+                ));
+            }
+        } else {
+            check_limit(
+                self.values.len() + 1,
+                usize::from(u16::MAX),
+                "compact module native imports",
+            )?;
+            self.indices.insert(&import.instance, self.values.len());
+            self.values.push(import.clone());
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Links<'a> {
     pub(super) mir: &'a VerifiedMirProgram,
     modules: HashMap<&'a ModuleIdentity, usize>,
@@ -60,6 +81,7 @@ pub(super) struct Links<'a> {
     natives: Vec<NativeImports<'a>>,
 
     vtables: Vec<Vec<CompactVTable>>,
+    default_sources: HashMap<&'a DefinitionId, &'a DefinitionId>,
 }
 
 impl<'a> Links<'a> {
@@ -102,6 +124,27 @@ impl<'a> Links<'a> {
             captures.push(closure_captures(module, cancel)?);
             natives.push(native_imports(module, cancel)?);
         }
+        // MIR preserves exact call requirements even if optimization removed
+        // their last instruction. Those witnesses do not create new call sites.
+        let evidence = mir.update_evidence();
+        let calls = evidence
+            .bodies
+            .iter()
+            .flat_map(|body| &body.requirement.calls)
+            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
+            .chain(&evidence.selections);
+        for call in calls {
+            check_cancel(cancel)?;
+            if let CallRequirement::Native(witness) = call {
+                let owner =
+                    modules
+                        .get(&witness.importer)
+                        .ok_or(EmitError::UnsupportedMetadata(
+                            "compact native witness owner",
+                        ))?;
+                natives[*owner].insert(&witness.import)?;
+            }
+        }
 
         let mut links = Self {
             mir,
@@ -112,10 +155,9 @@ impl<'a> Links<'a> {
             natives,
 
             vtables: Vec::with_capacity(mir.modules().len()),
+            default_sources: interfaces::default_sources(mir, cancel)?,
         };
-        for module in mir.modules() {
-            links.vtables.push(links.project_vtables(module, cancel)?);
-        }
+        links.vtables = links.project_vtables(cancel)?;
         Ok(links)
     }
 
@@ -130,17 +172,28 @@ impl<'a> Links<'a> {
     pub(super) fn capture_count(&self, module: usize, body: &MirFunction) -> Option<usize> {
         match body.instance.generated.as_deref() {
             None if !body.effects.may_suspend => Some(0),
-            Some(GeneratedEntry::AsyncResume { factory })
-                if body.effects.may_suspend
-                    && factory.generated.is_none()
-                    && factory.named_declaration().is_some() =>
+            Some(GeneratedEntry::ProtocolHelper(_))
+                if !body.effects.may_suspend
+                    && body.semantic.protocol_adapter.is_some()
+                    && body.semantic.protocol_adapter_valid(Some(&body.instance)) =>
             {
                 Some(0)
             }
+            Some(GeneratedEntry::AsyncResume { factory }) if body.effects.may_suspend => {
+                if factory.generated.is_none() && factory.named_declaration().is_some() {
+                    Some(0)
+                } else {
+                    self.captures[module][body.id.index()]
+                }
+            }
             Some(GeneratedEntry::Closure {
-                kind: ClosureKind::Sync,
+                kind: ClosureKind::AsyncBlock,
                 ..
-            }) => self.captures[module][body.id.index()],
+            }) if body.effects.may_suspend => Some(body.params.len()),
+            Some(GeneratedEntry::Closure {
+                kind: ClosureKind::Sync | ClosureKind::AsyncFactory,
+                ..
+            }) if !body.effects.may_suspend => self.captures[module][body.id.index()],
             _ => None,
         }
     }
@@ -224,21 +277,16 @@ fn native_imports<'a>(
     module: &'a VerifiedMirModule,
     cancel: &CancellationToken,
 ) -> Result<NativeImports<'a>, EmitError> {
-    let mut imports = module.native_targets.clone();
-    let mut indices: HashMap<_, _> = module
-        .native_targets
-        .iter()
-        .enumerate()
-        .map(|(index, import)| (&import.instance, index))
-        .collect();
-    if &module.identity != result_declaration().module() {
-        return Ok(NativeImports {
-            values: imports,
-            indices,
-        });
+    let mut imports = NativeImports {
+        values: Vec::new(),
+        indices: HashMap::new(),
+    };
+    for import in &module.native_targets {
+        check_cancel(cancel)?;
+        imports.insert(import)?;
     }
-    // Sealed direct native calls own their applications. Some applications are
-    // present only at the instruction, not in MIR's native-target inventory.
+    // Sealed direct calls can carry an application absent from the target
+    // inventory. Preserve its full ordered callback selection, not just the ABI.
     for function in &module.functions {
         check_cancel(cancel)?;
         for (_, block) in function.emission_order() {
@@ -249,32 +297,13 @@ fn native_imports<'a>(
                     callee: CallTarget::Native(import),
                     ..
                 } = instruction
-                    && matches!(
-                        FoundationNative::for_id(&import.instance.declaration),
-                        Some(
-                            FoundationNative::MakeErrResidual | FoundationNative::ForwardErrOrigin
-                        )
-                    )
-                    && FoundationNative::import_allowed(import, &module.identity)
                 {
-                    if let Some(&index) = indices.get(&import.instance) {
-                        if &imports[index] != import.as_ref() {
-                            return Err(EmitError::UnsupportedMetadata(
-                                "conflicting Result origin native import",
-                            ));
-                        }
-                    } else {
-                        indices.insert(&import.instance, imports.len());
-                        imports.push(import.as_ref().clone());
-                    }
+                    imports.insert(import)?;
                 }
             }
         }
     }
-    Ok(NativeImports {
-        values: imports,
-        indices,
-    })
+    Ok(imports)
 }
 
 fn closure_captures(
@@ -301,6 +330,30 @@ fn closure_captures(
                     *count = Some(captures.len());
                 }
             }
+        }
+    }
+    // An async closure's resume receives its factory's lexical prefix followed
+    // by the call arguments. The MakeFuture operands include both.
+    let mut factories = HashMap::new();
+    for body in &module.functions {
+        check_cancel(cancel)?;
+        if matches!(
+            body.instance.generated.as_deref(),
+            Some(GeneratedEntry::Closure {
+                kind: ClosureKind::AsyncFactory,
+                ..
+            })
+        ) && let Some(count) = counts[body.id.index()]
+        {
+            factories.insert(&body.instance, count);
+        }
+    }
+    for body in &module.functions {
+        check_cancel(cancel)?;
+        if let Some(GeneratedEntry::AsyncResume { factory }) = body.instance.generated.as_deref()
+            && let Some(&count) = factories.get(factory.as_ref())
+        {
+            counts[body.id.index()] = Some(count);
         }
     }
     Ok(counts)
@@ -427,14 +480,15 @@ impl<'a> Origins<'a> {
         })
     }
 
-    pub(super) fn function(&self, function: &MirFunction) -> Result<FunctionOrigin, FunctionError> {
+    pub(super) fn function(
+        &self,
+        function: &MirFunction,
+        authored: Option<&DefinitionId>,
+    ) -> Result<FunctionOrigin, FunctionError> {
         let Some(manifest) = self.manifest else {
             return Ok(FunctionOrigin::Synthetic);
         };
-        let anchor = function
-            .instance
-            .enclosing_declaration()
-            .and_then(|id| self.anchors.get(id));
+        let anchor = authored.and_then(|id| self.anchors.get(id));
         let file = if let Some(source) = &function.debug.source {
             let owner = function
                 .debug

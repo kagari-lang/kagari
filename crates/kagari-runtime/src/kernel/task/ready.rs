@@ -1,7 +1,8 @@
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, Weak},
-    task::Wake,
+    task::{Wake, Waker},
 };
 
 use crate::kernel::vm::Fault;
@@ -16,6 +17,7 @@ pub(in crate::kernel) struct ReadyQueue(Arc<Mutex<Queue>>);
 #[derive(Default)]
 struct Queue {
     tasks: VecDeque<Arc<Ticket>>,
+    host: Option<Waker>,
     active: usize,
     closed: bool,
 }
@@ -36,12 +38,20 @@ pub(in crate::kernel) struct Ticket {
 }
 
 impl ReadyQueue {
+    #[cfg(test)]
     pub(in crate::kernel) fn admit(&self, id: TaskId) -> Result<Arc<Ticket>, Fault> {
+        self.admit_batch([id]).map(|[ticket]| ticket)
+    }
+
+    pub(in crate::kernel) fn admit_batch<const N: usize>(
+        &self,
+        ids: [TaskId; N],
+    ) -> Result<[Arc<Ticket>; N], Fault> {
         let mut queue = lock(&self.0);
         // One notification per live task. Neither wake nor requeue allocates.
         let active = queue
             .active
-            .checked_add(1)
+            .checked_add(N)
             .ok_or(Fault::AllocationFailure)?;
         let additional = active - queue.tasks.len();
         queue
@@ -49,13 +59,15 @@ impl ReadyQueue {
             .try_reserve(additional)
             .map_err(|_| Fault::AllocationFailure)?;
         queue.active = active;
-        let ticket = Arc::new(Ticket {
-            id,
-            queue: Arc::downgrade(&self.0),
-            state: Mutex::new(State::Queued),
-        });
-        queue.tasks.push_back(ticket.clone());
-        Ok(ticket)
+        Ok(ids.map(|id| {
+            let ticket = Arc::new(Ticket {
+                id,
+                queue: Arc::downgrade(&self.0),
+                state: Mutex::new(State::Queued),
+            });
+            queue.tasks.push_back(ticket.clone());
+            ticket
+        }))
     }
 
     pub(in crate::kernel) fn pop(&self) -> Option<TaskId> {
@@ -69,10 +81,32 @@ impl ReadyQueue {
         !lock(&self.0).tasks.is_empty()
     }
 
+    /// Arm a one-shot wake before sleeping on a waiting driver. Recheck the
+    /// durable queue in the same critical section as registration.
+    pub(in crate::kernel) fn set_waker(&self, waker: Waker) {
+        let (previous, ready) = {
+            let mut queue = lock(&self.0);
+            if queue.closed {
+                return;
+            }
+            if queue.tasks.is_empty() {
+                (queue.host.replace(waker), None)
+            } else {
+                (queue.host.take(), Some(waker))
+            }
+        };
+        drop(previous);
+        notify_host(ready);
+    }
+
     pub(in crate::kernel) fn close(&self) {
-        let mut queue = lock(&self.0);
-        queue.closed = true;
-        queue.tasks.clear();
+        let host = {
+            let mut queue = lock(&self.0);
+            queue.closed = true;
+            queue.tasks.clear();
+            queue.host.take()
+        };
+        drop(host);
     }
 }
 
@@ -119,19 +153,34 @@ impl Wake for Ticket {
         let Some(queue) = self.queue.upgrade() else {
             return;
         };
-        let mut queue = lock(&queue);
-        if queue.closed {
-            return;
-        }
-        let mut state = lock(&self.state);
-        match *state {
-            State::Idle => {
-                *state = State::Queued;
-                queue.tasks.push_back(self.clone());
+        let host = {
+            let mut queue = lock(&queue);
+            if queue.closed {
+                return;
             }
-            State::Running => *state = State::Notified,
-            State::Queued | State::Notified | State::Retired => {}
-        }
+            let mut state = lock(&self.state);
+            match *state {
+                State::Idle => {
+                    *state = State::Queued;
+                    queue.tasks.push_back(self.clone());
+                    queue.host.take()
+                }
+                State::Running => {
+                    *state = State::Notified;
+                    None
+                }
+                State::Queued | State::Notified | State::Retired => None,
+            }
+        };
+        notify_host(host);
+    }
+}
+
+fn notify_host(host: Option<Waker>) {
+    if let Some(waker) = host {
+        // A broken scheduling hint must not interrupt notification of peers
+        // or unwind through a producer's Drop. The ticket is already queued.
+        let _ = catch_unwind(AssertUnwindSafe(|| waker.wake()));
     }
 }
 

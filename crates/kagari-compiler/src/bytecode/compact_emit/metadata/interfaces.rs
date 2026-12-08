@@ -1,24 +1,59 @@
 use super::Links;
 use crate::bytecode::compact_emit::{EmitError, check_cancel, check_limit};
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_bytecode::compact::program::{CompactTarget, CompactVTable};
 use kagari_exec::{
-    declarations::callable::CallableImplementation,
+    call_contracts::construction::evidence::ConstructionSelection,
+    declarations::{TraitDef, callable::CallableImplementation},
     decode_limits::MAX_NESTED_RECORDS,
-    exec_types::{
-        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
-        trait_contract,
-    },
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, trait_contract},
+    updates::CallRequirement,
 };
-use kagari_mir::verify::VerifiedMirModule;
-use kagari_types::{
-    language::constructors::NativeTypeConstructor,
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
+use kagari_mir::{program::VerifiedMirProgram, verify::VerifiedMirModule};
+use kagari_types::ty::{
+    NominalTy, Ty, TyKind, inheritance::trait_closure, substitution::TypeTransformError,
 };
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
+
+pub(super) fn default_sources<'a>(
+    mir: &'a VerifiedMirProgram,
+    cancel: &CancellationToken,
+) -> Result<HashMap<&'a DefinitionId, &'a DefinitionId>, EmitError> {
+    let mut sources = HashMap::new();
+    for module in mir.modules() {
+        for item in &module.abi.public_items {
+            check_cancel(cancel)?;
+            if let PublicItem::InterfaceTable(table) = item {
+                for origin in &table.method_origins {
+                    check_cancel(cancel)?;
+                    sources.insert(&origin.placement, &origin.authored);
+                }
+            }
+        }
+    }
+    Ok(sources)
+}
 
 impl Links<'_> {
+    pub(in crate::bytecode::compact_emit) fn authored_source<'a>(
+        &'a self,
+        body: &'a ConcreteFunctionIdentity,
+    ) -> Option<&'a DefinitionId> {
+        let placement = body.enclosing_declaration()?;
+        Some(
+            self.default_sources
+                .get(placement)
+                .copied()
+                .unwrap_or(placement),
+        )
+    }
+
     pub(in crate::bytecode::compact_emit) fn vtable_index(
         &self,
         module: usize,
@@ -29,22 +64,93 @@ impl Links<'_> {
             .position(|entry| &entry.application == app)
     }
 
+    pub(in crate::bytecode::compact_emit) fn interface_trait(
+        &self,
+        id: &DefinitionId,
+    ) -> Option<&TraitDef> {
+        let module = &self.mir.modules()[*self.modules.get(id.module())?];
+        trait_contract(
+            &module.identity,
+            &module.abi.public_items,
+            &module.abi.trait_contracts,
+            id,
+        )
+    }
+
     pub(super) fn project_vtables(
         &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Vec<CompactVTable>>, EmitError> {
+        let mut requests = vec![Vec::new(); self.mir.modules().len()];
+        let mut seen = HashSet::new();
+        let mut required = HashSet::new();
+        let evidence = self.mir.update_evidence();
+        let calls = evidence
+            .bodies
+            .iter()
+            .flat_map(|body| &body.requirement.calls)
+            .chain(evidence.sources.iter().flat_map(|source| &source.calls))
+            .chain(&evidence.selections);
+        for call in calls {
+            check_cancel(cancel)?;
+            if let CallRequirement::Construction(witness) = call {
+                let mut pending = vec![witness.as_ref()];
+                while let Some(witness) = pending.pop() {
+                    check_cancel(cancel)?;
+                    if let ConstructionSelection::Declared {
+                        implementation,
+                        constructions,
+                        ..
+                    } = &witness.selection
+                    {
+                        required.insert(implementation);
+                        pending.extend(constructions);
+                    }
+                }
+            }
+        }
+        for table in &self.natives {
+            for import in &table.values {
+                check_cancel(cancel)?;
+                if let Some(adapter) = &import.result_adapter {
+                    required.insert(&adapter.implementation);
+                }
+            }
+        }
+        // MIR requests can be recorded by an importer (notably a Native result
+        // adapter). Only the declaring module can supply a physical table.
+        for module in self.mir.modules() {
+            for app in &module.interface_instances {
+                check_cancel(cancel)?;
+                if seen.insert(app) {
+                    let owner = self.modules.get(app.key.module()).ok_or(
+                        EmitError::UnsupportedMetadata("compact interface application owner"),
+                    )?;
+                    requests[*owner].push(app);
+                }
+            }
+        }
+        self.mir
+            .modules()
+            .iter()
+            .zip(requests)
+            .map(|(module, apps)| self.project_module_vtables(module, apps, &required, cancel))
+            .collect()
+    }
+
+    fn project_module_vtables(
+        &self,
         module: &VerifiedMirModule,
+        apps: Vec<&InterfaceTableApplication>,
+        required: &HashSet<&InterfaceTableApplication>,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompactVTable>, EmitError> {
-        check_limit(
-            module.interface_instances.len(),
-            u16::MAX as usize,
-            "compact vtables",
-        )?;
-        if module.interface_instances.is_empty() {
+        if apps.is_empty() {
             return Ok(vec![]);
         }
         let unsupported = || {
             EmitError::UnsupportedMetadata(
-                "compact vtables require closed local script implementations",
+                "compact vtables require closed authored method applications",
             )
         };
         let mut declarations = HashMap::new();
@@ -54,8 +160,9 @@ impl Links<'_> {
                 declarations.insert(&table.key, table);
             }
         }
-        let mut tables = Vec::new();
-        for app in &module.interface_instances {
+        let mut candidates = Vec::new();
+        let mut required_parents = HashMap::<Ty, HashSet<NominalTy>>::new();
+        for app in apps {
             check_cancel(cancel)?;
             let owner = app
                 .key
@@ -63,42 +170,73 @@ impl Links<'_> {
                 .filter(|id| id.module() == &module.identity)
                 .ok_or_else(unsupported)?;
             let abi = declarations.get(&app.key).ok_or_else(unsupported)?;
-            if app.arguments.is_empty() && static_string_default(abi) {
+            // A bounded specialization selected only by static dispatch has no
+            // boxed construction witness. Keep its authored proof, not a vtable.
+            if !abi.generic_params.is_empty() && !abi.bounds.is_empty() && !required.contains(app) {
                 continue;
             }
-            if !app.arguments.is_empty()
-                || !abi.generic_params.is_empty()
-                || !abi.bounds.is_empty()
-                || !abi.method_origins.is_empty()
-            {
-                return Err(unsupported());
-            }
+            let abi = if abi.generic_params.is_empty() && app.arguments.is_empty() {
+                Cow::Borrowed(abi.as_ref())
+            } else {
+                Cow::Owned(
+                    abi.instantiate(&app.arguments, &[])
+                        .ok_or_else(unsupported)?,
+                )
+            };
             let TyKind::Trait(interface) = abi.trait_type.kind() else {
                 return Err(unsupported());
             };
-            let contract = trait_contract(
-                &module.identity,
-                &module.abi.public_items,
-                &module.abi.trait_contracts,
-                &interface.declaration,
-            )
-            .ok_or_else(unsupported)?;
+            let contract = self
+                .interface_trait(&interface.declaration)
+                .ok_or_else(unsupported)?;
+            let Some(parents) = self.boxed_parents(interface, &abi.for_type, contract, cancel)?
+            else {
+                continue;
+            };
+            // A statically selected Native method may supply a checked
+            // operation without requiring a boxed dispatch table.
+            let demanded = required.contains(app)
+                || app.arguments.is_empty()
+                    && abi
+                        .methods
+                        .iter()
+                        .all(|method| method.implementation == CallableImplementation::Script);
+            if demanded && !parents.is_empty() {
+                required_parents
+                    .entry(abi.for_type.clone())
+                    .or_default()
+                    .extend(parents);
+            }
+            candidates.push((app, owner, abi, contract, demanded));
+        }
+
+        let mut tables = Vec::new();
+        for (app, owner, abi, contract, demanded) in candidates {
+            check_cancel(cancel)?;
+            // Ordinary static selection of a generic impl is not a boxing demand.
+            if !demanded && !required_parents.get(&abi.for_type).is_some_and(|parents| {
+                matches!(abi.trait_type.kind(), TyKind::Trait(view) if parents.contains(view))
+            }) {
+                continue;
+            }
+            check_limit(tables.len() + 1, u16::MAX as usize, "compact vtables")?;
             check_limit(
                 contract.methods.len(),
                 MAX_NESTED_RECORDS,
                 "compact vtable targets",
             )?;
-            if contract.methods.is_empty() || abi.methods.len() != contract.methods.len() {
+            if abi.methods.len() != contract.methods.len() {
                 return Err(unsupported());
             }
+            let mut methods = HashMap::new();
             for method in &abi.methods {
                 check_cancel(cancel)?;
-                if method.implementation != CallableImplementation::Script
-                    || !method.signature.generic_params.is_empty()
+                if !method.signature.generic_params.is_empty()
                     || !method.signature.bounds.is_empty()
                 {
                     return Err(unsupported());
                 }
+                methods.insert(method.signature.name.as_str(), &method.implementation);
             }
             let mut targets = Vec::with_capacity(contract.methods.len());
             // The checked trait order, not the implementation order, defines method slots.
@@ -112,10 +250,28 @@ impl Links<'_> {
                     arguments: app.arguments.clone(),
                     generated: None,
                 };
-                let function = self.mir.function(&identity).ok_or_else(unsupported)?;
-                targets.push(CompactTarget::Function(
-                    self.function_ref(function.module, function.function),
-                ));
+                let target = match methods.get(method.signature.name.as_str()) {
+                    Some(CallableImplementation::Script) => {
+                        let function = self.mir.function(&identity).ok_or_else(unsupported)?;
+                        CompactTarget::Function(
+                            self.function_ref(function.module, function.function),
+                        )
+                    }
+                    Some(CallableImplementation::Native(binding)) => {
+                        let imports = &self.natives[self.modules[&module.identity]];
+                        let index = imports
+                            .indices
+                            .get(&identity)
+                            .copied()
+                            .filter(|&index| imports.values[index].binding == *binding)
+                            .ok_or(EmitError::UnsupportedMetadata(
+                                "missing owner-local Native vtable application",
+                            ))?;
+                        CompactTarget::Native(u16::try_from(index).map_err(|_| unsupported())?)
+                    }
+                    _ => return Err(unsupported()),
+                };
+                targets.push(target);
             }
             tables.push(CompactVTable {
                 application: app.clone(),
@@ -124,37 +280,67 @@ impl Links<'_> {
         }
         Ok(tables)
     }
+
+    fn boxed_parents(
+        &self,
+        interface: &NominalTy,
+        receiver: &Ty,
+        contract: &TraitDef,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<NominalTy>>, EmitError> {
+        if static_surface(interface, contract, cancel)? {
+            return Ok(None);
+        }
+        if contract.supertraits.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut parents = trait_closure(interface, receiver, cancel, &|id| {
+            self.interface_trait(id).map(TraitDef::ancestry)
+        })
+        .map_err(|error| match error {
+            TypeTransformError::Cancelled => EmitError::Cancelled,
+            _ => EmitError::UnsupportedMetadata("compact interface ancestry"),
+        })?;
+        for parent in parents.iter().skip(1) {
+            let contract =
+                self.interface_trait(&parent.declaration)
+                    .ok_or(EmitError::UnsupportedMetadata(
+                        "compact interface parent declaration",
+                    ))?;
+            if static_surface(parent, contract, cancel)? {
+                return Ok(None);
+            }
+        }
+        parents.remove(0);
+        Ok(Some(parents))
+    }
 }
 
-// The authored String dependency eagerly lists its monomorphic Default impl.
-// Keep the ABI and native records, but a receiver-less method has no boxed
-// dispatch site. Static Native calls remain rejected by compact lowering.
-fn static_string_default(table: &InterfaceTable) -> bool {
-    let TyKind::Trait(interface) = table.trait_type.kind() else {
-        return false;
-    };
-    let id = &interface.declaration;
-    let string = Ty::builtin(BuiltinType::String);
-    let [method] = table.methods.as_slice() else {
-        return false;
-    };
-    table.key.module() == NativeTypeConstructor::String.declaration().module()
-        && table.for_type == string
-        && id.module().package() == "kagari-core"
-        && id.module().path_eq(&["default"])
-        && id.depth() == 1
-        && id.kind() == Some(DefinitionKind::Trait)
-        && id.name() == Some("Default")
-        && id.occurrence() == Some(0)
-        && interface.arguments.is_empty()
-        && interface.associated_types.is_empty()
-        && table.generic_params.is_empty()
-        && table.bounds.is_empty()
-        && table.method_origins.is_empty()
-        && method.signature.name == "default"
-        && method.signature.params.is_empty()
-        && method.signature.generic_params.is_empty()
-        && method.signature.bounds.is_empty()
-        && method.signature.return_type == string
-        && matches!(&method.implementation, CallableImplementation::Native(binding) if binding.module() == table.key.module())
+fn static_surface(
+    interface: &NominalTy,
+    contract: &TraitDef,
+    cancel: &CancellationToken,
+) -> Result<bool, EmitError> {
+    // This is only a materialization filter. A table we do emit must still
+    // pass the linked dynamic-surface and construction proofs independently.
+    if !contract.associated_consts.is_empty()
+        || contract
+            .associated_types
+            .iter()
+            .any(|member| !member.generic_params.is_empty())
+    {
+        return Ok(true);
+    }
+    for method in &contract.methods {
+        check_cancel(cancel)?;
+        if !method.signature.generic_params.is_empty()
+            || !method.signature.params.first().is_some_and(|p| {
+                p.name == "self"
+                    && matches!(p.ty.kind(), TyKind::SelfType(id) if id == &interface.declaration)
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

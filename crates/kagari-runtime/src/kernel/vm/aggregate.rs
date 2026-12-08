@@ -3,11 +3,17 @@ use std::sync::Arc;
 use kagari_bytecode::compact::program::SlotBank;
 
 use crate::kernel::{
-    code::aggregate::AggregateSite,
-    heap::{GcError, GcSlot, error_origins::ErrorTrace},
+    code::aggregate::{AggregateSite, FieldTag},
+    heap::{GcError, GcHeap, GcSlot, error_origins::ErrorTrace},
 };
 
 use super::{CallFrame, Execution, Fault};
+
+pub(super) enum TailAllocation {
+    Ordinary(u16),
+    Tuple,
+    Reporting(u16, Arc<ErrorTrace>),
+}
 
 impl Execution<'_> {
     pub(super) fn construct_tail(
@@ -15,12 +21,12 @@ impl Execution<'_> {
         frame: CallFrame,
         dst: u32,
         bases: [u32; 2],
-        tag: u16,
+        allocation: TailAllocation,
         counts: [usize; 2],
     ) -> Result<(), Fault> {
         // The entire outgoing window is still rooted if this allocation polls GC.
         self.poll()?;
-        let object = self.allocate_tail(frame, bases, tag, counts, None)?;
+        let object = self.allocate_tail(frame, bases, counts, allocation)?;
         self.publish_tail(frame, dst, object);
         Ok(())
     }
@@ -29,22 +35,26 @@ impl Execution<'_> {
         &mut self,
         frame: CallFrame,
         bases: [u32; 2],
-        tag: u16,
         [refs, scalars]: [usize; 2],
-        error_trace: Option<Arc<ErrorTrace>>,
+        allocation: TailAllocation,
     ) -> Result<GcSlot, Fault> {
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
         let refs = &self.scratch.refs[ref_start..ref_start + refs];
         let scalars = &self.scratch.scalars[scalar_start..scalar_start + scalars];
-        self.reject_host_storage(refs)?;
+        if !matches!(allocation, TailAllocation::Tuple) {
+            self.reject_host_storage(refs)?;
+        }
         // SAFETY: staging holds verified live edges, and the verified Result
-        // constructor is the only path supplying a trace. Neither allocation
-        // collects. The caller publishes success before another safepoint.
+        // constructor is the only path supplying a trace. These allocations
+        // do not collect. The caller publishes success before another safepoint.
         Ok(unsafe {
-            match error_trace {
-                Some(trace) => self.heap.alloc_with_error_trace(tag, refs, scalars, trace),
-                None => self.heap.alloc(tag, refs, scalars),
+            match allocation {
+                TailAllocation::Ordinary(tag) => self.heap.alloc(tag, refs, scalars),
+                TailAllocation::Tuple => self.heap.alloc_tuple(refs, scalars),
+                TailAllocation::Reporting(tag, trace) => {
+                    self.heap.alloc_with_error_trace(tag, refs, scalars, trace)
+                }
             }
         }?)
     }
@@ -72,14 +82,9 @@ impl Execution<'_> {
         // SAFETY: the verifier checks a live exact-type receiver bank slot;
         // checked ingress, moves, construction and tracing preserve ownership.
         // No safepoint separates the tag check, tail load, and result write.
-        let tag = unsafe { self.heap.layout_tag(receiver) }?;
         match site {
-            AggregateSite::Field {
-                variant,
-                bank,
-                offset,
-            } => {
-                check_field_tag(tag, variant)?;
+            AggregateSite::Field { tag, bank, offset } => {
+                unsafe { check_field_tag(self.heap, receiver, tag) }?;
                 match bank {
                     SlotBank::Ref => {
                         // SAFETY: same live receiver as the tag read above.
@@ -100,6 +105,7 @@ impl Execution<'_> {
                 }
             }
             AggregateSite::EnumTag { variants } | AggregateSite::TestVariant { variants, .. } => {
+                let tag = unsafe { self.heap.layout_tag(receiver) }?;
                 if usize::from(tag) >= variants {
                     return Err(Fault::InvalidAggregateLayout);
                 }
@@ -122,7 +128,7 @@ impl Execution<'_> {
         site: AggregateSite,
     ) -> Result<(), Fault> {
         let AggregateSite::Field {
-            variant: None,
+            tag: FieldTag::Struct,
             bank,
             offset,
         } = site
@@ -134,7 +140,7 @@ impl Execution<'_> {
         // SAFETY: checked entry roots enforce same-heap liveness; the verifier
         // proves the exact mutable field and both already-evaluated local types.
         // The image's retained layout contract fixes this offset across reloads.
-        check_field_tag(unsafe { self.heap.layout_tag(parent) }?, None)?;
+        unsafe { check_field_tag(self.heap, parent, FieldTag::Struct) }?;
         // SAFETY: no safepoint follows the check. The child is a same-heap edge
         // or a leased immutable literal, and the store checks its tail bounds.
         let published = match bank {
@@ -155,13 +161,19 @@ impl Execution<'_> {
     }
 }
 
-fn check_field_tag(tag: u16, variant: Option<u16>) -> Result<(), Fault> {
-    match variant {
-        Some(expected) if tag != expected => Err(Fault::WrongEnumVariant {
-            expected,
-            actual: tag,
-        }),
-        None if tag != 0 => Err(Fault::InvalidAggregateLayout),
+// Caller keeps the receiver live in this heap through the check.
+unsafe fn check_field_tag(heap: &GcHeap, receiver: GcSlot, tag: FieldTag) -> Result<(), Fault> {
+    if matches!(tag, FieldTag::Tuple) {
+        return unsafe { heap.tuple_refs(receiver) }
+            .map(|_| ())
+            .ok_or(Fault::InvalidAggregateLayout);
+    }
+    let actual = unsafe { heap.layout_tag(receiver) }?;
+    match tag {
+        FieldTag::Enum(expected) if actual != expected => {
+            Err(Fault::WrongEnumVariant { expected, actual })
+        }
+        FieldTag::Struct if actual != 0 => Err(Fault::InvalidAggregateLayout),
         _ => Ok(()),
     }
 }

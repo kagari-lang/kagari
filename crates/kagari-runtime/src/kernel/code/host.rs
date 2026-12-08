@@ -19,8 +19,8 @@ use super::{LinkError, poll};
 pub(super) struct HostInstallation(Option<Arc<HostBindings>>);
 
 impl HostInstallation {
-    pub(super) fn new(bindings: Arc<HostBindings>) -> Self {
-        Self(Some(bindings))
+    pub(super) fn new(bindings: Option<Arc<HostBindings>>) -> Self {
+        Self(bindings)
     }
 
     pub(super) fn bindings(&self) -> Option<&HostBindings> {

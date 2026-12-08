@@ -1,10 +1,14 @@
+mod interfaces;
+mod native;
+mod ranges;
+
 use super::{
     AggregateMember, CompactOp, DecodeError, EncodeError, MAX_FUNCTION_WORDS, Opcode, Operands,
     ResultSlot, check_function_word_count, decode_at, encode,
     read::{Extension, InstructionWords, Lanes},
 };
 
-fn golden(requested: Opcode, actual: Opcode, operands: Operands, bytes: &[[u8; 4]]) {
+pub(super) fn golden(requested: Opcode, actual: Opcode, operands: Operands, bytes: &[[u8; 4]]) {
     let words: Vec<_> = bytes
         .iter()
         .copied()
@@ -32,7 +36,12 @@ fn golden(requested: Opcode, actual: Opcode, operands: Operands, bytes: &[[u8; 4
             (read.lanes.a(), read.relative_offset()),
             (condition, offset)
         ),
-        Operands::CallDirect { result, target, .. } => assert_eq!(
+        Operands::CallDirect { result, target, .. }
+        | Operands::CallNative {
+            result,
+            import: target,
+            ..
+        } => assert_eq!(
             (
                 read.extension().direct_result(read.lanes),
                 read.extension().function_target()
@@ -85,6 +94,39 @@ fn packed_relocations_preserve_unrelated_fields_and_reject_narrow_overflow() {
             opcode: Opcode::MakeInterface
         })
     );
+}
+
+#[test]
+fn tuple_words_keep_field_indices_and_reserved_bits_distinct_from_wide_lanes() {
+    golden(
+        Opcode::MakeTuple,
+        Opcode::MakeTuple,
+        Operands::MakeTuple {
+            ref_base: 256,
+            scalar_base: 2,
+            dst: 3,
+        },
+        &[[0, 1, 0, 0], [0x5b, 0, 2, 3], [0, 0, 0, 0]],
+    );
+    golden(
+        Opcode::GetTupleFieldRef,
+        Opcode::GetTupleFieldRef,
+        Operands::TupleField {
+            receiver: 9,
+            dst: 257,
+            field: 0xabcd,
+        },
+        &[[0, 0, 1, 0], [0x5d, 9, 1, 0], [0xcd, 0xab, 0, 0]],
+    );
+    for (opcode, bits) in [
+        (Opcode::MakeTuple, 1),
+        (Opcode::GetTupleFieldScalar, 0x10000),
+    ] {
+        assert_eq!(
+            decode_at(&[CompactOp(opcode as u32), CompactOp(bits)], 0),
+            Err(DecodeError::ReservedExtensionBits { opcode })
+        );
+    }
 }
 
 #[test]
@@ -265,41 +307,6 @@ fn string_display_and_concat_keep_exact_registers_and_count() {
             opcode: Opcode::StrConcatN
         })
     );
-}
-
-#[test]
-fn interface_words_keep_the_receiver_and_contract_explicit() {
-    golden(
-        Opcode::MakeInterface,
-        Opcode::MakeInterface,
-        Operands::MakeInterface {
-            dst: 0x101,
-            receiver: 0x202,
-            table: 0x9876,
-        },
-        &[[0, 1, 2, 0], [0x4e, 1, 2, 0], [0x76, 0x98, 0, 0]],
-    );
-    golden(
-        Opcode::CallInterface,
-        Opcode::CallInterface,
-        Operands::CallInterface {
-            receiver: 0x101,
-            ref_base: 0x202,
-            scalar_base: 0x303,
-            result: ResultSlot::Ref(0xabcd),
-            contract: 0x3fff,
-        },
-        &[[0, 1, 2, 3], [0x4f, 1, 2, 3], [0xcd, 0xab, 0xfe, 0xff]],
-    );
-    for (opcode, extension) in [
-        (Opcode::MakeInterface, 0x10000),
-        (Opcode::CallInterface, 0x40001),
-    ] {
-        assert_eq!(
-            decode_at(&[CompactOp(opcode as u32), CompactOp(extension)], 0),
-            Err(DecodeError::ReservedExtensionBits { opcode })
-        );
-    }
 }
 
 #[test]
@@ -824,7 +831,7 @@ fn malformed_primary_and_wide_encodings_are_rejected() {
 
     let cases: &[(&[u32], DecodeError)] = &[
         (&[0xff], UnknownOpcode { tag: 0xff }),
-        (&[0x0100, 0x58], UnknownOpcode { tag: 0x58 }),
+        (&[0x0100, 0xfe], UnknownOpcode { tag: 0xfe }),
         (
             &[0x0100, 0x2c],
             MissingExtension {

@@ -15,6 +15,7 @@
 //! | `Jump`, `JumpBack`, `JumpIfTrue/False` | 0 or scalar condition, signed `i16` in B:C (`AsBx`) | — |
 //! | `JumpLong`, `JumpBackLong`, `JumpIfTrueLong/FalseLong` | 0 or scalar condition, 0, 0 | signed `i32` offset |
 //! | `CallDirect` | ref base, scalar base, return register or 0 | `[return kind:8][target index:24]` |
+//! | `CallNative` | ref base, scalar base, return register or 0 | `[return kind:8][zero:8][local import:16]` |
 //! | `MakeFuture` | ref capture base, scalar capture base, ref dst | `[2:8][resume FunctionRef:24]` |
 //! | `ReturnRef/Scalar` | return register, 0, 0 | — |
 //! | `ReturnUnit`, `Poll`, `Trap` | 0, 0, 0 | — |
@@ -43,6 +44,7 @@
 //! | `MakeErrResidual`, `ForwardErrOrigin` | ref dst, original ref, replacement ref | `[0:16][owning-module native import:16]` |
 //! | `MakeResultErr` | ref base, scalar base, ref dst | `[variant:16][layout:16]` |
 //! | `MakeInterface` | ref dst, concrete receiver ref, 0 | `[0:16][owning-module vtable:16]` |
+//! | `UpcastInterface` | ref dst, boxed ref src, 0 (exact views from slot types) | — |
 //! | `CallInterface` | interface receiver ref, ref argument base, scalar argument base | `[body call contract:14][result kind:2][result register:16]` |
 //!
 //! In `ABx` and `AsBx`, B contains the low byte and C the high byte. The
@@ -115,25 +117,28 @@
 //! expected `Err` variants before copying the original origin onto the replacement
 //! and returning that replacement. Neither opcode is a generic native call.
 //!
-//! `MakeInterface` boxes the exact struct receiver with the selected local table.
-//! `CallInterface` consumes the outgoing user-argument windows; `self` is never
-//! staged. Its contract index addresses the owning body's checked call record.
-//! Before dispatch, match the box's interface and witness to that contract;
-//! pass the unboxed struct as the selected script method's first argument.
+//! `MakeInterface` boxes an exact struct or Host receiver with the selected
+//! local table. `UpcastInterface` selects the destination's exact ancestor view
+//! of the same receiver. `CallInterface` consumes the outgoing user-argument
+//! windows; `self` is never staged. Its checked contract identifies the exact
+//! interface view and method slot. Dispatch passes the unboxed receiver to the
+//! selected script target, including when calling an inherited method.
 //!
 //! See [`encode`] for width selection and [`decode_at`] for scanning boundaries.
 
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{range::RangeKind, scalar::BuiltinType};
 use std::fmt;
 use thiserror::Error;
 
 use self::{
     form::Form,
+    numeric::NumericOp,
     read::{InstructionWords, for_loop_back_edge_origin_pc},
 };
 
 mod display;
 mod form;
+pub mod numeric;
 pub mod read;
 
 #[cfg(test)]
@@ -311,6 +316,16 @@ opcodes! {
     ArrayRepeatScalar    = 0x55: Abc,
     MakeArrayRef         = 0x56: Array,
     ArrayRepeatRef       = 0x57: Abc,
+    NumericUnary         = 0x58: NumericUnary,
+    NumericConvert       = 0x59: NumericUnary,
+    NumericBinary        = 0x5a: NumericBinary,
+    MakeTuple            = 0x5b: Construct,
+    GetTupleFieldScalar  = 0x5c: Field,
+    GetTupleFieldRef     = 0x5d: Field,
+    CallNative           = 0x5e: Call,
+    MakeRange            = 0x5f: MakeRange,
+    RangeBound           = 0x60: RangeBound,
+    UpcastInterface      = 0x61: Ab,
 }
 
 impl Opcode {
@@ -389,6 +404,12 @@ pub enum Operands {
         lhs: u32,
         imm: i32,
     },
+    Numeric {
+        dst: u32,
+        lhs: u32,
+        rhs: Option<u32>,
+        op: NumericOp,
+    },
     Index {
         reg: u32,
         index: u32,
@@ -405,6 +426,12 @@ pub enum Operands {
         scalar_base: u32,
         result: ResultSlot,
         target: u32,
+    },
+    CallNative {
+        ref_base: u32,
+        scalar_base: u32,
+        result: ResultSlot,
+        import: u32,
     },
     /// Generated closure capture windows or a capture-free named function value.
     MakeClosure {
@@ -499,7 +526,31 @@ pub enum Operands {
         layout: u32,
         variant: Option<u32>,
     },
-    /// Local ref receiver and local source for a mutable field in the owning-module layout.
+    /// Local scalar endpoints, present exactly as specified by `kind`.
+    MakeRange {
+        dst: u32,
+        start: Option<u32>,
+        end: Option<u32>,
+        kind: RangeKind,
+    },
+    /// Fixed Core native import with its exact owning-module Bound layout.
+    RangeBound {
+        dst: u32,
+        range: u32,
+        upper: u32,
+        import: u32,
+        layout: u32,
+    },
+    MakeTuple {
+        ref_base: u32,
+        scalar_base: u32,
+        dst: u32,
+    },
+    TupleField {
+        receiver: u32,
+        dst: u32,
+        field: u32,
+    },
     StructFieldWrite {
         receiver: u32,
         src: u32,

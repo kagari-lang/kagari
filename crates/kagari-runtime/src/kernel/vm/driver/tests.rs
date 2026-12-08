@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, Weak, mpsc},
     thread,
     time::Duration,
 };
@@ -37,7 +37,7 @@ use crate::kernel::{
 
 use super::{
     ColdFuture, DriveStatus, MAX_ACTIVE_TASKS, Phase, ReadyQueue, SliceOutcome, Task, TaskHandle,
-    TaskOrigin, TaskRuntime, TaskScope,
+    TaskOrigin, TaskRuntime, TaskScope, join::ColdJoin,
 };
 
 fn cold_key(heap: &mut GcHeap) -> ColdFuture {
@@ -196,11 +196,66 @@ fn active_task_cap_leaves_rejected_future_cold_and_scope_close_releases_capacity
         assert!(vm.heap.queued_script_future(owned_slot).is_some());
     }
     vm.close_task_scope(&owner).unwrap();
+    let second = reservation_future(&mut vm);
+    let second_slot = vm.heap.root_slot(second.root()).unwrap();
+    assert!(matches!(
+        vm.start_join(ColdJoin::new([&retry, &second])),
+        Err(Fault::AllocationFailure)
+    ));
+    // SAFETY: the roots are live. One free slot cannot partially admit a pair.
+    unsafe {
+        assert!(vm.heap.script_future(retry_slot).is_some());
+        assert!(vm.heap.script_future(second_slot).is_some());
+    }
     vm.start_task(&retry).unwrap();
     // SAFETY: the alias still owns the Future object, but not its metadata.
     unsafe {
         assert!(vm.heap.script_future(owned_slot).is_none());
         assert!(vm.heap.queued_script_future(owned_slot).is_none());
+    }
+}
+
+#[test]
+fn pair_admission_does_not_claim_an_operand_on_alias_or_consumed_peer() {
+    let mut vm = reservation_vm();
+    let left = reservation_future(&mut vm);
+    let right = reservation_future(&mut vm);
+    let duplicate = ColdJoin::new([&left, &left]);
+    let consumed_peer = ColdJoin::new([&left, &right]);
+    assert_eq!(vm.drive_bounded(0).unwrap(), DriveStatus::Idle);
+    assert!(matches!(vm.start_join(duplicate), Err(Fault::InvalidEntry)));
+
+    // Admitting an operand after constructing the pair is legal. Starting the
+    // pair only after it has run must fail without reserving the other input.
+    let task = vm.start_task(&right).unwrap();
+    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert!(matches!(task.outcome().unwrap().as_ref(), Ok(Value::Unit)));
+    assert!(matches!(
+        vm.start_join(consumed_peer),
+        Err(Fault::InvalidEntry)
+    ));
+    let remaining = vm.start_task(&left).unwrap();
+    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert!(matches!(
+        remaining.outcome().unwrap().as_ref(),
+        Ok(Value::Unit)
+    ));
+}
+
+#[test]
+fn dropping_join_owner_retires_selected_and_queued_claims() {
+    let mut vm = reservation_vm();
+    let futures = [(), ()].map(|()| reservation_future(&mut vm));
+    let joined = vm.start_join(ColdJoin::new(futures.each_ref())).unwrap();
+    // Bank one branch's dispatch without entering either Future.
+    assert_eq!(vm.drive_bounded(1).unwrap(), DriveStatus::Runnable);
+    drop(joined);
+    assert_eq!(vm.drive_bounded(1).unwrap(), DriveStatus::Idle);
+    for future in futures {
+        let slot = vm.heap.root_slot(future.root()).unwrap();
+        // SAFETY: the original root outlives the reservation and lookup.
+        assert!(unsafe { vm.heap.queued_script_future(slot) }.is_none());
+        assert!(matches!(vm.start_task(&future), Err(Fault::InvalidEntry)));
     }
 }
 
@@ -353,7 +408,7 @@ fn terminal_result_root_survives_collection_only_through_cached_aliases() {
     let slot = heap.alloc_leaf(0, &[37]).unwrap();
     // SAFETY: the slot is freshly allocated in this heap.
     let root = unsafe { heap.root(slot) }.unwrap();
-    let task = TaskHandle::new(test_origin());
+    let task = TaskHandle::new(test_origin(), Weak::new());
     let ready = ReadyQueue::default();
     let waiter = ready.admit(1).unwrap();
     assert_eq!(ready.pop(), Some(1));
@@ -385,7 +440,7 @@ fn terminal_result_root_survives_collection_only_through_cached_aliases() {
 
 #[test]
 fn cancel_before_terminal_publication_disposes_success() {
-    let task = TaskHandle::new(test_origin());
+    let task = TaskHandle::new(test_origin(), Weak::new());
     let alias = task.clone();
     task.cancel();
     task.publish(Ok(Value::Scalar(1)));
@@ -420,8 +475,8 @@ fn scope_drop_only_cancels_success_not_yet_published() {
     assert!(matches!(original.as_ref(), Ok(Value::Unit)));
     assert!(unpublished.outcome().is_none());
 
-    // Keep the completed task's subscription live to exercise the no-op wake,
-    // as if scope drop raced with cleanup just after publication.
+    // Keep the completed task alive as if scope drop raced with cleanup just
+    // after publication.
     drop_scope_off_thread(scope);
     assert!(published.check().is_ok());
     assert!(Arc::ptr_eq(&original, &published.outcome().unwrap()));

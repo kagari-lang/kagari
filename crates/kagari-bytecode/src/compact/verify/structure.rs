@@ -4,6 +4,7 @@ mod closures;
 pub(super) mod control;
 mod interfaces;
 mod ops;
+mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
@@ -15,7 +16,7 @@ use super::{
 use crate::compact::{
     catalog::interfaces as interface_catalog,
     program::{CompactFunction, SlotBank, SlotType},
-    word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, ResultSlot},
+    word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, Operands, ResultSlot},
 };
 use kagari_exec::exec_types::GeneratedEntry;
 use kagari_types::{
@@ -41,11 +42,12 @@ pub(super) fn verify_function<'a>(
     let entry = product.closure(index);
     require(
         function.is_async
-            == matches!(
-                function.identity.generated.as_deref(),
-                Some(GeneratedEntry::AsyncResume { .. })
-            ),
-        "compact suspension role must match async resume identity",
+            == function
+                .identity
+                .generated
+                .as_deref()
+                .is_some_and(GeneratedEntry::is_future_body),
+        "compact suspension role must match Future body identity",
     )?;
     let layout = Layout { function };
     let (refs, scalars) = entry.map_or((0, 0), ClosureEntry::capture_counts);
@@ -66,15 +68,20 @@ pub(super) fn verify_function<'a>(
     let mut checker = Checker {
         product,
         layout,
+        entry,
         owner,
         types: HashMap::new(),
         starts: &starts,
     };
     let mut steps = Vec::with_capacity(decoded.len());
+    let mut used_calls = vec![false; function.interface_calls.len()];
     let mut watch = 0;
     for instruction in &decoded {
         budget.work(1)?;
         let (mut step, origin_required) = checker.instruction(instruction, budget)?;
+        if let Operands::CallInterface { contract, .. } = instruction.operands {
+            used_calls[contract as usize] = true;
+        }
         if step.control.falls_through() {
             require(
                 starts.contains(instruction.next_pc),
@@ -86,6 +93,10 @@ pub(super) fn verify_function<'a>(
         step.watch = watch;
         steps.push(step);
     }
+    require(
+        used_calls.into_iter().all(|used| used),
+        "unused compact interface call contract",
+    )?;
     origins.finish()?;
     let ref_count = function.refs.len();
     let flow = flow::verify(
@@ -206,6 +217,7 @@ impl<'a> Layout<'a> {
 struct Checker<'a, 'b> {
     product: &'b mut Product<'a>,
     layout: Layout<'a>,
+    entry: Option<&'a ClosureEntry>,
     owner: usize,
     types: HashMap<SlotType, u32>,
     starts: &'b Starts,

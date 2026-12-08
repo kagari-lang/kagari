@@ -1,5 +1,5 @@
 use crate::compact::{
-    catalog::{check, interfaces, layout_error, reference_error, require},
+    catalog::{check, layout_error, reference_error, require},
     program::CompactProgram,
     verify::VerifyError,
 };
@@ -16,7 +16,7 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, TypeDef},
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
     exec_types::{
-        InterfaceTable, PublicItem,
+        ConcreteFunctionIdentity, InterfaceTable, PublicItem,
         identity::AbiDeclarations,
         named::{NamedContract, NamedDeclaration},
         verify,
@@ -36,6 +36,12 @@ pub(in crate::compact) struct Graph<'a> {
     traits: HashMap<DefinitionId, TraitBinding<'a>>,
     methods: HashMap<DefinitionId, MethodBinding<'a>>,
     interface_abis: HashMap<&'a DefinitionId, InterfaceBinding<'a>>,
+    inherited: HashMap<&'a DefinitionId, InheritedMethod<'a>>,
+}
+
+pub(in crate::compact) struct InheritedMethod<'a> {
+    pub(in crate::compact) authored: &'a DefinitionId,
+    pub(in crate::compact) table: &'a InterfaceTable,
 }
 
 struct InterfaceBinding<'a> {
@@ -53,7 +59,6 @@ struct TraitBinding<'a> {
     owner: usize,
     abi: &'a TraitDef,
     public: bool,
-    closed_interface: bool,
 }
 
 impl<'a> Graph<'a> {
@@ -74,6 +79,7 @@ impl<'a> Graph<'a> {
         let mut traits = HashMap::new();
         let mut methods = HashMap::new();
         let mut interface_abis = HashMap::new();
+        let mut inherited = HashMap::new();
         let mut work = Work::new(cancel);
         let mut remaining = MAX_PORTABLE_IDENTITY_RECORDS;
         for (index, module) in program.modules.iter().enumerate() {
@@ -169,7 +175,6 @@ impl<'a> Graph<'a> {
                                 owner: index,
                                 abi,
                                 public: true,
-                                closed_interface: interfaces::closed_trait(abi, &mut work)?,
                             },
                         );
                     }
@@ -190,6 +195,21 @@ impl<'a> Graph<'a> {
                                     .is_none(),
                                 "duplicate interface ABI",
                             )?;
+                            for origin in &table.method_origins {
+                                work.charge(1)?;
+                                require(
+                                    inherited
+                                        .insert(
+                                            &origin.placement,
+                                            InheritedMethod {
+                                                authored: &origin.authored,
+                                                table,
+                                            },
+                                        )
+                                        .is_none(),
+                                    "duplicate compact inherited method placement",
+                                )?;
+                            }
                             add_methods(
                                 &mut methods,
                                 implementation,
@@ -221,7 +241,6 @@ impl<'a> Graph<'a> {
                                 owner: index,
                                 abi: &record.abi,
                                 public: false,
-                                closed_interface: interfaces::closed_trait(&record.abi, &mut work)?,
                             },
                         )
                         .is_none(),
@@ -282,6 +301,7 @@ impl<'a> Graph<'a> {
             traits,
             methods,
             interface_abis,
+            inherited,
         })
     }
 
@@ -309,19 +329,101 @@ impl<'a> Graph<'a> {
         (binding.owner == owner).then_some((binding.item_index, binding.abi))
     }
 
-    pub(super) fn local_closed_interface(
-        &self,
-        id: &DefinitionId,
-        owner: usize,
-    ) -> Option<&'a TraitDef> {
-        self.traits
-            .get(id)
-            .filter(|record| record.owner == owner && record.closed_interface)
+    pub(super) fn callable_trait(&self, id: &DefinitionId, owner: usize) -> Option<&'a TraitDef> {
+        self.scoped_trait(id, owner)
+            .filter(|record| record.public || record.owner == owner)
             .map(|record| record.abi)
+    }
+
+    pub(super) fn ancestry_trait(&self, id: &DefinitionId, owner: usize) -> Option<&'a TraitDef> {
+        self.scoped_trait(id, owner).map(|record| record.abi)
     }
 
     pub(super) fn method_member(&self, id: &DefinitionId) -> Option<&'a FnDecl> {
         self.methods.get(id).map(|binding| binding.member)
+    }
+
+    pub(in crate::compact) fn inherited_method(
+        &self,
+        id: &DefinitionId,
+    ) -> Option<&InheritedMethod<'a>> {
+        self.inherited.get(id)
+    }
+
+    pub(in crate::compact) fn authored_source<'b>(
+        &self,
+        identity: &'b ConcreteFunctionIdentity,
+    ) -> Option<&'b DefinitionId>
+    where
+        'a: 'b,
+    {
+        let placement = identity.enclosing_declaration()?;
+        Some(
+            self.inherited_method(placement)
+                .map_or(placement, |method| method.authored),
+        )
+    }
+
+    pub(in crate::compact) fn inherited_arity(&self, id: &DefinitionId) -> Option<usize> {
+        let inherited = self.inherited_method(id)?;
+        let member = self.method_member(id)?;
+        Some(inherited.table.generic_params.len() + member.signature.generic_params.len())
+    }
+
+    pub(super) fn inherited_access(&self, id: &DefinitionId, accessor: usize) -> bool {
+        self.inherited_method(id).is_some_and(|method| {
+            method.authored.parent().is_some_and(|interface| {
+                self.owner(id.module())
+                    .is_ok_and(|supplier| self.scope(accessor).contains(&supplier))
+                    && self.trait_member_access(id, interface, accessor)
+            })
+        })
+    }
+
+    /// Static dispatch targets the impl placement. For a materialized default's
+    /// outgoing calls, ordinary names instead use the trait body's lexical scope;
+    /// the default can also select a checked member of its own concrete impl.
+    pub(in crate::compact) fn script_access(
+        &self,
+        target: &ConcreteFunctionIdentity,
+        owner: usize,
+        caller: Option<&ConcreteFunctionIdentity>,
+    ) -> bool {
+        let id = &target.declaration;
+        let access = |accessor| {
+            if let Some(record) = self.named(id) {
+                return self.callable_access(record, accessor);
+            }
+            self.inherited_access(id, accessor)
+        };
+        let Some(mut caller) = caller else {
+            return access(owner);
+        };
+        let Some(source) = caller
+            .enclosing_declaration()
+            .and_then(|placement| self.inherited_method(placement))
+        else {
+            return access(owner);
+        };
+        let Ok(lexical) = self.owner(source.authored.module()) else {
+            return false;
+        };
+        if access(lexical) {
+            return true;
+        }
+        if id.parent() != source.table.key.authored() || !access(owner) {
+            return false;
+        }
+        // A method selected on the substituted Self may use its placement's
+        // authority, but not a different application of the same impl header.
+        while let Some(parent) = caller.enclosing() {
+            caller = parent;
+        }
+        let arity = source.table.generic_params.len();
+        caller
+            .arguments
+            .get(..arity)
+            .is_some_and(|args| target.arguments.get(..arity) == Some(args))
     }
 
     /// Trait implementations use the checked trait's access, not the synthetic
@@ -353,14 +455,23 @@ impl<'a> Graph<'a> {
         };
         let member = self.methods.get(id);
         if let Some(TyKind::Trait(interface)) = header.trait_type.as_ref().map(|ty| ty.kind()) {
-            return member.is_some_and(|member| member.interface == Some(&interface.declaration))
-                && self
-                    .scoped_trait(&interface.declaration, accessor)
-                    .is_some_and(|binding| binding.public || binding.owner == accessor);
+            return self.trait_member_access(id, &interface.declaration, accessor);
         }
         visible
             && (record.visibility != Visibility::Public
                 || member.is_some_and(|member| member.interface.is_none()))
+    }
+
+    fn trait_member_access(
+        &self,
+        id: &DefinitionId,
+        interface: &DefinitionId,
+        accessor: usize,
+    ) -> bool {
+        self.methods
+            .get(id)
+            .is_some_and(|member| member.interface == Some(interface))
+            && self.callable_trait(interface, accessor).is_some()
     }
 
     pub(super) fn public_trait(&self, id: &DefinitionId, accessor: usize) -> Option<&'a TraitDef> {

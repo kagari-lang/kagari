@@ -2,14 +2,16 @@
 use crate::{program::BytecodeProgram, source_package::SourcePackageError};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId, references::check_cancel},
+    identity::{
+        DefinitionKind, ModuleIdentity, definition::DefinitionId, references::check_cancel,
+    },
 };
 use kagari_exec::{
     source::{
         AuthoredDeclaration, AuthoredKind, ExecutableOrigin, ExecutableSource, SourcePackage,
-        checked_text_fingerprint,
+        checked_text_fingerprint, manifest::SourceManifest,
     },
-    updates::BodyClassification,
+    updates::{BodyClassification, SourceRecord},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -129,6 +131,31 @@ pub(super) fn validate(
     program: &BytecodeProgram,
     cancel: &CancellationToken,
 ) -> Result<(), SourcePackageError> {
+    let manifest = program
+        .update_evidence
+        .source_manifest
+        .as_ref()
+        .ok_or(SourcePackageError::MissingManifest)?;
+    validate_records(
+        package,
+        manifest,
+        program.modules.iter().map(|module| &module.identity),
+        &program.update_evidence.sources,
+        &executable_sources(program, cancel)?,
+        cancel,
+    )
+}
+
+/// Check common authored records and associations against backend-owned provenance.
+pub(crate) fn validate_records<'a>(
+    package: &SourcePackage,
+    manifest: &SourceManifest,
+    modules: impl Iterator<Item = &'a ModuleIdentity>,
+    sources: &[SourceRecord],
+    expected: &[ExecutableSource],
+    cancel: &CancellationToken,
+) -> Result<(), SourcePackageError> {
+    let modules = modules.collect::<HashSet<_>>();
     let mut origins = HashSet::new();
     let mut document_modules = Vec::with_capacity(package.documents.len());
     for document in &package.documents {
@@ -156,6 +183,7 @@ pub(super) fn validate(
             .documents
             .get(declaration.document as usize)
             .ok_or(SourcePackageError::InvalidDocument)?;
+
         let text = document
             .text
             .get(declaration.range.start..declaration.range.end)
@@ -168,10 +196,7 @@ pub(super) fn validate(
         if !document_modules[declaration.document as usize].contains(view.module()) {
             return Err(SourcePackageError::InvalidDocument);
         }
-        if !program
-            .modules
-            .iter()
-            .any(|module| &module.identity == view.module())
+        if !modules.contains(view.module())
             || !kind_matches(declaration.kind, view.kind())
             || declarations
                 .insert(&declaration.declaration, declaration)
@@ -184,17 +209,12 @@ pub(super) fn validate(
     if used_origins != origins {
         return Err(SourcePackageError::InvalidDocument);
     }
-    for source in &program.update_evidence.sources {
+    for source in sources {
         check_cancel(cancel)?;
         if !declarations.contains_key(&source.declaration) {
             return Err(SourcePackageError::DeclarationMismatch);
         }
     }
-    let manifest = program
-        .update_evidence
-        .source_manifest
-        .as_ref()
-        .ok_or(SourcePackageError::MissingManifest)?;
     if manifest.documents.len() != package.documents.len()
         || manifest.declarations.len() != package.declarations.len()
     {
@@ -216,7 +236,6 @@ pub(super) fn validate(
             return Err(SourcePackageError::DeclarationMismatch);
         }
     }
-    let expected = executable_sources(program, cancel)?;
     let expected = expected
         .iter()
         .map(|record| {

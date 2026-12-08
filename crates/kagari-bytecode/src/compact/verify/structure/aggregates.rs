@@ -84,6 +84,45 @@ impl Checker<'_, '_> {
         })
     }
 
+    pub(super) fn make_tuple(
+        &mut self,
+        dst: u32,
+        bases: [u32; 2],
+        budget: &mut Budget<'_>,
+    ) -> Result<Effect, VerifyError> {
+        let (local, fields) = self.layout.tuple(dst)?;
+        Ok(Effect {
+            write: Some(local),
+            window: Window::Consume {
+                inputs: self.window_inputs(fields.iter(), bases, budget)?,
+                mismatch: "uninitialized or mistyped tuple field",
+            },
+            ..Effect::default()
+        })
+    }
+
+    pub(super) fn tuple_read(
+        &self,
+        bank: SlotBank,
+        receiver: u32,
+        dst: u32,
+        field: u32,
+    ) -> Result<Effect, VerifyError> {
+        let (source, fields) = self.layout.tuple(receiver)?;
+        let ty = fields
+            .get(field as usize)
+            .ok_or(VerifyError::InvalidProduct("tuple field index"))?;
+        require(
+            !ty.is_never() && SlotBank::for_value(ty) == bank,
+            "tuple field result bank or uninhabited type",
+        )?;
+        Ok(Effect {
+            reads: [Some(source), None, None],
+            write: Some(self.layout.value(bank, dst, ty)?),
+            ..Effect::default()
+        })
+    }
+
     pub(super) fn aggregate_read(
         &self,
         opcode: Opcode,
@@ -193,10 +232,6 @@ impl Checker<'_, '_> {
         index: u32,
         field: u32,
     ) -> Result<Effect, VerifyError> {
-        require(
-            !self.layout.function.is_async,
-            "aggregate operation outside synchronous body",
-        )?;
         let (receiver, member) = self.struct_member(receiver, index, field, true)?;
         require(member.mutable, "write to immutable struct field")?;
         let bank = if opcode == Opcode::SetStructFieldRef {
@@ -219,7 +254,17 @@ impl Checker<'_, '_> {
     }
 }
 
-impl Layout<'_> {
+impl<'a> Layout<'a> {
+    fn tuple(self, register: u32) -> Result<(u32, &'a [Ty]), VerifyError> {
+        let (local, slot) = self.local(SlotBank::Ref, register)?;
+        if let SlotType::Value(ty) = slot
+            && let TyKind::Tuple(fields) = ty.kind()
+        {
+            return Ok((local, fields));
+        }
+        Err(VerifyError::InvalidProduct("exact tuple value required"))
+    }
+
     fn aggregate(
         self,
         register: u32,

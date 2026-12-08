@@ -23,10 +23,13 @@ pub(in crate::compact) fn collect(
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             if matches!(
                 function.identity.generated.as_deref(),
-                Some(GeneratedEntry::Closure {
-                    kind: ClosureKind::Sync,
-                    ..
-                })
+                Some(GeneratedEntry::Closure { .. })
+            ) || matches!(
+                function.identity.generated.as_deref(),
+                Some(GeneratedEntry::AsyncResume { factory }) if matches!(
+                    factory.generated.as_deref(),
+                    Some(GeneratedEntry::Closure { kind: ClosureKind::AsyncFactory, .. })
+                )
             ) {
                 collect_entry(function, &mut remaining, cancel).map(Some)
             } else {

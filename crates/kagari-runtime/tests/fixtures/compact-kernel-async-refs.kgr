@@ -1,0 +1,54 @@
+use alloc::string::String;
+
+use core::cmp::PartialOrd;
+
+use core::fmt::Display;
+
+use core::future::Future;
+
+use core::result::{Result, Ok, Err};
+
+struct Label {
+    var text: String
+}
+
+trait Read {
+    fn replace(self, replacement: String) -> String;
+}
+
+impl Read for Label {
+    fn replace(self, replacement: String) -> String {
+        val previous = self.text;
+        self.text = replacement;
+        previous
+    }
+}
+
+pub async fn assemble(wait: Future<i32>, fail: bool) -> Result<i32, String> {
+    val label = Label { text: "seed" };
+    val view: Read = label;
+    val parts = ["a", "b", "c"];
+    val limit = wait.await;
+    var index = 0;
+    loop {
+        val previous = label.text;
+        label.text = parts[index];
+        parts[index] = previous;
+        index = index + 1;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    val first = parts[0];
+    val second = parts[1u64];
+    val third = parts[2];
+    val last = view.replace(first);
+    val message = "{first}/{second}/{third}/{last}";
+    val result: Result<i32, String> = if fail {
+        Err(message)
+    } else {
+        Ok(limit)
+    };
+    Ok(result?)
+}

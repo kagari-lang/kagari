@@ -1,0 +1,27 @@
+// Appended to the Foundation Result module, the owner of both reserved imports.
+fn origin(fail: bool) -> Result<i32, i32> {
+    if fail {
+        Err(42)
+    } else {
+        Ok(1)
+    }
+}
+
+pub fn make() -> fn(bool) -> Result<i32, i32> {
+    |fail: bool| {
+        if fail {
+            val original = origin(fail);
+            val residual: Result<!, i32> = make_err_residual(original, Err(0));
+            forward_err_origin(residual, original)
+        } else {
+            Ok(2)
+        }
+    }
+}
+
+pub fn invoke(callable: fn(bool) -> Result<i32, i32>, fail: bool) -> i32 {
+    match callable(fail) {
+        Ok(value) => value,
+        Err(error) => error,
+    }
+}

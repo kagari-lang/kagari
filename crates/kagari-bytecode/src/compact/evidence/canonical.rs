@@ -2,18 +2,23 @@
 
 use crate::compact::{
     catalog::{
-        callee, graph::Graph, interfaces, local_callable_owner, require, result::origin_import,
-        strings::display_member,
+        callee, check, graph::Graph, interfaces, local_callable_owner, ordinary_native,
+        range_bound_import, require, result::origin_import, strings::display_member,
     },
     evidence::update_error,
     program::{CompactFunction, CompactModule, SlotType, TypedConstant},
     verify::{ClosureEntry, VerifyError},
-    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
+    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, read::Extension},
 };
 use bincode::{DefaultOptions, Options};
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_exec::{
-    exec_types::{ClosureKind, GeneratedEntry},
+    call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
+    exec_types::{ClosureKind, GeneratedEntry, InterfaceTableApplication},
+    native_import::NativeImport,
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
         CanonicalOperand, NativeWitness, UnknownReason,
@@ -33,15 +38,34 @@ const SWITCH_CASE: u32 = 0x105;
 
 type Operand = CanonicalOperand;
 
+fn record_native(
+    module: &CompactModule,
+    index: u32,
+    import: &NativeImport,
+    edges: &mut Edges,
+    budget: &mut Budget<'_>,
+) -> Result<(), VerifyError> {
+    if edges.natives.insert(index) {
+        budget
+            .records(1 + import.callables.len())
+            .map_err(update_error)?;
+        let witness = NativeWitness::new(&module.identity, import.clone());
+        edges.calls.push(CallRequirement::Native(Box::new(witness)));
+    }
+    Ok(())
+}
+
 pub(super) struct Context<'a, 'g> {
     graph: &'g Graph<'a>,
+    cancel: &'g CancellationToken,
     constructed: HashSet<usize>,
 }
 
 impl<'a, 'g> Context<'a, 'g> {
-    pub(super) fn new(graph: &'g Graph<'a>) -> Self {
+    pub(super) fn new(graph: &'g Graph<'a>, cancel: &'g CancellationToken) -> Self {
         Self {
             graph,
+            cancel,
             constructed: HashSet::new(),
         }
     }
@@ -54,12 +78,12 @@ impl<'a, 'g> Context<'a, 'g> {
             budget.visit().map_err(update_error)?;
             require(
                 !function.is_async || self.constructed.contains(&index),
-                "compact async resume has no MakeFuture construction",
+                "compact Future body has no MakeFuture construction",
             )?;
             if matches!(
                 function.identity.generated.as_deref(),
                 Some(GeneratedEntry::Closure {
-                    kind: ClosureKind::Sync,
+                    kind: ClosureKind::Sync | ClosureKind::AsyncFactory,
                     ..
                 })
             ) {
@@ -78,6 +102,7 @@ impl<'a, 'g> Context<'a, 'g> {
         decoded: &[DecodedInstruction],
         classification: BodyClassification,
         entry: Option<&ClosureEntry>,
+        preserved_calls: &[CallRequirement],
         budget: &mut Budget<'_>,
     ) -> Result<BodyRecord, VerifyError> {
         let owner = self.graph.owner(function.identity.module())?;
@@ -133,7 +158,19 @@ impl<'a, 'g> Context<'a, 'g> {
                 )?;
             }
         }
+        let mut constructions = HashMap::new();
+        for call in preserved_calls {
+            budget.visit().map_err(update_error)?;
+            if let CallRequirement::Construction(witness) = call
+                && let ConstructionSelection::Declared { implementation, .. } = &witness.selection
+            {
+                constructions
+                    .entry(implementation)
+                    .or_insert(witness.as_ref());
+            }
+        }
         let block = Body {
+            constructions,
             function,
             module,
             owner,
@@ -143,7 +180,7 @@ impl<'a, 'g> Context<'a, 'g> {
             self.instruction(&block, instruction, &mut instructions, &mut edges, budget)?;
         }
         let mut signature = function.signature.clone();
-        let captures = if let Some(entry) = entry {
+        let mut captures = if let Some(entry) = entry {
             budget
                 .records(entry.captures().len())
                 .map_err(update_error)?;
@@ -156,15 +193,17 @@ impl<'a, 'g> Context<'a, 'g> {
             // Compact code exposes only the user signature and derives this prefix.
             signature.params.splice(..0, captures.iter().cloned());
             captures
-        } else if matches!(classification, BodyClassification::Resume(_)) {
-            // Local verification proves the staged captures have these exact types.
-            budget
-                .records(function.signature.params.len())
-                .map_err(update_error)?;
-            function.signature.params.clone()
         } else {
             Vec::new()
         };
+        if matches!(classification, BodyClassification::Resume(_)) {
+            // A cold Future carries both the lexical prefix and the factory's
+            // user arguments. MIR records all of them as captures of the resume.
+            budget
+                .records(function.signature.params.len())
+                .map_err(update_error)?;
+            captures.extend(function.signature.params.iter().cloned());
+        }
         Ok(BodyRecord {
             requirement: BodyRequirement {
                 origin: function.identity.clone(),
@@ -219,9 +258,28 @@ impl<'a, 'g> Context<'a, 'g> {
                     Operand::Local(b),
                     Operand::Declaration(display_member(self.graph, body.owner)?),
                 ],
+                Operands::Ab { a, b } if opcode == Opcode::UpcastInterface => {
+                    let view = |register: u32| {
+                        body.function
+                            .refs
+                            .get(register as usize)
+                            .map(|ty| Operand::Type(ty.semantic_type().clone()))
+                            .ok_or(VerifyError::InvalidProduct(
+                                "compact interface upcast register",
+                            ))
+                    };
+                    vec![Operand::Local(a), Operand::Local(b), view(b)?, view(a)?]
+                }
                 Operands::Ab { a, b } => vec![Operand::Local(a), Operand::Local(b)],
                 Operands::Abc { a, b, c } => {
                     vec![Operand::Local(a), Operand::Local(b), Operand::Local(c)]
+                }
+                Operands::Numeric { dst, lhs, rhs, op } => {
+                    let mut operands = vec![Operand::Local(dst), Operand::Local(lhs)];
+                    operands.extend(rhs.map(Operand::Local));
+                    let bits = op.extension_bits().expect("decoded numeric descriptor");
+                    operands.push(Operand::Unsigned(u64::from(bits)));
+                    operands
                 }
                 Operands::Imm { dst, imm } => {
                     vec![Operand::Local(dst), Operand::Signed(i64::from(imm))]
@@ -331,6 +389,22 @@ impl<'a, 'g> Context<'a, 'g> {
                     operands.push(Operand::Application(callee.identity.clone()));
                     operands
                 }
+                Operands::CallNative {
+                    ref_base,
+                    scalar_base,
+                    result,
+                    import,
+                } => {
+                    let native = ordinary_native(self.graph, body.owner, import)?;
+                    record_native(body.module, import, native, edges, budget)?;
+                    let mut operands = vec![Operand::Local(ref_base), Operand::Local(scalar_base)];
+                    result_operands(&mut operands, result);
+                    operands.extend([
+                        Operand::Application(native.instance.clone()),
+                        Operand::Declaration(native.binding.clone()),
+                    ]);
+                    operands
+                }
                 Operands::MakeInterface {
                     dst,
                     receiver,
@@ -342,9 +416,8 @@ impl<'a, 'g> Context<'a, 'g> {
                     let app = &entry.application;
                     if edges.constructions.insert(table) {
                         budget.records(1).map_err(update_error)?;
-                        let abi = interfaces::applied_abi(self.graph, body.owner, app)?;
                         edges.calls.push(CallRequirement::Construction(Box::new(
-                            interfaces::construction(app, abi)?,
+                            body.construction(app, receiver, dst, self.cancel)?,
                         )));
                     }
                     vec![
@@ -437,18 +510,18 @@ impl<'a, 'g> Context<'a, 'g> {
                     dst,
                     target,
                 } => {
-                    let resume = self.resume(body, target)?;
+                    let future_body = self.future_body(body, target)?;
                     if edges.targets.insert(target) {
                         budget.records(1).map_err(update_error)?;
                         edges
                             .calls
-                            .push(CallRequirement::RetainedBody(resume.identity.clone()));
+                            .push(CallRequirement::RetainedBody(future_body.identity.clone()));
                     }
                     vec![
                         Operand::Local(ref_base),
                         Operand::Local(scalar_base),
                         Operand::Local(dst),
-                        Operand::Application(resume.identity.clone()),
+                        Operand::Application(future_body.identity.clone()),
                     ]
                 }
                 Operands::Await { future, result } => {
@@ -479,11 +552,7 @@ impl<'a, 'g> Context<'a, 'g> {
                     import,
                 } => {
                     let native = origin_import(body.module, opcode, import)?;
-                    if edges.natives.insert(import) {
-                        budget.records(1).map_err(update_error)?;
-                        let witness = NativeWitness::new(&body.module.identity, native.clone());
-                        edges.calls.push(CallRequirement::Native(Box::new(witness)));
-                    }
+                    record_native(body.module, import, native, edges, budget)?;
                     vec![
                         Operand::Local(dst),
                         Operand::Local(original),
@@ -531,6 +600,58 @@ impl<'a, 'g> Context<'a, 'g> {
                     edges.layout(ty, budget)?;
                     operands
                 }
+                Operands::MakeRange {
+                    dst,
+                    start,
+                    end,
+                    kind,
+                } => {
+                    let mut operands = vec![
+                        Operand::Local(dst),
+                        unsigned(Extension::for_range(kind).bits()),
+                    ];
+                    operands.extend(start.into_iter().chain(end).map(Operand::Local));
+                    operands
+                }
+                Operands::RangeBound {
+                    dst,
+                    range,
+                    upper,
+                    import,
+                    layout,
+                } => {
+                    let native = range_bound_import(body.module, import)?;
+                    record_native(body.module, import, native, edges, budget)?;
+                    let mut operands = vec![
+                        Operand::Local(dst),
+                        Operand::Local(range),
+                        Operand::Local(upper),
+                        Operand::Application(native.instance.clone()),
+                        Operand::Declaration(native.binding.clone()),
+                    ];
+                    let ty =
+                        body.enum_operands(layout, AggregateMember::Tag, &mut operands, budget)?;
+                    edges.layout(ty, budget)?;
+                    operands
+                }
+                Operands::MakeTuple {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                } => vec![
+                    Operand::Local(ref_base),
+                    Operand::Local(scalar_base),
+                    Operand::Local(dst),
+                ],
+                Operands::TupleField {
+                    receiver,
+                    dst,
+                    field,
+                } => vec![
+                    Operand::Local(receiver),
+                    Operand::Local(dst),
+                    unsigned(field),
+                ],
                 Operands::StructFieldWrite {
                     receiver,
                     src,
@@ -629,28 +750,30 @@ impl<'a, 'g> Context<'a, 'g> {
         }
         require(
             !target.is_async
-                && matches!(target.identity.generated.as_deref(), Some(GeneratedEntry::Closure { owner, kind: ClosureKind::Sync, .. }) if owner.as_ref() == &body.function.identity),
+                && matches!(target.identity.generated.as_deref(), Some(GeneratedEntry::Closure { owner, kind: ClosureKind::Sync | ClosureKind::AsyncFactory, .. }) if owner.as_ref() == &body.function.identity),
             "compact MakeClosure target owner or role",
         )?;
         self.constructed.insert(index as usize);
         Ok((target, true))
     }
 
-    fn resume(&mut self, body: &Body<'_>, target: u32) -> Result<&'a CompactFunction, VerifyError> {
-        let resume = self.graph.program.functions.get(target as usize).ok_or(
+    fn future_body(
+        &mut self,
+        body: &Body<'_>,
+        target: u32,
+    ) -> Result<&'a CompactFunction, VerifyError> {
+        let target_body = self.graph.program.functions.get(target as usize).ok_or(
             VerifyError::InvalidProduct("compact MakeFuture target index"),
         )?;
         require(
-            matches!(
-                resume.identity.generated.as_deref(),
-                Some(GeneratedEntry::AsyncResume { .. })
-            ) && resume
-                .identity
-                .matches_creation(Some(&body.function.identity), true),
+            target_body.is_async
+                && target_body
+                    .identity
+                    .matches_creation(Some(&body.function.identity), true),
             "compact MakeFuture target owner or role",
         )?;
         self.constructed.insert(target as usize);
-        Ok(resume)
+        Ok(target_body)
     }
 
     fn callee(&self, body: &Body<'_>, target: u32) -> Result<&'a CompactFunction, VerifyError> {
@@ -685,9 +808,45 @@ struct Body<'a> {
     module: &'a CompactModule,
     owner: usize,
     starts: HashMap<usize, u32>,
+    constructions: HashMap<&'a InterfaceTableApplication, &'a ConstructionWitness>,
 }
 
 impl Body<'_> {
+    fn construction(
+        &self,
+        app: &InterfaceTableApplication,
+        receiver: u32,
+        dst: u32,
+        cancel: &CancellationToken,
+    ) -> Result<ConstructionWitness, VerifyError> {
+        let ty = |register: u32| {
+            self.function
+                .refs
+                .get(register as usize)
+                .map(SlotType::semantic_type)
+                .ok_or(VerifyError::InvalidProduct(
+                    "compact interface construction register",
+                ))
+        };
+        let bare = interfaces::construction(app, ty(receiver)?, ty(dst)?)?;
+        // Evidence can supply the original bound capabilities, but not change
+        // the instruction's receiver, view, or exact table application.
+        let Some(&witness) = self
+            .constructions
+            .get(app)
+            .filter(|witness| witness.requirement == bare.requirement)
+        else {
+            return Ok(bare);
+        };
+        if witness == &bare {
+            return Ok(bare);
+        }
+        let valid = witness.structurally_valid(&[], cancel);
+        check(cancel)?;
+        require(valid, "compact construction witness shape")?;
+        Ok(witness.clone())
+    }
+
     fn struct_operands(
         &self,
         index: u32,

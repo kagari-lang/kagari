@@ -18,6 +18,13 @@ impl fmt::Display for DecodedInstruction {
                 write!(f, " dst=ref[{a}], src={b}, count=scalar[{c}]")
             }
             Operands::Abc { a, b, c } => write!(f, " a={a}, b={b}, c={c}"),
+            Operands::Numeric { dst, lhs, rhs, op } => {
+                write!(f, " dst={dst}, lhs={lhs}")?;
+                if let Some(rhs) = rhs {
+                    write!(f, ", rhs={rhs}")?;
+                }
+                write!(f, ", {op:?}")
+            }
             Operands::Imm { dst, imm } => write!(f, " dst={dst}, imm={imm}"),
             Operands::AluImm { dst, lhs, imm } => write!(f, " dst={dst}, lhs={lhs}, imm={imm}"),
             Operands::Index { reg, index } if self.opcode.is_static_access() => {
@@ -34,6 +41,15 @@ impl fmt::Display for DecodedInstruction {
             } => write!(
                 f,
                 " refs={ref_base}, scalars={scalar_base}, result={result}, target={target}"
+            ),
+            Operands::CallNative {
+                ref_base,
+                scalar_base,
+                result,
+                import,
+            } => write!(
+                f,
+                " refs={ref_base}, scalars={scalar_base}, result={result}, import={import}"
             ),
             Operands::MakeClosure {
                 ref_base,
@@ -137,6 +153,44 @@ impl fmt::Display for DecodedInstruction {
                     write!(f, ", variant={variant}")?;
                 }
                 Ok(())
+            }
+            Operands::MakeRange {
+                dst,
+                start,
+                end,
+                kind,
+            } => {
+                write!(f, " dst=ref[{dst}], kind={}", kind.name())?;
+                for (name, endpoint) in [("start", start), ("end", end)] {
+                    if let Some(register) = endpoint {
+                        write!(f, ", {name}=scalar[{register}]")?;
+                    }
+                }
+                Ok(())
+            }
+            Operands::RangeBound {
+                dst,
+                range,
+                upper,
+                import,
+                layout,
+            } => write!(
+                f,
+                " dst=ref[{dst}], range=ref[{range}], upper=scalar[{upper}], import={import}, layout={layout}"
+            ),
+            Operands::MakeTuple {
+                ref_base,
+                scalar_base,
+                dst,
+            } => {
+                write!(f, " refs={ref_base}, scalars={scalar_base}, dst=ref[{dst}]")
+            }
+            Operands::TupleField {
+                receiver,
+                dst,
+                field,
+            } => {
+                write!(f, " receiver=ref[{receiver}], dst={dst}, field={field}")
             }
             Operands::StructFieldWrite {
                 receiver,

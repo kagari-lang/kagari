@@ -203,7 +203,41 @@ impl CallHandoff {
         })
     }
 
-    fn restore(&self, scratch: &mut Scratch) {
+    pub(super) fn stage_interface_receiver(
+        mut self,
+        scratch: &mut Scratch,
+        receiver: GcSlot,
+        refs: usize,
+        limits: Limits,
+    ) -> Result<Self, Fault> {
+        let base = self.outgoing[0];
+        let end = base.checked_add(refs).ok_or(Fault::StackOverflow)?;
+        if end > scratch.refs.len() {
+            scratch.reserve_chain(
+                [end, scratch.scalars.len()],
+                scratch.frames.len(),
+                scratch.images.len(),
+                limits,
+            )?;
+            scratch.refs.resize(end, GcSlot::NULL);
+        }
+        // A zero-length wire window need not point into the outgoing bank.
+        if refs > 1 {
+            let source = self.arguments[0];
+            scratch
+                .refs
+                .copy_within(source..source + refs - 1, base + 1);
+        }
+        scratch.refs[base] = receiver;
+        self.arguments[0] = base;
+        Ok(self)
+    }
+
+    pub(super) fn argument_bases(&self) -> [usize; 2] {
+        self.arguments
+    }
+
+    pub(super) fn restore(&self, scratch: &mut Scratch) {
         let [refs, scalars] = self.caller_ends;
         debug_assert!(refs <= scratch.refs.capacity());
         debug_assert!(scalars <= scratch.scalars.capacity());

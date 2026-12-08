@@ -1,0 +1,29 @@
+pub trait Readout {
+    fn read(self) -> i32;
+}
+
+pub struct Reading {
+    pub val value: i32
+}
+
+impl Readout for Reading {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+pub struct Substitute {
+    pub val value: i32
+}
+
+impl Readout for Substitute {
+    fn read(self) -> i32 {
+        self.value + 1
+    }
+}
+
+pub native fn produce(value: i32) -> Readout;
+
+pub fn run(value: i32) -> i32 {
+    produce(value).read()
+}

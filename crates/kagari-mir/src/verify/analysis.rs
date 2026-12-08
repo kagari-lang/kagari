@@ -156,6 +156,7 @@ fn debug_points(
                 roots: empty.clone(),
                 debug_available,
                 safepoint,
+                tuple_field: None,
             });
             if let Some(instruction) = block.instructions.get(offset) {
                 flow::define(function, instruction, &mut state);

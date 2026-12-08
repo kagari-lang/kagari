@@ -1,5 +1,6 @@
 use kagari_bytecode::compact::{
     program::{CompactFunction, Origin, SlotType},
+    verify::VerifyError,
     word::{AggregateMember, DecodedInstruction, decode_at, encode},
 };
 
@@ -8,12 +9,15 @@ use crate::kernel::code::LinkError;
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap,
     Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty, Value,
-    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft, emit,
-    parameter, verify, wire_draft,
+    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft,
+    compile_with_level, emit, parameter, verify, wire_draft,
 };
+use kagari_mir::passes::OptLevel;
+use kagari_types::ty::TyKind;
 use std::sync::Arc;
 
 const AGGREGATES: &str = include_str!("../../../../tests/fixtures/compact-kernel-aggregates.kgr");
+const TUPLES: &str = include_str!("../../../../tests/fixtures/compact-kernel-tuples.kgr");
 
 fn wire_body(product: &VerifiedCompactProgram, name: &str) -> FunctionRef {
     let index = product
@@ -98,6 +102,129 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
             matches!(vm.run(read, &[Argument::Ref(&packet)], &cancel).unwrap(), Value::Scalar(bits) if bits == expected)
         );
     }
+}
+
+#[test]
+fn tuples_reconstruct_only_the_assigned_value_and_trace_shared_fields() {
+    let cancel = CancellationToken::default();
+    for level in [OptLevel::None, OptLevel::Release] {
+        let product = compile_with_level("compact-kernel-tuples.kgr", TUPLES, level);
+        let identity = |name| {
+            product
+                .function(wire_body(&product, name))
+                .unwrap()
+                .identity
+                .clone()
+        };
+        let (escape, read) = (identity("escape"), identity("read"));
+        let image = StagedProgram::link(product, &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        assert!(matches!(
+            vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
+            Value::Scalar(832_432)
+        ));
+
+        let Value::Ref(packet) = vm
+            .run(image.function_ref(&escape).unwrap(), &[], &cancel)
+            .unwrap()
+        else {
+            panic!("expected a rooted tuple");
+        };
+        // SAFETY: no execution is active; the external tuple root is registered.
+        // Its Counter field has no independent root after the factory returns.
+        unsafe { vm.heap.collect(&[]) }.unwrap();
+        assert!(matches!(
+            vm.run(
+                image.function_ref(&read).unwrap(),
+                &[Argument::Ref(&packet)],
+                &cancel
+            )
+            .unwrap(),
+            Value::Scalar(52)
+        ));
+    }
+}
+
+#[test]
+fn tuple_verifier_checks_receiver_field_exact_bank_type_and_staged_order() {
+    let cancel = CancellationToken::default();
+    let product = compile(TUPLES);
+    let read = wire_body(&product, "read");
+    let read_fn = product.function(read).unwrap();
+    let non_tuple = read_fn
+        .refs
+        .iter()
+        .position(|slot| matches!(slot.semantic_type().kind(), TyKind::Struct(_)))
+        .unwrap() as u32;
+    let site = *product
+        .instructions(read)
+        .unwrap()
+        .iter()
+        .find(|site| {
+            site.opcode == Opcode::GetTupleFieldScalar
+                && matches!(site.operands, Operands::TupleField { field: 0, .. })
+        })
+        .unwrap();
+    let Operands::TupleField { receiver, dst, .. } = site.operands else {
+        unreachable!()
+    };
+    for (receiver, field, reason) in [
+        (non_tuple, 0, "exact tuple value required"),
+        (receiver, 3, "tuple field index"),
+        (receiver, 1, "tuple field result bank or uninhabited type"),
+        (receiver, 2, "local operand exact type"),
+    ] {
+        let mut edited = product.program().clone();
+        rewrite(
+            &mut edited.functions[read.index()],
+            site,
+            Operands::TupleField {
+                receiver,
+                dst,
+                field,
+            },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct(reason)
+        );
+    }
+
+    let pack = wire_body(&product, "pack");
+    let code = product.instructions(pack).unwrap();
+    let make = code
+        .iter()
+        .position(|site| site.opcode == Opcode::MakeTuple)
+        .unwrap();
+    let Operands::MakeTuple { scalar_base, .. } = code[make].operands else {
+        unreachable!()
+    };
+    let staged = |reg| {
+        *code[..make]
+            .iter()
+            .rev()
+            .find(|site| {
+                site.opcode == Opcode::MoveToOutScalar
+                    && matches!(site.operands, Operands::Ab { a, .. } if a == reg)
+            })
+            .unwrap()
+    };
+    let Operands::Ab { b: flag, .. } = staged(scalar_base + 1).operands else {
+        unreachable!()
+    };
+    let mut edited = product.program().clone();
+    rewrite(
+        &mut edited.functions[pack.index()],
+        staged(scalar_base),
+        Operands::Ab {
+            a: scalar_base,
+            b: flag,
+        },
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("uninitialized or mistyped tuple field")
+    );
 }
 
 #[test]

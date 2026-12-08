@@ -1,0 +1,48 @@
+trait Marker {}
+
+struct First {}
+
+struct Second {}
+
+impl Marker for First {}
+
+impl Marker for Second {}
+
+struct Packet<T> {
+    val witness: T,
+    val payload: i32
+}
+
+pub trait Base {
+    fn bias(self) -> i32;
+}
+
+impl<T> Base for Packet<T> {
+    fn bias(self) -> i32 {
+        1
+    }
+}
+
+pub trait Read: Base {
+    fn read(self) -> i32;
+}
+
+impl<T: Marker> Read for Packet<T> {
+    fn read(self) -> i32 {
+        self.payload * 2
+    }
+}
+
+pub fn make_first(value: i32) -> Read {
+    val view: Read = Packet { witness: First {}, payload: value };
+    view
+}
+
+pub fn make_second(value: i32) -> Read {
+    val view: Read = Packet { witness: Second {}, payload: value };
+    view
+}
+
+pub fn invoke(view: Read) -> i32 {
+    view.read() + view.bias()
+}

@@ -1,17 +1,22 @@
+mod metadata;
+
 use super::compile;
 use crate::{CraneliftBackend, tests::mir_with_options};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::compact::{
+    native::{OverflowStatusError, validate},
     program::{CompactProgram, Origin},
     verify::VerifiedCompactProgram,
     wire,
     word::{DecodedInstruction, Opcode, decode_at, encode},
 };
 use kagari_compiler::{
-    bytecode::compact_emit::emit_with_level, source::lower::instances::MirLoweringOptions,
+    bytecode::{compact_emit::emit_with_level, lower_program_to_bytecode},
+    source::lower::instances::MirLoweringOptions,
 };
 use kagari_exec::{
     abi::{
+        compact_native_call::{overflow_status, overflow_word_pc},
         native::ExecutableEntryPoint,
         native_call::{
             JIT_STATUS_CANCELLED, JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitCompiledFunction,
@@ -21,7 +26,17 @@ use kagari_exec::{
     ids::FunctionRef,
     native::NativeCompilationProduct,
 };
-use kagari_mir::passes::{OptLevel, PassOptions};
+use kagari_mir::{
+    passes::{OptLevel, PassOptions},
+    program::VerifiedMirProgram,
+};
+use kagari_runtime::{
+    Runtime, RuntimeConfig,
+    error::{RuntimeError, RuntimeErrorKind},
+    module::{VerifiedProgram, entry::ProgramEntry},
+    session::ExecutionOptions,
+};
+use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 use rstest::rstest;
 use std::{cell::RefCell, ffi::c_void, mem, ptr};
 
@@ -29,6 +44,7 @@ const ADD: &str = include_str!("../../tests/fixtures/scalar-add.kgr");
 const BOOL: &str = include_str!("../../tests/fixtures/scalar-bool.kgr");
 const NARROW: &str = include_str!("../../tests/fixtures/scalar-narrow.kgr");
 const OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-overflow.kgr");
+const LATER_OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-overflow-later.kgr");
 const IMMEDIATES: &str = include_str!("../../tests/fixtures/scalar-immediates.kgr");
 const SUB_OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-sub-overflow.kgr");
 const MUL_OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-mul-overflow.kgr");
@@ -54,12 +70,32 @@ fn emit_source(source: &str) -> CompactProgram {
     emit_with_level(&mir, OptLevel::None, &options.cancel).unwrap()
 }
 
-fn emit_pair(source: &str) -> [(VerifiedCompactProgram, FunctionRef); 2] {
+fn emit_pair(mir: &VerifiedMirProgram) -> [(VerifiedCompactProgram, FunctionRef); 2] {
     // Vary compact emission only, not the already-verified MIR input.
-    let options = unoptimized_mir_options();
-    let mir = mir_with_options(source, &options);
+    let cancel = CancellationToken::default();
     [OptLevel::None, OptLevel::Release]
-        .map(|level| round_trip(emit_with_level(&mir, level, &options.cancel).unwrap()))
+        .map(|level| round_trip(emit_with_level(mir, level, &cancel).unwrap()))
+}
+
+fn run_vm_i32(
+    mir: &VerifiedMirProgram,
+    cancellation: CancellationToken,
+) -> Result<i32, RuntimeError> {
+    // The Compact VM is private to its crate before cutover. Execute the same
+    // checked MIR through the ordinary bytecode VM for the language-level oracle.
+    let bytecode = lower_program_to_bytecode(mir, &CancellationToken::default()).unwrap();
+    let mut runtime = Runtime::new(RuntimeConfig::default());
+    let program = runtime
+        .load_verified_program("compact-parity", VerifiedProgram::from_bytecode(bytecode))
+        .unwrap();
+    let module = runtime.select_program(&program).unwrap();
+    let options = ExecutionOptions {
+        cancellation,
+        ..Default::default()
+    };
+    runtime
+        .execute_module(&module, ProgramEntry::Main, options)
+        .map(|report| report.return_value.as_i32().unwrap())
 }
 
 fn round_trip(program: CompactProgram) -> (VerifiedCompactProgram, FunctionRef) {
@@ -85,43 +121,72 @@ fn main_id(program: &CompactProgram) -> FunctionRef {
     FunctionRef::new(index)
 }
 
+#[derive(PartialEq, Eq)]
+enum Cancel {
+    Never,
+    At(u64),
+    After(u64),
+    AlreadyPending,
+}
+
 struct Polls {
     pcs: RefCell<Vec<u64>>,
-    cancel_at: Option<u64>,
+    cancel: CancellationToken,
+    when: Cancel,
 }
 
 unsafe extern "C" fn poll(context: *const c_void, pc: u64) -> i32 {
     // SAFETY: the harness supplies a live shared Polls and code does not retain it.
     let polls = unsafe { &*context.cast::<Polls>() };
     polls.pcs.borrow_mut().push(pc);
-    if polls.cancel_at == Some(pc) {
+    if polls.when == Cancel::At(pc) {
+        polls.cancel.cancel();
+    }
+    let status = if polls.cancel.check().is_err() {
         JIT_STATUS_CANCELLED
     } else {
         JIT_STATUS_OK
+    };
+    if polls.when == Cancel::After(pc) {
+        polls.cancel.cancel();
     }
+    status
 }
 
 fn run(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
-    cancel_at: Option<u64>,
+    cancel: Cancel,
 ) -> (NativeCompilationProduct, i32, JitValue, Vec<u64>) {
     let product = {
         let backend = CraneliftBackend::for_host().unwrap();
         compile(&backend, program, id).unwrap()
     };
-    let (status, result, pcs) = invoke(&product, cancel_at);
+    let metadata = validate(
+        program,
+        id,
+        &product.artifact,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let (status, result, pcs) = invoke(&product, cancel);
+    metadata.overflow_origin(status).unwrap();
     (product, status, result, pcs)
 }
 
-fn invoke(product: &NativeCompilationProduct, cancel_at: Option<u64>) -> (i32, JitValue, Vec<u64>) {
+fn invoke(product: &NativeCompilationProduct, when: Cancel) -> (i32, JitValue, Vec<u64>) {
     let ExecutableEntryPoint::Native { address, .. } = &product.artifact.code.entry else {
         panic!("compact lift must execute finalized native code");
     };
     assert_ne!(*address, 0);
+    let cancel = CancellationToken::default();
+    if when == Cancel::AlreadyPending {
+        cancel.cancel();
+    }
     let polls = Polls {
         pcs: RefCell::new(Vec::new()),
-        cancel_at,
+        cancel,
+        when,
     };
     let helpers = NativeHelperTable {
         poll_execution: poll,
@@ -153,7 +218,7 @@ fn compact_native_polls_before_publishing_scalar_result(
     let (program, id) = round_trip(emit_source(source));
     let return_pc = word_pc(program.instructions(id).unwrap(), Opcode::ReturnScalar);
     let expected_polls = [body_polls, &[return_pc]].concat();
-    let (product, status, result, pcs) = run(&program, id, Some(return_pc));
+    let (product, status, result, pcs) = run(&program, id, Cancel::At(return_pc));
     assert_eq!(status, JIT_STATUS_CANCELLED);
     assert_eq!(result, UNWRITTEN);
     assert_eq!(pcs, expected_polls);
@@ -161,17 +226,15 @@ fn compact_native_polls_before_publishing_scalar_result(
     assert_eq!(safepoint.instruction_offset as u64, return_pc);
     assert_source_origin(&program, id, return_pc, source, source.trim_end());
 
-    let (status, result, pcs) = invoke(&product, None);
+    let (status, result, pcs) = invoke(&product, Cancel::Never);
     assert_eq!(status, JIT_STATUS_OK);
     assert_eq!(result, expected);
     assert_eq!(pcs, expected_polls);
 }
 
-#[test]
-fn compact_native_overflow_reports_word_pc_and_source_span() {
-    let mut emitted = emit_source(OVERFLOW);
-    let id = main_id(&emitted);
-    let function = &mut emitted.functions[id.index()];
+fn widen_first_load(program: &mut CompactProgram) {
+    let id = main_id(program);
+    let function = &mut program.functions[id.index()];
     let entry = decode_at(&function.words, 0).unwrap();
     assert_eq!(entry.opcode, Opcode::Poll);
     let load = decode_at(&function.words, entry.next_pc).unwrap();
@@ -182,11 +245,26 @@ fn compact_native_overflow_reports_word_pc_and_source_span() {
     function
         .words
         .splice(load.start_pc..load.next_pc, wide.as_words().iter().copied());
-    for entry in &mut function.debug.origins {
-        if entry.pc as usize >= load.next_pc {
-            entry.pc += 1;
+    let relocate = |pc: &mut u32| {
+        if *pc as usize >= load.next_pc {
+            *pc += 1;
         }
+    };
+    for entry in &mut function.debug.origins {
+        relocate(&mut entry.pc);
     }
+    for local in &mut function.debug.locals {
+        relocate(&mut local.pcs.start);
+        relocate(&mut local.pcs.end);
+    }
+}
+
+#[test]
+fn compact_native_overflow_reports_word_pc_and_source_span() {
+    let options = unoptimized_mir_options();
+    let mir = mir_with_options(OVERFLOW, &options);
+    let mut emitted = emit_with_level(&mir, OptLevel::None, &options.cancel).unwrap();
+    widen_first_load(&mut emitted);
     let (program, id) = round_trip(emitted);
     let code = program.instructions(id).unwrap();
     let add = &code[3];
@@ -198,21 +276,91 @@ fn compact_native_overflow_reports_word_pc_and_source_span() {
             .any(|instruction| instruction.opcode == Opcode::SubI32)
     );
 
-    let (product, status, result, pcs) = run(&program, id, None);
-    assert_eq!(status, JIT_STATUS_INTEGER_OVERFLOW);
+    let (product, status, result, pcs) = run(&program, id, Cancel::After(0));
+    assert_eq!(overflow_word_pc(status), Some(4));
     assert_eq!(result, UNWRITTEN);
-    assert_eq!(pcs, [0, 4]);
-    let [_, trap_poll, _, _] = product.artifact.safepoints.as_slice() else {
+    assert_eq!(pcs, [0], "overflow must bypass the arithmetic poll");
+    let [_, add_poll, _, _] = product.artifact.safepoints.as_slice() else {
         panic!("expected entry, both arithmetic safepoints, and return");
     };
-    assert_eq!(trap_poll.instruction_offset, 4);
-    assert_eq!(product.artifact.code.traps[0].instruction_offset, 4);
-    assert_source_origin(&program, id, pcs[1], OVERFLOW, "2147483647 + 1");
+    assert_eq!(add_poll.instruction_offset, 4);
+    let trap = &product.artifact.code.traps[0];
+    assert_eq!(trap.instruction_offset, 4);
+    assert_source_origin(&program, id, 4, OVERFLOW, "2147483647 + 1");
 
-    let (status, result, pcs) = invoke(&product, Some(4));
-    assert_eq!(status, JIT_STATUS_CANCELLED);
+    let cancellation = CancellationToken::default();
+    cancellation.cancel();
+    let vm_fault = run_vm_i32(&mir, cancellation).unwrap_err();
+    assert_eq!(vm_fault.kind(), RuntimeErrorKind::Cancelled);
+    assert_eq!(
+        invoke(&product, Cancel::AlreadyPending),
+        (JIT_STATUS_CANCELLED, UNWRITTEN, vec![0]),
+        "the prior poll still wins when cancellation is already pending"
+    );
+}
+
+#[test]
+fn compact_native_returns_the_later_overflow_site_without_polling_it() {
+    let mut draft = emit_source(LATER_OVERFLOW);
+    widen_first_load(&mut draft);
+    let (program, id) = round_trip(draft);
+    let [first, later] = add_sites(&program, id);
+    assert_eq!(first, 4);
+    let backend = CraneliftBackend::for_host().unwrap();
+    let product = compile(&backend, &program, id).unwrap();
+    let metadata = validate(
+        &program,
+        id,
+        &product.artifact,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+
+    // The first add succeeds and polls. Cancellation requested immediately
+    // afterward must not hide the later overflow or replace its origin.
+    let (status, result, polls) = invoke(&product, Cancel::After(first as u64));
     assert_eq!(result, UNWRITTEN);
-    assert_eq!(pcs, [0, 4]);
+    assert_eq!(polls, [0, first as u64]);
+    let site = metadata
+        .overflow_origin(status)
+        .unwrap()
+        .expect("checked overflow");
+    assert_eq!(site.pc as usize, later);
+    let Origin::Source { file: 0, span } = &site.origin else {
+        panic!("later overflow must keep its own source origin");
+    };
+    assert_eq!(
+        &LATER_OVERFLOW[span.start as usize..span.end as usize],
+        "limit + 1"
+    );
+
+    assert_eq!(
+        metadata.overflow_origin(JIT_STATUS_INTEGER_OVERFLOW),
+        Err(OverflowStatusError::MissingWordPc)
+    );
+    assert_eq!(
+        metadata.overflow_origin(overflow_status(2).unwrap()),
+        Err(OverflowStatusError::UnknownTrap(2))
+    );
+    assert_eq!(
+        metadata.overflow_origin(overflow_status(0).unwrap()),
+        Err(OverflowStatusError::UnknownTrap(0))
+    );
+    assert_eq!(
+        metadata.overflow_origin(JIT_STATUS_CANCELLED).unwrap(),
+        None
+    );
+}
+
+fn add_sites(program: &VerifiedCompactProgram, id: FunctionRef) -> [usize; 2] {
+    let sites: Vec<_> = program
+        .instructions(id)
+        .unwrap()
+        .iter()
+        .filter(|instruction| instruction.opcode == Opcode::AddI32)
+        .map(|instruction| instruction.start_pc)
+        .collect();
+    sites.try_into().expect("expected two checked adds")
 }
 
 #[test]
@@ -221,14 +369,24 @@ fn compact_native_i32_immediates_preserve_values() {
         [Opcode::AddI32, Opcode::SubI32, Opcode::MulI32],
         [Opcode::AddI32Imm, Opcode::SubI32Imm, Opcode::MulI32Imm],
     ];
-    for ((program, id), [add, sub, mul]) in emit_pair(IMMEDIATES).into_iter().zip(opcodes) {
+    let mir = mir_with_options(IMMEDIATES, &unoptimized_mir_options());
+    let vm_value = run_vm_i32(&mir, CancellationToken::default()).unwrap();
+    assert_eq!(vm_value, -2032);
+    for ((program, id), [add, sub, mul]) in emit_pair(&mir).into_iter().zip(opcodes) {
         let code = program.instructions(id).unwrap();
         let expected_polls =
             [Opcode::Poll, add, sub, mul, Opcode::ReturnScalar].map(|opcode| word_pc(code, opcode));
-        let (_, status, result, pcs) = run(&program, id, None);
+        let (product, status, result, pcs) = run(&program, id, Cancel::Never);
         assert_eq!(status, JIT_STATUS_OK);
-        assert_eq!(result, JitValue::i32(-2032));
+        assert_eq!(result, JitValue::i32(vm_value));
         assert_eq!(pcs, expected_polls);
+
+        let [entry_pc, add_pc, ..] = expected_polls;
+        assert_eq!(
+            invoke(&product, Cancel::After(entry_pc)),
+            (JIT_STATUS_CANCELLED, UNWRITTEN, vec![entry_pc, add_pc]),
+            "successful arithmetic still reaches its own safepoint"
+        );
     }
 }
 
@@ -241,23 +399,29 @@ fn compact_native_i32_immediates_preserve_overflow_and_cancellation(
     #[case] expression: &str,
     #[case] opcodes: [Opcode; 2],
 ) {
-    for ((program, id), opcode) in emit_pair(source).into_iter().zip(opcodes) {
-        let code = program.instructions(id).unwrap();
-        let expected_polls = [Opcode::Poll, opcode].map(|opcode| word_pc(code, opcode));
-        let (product, status, result, pcs) = run(&program, id, None);
-        assert_eq!(status, JIT_STATUS_INTEGER_OVERFLOW);
-        assert_eq!(result, UNWRITTEN);
-        assert_eq!(pcs, expected_polls);
-        let reported_pc = pcs[1];
-        let trap = &product.artifact.code.traps[0];
-        assert_eq!(trap.instruction_offset as u64, reported_pc);
-        assert_eq!(trap.reason, "integer overflow");
-        assert_source_origin(&program, id, reported_pc, source, expression);
+    let mir = mir_with_options(source, &unoptimized_mir_options());
+    let vm_fault = run_vm_i32(&mir, CancellationToken::default()).unwrap_err();
+    let overflow = RuntimeError::from(ScalarError::from(ArithmeticError::Overflow));
+    assert_eq!(vm_fault.reason(), overflow.reason());
+    let vm_span = vm_fault.trace().unwrap().frames[0].source_span.unwrap();
+    assert_eq!(&source[vm_span.start..vm_span.end], expression);
 
-        let (status, result, pcs) = invoke(&product, Some(reported_pc));
-        assert_eq!(status, JIT_STATUS_CANCELLED);
+    for ((program, id), opcode) in emit_pair(&mir).into_iter().zip(opcodes) {
+        let code = program.instructions(id).unwrap();
+        let [entry_pc, operation_pc] = [Opcode::Poll, opcode].map(|op| word_pc(code, op));
+        let (product, status, result, pcs) = run(&program, id, Cancel::Never);
+        assert_eq!(overflow_word_pc(status), Some(operation_pc as usize));
         assert_eq!(result, UNWRITTEN);
-        assert_eq!(pcs, expected_polls);
+        assert_eq!(pcs, [entry_pc]);
+        let trap = &product.artifact.code.traps[0];
+        assert_eq!(trap.instruction_offset as u64, operation_pc);
+        assert_eq!(trap.reason, "integer overflow");
+        assert_source_origin(&program, id, operation_pc, source, expression);
+
+        assert_eq!(
+            invoke(&product, Cancel::After(entry_pc)),
+            (status, UNWRITTEN, vec![entry_pc])
+        );
     }
 }
 

@@ -71,6 +71,18 @@ impl SharedProgram {
         self.lock().current.bind_named(identity)
     }
 
+    /// Name lookup and the returned image refer to the same committed epoch.
+    pub(in crate::kernel) fn bind_export(
+        &self,
+        path: &str,
+    ) -> Option<(NamedEntry, Arc<ProgramImage>)> {
+        let state = self.lock();
+        Some((
+            state.current.bind_export(path)?,
+            state.current.image.clone(),
+        ))
+    }
+
     /// Take both halves of the exact base before calling out to the builder.
     pub(in crate::kernel) fn prepare(
         &self,

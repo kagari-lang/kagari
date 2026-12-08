@@ -1,0 +1,37 @@
+struct Counter {
+    var value: i32
+}
+
+fn stamp(counter: Counter, digit: i32) -> i32 {
+    counter.value = counter.value * 10 + digit;
+    digit
+}
+
+fn pack(counter: Counter, flag: bool) ->(i32, Counter, bool) {
+    (stamp(counter, 1), counter, flag)
+}
+
+fn read(packet: (i32, Counter, bool)) -> i32 {
+    val counter = packet[1];
+    if packet[2] {
+        packet[0] + counter.value
+    } else {
+        counter.value
+    }
+}
+
+pub fn escape() ->(i32, Counter, bool) {
+    pack(Counter { value: 5 }, true)
+}
+
+pub fn main() -> i32 {
+    val counter = Counter { value: 0 };
+    var pair = (pack(counter, true), stamp(counter, 2));
+    val alias = pair;
+    pair[0][0] = stamp(counter, 3);
+    val items = [pair, alias];
+    val (old, previous) = items[1];
+    val copies = [(previous, (true, "saved")); 2];
+    copies[0][0] = 8;
+    copies[0][0] * 100000 + copies[1][0] * 10000 + read(old) * 100 + items[0][0][0] * 10 + previous
+}

@@ -1,4 +1,4 @@
-//! Host proxy ingress, scalar field execution, and managed retention checks.
+//! Host proxy ingress, field execution, and managed retention checks.
 
 use std::{any::Any, collections::HashSet, sync::Arc};
 
@@ -8,14 +8,16 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::kernel::{
     code::NamedEntry,
-    heap::{GcHeap, GcSlot},
-    host::{HostFault, HostHandle, HostSchema},
+    heap::{GcError, GcHeap, GcSlot, storage::StringBuilder},
+    host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
 };
 
 use super::{
-    Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm,
+    Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm, poll_heap,
     scratch::{Loan, Scratch},
 };
+
+const STRING_COPY_BYTES: usize = 4096;
 
 impl Vm {
     pub(in crate::kernel) fn insert_host<T: Any + Send>(
@@ -129,6 +131,43 @@ fn root_proxy(heap: &mut GcHeap, handle: HostHandle, expected: &Ty) -> Result<Ty
     })
 }
 
+fn snapshot_ref(
+    heap: &GcHeap,
+    slot: GcSlot,
+    kind: HostRefKind,
+    cancel: &CancellationToken,
+) -> Result<HostRefValue, Fault> {
+    // SAFETY: the verified input stays in its frame; this read cannot collect.
+    unsafe {
+        match kind {
+            HostRefKind::Handle => Ok(HostRefValue::Handle(
+                heap.host_handle(slot).ok_or(HostFault::StaleHandle)?,
+            )),
+            HostRefKind::String => {
+                let source = heap.string(slot)?;
+                let mut text = String::new();
+                text.try_reserve_exact(source.len())
+                    .map_err(|_| Fault::AllocationFailure)?;
+                let mut offset = 0;
+                while offset < source.len() {
+                    cancel.check().map_err(|_| Fault::Cancelled)?;
+                    let end = source.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
+                    text.push_str(&source[offset..end]);
+                    offset = end;
+                }
+                Ok(HostRefValue::String(text))
+            }
+        }
+    }
+}
+
+fn write_fault(error: HostFault) -> Fault {
+    match error {
+        HostFault::Cancelled => Fault::Cancelled,
+        error => error.into(),
+    }
+}
+
 impl Execution<'_> {
     pub(super) fn host_field(
         &mut self,
@@ -139,8 +178,8 @@ impl Execution<'_> {
         field: u32,
     ) -> Result<(), Fault> {
         self.poll()?;
-        let slot = self.scratch.refs[frame.ref_base as usize + receiver as usize];
-        let index = frame.scalar_base as usize + value as usize;
+        let ref_base = frame.ref_base as usize;
+        let slot = self.scratch.refs[ref_base + receiver as usize];
         // SAFETY: the exact, initialized receiver is rooted in its frame.
         let handle = unsafe { self.heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
         let lease = self.frame_lease(frame).clone();
@@ -153,22 +192,57 @@ impl Execution<'_> {
             Opcode::HostGetFieldScalar => {
                 let bits = access.get_scalar(handle, field)?;
                 self.cancel.check().map_err(|_| Fault::Cancelled)?;
-                self.scratch.scalars[index] = bits;
+                self.scratch.scalars[frame.scalar_base as usize + value as usize] = bits;
             }
             Opcode::HostSetFieldScalar => {
+                let bits = self.scratch.scalars[frame.scalar_base as usize + value as usize];
                 access
-                    .set_scalar(handle, field, self.scratch.scalars[index], self.cancel)
-                    .map_err(|error| {
-                        if error == HostFault::Cancelled {
-                            Fault::Cancelled
-                        } else {
-                            error.into()
-                        }
-                    })?;
+                    .set_scalar(handle, field, bits, self.cancel)
+                    .map_err(write_fault)?;
             }
-            _ => unreachable!("linked scalar Host access"),
+            Opcode::HostGetFieldRef => {
+                let result = access.get_ref(handle, field)?;
+                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                let slot = match result {
+                    HostRefValue::String(text) => self.materialize_host_string(&text)?,
+                    HostRefValue::Handle(handle) => self.heap.alloc_host_handle(handle)?,
+                };
+                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                // No safepoint occurs between allocation and publication.
+                self.scratch.refs[ref_base + value as usize] = slot;
+            }
+            Opcode::HostSetFieldRef => {
+                let slot = self.scratch.refs[ref_base + value as usize];
+                let kind = field.ref_kind().ok_or(HostFault::FieldBindingMismatch)?;
+                let input = snapshot_ref(self.heap, slot, kind, self.cancel)?;
+                access
+                    .set_ref(handle, field, input, self.cancel)
+                    .map_err(write_fault)?;
+            }
+            _ => unreachable!("linked Host access"),
         }
         Ok(())
+    }
+
+    fn materialize_host_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
+        let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
+        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
+            // SAFETY: all live managed operands are in the active banks; the
+            // returned String and its pending builder are both Rust-owned.
+            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+        })
+        .map_err(|fault| match fault {
+            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+            fault => fault,
+        })?;
+        let mut offset = 0;
+        while offset < text.len() {
+            self.poll()?;
+            let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
+            builder.push(&text[offset..end]);
+            offset = end;
+        }
+        Ok(self.heap.finish_string(builder)?)
     }
 
     pub(super) fn validate_host_entry(&self, slot: GcSlot, expected: &Ty) -> Result<(), Fault> {
@@ -213,26 +287,66 @@ impl Execution<'_> {
                     Err(error) => return Err(error.into()),
                 }
             } else {
-                let refs = unsafe { self.heap.refs(slot) }?;
-                work.try_reserve(refs.len())
-                    .map_err(|_| Fault::AllocationFailure)?;
-                work.extend_from_slice(refs);
+                // SAFETY: the same rooted graph stays live and pushing edges
+                // to the worklist does not reenter or modify the heap.
+                unsafe {
+                    self.heap.visit_edges(slot, &mut |edges| {
+                        work.try_reserve(edges.len())
+                            .map_err(|_| GcError::AllocationFailure)?;
+                        work.extend_from_slice(edges);
+                        Ok(())
+                    })
+                }
+                .map_err(|error| match error {
+                    GcError::AllocationFailure => Fault::AllocationFailure,
+                    error => error.into(),
+                })?;
             }
         }
         Ok(true)
     }
 
-    /// Ordinary storage does not accept a direct Host capability. This compact
-    /// subset does not admit tuple construction; other GC objects retain their
-    /// own validated fields/edges and are not direct Host roots.
+    /// Tuples are transparent values for ordinary storage. Do not follow the
+    /// retention edges of closures, interfaces, native objects, or other owners.
     pub(super) fn reject_host_storage(&self, slots: &[GcSlot]) -> Result<(), Fault> {
-        if self.host.is_some() {
-            for &slot in slots {
-                // SAFETY: the caller passes live, verified input operands.
-                if unsafe { self.heap.host_handle(slot) }.is_some() {
-                    return Err(Fault::HostStorage);
-                }
+        if self.host.is_none() {
+            return Ok(());
+        }
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+        for &slot in slots {
+            self.check_storage_value(slot, &mut pending, &mut seen)?;
+        }
+        while let Some(fields) = pending.pop() {
+            for &field in fields {
+                self.check_storage_value(field, &mut pending, &mut seen)?;
             }
+        }
+        Ok(())
+    }
+
+    fn check_storage_value<'a>(
+        &'a self,
+        slot: GcSlot,
+        pending: &mut Vec<&'a [GcSlot]>,
+        seen: &mut HashSet<GcSlot>,
+    ) -> Result<(), Fault> {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        // SAFETY: callers supply rooted operands. Following immutable tuple
+        // fields does not collect, reenter, or inspect opaque object payloads.
+        if unsafe { self.heap.host_handle(slot) }.is_some() {
+            return Err(Fault::HostStorage);
+        }
+        if let Some(fields) = unsafe { self.heap.tuple_refs(slot) }
+            && !fields.is_empty()
+            && !seen.contains(&slot)
+        {
+            seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
+            pending
+                .try_reserve(1)
+                .map_err(|_| Fault::AllocationFailure)?;
+            seen.insert(slot);
+            pending.push(fields);
         }
         Ok(())
     }

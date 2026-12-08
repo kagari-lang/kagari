@@ -1,0 +1,63 @@
+pub struct Counter {
+    val value: i32
+}
+
+pub trait Measure<T> {
+    type Item;
+
+    fn measure(self, amount: T) -> Self::Item;
+}
+
+pub trait Middle: Measure<i32, Item = i32> {}
+
+pub trait Child: Middle {}
+
+impl Measure<i32> for Counter {
+    type Item = i32;
+
+    fn measure(self, amount: i32) -> Self::Item {
+        self.value * 10 + amount
+    }
+}
+
+impl Measure<bool> for Counter {
+    type Item = i32;
+
+    fn measure(self, enabled: bool) -> Self::Item {
+        if enabled {
+            self.value * 7
+        } else {
+            self.value
+        }
+    }
+}
+
+impl Middle for Counter {}
+
+impl Child for Counter {}
+
+pub fn make(value: i32) -> Child {
+    val view: Child = Counter { value: value };
+    view
+}
+
+pub fn make_other(value: i32) -> Measure<bool, Item = i32> {
+    val view: Measure<bool, Item = i32> = Counter { value: value };
+    view
+}
+
+pub fn evaluate(child: Child, other: Measure<bool, Item = i32>) -> i32 {
+    val parent: Measure<i32, Item = i32> = child;
+    parent.measure(2) + child.measure(3) + other.measure(true)
+}
+
+pub fn bind(child: Child) -> fn(i32) -> i32 {
+    |amount: i32| {
+        val parent: Measure<i32, Item = i32> = child;
+        parent.measure(amount)
+    }
+}
+
+pub fn invoke_bound(bound: fn(i32) -> i32, amount: i32) -> i32 {
+    bound(amount)
+}

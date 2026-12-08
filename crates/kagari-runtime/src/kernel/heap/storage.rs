@@ -1,4 +1,4 @@
-//! Raw allocation owners and typed projections of the drop-free object layout.
+//! Raw allocation owners and typed projections of managed object layouts.
 
 use std::{
     alloc::{Layout, alloc, dealloc},
@@ -14,10 +14,16 @@ use crate::kernel::{
 
 use super::{GcError, GcSlot, repeat::RepeatValue};
 
+pub(in crate::kernel) mod native;
+
+type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
+
 const GC_MARKED: u8 = 1 << 0;
 // Bit 1 is reserved for the optional generational collector's GC_OLD.
 const GC_LARGE: u8 = 1 << 2;
 const GC_IMMORTAL: u8 = 1 << 3;
+// Semantic flag, independent of collector state and physical tail kind.
+const TUPLE_VALUE: u8 = 1 << 4;
 
 /// Owns exactly one allocator block and its deallocation layout.
 #[derive(Debug)]
@@ -72,9 +78,11 @@ enum ObjKind {
     String,
     Interface,
     HostHandle,
+    Native,
+    RetiredNative,
 }
 
-/// `aux` is the single-tail length or the reference count when both tails exist.
+/// `aux` is kind-specific: tail length/count, interface witness, or Native trace flag.
 #[repr(C)]
 struct ObjHeader {
     gc_color: u8,
@@ -86,10 +94,21 @@ struct ObjHeader {
 impl ObjHeader {
     fn ref_shape(&self) -> (usize, usize) {
         match self.kind {
-            ObjKind::Scalar | ObjKind::String | ObjKind::HostHandle => (0, 0),
+            ObjKind::Scalar
+            | ObjKind::String
+            | ObjKind::HostHandle
+            | ObjKind::Native
+            | ObjKind::RetiredNative => (0, 0),
             ObjKind::Refs => (SINGLE_REFS, self.aux as usize),
             ObjKind::Interface => (SINGLE_REFS, 1),
             ObjKind::WithTailHeader | ObjKind::Future => (MIXED_REFS, self.aux as usize),
+        }
+    }
+
+    fn needs_scan(&self) -> bool {
+        match self.kind {
+            ObjKind::Native => self.aux != 0,
+            _ => self.ref_shape().1 != 0,
         }
     }
 }
@@ -140,7 +159,11 @@ impl GcPtr {
         let aux = match layout.kind {
             ObjKind::Scalar => layout.scalar_count,
             ObjKind::Refs | ObjKind::WithTailHeader | ObjKind::Future => layout.ref_count,
-            ObjKind::String | ObjKind::Interface | ObjKind::HostHandle => {
+            ObjKind::String
+            | ObjKind::Interface
+            | ObjKind::HostHandle
+            | ObjKind::Native
+            | ObjKind::RetiredNative => {
                 unreachable!("specialized object initializer")
             }
         };
@@ -198,7 +221,7 @@ impl GcPtr {
         Some(unsafe { (*self.0.cast::<HostProxy>().as_ptr()).handle })
     }
 
-    /// Mark a live object and report whether its tail needs scanning. Only
+    /// Mark a live object and report whether its edges need scanning. Only
     /// shared immutable leaves may be visited without exclusive heap access.
     pub(super) unsafe fn mark(self) -> bool {
         // SAFETY: the initialized header is live. Immortal strings may be
@@ -212,13 +235,13 @@ impl GcPtr {
             let header = unsafe { &mut *self.0.as_ptr() };
             let was_marked = header.gc_color & GC_MARKED != 0;
             header.gc_color |= GC_MARKED;
-            return !was_marked && header.ref_shape().1 != 0;
+            return !was_marked && header.needs_scan();
         }
         let (page, offset) = self.page();
         // SAFETY: provenance is from the owning page. Its header is disjoint
         // from all object bytes, and collection has exclusive access.
         let first_visit = unsafe { (&mut *page).mark(offset) };
-        first_visit && header.ref_shape().1 != 0
+        first_visit && header.needs_scan()
     }
 
     /// Query an initialized object while the owning heap is paused before sweep.
@@ -282,6 +305,16 @@ impl GcPtr {
         }
     }
 
+    pub(super) unsafe fn seal_tuple(self) {
+        // SAFETY: only the owner of a freshly initialized tail may seal it.
+        unsafe { (*self.0.as_ptr()).gc_color |= TUPLE_VALUE };
+    }
+
+    pub(super) unsafe fn is_tuple(self) -> bool {
+        // SAFETY: the caller keeps the initialized header readable.
+        unsafe { (*self.0.as_ptr()).gc_color & TUPLE_VALUE != 0 }
+    }
+
     pub(super) unsafe fn tag(self) -> u16 {
         // SAFETY: caller keeps the initialized object readable.
         unsafe { (*self.0.as_ptr()).layout_tag }
@@ -298,6 +331,28 @@ impl GcPtr {
         unsafe { slice::from_raw_parts(self.at(offset), count) }
     }
 
+    pub(super) unsafe fn visit_edges(
+        self,
+        visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,
+    ) -> Result<(), GcError> {
+        // SAFETY: the caller keeps the object live and never mutates its edges
+        // during the walk. Do not hold a header borrow across visitor calls:
+        // the marker can encounter a back edge and update this header's mark.
+        let kind = unsafe { (*self.0.as_ptr()).kind };
+        if matches!(kind, ObjKind::Native) {
+            // SAFETY: only fully initialized objects have this kind.
+            unsafe { self.visit_native_edges(visit) }
+        } else {
+            // SAFETY: this lends only the tail, not the header or the page bitmap.
+            let edges = unsafe { self.refs() };
+            if edges.is_empty() {
+                Ok(())
+            } else {
+                visit(edges)
+            }
+        }
+    }
+
     pub(super) unsafe fn scalars<'a>(self) -> &'a [u64] {
         // SAFETY: the caller ties the result lifetime to shared access to the
         // initialized object, excluding shape changes and tail writes.
@@ -312,8 +367,11 @@ impl GcPtr {
     pub(super) unsafe fn set_scalar(self, index: usize, bits: u64) -> Result<(), GcError> {
         // SAFETY: the initialized header is live, including for shared literals.
         let header = unsafe { &*self.0.as_ptr() };
-        if header.gc_color & GC_IMMORTAL != 0
-            || matches!(header.kind, ObjKind::Future | ObjKind::HostHandle)
+        if header.gc_color & (GC_IMMORTAL | TUPLE_VALUE) != 0
+            || matches!(
+                header.kind,
+                ObjKind::Future | ObjKind::HostHandle | ObjKind::Native | ObjKind::RetiredNative
+            )
         {
             return Err(GcError::InvalidSlot);
         }
@@ -332,7 +390,12 @@ impl GcPtr {
         let header = unsafe { &*self.0.as_ptr() };
         match header.kind {
             ObjKind::Scalar => (SINGLE_SCALARS, header.aux as usize),
-            ObjKind::Refs | ObjKind::String | ObjKind::Interface | ObjKind::HostHandle => (0, 0),
+            ObjKind::Refs
+            | ObjKind::String
+            | ObjKind::Interface
+            | ObjKind::HostHandle
+            | ObjKind::Native
+            | ObjKind::RetiredNative => (0, 0),
             ObjKind::WithTailHeader | ObjKind::Future => {
                 // SAFETY: this object kind has an initialized tail shape header.
                 let tail = unsafe { &*self.at::<TailHeader>(TAIL_HEADER) };
@@ -347,10 +410,17 @@ impl GcPtr {
 
     pub(super) unsafe fn set_ref(self, index: usize, child: GcSlot) -> Result<(), GcError> {
         // SAFETY: caller owns a live, exclusively accessible object.
-        if matches!(
-            unsafe { (*self.0.as_ptr()).kind },
-            ObjKind::Interface | ObjKind::Future | ObjKind::HostHandle
-        ) {
+        let header = unsafe { &*self.0.as_ptr() };
+        if header.gc_color & (GC_IMMORTAL | TUPLE_VALUE) != 0
+            || matches!(
+                header.kind,
+                ObjKind::Interface
+                    | ObjKind::Future
+                    | ObjKind::HostHandle
+                    | ObjKind::Native
+                    | ObjKind::RetiredNative
+            )
+        {
             return Err(GcError::InvalidSlot);
         }
         // SAFETY: same exclusive access, now to a mutable ref tail.

@@ -2,7 +2,7 @@ use kagari_bytecode::compact::{program::SlotBank, word::Opcode};
 
 use crate::kernel::heap::{GcError, repeat::RepeatValue};
 
-use super::{CallFrame, Execution, Fault, poll_heap};
+use super::{CallFrame, Execution, Fault, aggregate::TailAllocation, poll_heap};
 
 impl Execution<'_> {
     pub(super) fn make_array(
@@ -18,7 +18,7 @@ impl Execution<'_> {
             SlotBank::Ref => ([base, 0], [count, 0]),
             SlotBank::Scalar => ([0, base], [0, count]),
         };
-        self.construct_tail(frame, dst, bases, 0, counts)
+        self.construct_tail(frame, dst, bases, TailAllocation::Ordinary(0), counts)
     }
 
     pub(super) fn repeat_array(

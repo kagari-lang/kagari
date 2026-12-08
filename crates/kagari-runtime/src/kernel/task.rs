@@ -1,5 +1,5 @@
-//! Private task notification and external scalar/unit completion. These types
-//! carry no managed references and can live in weak heap metadata.
+//! Private task notification and external completion. The shared completion
+//! state carries only Rust-owned data and can live in weak heap metadata.
 
 pub(super) mod ready;
 
@@ -78,7 +78,7 @@ impl Drop for Registration {
     }
 }
 
-/// A checked external Future with a single cached scalar or unit outcome.
+/// A checked external Future with a single cached producer outcome.
 #[derive(Clone)]
 pub(super) struct PendingFuture(Arc<PendingState>);
 
@@ -88,10 +88,11 @@ struct PendingState {
     outcome: Mutex<Option<PendingOutcome>>,
 }
 
-#[derive(Clone, Copy)]
-enum PendingOutcome {
+#[derive(Clone)]
+pub(super) enum PendingOutcome {
     Unit,
     Scalar(u64),
+    String(Arc<String>),
     Cancelled,
 }
 
@@ -102,7 +103,7 @@ pub(super) struct Completion {
 
 impl PendingFuture {
     pub(super) fn new(result: Ty) -> Result<(Self, Completion), Fault> {
-        if !valid_scalar(&result, 0) {
+        if !is_string(&result) && !valid_scalar(&result, 0) {
             return Err(Fault::InvalidEntry);
         }
         let pending = Self(Arc::new(PendingState {
@@ -117,17 +118,21 @@ impl PendingFuture {
         self.0.wait.clone()
     }
 
-    pub(super) fn outcome(&self) -> Option<Result<Value, Fault>> {
-        lock(&self.0.outcome).map(|outcome| match outcome {
-            PendingOutcome::Unit => Ok(Value::Unit),
-            PendingOutcome::Scalar(bits) => Ok(Value::Scalar(bits)),
-            PendingOutcome::Cancelled => Err(Fault::Cancelled),
-        })
+    pub(super) fn result(&self) -> &Ty {
+        &self.0.result
     }
 
-    /// Close an unresolved endpoint after detaching the abandoning waiter.
-    /// A registered peer or a terminal outcome keeps its existing contract.
+    pub(super) fn outcome(&self) -> Option<PendingOutcome> {
+        lock(&self.0.outcome).clone()
+    }
+
+    /// Retire an unresolved scalar/unit endpoint after its last waiter detaches.
+    /// A String producer is independently owned: peers can still be cold and
+    /// therefore invisible to the registration list.
     pub(super) fn retire(&self) -> bool {
+        if is_string(self.result()) {
+            return false;
+        }
         {
             let mut stored = lock(&self.0.outcome);
             let state = lock(&self.0.wait.0);
@@ -154,9 +159,25 @@ impl PendingFuture {
 }
 
 impl Completion {
+    /// Create another one-shot input for the same String producer.
+    pub(super) fn string_waiter(&self) -> Result<PendingFuture, Fault> {
+        if !is_string(self.pending.result()) {
+            return Err(Fault::InvalidEntry);
+        }
+        Ok(self.pending.clone())
+    }
+
+    /// Publish a Rust-owned value without accessing any actor or managed result.
+    pub(super) fn complete_string(&self, text: String) -> Result<bool, Fault> {
+        if !is_string(self.pending.result()) {
+            return Err(Fault::InvalidEntry);
+        }
+        Ok(self.pending.publish(PendingOutcome::String(Arc::new(text))))
+    }
+
     /// `Ok(false)` means this endpoint was already completed or retired.
     pub(super) fn complete(&self, value: Value) -> Result<bool, Fault> {
-        let result = &self.pending.0.result;
+        let result = self.pending.result();
         let unit = matches!(result.kind(), TyKind::Builtin(BuiltinType::Unit));
         let outcome = match value {
             Value::Unit if unit => PendingOutcome::Unit,
@@ -175,6 +196,10 @@ impl Drop for Completion {
     }
 }
 
+fn is_string(ty: &Ty) -> bool {
+    matches!(ty.kind(), TyKind::Builtin(BuiltinType::String))
+}
+
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -187,7 +212,7 @@ mod tests {
 
     use crate::kernel::vm::{Fault, Value};
 
-    use super::{PendingFuture, ready::ReadyQueue};
+    use super::{PendingFuture, PendingOutcome, ready::ReadyQueue};
 
     #[test]
     fn pending_completion_checks_scalar_width_and_is_shared_once() {
@@ -197,13 +222,17 @@ mod tests {
             completion.complete(Value::Scalar(2)),
             Err(Fault::InvalidEntry)
         ));
+        assert!(matches!(
+            completion.complete_string(String::new()),
+            Err(Fault::InvalidEntry)
+        ));
         assert!(pending.outcome().is_none());
         assert!(completion.complete(Value::Scalar(1)).unwrap());
         assert!(!completion.complete(Value::Scalar(0)).unwrap());
         assert!(!pending.retire());
         drop(completion);
-        assert!(matches!(pending.outcome(), Some(Ok(Value::Scalar(1)))));
-        assert!(matches!(alias.outcome(), Some(Ok(Value::Scalar(1)))));
+        assert!(matches!(pending.outcome(), Some(PendingOutcome::Scalar(1))));
+        assert!(matches!(alias.outcome(), Some(PendingOutcome::Scalar(1))));
     }
 
     #[test]
@@ -218,7 +247,7 @@ mod tests {
 
         thread::spawn(move || drop(completion)).join().unwrap();
         assert_eq!(ready.pop(), Some(1));
-        assert!(matches!(pending.outcome(), Some(Err(Fault::Cancelled))));
+        assert!(matches!(pending.outcome(), Some(PendingOutcome::Cancelled)));
         ticket.retire();
         assert!(!ready.has_ready());
     }
@@ -239,6 +268,6 @@ mod tests {
         assert!(pending.retire());
         assert!(!pending.retire());
         assert!(!completion.complete(Value::Unit).unwrap());
-        assert!(matches!(pending.outcome(), Some(Err(Fault::Cancelled))));
+        assert!(matches!(pending.outcome(), Some(PendingOutcome::Cancelled)));
     }
 }

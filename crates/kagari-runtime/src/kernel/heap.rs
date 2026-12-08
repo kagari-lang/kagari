@@ -1,9 +1,9 @@
-//! Standalone, nonmoving, stop-the-world heap for drop-free managed objects.
+//! Standalone, nonmoving, stop-the-world heap for managed objects.
 //!
 //! Internal slots are addresses, not handles. Only the verified reference bank,
-//! managed tails, and registered scopes/roots may supply slots at safepoints.
-//! Inactive scratch entries and other copies may become stale; a recycled
-//! address or a non-null slot is not evidence of liveness or heap ownership.
+//! admitted object edges, and registered scopes/roots may supply slots at
+//! safepoints. Inactive scratch entries and other copies may become stale;
+//! a recycled address or non-null slot does not prove liveness or ownership.
 
 use core::{error::Error, fmt};
 use std::{alloc::Layout, sync::Arc};
@@ -59,6 +59,7 @@ pub(super) enum GcError {
     InvalidIndex,
     LayoutOverflow,
     AllocationFailure,
+    NativeFinalizerPanicked,
 }
 
 impl fmt::Display for GcError {
@@ -68,6 +69,7 @@ impl fmt::Display for GcError {
             Self::InvalidIndex => "managed tail index out of bounds",
             Self::LayoutOverflow => "invalid or overflowing managed allocation layout",
             Self::AllocationFailure => "managed heap allocation failed",
+            Self::NativeFinalizerPanicked => "native finalizer panicked; managed heap quarantined",
         })
     }
 }
@@ -86,6 +88,8 @@ pub(super) struct GcHeap {
     roots: RootSlab,
     scoped: Vec<GcSlot>,
     static_roots: Vec<GcSlot>,
+    finalizers: Vec<GcPtr>,
+    quarantined: bool,
     live_bytes: usize,
     min_threshold: usize,
     next_threshold: usize,
@@ -107,6 +111,8 @@ impl Default for GcHeap {
             roots: RootSlab::default(),
             scoped: Vec::new(),
             static_roots: Vec::new(),
+            finalizers: Vec::new(),
+            quarantined: false,
             live_bytes: 0,
             min_threshold: MIN_THRESHOLD,
             next_threshold: MIN_THRESHOLD,
@@ -124,10 +130,9 @@ impl GcHeap {
     }
 
     pub(super) fn with_page_pool(pool: PagePool) -> Self {
-        Self {
-            pool: Some(pool),
-            ..Self::default()
-        }
+        let mut heap = Self::new();
+        heap.pool = Some(pool);
+        heap
     }
 
     /// Allocate an unrooted leaf. Allocation never runs GC.
@@ -172,6 +177,32 @@ impl GcHeap {
     ) -> Result<GcSlot, GcError> {
         // SAFETY: the caller validates the traced edges.
         unsafe { self.allocate(tag, refs, scalars) }
+    }
+
+    /// Allocate an immutable tuple with the same physical tails as an aggregate.
+    ///
+    /// # Safety
+    /// `refs` must satisfy `alloc`'s edge contract.
+    pub(super) unsafe fn alloc_tuple(
+        &mut self,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<GcSlot, GcError> {
+        // SAFETY: caller establishes the edge contract. Nothing can observe
+        // the fresh object before the semantic flag is set.
+        let slot = unsafe { self.alloc(0, refs, scalars) }?;
+        unsafe { slot.0.expect("allocated tuple").seal_tuple() };
+        Ok(slot)
+    }
+
+    /// Inspect tuple membership only, not the edges of other managed objects.
+    ///
+    /// # Safety
+    /// `slot` must be null, live in this heap, or a leased immutable literal.
+    pub(super) unsafe fn tuple_refs(&self, slot: GcSlot) -> Option<&[GcSlot]> {
+        let ptr = slot.0?;
+        // SAFETY: the caller keeps the object live and the heap borrow excludes mutation.
+        unsafe { ptr.is_tuple().then(|| ptr.refs()) }
     }
 
     /// Copy the parked reference bank into one traced aggregate. Its length is
@@ -318,6 +349,7 @@ impl GcHeap {
 
     // Callers must initialize the returned object before it can be observed.
     fn reserve_object_storage(&mut self, layout: Layout) -> Result<(GcPtr, bool), GcError> {
+        self.check_quarantine()?;
         #[cfg(test)]
         if mem::take(&mut self.fail_object_allocation) {
             return Err(GcError::AllocationFailure);
@@ -352,6 +384,7 @@ impl GcHeap {
     // Takes an already initialized individual block. If reservation fails,
     // dropping the still-unpublished block releases the allocation.
     fn publish_individual(&mut self, block: Block) -> Result<GcSlot, GcError> {
+        self.check_quarantine()?;
         let live_bytes = self
             .live_bytes
             .checked_add(block.size())
@@ -382,9 +415,8 @@ impl GcHeap {
         Ok(unsafe { ptr.tag() })
     }
 
-    /// Borrow the traced edges of any managed object for this shared heap
-    /// borrow. Leaves (including strings and Host proxies) return an empty
-    /// slice. A copied edge isn't itself a root.
+    /// Borrow the inline reference tail, not the full graph edges of a Native
+    /// payload. Use `visit_edges` for graph walks. A copied edge is not a root.
     ///
     /// # Safety
     /// `slot` must be null, an original live object in this heap, or a leased
@@ -393,6 +425,21 @@ impl GcHeap {
         let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
         // SAFETY: the caller established liveness, and the borrow excludes mutation/GC.
         Ok(unsafe { ptr.refs() })
+    }
+
+    /// Visit all immediate GC edges, including those of a Native payload.
+    ///
+    /// # Safety
+    /// `slot` must be non-null and designate its original live object in this
+    /// heap or a leased immutable literal. The visitor must not reenter the heap.
+    pub(super) unsafe fn visit_edges(
+        &self,
+        slot: GcSlot,
+        visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,
+    ) -> Result<(), GcError> {
+        let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
+        // SAFETY: the caller keeps the object live and the heap is shared.
+        unsafe { ptr.visit_edges(visit) }
     }
 
     /// Borrow the inline scalar tail (including cold Future captures) for
@@ -443,6 +490,7 @@ impl GcHeap {
     /// A non-null `slot` must refer to its original live object in this heap or
     /// a literal leased while this root is usable. Null returns an error.
     pub(super) unsafe fn root(&mut self, slot: GcSlot) -> Result<Root, GcError> {
+        self.check_quarantine()?;
         if slot.is_null() {
             return Err(GcError::InvalidSlot);
         }
@@ -453,7 +501,15 @@ impl GcHeap {
     /// index/generation. Keep the lease or another root live across safepoints
     /// at which the resulting slot is still needed.
     pub(super) fn root_slot(&self, root: &Root) -> Result<GcSlot, GcError> {
+        self.check_quarantine()?;
         self.roots.resolve(root)
+    }
+
+    fn check_quarantine(&self) -> Result<(), GcError> {
+        if self.quarantined {
+            return Err(GcError::NativeFinalizerPanicked);
+        }
+        Ok(())
     }
 
     pub(super) fn reserve_static_roots(&mut self, count: usize) -> Result<(), GcError> {
@@ -478,7 +534,7 @@ impl GcHeap {
         self.static_roots[slot as usize] = value;
     }
 
-    fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
+    pub(super) fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
         let base = self.scoped.len();
         run(&mut HandleScope { heap: self, base })
     }
@@ -500,7 +556,7 @@ impl GcHeap {
 
     /// A soft trigger; an allocation may still proceed above the threshold.
     pub(super) fn collection_due_for(&self, upcoming_bytes: usize) -> bool {
-        self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
+        self.quarantined || self.live_bytes.saturating_add(upcoming_bytes) >= self.next_threshold
     }
 
     /// # Safety
@@ -515,17 +571,20 @@ impl GcHeap {
     }
 
     /// Trace roots, then process weak entries while even unmarked objects are
-    /// still live. Only after the callback returns may storage be recycled.
+    /// still readable. Only after the callback returns may storage be recycled.
+    /// A finalizer panic is reported after sweep and quarantines the heap.
     ///
     /// # Safety
-    /// `vm_roots` must satisfy `collect`'s safepoint contract. Weak tables using
-    /// raw slots must retain only marked keys on success; such keys must have
-    /// been live when registered, with every intervening sweep pruning them.
+    /// `vm_roots` must satisfy `collect`'s safepoint contract. When invoked, the
+    /// callback must prune all unmarked raw keys, even if collection ultimately
+    /// reports a finalizer error. Every key must have been live when registered
+    /// and survived every intervening sweep.
     pub(super) unsafe fn collect_with_weak(
         &mut self,
         vm_roots: &[GcSlot],
         prune: impl FnOnce(&Marked<'_>),
     ) -> Result<(), GcError> {
+        self.check_quarantine()?;
         self.roots.drain_releases();
         let mut cycle = MarkCycle {
             heap: self,
@@ -543,9 +602,12 @@ impl GcHeap {
             cycle.heap.error_origins.prune_marked();
             cycle.heap.futures.prune_marked();
         }
+        // A destructor failure is reported after reclamation, not as an
+        // aborted mark: weak entries are already pruned and Drop is irreversible.
+        cycle.heap.quarantined = cycle.heap.finalize_native(false);
         cycle.heap.sweep();
         cycle.finished = true;
-        Ok(())
+        cycle.heap.check_quarantine()
     }
 
     fn sweep(&mut self) {
@@ -618,12 +680,16 @@ impl MarkCycle<'_> {
             }
         }
         while let Some(ptr) = gray.pop() {
-            // SAFETY: all gray objects live through tracing. Marking mutates
-            // disjoint headers/bitmaps, never these typed tail bytes.
-            for &slot in unsafe { ptr.refs() } {
-                // SAFETY: allocation and stores admit only live same-heap
-                // edges, and sweeping never reclaims a reachable target.
-                unsafe { Self::visit(&mut gray, slot)? };
+            // SAFETY: gray objects live through tracing and all reported edges
+            // were admitted to this heap. Marking only touches disjoint headers
+            // and bitmaps, not the tails or payload lent to the visitor.
+            unsafe {
+                ptr.visit_edges(&mut |edges| {
+                    for &slot in edges {
+                        Self::visit(&mut gray, slot)?;
+                    }
+                    Ok(())
+                })?;
             }
         }
         Ok(())
@@ -656,7 +722,7 @@ impl Drop for MarkCycle<'_> {
 
 /// Temporary roots scoped to a closure. Nesting (and unwinding) releases only
 /// roots added by the scope being exited.
-struct HandleScope<'a> {
+pub(super) struct HandleScope<'a> {
     heap: &'a mut GcHeap,
     base: usize,
 }
@@ -697,8 +763,21 @@ impl HandleScope<'_> {
     /// # Safety
     /// `vm_roots` must satisfy the same contract as `GcHeap::collect`.
     unsafe fn collect(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
+        // SAFETY: same contract; this caller has no raw weak keys to prune.
+        unsafe { self.collect_with_weak(vm_roots, |_| {}) }
+    }
+
+    /// Run a safepoint without releasing this scope's temporary roots.
+    ///
+    /// # Safety
+    /// `vm_roots` and `prune` must satisfy `GcHeap::collect_with_weak`.
+    pub(super) unsafe fn collect_with_weak(
+        &mut self,
+        vm_roots: &[GcSlot],
+        prune: impl FnOnce(&Marked<'_>),
+    ) -> Result<(), GcError> {
         // SAFETY: the scope's roots supplement, but do not validate, vm_roots.
-        unsafe { self.heap.collect(vm_roots) }
+        unsafe { self.heap.collect_with_weak(vm_roots, prune) }
     }
 
     fn reserve(&mut self) -> Result<(), GcError> {

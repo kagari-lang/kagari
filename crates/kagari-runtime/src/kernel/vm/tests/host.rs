@@ -1,8 +1,10 @@
+mod references;
+
 use std::sync::{Arc, Mutex};
 
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::compact::{
     program::SlotBank,
@@ -27,7 +29,7 @@ use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::kernel::{
-    code::{LinkError, NamedEntry, ProgramImage, StagedProgram},
+    code::{Bindings, LinkError, NamedEntry, ProgramImage, StagedProgram},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Limits, Location,
@@ -54,18 +56,17 @@ struct AuthoredHost {
 
 impl AuthoredHost {
     fn compile(cancel: &CancellationToken) -> Self {
-        Self::compile_fixture(URI, SOURCE, false, cancel)
+        Self::compile_fixture(URI, SOURCE, None, cancel)
     }
 
     fn compile_fixture(
         uri: &str,
         source: &str,
-        with_foundation: bool,
+        foundation: Option<fn(&ModuleIdentity) -> bool>,
         cancel: &CancellationToken,
     ) -> Self {
         let file = Arc::new(SourceFile::new(uri, source));
         let owner = file.module_identity().clone();
-        let root = file.id();
         let declaration = DefinitionId::root(owner.clone())
             .unwrap()
             .child(DefinitionKind::HostType, "Player", 0)
@@ -99,37 +100,7 @@ impl AuthoredHost {
             host_schemas: vec![schema.clone()],
             host_fields: vec![field.clone()],
         };
-        let mut sources = SourceSnapshot::single_file(file);
-        if with_foundation {
-            sources = include_foundation(sources, cancel).unwrap();
-            sources = sources
-                .project_modules(
-                    |file| {
-                        let module = file.module_identity();
-                        (file.id() == root
-                            || module.package().as_str() == "kagari-core"
-                                && matches!(
-                                    module.segment(0),
-                                    Some("future" | "cmp" | "option" | "default" | "ops")
-                                ))
-                        .then(|| module.clone())
-                    },
-                    sources.packages().clone(),
-                    cancel,
-                )
-                .unwrap();
-        }
-        let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
-        let checked = snapshot.check_program(root, cancel).unwrap();
-        let input = CheckedCompilation::from_program_with_provider_evidence(
-            &checked,
-            &[(&owner, &provider)],
-            cancel,
-        )
-        .unwrap();
-        let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-        let product = compact_emit::emit(&mir, cancel).unwrap();
-        let bytes = wire::encode(&product, cancel).unwrap();
+        let bytes = compile_with_host_provider(file, &provider, foundation, cancel);
         Self {
             bytes,
             schema,
@@ -173,7 +144,8 @@ impl AuthoredHost {
         let verified = self.verify(cancel);
         let identities = names.map(|name| function(&verified, name).1);
         let (bindings, schema) = self.install(|_| {}, |_, _| {});
-        let linked = StagedProgram::link_with_bindings(verified, bindings, cancel).unwrap();
+        let linked =
+            StagedProgram::link_with_bindings(verified, Bindings::host(bindings), cancel).unwrap();
         let entries = identities.map(|identity| linked.bind_named(&identity).unwrap());
         (
             Vm::dedicated(linked.image, Limits::default()),
@@ -181,6 +153,40 @@ impl AuthoredHost {
             schema,
         )
     }
+}
+
+fn compile_with_host_provider(
+    file: Arc<SourceFile>,
+    provider: &ExecutableModule,
+    foundation: Option<fn(&ModuleIdentity) -> bool>,
+    cancel: &CancellationToken,
+) -> Vec<u8> {
+    let root = file.id();
+    let mut sources = SourceSnapshot::single_file(file);
+    if let Some(includes) = foundation {
+        sources = include_foundation(sources, cancel).unwrap();
+        sources = sources
+            .project_modules(
+                |file| {
+                    let module = file.module_identity();
+                    (file.id() == root || includes(module)).then(|| module.clone())
+                },
+                sources.packages().clone(),
+                cancel,
+            )
+            .unwrap();
+    }
+    let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let input = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(&provider.identity, provider)],
+        cancel,
+    )
+    .unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let product = compact_emit::emit(&mir, cancel).unwrap();
+    wire::encode(&product, cancel).unwrap()
 }
 
 #[test]
@@ -192,8 +198,12 @@ fn source_free_host_link_distinguishes_missing_adapter_from_wrong_installed_scal
         .install_type::<i32>(authored.schema.clone())
         .unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(authored.verify(&cancel), Arc::new(missing), &cancel)
-            .unwrap_err(),
+        StagedProgram::link_with_bindings(
+            authored.verify(&cancel),
+            Bindings::host(Arc::new(missing)),
+            &cancel
+        )
+        .unwrap_err(),
         LinkError::HostField {
             field: authored.field.field().clone(),
             source: HostFault::MissingFieldBinding,
@@ -214,8 +224,12 @@ fn source_free_host_link_distinguishes_missing_adapter_from_wrong_installed_scal
         )
         .unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(authored.verify(&cancel), Arc::new(wrong), &cancel)
-            .unwrap_err(),
+        StagedProgram::link_with_bindings(
+            authored.verify(&cancel),
+            Bindings::host(Arc::new(wrong)),
+            &cancel
+        )
+        .unwrap_err(),
         LinkError::HostSchema {
             declaration: authored.schema.declaration,
             source: HostFault::SchemaMismatch,
@@ -238,7 +252,8 @@ fn source_free_host_proxy_preserves_readonly_alias_during_script_execution() {
         move |hp| observed_reads.lock().unwrap().push(hp),
         move |old, next| observed.lock().unwrap().push((old, next)),
     );
-    let linked = StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap();
+    let linked =
+        StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let read = linked.bind_named(&read).unwrap();
     let update = linked.bind_named(&update).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
@@ -292,6 +307,44 @@ fn source_free_host_proxy_preserves_readonly_alias_during_script_execution() {
 }
 
 #[test]
+fn host_interface_box_retains_only_durable_receivers() {
+    let cancel = CancellationToken::default();
+    let authored = AuthoredHost::compile(&cancel);
+    let (mut vm, [view, read, read_boxed], schema) =
+        authored.link(["view", "read_view", "read_boxed"], &cancel);
+    let handle = vm.insert_host(&schema, 42_i32).unwrap();
+    let player = vm.host_root(handle, schema.ty()).unwrap();
+    let Ok(Value::Ref(boxed)) = vm.run_named(&view, &[Argument::Ref(&player)], &cancel) else {
+        panic!("the durable receiver must be admitted");
+    };
+    drop(player);
+    // SAFETY: the box has the sole root path to the Host proxy.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert!(matches!(
+        vm.run_named(&read, &[Argument::Ref(&boxed)], &cancel),
+        Ok(Value::Scalar(42))
+    ));
+    vm.remove_host(handle).unwrap();
+    let Err(revoked) = vm.run_named(&read, &[Argument::Ref(&boxed)], &cancel) else {
+        panic!("the box must not grant authority after revocation");
+    };
+    assert!(matches!(revoked.fault, Fault::Host(HostFault::StaleHandle)));
+
+    // No reference returns from this entry. The box itself must be rejected,
+    // rather than relying on a separate check when a value leaves the VM.
+    let Err(scoped) = vm.run_scoped_host(&schema, &mut 17_i32, &read_boxed, &[], &cancel) else {
+        panic!("the scoped receiver must not be boxed");
+    };
+    assert!(matches!(
+        scoped.fault,
+        Fault::Host(HostFault::ScopedRetention)
+    ));
+    let location = scoped.location.unwrap();
+    let body = vm.active.code.body(location.body).unwrap();
+    assert_eq!(body.instruction(location.pc).opcode, Opcode::MakeInterface);
+}
+
+#[test]
 fn scoped_script_cancelled_in_preparation_keeps_the_prior_host_write() {
     let cancel = CancellationToken::default();
     let authored = AuthoredHost::compile(&cancel);
@@ -309,7 +362,8 @@ fn scoped_script_cancelled_in_preparation_keeps_the_prior_host_write() {
             }
         },
     );
-    let linked = StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap();
+    let linked =
+        StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let slot = linked.function_ref(&update).unwrap();
     let update = linked.bind_named(&update).unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
@@ -364,7 +418,8 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
     let cases = [("watch_only", false), ("watch_program_live", true)]
         .map(|(name, live)| (function(&verified, name).1, live));
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});
-    let linked = StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap();
+    let linked =
+        StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
 
     // Scope the real Rust loan at the save boundary: no Future or task is
@@ -454,8 +509,16 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
 #[test]
 fn durable_host_is_rejected_by_array_construction_and_repeat_after_operand_effects() {
     let cancel = CancellationToken::default();
-    let (mut vm, [make, repeat, read], schema) =
-        storage_fixture(&cancel).link(["make_array", "repeat_array", "read"], &cancel);
+    let (mut vm, [make, repeat, nested, opaque, read], schema) = storage_fixture(&cancel).link(
+        [
+            "make_array",
+            "repeat_array",
+            "store_nested",
+            "call_opaque",
+            "read",
+        ],
+        &cancel,
+    );
     let handle = vm.insert_host(&schema, 10_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
     let args = [Argument::Ref(&player)];
@@ -467,6 +530,12 @@ fn durable_host_is_rejected_by_array_construction_and_repeat_after_operand_effec
     let result = probe_storage_operand(&mut vm, &repeat, Opcode::ArrayRepeatRef, &player, &cancel);
     assert_host_storage(&vm.active, result, Opcode::ArrayRepeatRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 22);
+
+    let result = vm.run_named(&nested, &args, &cancel);
+    assert_host_storage(&vm.active, result, Opcode::MakeArrayRef);
+    assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 23);
+    // The same capability behind a closure edge is opaque to ordinary storage.
+    assert_eq!(run_scalar(&mut vm, &opaque, &args, &cancel), 23);
 }
 
 #[test]
@@ -641,11 +710,22 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
 }
 
 fn storage_fixture(cancel: &CancellationToken) -> AuthoredHost {
-    AuthoredHost::compile_fixture("compact-kernel-host-storage.kgr", STORAGE, false, cancel)
+    AuthoredHost::compile_fixture("compact-kernel-host-storage.kgr", STORAGE, None, cancel)
 }
 
 fn retention_fixture(cancel: &CancellationToken) -> AuthoredHost {
-    AuthoredHost::compile_fixture("compact-kernel-host-retention.kgr", RETENTION, true, cancel)
+    AuthoredHost::compile_fixture(
+        "compact-kernel-host-retention.kgr",
+        RETENTION,
+        Some(|module| {
+            module.package().as_str() == "kagari-core"
+                && matches!(
+                    module.segment(0),
+                    Some("future" | "cmp" | "option" | "default" | "ops")
+                )
+        }),
+        cancel,
+    )
 }
 
 fn run_ref(

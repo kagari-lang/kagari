@@ -1,3 +1,5 @@
+mod foreign_result;
+
 use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -154,7 +156,7 @@ fn checked_struct_witness_and_dynamic_call_roundtrip() {
         let parts = verified.into_parts();
         assert_eq!(parts.owners[main.index()], program.root);
         assert_eq!(
-            parts.vtable_abis[program.root.index()][vtable_index],
+            parts.vtable_abis[program.root.index()][vtable_index].declaration,
             abi_index
         );
         assert_eq!(
@@ -219,7 +221,7 @@ fn interface_admission_rejects_wrong_witness_and_call_evidence() {
 
     let mut native_target = program.clone();
     native_target.modules[root].vtables[0].targets[1] = CompactTarget::Native(0);
-    reject(native_target, "compact interface requires script targets");
+    reject(native_target, "compact interface target identity or role");
 
     let mut missing_target = program.clone();
     missing_target.modules[root].vtables[0].targets.pop();

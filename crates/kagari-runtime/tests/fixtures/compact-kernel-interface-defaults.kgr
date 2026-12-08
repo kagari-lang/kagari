@@ -1,0 +1,59 @@
+mod provider {
+    pub trait Read {
+        type Item;
+
+        fn raw(self) -> Self::Item;
+
+        fn read(self) -> Self::Item {
+            self.raw()
+        }
+
+        fn adjust(self, amount: i32) -> i32 {
+            twice(amount)
+        }
+    }
+    fn twice(value: i32) -> i32 {
+        value * 2
+    }
+}
+
+mod consumer {
+    use crate::provider::Read;
+    pub trait Child: Read<Item = i32> {
+        fn total(self, amount: i32) -> i32 {
+            self.read() * 10 + self.adjust(amount)
+        }
+    }
+    pub struct Counter {
+        val value: i32
+    }
+    impl Read for Counter {
+        type Item = i32;
+
+        fn raw(self) -> i32 {
+            self.value
+        }
+    }
+    impl Child for Counter {}
+    pub fn make(value: i32) -> Child {
+        val view: Child = Counter { value: value };
+        view
+    }
+    pub fn direct(value: i32, amount: i32) -> i32 {
+        Counter { value: value }.total(amount)
+    }
+    pub fn bind(view: Child) -> fn(i32) -> i32 {
+        |amount: i32| view.total(amount)
+    }
+    pub fn invoke(bound: fn(i32) -> i32, amount: i32) -> i32 {
+        bound(amount)
+    }
+    fn alternate(value: i32) -> i32 {
+        value + 1000
+    }
+    pub fn call_alternate(value: i32) -> i32 {
+        alternate(value)
+    }
+}
+
+pub use crate::consumer::{bind, call_alternate, direct, invoke, make};

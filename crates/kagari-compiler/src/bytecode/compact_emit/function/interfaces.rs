@@ -25,12 +25,8 @@ impl Lowering<'_, '_> {
         let ConstructionTarget::Declared {
             implementation,
             arguments,
-            operations,
-            constructions,
+            ..
         } = target;
-        if !operations.is_empty() || !constructions.is_empty() || !arguments.is_empty() {
-            return Err(self.unsupported(span, "compact interface construction dependencies"));
-        }
         let app = InterfaceTableApplication {
             key: implementation.clone(),
             arguments: arguments.clone(),
@@ -43,7 +39,7 @@ impl Lowering<'_, '_> {
         let dst = self.slots.value(dst);
         let receiver = self.slots.value(value);
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
-            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Struct(_)))
+            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Struct(_) | TyKind::Host(_) | TyKind::NativeObject(_)))
         {
             return Err(self.unsupported(span, "compact interface receiver or result"));
         }
@@ -58,6 +54,24 @@ impl Lowering<'_, '_> {
         )
     }
 
+    pub(super) fn upcast_interface(
+        &mut self,
+        dst: MirValue,
+        value: MirValue,
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let dst = self.slots.value(dst);
+        let source = self.slots.value(value);
+        self.asm.op(
+            Opcode::UpcastInterface,
+            Operands::Ab {
+                a: dst.index,
+                b: source.index,
+            },
+            span,
+        )
+    }
+
     pub(super) fn call_interface(
         &mut self,
         dst: Option<MirValue>,
@@ -65,33 +79,26 @@ impl Lowering<'_, '_> {
         args: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
-        let module = &self.links.mir.modules()[self.module];
-
         if contract.receiver.is_some()
-            || !contract.interface.arguments.is_empty()
-            || !contract.interface.associated_types.is_empty()
             || !contract.arguments.is_empty()
             || !contract.operations.is_empty()
             || !contract.constructions.is_empty()
-            || !contract.normalizations.is_empty()
         {
             return Err(self.unsupported(span, "compact interface call contract"));
         }
+        let abi = self
+            .links
+            .interface_trait(&contract.interface.declaration)
+            .ok_or_else(|| self.unsupported(span, "interface declaration"))?;
         let signature = contract
-            .signature_in(
-                &module.identity,
-                &module.abi.public_items,
-                &module.abi.trait_contracts,
-                self.cancel,
-            )
-            .map_err(|_| self.unsupported(span, "local interface signature"))?;
-        let ([receiver, args @ ..], [self_ty, params @ ..]) = (args, signature.params.as_slice())
-        else {
+            .signature(abi, self.cancel)
+            .map_err(|_| self.unsupported(span, "interface signature"))?;
+        let ([receiver, args @ ..], [_, params @ ..]) = (args, signature.params.as_slice()) else {
             return Err(self.unsupported(span, "compact interface call receiver"));
         };
         let receiver = self.slots.value(*receiver);
         if receiver.bank != SlotBank::Ref
-            || self.slots.ty(receiver) != &SlotType::Value(self_ty.clone())
+            || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
             || !signature.has_receiver
             || signature.result.is_never()
             || params.len() != args.len()
@@ -118,8 +125,10 @@ impl Lowering<'_, '_> {
             "compact interface argument type",
             span,
         )?;
-        let key = (contract.interface.declaration.clone(), contract.method_slot);
-        let index = if let Some(&index) = self.interface_call_ids.get(&key) {
+        let key = (contract.interface.clone(), contract.method_slot);
+        let index = if let Some(&index) = self.interface_call_ids.get(&key)
+            && &self.interface_calls[index as usize] == contract
+        {
             index
         } else {
             let index = self.interface_calls.len();

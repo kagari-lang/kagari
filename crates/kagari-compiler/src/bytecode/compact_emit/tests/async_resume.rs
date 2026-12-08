@@ -1,5 +1,5 @@
 use crate::{
-    bytecode::compact_emit::{EmitError, FunctionError, emit, emit_with_level},
+    bytecode::compact_emit::{emit, emit_with_level},
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
         program::lower_program_with_demands,
@@ -13,7 +13,11 @@ use kagari_bytecode::compact::{
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef, updates::BodyClassification};
+use kagari_exec::{
+    exec_types::{ClosureKind, GeneratedEntry},
+    ids::FunctionRef,
+    updates::{BodyClassification, CallRequirement},
+};
 use kagari_mir::{passes::OptLevel, program::VerifiedMirProgram};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -21,7 +25,8 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{slice, sync::Arc};
 
 const ASYNC: &str = include_str!("../../../../tests/fixtures/compact-async.kgr");
-const ASYNC_BLOCK: &str = include_str!("../../../../tests/fixtures/updates/publication.kgr");
+const GENERATED_ASYNC: &str =
+    include_str!("../../../../tests/fixtures/updates/body-classification.kgr");
 
 fn authored_mir(source: &str, level: OptLevel, cancel: &CancellationToken) -> VerifiedMirProgram {
     let file = Arc::new(SourceFile::new("compact-async.kgr", source));
@@ -237,13 +242,95 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
 }
 
 #[test]
-fn compact_emission_does_not_open_async_blocks() {
+fn generated_async_constructions_keep_exact_owners_and_retained_evidence() {
     let cancel = CancellationToken::default();
-    let mir = authored_mir(ASYNC_BLOCK, OptLevel::None, &cancel);
-    assert!(
-        matches!(emit(&mir, &cancel), Err(EmitError::Function { function, problem: FunctionError::Unsupported("only named async factories can create a Future"), .. })
-        if function.declaration.name() == Some("cold"))
-    );
+    let mir = authored_mir(GENERATED_ASYNC, OptLevel::None, &cancel);
+    let draft = emit(&mir, &cancel).unwrap();
+    let bytes = wire::encode(&draft, &cancel).unwrap();
+    let verified =
+        VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    let program = verified.program();
+    let outer = named(program, "asynchronous");
+    let make_future = |id| {
+        let Operands::MakeFuture { target, .. } =
+            instruction(verified.instructions(id).unwrap(), Opcode::MakeFuture).operands
+        else {
+            unreachable!()
+        };
+        FunctionRef::new(target as usize)
+    };
+    let outer_resume = make_future(outer);
+    let Operands::MakeClosure { target, .. } = instruction(
+        verified.instructions(outer_resume).unwrap(),
+        Opcode::MakeClosure,
+    )
+    .operands
+    else {
+        unreachable!()
+    };
+    let factory_id = FunctionRef::new(target as usize);
+    let resume_id = make_future(factory_id);
+    let block_id = make_future(resume_id);
+    let outer_resume = verified.function(outer_resume).unwrap();
+    let factory = verified.function(factory_id).unwrap();
+    let resume = verified.function(resume_id).unwrap();
+    let block = verified.function(block_id).unwrap();
+    assert!(matches!(factory.identity.generated.as_deref(),
+        Some(GeneratedEntry::Closure { owner, kind: ClosureKind::AsyncFactory, .. })
+        if owner.as_ref() == &outer_resume.identity));
+    assert!(matches!(resume.identity.generated.as_deref(),
+        Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory.identity));
+    assert!(matches!(block.identity.generated.as_deref(),
+        Some(GeneratedEntry::Closure { owner, kind: ClosureKind::AsyncBlock, .. })
+        if owner.as_ref() == &resume.identity));
+
+    let capture = Ty::builtin(BuiltinType::I32);
+    for (id, creator, classification) in [
+        (
+            factory_id,
+            outer_resume,
+            BodyClassification::Async(outer_resume.identity.clone()),
+        ),
+        (
+            resume_id,
+            factory,
+            BodyClassification::Resume(factory.identity.clone()),
+        ),
+        (
+            block_id,
+            resume,
+            BodyClassification::Async(resume.identity.clone()),
+        ),
+    ] {
+        let body = verified.function(id).unwrap();
+        let entry = verified.closure_entry(id).unwrap();
+        assert_eq!(entry.captures(), &[SlotType::Value(capture.clone())]);
+        assert!(body.signature.params.is_empty());
+        assert!(
+            !program
+                .update_evidence
+                .targets
+                .iter()
+                .any(|target| target.function == id)
+        );
+        let evidence = &program.update_evidence.bodies;
+        let record = evidence
+            .iter()
+            .find(|record| record.requirement.origin == body.identity)
+            .unwrap();
+        assert_eq!(record.classification, classification);
+        assert_eq!(record.captures, slice::from_ref(&capture));
+        let creation = evidence
+            .iter()
+            .find(|record| record.requirement.origin == creator.identity)
+            .unwrap();
+        assert!(
+            creation
+                .requirement
+                .calls
+                .contains(&CallRequirement::RetainedBody(body.identity.clone()))
+        );
+    }
 }
 
 fn named(program: &CompactProgram, name: &str) -> FunctionRef {

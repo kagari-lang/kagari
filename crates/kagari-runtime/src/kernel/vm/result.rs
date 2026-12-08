@@ -10,7 +10,7 @@ use crate::kernel::{
     },
 };
 
-use super::{CallFrame, Execution, Fault};
+use super::{CallFrame, Execution, Fault, aggregate::TailAllocation};
 
 const MAX_TRACE_FRAMES: usize = 128;
 const MAX_SOURCE_URI_BYTES: usize = 4096;
@@ -30,7 +30,8 @@ impl Execution<'_> {
         debug_assert_eq!(tag, REPORTING_ERR);
         self.poll()?;
         let trace = self.capture_error_trace()?;
-        let object = self.allocate_tail(frame, bases, tag, counts, Some(trace))?;
+        let object =
+            self.allocate_tail(frame, bases, counts, TailAllocation::Reporting(tag, trace))?;
         self.publish_tail(frame, dst, object);
         Ok(())
     }

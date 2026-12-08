@@ -2,7 +2,7 @@
 //!
 //! Packages are diagnostics, not executable leases or compilation inputs. No source
 //! parser, filesystem lookup, external fetch, MIR or stepping metadata is required.
-mod validation;
+pub(crate) mod validation;
 
 #[cfg(test)]
 mod tests;

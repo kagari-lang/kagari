@@ -1,3 +1,5 @@
+mod native;
+
 use super::project_evidence;
 use crate::{
     compact::{
@@ -595,7 +597,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     );
     assert_eq!(
         VerifiedCompactProgram::new(async_closure, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("unsupported compact body suspension role")
+        VerifyError::InvalidProduct("missing compact async closure resume")
     );
 
     let mut bad_captures = program.clone();
@@ -642,7 +644,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
     assert_eq!(
         VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact async resume has no MakeFuture construction")
+        VerifyError::InvalidProduct("compact Future body has no MakeFuture construction")
     );
 }
 

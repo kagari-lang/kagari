@@ -12,6 +12,7 @@ pub(super) struct Scratch {
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
     pub(super) images: Vec<Arc<CodeLease>>,
+    pub(super) reentry_depth: u8,
     #[cfg(test)]
     pub(super) fail_frame_growth: bool,
 }
@@ -124,6 +125,7 @@ impl Scratch {
         self.scalars.clear();
         self.frames.clear();
         self.images.clear();
+        self.reentry_depth = 0;
         #[cfg(test)]
         {
             self.fail_frame_growth = false;

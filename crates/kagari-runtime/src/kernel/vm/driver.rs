@@ -1,7 +1,10 @@
 //! Actor-local scheduling. The cross-thread handles publish only cancellation,
 //! readiness or rooted results; they never borrow the VM or run script.
 
+pub(in crate::kernel) mod join;
+
 use std::{
+    array,
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
     task::{Wake, Waker},
@@ -16,6 +19,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
+use self::join::{Branch, JoinGroup};
 #[cfg(test)]
 use super::{CallFrame, InstructionObserver, scratch::Scratch};
 use super::{
@@ -49,17 +53,23 @@ pub(super) struct TaskRuntime {
     ready: ReadyQueue,
     scope_authority: Arc<()>,
     tasks: HashMap<TaskId, Task>,
-
+    joins: HashMap<TaskId, JoinGroup>,
     selected: Option<TaskId>,
     next_id: TaskId,
 }
 
 struct Task {
     phase: Option<Phase>,
-    handle: TaskHandle,
+    owner: TaskOwner,
     ticket: Arc<Ticket>,
-    _cancel_wake: CancellationSubscription,
-    scope: Option<ScopeMembership>,
+}
+
+enum TaskOwner {
+    Host {
+        handle: TaskHandle,
+        scope: Option<ScopeMembership>,
+    },
+    Branch(Branch),
 }
 
 /// Dropping this scope can request cancellation from any thread. Only its
@@ -160,15 +170,17 @@ pub(in crate::kernel) struct TaskOrigin {
 struct TaskControl {
     origin: TaskOrigin,
     token: CancellationToken,
+    ticket: Weak<Ticket>,
     publication: Mutex<Option<Arc<TaskOutcome>>>,
     ready: FutureWait,
 }
 
 impl TaskHandle {
-    fn new(origin: TaskOrigin) -> Self {
+    fn new(origin: TaskOrigin, ticket: Weak<Ticket>) -> Self {
         Self(Arc::new(TaskControl {
             origin,
             token: CancellationToken::default(),
+            ticket,
             publication: Mutex::default(),
             ready: FutureWait::default(),
         }))
@@ -181,11 +193,17 @@ impl TaskHandle {
     /// Cancellation is local to this task. The publication lock orders it
     /// against terminal success even if the dispatch thread has just returned.
     pub(in crate::kernel) fn cancel(&self) {
-        let publication = lock(&self.0.publication);
-        if publication.is_none() {
-            // The token is private: its only subscriber is the FIFO ticket,
-            // which never calls back into publication or executes script.
+        {
+            let publication = lock(&self.0.publication);
+            if publication.is_some() || self.check().is_err() {
+                return;
+            }
+            // The private token has no subscribers. Notify the FIFO ticket
+            // only after unlocking: waking it may call a host waker.
             self.0.token.cancel();
+        }
+        if let Some(ticket) = self.0.ticket.upgrade() {
+            ticket.wake();
         }
     }
 
@@ -227,17 +245,8 @@ impl TaskRuntime {
         origin: TaskOrigin,
         scope: Option<&TaskScope>,
     ) -> Result<TaskHandle, Fault> {
-        if self.tasks.len() >= MAX_ACTIVE_TASKS {
-            return Err(Fault::AllocationFailure);
-        }
-        let id = self.next_id;
-        let next = id.checked_add(1).ok_or(Fault::AllocationFailure)?;
-        self.tasks
-            .try_reserve(1)
-            .map_err(|_| Fault::AllocationFailure)?;
-        let ticket = self.ready.admit(id)?;
-        let handle = TaskHandle::new(origin);
-        let cancel_wake = handle.0.token.subscribe(Waker::from(ticket.clone()));
+        let ([id], [ticket]) = self.admit_batch::<1>()?;
+        let handle = TaskHandle::new(origin, Arc::downgrade(&ticket));
         let scope = scope.map(|scope| ScopeMembership {
             closed: scope.closed.clone(),
             _wake: scope
@@ -251,14 +260,31 @@ impl TaskRuntime {
             id,
             Task {
                 phase: Some(Phase::Cold(future)),
-                handle: handle.clone(),
+                owner: TaskOwner::Host {
+                    handle: handle.clone(),
+                    scope,
+                },
                 ticket,
-                _cancel_wake: cancel_wake,
-                scope,
             },
         );
-        self.next_id = next;
         Ok(handle)
+    }
+
+    fn admit_batch<const N: usize>(&mut self) -> Result<([TaskId; N], [Arc<Ticket>; N]), Fault> {
+        if N > MAX_ACTIVE_TASKS - self.tasks.len() {
+            return Err(Fault::AllocationFailure);
+        }
+        let next = self
+            .next_id
+            .checked_add(N as TaskId)
+            .ok_or(Fault::AllocationFailure)?;
+        self.tasks
+            .try_reserve(N)
+            .map_err(|_| Fault::AllocationFailure)?;
+        let ids = array::from_fn(|index| self.next_id + index as TaskId);
+        let tickets = self.ready.admit_batch(ids)?;
+        self.next_id = next;
+        Ok((ids, tickets))
     }
 
     fn open_scope(&self) -> TaskScope {
@@ -279,10 +305,8 @@ impl TaskRuntime {
         self.validate_scope(scope)?;
         scope.closed.cancel();
         self.tasks.retain(|&id, task| {
-            if !task
-                .scope
-                .as_ref()
-                .is_some_and(|owner| owner.closed == scope.closed)
+            if !matches!(&task.owner, TaskOwner::Host { scope: Some(owner), .. }
+                if owner.closed == scope.closed)
             {
                 return true;
             }
@@ -332,6 +356,11 @@ impl TaskRuntime {
 impl Drop for TaskRuntime {
     fn drop(&mut self) {
         self.ready.close();
+        // Detach all branch waits before publishing abandonment of their owners.
+        self.tasks.clear();
+        for (_, group) in self.joins.drain() {
+            group.cancel_on_drop();
+        }
     }
 }
 
@@ -381,10 +410,10 @@ impl Vm {
         name: &str,
     ) -> Result<WatchValue, Fault> {
         let chain = self.tasks.as_ref().and_then(|runtime| {
-            let task = runtime
-                .tasks
-                .values()
-                .find(|task| Arc::ptr_eq(&task.handle.0, &handle.0))?;
+            let task = runtime.tasks.values().find(|task| {
+                matches!(&task.owner, TaskOwner::Host { handle: owner, .. }
+                    if Arc::ptr_eq(&owner.0, &handle.0))
+            })?;
             match task.phase.as_ref()? {
                 Phase::Runnable(chain) | Phase::Waiting { chain, .. } => Some(chain),
                 Phase::Cold(_) => None,
@@ -401,34 +430,24 @@ impl Vm {
         future: &TypedRoot,
         scope: Option<&TaskScope>,
     ) -> Result<TaskHandle, Fault> {
-        let output = future_output(future.ty()).ok_or(Fault::InvalidEntry)?;
-        let slot = self.heap.root_slot(future.root())?;
-        // SAFETY: the supplied root has just been resolved in this heap.
-        let (lease, body) = unsafe { self.heap.script_future(slot) }.ok_or(Fault::InvalidEntry)?;
-        let body = lease.body(body).ok_or(Fault::InvalidEntry)?;
-        if &body.signature.result != output {
-            return Err(Fault::InvalidEntry);
-        }
-        let origin = TaskOrigin {
-            image_id: lease.image_id(),
-            epoch: lease.epoch(),
-            callable: body.identity.clone(),
-        };
-        let handle = self.tasks.get_or_insert_with(Box::default).admit(
-            ColdFuture {
-                slot,
-                _root: future.root().clone(),
-            },
-            origin,
-            scope,
-        )?;
-        // SAFETY: the scheduler now owns a root. The earlier cold lookup and
-        // this commit are in one actor turn, with no callback or claim between.
-        assert!(
-            unsafe { self.heap.reserve_script_future(slot) },
-            "checked cold Future changed during task admission"
-        );
+        let (future, origin) = ColdFuture::prepare(&self.heap, future)?;
+        let slot = future.slot;
+        let handle = self
+            .tasks
+            .get_or_insert_with(Box::default)
+            .admit(future, origin, scope)?;
+        // SAFETY: the scheduler now owns the prepared root, and the actor ran
+        // no intervening operation that could change the Future's admission.
+        unsafe { ColdFuture::commit(&mut self.heap, slot) };
         Ok(handle)
+    }
+
+    /// Request a host wake if a waiting task becomes runnable. Register after
+    /// `Waiting`, before sleeping; readiness is rechecked during registration.
+    pub(in crate::kernel) fn set_task_waker(&mut self, waker: Waker) {
+        if let Some(tasks) = &self.tasks {
+            tasks.ready.set_waker(waker);
+        }
     }
 
     /// Charge each dispatch and share the remaining transfer budget with the
@@ -456,12 +475,16 @@ impl Vm {
 
             let grant = budget.min(MAX_TRANSFERS_PER_SLICE);
             let mut transfers = Some(grant);
-            match task.run(
-                self,
-                &mut transfers,
-                #[cfg(test)]
-                None::<&mut InstructionObserver<'_>>,
-            ) {
+            let slice = match &task.owner {
+                TaskOwner::Branch(branch) => branch.address.run(self, &mut task, &mut transfers),
+                TaskOwner::Host { .. } => task.run(
+                    self,
+                    &mut transfers,
+                    #[cfg(test)]
+                    None::<&mut InstructionObserver<'_>>,
+                ),
+            };
+            match slice {
                 SliceOutcome::Parked(phase) => {
                     let runnable = matches!(phase, Phase::Runnable(_));
                     let ticket = task.ticket.clone();
@@ -473,7 +496,17 @@ impl Vm {
                         .insert(id, task);
                     ticket.park(runnable);
                 }
-                SliceOutcome::Terminal(outcome) => task.finish(&mut self.heap, outcome),
+                SliceOutcome::Terminal(outcome) => match &task.owner {
+                    TaskOwner::Host { .. } => task.finish(&mut self.heap, outcome),
+                    TaskOwner::Branch(branch) => {
+                        let address = branch.address;
+                        task.retire(&mut self.heap);
+                        self.tasks
+                            .as_mut()
+                            .expect("initialized scheduler")
+                            .finish_branch(&mut self.heap, address, outcome);
+                    }
+                },
             }
             budget -= grant - transfers.expect("bounded execution grant");
         }
@@ -496,7 +529,7 @@ impl Task {
             .phase
             .as_ref()
             .expect("task dispatched once per slice");
-        if let Err(fault) = self.handle.check() {
+        if let Err(fault) = self.check() {
             return SliceOutcome::Terminal(Err(ExecutionError {
                 fault,
                 location: phase.location(),
@@ -514,7 +547,7 @@ impl Task {
             statics: &mut vm.statics,
             host: vm.host.as_mut().map(|host| host.access()),
             limits: vm.limits,
-            cancel: &self.handle.0.token,
+            cancel: self.cancel_token(),
             #[cfg(test)]
             before_instruction: observe
                 .as_mut()
@@ -563,13 +596,13 @@ impl Task {
             Phase::Cold(future) => execution.enter_future(future.slot),
             Phase::Runnable(chain) => {
                 chain.restore(execution)?;
-                self.handle.check()
+                self.check()
             }
             Phase::Waiting { chain, wait } => {
                 chain.restore(execution)?;
-                self.handle.check()?;
-                // Do not re-run Await. Publication before the wake (or an
-                // already-ready registration) makes the cached result readable.
+                self.check()?;
+                // Do not re-run Await. The producer stores Rust-owned data
+                // before waking us; only this resumed actor materializes it.
                 execution.resume_await(&wait.pending)
             }
         }
@@ -597,12 +630,30 @@ impl Task {
         })
     }
 
-    fn finish(&mut self, heap: &mut GcHeap, outcome: TaskOutcome) {
+    fn cancel_token(&self) -> &CancellationToken {
+        match &self.owner {
+            TaskOwner::Host { handle, .. } => &handle.0.token,
+            TaskOwner::Branch(branch) => &branch.cancel,
+        }
+    }
+
+    fn check(&self) -> Result<(), Fault> {
+        self.cancel_token().check().map_err(|_| Fault::Cancelled)
+    }
+
+    fn retire(&mut self, heap: &mut GcHeap) {
         if let Some(phase) = self.phase.take() {
             phase.retire_queued(heap);
         }
         self.ticket.retire();
-        self.handle.publish(outcome);
+    }
+
+    fn finish(&mut self, heap: &mut GcHeap, outcome: TaskOutcome) {
+        self.retire(heap);
+        let TaskOwner::Host { handle, .. } = &self.owner else {
+            unreachable!("branch completion belongs to its group");
+        };
+        handle.publish(outcome);
     }
 }
 
@@ -612,11 +663,45 @@ impl Drop for Task {
         // remaining queue entries here are being dropped with the whole VM.
         self.phase = None;
         self.ticket.retire();
-        self.handle.publish(Err(Fault::Cancelled.into()));
+        if let TaskOwner::Host { handle, .. } = &self.owner {
+            handle.publish(Err(Fault::Cancelled.into()));
+        }
     }
 }
 
 impl ColdFuture {
+    fn prepare(heap: &GcHeap, future: &TypedRoot) -> Result<(Self, TaskOrigin), Fault> {
+        let output = future_output(future.ty()).ok_or(Fault::InvalidEntry)?;
+        let slot = heap.root_slot(future.root())?;
+        // SAFETY: the supplied root has just been resolved in this heap.
+        let (lease, body) = unsafe { heap.script_future(slot) }.ok_or(Fault::InvalidEntry)?;
+        let body = lease.body(body).ok_or(Fault::InvalidEntry)?;
+        if &body.signature.result != output {
+            return Err(Fault::InvalidEntry);
+        }
+        let origin = TaskOrigin {
+            image_id: lease.image_id(),
+            epoch: lease.epoch(),
+            callable: body.identity.clone(),
+        };
+        Ok((
+            Self {
+                slot,
+                _root: future.root().clone(),
+            },
+            origin,
+        ))
+    }
+
+    /// The caller owns a prepared root and has not allowed an intervening claim.
+    unsafe fn commit(heap: &mut GcHeap, slot: GcSlot) {
+        // SAFETY: the caller established the state and liveness of this operand.
+        assert!(
+            unsafe { heap.reserve_script_future(slot) },
+            "prepared Future changed before commit"
+        );
+    }
+
     fn requirements(
         &self,
         heap: &GcHeap,

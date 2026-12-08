@@ -1,5 +1,5 @@
 use super::Lowering;
-use crate::bytecode::compact_emit::EmitError;
+use crate::bytecode::compact_emit::{EmitError, slots::slot_type};
 use kagari_base::span::Span;
 use kagari_bytecode::compact::{
     program::{SlotBank, SlotType},
@@ -24,30 +24,30 @@ impl Lowering<'_, '_> {
         future: &Ty,
         span: Span,
     ) -> Result<(), EmitError> {
-        let resume = &self.links.mir.modules()[self.module].functions[target.index()];
-        if self.function.instance.generated.is_some()
-            || self.function.instance.named_declaration().is_none()
-            || !resume.effects.may_suspend
-            || self.links.capture_count(self.module, resume) != Some(0)
-            || !resume
+        let body = &self.links.mir.modules()[self.module].functions[target.index()];
+        if !body.effects.may_suspend
+            || !body
                 .instance
                 .matches_creation(Some(&self.function.instance), true)
-            || arguments.len() != resume.params.len()
+            || arguments.len() != body.params.len()
         {
-            return Err(self.unsupported(span, "only named async factories can create a Future"));
+            return Err(self.unsupported(span, "MakeFuture target owner, role or arity"));
         }
         let dst = self.slots.value(dst);
         if !matches!(self.slots.ty(dst), SlotType::Value(ty) if ty == future)
-            || payload(future) != resume.semantic.result.as_ref()
+            || payload(future) != body.semantic.result.as_ref()
         {
             return Err(self.unsupported(span, "MakeFuture destination exact type"));
         }
-        let [ref_base, scalar_base] = self.stage(
-            arguments
-                .iter()
-                .enumerate()
-                .map(|(index, &value)| (value, &resume.semantic.params[&index])),
-            "MakeFuture argument exact type",
+        let carriers = body.params.iter().map(|param| {
+            slot_type(
+                body.local_type(param.local)
+                    .expect("sealed Future parameter"),
+            )
+        });
+        let [ref_base, scalar_base] = self.stage_carriers(
+            arguments.iter().copied().zip(carriers),
+            "MakeFuture exact incoming carrier",
             span,
         )?;
         self.asm.op(

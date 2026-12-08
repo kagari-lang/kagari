@@ -1,0 +1,7 @@
+use core::cmp::PartialEq;
+
+native fn check<T: PartialEq>(left: T, right: T) -> bool;
+
+pub fn run(left: i32, right: i32) -> bool {
+    check(left, right)
+}

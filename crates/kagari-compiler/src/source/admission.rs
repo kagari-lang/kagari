@@ -198,17 +198,36 @@ impl<'a> CheckedCompilation<'a> {
         evidence: &[ExecutableModule],
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
-        if evidence
-            .iter()
-            .any(|record| !core_image::owns(&record.identity))
-        {
-            return Err(AdmissionError::InvalidModule(
-                "non-core provider in core image source",
-            ));
+        Self::from_image_sources(program, evidence, &[], cancel)
+    }
+
+    /// Offline image generation with exact, separately sealed foundation and provider
+    /// contracts. Unlike normal admission this never loads the bundled Core image.
+    /// Every supplied record must belong to its cohort and to this checked closure.
+    #[doc(hidden)]
+    pub fn from_image_sources(
+        program: &'a CheckedProgram,
+        foundation: &[ExecutableModule],
+        providers: &[ExecutableModule],
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        for (records, is_foundation, mismatch) in [
+            (foundation, true, "non-core provider in core image source"),
+            (providers, false, "core provider in non-core image source"),
+        ] {
+            for record in records {
+                cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+                if core_image::owns(&record.identity) != is_foundation {
+                    return Err(AdmissionError::InvalidModule(mismatch));
+                }
+            }
         }
         Self::admit(
             program,
-            evidence.iter().map(|record| (&record.identity, record)),
+            foundation
+                .iter()
+                .chain(providers)
+                .map(|record| (&record.identity, record)),
             cancel,
         )
     }

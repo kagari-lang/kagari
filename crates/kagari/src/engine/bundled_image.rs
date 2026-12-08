@@ -1,4 +1,8 @@
 //! Offline generation of built-in executable evidence from checked, authored source.
+
+#[cfg(all(test, feature = "stdlib"))]
+mod candidate;
+
 use crate::{
     CompileResult,
     declaration_export::ModuleDecl,
@@ -19,13 +23,14 @@ use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_exec::{
     declarations::executable::ExecutableModule, native_import::foundation::FoundationNative,
 };
+use kagari_mir::program::VerifiedMirProgram;
 use kagari_runtime::native::{
-    bundled::{Target, core_bindings},
+    bundled::{Binding, Target, core_bindings},
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::NativeInstallation,
 };
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use std::{fmt::Debug, sync::Arc};
 
 pub struct CoreImageSource {
@@ -36,6 +41,24 @@ pub struct CoreImageSource {
 
 /// Generate a fresh image even when the embedded image predates the current sources.
 pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource> {
+    let core = prepare_core(cancel)?;
+    let bytecode = lower_program_to_bytecode(&core.mir, cancel).map_err(source_error)?;
+    let artifact =
+        KbcArtifact::from_verified(bytecode, Default::default(), cancel).map_err(source_error)?;
+    Ok(CoreImageSource {
+        artifact,
+        selectors: core.selectors,
+        evidence: core.evidence,
+    })
+}
+
+struct PreparedCore {
+    mir: VerifiedMirProgram,
+    selectors: Vec<(ModuleIdentity, Vec<Target>)>,
+    evidence: Arc<[ExecutableModule]>,
+}
+
+fn prepare_core(cancel: &CancellationToken) -> CompileResult<PreparedCore> {
     let mut database = SourceDatabase::default();
     let root = database.set(
         "memory://core-image.kgr",
@@ -46,36 +69,70 @@ pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource
     let source = include_foundation(source, cancel).map_err(assembly_error)?;
     let adapters = core_bindings().collect::<Vec<_>>();
     let mut selectors = Vec::new();
-    let declarations = adapters
-        .iter()
-        .map(|(owner, bindings)| {
-            let file = source
-                .module(owner)
-                .expect("bundled adapter owner in source capture");
-            selectors.push((
-                owner.clone(),
-                bindings
-                    .iter()
-                    .map(|binding| binding.target.clone())
-                    .collect(),
-            ));
-            ModuleDecl::from_source(owner.clone(), file.text()).map_err(source_error)
+    for (owner, bindings) in &adapters {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        selectors.push((
+            owner.clone(),
+            bindings
+                .iter()
+                .map(|binding| binding.target.clone())
+                .collect(),
+        ));
+    }
+    let mut analysis = SemanticDb::default();
+    let evidence = seal_image_providers(
+        &mut analysis,
+        &source,
+        packaged_modules().iter().map(|file| file.module_identity()),
+        adapters,
+        cancel,
+    )?;
+    let snapshot = analysis.snapshot(source, cancel).map_err(source_error)?;
+    let checked = snapshot.check_program(root, cancel).map_err(source_error)?;
+    let compilation = CheckedCompilation::from_core_image_source(&checked, &evidence, cancel)
+        .map_err(source_error)?;
+    let mir = lower_program_with_demands(&compilation, &Default::default(), None)
+        .map_err(source_error)?;
+    Ok(PreparedCore {
+        mir,
+        selectors,
+        evidence,
+    })
+}
+
+fn seal_image_providers<'a>(
+    analysis: &mut SemanticDb,
+    source: &SourceSnapshot,
+    owners: impl IntoIterator<Item = &'a ModuleIdentity>,
+    adapters: Vec<(ModuleIdentity, Vec<Binding>)>,
+    cancel: &CancellationToken,
+) -> CompileResult<Arc<[ExecutableModule]>> {
+    let captured_file = |owner: &ModuleIdentity| {
+        source.module(owner).ok_or_else(|| EmbeddingError::Source {
+            message: format!("missing built-in image source owner: {owner}"),
         })
-        .collect::<CompileResult<Vec<_>>>()?;
+    };
+    let mut declarations = Vec::new();
+    for (owner, _) in &adapters {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let file = captured_file(owner)?;
+        declarations
+            .push(ModuleDecl::from_source(owner.clone(), file.text()).map_err(source_error)?);
+    }
     let bindings = declarations
         .iter()
         .zip(adapters)
         .map(|(decl, (_, entries))| bundled_bindings(decl, entries))
         .collect::<CompileResult<Vec<_>>>()?;
-    let mut analysis = SemanticDb::default();
     let (signatures, checked) =
-        check_bindings(&mut analysis, source.clone(), bindings, cancel).map_err(binding_error)?;
-    let modules = project_provider_modules(
-        &signatures,
-        packaged_modules().iter().map(|file| file.id()),
-        cancel,
-    )
-    .map_err(provider_projection_error)?;
+        check_bindings(analysis, source.clone(), bindings, cancel).map_err(binding_error)?;
+    let mut files = Vec::new();
+    for owner in owners {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        files.push(captured_file(owner)?.id());
+    }
+    let modules =
+        project_provider_modules(&signatures, files, cancel).map_err(provider_projection_error)?;
     let runtime = |error| EmbeddingError::Registration { error };
     let catalog = DeclarationCatalog::from_checked_source(
         modules.into_iter().map(|module| CheckedSourceModule {
@@ -99,22 +156,7 @@ pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource
             Ok((binding.declaration, binding.preparation))
         })
         .collect::<CompileResult<Vec<_>>>()?;
-    let evidence = NativeInstallation::prepare_core_image_evidence(catalog, configured, cancel)
-        .map_err(runtime)?;
-    let snapshot = analysis.snapshot(source, cancel).map_err(source_error)?;
-    let checked = snapshot.check_program(root, cancel).map_err(source_error)?;
-    let compilation = CheckedCompilation::from_core_image_source(&checked, &evidence, cancel)
-        .map_err(source_error)?;
-    let mir = lower_program_with_demands(&compilation, &Default::default(), None)
-        .map_err(source_error)?;
-    let bytecode = lower_program_to_bytecode(&mir, cancel).map_err(source_error)?;
-    let artifact =
-        KbcArtifact::from_verified(bytecode, Default::default(), cancel).map_err(source_error)?;
-    Ok(CoreImageSource {
-        artifact,
-        selectors,
-        evidence,
-    })
+    NativeInstallation::prepare_core_image_evidence(catalog, configured, cancel).map_err(runtime)
 }
 
 fn source_error(error: impl Debug) -> EmbeddingError {

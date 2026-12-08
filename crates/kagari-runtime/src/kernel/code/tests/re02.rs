@@ -34,7 +34,7 @@ use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::kernel::{
-    code::{BodyIndex, LinkError, StagedProgram},
+    code::{Bindings, BodyIndex, LinkError, StagedProgram},
     host::{HostBindings, HostFault, HostFieldBinding, HostStore},
 };
 
@@ -139,7 +139,8 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     let mut bindings = HostBindings::default();
     bindings.install_type::<i32>(schema.clone()).unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(load(), Arc::new(bindings), &cancel).unwrap_err(),
+        StagedProgram::link_with_bindings(load(), Bindings::host(Arc::new(bindings)), &cancel)
+            .unwrap_err(),
         LinkError::HostField {
             field: field.field().clone(),
             source: HostFault::MissingFieldBinding,
@@ -151,7 +152,8 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     mismatch.definition.fields[1].mutable = false;
     wrong.install_type::<i32>(mismatch).unwrap();
     assert_eq!(
-        StagedProgram::link_with_bindings(load(), Arc::new(wrong), &cancel).unwrap_err(),
+        StagedProgram::link_with_bindings(load(), Bindings::host(Arc::new(wrong)), &cancel)
+            .unwrap_err(),
         LinkError::HostSchema {
             declaration: schema.declaration.clone(),
             source: HostFault::SchemaMismatch,
@@ -168,7 +170,9 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
         )
         .unwrap();
     let bindings = Arc::new(bindings);
-    let first = StagedProgram::link_with_bindings(load(), bindings.clone(), &cancel).unwrap();
+    let first =
+        StagedProgram::link_with_bindings(load(), Bindings::host(bindings.clone()), &cancel)
+            .unwrap();
     let mut store = HostStore::new(first.image.host_bindings().unwrap());
     let handle = store.insert_host(&installed, 7_i32).unwrap();
     let successor = first

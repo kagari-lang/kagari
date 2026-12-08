@@ -244,14 +244,21 @@ impl Execution<'_> {
 
     /// A failed admission never installs a frame and cannot poison its cold cell.
     pub(super) fn fail_initializers(&mut self, failure: impl FnOnce() -> Arc<StaticFailure>) {
-        let mut active = self
-            .scratch
-            .frames
-            .iter()
-            .filter_map(|frame| match frame.destination() {
-                ReturnTo::Static(slot) => Some(slot),
-                ReturnTo::Caller(_) => None,
-            });
+        self.fail_initializers_from(0, failure);
+    }
+
+    pub(super) fn fail_initializers_from(
+        &mut self,
+        floor: usize,
+        failure: impl FnOnce() -> Arc<StaticFailure>,
+    ) {
+        let mut active =
+            self.scratch.frames[floor..]
+                .iter()
+                .filter_map(|frame| match frame.destination() {
+                    ReturnTo::Static(slot) => Some(slot),
+                    ReturnTo::Caller(_) => None,
+                });
         if let Some(first) = active.next() {
             let failure = failure();
             for slot in iter::once(first).chain(active) {

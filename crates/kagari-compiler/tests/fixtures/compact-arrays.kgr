@@ -56,3 +56,7 @@ fn repeat_words() {
 fn set_nested(items: [[i32]], index: u64, value: [i32]) {
     items[index] = value;
 }
+
+fn set_wrapped(items: [(bool, [i32])], index: u64, value: (bool, [i32])) {
+    items[index] = value;
+}

@@ -1,0 +1,32 @@
+pub native struct Meter;
+
+pub trait Readout {
+    fn copy(self) -> Readout;
+
+    fn score(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
+
+    fn alternate(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
+}
+
+impl Readout for Meter {
+    native fn copy(self) -> Readout;
+
+    native fn score(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
+
+    native fn alternate(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
+}
+
+native fn meter(value: i32) -> Meter;
+
+fn adjust(value: i32) -> i32 {
+    value * 2
+}
+
+pub fn make(value: i32) -> Readout {
+    meter(value)
+}
+
+pub fn invoke(value: Readout, delta: i32) -> i32 {
+    val callback = |n: i32| adjust(n);
+    value.copy().score(delta, meter(7), callback)
+}

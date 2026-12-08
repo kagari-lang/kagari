@@ -9,15 +9,18 @@ use kagari_types::{
 };
 
 use crate::kernel::{
-    code::{BodyIndex, CodeLease},
-    heap::GcSlot,
-    task::{Completion, PendingFuture},
+    code::{BodyIndex, CodeLease, PreparedFunc},
+    heap::{GcError, GcSlot, storage::StringBuilder},
+    task::{Completion, PendingFuture, PendingOutcome},
 };
 
 use super::{
-    CallFrame, Execution, Fault, PendingAwait, ReturnTo, TypedRoot, Value, Vm,
+    CallFrame, Execution, Fault, PendingAwait, ReturnTo, TypedRoot, Vm,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
+    poll_heap,
 };
+
+const STRING_COPY_BYTES: usize = 4096;
 
 pub(super) enum Await {
     Ready,
@@ -26,21 +29,32 @@ pub(super) enum Await {
 }
 
 impl Vm {
-    /// Private exact scalar/unit input for source-free task and completion driving.
+    /// Private exact input for source-free task and completion driving.
     pub(in crate::kernel) fn pending_future(
         &mut self,
         output: Ty,
     ) -> Result<(TypedRoot, Completion), Fault> {
+        let (pending, completion) = PendingFuture::new(output)?;
+        Ok((self.bind_pending_future(pending)?, completion))
+    }
+
+    pub(in crate::kernel) fn pending_string_waiter(
+        &mut self,
+        completion: &Completion,
+    ) -> Result<TypedRoot, Fault> {
+        self.bind_pending_future(completion.string_waiter()?)
+    }
+
+    fn bind_pending_future(&mut self, pending: PendingFuture) -> Result<TypedRoot, Fault> {
         let ty = Ty::native_object(NominalTy {
             declaration: future_declaration(),
-            arguments: vec![output.clone()],
+            arguments: vec![pending.result().clone()],
             associated_types: Default::default(),
         });
-        let (pending, completion) = PendingFuture::new(output)?;
         let slot = self.heap.alloc_pending_future(pending)?;
         // SAFETY: the allocation is fresh and no safepoint has intervened.
         let root = unsafe { self.heap.root(slot) }?;
-        Ok((TypedRoot { ty, root }, completion))
+        Ok(TypedRoot { ty, root })
     }
 }
 
@@ -54,11 +68,12 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         self.poll()?;
         let lease = self.frame_lease(frame).clone();
-        let body = lease.body(target).expect("linked Future resume body");
+        let body = lease.body(target).expect("linked Future body");
         let r = frame.ref_base as usize + bases[0] as usize;
         let s = frame.scalar_base as usize + bases[1] as usize;
-        let refs = &self.scratch.refs[r..r + body.ref_param_count];
-        let scalars = &self.scratch.scalars[s..s + body.scalar_param_count];
+        let [ref_count, scalar_count] = future_input_counts(body);
+        let refs = &self.scratch.refs[r..r + ref_count];
+        let scalars = &self.scratch.scalars[s..s + scalar_count];
         self.check_parkable(refs, false)?;
         // SAFETY: staging is verified and rooted. Allocation cannot collect.
         let slot = unsafe { self.heap.alloc_script_future(lease, target, refs, scalars) }?;
@@ -96,8 +111,7 @@ impl Execution<'_> {
         let pending =
             unsafe { self.heap.claim_pending_future(slot) }.ok_or(Fault::FutureClaimed)?;
         if let Some(outcome) = pending.outcome() {
-            self.cancel.check().map_err(|_| Fault::Cancelled)?;
-            self.write_await_result(frame, result, outcome?)?;
+            self.write_await_result(frame, result, outcome)?;
             return Ok(Await::Ready);
         }
         Ok(Await::Pending(PendingAwait {
@@ -116,11 +130,12 @@ impl Execution<'_> {
         target: BodyIndex,
         result: ResultSlot,
     ) -> Result<(), Fault> {
-        let body = lease.body(target).expect("linked Future resume body");
+        let body = lease.body(target).expect("linked Future body");
         // SAFETY: the verified cold Future is live and the heap is not mutated
         // until both banks have been installed in Scratch.
         let refs = unsafe { self.heap.refs(slot) }?;
         let scalars = unsafe { self.heap.scalars(slot) }?;
+        debug_assert_eq!([refs.len(), scalars.len()], future_input_counts(body));
         self.check_parkable(refs, false)?;
         let retained = (!Arc::ptr_eq(&lease, &self.image.code)).then(|| lease.clone());
         let handoff = match caller {
@@ -151,7 +166,7 @@ impl Execution<'_> {
         let outcome = pending
             .pending
             .outcome()
-            .ok_or(Fault::SuspensionUnavailable)??;
+            .ok_or(Fault::SuspensionUnavailable)?;
         self.write_await_result(frame, pending.result, outcome)?;
         self.advance(self.body(frame).instruction(frame.word_pc()).next_pc);
         Ok(())
@@ -161,19 +176,52 @@ impl Execution<'_> {
         &mut self,
         frame: CallFrame,
         result: ResultSlot,
-        value: Value,
+        outcome: PendingOutcome,
     ) -> Result<(), Fault> {
-        match (result, value) {
-            (ResultSlot::Unit, Value::Unit) => {}
-            (ResultSlot::Scalar(slot), Value::Scalar(bits)) => {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        match (result, outcome) {
+            (_, PendingOutcome::Cancelled) => return Err(Fault::Cancelled),
+            (ResultSlot::Unit, PendingOutcome::Unit) => {}
+            (ResultSlot::Scalar(slot), PendingOutcome::Scalar(bits)) => {
                 self.scratch.scalars[frame.scalar_base as usize + slot as usize] = bits;
             }
-            (ResultSlot::Ref(slot), Value::Ref(root)) => {
-                self.scratch.refs[frame.ref_base as usize + slot as usize] =
-                    self.heap.root_slot(&root.root)?;
+            (ResultSlot::Ref(slot), PendingOutcome::String(text)) => {
+                let value = self.materialize_pending_string(&text)?;
+                // No safepoint between allocation and rooting in the bank.
+                self.scratch.refs[frame.ref_base as usize + slot as usize] = value;
             }
             _ => return Err(Fault::InvalidEntry),
         }
         Ok(())
     }
+
+    fn materialize_pending_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
+        let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
+        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
+            // SAFETY: the running (possibly just restored) banks hold all live
+            // frame edges. The Rust text and builder do not borrow the heap.
+            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+        })
+        .map_err(|fault| match fault {
+            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+            fault => fault,
+        })?;
+        let mut offset = 0;
+        while offset < text.len() {
+            self.poll()?;
+            let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
+            builder.push(&text[offset..end]);
+            offset = end;
+        }
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        Ok(self.heap.finish_string(builder)?)
+    }
+}
+
+fn future_input_counts(body: &PreparedFunc) -> [usize; 2] {
+    let [refs, scalars] = body.closure_captures.unwrap_or([0, 0]);
+    [
+        refs + body.ref_param_count,
+        scalars + body.scalar_param_count,
+    ]
 }

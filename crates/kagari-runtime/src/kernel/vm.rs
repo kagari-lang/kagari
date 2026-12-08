@@ -5,12 +5,16 @@ mod arrays;
 mod call;
 mod closures;
 mod control;
-mod driver;
+pub(super) mod driver;
 mod futures;
 mod host;
 mod interfaces;
+pub(super) mod native;
+mod numeric;
 mod parking;
 pub(super) mod publication;
+mod ranges;
+mod reentry;
 mod result;
 mod scratch;
 mod statics;
@@ -37,13 +41,15 @@ use kagari_bytecode::compact::{
 };
 use kagari_exec::{decode_limits::MAX_INSTRUCTIONS, ids::FunctionRef};
 use kagari_types::{
-    scalar::BuiltinType,
+    scalar::{BuiltinType, error::ScalarError},
     ty::{Ty, TyKind},
 };
 use thiserror::Error;
 
 use self::{
+    aggregate::TailAllocation,
     futures::Await,
+    interfaces::InterfaceDispatch,
     publication::{SharedProgram, Subscription},
     result::capture_source,
     scratch::{Loan, Scratch},
@@ -56,6 +62,7 @@ use super::{
     },
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
     host::{HostAccess, HostFault, HostStore},
+    native::binding::NativeFault,
     task::{FutureWait, PendingFuture},
 };
 
@@ -85,8 +92,14 @@ pub(super) enum Fault {
     #[error("compact stack allocation failed")]
     AllocationFailure,
 
+    #[error("Native/Rust stack admission exhausted")]
+    NativeStackOverflow,
+
     #[error("integer overflow")]
     Overflow,
+
+    #[error(transparent)]
+    Numeric(ScalarError),
 
     #[error("compact trap")]
     Trap,
@@ -136,6 +149,9 @@ pub(super) enum Fault {
     #[error(transparent)]
     Host(#[from] HostFault),
 
+    #[error(transparent)]
+    Native(#[from] NativeFault),
+
     #[error("initialization cycle at static slot {0}")]
     StaticCycle(u32),
 
@@ -177,8 +193,8 @@ impl From<Fault> for ExecutionError {
 /// A reference may cross the entry boundary only through a root minted by
 /// this VM after validating the object's semantic type.
 pub(super) struct TypedRoot {
-    ty: Ty,
-    root: Root,
+    pub(super) ty: Ty,
+    pub(super) root: Root,
 }
 
 impl TypedRoot {
@@ -206,7 +222,7 @@ pub(super) enum Value {
 
 pub(super) struct Vm {
     // The heap can contain immutable literals leased by the active lineage.
-    heap: GcHeap,
+    pub(super) heap: GcHeap,
     active: Arc<ProgramImage>,
     subscription: Option<Subscription>,
     statics: StaticCells,
@@ -466,23 +482,68 @@ impl<'a> Execution<'a> {
         debug_assert!(self.scratch.frames.is_empty());
         debug_assert!(self.scratch.refs.is_empty() && self.scratch.scalars.is_empty());
         let index = self.image.body_index(function).ok_or(Fault::InvalidEntry)?;
-        let body = self.image.code.body(index).expect("linked entry body");
+        self.enter_body(index, None, None, arguments)
+    }
+
+    fn enter_body(
+        &mut self,
+        index: BodyIndex,
+        retained: Option<Arc<CodeLease>>,
+        closure: Option<GcSlot>,
+        arguments: &[Argument<'_>],
+    ) -> Result<(), Fault> {
+        let image = self.image;
+        let lease = retained.as_ref().unwrap_or(&image.code);
+        let body = lease.body(index).ok_or(Fault::InvalidEntry)?;
         if arguments.len() != body.signature.params.len() {
             return Err(Fault::InvalidEntry);
         }
+        let [rbase, sbase] = [self.scratch.refs.len(), self.scratch.scalars.len()];
         let frame = CallFrame::new(
             index,
             body.entry_pc,
-            0,
-            [0, 0],
+            self.scratch.image_index(retained.is_some())?,
+            [rbase, sbase],
             ReturnTo::Caller(ResultSlot::Unit),
         )?;
         let [refs, scalars] = frame.bank_ends(body)?;
-        self.scratch.reserve(refs, scalars, false, self.limits)?;
+        self.scratch
+            .reserve(refs, scalars, retained.is_some(), self.limits)?;
         self.scratch.refs.resize(refs, GcSlot::NULL);
         self.scratch.scalars.resize(scalars, 0);
-        let (mut r, mut s) = (0, 0);
-        for (arg, ty) in arguments.iter().zip(&body.signature.params) {
+        let mut r = rbase;
+        let mut s = sbase;
+        if let Some(closure) = closure {
+            // SAFETY: callable admission proved this is a live generated closure.
+            // Its caller-owned slot remains rooted below the new frame.
+            let (refs, scalars) =
+                unsafe { (self.heap.refs(closure)?, self.heap.scalars(closure)?) };
+            if body.closure_captures != Some([refs.len(), scalars.len()]) {
+                return Err(Fault::InvalidCallable);
+            }
+            self.scratch.refs[r..r + refs.len()].copy_from_slice(refs);
+            self.scratch.scalars[s..s + scalars.len()].copy_from_slice(scalars);
+            r += refs.len();
+            s += scalars.len();
+        }
+        self.write_arguments(&body.signature.params, arguments, [r, s])?;
+        if let Some(lease) = retained {
+            self.scratch.images.push(lease);
+        }
+        self.scratch.frames.push(frame);
+        self.poll()
+    }
+
+    fn write_arguments(
+        &mut self,
+        types: &[Ty],
+        arguments: &[Argument<'_>],
+        [mut r, mut s]: [usize; 2],
+    ) -> Result<(), Fault> {
+        if types.len() != arguments.len() {
+            return Err(Fault::InvalidEntry);
+        }
+        for (arg, ty) in arguments.iter().zip(types) {
             match arg {
                 Argument::Unit if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) => {
                     self.scratch.scalars[s] = 0;
@@ -503,13 +564,15 @@ impl<'a> Execution<'a> {
                 _ => return Err(Fault::InvalidEntry),
             }
         }
-        debug_assert_eq!((r, s), (body.ref_param_count, body.scalar_param_count));
-        self.scratch.frames.push(frame);
-        self.poll()
+        Ok(())
     }
 
     fn run_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        match self.drive_loop(fault_origin, &mut None)? {
+        self.run_from(0, fault_origin)
+    }
+
+    fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
+        match self.drive_from(floor, fault_origin, &mut None)? {
             RunOutcome::Complete(value) => Ok(value),
             RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
         }
@@ -517,6 +580,15 @@ impl<'a> Execution<'a> {
 
     fn drive_loop(
         &mut self,
+        fault_origin: &mut FaultOrigin,
+        budget: &mut Option<usize>,
+    ) -> Result<RunOutcome, Fault> {
+        self.drive_from(0, fault_origin, budget)
+    }
+
+    fn drive_from(
+        &mut self,
+        floor: usize,
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
     ) -> Result<RunOutcome, Fault> {
@@ -613,7 +685,10 @@ impl<'a> Execution<'a> {
                         }
                     }
                 }
-                Opcode::HostGetFieldScalar | Opcode::HostSetFieldScalar => {
+                Opcode::HostGetFieldScalar
+                | Opcode::HostGetFieldRef
+                | Opcode::HostSetFieldScalar
+                | Opcode::HostSetFieldRef => {
                     self.host_field(frame, op, lanes.a(), lanes.b(), ext.bits())?;
                 }
                 Opcode::CallClosure => {
@@ -632,19 +707,21 @@ impl<'a> Execution<'a> {
                 Opcode::MakeInterface => {
                     self.make_interface(frame, lanes.a(), lanes.b(), ext.bits())?
                 }
+                Opcode::UpcastInterface => self.upcast_interface(frame, lanes.a(), lanes.b())?,
                 Opcode::CallInterface => {
                     self.poll()?;
-                    self.call_interface(
+                    if let InterfaceDispatch::EnteredScript = self.call_interface(
                         frame,
                         lanes.a(),
                         ext.interface_contract(),
                         [lanes.b(), lanes.c()],
                         ext.interface_result().expect("verified interface result"),
-                    )?;
-                    if self.yield_after_transfer(budget) {
-                        return Ok(RunOutcome::Yielded);
+                    )? {
+                        if self.yield_after_transfer(budget) {
+                            return Ok(RunOutcome::Yielded);
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 Opcode::MakeCellRef
                 | Opcode::MakeCellScalar
@@ -671,6 +748,9 @@ impl<'a> Execution<'a> {
                         self.scratch.scalars[s(lanes.b())],
                         lanes.signed_c() as u64,
                     )?;
+                }
+                Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary => {
+                    self.numeric(frame, instruction)?;
                 }
                 Jump | JumpLong => {
                     self.jump(frame, instruction.relative_offset());
@@ -736,6 +816,17 @@ impl<'a> Execution<'a> {
                     }
                     continue;
                 }
+                Opcode::CallNative => self.call_native(frame, instruction)?,
+                Opcode::MakeRange => self.make_range(
+                    frame,
+                    lanes,
+                    ext.range_kind().expect("verified Range shape"),
+                )?,
+                Opcode::RangeBound => self.range_bound(
+                    frame,
+                    lanes,
+                    ext.range_kind().expect("linked RangeBound shape"),
+                )?,
                 ReturnUnit | ReturnScalar | ReturnRef => {
                     self.poll()?;
                     let returned = match op {
@@ -744,13 +835,16 @@ impl<'a> Execution<'a> {
                         ReturnRef => Returned::Ref(self.scratch.refs[r(lanes.a())]),
                         _ => unreachable!("verified return"),
                     };
-                    if self.scratch.frames.len() == 1 {
+                    if self.scratch.frames.len() == floor + 1 {
                         return self.finish(frame, returned).map(RunOutcome::Complete);
                     }
                     self.return_to_caller(frame, returned)?;
                     continue;
                 }
-                Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr => {
+                Opcode::MakeStruct
+                | Opcode::MakeEnum
+                | Opcode::MakeResultErr
+                | Opcode::MakeTuple => {
                     let AggregateSite::Construct { tag, counts } =
                         self.body(frame).aggregate_site(ext.bits())
                     else {
@@ -760,7 +854,12 @@ impl<'a> Execution<'a> {
                     if op == Opcode::MakeResultErr {
                         self.make_result_err(frame, lanes.c(), bases, tag, counts)?;
                     } else {
-                        self.construct_tail(frame, lanes.c(), bases, tag, counts)?;
+                        let allocation = if op == Opcode::MakeTuple {
+                            TailAllocation::Tuple
+                        } else {
+                            TailAllocation::Ordinary(tag)
+                        };
+                        self.construct_tail(frame, lanes.c(), bases, allocation, counts)?;
                     }
                 }
                 Opcode::MakeErrResidual | Opcode::ForwardErrOrigin => {
@@ -774,6 +873,8 @@ impl<'a> Execution<'a> {
                 }
                 Opcode::GetStructFieldScalar
                 | Opcode::GetStructFieldRef
+                | Opcode::GetTupleFieldScalar
+                | Opcode::GetTupleFieldRef
                 | Opcode::GetEnumPayloadScalar
                 | Opcode::GetEnumPayloadRef
                 | Opcode::EnumTag
@@ -891,7 +992,7 @@ impl Drop for Execution<'_> {
 /// # Safety
 /// `roots` must cover all live execution edges and satisfy the heap's
 /// collection contract at this safepoint.
-unsafe fn poll_heap(
+pub(super) unsafe fn poll_heap(
     heap: &mut GcHeap,
     roots: &[GcSlot],
     cancel: &CancellationToken,

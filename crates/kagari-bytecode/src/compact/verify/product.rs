@@ -1,4 +1,4 @@
-use super::{Budget, ClosureEntry, VerifyError, require};
+use super::{Budget, ClosureEntry, VerifiedVTableAbi, VerifyError, require};
 use crate::compact::{
     catalog::{graph::Graph, local_callable_owner, reference_error},
     program::{CompactFunction, CompactModule, CompactProgram},
@@ -6,7 +6,7 @@ use crate::compact::{
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     declarations::{FieldDef, TypeDeclaration, host::HostFieldRef},
-    exec_types::{ConcreteFunctionIdentity, GeneratedEntry},
+    exec_types::ConcreteFunctionIdentity,
     source::AuthoredDeclaration,
 };
 use std::collections::{HashMap, hash_map::Entry};
@@ -15,6 +15,7 @@ pub(super) struct Product<'a> {
     program: &'a CompactProgram,
     graph: Graph<'a>,
     closures: &'a [Option<ClosureEntry>],
+    vtables: &'a [Vec<VerifiedVTableAbi>],
     anchors: HashMap<&'a DefinitionId, &'a AuthoredDeclaration>,
     external_types: Vec<HashMap<&'a DefinitionId, &'a TypeDeclaration>>,
     fields: HashMap<(usize, u32), (&'a HostFieldRef, &'a FieldDef)>,
@@ -24,6 +25,7 @@ impl<'a> Product<'a> {
     pub(super) fn new(
         graph: Graph<'a>,
         closures: &'a [Option<ClosureEntry>],
+        vtables: &'a [Vec<VerifiedVTableAbi>],
         budget: &Budget<'_>,
     ) -> Result<Self, VerifyError> {
         let program = graph.program;
@@ -54,6 +56,7 @@ impl<'a> Product<'a> {
             program,
             graph,
             closures,
+            vtables,
             anchors,
             external_types,
             fields: HashMap::new(),
@@ -66,6 +69,19 @@ impl<'a> Product<'a> {
 
     pub(super) fn module(&self, index: usize) -> &'a CompactModule {
         &self.program.modules[index]
+    }
+
+    pub(super) fn interface_vtable(
+        &self,
+        owner: usize,
+        index: u32,
+    ) -> Result<&VerifiedVTableAbi, VerifyError> {
+        self.vtables
+            .get(owner)
+            .and_then(|tables| tables.get(index as usize))
+            .ok_or(VerifyError::InvalidProduct(
+                "compact interface vtable index",
+            ))
     }
 
     pub(super) fn graph(&self) -> &Graph<'a> {
@@ -111,7 +127,7 @@ impl<'a> Product<'a> {
         Ok(callee)
     }
 
-    pub(super) fn resume(
+    pub(super) fn future_body(
         &self,
         creator: &ConcreteFunctionIdentity,
         target: u32,
@@ -122,10 +138,8 @@ impl<'a> Product<'a> {
             .get(target as usize)
             .ok_or(VerifyError::InvalidProduct("MakeFuture target index"))?;
         require(
-            body.is_async
-                && matches!(body.identity.generated.as_deref(),
-                    Some(GeneratedEntry::AsyncResume { factory }) if factory.as_ref() == creator),
-            "MakeFuture target is not this factory's async resume",
+            body.is_async && body.identity.matches_creation(Some(creator), true),
+            "MakeFuture target is not this creator's Future body",
         )?;
         Ok(body)
     }

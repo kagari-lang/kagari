@@ -96,7 +96,7 @@ pub(super) fn emit_unary(
         (UnaryOp::Neg, ScalarType::I32) => {
             let operand = builder.ins().sextend(types::I64, operand.payload);
             let payload = builder.ins().ineg(operand);
-            Ok(checked_i32(builder, payload, overflow_block))
+            Ok(checked_i32(builder, payload, overflow_block.into()))
         }
         (UnaryOp::Not, ScalarType::Bool) => {
             let is_false = builder.ins().icmp_imm_s(IntCC::Equal, operand.payload, 0);
@@ -109,12 +109,24 @@ pub(super) fn emit_unary(
     }
 }
 
+pub(super) enum OverflowEdge {
+    Trap(ir::Block),
+    #[cfg(test)]
+    Status(ir::Block, ir::Value),
+}
+
+impl From<ir::Block> for OverflowEdge {
+    fn from(block: ir::Block) -> Self {
+        Self::Trap(block)
+    }
+}
+
 pub(super) fn emit_binary(
     builder: &mut FunctionBuilder<'_>,
     op: BinaryOp,
     lhs: LoweredValue,
     rhs: LoweredValue,
-    overflow_block: ir::Block,
+    overflow: impl Into<OverflowEdge>,
 ) -> Result<LoweredValue, BackendCompileError> {
     let both_i32 = lhs.ty == ScalarType::I32 && rhs.ty == ScalarType::I32;
     let condition = match op {
@@ -127,7 +139,7 @@ pub(super) fn emit_binary(
                 BinaryOp::Mul => builder.ins().imul(lhs, rhs),
                 _ => unreachable!(),
             };
-            return Ok(checked_i32(builder, payload, overflow_block));
+            return Ok(checked_i32(builder, payload, overflow.into()));
         }
         BinaryOp::Eq if lhs.ty == rhs.ty => IntCC::Equal,
         BinaryOp::NotEq if lhs.ty == rhs.ty => IntCC::NotEqual,
@@ -148,7 +160,7 @@ pub(super) fn emit_binary(
 fn checked_i32(
     builder: &mut FunctionBuilder<'_>,
     value: ir::Value,
-    overflow_block: ir::Block,
+    edge: OverflowEdge,
 ) -> LoweredValue {
     // Inputs are sign-extended i32. Their sum, difference, product and negation
     // fit i64, so checking the widened result detects each i32 overflow before
@@ -161,7 +173,15 @@ fn checked_i32(
         .icmp_imm_s(IntCC::SignedGreaterThan, value, i64::from(i32::MAX));
     let overflow = builder.ins().bor(below, above);
     let next = builder.create_block();
-    builder.ins().brif(overflow, overflow_block, &[], next, &[]);
+    match edge {
+        OverflowEdge::Trap(block) => builder.ins().brif(overflow, block, &[], next, &[]),
+        #[cfg(test)]
+        OverflowEdge::Status(block, status) => {
+            builder
+                .ins()
+                .brif(overflow, block, &[status.into()], next, &[])
+        }
+    };
     builder.switch_to_block(next);
     ScalarType::I32.value(builder.ins().ireduce(types::I32, value))
 }

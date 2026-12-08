@@ -13,14 +13,19 @@ use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDefKind,
     host::{HostFieldRef, HostTypeOwnership},
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
-use crate::host::HostError;
+use crate::{
+    host::HostError,
+    kernel::scalar::{self, Scalar},
+};
 
 use super::{
-    BoundHostField, Commit, ErasedPrepare, HostBindings, HostFault, HostFieldBinding, HostSchema,
-    Payload,
-    scalar::{self, HostScalar},
+    BoundHostField, Commit, ErasedPrepare, FieldValue, HostBindings, HostFault, HostFieldBinding,
+    HostHandle, HostRefKind, HostRefValue, HostSchema, Payload,
 };
 
 impl Default for HostBindings {
@@ -90,7 +95,7 @@ impl HostBindings {
 
     /// Bind one declared readable field. The Rust adapter type must map to the
     /// exact Kagari Ty, with a prepare callback if and only if the field is `var`.
-    pub(in crate::kernel) fn bind_field<T: Any + Send, V: HostScalar>(
+    pub(in crate::kernel) fn bind_field<T: Any + Send, V: FieldCarrier>(
         &mut self,
         id: &HostFieldRef,
         binding: HostFieldBinding<T, V>,
@@ -99,11 +104,11 @@ impl HostBindings {
             .schemas
             .get(id.owner())
             .ok_or(HostFault::MissingSchema)?;
-        let field = scalar_field(id, &schema.declaration)?;
+        let field = supported_field(id, &schema.declaration)?;
         if TypeId::of::<T>() != schema.rust_type {
             return Err(HostFault::WrongRustType);
         }
-        if Ty::builtin(V::TYPE) != field.ty || field.mutable != binding.prepare.is_some() {
+        if !V::matches(&field.ty) || field.mutable != binding.prepare.is_some() {
             return Err(HostFault::FieldBindingMismatch);
         }
         match self.fields.entry(id.field().clone()) {
@@ -115,6 +120,14 @@ impl HostBindings {
         }
     }
 
+    /// Check a schema's installation and Rust payload without borrowing a store.
+    pub(in crate::kernel) fn check_schema<T: Any + Send>(
+        &self,
+        schema: &HostSchema,
+    ) -> Result<(), HostFault> {
+        schema.check_registration::<T>(self.registry)
+    }
+
     /// Link a verified use without executing Rust code. Visibility of the use
     /// was checked by the verifier; equality preserves the same field policy.
     pub(in crate::kernel) fn link_field(
@@ -123,7 +136,7 @@ impl HostBindings {
         verified_owner: &TypeDeclaration,
     ) -> Result<Arc<BoundHostField>, HostFault> {
         let schema = self.schema(verified_owner)?;
-        let field = scalar_field(id, verified_owner)?;
+        let field = supported_field(id, verified_owner)?;
         let binding = self
             .fields
             .get(id.field())
@@ -139,15 +152,42 @@ impl HostSchema {
     pub(in crate::kernel) fn ty(&self) -> &Ty {
         &self.ty
     }
+
+    pub(super) fn check_registration<T: Any + Send>(
+        &self,
+        registry: NonZeroU64,
+    ) -> Result<(), HostFault> {
+        if self.registry != registry {
+            return Err(HostFault::RegistryMismatch);
+        }
+        if self.rust_type != TypeId::of::<T>() {
+            return Err(HostFault::WrongRustType);
+        }
+        Ok(())
+    }
 }
 
 impl BoundHostField {
     pub(in crate::kernel) fn ty(&self) -> &Ty {
         &self.field.ty
     }
+
+    pub(in crate::kernel) fn ref_kind(&self) -> Option<HostRefKind> {
+        HostRefKind::for_type(self.ty())
+    }
 }
 
-impl<T: Any + Send, V: HostScalar> HostFieldBinding<T, V> {
+impl HostRefKind {
+    fn for_type(ty: &Ty) -> Option<Self> {
+        match ty.kind() {
+            TyKind::Builtin(BuiltinType::String) => Some(Self::String),
+            TyKind::Host(_) => Some(Self::Handle),
+            _ => None,
+        }
+    }
+}
+
+impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
     pub(in crate::kernel) fn new(
         get: impl Fn(&T) -> Result<V, HostError> + Send + Sync + 'static,
     ) -> Self {
@@ -184,8 +224,8 @@ impl<T: Any + Send, V: HostScalar> HostFieldBinding<T, V> {
                 Ok(get(value)?.encode())
             }),
             prepare: prepare.map(|prepare| {
-                Box::new(move |value: &Payload, bits| {
-                    let next = V::decode(bits).ok_or(HostFault::InvalidScalar)?;
+                Box::new(move |value: &Payload, next| {
+                    let next = V::decode(next)?;
                     let value = value.downcast_ref::<T>().ok_or(HostFault::WrongRustType)?;
                     let commit = prepare(value, next)?;
                     Ok(Box::new(move |value: &mut Payload| {
@@ -202,7 +242,68 @@ impl<T: Any + Send, V: HostScalar> HostFieldBinding<T, V> {
     }
 }
 
-fn scalar_field<'a>(
+pub(in crate::kernel) trait FieldCarrier: Sized + 'static {
+    fn matches(ty: &Ty) -> bool;
+
+    fn encode(self) -> FieldValue;
+
+    fn decode(value: FieldValue) -> Result<Self, HostFault>;
+}
+
+impl<T: Scalar> FieldCarrier for T {
+    fn matches(ty: &Ty) -> bool {
+        matches!(ty.kind(), TyKind::Builtin(kind) if *kind == T::TYPE)
+    }
+
+    fn encode(self) -> FieldValue {
+        FieldValue::Scalar(Scalar::encode(self))
+    }
+
+    fn decode(value: FieldValue) -> Result<Self, HostFault> {
+        let FieldValue::Scalar(bits) = value else {
+            return Err(HostFault::FieldBindingMismatch);
+        };
+        <T as Scalar>::decode(bits).ok_or(HostFault::InvalidScalar)
+    }
+}
+
+impl FieldCarrier for String {
+    fn matches(ty: &Ty) -> bool {
+        matches!(HostRefKind::for_type(ty), Some(HostRefKind::String))
+    }
+
+    fn encode(self) -> FieldValue {
+        FieldValue::Ref(HostRefValue::String(self))
+    }
+
+    fn decode(value: FieldValue) -> Result<Self, HostFault> {
+        match value {
+            FieldValue::Ref(HostRefValue::String(text)) => Ok(text),
+            _ => Err(HostFault::FieldBindingMismatch),
+        }
+    }
+}
+
+impl FieldCarrier for HostHandle {
+    fn matches(ty: &Ty) -> bool {
+        // The carrier is opaque; the store checks the exact declaration on
+        // each transfer rather than inferring it from the Rust payload type.
+        matches!(HostRefKind::for_type(ty), Some(HostRefKind::Handle))
+    }
+
+    fn encode(self) -> FieldValue {
+        FieldValue::Ref(HostRefValue::Handle(self))
+    }
+
+    fn decode(value: FieldValue) -> Result<Self, HostFault> {
+        match value {
+            FieldValue::Ref(HostRefValue::Handle(handle)) => Ok(handle),
+            _ => Err(HostFault::FieldBindingMismatch),
+        }
+    }
+}
+
+fn supported_field<'a>(
     id: &HostFieldRef,
     owner: &'a TypeDeclaration,
 ) -> Result<&'a FieldDef, HostFault> {
@@ -210,7 +311,7 @@ fn scalar_field<'a>(
     if !field.host_policy.is_some_and(|policy| policy.readable) {
         return Err(HostFault::InvalidField);
     }
-    if !scalar::supported(&field.ty) {
+    if !scalar::supported(&field.ty) && HostRefKind::for_type(&field.ty).is_none() {
         return Err(HostFault::UnsupportedFieldType);
     }
     Ok(field)

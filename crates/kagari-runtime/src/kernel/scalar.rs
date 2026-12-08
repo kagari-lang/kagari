@@ -3,9 +3,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-// Kept in this private module so linked adapters cannot invent a scalar identity
-// or bypass canonical decoding with their own implementation.
-pub(in crate::kernel) trait HostScalar: Sized + 'static {
+// Both binding families use the same canonical bank representation.
+pub(super) trait Scalar: sealed::Sealed + Sized + 'static {
     const TYPE: BuiltinType;
 
     fn encode(self) -> u64;
@@ -16,7 +15,9 @@ pub(in crate::kernel) trait HostScalar: Sized + 'static {
 macro_rules! integers {
     ($wide:ty; $($rust:ty => $builtin:ident),+ $(,)?) => {
         $(
-            impl HostScalar for $rust {
+            impl sealed::Sealed for $rust {}
+
+            impl Scalar for $rust {
                 const TYPE: BuiltinType = BuiltinType::$builtin;
 
                 fn encode(self) -> u64 {
@@ -34,7 +35,7 @@ macro_rules! integers {
 integers!(i64; i8 => I8, i16 => I16, i32 => I32, i64 => I64);
 integers!(u64; u8 => U8, u16 => U16, u32 => U32, u64 => U64);
 
-impl HostScalar for () {
+impl Scalar for () {
     const TYPE: BuiltinType = BuiltinType::Unit;
 
     fn encode(self) -> u64 {
@@ -46,7 +47,7 @@ impl HostScalar for () {
     }
 }
 
-impl HostScalar for bool {
+impl Scalar for bool {
     const TYPE: BuiltinType = BuiltinType::Bool;
 
     fn encode(self) -> u64 {
@@ -62,7 +63,7 @@ impl HostScalar for bool {
     }
 }
 
-impl HostScalar for char {
+impl Scalar for char {
     const TYPE: BuiltinType = BuiltinType::Char;
 
     fn encode(self) -> u64 {
@@ -74,7 +75,7 @@ impl HostScalar for char {
     }
 }
 
-impl HostScalar for f32 {
+impl Scalar for f32 {
     const TYPE: BuiltinType = BuiltinType::F32;
 
     fn encode(self) -> u64 {
@@ -86,7 +87,7 @@ impl HostScalar for f32 {
     }
 }
 
-impl HostScalar for f64 {
+impl Scalar for f64 {
     const TYPE: BuiltinType = BuiltinType::F64;
 
     fn encode(self) -> u64 {
@@ -96,6 +97,20 @@ impl HostScalar for f64 {
     fn decode(bits: u64) -> Option<Self> {
         Some(Self::from_bits(bits))
     }
+}
+
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for () {}
+
+    impl Sealed for bool {}
+
+    impl Sealed for char {}
+
+    impl Sealed for f32 {}
+
+    impl Sealed for f64 {}
 }
 
 pub(super) fn supported(ty: &Ty) -> bool {

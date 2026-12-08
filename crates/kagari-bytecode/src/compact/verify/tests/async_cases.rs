@@ -1,11 +1,13 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::compact::{
-    program::{CompactFunction, CompactProgram, DebugLocal, SlotBank, SlotType},
+    program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank, SlotType},
     verify::{ParkKind, VerifyError},
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract};
+use kagari_exec::exec_types::{
+    ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract,
+};
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType::{Bool, I32, I64, String, Unit},
@@ -71,15 +73,13 @@ fn await_requires_exact_resume_identity_and_future_result_bank() {
     assert_eq!(
         check(&named),
         Err(VerifyError::InvalidProduct(
-            "compact suspension role must match async resume identity"
+            "compact suspension role must match Future body identity"
         ))
     );
     named.functions[0].is_async = false;
     assert_eq!(
         check(&named),
-        Err(VerifyError::InvalidProduct(
-            "Await outside an async resume body"
-        ))
+        Err(VerifyError::InvalidProduct("Await outside a Future body"))
     );
 
     let mut other = program.clone();
@@ -168,18 +168,48 @@ fn await_rejects_a_join_with_partial_or_conflicting_window_writes() {
 
 #[test]
 fn async_back_edge_cannot_park_with_staged_arguments() {
-    let mut program = await_fixture(Ty::builtin(Unit));
-    let body = &mut program.functions[0];
-    body.max_out_refs = 1;
-    await_(body, 0, ResultSlot::Unit);
-    emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 1, b: 0 });
-    with_origin(body, Opcode::JumpBack, Operands::Jump { offset: -2 });
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "dirty outgoing window at back edge"
-        ))
-    );
+    for opcode in [Opcode::JumpBack, Opcode::ForLoopI32] {
+        let mut program = await_fixture(Ty::builtin(Unit));
+        let body = &mut program.functions[0];
+        body.signature.params.extend([I32; 2].map(Ty::builtin));
+        body.scalars = vec![SlotType::Value(Ty::builtin(I32)); 2];
+        body.max_out_refs = 1;
+        await_(body, 0, ResultSlot::Unit);
+        let target = emit(body, Opcode::MoveRef, Operands::Ab { a: 0, b: 0 });
+        let stage = emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 1, b: 0 });
+        if opcode == Opcode::ForLoopI32 {
+            let pc = with_origin(
+                body,
+                opcode,
+                Operands::ForLoop {
+                    index: 0,
+                    limit: 1,
+                    step: 1,
+                    offset: -2,
+                },
+            );
+            body.debug.origins.push(PcOrigin {
+                pc: pc + 1,
+                origin: Origin::Synthetic,
+            });
+            with_origin(body, Opcode::ReturnUnit, Operands::None);
+        } else {
+            with_origin(body, opcode, Operands::Jump { offset: -2 });
+        }
+        assert_eq!(
+            check(&program),
+            Err(VerifyError::InvalidProduct(
+                "dirty outgoing window at back edge"
+            )),
+            "{opcode:?}"
+        );
+
+        program.functions[0].words[stage as usize] = program.functions[0].words[target as usize];
+        let parks = check_body(&program, 0).unwrap().park_liveness;
+        let park = parks.iter().find(|park| park.pc == target).unwrap();
+        assert_eq!(park.kind, ParkKind::Before);
+        assert_eq!(park.ref_mask(), &[1]);
+    }
 }
 
 #[test]
@@ -411,6 +441,105 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
 }
 
 #[test]
+fn generated_future_requires_exact_cell_and_resume_prefix_order() {
+    let mut program = fixture(&[], &[], Unit);
+    let factory = &mut program.functions[0];
+    let owner = factory.identity.clone();
+    factory.identity.declaration = owner.declaration.parent().unwrap().clone();
+    factory.identity.generated = Some(
+        GeneratedEntry::Closure {
+            owner: owner.into(),
+            site: 0,
+            kind: ClosureKind::AsyncFactory,
+        }
+        .into(),
+    );
+    let output = Ty::builtin(Unit);
+    let cell = SlotType::Cell(Ty::builtin(String));
+    let value = SlotType::Value(Ty::builtin(String));
+    factory.signature.result = future(output.clone());
+    factory.signature.params = vec![Ty::builtin(String)];
+    factory.refs = vec![
+        cell.clone(),
+        value.clone(),
+        SlotType::Value(factory.signature.result.clone()),
+    ];
+    factory.scalars = vec![SlotType::Value(Ty::builtin(I32))];
+    factory.max_out_refs = 1;
+    factory.max_out_scalars = 1;
+    emit(factory, Opcode::CaptureRef, Operands::A { a: 0 });
+    emit(factory, Opcode::CaptureScalar, Operands::A { a: 0 });
+    let stage = emit(factory, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 0 });
+    emit(
+        factory,
+        Opcode::MoveToOutScalar,
+        Operands::Ab { a: 1, b: 0 },
+    );
+    with_origin(
+        factory,
+        Opcode::MakeFuture,
+        Operands::MakeFuture {
+            ref_base: 3,
+            scalar_base: 1,
+            dst: 2,
+            target: 1,
+        },
+    );
+    with_origin(factory, Opcode::ReturnRef, Operands::A { a: 2 });
+
+    let mut body = factory.clone();
+    body.identity.generated = Some(
+        GeneratedEntry::Closure {
+            owner: factory.identity.clone().into(),
+            site: 1,
+            kind: ClosureKind::AsyncBlock,
+        }
+        .into(),
+    );
+    body.is_async = true;
+    body.signature.params.clear();
+    body.signature.result = output;
+    body.words.truncate(2);
+    body.debug.origins.clear();
+    with_origin(&mut body, Opcode::ReturnUnit, Operands::None);
+    program.functions.push(body);
+    assert!(check(&program).is_ok());
+    assert!(check_body(&program, 1).is_ok());
+
+    // A String in the same bank is not a Cell<String> input to the block.
+    let mut value_capture = program.clone();
+    value_capture.functions[0].words[stage as usize] =
+        encode(Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 1 })
+            .unwrap()
+            .as_words()[0];
+    assert_eq!(
+        check(&value_capture),
+        Err(VerifyError::InvalidProduct(
+            "uninitialized or mistyped Future input"
+        ))
+    );
+
+    // Reordering captures across banks does not change window coordinates, but
+    // a closure resume must still have the same lexical order as its factory.
+    let factory = &program.functions[0];
+    let mut resume = program.functions[1].clone();
+    resume.identity.generated = Some(
+        GeneratedEntry::AsyncResume {
+            factory: factory.identity.clone().into(),
+        }
+        .into(),
+    );
+    resume.words.swap(0, 1);
+    program.functions[1] = resume;
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "MakeFuture resume capture prefix differs from its factory"
+        ))
+    );
+}
+
+#[test]
 fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     let mut program = fixture(&[I32, I64], &[], Unit);
     let unit_future = future(Ty::builtin(Unit));
@@ -454,7 +583,7 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     assert_eq!(
         check(&other_creator),
         Err(VerifyError::InvalidProduct(
-            "MakeFuture target is not this factory's async resume"
+            "MakeFuture target is not this creator's Future body"
         ))
     );
 
@@ -463,7 +592,7 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     assert_eq!(
         check(&wrong_result),
         Err(VerifyError::InvalidProduct(
-            "MakeFuture destination must be exact Future of resume result"
+            "MakeFuture destination must be exact Future of body result"
         ))
     );
 
@@ -475,7 +604,7 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     assert_eq!(
         check(&wrong_capture),
         Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped call argument"
+            "uninitialized or mistyped Future input"
         ))
     );
 
@@ -487,7 +616,7 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     assert_eq!(
         check(&program),
         Err(VerifyError::InvalidProduct(
-            "uninitialized or mistyped call argument"
+            "uninitialized or mistyped Future input"
         ))
     );
 }

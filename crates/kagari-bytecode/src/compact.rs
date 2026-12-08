@@ -6,8 +6,10 @@
 
 pub mod word;
 
+pub mod artifact;
 mod catalog;
 pub mod evidence;
+pub mod native;
 pub mod program;
 pub mod verify;
 pub mod wire;

@@ -10,11 +10,12 @@ pub(super) mod strings;
 
 use self::{
     graph::{Graph, Work},
+    interfaces::BoxingProofs,
     storage::Storage,
 };
 use crate::compact::{
-    program::{CompactFunction, CompactProgram},
-    verify::VerifyError,
+    program::{CompactFunction, CompactModule, CompactProgram},
+    verify::{VerifiedVTableAbi, VerifyError},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -28,17 +29,25 @@ use kagari_exec::{
         proofs::ProofCatalog,
     },
     layout::LayoutValidationError,
+    native_import::{NativeImport, foundation::FoundationNative},
 };
 use kagari_types::{ty::substitution::TypeTransformError, visibility::Visibility};
+
+pub(super) struct AdmittedCatalog<'a> {
+    pub(super) graph: Graph<'a>,
+    pub(super) proofs: ProofCatalog<'a>,
+    pub(super) vtables: Vec<Vec<VerifiedVTableAbi>>,
+}
 
 pub(super) fn verify_product<'a>(
     program: &'a CompactProgram,
     cancel: &CancellationToken,
-) -> Result<(Graph<'a>, ProofCatalog<'a>), VerifyError> {
+) -> Result<AdmittedCatalog<'a>, VerifyError> {
     let graph = Graph::new(program, cancel)?;
     let storage = Storage::new(program, &graph, cancel)?;
     declarations::unique_named(program, cancel)?;
     let proofs = declarations::proofs(program, cancel)?;
+    let boxing = BoxingProofs::new(program, cancel)?;
 
     let mut work = Work::new(cancel);
     let mut bodies = vec![Vec::new(); program.modules.len()];
@@ -47,6 +56,7 @@ pub(super) fn verify_product<'a>(
         bodies[graph.owner(body.identity.module())?].push((index, body));
     }
     let mut full = None;
+    let mut vtables = Vec::with_capacity(program.modules.len());
     for (index, bodies) in bodies.iter().enumerate() {
         let scope = graph.scope(index);
         // Bound aggregate view setup before constructing the scoped selection.
@@ -64,14 +74,20 @@ pub(super) fn verify_product<'a>(
             catalog.overrides_valid(cancel).map_err(type_error)?,
             "trait overrides",
         )?;
-        declarations::verify_module(&graph, index, bodies, &catalog, &storage, cancel)?;
+        vtables.push(declarations::verify_module(
+            &graph, index, bodies, &catalog, &storage, &boxing, cancel,
+        )?);
         if index == program.root.index() {
             full = Some(catalog);
         }
     }
     let full = full.ok_or(VerifyError::InvalidProduct("root module"))?;
     exports::verify(&graph, &full, cancel)?;
-    Ok((graph, full))
+    Ok(AdmittedCatalog {
+        graph,
+        proofs: full,
+        vtables,
+    })
 }
 
 pub(super) fn callee<'a>(
@@ -86,16 +102,17 @@ pub(super) fn callee<'a>(
         .get(target as usize)
         .ok_or(VerifyError::InvalidProduct("direct call target index"))?;
     let invalid = "direct call target must be a synchronous named script body";
-    let named = graph
-        .named(&callee.identity.declaration)
-        .ok_or(VerifyError::InvalidProduct(invalid))?;
+    let declaration = &callee.identity.declaration;
+    let named = graph.named(declaration);
     let declaring_body_call = caller.generated.is_none()
         && callee.identity.arguments.is_empty()
-        && local_callable_owner(named) == Some(&caller.declaration);
+        && named.and_then(local_callable_owner) == Some(&caller.declaration);
     require(
         !callee.is_async
             && callee.identity.generated.is_none()
-            && (direct_script(named) || declaring_body_call),
+            && (named.is_some_and(direct_script)
+                || declaring_body_call
+                || graph.inherited_method(declaration).is_some()),
         invalid,
     )?;
     let supplier = graph.owner(callee.identity.module())?;
@@ -104,10 +121,58 @@ pub(super) fn callee<'a>(
         "direct call target dependency",
     )?;
     require(
-        graph.callable_access(named, owner),
+        graph.script_access(&callee.identity, owner, Some(caller)),
         "direct call target visibility",
     )?;
     Ok(callee)
+}
+
+/// Resolve an ordinary operand, never one of the separately verified Foundation intrinsics.
+pub(super) fn ordinary_native<'a>(
+    graph: &Graph<'a>,
+    owner: usize,
+    index: u32,
+) -> Result<&'a NativeImport, VerifyError> {
+    let import = graph.program.modules[owner]
+        .native_imports
+        .get(index as usize)
+        .filter(|import| FoundationNative::for_id(&import.instance.declaration).is_none())
+        .ok_or(VerifyError::InvalidProduct("ordinary native call import"))?;
+    require(
+        native_callable_access(graph, owner, &import.instance.declaration),
+        "ordinary native call visibility or declaration owner",
+    )?;
+    Ok(import)
+}
+
+/// Resolve a reserved RangeBound application from the fixed owning module.
+pub(super) fn range_bound_import(
+    module: &CompactModule,
+    index: u32,
+) -> Result<&NativeImport, VerifyError> {
+    module
+        .native_imports
+        .get(index as usize)
+        .filter(|import| {
+            matches!(
+                FoundationNative::for_id(&import.instance.declaration),
+                Some(FoundationNative::RangeBound(_))
+            ) && FoundationNative::import_allowed(import, &module.identity)
+        })
+        .ok_or(VerifyError::InvalidProduct("RangeBound native import"))
+}
+
+/// Bare provider metadata can describe an import without granting a call route.
+pub(super) fn native_callable_access(graph: &Graph<'_>, owner: usize, id: &DefinitionId) -> bool {
+    (id.kind() == Some(DefinitionKind::Method) || id.parent().is_some_and(DefinitionId::is_root))
+        && if let Some(record) = graph.named(id) {
+            graph.callable_access(record, owner)
+        } else {
+            graph.inherited_access(id, owner)
+                && graph.method_member(id).is_some_and(|member| {
+                    matches!(member.implementation, CallableImplementation::Native(_))
+                })
+        }
 }
 
 /// Named values for this slice come from unambiguous monomorphic local functions.

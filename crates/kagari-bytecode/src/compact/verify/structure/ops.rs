@@ -2,7 +2,7 @@
 
 use super::{Checker, is_never, is_unit};
 use crate::compact::{
-    catalog::{callee, result::origin_import},
+    catalog::{callee, ordinary_native, result::origin_import},
     program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
@@ -18,6 +18,8 @@ use Opcode::{
     LtI32, LtI64, MakeFuture, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32,
     MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Switch, Trap,
 };
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::exec_types::GeneratedEntry;
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType,
@@ -76,7 +78,7 @@ impl Checker<'_, '_> {
                 } else {
                     SlotBank::Ref
                 };
-                effect = self.array_repeat(bank, a, b, c)?;
+                effect = self.array_repeat(bank, a, b, c, budget)?;
                 origin = true;
             }
             (Opcode::DisplayString, Operands::Ab { a, b }) => {
@@ -154,6 +156,20 @@ impl Checker<'_, '_> {
                 effect.write = Some(layout.scalar(a, output)?);
                 origin = !matches!(opcode, EqI32 | LtI32 | LtI64);
             }
+            (
+                Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary,
+                Operands::Numeric { dst, lhs, rhs, op },
+            ) => {
+                let contract = op
+                    .contract()
+                    .ok_or(VerifyError::InvalidProduct("numeric operation contract"))?;
+                effect.reads[0] = Some(layout.scalar(lhs, contract.input)?);
+                if let Some((rhs, ty)) = rhs.zip(contract.rhs) {
+                    effect.reads[1] = Some(layout.scalar(rhs, ty)?);
+                }
+                effect.write = Some(layout.scalar(dst, contract.output)?);
+                origin = contract.can_trap;
+            }
             (AddI32Imm | SubI32Imm | MulI32Imm, Operands::AluImm { dst, lhs, .. }) => {
                 effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
                 effect.write = Some(layout.scalar(dst, BuiltinType::I32)?);
@@ -207,8 +223,8 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 require(
-                    !layout.function.is_async && index != limit,
-                    "ForLoop requires distinct synchronous index and limit slots",
+                    index != limit,
+                    "ForLoop requires distinct index and limit slots",
                 )?;
                 require(offset < 0, "ForLoop requires a backward target")?;
                 let ty = if opcode == Opcode::ForLoopI32 {
@@ -262,6 +278,32 @@ impl Checker<'_, '_> {
                 origin = true;
             }
             (
+                Opcode::CallNative,
+                Operands::CallNative {
+                    ref_base,
+                    scalar_base,
+                    result,
+                    import,
+                },
+            ) => {
+                let signature =
+                    &ordinary_native(self.product.graph(), self.owner, import)?.signature;
+                effect.write = layout.result_slot(
+                    &signature.result,
+                    result,
+                    "native call result does not match signature",
+                )?;
+                effect.window = Window::Consume {
+                    inputs: self.window_inputs(
+                        signature.params.iter(),
+                        [ref_base, scalar_base],
+                        budget,
+                    )?,
+                    mismatch: "uninitialized or mistyped native call argument",
+                };
+                origin = true;
+            }
+            (
                 MakeFuture,
                 Operands::MakeFuture {
                     ref_base,
@@ -270,21 +312,7 @@ impl Checker<'_, '_> {
                     target,
                 },
             ) => {
-                let resume = self.product.resume(&layout.function.identity, target)?;
-                let (local, ty) = layout.local(SlotBank::Ref, dst)?;
-                require(
-                    future_payload(ty) == Some(&resume.signature.result),
-                    "MakeFuture destination must be exact Future of resume result",
-                )?;
-                effect.write = Some(local);
-                effect.window = Window::Consume {
-                    inputs: self.window_inputs(
-                        resume.signature.params.iter(),
-                        [ref_base, scalar_base],
-                        budget,
-                    )?,
-                    mismatch: "uninitialized or mistyped call argument",
-                };
+                effect = self.make_future(dst, target, [ref_base, scalar_base], budget)?;
                 origin = true;
             }
             (Opcode::CaptureRef | Opcode::CaptureScalar, Operands::A { .. })
@@ -326,10 +354,7 @@ impl Checker<'_, '_> {
                 origin = true;
             }
             (Await, Operands::Await { future, result }) => {
-                require(
-                    layout.function.is_async,
-                    "Await outside an async resume body",
-                )?;
+                require(layout.function.is_async, "Await outside a Future body")?;
                 let (local, ty) = layout.local(SlotBank::Ref, future)?;
                 let payload = future_payload(ty).ok_or(VerifyError::InvalidProduct(
                     "Await operand must be exact Future",
@@ -390,10 +415,6 @@ impl Checker<'_, '_> {
                     variant,
                 },
             ) => {
-                require(
-                    !self.layout.function.is_async,
-                    "aggregate operation outside synchronous body",
-                )?;
                 effect = self.construct(
                     opcode,
                     dst,
@@ -405,6 +426,58 @@ impl Checker<'_, '_> {
                 origin = true;
             }
             (
+                Opcode::MakeRange,
+                Operands::MakeRange {
+                    dst,
+                    start,
+                    end,
+                    kind,
+                },
+            ) => {
+                effect = self.make_range(dst, [start, end], kind)?;
+                origin = true;
+            }
+            (
+                Opcode::RangeBound,
+                Operands::RangeBound {
+                    dst,
+                    range,
+                    upper,
+                    import,
+                    layout,
+                },
+            ) => {
+                effect = self.range_bound(dst, range, upper, import, layout)?;
+                origin = true;
+            }
+            (
+                Opcode::MakeTuple,
+                Operands::MakeTuple {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                },
+            ) => {
+                effect = self.make_tuple(dst, [ref_base, scalar_base], budget)?;
+                origin = true;
+            }
+            (
+                Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef,
+                Operands::TupleField {
+                    receiver,
+                    dst,
+                    field,
+                },
+            ) => {
+                let bank = if opcode == Opcode::GetTupleFieldRef {
+                    SlotBank::Ref
+                } else {
+                    SlotBank::Scalar
+                };
+                effect = self.tuple_read(bank, receiver, dst, field)?;
+                origin = true;
+            }
+            (
                 Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
                 Operands::ResultOrigin {
                     dst,
@@ -413,10 +486,6 @@ impl Checker<'_, '_> {
                     import,
                 },
             ) => {
-                require(
-                    !layout.function.is_async,
-                    "Result origin transfer outside synchronous body",
-                )?;
                 let native = origin_import(self.product.module(self.owner), opcode, import)?;
                 let [from, to] = native.signature.params.as_slice() else {
                     return Err(VerifyError::InvalidProduct("Result origin signature arity"));
@@ -447,10 +516,6 @@ impl Checker<'_, '_> {
                     member,
                 },
             ) => {
-                require(
-                    !self.layout.function.is_async,
-                    "aggregate operation outside synchronous body",
-                )?;
                 effect = self.aggregate_read(opcode, receiver, dst, layout, member)?;
                 origin = true;
             }
@@ -463,6 +528,10 @@ impl Checker<'_, '_> {
                 },
             ) => {
                 effect = self.make_interface(dst, receiver, table)?;
+                origin = true;
+            }
+            (Opcode::UpcastInterface, Operands::Ab { a, b }) => {
+                effect = self.upcast_interface(a, b, budget)?;
                 origin = true;
             }
             (
@@ -552,6 +621,57 @@ impl Checker<'_, '_> {
             effect.write = Some(local);
         }
         Ok(effect)
+    }
+}
+
+impl Checker<'_, '_> {
+    fn make_future(
+        &mut self,
+        dst: u32,
+        target: u32,
+        bases: [u32; 2],
+        budget: &mut Budget<'_>,
+    ) -> Result<Effect, VerifyError> {
+        let creator = &self.layout.function.identity;
+        require(
+            creator.declaration.kind() != Some(DefinitionKind::Static),
+            "MakeFuture in static initializer",
+        )?;
+        let body = self.product.future_body(creator, target)?;
+        let (local, ty) = self.layout.local(SlotBank::Ref, dst)?;
+        require(
+            future_payload(ty) == Some(&body.signature.result),
+            "MakeFuture destination must be exact Future of body result",
+        )?;
+        let captures = self.product.closure(target as usize);
+        if matches!(
+            body.identity.generated.as_deref(),
+            Some(GeneratedEntry::AsyncResume { .. })
+        ) {
+            // The factory and its resume must agree on lexical capture order
+            // and carrier, independently of their matching user signatures.
+            budget.work(captures.map_or(0, |entry| entry.captures().len()))?;
+            require(
+                captures.map(|entry| entry.captures()) == self.entry.map(|entry| entry.captures()),
+                "MakeFuture resume capture prefix differs from its factory",
+            )?;
+        }
+        let captures = captures.map_or(&[][..], |entry| entry.captures());
+        let params = &body.signature.params;
+        let carriers = (0..captures.len() + params.len()).map(|index| {
+            captures
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| SlotType::Value(params[index - captures.len()].clone()))
+        });
+        Ok(Effect {
+            write: Some(local),
+            window: Window::Consume {
+                inputs: self.window_carriers(carriers, bases, budget)?,
+                mismatch: "uninitialized or mistyped Future input",
+            },
+            ..Effect::default()
+        })
     }
 }
 

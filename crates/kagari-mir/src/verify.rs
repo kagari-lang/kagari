@@ -4,7 +4,10 @@ use crate::{
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
     program::bridges,
-    verify::{analysis::Budget, ssa::Definitions},
+    verify::{
+        analysis::Budget,
+        ssa::{Definitions, TupleFields},
+    },
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_exec::{
@@ -486,8 +489,12 @@ fn verify_function(
     }
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
-    verify_body(function, Some(module), context, budget)?;
-    let analysis = derive_analysis(function, context, budget)?;
+    let tuple_fields = verify_body(function, Some(module), context, budget)?;
+    let mut analysis = derive_analysis(function, context, budget)?;
+    for (block, point, field) in tuple_fields {
+        context.check_cancel()?;
+        analysis.blocks[block.index()].points[point].tuple_field = Some(field);
+    }
     suspension::verify(function, &analysis, context, budget)?;
     Ok(analysis)
 }
@@ -575,7 +582,7 @@ fn verify_body(
     module: Option<&MirModule>,
     context: Context<'_>,
     budget: &mut Budget,
-) -> Result<(), MirVerificationError> {
+) -> Result<TupleFields, MirVerificationError> {
     let mut definitions = module
         .map(|_| Definitions::new(function, context, budget))
         .transpose()?;
@@ -666,13 +673,13 @@ fn verify_body(
         }
         effects = effects.union(terminator.effects());
     }
-    if let Some(definitions) = &definitions {
-        definitions.verify_tuple_reads(function, budget)?;
-    }
     if module.is_some() && function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));
     }
-    Ok(())
+    definitions.map_or_else(
+        || Ok(Vec::new()),
+        |definitions| definitions.verify_tuple_reads(function, context, budget),
+    )
 }
 
 fn verify_terminator(

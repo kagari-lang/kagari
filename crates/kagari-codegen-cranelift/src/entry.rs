@@ -1,4 +1,6 @@
 //! Shared scalar native-call ABI; each input owns its origin coordinate system.
+#[cfg(test)]
+use crate::scalar::OverflowEdge;
 use crate::{
     internal_error,
     scalar::{LoweredValue, emit_resource_check, emit_store_result},
@@ -49,11 +51,27 @@ impl ScalarEntry {
     }
 
     pub(super) fn overflow_at(&mut self, offset: usize) -> ir::Block {
+        self.record_overflow(offset);
+        self.overflow
+    }
+
+    #[cfg(test)]
+    pub(super) fn compact_overflow_at(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        offset: usize,
+        status: i32,
+    ) -> OverflowEdge {
+        self.record_overflow(offset);
+        let status = builder.ins().iconst(types::I32, i64::from(status));
+        OverflowEdge::Status(self.helper_error, status)
+    }
+
+    fn record_overflow(&mut self, offset: usize) {
         self.artifact.code.traps.push(ExecutableTrap {
             instruction_offset: offset,
             reason: "integer overflow".into(),
         });
-        self.overflow
     }
 
     pub(super) fn overflow_block(&self) -> ir::Block {

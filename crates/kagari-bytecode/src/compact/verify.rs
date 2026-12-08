@@ -30,6 +30,7 @@ use kagari_exec::{
     native_import::NativeImport,
     statics::StaticDescriptor,
 };
+use kagari_types::ty::Ty;
 use thiserror::Error;
 
 /// When a parked frame resumes relative to the instruction at its savepoint PC.
@@ -79,7 +80,7 @@ pub enum VerifyError {
     Cancelled,
 }
 
-/// A generated synchronous closure's verified incoming capture layout.
+/// A generated body's verified lexical capture prefix.
 #[derive(Debug)]
 pub struct ClosureEntry {
     entry_pc: usize,
@@ -121,7 +122,7 @@ pub struct VerifiedCompactProgram {
     program: CompactProgram,
     decoded: Vec<Vec<DecodedInstruction>>,
     owners: Vec<ModuleRef>,
-    vtable_abis: Vec<Vec<usize>>,
+    vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
     park_liveness: Vec<Box<[ParkLiveness]>>,
     self_tail_calls: Vec<Box<[SelfTailCall]>>,
@@ -138,8 +139,8 @@ pub struct VerifiedCompactParts {
     pub decoded: Vec<Vec<DecodedInstruction>>,
     /// Owning module of each program-wide `FunctionRef`.
     pub owners: Vec<ModuleRef>,
-    /// Per module and vtable index, the corresponding public ABI item index.
-    pub vtable_abis: Vec<Vec<usize>>,
+    /// Per module and vtable index, the exact checked interface application.
+    pub vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     /// Capture layouts indexed by program-wide `FunctionRef`.
     pub closures: Vec<Option<ClosureEntry>>,
     /// Savepoints indexed by program-wide `FunctionRef`. Every verified body has
@@ -149,15 +150,30 @@ pub struct VerifiedCompactParts {
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
 }
 
+/// Exact, substituted types of one independently checked module-local vtable.
+#[derive(Debug)]
+pub struct VerifiedVTableAbi {
+    /// Index of the authored implementation template in the owner's public items.
+    pub declaration: usize,
+    /// The closed concrete receiver.
+    pub receiver: Ty,
+    /// The closed interface view, including associated outputs.
+    pub interface: Ty,
+}
+
 impl VerifiedCompactProgram {
     /// Verify the complete product, its supported instructions, and its reload
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
     pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
-        let (graph, proofs) = catalog::verify_product(&program, cancel)?;
+        let catalog::AdmittedCatalog {
+            graph,
+            proofs,
+            vtables: vtable_abis,
+        } = catalog::verify_product(&program, cancel)?;
         let closures = closures::collect(&program, cancel)?;
         let mut budget = Budget::new(cancel);
-        let mut product = Product::new(graph, &closures, &budget)?;
+        let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
@@ -171,30 +187,7 @@ impl VerifiedCompactProgram {
             self_tail_calls.push(verified.self_tail_calls);
         }
         evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
-        let vtable_abis = program
-            .modules
-            .iter()
-            .enumerate()
-            .map(|(owner, module)| {
-                budget.check()?;
-                module
-                    .vtables
-                    .iter()
-                    .map(|table| {
-                        budget.check()?;
-                        table
-                            .application
-                            .key
-                            .authored()
-                            .and_then(|id| product.graph().interface_abi(owner, id))
-                            .map(|(item, _)| item)
-                            .ok_or(VerifyError::InvalidProduct(
-                                "compact interface implementation declaration",
-                            ))
-                    })
-                    .collect::<Result<_, _>>()
-            })
-            .collect::<Result<_, _>>()?;
+
         budget.check()?;
         Ok(Self {
             program,
@@ -274,8 +267,8 @@ impl VerifiedCompactProgram {
         self.function(function)?.switches.get(index as usize)
     }
 
-    /// Return the capture layout of a generated closure, including zero-capture
-    /// closures. Named function values have no generated closure entry.
+    /// Return the lexical capture layout of a generated closure, async block,
+    /// or async closure resume, even when its prefix is empty.
     pub fn closure_entry(&self, function: FunctionRef) -> Option<&ClosureEntry> {
         self.closures.get(function.index())?.as_ref()
     }
@@ -318,7 +311,7 @@ impl VerifiedCompactProgram {
     }
 
     /// Resolve a verified native import in the module owning `function`.
-    /// Result origin instructions authenticate this operand against their exact reserved binding.
+    /// Ordinary calls and reserved Result transfers admit distinct import kinds.
     pub fn native_import(&self, function: FunctionRef, index: u32) -> Option<&NativeImport> {
         let owner = self.owner_module(function)?.index();
         self.program.modules[owner]
@@ -336,7 +329,7 @@ impl VerifiedCompactProgram {
         let owner = self.owner_module(function)?.index();
         let module = &self.program.modules[owner];
         let table = module.vtables.get(index as usize)?;
-        let item = self.vtable_abis[owner][index as usize];
+        let item = self.vtable_abis[owner][index as usize].declaration;
         match &module.contract.public_items[item] {
             PublicItem::InterfaceTable(abi) => Some((table, abi)),
             _ => unreachable!("verified interface table ABI"),

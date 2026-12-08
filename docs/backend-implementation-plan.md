@@ -5,7 +5,8 @@ Host contraction and internal compact product through Slice 2; see its local
 evidence, unsupported cases and carried baseline failures below. `RE01`
 implements the internal synchronous kernel. `RE02` implements private Compact
 async execution and scalar Host field access; see its local evidence and cutover
-limits below. `RE03` and later phases are not activated.
+limits below. `RE03` has private Compact execution and cutover-readiness
+work in progress. Public cutover and `RE04` are not activated.
 Prerequisite milestones complete on branch `design/hir-native-model`:
 `FA01`–`FA06` (`f66cff432`), `SY01`–`SY04` (`089370cb8`), `SE01`–`SE04`
 (`2faa82413`), and subsequent sema hardening up to **`d8962fdd1`**.
@@ -2166,100 +2167,218 @@ matrix were not run. No wire or bundled image changed.
 
 ---
 
-## 8. Phase `RE03` — Three-Tier `native/`, First-Class Facade, `kagari-derive` & Full Workspace Cutover
+## 8. Phase `RE03` — Compact Completeness, Native/Host/Async Cutover & Workspace Migration
 
-### Objective
-Implement the Three-Tier Native subsystem (`kernel/native/`), make
-`kagari-runtime` directly own the first-class embedding API (`HostPackage` →
-`Engine` → `Program`/`SharedProgram` → `Runtime`, `1 Runtime = 1 Program`,
-`ReflectionCatalog`, `KagariMsg`, Watchdog/OOM guards), collapse `crates/kagari`
-into a razor-thin (~300–600 lines) feature-composed SDK umbrella, migrate
-`kagari-derive`, `kagari-stdlib` (967 prod lines), `kagari-cli`, and
-`kagari-web`, and regenerate `core.kbc` and `standard.kbc` in compact `.kbc` v2.
-*(Recommended branch commit split: Commit 1 = `kernel/native/` + facade +
-`kagari-derive` + Native/reentry/GC gates; Commit 2 = `kagari-stdlib` + thin
-`kagari` + `cli` + `web` cutover + `.kbc` v2 images.)*
+### Objective & Cutover Policy
+Complete the ordinary Compact executable contract (`emit → wire → verify → link → execute`), bring `kernel/native/`, full public async, full Host interop, retained-demand hot reload, `kagari-derive`, Cranelift Native/AOT, and `kagari-runtime`'s first-class embedding API (`HostPackage` → `Engine` → `Program`/`SharedProgram` → `Runtime`) to full parity, then atomically cut over `crates/kagari` (collapsed to a thin ~300–600-line feature-composed SDK umbrella), `kagari-stdlib`, `kagari-cli`, `kagari-web`, and `core.kbc`/`standard.kbc` onto the single Compact `.kbc` v2 path—leaving legacy code strictly for whole-block deletion in `RE04` with **zero public fallback**.
 
+- **Continuous phase with 3 internal checkpoints** (no intermediate approval stops):
+  1. **Checkpoint 1 — Compact Executable Completeness (private path, public entrypoints untouched)**
+  2. **Checkpoint 2 — Public Cutover Readiness (SDK ownership, full async/Host/reload/Cranelift/Core→Std bootstrap)**
+  3. **Checkpoint 3 — Atomic Workspace Cutover & Separate Optimization/Benchmark Attribution**
+- **Explicit Scope Boundaries (preventing scope drift):**
+  - **Ordinary Compact first, boxed `Option` throughout `RE03`, non-blocking optimization gate:** Keep the existing **boxed `Option` ABI across the entire `RE03` phase** (deferring unboxed `OptionScalar32`/`OptionRef` to a dedicated follow-up phase, since unboxing changes slot classification, GC scanning, and call-result conventions). Tier-0 intrinsic substitution, Tier-1 `LeafRead`/`LeafMut` fast paths, and local devirtualization are **optional, non-blocking optimization gates**: run differential acceptance for each optimization actually enabled, and if proof or parity is incomplete, retain the ordinary call without blocking `RE03` completion.
+  - **No `KagariMsg` or new `ReflectionCatalog` in `RE03`:** Per [Runtime §11 / Post-RE04 hooks](runtime-execution-architecture-design.md#6-native-and-host-binding-api-design-declarationlinking-split), `KagariMsg` and any new `ReflectionCatalog` remain post-`RE04`. `RE03` **preserves existing reflection capabilities** across the cutover without adding a new messaging protocol or reflection architecture.
 - **Design reference:**
   [Runtime §6](runtime-execution-architecture-design.md#6-native-and-host-binding-api-design-declarationlinking-split).
 
-### Owned Files & Key Changes
-1. **`kernel/native/` & First-Class Facade (`kagari-runtime` + `kagari-derive`):**
-   - Tier-0 built-in intrinsics wired directly to `CompactOp` (`[T]` ops,
-     `String::len`/`eq`/`concat`, `Cell`, checked integer ops). A native call
-     may be substituted only under the
-     [deferred rewrite contract](#deferred-call-rewrites-mc03re03).
-   - Tier-1 complete-adapter leaf natives (`LeafRead` & `LeafMut`, carrying
-     `{ func, ctx: *const () }` so readonly config captures, unboxed
-     `OptionScalar32`/`OptionRef` returns, and non-GC/non-reentrant
-     `RefMut<'_, NativeData>` & `HostMut<'_, H>` execute inline in ~3–6 ns with
-     zero `HandleScope` push and zero post-call cancel check).
-   - Tier-2 managed natives (`IntoNativeFn`, `NativeCtx<'a>`, coordinate-based
-     `(r_arg_base, s_arg_base)` — never raw slices across reentry realloc!,
-     `cx.borrow_mut` for edge-free `NativeData`, and `cx.with_traced_mut`
-     enforcing root-before-overwrite for `impl Trace`).
-   - `ModuleLinker` with link-time `ParamExpectation` & symmetrical
-     `native struct` / `host struct` (`.field` / `.field_mut` / `.derived_fields()`)
-     validation. When `TyKind::Host` vtables are admitted in `RE03`, enforce
-     durable-root retention checks at Host `MakeInterface` boxing without
-     adding a graph walk to script-struct boxing (with positive durable and
-     negative scoped/borrowed tests), and promote
-     `kernel/host/tests/scope_compile_fail.rs` to a live `compile_fail` doctest
-     on the public `scope_host` API.
-   - `HostPackage`, `Engine` (shared `PagePool` + host bindings), `Program`,
-     `SharedProgram` (exposing `lineage_id`-validated `Copy` `TypedFunc` /
-     `AsyncFunc` via `prog.func(...)` / `shared.func(...)` at 0 B/actor across
-     50k actors), `Runtime` (`1 Runtime = 1 Program`, incl. `rt.scope_host`),
-     `KagariMsg`, shared `ReflectionCatalog`, and per-runtime Watchdog / heap
-     OOM blast-radius isolation.
-   - Update `kagari-derive` macros (`NativeData` / `HostType` with automatic
-     `.field` / `.field_mut` codegen via `#[kagari(readonly)]` &
-     `#[kagari(skip)]` / `KagariType`) for `ModuleLinker`.
-2. **Thin `kagari` Umbrella & Workspace Cutover:**
-   - Collapse `crates/kagari` from 8.4k prod lines to ~300–600 lines: delete
-     duplicate `engine/` + `runtime/` + `program/` wrappers, `ValueView`
-     conversions, and restricted candidate sessions; compose `kagari-runtime`'s
-     first-class types with thin feature-gated extensions (`source`, `stdlib`,
-     `native`).
-   - Migrate `kagari-stdlib` providers onto Tier-0/1/2 + `NativeCtx` /
-     `with_traced_mut`; switch `kagari-cli` and `kagari-web` onto the new API
-     and compact `.kbc` v2 loader; regenerate `core.kbc` and `standard.kbc` in
-     compact `.kbc` v2.
+### Performance & Anti-Bloat Architecture Guardrails (`RE03`)
+
+To keep the Compact runtime fast and prevent legacy-style wrapper/dispatch sprawl during the cutover, `RE03` enforces six structural guardrails:
+
+1. **Zero-`Ty` / zero-`HashMap` hot-path dispatch (`CallNative` & `CallInterface`):**
+   - `CallNative` validates parameter/return contracts, callable adapters, and result adapters once at link time (`ModuleLinker` / `PreparedFunc::link`) into a flat `PreparedNativeCall` (function pointer + precomputed slot/layout metadata)—zero runtime `Ty` comparison, zero `HashMap` lookup, and zero per-call `Vec` allocation.
+   - As `RE03` expands full interface support (supertraits, default methods, associated types, `TyKind::Host`), move `CallInterface` signature/contract validation to link time so runtime dispatch resolves `vtable[method_slot]` directly instead of repeating recursive `method.matches(call, &body.signature)` `Ty` deep equality on every call (critical for `Iterator::next()` and `forms_interface`).
+2. **Inline `NativeObj` vtable & payload in `GcHeap` (no weak `HashMap` side-table):**
+   - Do **not** add a `native_objects: HashMap<GcSlot, Box<dyn NativeData>>` side-table to `GcHeap`. Store `&'static NativeVTable` + payload inline behind `ObjHeader` (`ObjKind::Native`), and track only drop-requiring instances in a compact `finalizers: Vec<GcPtr>` scanned during sweep (detach traceable state → `drop_in_place` → defer slot reuse; panic-resilient). Edge-free non-`Drop` `NativeData` pays zero finalizer registration and zero hot-path hash lookups.
+   - *Defer speculative micro-tuning* (such as `drive_loop` local hoisting or small-page runtime `String` allocation) until post-cutover `benchmark_lua.py` hotspots justify them; keep these data structures directly compatible with both.
+3. **Zero duplicate `Engine`/`Runtime`/`Program`/`ValueView` wrappers in `crates/kagari`:**
+   - `kagari-runtime` directly exports the first-class types (`Engine`, `Program`, `SharedProgram`, `Runtime`, `TypedFunc`, `AsyncFunc`). `crates/kagari` composes `source` compilation and `with_stdlib()` strictly via thin extension traits/helpers—never wrapping them in a second `struct Engine`/`Runtime`/`Program` or reintroducing `ValueView`.
+4. **Zero runtime dynamic type-conversion layer in `NativeCtx`:**
+   - `ModuleLinker` enforces `ParamExpectation` at link time; runtime `NativeCtx` reads validated `u64`/`GcSlot` arguments directly via static dual-bank coordinates `(r_arg_base, s_arg_base)` with no dynamic `ValueView`/reflection boxing layer.
+5. **Restrained `CompactOp` & heap object-model extension:**
+   - Keep existing hot `i32`/`i64` specialized opcodes; group lower-frequency numeric ops, `Convert`, and `Unary` under compact general opcodes (e.g., `NumericUnary`, `NumericBinary`, `NumericConvert` carrying a sub-opcode/tag) rather than adding dozens of per-width opcodes.
+   - Reuse existing dual-tail aggregate layouts for `Tuple` (with recursive traversal in `reject_host_storage`) and ordinary struct/dual-scalar layouts for `Range`—do not introduce redundant `ObjKind` variants.
+6. **Strict module boundaries before `code.rs` and `vm.rs` bloat:**
+   - Place new `RE03` subsystems in focused submodules (`kernel/native/{binding,ctx,reentry,finalizer}.rs`, `kernel/code/{native,aot}.rs`, `kernel/api/{engine,program,runtime}.rs`), staying cleanly under `AGENTS.md`'s 1,200 effective LOC limit (note `kernel/code.rs` is already near the limit) and keeping public API, Native provider policy, and AOT mounting out of `code.rs` and `vm.rs`'s generic dispatch loop.
+
+### Owned Files & Three Internal Checkpoints
+
+#### Checkpoint 1 — Compact Executable Completeness (`compact_emit`, `kagari-bytecode`, `kernel/{heap,code,vm,native,host}`)
+*Exit condition: ordinary language coverage, ordinary Native/Host, reentry/GC/finalizers, and retained-demand reload all pass on the private Compact path; public entrypoints remain unchanged.*
+
+1. **Close missing Compact language & verifier gaps (`emit → wire → verify → link → execute`):**
+   - Complete emission, wire framing, independent verification, linking, and VM execution for remaining ordinary language constructs required by `Core`/`Std` and user programs: numeric conversions (`Convert`), unary operators (`Unary`), all supported binary/numeric widths & operators, `Tuple` / `Range` construction and access (updating `reject_host_storage` to recurse through tuples!), interface upcasts (`UpcastInterface`), full trait/interface support (associated types, supertraits, default methods, `TyKind::Host` vtables), remaining sync-only opcodes inside `is_async` bodies (`LoadString*`, aggregates, arrays, interfaces, `ForLoop*`), and ordinary `CallTarget::Native` (including `NativeCallableApplication` callbacks and result adapters).
+   - Carry optional explicit source attachment (`with_source_package` / `SourcePackage`) on the **Compact artifact envelope** (not inside `CompactProgram`'s executable identity), validating its binding to the product's executable fingerprint, manifest, and declarations when present (default `None` / source-stripped). Attaching or stripping a `SourcePackage` must **never** change executable identity.
+2. **Ordinary Managed Native, Reentry Suffix Cleanup & Native Finalizers (`kernel/native/`, `kernel/heap/`):**
+   - Implement `IntoNativeFn` / `NativeCtx<'a>` with coordinate-based `(r_arg_base, s_arg_base)` (never raw slices surviving reentry realloc), `cx.borrow_mut` for edge-free `NativeData`, and `cx.with_traced_mut` enforcing root-before-overwrite for `impl Trace`.
+   - **Synchronous host reentry:** support nested script invocation on top of an active `Scratch` (saving and restoring only the nested call's own frame, bank, `images`, `HandleScope`, and borrow suffix—never assuming an empty `Scratch` or clearing outer frames on trap unwind), including an outer Native catching an inner script trap and continuing execution.
+   - **Native object finalizers (`Drop`, handed off from `RE01` Slice 1):** add finalizable Native objects to `GcHeap` with strict Miri-verified teardown order: detach from traceable heap state before running Rust `Drop`, run each finalizer **exactly once**, forbid slot reuse while finalizing, and continue cleaning remaining dead objects if a finalizer panics.
+3. **Full Retained-Demand Reload Proof (`LineageReloadState` + `DemandEnvelope`):**
+   - Wire full `DemandEnvelope` / `RetainedDemands` verification into `LineageReloadState` before publication so candidates are validated against **all** retained historical demands (including historical Native callbacks invoked by surviving closures or parked frames), rejecting candidates missing any retained target rather than relying on `CodeLease` or stable-slot continuity alone.
+
+**CP1 progress — private Compact path:**
+
+- The ordinary bytecode route covers grouped checked numeric operators with
+  specialized hot `i32`/`i64` forms, exact structural tuple construction and
+  access, and `Range` construction and reserved `RangeBound` extraction. Tuples
+  are transparent to the direct Host-storage check. Named async resume bodies
+  now execute existing aggregate/array/string/interface/Result-origin and loop
+  operations; the real-await regression collects on both await and budget yield.
+  Range iteration and Cranelift lowering for these new forms are not claimed.
+- The Compact envelope validates optional source attachments against the exact
+  executable fingerprint and source associations. Products are stripped by
+  default; attaching sources leaves executable identity unchanged.
+- Inline Native objects honor the complete Rust payload layout. Typed allocation
+  and access check the exact Rust payload and nominal storage; receiver adapters
+  match the declared shared or mutable loan at link time. Rust loans exclude
+  GC and reentry. Traced mutation protects the displaced edge before overwrite
+  and drops its exclusive loan before any safepoint. Sweep detaches dead
+  objects before `Drop`, delays slot reuse, and drains all finalizers on panic.
+- Ordinary `CallNative` uses a verified dual-bank outgoing window and an exact
+  module-local import. Typed thunks cover scalars, `String`, managed objects
+  and explicit script function values; concrete reference results can be boxed
+  through an exact linked interface table. A thunk starts from coordinates, so
+  no bank borrow survives reentry. Native dispatch does not compare `Ty` or
+  allocate argument arrays. Post-call cancellation wins over a provider result
+  or error. A captured text service can borrow a short-lived `&str` through an
+  exact installed Host passing/effects policy; other manual Host capability
+  policies are not admitted by this route.
+- An ordinary script-function argument can synchronously reenter the same
+  execution. The existing interpreter stops at a recorded frame floor; the
+  callback starts above both outer banks, so its calls can grow either bank
+  without consuming the Native arguments. A suffix guard retires only nested
+  frames, banks, leases and failed initializers. Callback admission separately
+  bounds Rust stack depth (32) and checks remaining OS stack where supported,
+  following the existing `resource/native_stack.rs` policy without depending on
+  the legacy executor. A GC-and-trap regression forces both banks to grow, then
+  completes an outer initializer after the inner initializer fails. Reload
+  keeps a retained closure's exact body while its ordinary inner calls select
+  the current image. Independently checked `NativeCallableApplication` slots
+  resolve to stable script/Native entries or an exact generated protocol body
+  in the admitted image. Transitive unavailable Native dependencies contribute
+  no coverage. Installed cycles are legal and invocation is depth-bounded.
+- Publication checks accumulated demands against current coverage, even without
+  a current call. Regressions cover historical Foundation, ordinary, and
+  inherited Native imports. Unbound metadata grants neither dispatch authority
+  nor coverage.
+- Interface views use exact lineaged application IDs and dense method slots.
+  Generic applications, associated bindings, parent views, authored script and
+  Native defaults, and Native vtables preserve checked targets across reload.
+  The verifier authenticates the applied target and authored body/provider;
+  cross-module result adapters materialize their table in the declaring owner.
+  `MakeInterface` rejects scoped Host retention without graph-walking script
+  structs; a rooted durable view does not revive revoked Host authority.
+- A Native Rust `Option<T>` result uses the exact linked Core boxed layout,
+  with precomputed variant tags and payload bank. Source-free tests cover both
+  variants, scalar and managed payloads, cancellation, GC, and missing or
+  forged layout rejection. This does not change the `Option` ABI.
+- **Remaining private coverage:** run real bundled Core/Std provider adapters
+  on these contracts, including general collection and managed carriers and
+  the applicable Host call policies. Test providers and candidate generation
+  alone do not establish old-provider parity.
+
+**Local validation (Windows x64):** `cargo test -p kagari-runtime -p
+kagari-bytecode -p kagari-compiler -p kagari-mir -p kagari-codegen-cranelift
+--lib --no-fail-fast -- kernel:: compact:: compact_emit tuple` passed (172
+Runtime, 83 Bytecode, 52 Compiler, 1 MIR, 12 Cranelift). Six directed Native
+heap tests, including the traced-edge witness and finalizer tests, passed with
+strict-provenance Miri. The source-to-kernel reentry Miri run hit its 210-second
+limit; VM policy tests under Miri also did not finish within their local limit.
+Do not count those end-to-end cases as Miri passes. Structure, Rust and fixture
+formatting, workspace Clippy with `-D warnings`, and `git diff --check` passed.
+Full-workspace tests and the public cutover/platform matrix were not run.
+
+#### Checkpoint 2 — Public Cutover Readiness (`kagari-runtime`, `kagari-derive`, `kagari`, `kagari-codegen-cranelift`, `kagari-core-image`)
+*Exit condition: SDK dependency boundaries settled; full public async, Host, debugger, reload, `Core → Std` bootstrap, and Cranelift Native/AOT word-PC contracts pass end-to-end.*
+
+1. **First-Class Runtime Facade, Provider/Link Split & Clean SDK Dependency Direction:**
+   - `kagari-runtime` owns installation, linking, and execution: `HostPackage`, `ModuleLinker` (with link-time `ParamExpectation` and symmetrical `native struct` / `host struct` `.field` / `.field_mut` / `.derived_fields()`), `Engine` (shared `PagePool` + host bindings; **zero `RefCell` source sessions inside `Engine`**), `Program`, `SharedProgram` (`lineage_id`-validated `Copy` `TypedFunc` / `AsyncFunc` at 0 B/actor), `Runtime` (`1 Runtime = 1 Program`, `rt.scope_host`), preserved existing reflection APIs, and per-runtime Watchdog / heap OOM blast-radius isolation.
+   - **Explicit installation vs. concrete-application linking split (no per-artifact provider re-registration):**
+     - **Installation layer (`HostPackage`):** install each Native provider once by **host-authorized declaration contract** (`declaration` + expected `binding`, with explicit modeling for authorized trait-default placements—never an unconstrained global `binding`-only lookup that would let an untrusted module forge a `NativeDeclaration` targeting a stdlib/host `binding` ID), declaring its invariant contract (generic parameters and bounds, parameter/return carrier expectations, `receiver_access`, `host_policy`, `result_adapter` policy, and the ordered semantic identities of callable requirements, not merely their signatures). Maintain a single Rust provider set for `Core`/`Std` without reading artifact `native_imports` into `Engine`.
+     - **Linking layer (`ModuleLinker`):** validate each independently verified concrete `NativeImport` against the installed provider's contract (enforcing exact ABI/carrier compatibility for the Rust thunk's dual-bank `Arguments`/`Output`), resolve concrete `selected` callbacks, `result_vtable`, and any instantiated dual-bank slot layout into `PreparedNativeCall` (zero runtime `Ty` comparison, `ValueView` boxing, or `selected_method` lookup). Hot-reload `NativeSlots` and `RetainedDemands` continue to key and prove full concrete `NativeWitness` records, never weakening admission to declaration IDs alone.
+   - Migrate the real Core/Std adapters through the private installer and run source-free candidate executions before activation. Do not wait for public registration or derives to validate that path; CP3 switches consumers to the same tested provider set, without a parallel callback implementation.
+   - Because `kagari-stdlib` depends on `kagari-runtime`, `kagari-runtime` must **not** depend on `kagari-stdlib`. Thin `crates/kagari` owns `source` compilation sessions and `stdlib` composition (`with_stdlib()`).
+   - Update `kagari-derive` (`NativeData`, `HostType` with `#[kagari(readonly)]` / `#[kagari(skip)]`, `KagariType`) for `ModuleLinker`.
+2. **Full Public Async & Host Surfaces:**
+   - **Async:** open `async {}` blocks, async closures, public `scope.spawn(Future)` (updating [spec/execution.md](spec/execution.md) and [spec/embedding-api.md](spec/embedding-api.md) for evaluated-`Future` argument order vs. retired factory `scope.spawn(factory)`), `Task.await`, `join` / `try_join`, public host wakeup, async debugger watches, and the Tier-2 Native return cancellation checkpoint.
+   - **Host:** enable reference fields (`HostGetFieldRef` / `HostSetFieldRef`), returning registered Host handles, write pre-commit cancellation, eager installation validation of all artifact-carried `module.host_fields` (matching [spec/host-interop.md](spec/host-interop.md)), durable-root retention checks at Host `MakeInterface` boxing (without adding a graph walk to script-struct boxing), and promote `kernel/host/tests/scope_compile_fail.rs` to a live `/// \`\`\`compile_fail` doctest on the public `scope_host` API.
+3. **Reproducible `Core → Std` Candidate Bootstrap & Cranelift Native/AOT Word-PC Contract:**
+   - **Core → Std candidate projection (no public file swap yet):** project callback-free module-owned `ExecutableModule` provider evidence from the freshly generated and independently verified in-memory `Core` `.kbc` v2 product, and use it to generate and independently verify the `Std` `.kbc` v2 candidate without overwriting any bundled images or readers and without introducing a second temporary Std callback implementation.
+   - **Cranelift Native & AOT:** enable Compact Cranelift outside `#[cfg(test)]` (fixing `abi.poll` vs. checked-overflow trap precedence), define the exact Compact word-PC ↔ AOT metadata coordinate mapping and installation verification, and wire the compiler-free `compact::native::validate` verifier into the AOT loader/installer: validate manifest, digests, Compact `.kbc` v2 bytecode, target entry `(FunctionRef, owning_module)` (using Compact's program-global `FunctionRef`, not legacy module-local indices), and exact word-PC metadata **before** opening the DLL; bind installation to the exact verified executable product/image identity and exact function body (never claiming by raw slot across programs or reload epochs); preserve the explicit `--aot` / `unsafe fn load` trust boundary and verify real Native execution (never counting interpreter fallback as Native backend evidence) plus compiler-free AOT deployment.
+
+**CP2 readiness evidence (private/offline; not an exit claim):**
+
+- The private Native registry now owns installed `NativeDeclaration` templates,
+  not concrete `NativeImport`s. One `Engine` executes two source-free products
+  with distinct generic instantiations of the same provider, using its
+  installed typed Rust variants. The cold linker authenticates the whole
+  authored template, including ordered callback requirements, before selecting
+  an exact invocation carrier. It resolves verified trait-default placements
+  to the authored provider while retaining the full placement witness for
+  publication. Independently verified products with a substituted same-signature
+  callback or an unauthorized foreign declaration reusing a binding ID are
+  rejected. The public installer and real Core/Std provider migration remain.
+- The private kernel facade links verified products, shares installed bindings
+  and the page pool, and creates fixed-image and subscribed actors with `Copy`
+  lineage-checked typed handles. Targeted tests cover closed exported paths,
+  scoped Host ingress, isolated stack limits, queued-before-reload selection,
+  and readiness notification. Public registration, derive, reflection, and
+  Watchdog/OOM isolation are not closed.
+- Compact creates cold Futures from named async code, open blocks and async
+  closures. Owned Rust `String` completion wakes the actor from another thread
+  and is converted and rooted in the actor; cancellation of one shared waiter
+  does not cancel the producer. Private paired `join` preserves input order
+  and cleans up its sibling on failure/cancellation. Script-level `Task.await`,
+  `try_join`, evaluated-Future scope APIs, and public debugger acceptance remain.
+- Host reference fields admit managed `String` snapshots and same-actor durable
+  Host handles, with exact schemas and pre-commit checks. Other reference
+  carriers and general manual Host call adapters remain outside that path.
+- `cargo test -p kagari --lib --features stdlib offline_core_to_std_candidate`
+  passed. It builds and independently verifies fresh Core and Std candidates
+  in memory. Std uses Core's callback-free owner projection and separately
+  sealed Std evidence. This is not execution evidence and does not read or
+  rewrite the bundled images for the handoff.
+- Compact Cranelift reports checked overflow before the operation poll, with
+  the exact trapping word PC on real native execution. The compiler-free
+  metadata validator checks that PC against the verified body. The in-memory
+  Windows AOT object tests do not install or execute a compiler-free bundle;
+  the manifest, loader/runtime handoff and deployment acceptance remain.
+
+#### Checkpoint 3 — Atomic Workspace Cutover & Optional Optimization Gate (`kagari`, `kagari-stdlib`, `kagari-cli`, `kagari-web`, images)
+*Exit condition: all public consumers, CLI tools, Wasm web build, and bundled images execute exclusively on Compact `.kbc` v2 with zero public fallback.*
+
+1. **Atomic Consumer Cutover & Bundled Image Swap:**
+   - Collapse `crates/kagari` from ~7.6k to ~300–600 lines (deleting duplicate `engine/`/`runtime/`/`program/` wrappers, `ValueView` conversions, and restricted candidate sessions; composing `kagari-runtime` types with thin feature-gated `source`/`stdlib`/`native` extensions).
+   - Activate the privately validated Core/Std providers, switch `kagari-cli` (`kg build`, `kg inspect`, `kg run`, JIT/AOT) and `kagari-web` (including artifact-only `wasm32` build) onto Compact `.kbc` v2, and **atomically swap** `core.kbc`, `standard.kbc`, `.map` files, and readers together (verifying source-free installation & execution; keeping `--check` strictly read-only).
+   - Update stale boundary assertions in `scripts/check_features.py` (where `compiler` still expects `kagari-core-source` as a normal dependency despite `ae458800c` moving it to a dev-dependency) to match actual ownership—never re-add `kagari-core-source` to normal compiler dependencies.
+   - Keep legacy runtime/bytecode strictly unreachable from public entrypoints (retained only until whole-block deletion in `RE04`).
+2. **Optional Optimization Gate (after ordinary Compact cutover is green, boxed `Option` retained):**
+   - Optionally enable Tier-0 built-in intrinsics (strictly under the [deferred rewrite contract](#deferred-call-rewrites-mc03re03)), Tier-1 `LeafRead`/`LeafMut` complete-adapter fast paths (keeping boxed `Option`, zero `HandleScope` push, zero post-call cancel check), and local devirtualization—running differential acceptance for each actually enabled optimization and retaining ordinary calls for any unproved path without blocking `RE03` completion.
 
 ### Local Acceptance (`RE03`)
-- Mandatory falsifiable tests from Runtime §8.3:
-  1. **`with_traced_mut` sole-child GC test** (overwrite sole child reference
-     while triggering GC inside `with_traced_mut`; zero aliasing UB).
-  2. **Synchronous host reentry realloc test** (Tier-2 native reenters script
-     deeply enough to grow `VmScratch::{refs, scalars}`, then reads args via
-     `(r_arg_base, s_arg_base)`).
-  3. **Watchdog & OOM blast-radius test** (one actor hits OOM/Watchdog while
-     sibling actors sharing `SharedProgram` & `Engine` continue unaffected),
-     plus `Program`/`SharedProgram` `TypedFunc` reuse across multiple actors &
-     hot reloads and zero-alloc counting-allocator check on Tier-1 `LeafRead` /
-     `LeafMut` (`player.heal`, `world.tick = world.tick + 1` /
-     `world.increment_tick()`, `s.find`).
-  4. **Link-time `ParamExpectation` mismatch rejection** + `kagari-derive`
-     `#[derive(HostType)]` auto-field macro tests.
-- **Deferred call-rewrite acceptance (separate from `MC02` Gate 2):** Compare
-  rewritten and ordinary calls, including source-free `.kbc` v2 execution.
-  Verify publication cannot replace an assumed immutable body/provider or
-  authorize a rewrite by name alone. Verify a devirtualized interface call
-  still selects v2 after reload and preserves method admission failures even
-  when the target is known. For each rewrite, compare required call/debugger
-  states, cancellation, admission failures, trap kinds/origins, and completed
-  effects against the ordinary call. Report any dispatch or allocation gains
-  separately from the `MC02` projection measurements.
-- Workspace consumer checks:
-  - `uv run python scripts/check_features.py --core-only` + `.kbc` v2 image
-    `--check`
-  - Focused `kagari-stdlib` (`tests::execution::native_boundary`,
-    `tests::execution::library_collections`, `tests::execution::standard`),
-    `kagari` (facade, hot-reload, host-struct, AOT/source-free),
-    `kagari-cli`, and `cargo check -p kagari-web`.
-- Paired `scripts/benchmark_lua.py` (`--baseline-executable <RE00_or_MC02_bin>`)
-  covering Tier-0/1/2 native and entry workloads.
-- Required quality gates.
+- **Mandatory falsifiable runtime, GC, reentry & Host tests:**
+  1. **`with_traced_mut` sound GC witness:** protect old sole child edge in `HandleScope` → commit overwrite inside `with_traced_mut` → **end exclusive payload loan** → force GC while holding the temporary root; zero aliasing UB.
+  2. **Synchronous host reentry suffix & trap-recovery test:** Tier-2 native reenters script deeply enough to grow `VmScratch::{refs, scalars}`, reads outer args via `(r_arg_base, s_arg_base)`, and separately catches an inner script trap while preserving outer frames, roots, borrows, and continued execution.
+  3. **Native finalizer (`Drop`) Miri gate:** detach from traceable state before `Drop`, invoke finalizer exactly once, forbid slot reuse during finalization, and continue sweeping remaining dead objects after a panicking finalizer—verified under strict-provenance Miri alongside `kernel::{heap,host,task,vm::scratch}`.
+  4. **Watchdog, OOM blast-radius, provider/link split & `TypedFunc` reuse:** one actor hits OOM/Watchdog while sibling actors sharing `SharedProgram` & `Engine` continue unaffected; `TypedFunc`/`AsyncFunc` reused across actors and hot reloads; single declaration-level generic Native provider installation links distinct concrete instantiations across separate artifacts without re-registering per artifact, rejects link-time `ParamExpectation`/policy/carrier mismatches, and rejects an untrusted module forging a declaration that targets another module's installed `binding` ID; `kagari-derive` `#[derive(HostType)]` auto-fields; Host reference fields, returning registered Host handles, eager unused-`host_fields` installation check, Host `MakeInterface` durable positive / scoped negative tests, and live `scope_host` `compile_fail` doctest.
+- **Mandatory reload & full public async tests:**
+  5. **Retained-demand publication proof & queued-before-reload factory:** reject reload candidates missing historical Native callback demands required by surviving closures/parked frames; separately enqueue/submit an invocation *before* publishing v2 → publish v2 → prove the queued invocation retains its originally selected factory/provider and output type environment while ordinary inner calls select v2, and a new submission on the same typed handle selects v2.
+  6. **Migrated public async & debugger contract suites (distinct contracts, not one combined smoke test):**
+     - **Native `String` completion & shared-wait isolation:** source-free `.kbc` v2 load → Native completion returning a managed `String` wakes the host while driver is idle → actor transitions once; cancelling one shared waiter does **not** cancel the producer; cover `async {}`, async closures, `scope.spawn(Future)`, and `Task.await`.
+     - **`join` / `try_join` contract suite:** preserve paired claiming, deterministic result ordering, and sibling branch cleanup on failure/cancellation.
+     - **Async debugger contract suite:** preserve independent stepping across two roots, replacing the observer while continuing to observe an older executing body, and cross-`await` Watch inspection.
+- **Public artifacts, CLI, Native/AOT & Wasm tests:**
+  7. **`kg build → kg inspect → kg run` single-artifact & envelope attachment tests:** run on the same Compact `.kbc` v2 file after deleting source files; verify `kg inspect --function` still runs full-artifact verification; verify optional envelope `SourcePackage` attachment round-trips cleanly without changing executable identity, stays stripped by default, and rejects transplanting an attachment onto a different valid artifact.
+  8. **Real Native execution, compiler-free AOT & artifact-only Wasm:** verify Cranelift Native execution (no interpreter fallback) + overflow-vs-cancellation parity against VM, compiler-free AOT deployment (including pre-DLL rejection of invalid word-PC/manifest metadata and rejection of installing an AOT bundle onto a different program or reloaded body sharing the same slot), and artifact-only `wasm32` build (`kagari-web`).
+- **Optional optimization & deferred call-rewrite acceptance (for actually enabled optimizations only):**
+  9. For each enabled Tier-0/Tier-1/devirtualization path, compare against ordinary calls (including source-free `.kbc` v2, counting-allocator check on enabled Tier-1 `LeafRead`/`LeafMut`, reload v2 selection on devirtualized interface calls, trap kinds/origins, cancellation, and debugger states), reporting optimization gains separately from ordinary cutover numbers. Unenabled optimizations remain ordinary calls without blocking `RE03`.
+- **Workspace consumer, boundary & benchmark checks:**
+  - `uv run python scripts/check_features.py --boundaries-only` **and** `uv run python scripts/check_features.py --core-only`
+  - Bundled `.kbc` v2 image `--check` (read-only)
+  - Focused `kagari-stdlib` (`tests::execution::native_boundary`, `tests::execution::library_collections`, `tests::execution::standard`), `kagari` (facade, hot-reload, host-struct, AOT/source-free), `kagari-cli`, and `cargo check -p kagari-web` + artifact-only Wasm check
+  - Paired `scripts/benchmark_lua.py` against direct pre-cutover baseline **`4d2452084`** (retaining earlier phase baselines for cumulative attribution only, with Tier-0/1/devirt gains reported separately)
+  - Required local quality gates (`check_structure.py`, `cargo fmt --check`, workspace Clippy, `git diff --check`).
 
 ---
 

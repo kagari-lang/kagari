@@ -27,6 +27,7 @@ use kagari_bytecode::{
         },
         word::{
             CompactOp, DecodedInstruction, Opcode, Operands,
+            numeric::NumericEvaluation,
             read::{Extension, InstructionWords, Lanes},
         },
     },
@@ -41,12 +42,14 @@ use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 use thiserror::Error;
 
 use self::{
-    aggregate::{AggregateContracts, AggregateSite, ModuleAggregates},
+    aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     control::PreparedSwitch,
+    demand::{PublicationDemands, RetainedDemands},
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     interfaces::{
-        InterfaceCall, InterfaceMethod, InterfaceModule, InterfaceSlots, InterfaceTables,
+        InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
+    native::{AdmittedNatives, NativeAdmission, NativeDispatch, NativeSlots, NativeTargets},
     reload::{ReloadFacts, ReloadPlan},
     statics::{StaticReloadEvidence, StaticSlots},
 };
@@ -56,12 +59,15 @@ use super::{
         strings::{Literal, StringLiteralPool},
     },
     host::{BoundHostField, HostBindings, HostFault},
+    native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
 };
 
 pub(super) mod aggregate;
 mod control;
+mod demand;
 mod host;
-mod interfaces;
+pub(super) mod interfaces;
+mod native;
 mod reload;
 mod statics;
 
@@ -135,11 +141,17 @@ pub(super) enum LinkError {
     #[error("cannot compare static initializer recipes: {0}")]
     InitializerEvidence(UpdateError),
 
+    #[error("compact retained-demand coverage failed: {0}")]
+    RetainedDemand(UpdateError),
+
     #[error("unable to link UTF-8 literal: {0}")]
     Literal(#[from] GcError),
 
     #[error("reload removed or changed the interface application at stable slot {slot}")]
     IncompatibleInterface { slot: u32 },
+
+    #[error("inconsistent erased interface signature at method slot {slot}")]
+    InterfaceSignature { slot: u32 },
 
     #[error("compact lineage interface slot limit exceeded")]
     InterfaceSlotLimit,
@@ -155,6 +167,15 @@ pub(super) enum LinkError {
         field: DefinitionId,
         source: HostFault,
     },
+
+    #[error("cannot link native import {declaration:?}: {source}")]
+    NativeImport {
+        declaration: DefinitionId,
+        source: NativeLinkFault,
+    },
+
+    #[error("compact lineage native slot limit exceeded")]
+    NativeSlotLimit,
 
     #[error("compact kernel does not support {opcode} in body {function:?} at word PC {pc}")]
     UnsupportedOpcode {
@@ -202,7 +223,7 @@ impl BodyIndex {
 const EXACT_BODY: u32 = 1 << 23;
 const _: () = assert!(MAX_FUNCTIONS <= EXACT_BODY as usize);
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum ClosureTarget {
     Named(FunctionRef),
     Exact(BodyIndex),
@@ -276,6 +297,7 @@ pub(super) struct ProgramImage {
     interfaces: InterfaceTables,
     statics: Box<[StaticBinding]>,
     host: HostInstallation,
+    natives: NativeDispatch,
     entry: Option<FunctionRef>,
 }
 
@@ -316,9 +338,19 @@ impl ProgramImage {
     pub(super) fn interface_method(
         &self,
         application: u32,
-        call: &InterfaceCall,
-    ) -> Option<&InterfaceMethod> {
-        self.interfaces.method(application, call)
+        source: ViewId,
+        call: InterfaceCall,
+    ) -> Option<InterfaceTarget> {
+        self.interfaces.method(application, source, call)
+    }
+
+    pub(super) fn interface_view(
+        &self,
+        application: u32,
+        source: ViewId,
+        target: ViewId,
+    ) -> Option<u32> {
+        self.interfaces.select_view(application, source, target)
     }
 
     pub(super) fn static_bindings(&self) -> &[StaticBinding] {
@@ -329,6 +361,10 @@ impl ProgramImage {
     /// preserves this installation, so existing actors keep their stores.
     pub(super) fn host_bindings(&self) -> Option<&HostBindings> {
         self.host.bindings()
+    }
+
+    pub(super) fn native_call(&self, slot: u32) -> &PreparedNativeCall {
+        self.natives.get(slot)
     }
 
     #[cfg(test)]
@@ -343,24 +379,20 @@ impl ProgramImage {
 
 /// Cold publication state. Neither actors nor exact code leases own it.
 ///
-/// This kernel admits module/declaration/export correspondence, named signature
-/// continuity, aggregate layouts, static contracts and lexical recipes, and
-/// verified script interface tables. Generated async resumes are exact bodies,
-/// and scalar Host fields keep their installed adapters across reloads. This is
-/// not a complete retained-demand proof for general Native or Host dispatch.
-/// Before that admission, the coordinator must retain the
-/// `kagari_exec::updates::DemandEnvelope` and stage the retained-demand proof
-/// against candidate coverage, as the legacy `RetainedDemands` owner does.
-/// Code leases are not that history.
+/// Retained demands describe checked routes in the supported Compact product,
+/// not code ownership or a closed Native/Host call graph.
 #[derive(Debug)]
 pub(super) struct LineageReloadState {
     root: ModuleIdentity,
     facts: ReloadFacts,
+    demands: RetainedDemands,
     slots: FunctionSlots,
     aggregates: AggregateContracts,
     static_slots: StaticSlots,
     static_evidence: StaticReloadEvidence,
     interface_slots: InterfaceSlots,
+    native_slots: NativeSlots,
+    native_bindings: Option<Arc<NativeBindings>>,
 }
 
 /// An independently linked installation or a candidate against one exact base.
@@ -373,21 +405,43 @@ pub(super) struct StagedProgram {
     reload: Arc<LineageReloadState>,
 }
 
+#[derive(Default)]
+pub(super) struct Bindings {
+    pub(super) host: Option<Arc<HostBindings>>,
+    pub(super) native: Option<Arc<NativeBindings>>,
+}
+
+#[cfg(test)]
+impl Bindings {
+    pub(super) fn host(bindings: Arc<HostBindings>) -> Self {
+        Self {
+            host: Some(bindings),
+            native: None,
+        }
+    }
+}
+
 impl StagedProgram {
     pub(super) fn link(
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        Self::link_against(product, None, HostInstallation::default(), cancel)
+        Self::link_with_bindings(product, Bindings::default(), cancel)
     }
 
-    /// Link against an immutable Host installation shared by this lineage's actors.
+    /// Link against the immutable adapter installation for this lineage.
     pub(super) fn link_with_bindings(
         product: VerifiedCompactProgram,
-        bindings: Arc<HostBindings>,
+        bindings: Bindings,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        Self::link_against(product, None, HostInstallation::new(bindings), cancel)
+        Self::link_against(
+            product,
+            None,
+            HostInstallation::new(bindings.host),
+            bindings.native,
+            cancel,
+        )
     }
 
     pub(super) fn prepare_successor(
@@ -401,13 +455,20 @@ impl StagedProgram {
             VerifyError::Cancelled => LinkError::Cancelled,
             error => LinkError::CandidateVerification(error),
         })?;
-        Self::link_against(verified, Some(self), self.image.host.clone(), cancel)
+        Self::link_against(
+            verified,
+            Some(self),
+            self.image.host.clone(),
+            self.reload.native_bindings.clone(),
+            cancel,
+        )
     }
 
     fn link_against(
         product: VerifiedCompactProgram,
         previous: Option<&Self>,
         host: HostInstallation,
+        native_bindings: Option<Arc<NativeBindings>>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
@@ -434,24 +495,25 @@ impl StagedProgram {
             None => 0,
         };
         let facts = ReloadFacts::capture(&program, cancel)?;
-        let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
-        let plan = previous
-            .map(|base| ReloadPlan::new(base, &facts, &program, &static_evidence, cancel))
-            .transpose()?;
-        if let Some((base, plan)) = previous.zip(plan.as_ref()) {
+        let plan = ReloadPlan::new(previous, &facts, &program, cancel)?;
+        if let Some(base) = previous {
             plan.check(&base.reload.facts, &facts, &root, cancel)?;
         }
-        let slots = SlotPlan::new(&program, previous, plan.as_ref(), cancel)?;
-        let (static_slots, statics) = StaticSlots::link(&program, previous, plan.as_ref(), cancel)?;
-        if let Some((base, plan)) = previous.zip(plan.as_ref()) {
-            static_evidence.check_reload(&base.reload.static_evidence, plan, cancel)?;
+        let publication =
+            PublicationDemands::project(&program.update_evidence, &plan.candidate, cancel)?;
+        let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
+        let reload = previous.map(|_| &plan);
+        let slots = SlotPlan::new(&program, previous, reload, cancel)?;
+        let (static_slots, statics) = StaticSlots::link(&program, previous, reload, cancel)?;
+        if let Some(base) = previous {
+            static_evidence.check_reload(&base.reload.static_evidence, &plan, cancel)?;
         }
-        let (interface_slots, interfaces, interface_modules) = InterfaceTables::link(
+        let mut interface_link = InterfaceLink::new(
             &program.modules,
             &program.functions,
             &vtable_abis,
             previous,
-            plan.as_ref(),
+            reload,
             &slots,
             cancel,
         )?;
@@ -466,9 +528,28 @@ impl StagedProgram {
             &host,
             cancel,
         )?;
-        if let Some((base, plan)) = previous.zip(plan.as_ref()) {
-            aggregates.check_reload(&base.reload.aggregates, plan, cancel)?;
+        if let Some(base) = previous {
+            aggregates.check_reload(&base.reload.aggregates, &plan, cancel)?;
         }
+        let natives = AdmittedNatives::link(
+            &program,
+            native_bindings.as_deref(),
+            previous.map(|base| &base.reload.native_slots),
+            &plan,
+            &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
+            cancel,
+        )?;
+        natives.require_calls(&program, &owners, &decoded, cancel)?;
+        let interfaces =
+            interface_link.resolve(&program.modules, &natives.imports, previous, cancel)?;
+        let demands = publication.check(
+            &program,
+            &vtable_abis,
+            &natives.imports,
+            &facts,
+            plan,
+            cancel,
+        )?;
         let mut bodies = Vec::with_capacity(program.functions.len());
         for (i, ((body, owner), parks)) in program
             .functions
@@ -493,11 +574,13 @@ impl StagedProgram {
                     statics: &static_slots,
                     module: &program.modules[owner],
                     linked: &mut modules[owner],
-                    interfaces: &interface_modules[owner],
+                    interfaces: &mut interface_link,
+                    natives: &natives.imports[owner],
                 },
                 cancel,
             )?);
         }
+        let interface_slots = interface_link.finish();
         let entry = program.exports.entry.map(|declaration| {
             slots.by_identity[&ConcreteFunctionIdentity {
                 declaration,
@@ -531,16 +614,20 @@ impl StagedProgram {
                 interfaces,
                 statics,
                 host,
+                natives: natives.dispatch,
                 entry,
             }),
             reload: Arc::new(LineageReloadState {
                 root,
                 facts,
+                demands,
                 slots: slots.by_identity,
                 aggregates,
                 static_slots,
                 static_evidence,
                 interface_slots,
+                native_slots: natives.slots,
+                native_bindings,
             }),
         })
     }
@@ -567,6 +654,19 @@ impl StagedProgram {
 
     pub(super) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
         self.image.bind_named(self.function_ref(identity)?)
+    }
+
+    /// Resolve a verified public path, then require a closed named body.
+    pub(super) fn bind_export(&self, path: &str) -> Option<NamedEntry> {
+        let declaration = self
+            .reload
+            .facts
+            .exported_function(&self.reload.root, path)?;
+        self.bind_named(&ConcreteFunctionIdentity {
+            declaration,
+            arguments: Vec::new(),
+            generated: None,
+        })
     }
 }
 
@@ -691,7 +791,8 @@ struct BodyLink<'a, 'module> {
     statics: &'a StaticSlots,
     module: &'a CompactModule,
     linked: &'a mut LinkModule<'module>,
-    interfaces: &'a InterfaceModule<'a>,
+    interfaces: &'a mut InterfaceLink<'module>,
+    natives: &'a [NativeAdmission],
 }
 
 /// Per-image physical frame contract and linked executable body.
@@ -714,8 +815,10 @@ pub(super) struct PreparedFunc {
     // stable slots or exact data in this lease instead of their wire tables.
     words: Box<[CompactOp]>,
     aggregate_sites: Box<[AggregateSite]>,
+    numeric_sites: Box<[NumericEvaluation]>,
     closure_types: Box<[Option<Ty>]>,
     interface_calls: Box<[InterfaceCall]>,
+    interface_views: Box<[Option<ViewId>]>,
     switches: Box<[PreparedSwitch]>,
     tail_calls: Box<[u32]>,
     constants: Constants,
@@ -736,10 +839,16 @@ impl PreparedFunc {
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
+        let mut numeric_sites = Vec::new();
         let mut closure_types = Vec::new();
-        let mut interface_calls = Vec::new();
-        let mut interface_call_indices = HashMap::new();
+        let interface_calls = body
+            .interface_calls
+            .iter()
+            .map(|contract| link.interfaces.call(contract, cancel))
+            .collect::<Result<_, _>>()?;
+        let mut interface_views = Vec::new();
         let mut host_fields = BodyHostFields::default();
+        let mut tuple_sites = TupleSites::default();
         for instruction in facts.decoded {
             poll(cancel)?;
             if instruction.start_pc < entry_pc {
@@ -764,6 +873,21 @@ impl PreparedFunc {
                     *last = Extension(*last)
                         .replace_function_target(target.index() as u32)
                         .ok_or(LinkError::FunctionSlotLimit)?;
+                }
+                Operands::CallNative { import, .. } => {
+                    let NativeAdmission::Ordinary(slot) = link.natives[import as usize] else {
+                        unreachable!("verified ordinary native operand and linked import");
+                    };
+                    *last = Extension(*last)
+                        .replace_function_target(slot)
+                        .ok_or(LinkError::NativeSlotLimit)?;
+                }
+                Operands::RangeBound { import, .. } => {
+                    let NativeAdmission::RangeBound(kind) = link.natives[import as usize] else {
+                        unreachable!("verified fixed RangeBound import");
+                    };
+                    // The checked Bound layout fixes all variant tags and payloads.
+                    *last = Extension::for_range(kind).0;
                 }
                 Operands::MakeFuture { target, .. } => {
                     // This opcode always names an exact body. Dense body order
@@ -807,40 +931,42 @@ impl PreparedFunc {
                     closure_types[receiver as usize] = Some(ty.clone());
                 }
                 Operands::MakeInterface { table, .. } => {
-                    *last = CompactOp(link.interfaces.vtables[table as usize]);
+                    *last = CompactOp(link.interfaces.table(&link.module.identity, table));
                 }
-                Operands::CallInterface {
-                    receiver, contract, ..
-                } => {
-                    let linked = if let Some(&linked) = interface_call_indices.get(&contract) {
-                        linked
-                    } else {
-                        let linked = u32::try_from(interface_calls.len())
-                            .map_err(|_| LinkError::InterfaceSlotLimit)?;
-                        interface_calls.push(link.interfaces.call(
-                            &body.interface_calls[contract as usize],
-                            &body.refs,
-                            receiver,
-                            cancel,
-                        )?);
-                        interface_call_indices.insert(contract, linked);
-                        linked
-                    };
-                    // At most one linked record per distinct 14-bit source ID.
-                    *last = Extension(*last)
-                        .replace_interface_contract(linked)
-                        .ok_or(LinkError::InterfaceSlotLimit)?;
+                Operands::Ab { a, b } if instruction.opcode == Opcode::UpcastInterface => {
+                    link.interfaces
+                        .remember_view(&mut interface_views, &body.refs, a)?;
+                    link.interfaces
+                        .remember_view(&mut interface_views, &body.refs, b)?;
+                }
+                Operands::CallInterface { receiver, .. } => {
+                    link.interfaces
+                        .remember_view(&mut interface_views, &body.refs, receiver)?;
                 }
                 Operands::Field { field, .. }
                     if matches!(
                         instruction.opcode,
-                        Opcode::HostGetFieldScalar | Opcode::HostSetFieldScalar
+                        Opcode::HostGetFieldScalar
+                            | Opcode::HostGetFieldRef
+                            | Opcode::HostSetFieldScalar
+                            | Opcode::HostSetFieldRef
                     ) =>
                 {
                     *last = CompactOp(host_fields.link(field, &mut link.linked.host)?);
                 }
+                Operands::Numeric { op, .. } => {
+                    let index = u32::try_from(numeric_sites.len())
+                        .expect("verified product bounds numeric sites by its word count");
+                    *last = CompactOp(index);
+                    numeric_sites
+                        .push(op.contract().expect("verified numeric contract").evaluation);
+                }
                 operands => {
-                    if let Some(site) = link.linked.aggregates.site(operands) {
+                    let site = match link.linked.aggregates.site(operands) {
+                        Some(site) => Some(site),
+                        None => tuple_sites.site(&body.refs, operands, cancel)?,
+                    };
+                    if let Some(site) = site {
                         let index = u32::try_from(aggregate_sites.len())
                             .expect("verified product bounds aggregate sites by its word count");
                         *last = CompactOp(index);
@@ -877,8 +1003,10 @@ impl PreparedFunc {
             is_async: body.is_async,
             words: body.words.into_boxed_slice(),
             aggregate_sites: aggregate_sites.into_boxed_slice(),
+            numeric_sites: numeric_sites.into_boxed_slice(),
             closure_types: closure_types.into_boxed_slice(),
-            interface_calls: interface_calls.into_boxed_slice(),
+            interface_calls,
+            interface_views: interface_views.into_boxed_slice(),
             switches,
             tail_calls: tail_calls.into_boxed_slice(),
             constants: link.linked.constants.clone(),
@@ -913,14 +1041,22 @@ impl PreparedFunc {
         self.aggregate_sites[index as usize]
     }
 
+    pub(super) fn numeric_site(&self, index: u32) -> NumericEvaluation {
+        self.numeric_sites[index as usize]
+    }
+
     pub(super) fn closure_type(&self, receiver: u32) -> &Ty {
         self.closure_types[receiver as usize]
             .as_ref()
             .expect("verified closure receiver type")
     }
 
-    pub(super) fn interface_call(&self, contract: u32) -> &InterfaceCall {
-        &self.interface_calls[contract as usize]
+    pub(super) fn interface_call(&self, contract: u32) -> InterfaceCall {
+        self.interface_calls[contract as usize]
+    }
+
+    pub(super) fn interface_view(&self, register: u32) -> ViewId {
+        self.interface_views[register as usize].expect("verified interface view slot")
     }
 
     pub(super) fn switch_offset(&self, table: u32, selector: u64) -> i64 {
@@ -1004,8 +1140,11 @@ fn supported(opcode: Opcode) -> bool {
             | Opcode::MakeFuture
             | Opcode::Await
             | Opcode::HostGetFieldScalar
+            | Opcode::HostGetFieldRef
             | Opcode::HostSetFieldScalar
+            | Opcode::HostSetFieldRef
             | Opcode::MakeInterface
+            | Opcode::UpcastInterface
             | Opcode::CallInterface
             | Opcode::MakeCellScalar
             | Opcode::MakeCellRef
@@ -1028,6 +1167,9 @@ fn supported(opcode: Opcode) -> bool {
             | Opcode::AddI32Imm
             | Opcode::SubI32Imm
             | Opcode::MulI32Imm
+            | Opcode::NumericUnary
+            | Opcode::NumericConvert
+            | Opcode::NumericBinary
             | Opcode::Jump
             | Opcode::JumpLong
             | Opcode::JumpBack
@@ -1042,7 +1184,13 @@ fn supported(opcode: Opcode) -> bool {
             | Opcode::ForLoopI64
             | Opcode::Switch
             | Opcode::CallDirect
+            | Opcode::CallNative
             | Opcode::MakeStruct
+            | Opcode::MakeTuple
+            | Opcode::MakeRange
+            | Opcode::RangeBound
+            | Opcode::GetTupleFieldScalar
+            | Opcode::GetTupleFieldRef
             | Opcode::MakeEnum
             | Opcode::MakeResultErr
             | Opcode::MakeErrResidual

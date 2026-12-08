@@ -237,34 +237,38 @@ fn array_repeat_verifier_rejects_wrong_types_and_nonrepeatable_shared_objects() 
         );
     }
 
-    let mut nested = product;
-    let id = function_id(&nested, "set_nested");
-    let store = instruction(verified.instructions(id).unwrap(), Opcode::ArraySetRef);
-    let Operands::Abc {
-        a,
-        b: index,
-        c: value,
-    } = store.operands
-    else {
-        unreachable!()
-    };
-    // The array, element and u64 count are exact and initialized, but repeating
-    // the inner array would duplicate a shared mutable reference.
-    let forged = encode(
-        Opcode::ArrayRepeatRef,
-        Operands::Abc {
+    // Exact and initialized operands don't make a shared array repeatable,
+    // even when the element is itself a value-like tuple.
+    for name in ["set_nested", "set_wrapped"] {
+        let mut nested = product.clone();
+        let id = function_id(&nested, name);
+        let store = instruction(verified.instructions(id).unwrap(), Opcode::ArraySetRef);
+        let Operands::Abc {
             a,
-            b: value,
-            c: index,
-        },
-    )
-    .unwrap();
-    nested.functions[id.index()].words[store.start_pc..store.next_pc]
-        .copy_from_slice(forged.as_words());
-    assert_eq!(
-        VerifiedCompactProgram::new(nested, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("array repeat requires an inhabited builtin element")
-    );
+            b: index,
+            c: value,
+        } = store.operands
+        else {
+            unreachable!()
+        };
+        let forged = encode(
+            Opcode::ArrayRepeatRef,
+            Operands::Abc {
+                a,
+                b: value,
+                c: index,
+            },
+        )
+        .unwrap();
+        nested.functions[id.index()].words[store.start_pc..store.next_pc]
+            .copy_from_slice(forged.as_words());
+        assert_eq!(
+            VerifiedCompactProgram::new(nested, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct(
+                "array repeat requires an inhabited builtin or repeatable tuple element"
+            )
+        );
+    }
 }
 
 #[test]

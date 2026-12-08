@@ -1,0 +1,18 @@
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+native fn maybe_number(mode: i32) -> Option<i32>;
+
+native fn maybe_text(present: bool) -> Option<String>;
+
+pub fn number(mode: i32) -> i32 {
+    match maybe_number(mode) {
+        Some(value) => value,
+        None => -1,
+    }
+}
+
+pub fn text(present: bool) -> Option<String> {
+    maybe_text(present)
+}

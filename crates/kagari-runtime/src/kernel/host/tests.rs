@@ -149,7 +149,7 @@ fn linking_requires_exact_installed_schema_and_typed_adapter_without_running_it(
     bindings.install_type::<String>(reference.clone()).unwrap();
     assert_eq!(
         bindings.link_field(&field, &reference).err(),
-        Some(HostFault::UnsupportedFieldType)
+        Some(HostFault::MissingFieldBinding)
     );
 }
 

@@ -24,7 +24,7 @@ impl Checker<'_, '_> {
             let callee = &self.product.program().functions[target as usize];
             require(
                 !callee.is_async
-                    && matches!(callee.identity.generated.as_deref(), Some(GeneratedEntry::Closure { kind: ClosureKind::Sync, owner, .. }) if owner.as_ref() == &self.layout.function.identity),
+                    && matches!(callee.identity.generated.as_deref(), Some(GeneratedEntry::Closure { kind: ClosureKind::Sync | ClosureKind::AsyncFactory, owner, .. }) if owner.as_ref() == &self.layout.function.identity),
                 "MakeClosure target must belong to this exact creator",
             )?;
             callee

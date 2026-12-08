@@ -1,0 +1,763 @@
+mod applications;
+mod host_text;
+mod option;
+mod ownership;
+mod policy;
+
+use std::{marker::PhantomData, sync::Arc};
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::compact::{
+    program::CompactProgram,
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire,
+    word::{Opcode, Operands, ResultSlot, encode},
+};
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+};
+use kagari_core_source::include_foundation;
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
+    },
+    exec_types::ConcreteFunctionIdentity,
+    native_import::{NativeImport, binding_id},
+    updates::limits::UpdateError,
+};
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_types::{
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty, TyKind},
+};
+
+use crate::kernel::{
+    api::engine::Engine,
+    code::{Bindings, LinkError, StagedProgram},
+    heap::GcHeap,
+    native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
+    scalar::Scalar,
+    vm::{
+        Argument, CallFrame, Execution, Fault, FaultOrigin, Limits, Scratch, Value, Vm,
+        native::NativeCtx, publication::SharedProgram,
+    },
+};
+
+use super::{assert_idle, function, interpolation::root_string};
+
+const URI: &str = "compact-kernel-native.kgr";
+const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-native.kgr");
+const REENTRY_URI: &str = "compact-kernel-native-reentry.kgr";
+const REENTRY_SOURCE: &str =
+    include_str!("../../../../tests/fixtures/compact-kernel-native-reentry.kgr");
+
+struct Mix<T = i32>(PhantomData<T>);
+
+impl<T: Scalar> NativeFn for Mix<T>
+where
+    i32: TryFrom<T>,
+{
+    type Args = (T, i32);
+    type Output = i32;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (left, right): Self::Args) -> Result<i32, NativeFault> {
+        let left = i32::try_from(left).map_err(|_| NativeFault::Failed("mix overflow"))?;
+        if left == -10 {
+            cx.cancel().cancel();
+            return Err(NativeFault::Failed("cancelled provider"));
+        }
+        left.checked_mul(10)
+            .and_then(|left| left.checked_add(right))
+            .ok_or(NativeFault::Failed("mix overflow"))
+    }
+}
+
+struct WrongMix;
+
+impl NativeFn for WrongMix {
+    type Args = (i32, u32);
+    type Output = i32;
+
+    fn call(_: &mut NativeCtx<'_, '_>, _: Self::Args) -> Result<i32, NativeFault> {
+        panic!("this adapter must never execute")
+    }
+}
+
+struct Label;
+
+impl NativeFn for Label {
+    type Args = (i32, &'static str, i32, &'static str);
+    type Output = String;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (value, prefix, next, suffix): (i32, NativeRef<'call, str>, i32, NativeRef<'call, str>),
+    ) -> Result<String, NativeFault> {
+        Ok(format!(
+            "{}: {value}/{next}{}",
+            cx.string(&prefix)?,
+            cx.string(&suffix)?
+        ))
+    }
+}
+
+fn native_import(
+    module: &ModuleIdentity,
+    name: &str,
+    arguments: Vec<Ty>,
+    params: Vec<Ty>,
+    result: Ty,
+) -> NativeImport {
+    let declaration: DefinitionId = binding_id(module, name).unwrap();
+    NativeImport {
+        instance: ConcreteFunctionIdentity {
+            declaration: declaration.clone(),
+            arguments,
+            generated: None,
+        },
+        binding: declaration,
+        signature: Signature { params, result },
+        receiver_access: None,
+        result_adapter: None,
+        requirements: vec![],
+        callables: vec![],
+    }
+}
+
+fn expected(module: &ModuleIdentity) -> [NativeImport; 2] {
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    [
+        native_import(
+            module,
+            "mix",
+            vec![i32_ty.clone()],
+            vec![i32_ty.clone(); 2],
+            i32_ty.clone(),
+        ),
+        native_import(
+            module,
+            "label",
+            vec![],
+            vec![
+                i32_ty.clone(),
+                Ty::builtin(BuiltinType::String),
+                i32_ty,
+                Ty::builtin(BuiltinType::String),
+            ],
+            Ty::builtin(BuiltinType::String),
+        ),
+    ]
+}
+
+fn fixture_declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 2] {
+    provider(owner.clone())
+        .native_declarations
+        .try_into()
+        .unwrap()
+}
+
+fn bound<M: NativeFn>([mix, label]: [NativeDeclaration; 2]) -> Bindings {
+    let mut bindings = NativeBindings::default();
+    bindings.bind::<M>(mix).unwrap();
+    bindings.bind::<Label>(label).unwrap();
+
+    Bindings {
+        native: Some(Arc::new(bindings)),
+        ..Bindings::default()
+    }
+}
+
+fn declaration(
+    import: NativeImport,
+    params: Vec<Param>,
+    generic_params: Vec<GenericParam>,
+) -> NativeDeclaration {
+    NativeDeclaration {
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: import.instance.declaration.name().unwrap().to_owned(),
+                params,
+                generic_params,
+                bounds: vec![],
+                return_type: import.signature.result,
+            },
+            implementation: CallableImplementation::Native(import.binding),
+            host_policy: None,
+            method_policy: Default::default(),
+        },
+        declaration: import.instance.declaration,
+        callable_requirements: vec![],
+        concrete_result: None,
+    }
+}
+
+fn param(name: &str, ty: Ty) -> Param {
+    Param {
+        name: name.into(),
+        ty,
+        mutable: false,
+    }
+}
+
+fn provider(identity: ModuleIdentity) -> ExecutableModule {
+    let [mix, label] = expected(&identity);
+    let t = GenericParam {
+        owner: (&mix.instance.declaration).into(),
+        position: 0,
+    };
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    ExecutableModule {
+        identity,
+        native_declarations: vec![
+            declaration(
+                mix,
+                vec![param("left", t.as_type()), param("right", i32_ty.clone())],
+                vec![t],
+            ),
+            declaration(
+                label,
+                vec![
+                    param("value", i32_ty.clone()),
+                    param("prefix", Ty::builtin(BuiltinType::String)),
+                    param("next", i32_ty),
+                    param("suffix", Ty::builtin(BuiltinType::String)),
+                ],
+                vec![],
+            ),
+        ],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    }
+}
+
+fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
+    compile_with(URI, source, provider, cancel)
+}
+
+fn compile_with(
+    uri: &str,
+    source: &str,
+    provider: impl FnOnce(ModuleIdentity) -> ExecutableModule,
+    cancel: &CancellationToken,
+) -> CompactProgram {
+    let file = Arc::new(SourceFile::new(uri, source));
+    let root = file.id();
+    let provider = provider(file.module_identity().clone());
+    let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
+    let sources = sources
+        .project_modules(
+            |file| {
+                let module = file.module_identity();
+                (file.id() == root
+                    || module.package().as_str() == "kagari-core"
+                        && matches!(
+                            module.segment(0),
+                            Some("fmt" | "option" | "default" | "ops" | "cmp")
+                        )
+                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
+                .then(|| module.clone())
+            },
+            sources.packages().clone(),
+            cancel,
+        )
+        .unwrap();
+    let checked = SemanticDb::default()
+        .snapshot(sources, cancel)
+        .unwrap()
+        .check_program(root, cancel)
+        .unwrap();
+    let input = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(&provider.identity, &provider)],
+        cancel,
+    )
+    .unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let draft = compact_emit::emit(&mir, cancel).unwrap();
+    wire::decode(&wire::encode(&draft, cancel).unwrap(), cancel).unwrap()
+}
+
+fn verify(draft: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    VerifiedCompactProgram::new(draft.clone(), cancel).unwrap()
+}
+
+#[test]
+fn one_provider_installation_links_two_generic_source_free_artifacts() {
+    let cancel = CancellationToken::default();
+    let source = SourceFile::new(URI, SOURCE);
+    let [mix, label] = fixture_declarations(source.module_identity());
+    let mut native = NativeBindings::default();
+    native.bind::<Mix>(mix.clone()).unwrap();
+    native.bind::<Mix<u32>>(mix).unwrap();
+    native.bind::<Label>(label).unwrap();
+    let engine = Engine::new(Bindings {
+        native: Some(Arc::new(native)),
+        ..Bindings::default()
+    });
+
+    let prepare = |source: &str| {
+        engine
+            .link(verify(&compile(source, &cancel), &cancel), &cancel)
+            .unwrap()
+    };
+    let signed = prepare(SOURCE);
+    let unsigned_source = SOURCE.replace("fn run(left: i32)", "fn run(left: u32)");
+    let unsigned = prepare(&unsigned_source);
+    let signed_run = signed.bind::<(i32,), i32>("run").unwrap();
+    let unsigned_run = unsigned.bind::<(u32,), i32>("run").unwrap();
+    assert_eq!(
+        signed
+            .runtime(Limits::default())
+            .call(signed_run, (-2,), &cancel)
+            .unwrap(),
+        -16
+    );
+    assert_eq!(
+        unsigned
+            .runtime(Limits::default())
+            .call(unsigned_run, (6,), &cancel)
+            .unwrap(),
+        64
+    );
+}
+
+#[test]
+fn source_free_native_admission_precedes_execution_and_returns_a_protected_string() {
+    let cancel = CancellationToken::default();
+    let draft = compile(SOURCE, &cancel);
+    let expected = fixture_declarations(&draft.modules[draft.root.index()].identity);
+    let [mix, _] = &expected;
+    let failure = |source| LinkError::NativeImport {
+        declaration: mix.declaration.clone(),
+        source,
+    };
+    assert_eq!(
+        StagedProgram::link_with_bindings(
+            verify(&draft, &cancel),
+            bound::<WrongMix>(expected.clone()),
+            &cancel
+        )
+        .unwrap_err(),
+        failure(NativeLinkFault::Mismatch),
+    );
+    let mut wrong_binding = expected.clone();
+    wrong_binding[0].function.implementation =
+        CallableImplementation::Native(binding_id(mix.declaration.module(), "other").unwrap());
+    assert_eq!(
+        StagedProgram::link_with_bindings(
+            verify(&draft, &cancel),
+            bound::<Mix>(wrong_binding),
+            &cancel
+        )
+        .unwrap_err(),
+        failure(NativeLinkFault::Mismatch),
+    );
+    assert_eq!(
+        StagedProgram::link_with_bindings(verify(&draft, &cancel), Bindings::default(), &cancel)
+            .unwrap_err(),
+        failure(NativeLinkFault::Missing),
+    );
+
+    let verified = verify(&draft, &cancel);
+    let [run, text] = ["run", "text"].map(|name| function(&verified, name).1);
+    let linked =
+        StagedProgram::link_with_bindings(verified, bound::<Mix>(expected), &cancel).unwrap();
+    let run_body = linked
+        .image
+        .function(linked.function_ref(&run).unwrap())
+        .unwrap();
+    let run = linked.bind_named(&run).unwrap();
+    let text = linked.function_ref(&text).unwrap();
+    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let Err(error) = vm.run_named(&run, &[Argument::Scalar((-10_i64) as u64)], &cancel) else {
+        panic!("the post-call poll must observe cancellation");
+    };
+    assert!(matches!(error.fault, Fault::Cancelled));
+    let location = error.location.unwrap();
+    assert!(location.origin.is_some());
+    assert_eq!(run_body.instruction(location.pc).opcode, Opcode::CallNative);
+    let cancel = CancellationToken::default();
+    assert!(matches!(
+        vm.run_named(&run, &[Argument::Scalar(8)], &cancel),
+        Ok(Value::Scalar(84))
+    ));
+
+    let prefix = root_string(&mut vm, "標籤");
+    let mut collected = Vec::new();
+    let mut collect = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
+        if matches!(op, Opcode::CallNative | Opcode::ReturnRef) {
+            // SAFETY: the executing banks own all live edges. On these paths
+            // they protect the input across the adapter and then its result.
+            unsafe { heap.collect(&scratch.refs) }.unwrap();
+            collected.push(op);
+        }
+    };
+    let mut scratch = Scratch::default();
+    let mut execution = Execution {
+        image: &linked.image,
+        scratch: &mut scratch,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &cancel,
+        host: None,
+        before_instruction: Some(&mut collect),
+    };
+    execution
+        .enter(text, &[Argument::Scalar(42), Argument::Ref(&prefix)])
+        .unwrap();
+    drop(prefix);
+    let value = execution.run_loop(&mut FaultOrigin::Instruction).unwrap();
+    drop(execution);
+    assert_eq!(collected, [Opcode::CallNative, Opcode::ReturnRef]);
+    assert_idle(&scratch);
+    let Value::Ref(result) = value else {
+        panic!("expected a managed String");
+    };
+    assert_eq!(result.ty(), &Ty::builtin(BuiltinType::String));
+    // SAFETY: the call is finished, and the result's actor root remains live.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    let slot = vm.heap.root_slot(result.root()).unwrap();
+    // SAFETY: the live actor root resolved this slot in the current heap.
+    assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), "標籤: 42/43!");
+}
+
+#[test]
+fn ordinary_native_words_require_exact_local_import_and_call_carriers() {
+    let cancel = CancellationToken::default();
+    let draft = compile(SOURCE, &cancel);
+    let verified = verify(&draft, &cancel);
+    let (run, _) = function(&verified, "run");
+    let code = verified.instructions(run).unwrap();
+    let site = code
+        .iter()
+        .find(|instruction| instruction.opcode == Opcode::CallNative)
+        .unwrap();
+    let Operands::CallNative {
+        ref_base,
+        scalar_base,
+        result,
+        import,
+    } = site.operands
+    else {
+        panic!("expected ordinary Native operands");
+    };
+    let reject = |forged: CompactProgram, expected| {
+        let forged = wire::decode(&wire::encode(&forged, &cancel).unwrap(), &cancel).unwrap();
+        assert_eq!(
+            VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct(expected)
+        );
+    };
+    for (import, result, expected) in [
+        (u32::from(u16::MAX), result, "ordinary native call import"),
+        (
+            import,
+            ResultSlot::Unit,
+            "native call result does not match signature",
+        ),
+    ] {
+        let mut forged = draft.clone();
+        let words = encode(
+            Opcode::CallNative,
+            Operands::CallNative {
+                ref_base,
+                scalar_base,
+                result,
+                import,
+            },
+        )
+        .unwrap();
+        forged.functions[run.index()].words[site.start_pc..site.next_pc]
+            .copy_from_slice(words.as_words());
+        reject(forged, expected);
+    }
+
+    let mut metadata_only = draft.clone();
+    let root = &mut metadata_only.modules[draft.root.index()];
+    let declaration = &root.native_imports[import as usize].instance.declaration;
+    root.contract
+        .named_declarations
+        .retain(|record| &record.declaration != declaration);
+    reject(
+        metadata_only,
+        "ordinary native call visibility or declaration owner",
+    );
+
+    let staging = code
+        .iter()
+        .rev()
+        .find(|op| op.start_pc < site.start_pc && op.opcode == Opcode::MoveToOutScalar)
+        .unwrap();
+    let Operands::Ab { b: source, .. } = staging.operands else {
+        panic!("expected staging copy");
+    };
+    let words = encode(
+        Opcode::MoveScalar,
+        Operands::Ab {
+            a: source,
+            b: source,
+        },
+    )
+    .unwrap();
+    let mut forged = draft;
+    forged.functions[run.index()].words[staging.start_pc..staging.next_pc]
+        .copy_from_slice(words.as_words());
+    reject(forged, "uninitialized or mistyped native call argument");
+}
+
+#[test]
+fn retained_native_site_requires_its_exact_import_in_current_admission() {
+    let cancel = CancellationToken::default();
+    let draft = compile(SOURCE, &cancel);
+    let verified = verify(&draft, &cancel);
+    let [make, invoke, run, text] =
+        ["make", "invoke", "run", "text"].map(|name| function(&verified, name).1);
+    let owner = &draft.modules[draft.root.index()].identity;
+    let original_import = expected(owner)[0].clone();
+    let first = StagedProgram::link_with_bindings(
+        verified,
+        bound::<Mix>(fixture_declarations(owner)),
+        &cancel,
+    )
+    .unwrap();
+    let [make, invoke, run, text] =
+        [make, invoke, run, text].map(|id| first.bind_named(&id).unwrap());
+    let shared = Arc::new(SharedProgram::new(first));
+    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let Value::Ref(retained) = vm.run_named(&make, &[], &cancel).unwrap() else {
+        panic!("expected exact closure");
+    };
+    let call = |vm: &mut Vm| {
+        vm.run_named(
+            &invoke,
+            &[Argument::Ref(&retained), Argument::Scalar(5)],
+            &cancel,
+        )
+    };
+    assert!(matches!(call(&mut vm), Ok(Value::Scalar(54))));
+
+    let source = SOURCE
+        .replace("mix(left, bias())", "left + bias()")
+        .replace("    4", "    7");
+    let mut next = compile(&source, &cancel);
+    let before = shared.snapshot();
+    assert_eq!(
+        shared.prepare(&cancel, |_| Ok(next.clone())).unwrap_err(),
+        LinkError::RetainedDemand(UpdateError::MissingNative(original_import.instance.clone())),
+    );
+    assert!(Arc::ptr_eq(&shared.snapshot(), &before));
+
+    // Keep only the provider import for the old closure, not its code or a
+    // current site. Its wire position differs from A's.
+    let imports = &mut next.modules[next.root.index()].native_imports;
+    assert_ne!(
+        draft.modules[draft.root.index()].native_imports[imports.len()],
+        original_import
+    );
+    imports.push(original_import);
+    let next = wire::decode(&wire::encode(&next, &cancel).unwrap(), &cancel).unwrap();
+    let successor = shared.prepare(&cancel, |_| Ok(next)).unwrap();
+    shared.publish(successor).unwrap();
+    let Value::Scalar(retained_result) = call(&mut vm).unwrap() else {
+        panic!("expected the scalar from the retained closure");
+    };
+    assert_eq!(retained_result, 57);
+    assert!(matches!(
+        vm.run_named(&run, &[Argument::Scalar(5)], &cancel),
+        Ok(Value::Scalar(12))
+    ));
+    let prefix = root_string(&mut vm, "native");
+    assert!(matches!(
+        vm.run_named(
+            &text,
+            &[Argument::Scalar(5), Argument::Ref(&prefix)],
+            &cancel
+        ),
+        Ok(Value::Ref(_))
+    ));
+}
+
+struct Drive;
+
+type Counter = Script<(i32,), i32>;
+
+impl NativeFn for Drive {
+    type Args = (&'static str, Counter, i32);
+    type Output = String;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (prefix, callback, offset): (NativeRef<'call, str>, NativeRef<'call, Counter>, i32),
+    ) -> Result<String, NativeFault> {
+        let first = cx.call_script(&callback, &[Argument::Scalar((-1_i64) as u64)]);
+        assert!(
+            matches!(first, Err(error) if matches!(error.fault, Fault::Overflow) && error.location.is_some())
+        );
+        let again = cx.call_script(&callback, &[Argument::Scalar((-1_i64) as u64)]);
+        assert!(matches!(again, Err(error) if matches!(error.fault, Fault::StaticFailed { .. })));
+        let Ok(Value::Scalar(result)) = cx.call_script(&callback, &[Argument::Scalar(2)]) else {
+            panic!("a sibling invocation should still use the original callback and captures");
+        };
+        Ok(format!("{}: {offset}+2={result}", cx.string(&prefix)?))
+    }
+}
+
+fn drive_import(owner: &ModuleIdentity) -> NativeImport {
+    let int = Ty::builtin(BuiltinType::I32);
+    let string = Ty::builtin(BuiltinType::String);
+    let callback = Ty::new(TyKind::Function {
+        params: vec![int.clone()],
+        result: Box::new(int.clone()),
+    });
+    native_import(
+        owner,
+        "drive",
+        vec![],
+        vec![string.clone(), callback, int],
+        string,
+    )
+}
+
+fn reentry_provider(identity: ModuleIdentity) -> ExecutableModule {
+    let import = drive_import(&identity);
+    let params = ["prefix", "callback", "offset"]
+        .into_iter()
+        .zip(import.signature.params.iter().cloned())
+        .map(|(name, ty)| param(name, ty))
+        .collect();
+    ExecutableModule {
+        identity,
+        native_declarations: vec![declaration(import, params, vec![])],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    }
+}
+
+fn link_reentry<const N: usize>(
+    names: [&str; N],
+    cancel: &CancellationToken,
+) -> (StagedProgram, [ConcreteFunctionIdentity; N]) {
+    let draft = compile_with(REENTRY_URI, REENTRY_SOURCE, reentry_provider, cancel);
+    let mut bindings = NativeBindings::default();
+    let owner = draft.modules[draft.root.index()].identity.clone();
+    let authorized = reentry_provider(owner).native_declarations.pop().unwrap();
+    bindings.bind::<Drive>(authorized).unwrap();
+    let verified = VerifiedCompactProgram::new(draft, cancel).unwrap();
+    let entries = names.map(|name| function(&verified, name).1);
+    let linked = StagedProgram::link_with_bindings(
+        verified,
+        Bindings {
+            native: Some(Arc::new(bindings)),
+            ..Bindings::default()
+        },
+        cancel,
+    )
+    .unwrap();
+    (linked, entries)
+}
+
+#[test]
+fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
+    let cancel = CancellationToken::default();
+    let (linked, [run, broken]) = link_reentry(["run", "broken"], &cancel);
+    let run = linked.function_ref(&run).unwrap();
+    let broken = linked.bind_named(&broken).unwrap();
+    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    vm.adopt().unwrap();
+    let mut outer_banks = None;
+    let mut collected = false;
+    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
+        if op == Opcode::CallNative {
+            assert_eq!(scratch.reentry_depth, 0);
+            outer_banks = Some([scratch.refs.capacity(), scratch.scalars.capacity()]);
+        } else if scratch.frames.len() > 50 && !collected {
+            let [refs, scalars] = outer_banks.unwrap();
+            assert!(scratch.refs.capacity() > refs && scratch.scalars.capacity() > scalars);
+            assert_eq!(scratch.reentry_depth, 1);
+            // SAFETY: the active banks include both the suspended Native's
+            // outgoing roots and the currently running callback frames.
+            unsafe { heap.collect(&scratch.refs) }.unwrap();
+            collected = true;
+        }
+    };
+    let mut scratch = Scratch::default();
+    let result = Execution {
+        image: &linked.image,
+        scratch: &mut scratch,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &cancel,
+        host: None,
+        before_instruction: Some(&mut observe),
+    }
+    .run(run, &[])
+    .unwrap();
+    assert!(collected);
+    assert_idle(&scratch);
+    let Value::Ref(result) = result else {
+        panic!("expected the recovered initializer's String");
+    };
+    let result = vm.heap.root_slot(result.root()).unwrap();
+    // SAFETY: the actor root above is live for this shared read.
+    assert_eq!(unsafe { vm.heap.string(result) }.unwrap(), "outer: 40+2=42");
+    let Err(error) = vm.run_named(&broken, &[], &cancel) else {
+        panic!("inner initializer must remain failed");
+    };
+    assert!(matches!(error.fault, Fault::StaticFailed { .. }));
+}
+
+#[test]
+fn native_reentry_selects_a_retained_closure_but_its_inner_call_uses_current_code() {
+    let cancel = CancellationToken::default();
+    let (linked, [make, dispatch]) = link_reentry(["make", "dispatch"], &cancel);
+    let [make, dispatch] = [make, dispatch].map(|entry| linked.bind_named(&entry).unwrap());
+    let shared = Arc::new(SharedProgram::new(linked));
+    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let prefix = root_string(&mut vm, "old");
+    let offset = Argument::Scalar(40);
+    let Ok(Value::Ref(callback)) = vm.run_named(&make, &[Argument::Ref(&prefix), offset], &cancel)
+    else {
+        panic!("expected a callable from the first image");
+    };
+
+    let next = REENTRY_SOURCE
+        .replace("    0\n", "    3\n")
+        .replace("step + offset + bias()", "step + offset + bias() + 100");
+    let successor = shared
+        .prepare(&cancel, |_| {
+            Ok(compile_with(REENTRY_URI, &next, reentry_provider, &cancel))
+        })
+        .unwrap();
+    shared.publish(successor).unwrap();
+
+    let run = |vm: &mut Vm, prefix, callback| {
+        let args = [Argument::Ref(prefix), Argument::Ref(callback), offset];
+        let Ok(Value::Ref(result)) = vm.run_named(&dispatch, &args, &cancel) else {
+            panic!("expected the callback result");
+        };
+        let result_slot = vm.heap.root_slot(result.root()).unwrap();
+        // SAFETY: the result is a live String rooted in this actor.
+        unsafe { vm.heap.string(result_slot) }.unwrap().to_owned()
+    };
+    assert_eq!(run(&mut vm, &prefix, &callback), "old: 40+2=45");
+
+    let mut new_actor = Vm::actor(shared, Limits::default());
+    let prefix = root_string(&mut new_actor, "new");
+    let Ok(Value::Ref(callback)) =
+        new_actor.run_named(&make, &[Argument::Ref(&prefix), offset], &cancel)
+    else {
+        panic!("expected a callable from the current image");
+    };
+    assert_eq!(run(&mut new_actor, &prefix, &callback), "new: 40+2=145");
+}

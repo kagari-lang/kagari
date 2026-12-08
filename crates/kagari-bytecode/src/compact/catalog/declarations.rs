@@ -2,12 +2,12 @@ use crate::compact::{
     catalog::{
         check, direct_script,
         graph::Graph,
-        interfaces, layout_error, local_callable_owner, require,
+        interfaces, layout_error, local_callable_owner, native_callable_access, require,
         storage::{self, Storage},
         type_error,
     },
     program::{CompactFunction, CompactProgram, SlotType},
-    verify::VerifyError,
+    verify::{VerifiedVTableAbi, VerifyError},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -17,6 +17,7 @@ use kagari_exec::{
     declarations::{
         applications::ApplicationValidator,
         callable::CallableImplementation,
+        host::{HostFunctionEffects, HostPassingStyle},
         schema::future_shape_valid,
         verify::{DeclarationValidationError, validate_native_declarations},
     },
@@ -32,13 +33,16 @@ use kagari_exec::{
     },
     host::{self, external},
     layout,
-    native_import::foundation::FoundationNative,
+    native_import::{NativeImport, foundation::FoundationNative},
     slots::{self, FunctionTypeFacts},
 };
 use kagari_types::{
     language::{
-        binding::result_declaration, operation::NativeCallableRequirement, schema::CoreEnum,
+        binding::{bound_declaration, future_declaration, result_declaration},
+        operation::NativeCallableRequirement,
+        schema::CoreEnum,
     },
+    scalar::BuiltinType,
     ty::{Ty, TyKind, substitution::TypeSubstitution},
     visibility::Visibility,
 };
@@ -67,8 +71,8 @@ pub(super) fn proofs<'a>(
                 }
                 PublicItem::InterfaceTable(table) => {
                     require(
-                        !table.key.is_bridge() && table.method_origins.is_empty(),
-                        "intrinsic or inherited interface implementation unsupported in Slice 1",
+                        !table.key.is_bridge(),
+                        "intrinsic interface implementation unsupported in Slice 1",
                     )?;
                     implementations.push(Implementation::Interface(table));
                 }
@@ -88,6 +92,7 @@ pub(super) fn proofs<'a>(
             native_declarations: contract.native_declarations.iter().collect(),
         });
     }
+    verify_native_result_vtables(program, cancel)?;
     ProgramProofs::new(modules, cancel).map_err(type_error)
 }
 
@@ -97,8 +102,9 @@ pub(super) fn verify_module(
     bodies: &[(usize, &CompactFunction)],
     catalog: &ProofCatalog<'_>,
     storage: &Storage<'_>,
+    boxing: &interfaces::BoxingProofs<'_>,
     cancel: &CancellationToken,
-) -> Result<(), VerifyError> {
+) -> Result<Vec<VerifiedVTableAbi>, VerifyError> {
     let module = &graph.program.modules[index];
     let contract = &module.contract;
     let owner = &module.identity;
@@ -172,6 +178,17 @@ pub(super) fn verify_module(
                     ),
                 "interface implementation ABI",
             )?;
+            for origin in &table.method_origins {
+                check(cancel)?;
+                interfaces::verify_method_origin(
+                    graph,
+                    table,
+                    declaration,
+                    origin,
+                    catalog,
+                    cancel,
+                )?;
+            }
             require(
                 declaration.associated_types.iter().all(|member| {
                     member.generic_params.is_empty()
@@ -240,7 +257,7 @@ pub(super) fn verify_module(
     graph.references(&module.structures, index, cancel)?;
     graph.references(&module.enumerations, index, cancel)?;
     graph.references(&module.statics, index, cancel)?;
-    interfaces::verify_tables(graph, index, catalog, cancel)?;
+    let vtables = interfaces::verify_tables(graph, index, catalog, boxing, cancel)?;
     graph.references(&module.host_fields, index, cancel)?;
     graph.references(&module.native_imports, index, cancel)?;
     layout::validate_layouts(&module.structures, cancel).map_err(layout_error)?;
@@ -282,6 +299,12 @@ pub(super) fn verify_module(
         cancel,
     )
     .map_err(type_error)?;
+    for table in &module.vtables {
+        check(cancel)?;
+        validator
+            .types(&table.application.arguments)
+            .map_err(type_error)?;
+    }
     applications::validate_layouts(&validator, &module.structures, &module.enumerations, cancel)
         .map_err(type_error)?;
     validate_natives(graph, index, catalog, cancel)?;
@@ -298,6 +321,19 @@ pub(super) fn verify_module(
             .types(&import.instance.arguments)
             .map_err(type_error)?;
         validator.bounds(&import.requirements).map_err(type_error)?;
+        for call in &import.callables {
+            check(cancel)?;
+            let requirement = call.requirement();
+            validator
+                .validate_type(&requirement.receiver)
+                .map_err(type_error)?;
+            validator
+                .trait_application(&requirement.interface)
+                .map_err(type_error)?;
+            validator
+                .types(&requirement.arguments)
+                .map_err(type_error)?;
+        }
         applications::validate_types(
             &validator,
             import
@@ -354,6 +390,7 @@ pub(super) fn verify_module(
         "missing external Host schema",
     )?;
     let mut by_identity = HashMap::new();
+    let mut pending_closure_factories = HashSet::new();
     let mut facts = Vec::new();
     for &(slot, function) in bodies {
         check(cancel)?;
@@ -364,12 +401,10 @@ pub(super) fn verify_module(
         )?;
         require(
             match identity.generated.as_deref() {
-                None
-                | Some(GeneratedEntry::Closure {
-                    kind: ClosureKind::Sync,
-                    ..
-                }) => !function.is_async,
-                Some(GeneratedEntry::AsyncResume { .. }) => function.is_async,
+                None | Some(GeneratedEntry::ProtocolHelper(_)) => !function.is_async,
+                Some(
+                    entry @ (GeneratedEntry::AsyncResume { .. } | GeneratedEntry::Closure { .. }),
+                ) => function.is_async == entry.is_future_body(),
                 _ => false,
             },
             "unsupported compact body suspension role",
@@ -378,6 +413,15 @@ pub(super) fn verify_module(
             by_identity.insert(identity, function).is_none(),
             "duplicate compact body",
         )?;
+        if matches!(
+            identity.generated.as_deref(),
+            Some(GeneratedEntry::Closure {
+                kind: ClosureKind::AsyncFactory,
+                ..
+            })
+        ) {
+            pending_closure_factories.insert(identity);
+        }
         graph.references(identity, index, cancel)?;
         graph.references(&function.signature.params, index, cancel)?;
         graph.references(&function.signature.result, index, cancel)?;
@@ -413,6 +457,7 @@ pub(super) fn verify_module(
         |id| graph.named(&id),
     )
     .map_err(type_error)?;
+    let mut future_checked = false;
     for &(_, function) in bodies {
         check(cancel)?;
         match function.identity.generated.as_deref() {
@@ -421,17 +466,38 @@ pub(super) fn verify_module(
                     .get(factory.as_ref())
                     .ok_or(VerifyError::InvalidProduct("missing compact async factory"))?;
                 verify_resume(graph, index, factory, function)?;
+                pending_closure_factories.remove(&factory.identity);
             }
-            Some(GeneratedEntry::Closure { owner, .. }) => {
+            Some(GeneratedEntry::Closure { owner, kind, .. }) => {
                 require(
                     by_identity.contains_key(owner.as_ref()),
                     "missing compact closure creator",
                 )?;
+                if *kind == ClosureKind::AsyncBlock {
+                    require(
+                        function.signature.params.is_empty(),
+                        "compact async block has user parameters",
+                    )?;
+                    if !future_checked {
+                        let declaration = future_declaration();
+                        require(
+                            matches!(graph.public_type(&declaration, index), Some(PublicItem::Type(definition))
+                                if future_shape_valid(&declaration, definition)),
+                            "compact async block Future ABI",
+                        )?;
+                        future_checked = true;
+                    }
+                }
             }
             _ => {}
         }
     }
-    check(cancel)
+    require(
+        pending_closure_factories.is_empty(),
+        "missing compact async closure resume",
+    )?;
+    check(cancel)?;
+    Ok(vtables)
 }
 
 fn verify_resume(
@@ -440,11 +506,18 @@ fn verify_resume(
     factory: &CompactFunction,
     resume: &CompactFunction,
 ) -> Result<(), VerifyError> {
-    // Named bodies in this catalog already proved their top-level script ABI.
+    // Named bodies in this catalog already proved their script ABI. Generated
+    // factories instead expose a checked function type at MakeClosure.
     require(
-        factory.identity.generated.is_none()
-            && factory.identity.named_declaration().is_some()
-            && !factory.is_async,
+        !factory.is_async
+            && match factory.identity.generated.as_deref() {
+                None => factory.identity.named_declaration().is_some(),
+                Some(GeneratedEntry::Closure {
+                    kind: ClosureKind::AsyncFactory,
+                    ..
+                }) => true,
+                _ => false,
+            },
         "compact async factory role",
     )?;
     let TyKind::NativeObject(future) = factory.signature.result.kind() else {
@@ -472,6 +545,9 @@ fn verify_callable(
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
     let id = &function.identity.declaration;
+    if let Some(inherited) = graph.inherited_method(id) {
+        return interfaces::verify_inherited_body(graph, function, inherited, catalog, cancel);
+    }
     let record = graph.named(id).ok_or(VerifyError::InvalidProduct(
         "body has no named callable declaration",
     ))?;
@@ -588,7 +664,15 @@ fn validate_natives(
             match reserved {
                 Some(entry) => {
                     entry.declaration_matches(native)
-                        && entry.schema_matches(&module.identity, &module.contract.public_items)
+                        && match entry {
+                            FoundationNative::RangeBound(_) => {
+                                let bound = bound_declaration();
+                                matches!(graph.public_type(&bound, index), Some(PublicItem::Type(ty))
+                                    if CoreEnum::Bound.shape_valid(&bound, ty.shape()))
+                            }
+                            _ => entry
+                                .schema_matches(&module.identity, &module.contract.public_items),
+                        }
                 }
                 None => {
                     !matches!(&native.function.implementation, CallableImplementation::Native(binding)
@@ -597,6 +681,17 @@ fn validate_natives(
             },
             "reserved Foundation native declaration or schema",
         )?;
+        if let CallableImplementation::Native(binding) = &native.function.implementation
+            && binding != &native.declaration
+            && binding.parent().and_then(DefinitionId::kind) == Some(DefinitionKind::Trait)
+        {
+            require(
+                graph
+                    .inherited_method(&native.declaration)
+                    .is_some_and(|origin| origin.authored == binding),
+                "native trait default binding has no authenticated placement",
+            )?;
+        }
         if let Some(record) = graph.named(&native.declaration) {
             require(
                 matches!(&record.contract, NamedContract::Function(function) if function == &native.function),
@@ -623,23 +718,99 @@ fn validate_natives(
             FoundationNative::import_allowed(import, &module.identity),
             "reserved Foundation import ownership",
         )?;
-        require(
-            import.result_adapter.is_none() && import.callables.is_empty(),
-            "native result adapters and callback applications unsupported in Slice 1",
-        )?;
         let native = catalog
             .native_declaration(import.instance.declaration.clone())
             .ok_or(VerifyError::InvalidProduct(
                 "native import has no visible declaration",
             ))?;
+        let id = &import.instance.declaration;
+        if FoundationNative::for_id(id).is_none() {
+            require(
+                native.function.host_policy.as_ref().is_none_or(|policy| {
+                    policy.passing == [HostPassingStyle::SharedBorrow]
+                        && matches!(
+                            policy.effects,
+                            HostFunctionEffects {
+                                may_allocate: false,
+                                may_read_immutable_configuration: false,
+                                may_suspend: false,
+                                may_trap: _,
+                                may_call_host_services: _,
+                                may_mutate_host_state: _,
+                            }
+                        )
+                        && host_text_import(import)
+                }),
+                "unsupported compact Host text call policy or carrier",
+            )?;
+            require(
+                (graph.named(id).is_none() && graph.inherited_method(id).is_none())
+                    || native_callable_access(graph, index, id),
+                "ordinary native import visibility or declaration owner",
+            )?;
+        }
         require(
             import
                 .matches_declaration(native, catalog, cancel)
                 .map_err(type_error)?,
             "native import differs from declaration",
         )?;
+        if let Some(adapter) = &import.result_adapter {
+            let owner = graph.owner(adapter.implementation.key.module())?;
+            let abi =
+                interfaces::applied_abi(graph, owner, &adapter.implementation, catalog, cancel)?;
+            require(
+                abi.receiver == adapter.receiver && abi.interface == import.signature.result,
+                "native result adapter construction types",
+            )?;
+        }
     }
     Ok(())
+}
+
+// This loan is for an immutable script String, never for a Host capability.
+fn host_text_import(import: &NativeImport) -> bool {
+    matches!(import.signature.params.as_slice(), [text]
+        if matches!(text.kind(), TyKind::Builtin(BuiltinType::String)))
+        && matches!(
+            import.signature.result.kind(),
+            TyKind::Builtin(BuiltinType::Unit)
+        )
+        && import.receiver_access.is_none()
+        && import.result_adapter.is_none()
+        && import.callables.is_empty()
+}
+
+fn verify_native_result_vtables(
+    program: &CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let mut required = HashSet::new();
+    for module in &program.modules {
+        check(cancel)?;
+        for import in &module.native_imports {
+            check(cancel)?;
+            if let Some(adapter) = &import.result_adapter {
+                required.insert(&adapter.implementation);
+            }
+        }
+    }
+    if required.is_empty() {
+        return Ok(());
+    }
+    // Checked declarations alone cannot construct a box. Resolve each exact
+    // application in its owner's executable inventory, then let that module's
+    // ordinary vtable verification prove the construction and all its targets.
+    for module in &program.modules {
+        check(cancel)?;
+        for table in &module.vtables {
+            check(cancel)?;
+            if table.application.key.module() == &module.identity {
+                required.remove(&table.application);
+            }
+        }
+    }
+    require(required.is_empty(), "missing native result adapter vtable")
 }
 
 pub(super) fn unique_named(

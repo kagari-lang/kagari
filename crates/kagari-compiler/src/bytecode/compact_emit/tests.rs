@@ -13,6 +13,8 @@ mod field_writes;
 mod host;
 mod interfaces;
 mod interpolation;
+mod native;
+mod numeric;
 mod result;
 mod statics;
 mod tail;
@@ -20,7 +22,7 @@ mod tail;
 mod source {
     use crate::{
         bytecode::compact_emit::{
-            EmitError, FunctionError, emit, emit_with_level,
+            emit, emit_with_level,
             fusion::{Fusions, Selected},
             liveness::intervals,
             slots::Slots,
@@ -848,26 +850,6 @@ mod source {
             [p, q, unused, invariant].map(|value| contents[&slots.value(value)]),
             [29, 17, 4, 100]
         );
-    }
-
-    #[test]
-    fn rejects_verified_but_unsupported_arithmetic_at_its_origin() {
-        let text = include_str!("../../../tests/fixtures/compact-unsupported.kgr");
-        let mir = mir(text);
-        let cancel = CancellationToken::default();
-        let error = emit(&mir, &cancel).unwrap_err();
-        let EmitError::Function {
-            function,
-            span,
-            problem: FunctionError::Unsupported(_),
-        } = error
-        else {
-            panic!("{error:?}")
-        };
-        assert_eq!(function.declaration.name(), Some("main"));
-        assert_eq!(&text[span.start..span.end], "a / b");
-        cancel.cancel();
-        assert!(matches!(emit(&mir, &cancel), Err(EmitError::Cancelled)));
     }
 }
 
