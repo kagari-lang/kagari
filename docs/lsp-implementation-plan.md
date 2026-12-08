@@ -1,6 +1,6 @@
 # Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
 
-**Status:** Active. `LSP01`–`LSP03` passed local acceptance. `LSP04` is next.
+**Status:** Active. `LSP01`–`LSP04` passed local acceptance. `LSP05` is next.
 See the [phase ledger](#6-progress--carried-errors-ledger) for local evidence and
 limits and the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 for editor/CI scope.
@@ -689,7 +689,10 @@ compact delta token edits, cycle-safe hierarchies, and lazy CodeLens resolution.
 ### Internal Slices & Owned Files
 
 #### Slice 4.1 — Full, Delta & Range Semantic Tokens + Ranged Inlay Hints
-Owned files: `crates/kagari-analyzer/src/{ide/{semantic_tokens.rs,inlay_hints.rs},handlers/{semantic_tokens.rs,inlay_hints.rs},state.rs}`.
+Owned files: `crates/kagari-analyzer/src/ide/{semantic_tokens,inlay_hints}.rs`,
+`handlers/{semantic_tokens,inlay_hints}.rs`, `main_loop/requests/semantic_tokens.rs`,
+and the main loop, text state and configuration wiring. HIR supplies expression
+sites qualified by the selected body for ranged hint traversal.
 1. **Semantic Tokens (`semanticTokens/full`, `semanticTokens/full/delta`, `semanticTokens/range`):**
    - Negotiate a **session-stable `SemanticTokensLegend`** during `initialize`
      against the client's advertised `token_types` and `token_modifiers`: map
@@ -702,8 +705,10 @@ Owned files: `crates/kagari-analyzer/src/{ide/{semantic_tokens.rs,inlay_hints.rs
      parameter, variable, property, keyword, operator, string, number, comment,
      plus supported modifiers: declaration, definition, readonly, static, async,
      host/native).
-   - Store `SemanticTokenEntry { result_id, tokens }` per open file in
-     `ServerState` / `WorldSnapshot` (evicted on `didClose`) and compute
+   - The main loop owns the latest full token array per open file. Its request
+     worker receives an immutable previous result, computes tokens and the JSON
+     edit, then offers the new array for publication against the exact text,
+     open epoch and context versions. Evict history on `didClose` and compute
      minimal `SemanticTokensEdit` slices in `semanticTokens/full/delta`
      strictly in LSP's **flat 5-`u32`-per-token wire index units**
      (`start = token_index * 5`, `delete_count = removed_tokens * 5`, falling
@@ -715,9 +720,13 @@ Owned files: `crates/kagari-analyzer/src/{ide/{semantic_tokens.rs,inlay_hints.rs
    - Emit configurable (`ServerConfig.inlay_hints`) inferred local-binding
      type hints, closure parameter type hints, and chained-expression type hints
      with clickable `InlayHintLabelPart.location` targets.
+   - Send `workspace/inlayHint/refresh` and `workspace/codeLens/refresh` on
+     respective settings changes for clients that advertise refresh support.
 
 #### Slice 4.2 — Call Hierarchy, Type Hierarchy & Lazy Code Lens
 Owned files: `crates/kagari-analyzer/src/{ide/{hierarchy.rs,code_lens.rs},handlers/{hierarchy.rs,code_lens.rs}}`.
+`handlers/lifecycle.rs` announces `typeHierarchyProvider` on the wire because
+`lsp-types` 0.97 models the request payloads without the availability field.
 1. **Call Hierarchy (`prepareCallHierarchy`, `incomingCalls`, `outgoingCalls`):**
    - Share one Sema **"checked call site → static callee target"** relation for
      both `outgoingCalls` and `incomingCalls` (never conflating `incomingCalls`
@@ -744,8 +753,8 @@ Owned files: `crates/kagari-analyzer/src/{ide/{hierarchy.rs,code_lens.rs},handle
      integration without advertising unimplemented commands.
 
 ### Local Acceptance (`LSP04`)
-- **L1 (lib unit):** Semantic token classification & delta diff correctness
-  (insert/delete/replace middle lines), ranged inlay hint filtering, call
+- **L1 (query library and wire adapter):** Semantic token classification and
+  flat-array delta correctness (insert/delete/replace middle lines), ranged inlay hint filtering, call
   hierarchy incoming/outgoing accuracy, type hierarchy super/subtypes (including
   trait cycle guard), and CodeLens counting.
 - **L2 (`TestLspClient`):**
@@ -865,7 +874,7 @@ Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crat
 | `LSP01` | Implemented; local gates passed | Transport, versioned multi-root analysis and diagnostics, `TestLspClient`, core semantic and syntax handlers | Full-text sync, root rediscovery and projected-input cost carry to `LSP02`; broader editor/platform CI and `LSP05` editor launch remain pending. |
 | `LSP02` | Implemented; local gates passed | Incremental UTF-16 sync, exact source reuse with both workspace adapters, cold-equivalent signature replay, selected-file lint and range formatting | Disk discovery and lazy type-surface construction still dominate parts of the edit path. Carry the measured latency gap into `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP03` | Implemented; local gates passed | Lexical index, cross-file lookups and edits, lazy code actions and auto-import completion, save-triggered and verified external checking | Coordinated trait-method renames and constrained associated-type choices require additional language-aware edits. Full workspace and editor/platform matrices remain pending CI. |
-| `LSP04` | Pending | `semanticTokens` (`full`/`delta`/`range`), ranged `inlayHint`, `callHierarchy`, `typeHierarchy`, lazy `codeLens`+`resolve` | — |
+| `LSP04` | Implemented; local gates passed | Negotiated semantic tokens (`full`/`delta`/`range`), ranged inlay hints, checked call and type hierarchies, lazy CodeLens and refresh | Editor command delivery and scale measurements carry to `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP05` | Pending | VS Code / Zed client integration, L4 smoke suite, 100k–300k LOC synthetic benchmarks & doc graduation | — |
 
 ### LSP01 implementation evidence
@@ -1092,3 +1101,35 @@ drift, dirty-buffer and same-revision preemption, and real descendant shutdown.
 New authored fixtures passed `kg fmt --check`. Structure, workspace format,
 workspace Clippy and diff checks passed. Full workspace testing, Windows job
 object execution, and editor/platform matrices remain for CI.
+
+### LSP04 implementation evidence
+
+- The negotiated legend associates each supported category with a stable array
+  index. The worker returns relative, UTF-16-positioned tokens. The server
+  clips viewport output, splits multiline token runs at line breaks, and applies
+  a contiguous delta in flat integer units. An unknown prior result ID falls
+  back to a full result. The Main loop validates the lifetime, source revision,
+  client version and context before accepting a replacement history entry.
+  [LSP 3.17 semantic token encoding](https://raw.githubusercontent.com/microsoft/language-server-protocol/gh-pages/_specifications/lsp/3.17/language/semanticTokens.md)
+- clangd 19.1.7 groups indexed references by caller container and includes
+  address references as useful hints. Kagari groups authored checked call
+  expressions by their caller and static callee. In `val cb = target;`,
+  assignment contributes no call. When `f(value)` dispatches to the core
+  `Fn::call` trait method, the checked call contributes even though `call`
+  does not appear in the source. Type hierarchy uses direct authored
+  supertrait and implementation relations and the existing bounded trait
+  expansion to reject cyclic lookup.
+  [clangd source for incoming calls](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/clang-tools-extra/clangd/XRefs.cpp#L2098-L2145)
+- Hints project exact positions and type labels from the selected bodies. The
+  CodeLens list uses syntax alone, then resolves reference or implementation
+  counts against current consumer views on request. A disabled relation or
+  stale resolve identity cannot produce a command. Configuration changes
+  trigger fresh counts and hints on clients that support the appropriate
+  refresh requests.
+- Local verification covered 21 analyzer IDE unit tests, three Sema aggregate
+  candidate tests, five syntax module-loading regressions, and the analyzer's
+  binary and stdio integration targets. Raw token delta equality, document
+  reopen, viewport filtering, checked calls, hierarchy edges, lens counts and
+  dynamic refresh were asserted on the LSP wire. All six new `.kgr` fixtures
+  passed `kg fmt --check`. Structure (zero violations), workspace formatting,
+  workspace Clippy with warnings denied, and `git diff --check` passed.

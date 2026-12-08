@@ -2,15 +2,17 @@
 
 use crate::protocol::local_file_path;
 use lsp_types::{
-    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CompletionOptions,
-    FileOperationFilter, FileOperationPattern, FileOperationRegistrationOptions,
-    FoldingRangeProviderCapability, HoverProviderCapability, ImplementationProviderCapability,
-    InitializeParams, InitializeResult, OneOf, PositionEncodingKind, RenameOptions,
-    SelectionRangeProviderCapability, ServerCapabilities, ServerInfo, SignatureHelpOptions,
+    CallHierarchyServerCapability, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
+    CodeLensOptions, CompletionOptions, FileOperationFilter, FileOperationPattern,
+    FileOperationRegistrationOptions, FoldingRangeProviderCapability, HoverProviderCapability,
+    ImplementationProviderCapability, InitializeParams, InitializeResult, OneOf,
+    PositionEncodingKind, RenameOptions, SelectionRangeProviderCapability,
+    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SignatureHelpOptions,
     TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
     TypeDefinitionProviderCapability, WorkspaceFileOperationsServerCapabilities,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
+use serde_json::{Value, to_value};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,17 +27,17 @@ pub(crate) enum Lifecycle {
 pub(crate) struct ClientFeatures {
     pub(crate) completion_additional_edits: bool,
     pub(crate) code_action_edit: bool,
+    pub(crate) refresh_inlay_hints: bool,
+    pub(crate) refresh_code_lenses: bool,
 }
 
 impl ClientFeatures {
     pub(crate) fn from_initialize(params: &InitializeParams) -> Self {
-        let Some(text) = &params.capabilities.text_document else {
-            return Self::default();
-        };
+        let text = params.capabilities.text_document.as_ref();
+        let workspace = params.capabilities.workspace.as_ref();
         Self {
             completion_additional_edits: text
-                .completion
-                .as_ref()
+                .and_then(|text| text.completion.as_ref())
                 .and_then(|cap| cap.completion_item.as_ref())
                 .and_then(|item| item.resolve_support.as_ref())
                 .is_some_and(|resolve| {
@@ -45,10 +47,15 @@ impl ClientFeatures {
                         .any(|p| p == "additionalTextEdits")
                 }),
             code_action_edit: text
-                .code_action
-                .as_ref()
+                .and_then(|text| text.code_action.as_ref())
                 .and_then(|cap| cap.resolve_support.as_ref())
                 .is_some_and(|resolve| resolve.properties.iter().any(|p| p == "edit")),
+            refresh_inlay_hints: workspace
+                .and_then(|workspace| workspace.inlay_hint.as_ref())
+                .is_some_and(|cap| cap.refresh_support == Some(true)),
+            refresh_code_lenses: workspace
+                .and_then(|workspace| workspace.code_lens.as_ref())
+                .is_some_and(|cap| cap.refresh_support == Some(true)),
         }
     }
 }
@@ -86,8 +93,8 @@ pub(crate) fn watch_support(params: &InitializeParams) -> Option<bool> {
         .map(|cap| cap.relative_pattern_support == Some(true))
 }
 
-pub(crate) fn capabilities() -> InitializeResult {
-    InitializeResult {
+pub(crate) fn capabilities(semantic_tokens: Option<SemanticTokensServerCapabilities>) -> Value {
+    let result = InitializeResult {
         capabilities: ServerCapabilities {
             position_encoding: Some(PositionEncodingKind::UTF16),
             definition_provider: Some(OneOf::Left(true)),
@@ -107,6 +114,12 @@ pub(crate) fn capabilities() -> InitializeResult {
                 ..Default::default()
             })),
             type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+            call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
+            semantic_tokens_provider: semantic_tokens,
+            inlay_hint_provider: Some(OneOf::Left(true)),
+            code_lens_provider: Some(CodeLensOptions {
+                resolve_provider: Some(true),
+            }),
             document_highlight_provider: Some(OneOf::Left(true)),
             hover_provider: Some(HoverProviderCapability::Simple(true)),
             completion_provider: Some(CompletionOptions {
@@ -157,5 +170,9 @@ pub(crate) fn capabilities() -> InitializeResult {
             name: "kagari-analyzer".into(),
             version: Some(env!("CARGO_PKG_VERSION").into()),
         }),
-    }
+    };
+    let mut wire = to_value(result).expect("initialization capabilities serialize");
+    // lsp-types 0.97 models the requests but omits this standard capability.
+    wire["capabilities"]["typeHierarchyProvider"] = Value::Bool(true);
+    wire
 }

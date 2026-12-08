@@ -45,7 +45,7 @@ pub(crate) struct Site {
     pub(crate) declaration: bool,
     pub(crate) alias: Option<FileSpan>,
     pub(crate) ambiguous_alias: bool,
-    kind: OccurrenceKind,
+    pub(crate) kind: OccurrenceKind,
 }
 
 #[derive(Default)]

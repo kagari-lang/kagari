@@ -1,5 +1,7 @@
 //! Request admission, exact-input waiting and the single reply/cancellation registry.
 
+pub(super) mod semantic_tokens;
+
 use crate::{
     coordinator::ContextOutcome,
     handlers::{
@@ -19,7 +21,8 @@ use lsp_server::{ErrorCode, Request, RequestId, Response};
 use lsp_types::{
     InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
     request::{
-        Initialize, Request as RequestMethod, Shutdown, WillRenameFiles, WorkspaceSymbolRequest,
+        CodeLensRefresh, Initialize, InlayHintRefreshRequest, Request as RequestMethod, Shutdown,
+        WillRenameFiles, WorkspaceSymbolRequest,
     },
 };
 use serde_json::Value;
@@ -80,6 +83,26 @@ enum Admission {
 }
 
 impl MainLoop<'_> {
+    pub(super) fn refresh_presentation(&mut self, hints: bool, lenses: bool) {
+        for (needed, method) in [
+            (
+                hints && self.client.refresh_inlay_hints,
+                InlayHintRefreshRequest::METHOD,
+            ),
+            (
+                lenses && self.client.refresh_code_lenses,
+                CodeLensRefresh::METHOD,
+            ),
+        ] {
+            if needed {
+                self.requests.next += 1;
+                let id = RequestId::from(format!("kagari-presentation-{}", self.requests.next));
+                self.outgoing
+                    .push(Request::new(id, method.to_owned(), ()).into());
+            }
+        }
+    }
+
     pub(super) fn handle_request(&mut self, request: Request) {
         let Request { id, method, params } = request;
         if self.requests.active.contains_key(&id) {
@@ -130,6 +153,7 @@ impl MainLoop<'_> {
             }
             let params: InitializeParams = decode(params).map_err(invalid)?;
             self.client = ClientFeatures::from_initialize(&params);
+            self.tokens.negotiate(&params);
             self.set_check_progress(
                 params
                     .capabilities
@@ -142,7 +166,10 @@ impl MainLoop<'_> {
                 self.add_root(root);
             }
             self.lifecycle = Lifecycle::AwaitingInitialized;
-            self.respond(Response::new_ok(id.clone(), lifecycle::capabilities()));
+            self.respond(Response::new_ok(
+                id.clone(),
+                lifecycle::capabilities(self.tokens.capability()),
+            ));
             return Ok(());
         }
         if self.lifecycle != Lifecycle::Running {
@@ -504,6 +531,10 @@ impl MainLoop<'_> {
         workspace: Option<WorkspaceInputs>,
         cache: Option<&'static str>,
     ) {
+        if let DocumentRequest::SemanticTokens(tokens) = request {
+            self.dispatch_semantic_tokens(id, *tokens, file, views, cache);
+            return;
+        }
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
         if request.is_cross_file() {
@@ -514,6 +545,9 @@ impl MainLoop<'_> {
         let emit = self.emit.clone();
         let reply_id = id.clone();
         let client = self.client;
+        let inlay_hints = self.config.inlay_hints;
+        let code_lens = self.config.code_lens;
+        let generation = self.world.generation;
         let lexical = request
             .uses_lexical_index()
             .then(|| self.world.lexical_index.clone())
@@ -538,6 +572,9 @@ impl MainLoop<'_> {
                 lexical: lexical.as_deref(),
                 client,
                 workspace: workspace.as_ref(),
+                inlay_hints,
+                code_lens,
+                generation,
             };
             let reply = match request.run(&file, &input, &cancel) {
                 Ok(value) => Response::new_ok(reply_id, value),

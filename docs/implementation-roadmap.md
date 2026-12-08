@@ -481,8 +481,8 @@ part of the six-rule release.
 
 The analyzer and syntax adapters are separate products. The [active LSP plan](lsp-implementation-plan.md)
 records transport, concurrent multi-root analysis, incremental sync, exact
-source cache reuse, cross-file refactoring, code actions and workspace checks
-from `LSP01`–`LSP03`. `LSP04` adds semantic presentation and hierarchies next.
+source cache reuse, cross-file refactoring, code actions, workspace checks,
+semantic presentation and hierarchies from `LSP01`–`LSP04`.
 Current ownership belongs in [architecture](architecture.md#language-server-foundation);
 the [editor guide](../editors/README.md) owns launch and installation. Automatic
 editor server launch remains `LSP05`, and marketplace publication stays out of scope.

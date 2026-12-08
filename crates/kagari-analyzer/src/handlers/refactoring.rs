@@ -31,7 +31,7 @@ impl WorkspaceInputs {
         self.physical.file(file).is_some() && !self.read_only.contains(&file)
     }
 
-    fn location(&self, site: FileSpan) -> Option<Location> {
+    pub(crate) fn location(&self, site: FileSpan) -> Option<Location> {
         let file = self
             .physical
             .file(site.file)

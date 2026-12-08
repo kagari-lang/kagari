@@ -1,0 +1,13 @@
+mod downstream;
+
+pub trait CountValue {
+    fn value(self) -> i32;
+}
+
+pub fn measure() -> i32 {
+    7
+}
+
+fn local() -> i32 {
+    measure()
+}

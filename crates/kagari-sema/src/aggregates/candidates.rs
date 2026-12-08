@@ -363,6 +363,18 @@ impl<'a> CatalogView<'a> {
         self.indexes.candidates.implementations(&self.filter)
     }
 
+    /// Enumerates visible declarations implementing this exact trait identity.
+    /// Generic receiver patterns remain symbolic. This checks membership without
+    /// proving that the implementation applies to any particular receiver type.
+    pub fn declared_trait_implementations<'probe>(
+        &'probe self,
+        id: &DefinitionId,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
+    {
+        self.trait_implementations(id, None, cancel)
+    }
+
     /// Find a visible implementation by canonical definition identity.
     pub fn implementation_signature(
         &self,

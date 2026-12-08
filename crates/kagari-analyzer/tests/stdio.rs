@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lsp_server::{Message, Notification, Request};
+use lsp_server::{Message, Notification, Request, Response};
 use rstest::rstest;
 use serde_json::{Value, from_str, json};
 
@@ -155,6 +155,10 @@ impl Server {
                 "workspaceSymbolProvider": true,
                 "codeActionProvider": {"codeActionKinds": ["quickfix", "source.organizeImports"], "resolveProvider": true},
                 "typeDefinitionProvider": true,
+                "callHierarchyProvider": true,
+                "typeHierarchyProvider": true,
+                "inlayHintProvider": true,
+                "codeLensProvider": {"resolveProvider": true},
                 "documentHighlightProvider": true,
                 "hoverProvider": true,
                 "completionProvider": {"resolveProvider": true, "triggerCharacters": [".", ":"]},
@@ -318,6 +322,34 @@ fn drain_stderr(mut reader: impl Read, mut retained: Vec<u8>) -> io::Result<Vec<
         let keep = count.min(MAX_STDERR_BYTES - retained.len());
         retained.extend_from_slice(&buffer[..keep]);
     }
+}
+
+#[test]
+fn stdio_refreshes_presentation_only_for_changed_settings() {
+    let mut server = Server::spawn();
+    let mut params = initialize_params();
+    params["capabilities"]["workspace"] = json!({
+        "inlayHint": {"refreshSupport": true},
+        "codeLens": {"refreshSupport": true}
+    });
+    server.request(1, "initialize", params);
+    let _ = server.result(1);
+    server.notify("initialized", json!({}));
+
+    let settings = json!({"settings": {"kagari": {
+        "codeLens": {"references": true}, "inlayHints": {"bindingTypes": false}
+    }}});
+    server.notify("workspace/didChangeConfiguration", settings.clone());
+    for method in ["workspace/inlayHint/refresh", "workspace/codeLens/refresh"] {
+        let request = server.output().expect("refresh request");
+        assert_eq!(request["method"], method);
+        let id = request["id"].as_str().expect("refresh request ID");
+        server.send(Response::new_ok(id.to_owned().into(), ()).into());
+    }
+    server.notify("workspace/didChangeConfiguration", settings);
+    server.shutdown(2);
+    server.notify("exit", Value::Null);
+    server.finish(Some(0));
 }
 
 #[test]

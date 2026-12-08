@@ -150,11 +150,8 @@ impl<'a> WorkspaceQueries<'a> {
                 continue;
             }
             let catalog = view.aggregates(cancel)?.scope(cancel)?;
-            for implementation in catalog.implementations() {
-                cancel.check()?;
-                if implementation.trait_type.declaration != trait_id {
-                    continue;
-                }
+            for implementation in catalog.declared_trait_implementations(&trait_id, cancel) {
+                let implementation = implementation?;
                 let id = match method {
                     Some(method) => {
                         let Some(id) = implementation.methods.get(method) else {

@@ -12,6 +12,7 @@ use crate::{
     coordinator::{BuildMetrics, ContextOutcome, Coordinator},
     diagnostics::DiagnosticUpdate,
     handlers::lifecycle::{ClientFeatures, Lifecycle},
+    handlers::semantic_tokens::TokenHistory,
     scheduler::Pool,
     state::{
         ContextKey, ContextSlot, ContextVersion, RunId, ServerConfig, WorldSnapshot,
@@ -40,10 +41,11 @@ use self::{
     discovery::{DiscoveryReport, Roots},
     indexing::Indexing,
     publication::Publication,
-    requests::Requests,
+    requests::{Requests, semantic_tokens::TokenReply},
 };
 
 enum Event {
+    TokenReply(Box<TokenReply>),
     Indexed(
         Revision,
         Result<Arc<LexicalIndex>, Cancelled>,
@@ -77,6 +79,7 @@ pub(crate) struct MainLoop<'a> {
     contexts: BTreeMap<ContextKey, ContextSlot>,
     next_context: u64,
     requests: Requests,
+    tokens: TokenHistory,
     publication: Publication,
     checks: Checks,
     outgoing: Vec<Message>,
@@ -163,6 +166,7 @@ impl<'a> MainLoop<'a> {
             contexts: BTreeMap::new(),
             next_context: 0,
             requests: Requests::default(),
+            tokens: TokenHistory::default(),
             publication: Publication::default(),
             checks: Checks::new(check_workers),
             outgoing: Vec::new(),
@@ -270,6 +274,7 @@ impl<'a> MainLoop<'a> {
                 }
             }
             Event::Reply(serial, response) => self.complete_worker(serial, response),
+            Event::TokenReply(reply) => self.finish_semantic_tokens(*reply),
             Event::Diagnostics(updates) => self.publish_updates(updates),
             Event::CheckFinished(run, result) => self.check_finished(run, result),
         }

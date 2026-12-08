@@ -92,6 +92,31 @@ pub(crate) struct ServerConfig {
     pub(crate) lint_enabled: bool,
     pub(crate) max_check_threads: NonZeroUsize,
     pub(crate) check_on_save: CheckOnSaveMode,
+    pub(crate) inlay_hints: InlayHintConfig,
+    pub(crate) code_lens: CodeLensConfig,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InlayHintConfig {
+    pub(crate) binding_types: bool,
+    pub(crate) closure_parameter_types: bool,
+    pub(crate) chained_types: bool,
+}
+
+impl Default for InlayHintConfig {
+    fn default() -> Self {
+        Self {
+            binding_types: true,
+            closure_parameter_types: true,
+            chained_types: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CodeLensConfig {
+    pub(crate) references: bool,
+    pub(crate) implementations: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -123,6 +148,23 @@ struct ConfigUpdate {
     lint_enabled: Option<bool>,
     max_check_threads: Option<NonZeroUsize>,
     check_on_save: Option<CheckOnSaveMode>,
+    inlay_hints: HintUpdate,
+    code_lens: LensUpdate,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct HintUpdate {
+    binding_types: Option<bool>,
+    closure_parameter_types: Option<bool>,
+    chained_types: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LensUpdate {
+    references: Option<bool>,
+    implementations: Option<bool>,
 }
 
 impl ServerConfig {
@@ -131,6 +173,8 @@ impl ServerConfig {
             debounce: Duration::from_millis(debounce_ms),
             lint_enabled: true,
             check_on_save: CheckOnSaveMode::default(),
+            inlay_hints: InlayHintConfig::default(),
+            code_lens: CodeLensConfig::default(),
             max_check_threads: NonZeroUsize::new(max_check_threads)
                 .expect("validated thread count"),
         }
@@ -149,6 +193,21 @@ impl ServerConfig {
             .map_or(self.debounce, Duration::from_millis);
         self.max_check_threads = update.max_check_threads.unwrap_or(self.max_check_threads);
         self.lint_enabled = update.lint_enabled.unwrap_or(self.lint_enabled);
+        let hints = update.inlay_hints;
+        self.inlay_hints.binding_types = hints
+            .binding_types
+            .unwrap_or(self.inlay_hints.binding_types);
+        self.inlay_hints.closure_parameter_types = hints
+            .closure_parameter_types
+            .unwrap_or(self.inlay_hints.closure_parameter_types);
+        self.inlay_hints.chained_types = hints
+            .chained_types
+            .unwrap_or(self.inlay_hints.chained_types);
+        let lens = update.code_lens;
+        self.code_lens.references = lens.references.unwrap_or(self.code_lens.references);
+        self.code_lens.implementations = lens
+            .implementations
+            .unwrap_or(self.code_lens.implementations);
         if let Some(mode) = update.check_on_save {
             self.check_on_save = mode;
         }

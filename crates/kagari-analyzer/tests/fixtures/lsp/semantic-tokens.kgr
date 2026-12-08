@@ -1,0 +1,28 @@
+pub host struct Handle;
+
+pub native fn signal(value: i32) -> i32;
+
+trait Measure<T> {
+    fn measure(self, offset: T) -> i32;
+}
+
+struct Sample {
+    val value: i32,
+}
+
+enum State {
+    Ready,
+}
+
+static val BASE: i32 = 1;
+
+fn take_number(_label: String, numeric: i32) -> i32 {
+    numeric
+}
+
+async fn answer(input: i32) -> i32 {
+    /* 中😀 */
+    val number = take_number("中😀", 16);
+    number + input + BASE
+}
+// End-of-file comment.

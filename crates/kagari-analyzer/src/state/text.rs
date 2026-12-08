@@ -19,11 +19,13 @@ mod tests;
 pub(crate) struct OpenDocument {
     pub(crate) uri: Uri,
     pub(crate) version: i32,
+    pub(crate) epoch: u64,
 }
 
 pub(crate) struct TextState {
     pub(crate) sources: SourceDatabase,
     pub(crate) open: BTreeMap<FileId, OpenDocument>,
+    next_epoch: u64,
 }
 
 impl TextState {
@@ -31,6 +33,7 @@ impl TextState {
         Self {
             sources,
             open: BTreeMap::new(),
+            next_epoch: 0,
         }
     }
 
@@ -80,11 +83,16 @@ impl TextState {
             .sources
             .set(&name, item.text, SourceLayer::Overlay)
             .map_err(|error| error.to_string())?;
+        self.next_epoch = self
+            .next_epoch
+            .checked_add(1)
+            .expect("open document epoch exhausted");
         self.open.insert(
             id,
             OpenDocument {
                 uri: item.uri,
                 version: item.version,
+                epoch: self.next_epoch,
             },
         );
         Ok(name)

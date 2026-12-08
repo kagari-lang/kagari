@@ -1,0 +1,213 @@
+//! Live inlay and lazy CodeLens contracts at the running server boundary.
+
+use super::harness::{Scratch, TestLspClient, file_uri};
+use crate::main_loop::Hooks;
+use kagari_source::{line_index::PositionEncoding, source::SourceFile};
+use lsp_types::{
+    CodeLens, CodeLensParams, DidChangeConfigurationParams, InlayHint, InlayHintLabel,
+    InlayHintParams, Location, Position, Range, TextDocumentIdentifier, Uri,
+    notification::DidChangeConfiguration,
+    request::{CodeLensRequest, CodeLensResolve, InlayHintRequest},
+};
+use serde_json::{Value, from_value, json};
+use std::fs;
+
+const HINTS: &str = include_str!("../../tests/fixtures/lsp/presentation-hints.kgr");
+const ROOT: &str = include_str!("../../tests/fixtures/lsp/presentation-lenses.kgr");
+const DOWNSTREAM: &str = include_str!("../../tests/fixtures/lsp/presentation-downstream.kgr");
+
+#[test]
+fn inlay_hints_clip_utf16_viewport_and_follow_live_toggles() {
+    let scratch = Scratch::new();
+    let mut client = TestLspClient::start(&scratch.0, &[], Hooks::default());
+    let file: Uri = "untitled:presentation-hints.kgr".parse().unwrap();
+    client.open(&file, 1, HINTS);
+    let local_line = find_range(HINTS, "val local").start.line;
+    let closure_line = find_range(HINTS, "val output").start.line;
+    let viewport = Range::new(
+        Position::new(local_line, 0),
+        Position::new(closure_line, 36),
+    );
+    let hints = inlay(&mut client, &file, viewport);
+    let expected = [
+        Position::new(local_line, 13),
+        Position::new(closure_line, 14),
+        Position::new(closure_line, 35),
+    ];
+    assert_eq!(
+        hints.iter().map(|hint| hint.position).collect::<Vec<_>>(),
+        expected
+    );
+    let location = Location::new(file.clone(), find_range(HINTS, "Sample"));
+    for &index in &[0, 2] {
+        let InlayHintLabel::LabelParts(parts) = &hints[index].label else {
+            panic!("expected clickable type label")
+        };
+        assert_eq!(parts[0].value, ": ");
+        assert!(parts[0].location.is_none());
+        assert_eq!(parts[1].value, "Sample");
+        assert_eq!(parts[1].location.as_ref(), Some(&location));
+    }
+
+    configure(&client, json!({"inlayHints": {"bindingTypes": false}}));
+    let hints = inlay(&mut client, &file, viewport);
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].position, expected[2]);
+    configure(
+        &client,
+        json!({"inlayHints": {"closureParameterTypes": false}}),
+    );
+    assert!(inlay(&mut client, &file, viewport).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn code_lens_resolves_exact_workspace_counts_and_tracks_config_and_source() {
+    let scratch = Scratch::new();
+    let root = scratch.package("lenses", ROOT);
+    fs::write(root.join("downstream.kgr"), DOWNSTREAM).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let downstream = file_uri(&root.join("downstream.kgr"));
+    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    client.open(&file, 1, ROOT);
+    let measure = find_range(ROOT, "measure");
+    let declaration = find_range(ROOT, "CountValue");
+    let call = ROOT.rfind("measure()").unwrap();
+    assert_eq!(
+        client.definition(&file, at(ROOT, call)),
+        Some(Location::new(file.clone(), measure))
+    );
+    assert!(lenses(&mut client, &file).is_empty());
+
+    configure(
+        &client,
+        json!({"codeLens": {"references": true, "implementations": true}}),
+    );
+    let offered = lenses(&mut client, &file);
+    assert!(
+        offered
+            .iter()
+            .all(|lens| lens.command.is_none() && lens.data.is_some())
+    );
+    let references = offered
+        .iter()
+        .find(|lens| lens.range == measure)
+        .unwrap()
+        .clone();
+    let resolved = client
+        .roundtrip::<CodeLensResolve>(references.clone())
+        .unwrap();
+    let (title, locations) = command(&resolved);
+    assert_eq!(title, "4 references");
+    let mut expected = vec![Location::new(
+        file.clone(),
+        Range::new(at(ROOT, call), at(ROOT, call + "measure".len())),
+    )];
+    expected.extend(DOWNSTREAM.match_indices("measure").map(|(start, name)| {
+        Location::new(
+            downstream.clone(),
+            Range::new(at(DOWNSTREAM, start), at(DOWNSTREAM, start + name.len())),
+        )
+    }));
+    assert_eq!(locations.len(), expected.len());
+    assert!(locations.iter().all(|site| expected.contains(site)));
+
+    let implementations = offered
+        .into_iter()
+        .filter(|lens| lens.range == declaration)
+        .map(|lens| client.roundtrip::<CodeLensResolve>(lens).unwrap())
+        .find(|lens| command(lens).0 == "1 implementation")
+        .unwrap();
+    let (_, sites) = command(&implementations);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].uri, downstream);
+    assert_eq!(
+        sites[0].range.start,
+        find_range(DOWNSTREAM, "impl CountValue").start
+    );
+
+    let mut tampered = references.clone();
+    tampered.range.end.character += 1;
+    assert!(client.roundtrip::<CodeLensResolve>(tampered).is_err());
+    client.change(
+        &file,
+        2,
+        &ROOT.replace("    measure()", "    measure() + 1"),
+    );
+    assert!(
+        client
+            .roundtrip::<CodeLensResolve>(references)
+            .unwrap_err()
+            .message
+            .contains("current workspace")
+    );
+
+    configure(&client, json!({"codeLens": {"references": false}}));
+    let offered = lenses(&mut client, &file);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].range, declaration);
+    assert_eq!(
+        command(
+            &client
+                .roundtrip::<CodeLensResolve>(offered[0].clone())
+                .unwrap()
+        )
+        .0,
+        "1 implementation"
+    );
+    client.shutdown();
+}
+
+fn configure(client: &TestLspClient, settings: Value) {
+    client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+        settings: json!({"kagari": settings}),
+    });
+}
+
+fn inlay(client: &mut TestLspClient, file: &Uri, viewport: Range) -> Vec<InlayHint> {
+    client
+        .roundtrip::<InlayHintRequest>(InlayHintParams {
+            work_done_progress_params: Default::default(),
+            text_document: TextDocumentIdentifier::new(file.clone()),
+            range: viewport,
+        })
+        .unwrap()
+        .unwrap_or_default()
+}
+
+fn lenses(client: &mut TestLspClient, file: &Uri) -> Vec<CodeLens> {
+    client
+        .roundtrip::<CodeLensRequest>(CodeLensParams {
+            text_document: TextDocumentIdentifier::new(file.clone()),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .unwrap()
+        .unwrap_or_default()
+}
+
+fn command(lens: &CodeLens) -> (&str, Vec<Location>) {
+    let command = lens.command.as_ref().unwrap();
+    assert_eq!(command.command, "kagari.peekReferences");
+    let arguments = command.arguments.as_ref().unwrap();
+    assert_eq!(arguments.len(), 3);
+    assert_eq!(
+        from_value::<Position>(arguments[1].clone()).unwrap(),
+        lens.range.start
+    );
+    (&command.title, from_value(arguments[2].clone()).unwrap())
+}
+
+fn find_range(text: &str, needle: &str) -> Range {
+    let start = text.find(needle).unwrap();
+    Range::new(at(text, start), at(text, start + needle.len()))
+}
+
+fn at(text: &str, offset: usize) -> Position {
+    let source = SourceFile::new("presentation.kgr", text);
+    let position = source.position(offset, PositionEncoding::Utf16).unwrap();
+    Position::new(
+        position.line.try_into().unwrap(),
+        position.character.try_into().unwrap(),
+    )
+}

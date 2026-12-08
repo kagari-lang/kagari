@@ -535,6 +535,9 @@ mod tests {
             lexical: None,
             client: Default::default(),
             workspace: None,
+            inlay_hints: Default::default(),
+            code_lens: Default::default(),
+            generation: 0,
         }
     }
 

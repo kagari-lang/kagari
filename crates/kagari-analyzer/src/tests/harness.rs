@@ -16,9 +16,9 @@ use lsp_types::{
     ClientCapabilities, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, InitializeParams,
     InitializedParams, Location, Position, PositionEncodingKind, ProgressParams,
-    PublishDiagnosticsParams, TextDocumentContentChangeEvent, TextDocumentIdentifier,
-    TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
-    WorkspaceFolder,
+    PublishDiagnosticsParams, ServerCapabilities, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
+    VersionedTextDocumentIdentifier, WorkspaceFolder,
     notification::{
         DidChangeTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit, Initialized,
         Notification as NotificationMethod, Progress, PublishDiagnostics,
@@ -44,6 +44,7 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
 type Reply = Result<Value, ResponseError>;
 
 pub(super) struct TestLspClient {
+    pub(super) capabilities: ServerCapabilities,
     connection: Connection,
     worker: JoinHandle<()>,
     done: Receiver<io::Result<ExitCode>>,
@@ -77,6 +78,7 @@ impl TestLspClient {
             let _ = finished.send(result);
         });
         let mut client = Self {
+            capabilities: ServerCapabilities::default(),
             connection,
             worker,
             done,
@@ -98,6 +100,7 @@ impl TestLspClient {
             initialized.capabilities.position_encoding,
             Some(PositionEncodingKind::UTF16)
         );
+        client.capabilities = initialized.capabilities;
         client.notify::<Initialized>(InitializedParams {});
         client
     }

@@ -76,6 +76,14 @@ impl ModuleSyntax {
         &self.file.source
     }
 
+    /// Retain the complete physical parse, sharing its nodes, tokens and source.
+    /// This includes trailing trivia and recovered tokens outside the selected body.
+    pub fn physical_parse(&self) -> Parse {
+        Parse {
+            file: self.file.clone(),
+        }
+    }
+
     /// Original spelling of [`Self::full_span`], without literal decoding or formatting.
     pub fn text(&self) -> &str {
         let range = self.full_span();

@@ -1,0 +1,33 @@
+use api::Parent;
+
+use api::target as aliased;
+
+use core::ops::Fn;
+
+pub trait Child: Parent {}
+
+pub struct Worker {}
+
+pub enum Shade {
+    Light,
+}
+
+impl Parent for Worker {}
+
+impl Parent for Shade {}
+
+pub fn real_caller() -> i32 {
+    aliased() + aliased()
+}
+
+pub fn value_only() -> i32 {
+    fn local_target() -> i32 {
+        34
+    }
+    val cb = local_target;
+    cb()
+}
+
+pub fn invoke<F>(f: F) -> i32 where F: Fn (i32,) -> i32 {
+    f(21)
+}

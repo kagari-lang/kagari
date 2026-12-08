@@ -82,6 +82,7 @@ impl MainLoop<'_> {
             }
             DidCloseTextDocument::METHOD => {
                 let (name, id, uri) = self.text.close(decode(params)?)?;
+                self.tokens.close(id);
                 self.close_diagnostics(id, uri);
                 self.refresh_document(&name, Duration::ZERO);
             }
@@ -94,7 +95,13 @@ impl MainLoop<'_> {
             DidChangeConfiguration::METHOD => {
                 let params: DidChangeConfigurationParams = decode(params)?;
                 let previous_check = self.config.check_on_save.clone();
+                let previous_hints = self.config.inlay_hints;
+                let previous_lenses = self.config.code_lens;
                 self.config.update(params.settings)?;
+                self.refresh_presentation(
+                    previous_hints != self.config.inlay_hints,
+                    previous_lenses != self.config.code_lens,
+                );
                 if previous_check != self.config.check_on_save {
                     self.stop_checks();
                     self.prune_diagnostics();

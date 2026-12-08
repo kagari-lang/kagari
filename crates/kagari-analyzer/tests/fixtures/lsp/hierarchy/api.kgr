@@ -1,0 +1,13 @@
+pub fn target() -> i32 {
+    73
+}
+
+pub trait Parent {}
+
+pub host struct Handle;
+
+pub native struct NativeRecord;
+
+impl Parent for Handle {}
+
+impl Parent for NativeRecord {}

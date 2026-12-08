@@ -2468,6 +2468,16 @@ diagnostics enter the editor only with a verified receipt for the current
 source closure and its bindings. Ordinary external commands still report
 their run status.
 
+Semantic token clients negotiate a stable legend at initialization. The server
+issues full or viewport results and computes deltas in units of the flat LSP
+integer array. Token history belongs to the open document lifetime. Call
+hierarchy reads checked call sites, including protocol dispatch. Type hierarchy
+reads checked trait and implementation relations. Ranged inlay hints use
+selected-body facts. CodeLens issues syntax-only entries and resolves references
+or implementations on demand. Inlay hints are enabled by default. CodeLens
+counts are enabled independently through `kagari.codeLens.references` and
+`kagari.codeLens.implementations` in the server configuration.
+
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document
 updates. Local file URI escaping and Windows drive paths share source normalization.
