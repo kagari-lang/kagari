@@ -1,0 +1,21 @@
+struct Entry {}
+
+impl Entry {
+    fn count(self) -> i32 {
+        1
+    }
+}
+
+use self::Entry as Item;
+
+const BASE: i32 = 1;
+
+static val TOTAL: i32 = 2;
+
+fn edit(items: Item) {
+    val x = items;
+}
+
+fn keep() -> i32 {
+    BASE + TOTAL
+}

@@ -17,14 +17,19 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process,
+    sync::Arc,
+    time::Instant,
 };
 
 struct TestProject(PathBuf);
 
 impl TestProject {
     fn new() -> Self {
+        let temp = env::temp_dir();
+        #[cfg(unix)]
+        let temp = temp.canonicalize().expect("physical temp directory");
         for index in 0.. {
-            let path = env::temp_dir().join(format!(
+            let path = temp.join(format!(
                 "kagari-declaration-imports-{}-{index}",
                 process::id()
             ));
@@ -42,6 +47,71 @@ impl Drop for TestProject {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn disk_projection_reuses_all_unchanged_sources_in_a_200_file_project() {
+    const AUTHORED_FILES: usize = 200;
+    let project = TestProject::new();
+    let root = &project.0;
+    fs::write(
+        root.join("Kagari.toml"),
+        "[package]\nname = 'projection'\nversion = '1.0.0'\nroot = 'root.kgr'\n",
+    )
+    .unwrap();
+    let mut declarations = String::new();
+    for file in 1..AUTHORED_FILES {
+        declarations.push_str(&format!("mod child_{file};\n"));
+        fs::write(
+            root.join(format!("child_{file}.kgr")),
+            "pub fn value() -> i32 { 1 }\n",
+        )
+        .unwrap();
+    }
+    fs::write(root.join("root.kgr"), declarations).unwrap();
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(root, &cancel).unwrap();
+    let leaf = root.join("child_1.kgr");
+    let leaf = leaf.to_str().unwrap();
+    let edited = workspace
+        .open(leaf, "pub fn value() -> i32 { 1 }\n".into())
+        .unwrap();
+    let started = Instant::now();
+    let cold = workspace.analyze(&cancel).unwrap();
+    let cold_elapsed = started.elapsed();
+    let first = workspace.analysis.source_cache_stats();
+    workspace
+        .change(leaf, "pub fn value() -> i32 { 2 }\n".into())
+        .unwrap();
+    let started = Instant::now();
+    let warm = workspace.analyze(&cancel).unwrap();
+    let warm_elapsed = started.elapsed();
+    let second = workspace.analysis.source_cache_stats();
+
+    let input = cold.physical_sources();
+    let current = warm.physical_sources();
+    let total = input.files().count();
+    let physical = workspace.sources().snapshot();
+    assert_eq!(physical.files().count(), AUTHORED_FILES);
+    assert!(total > AUTHORED_FILES);
+    assert_eq!(current.files().count(), total);
+    assert_eq!(first.misses, total);
+    assert_eq!(first.hits, 0);
+    assert_eq!(first.evictions, 0);
+    assert_eq!(second.misses - first.misses, 1);
+    assert_eq!(second.hits - first.hits, total - 1);
+    assert_eq!(second.evictions - first.evictions, 0);
+    for old in input.files() {
+        let new = current.file(old.id()).unwrap();
+        assert_eq!(Arc::ptr_eq(old, new), old.id() != edited, "{}", old.name());
+        if let Some(raw) = physical.file(old.id()) {
+            assert_ne!(raw.module_identity(), new.module_identity());
+        }
+    }
+    println!(
+        "DiskProject projection and semantic preparation ({total} inputs): cold {cold_elapsed:?}, edited {warm_elapsed:?}, edited cache {}/{total} hits",
+        total - 1
+    );
 }
 
 #[test]

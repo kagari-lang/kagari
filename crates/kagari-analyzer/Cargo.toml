@@ -9,6 +9,7 @@ kagari-core-source.workspace = true
 kagari-format.workspace = true
 kagari-std-source.workspace = true
 kagari-hir.workspace = true
+kagari-lint.workspace = true
 kagari-sema.workspace = true
 kagari-base.workspace = true
 kagari-syntax.workspace = true

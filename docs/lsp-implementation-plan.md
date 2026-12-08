@@ -1,6 +1,6 @@
 # Kagari Full LSP Implementation Plan (`LSP01`–`LSP05`)
 
-**Status:** Active. `LSP01` is implemented; `LSP02` is the next phase.
+**Status:** Active. `LSP01` and `LSP02` passed local acceptance. `LSP03` is next.
 See the [phase ledger](#6-progress--carried-errors-ledger) for local evidence and
 limits and the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 for editor/CI scope.
@@ -362,7 +362,8 @@ publishes merged `Sema` + `Lint` diagnostics for open files only and
 ### Internal Slices & Owned Files
 
 #### Slice 2.1 — Incremental UTF-16 Text Edits (`kagari-source`, `kagari-analyzer`)
-Owned files: `crates/kagari-source/src/{line_index.rs,source_database.rs}`, `crates/kagari-analyzer/src/{protocol.rs,handlers/sync.rs,workspace.rs}`.
+Owned files: `crates/kagari-source/src/{line_index.rs,source.rs}` and the
+analyzer binary's `state/text.rs`, `handlers/lifecycle.rs` and `main_loop/sync.rs`.
 1. Add `apply_utf16_edits` in `kagari-source` applying ordered LSP
    incremental/full change batches reusing `LineIndex`:
    - Clamp `character` past line end to line end per LSP 3.17; reject
@@ -376,10 +377,12 @@ Owned files: `crates/kagari-analyzer/src/workspace/disk_project.rs`, `crates/kag
 1. **Reuse projected `Arc<SourceFile>` views in `DiskProject` + upgrade `SourceCache` ([source_database.rs](../crates/kagari-source/src/source_database.rs), [source_cache.rs](../crates/kagari-sema/src/db/source_cache.rs)):**
    - Keep `SourceCache::DocumentKey`'s strict `Arc::ptr_eq` + `ParseLimits`
      provenance check (never weakening the key to a bare `FileId`).
-   - Cache projected `Arc<SourceFile>` views inside `DiskProject` keyed by exact
-     `(physical_source_ptr_and_revision, ModuleIdentity)` so consecutive real
-     disk-project projections reuse identical `Arc<SourceFile>` allocations for
-     unchanged files instead of calling `Arc::new(file.with_module(module))`.
+   - The synchronous `DiskProject` and detached LSP `CommittedProjectGraph` both
+     project through `SourceSnapshot::project_modules`. Keep the memo there on
+     each physical `SourceFile` allocation. Its immutable revision owns one weak
+     binding per `ModuleIdentity`, which can be upgraded as long as a consumer
+     retains it. Another physical allocation, including a provenance-changing
+     copy, starts with no memo entries.
    - Replace `SourceCache`'s fixed `DOCUMENT_CAPACITY = 128` FIFO with an **LRU
      cache** scaling to at least `max(4096, active_snapshot_files + 256)`
      (pinning active snapshot files during `prepare()`), exposing hit/miss
@@ -404,7 +407,9 @@ Owned files: `crates/kagari-analyzer/src/workspace/disk_project.rs`, `crates/kag
      `4096`).
 
 #### Slice 2.3 — Open-File In-Process `kagari-lint` & Scoped `rangeFormatting`
-Owned files: `crates/kagari-lint/src/lib.rs`, `crates/kagari-format/src/lib.rs` (+ range helper), `crates/kagari-analyzer/Cargo.toml`, `crates/kagari-analyzer/src/{scheduler.rs,diagnostics.rs,handlers/formatting.rs}`.
+Owned files: `crates/kagari-lint/src/{lib.rs,policy.rs}`,
+`crates/kagari-format/src/lib.rs` and its range/layout helpers, and analyzer
+`Cargo.toml`, `main_loop/publication.rs`, `diagnostics.rs` and `handlers/formatting.rs`.
 1. **`kagari_lint::lint_files(snapshot, files, policy, cancel)`:**
    - Analyzes and lints **only** the requested authored files' bodies (never
      running whole-package body checking during Lane 2 typing), while still
@@ -434,7 +439,7 @@ Owned files: `crates/kagari-lint/src/lib.rs`, `crates/kagari-format/src/lib.rs` 
      snapshot** (equivalently 199/200 hits over the authored project set), and
      record an early real-projection baseline.
   2. **Body-only Firewall positive + fresh-DB equivalence oracle:** edit an
-     executable function body to `let x = items.` → assert `workspace_key` is
+     executable function body to `val x = items.` → assert `workspace_key` is
      `Some(...)`, `PureSignatures` hits cache, AND assert full semantic &
      diagnostic equivalence against a **fresh cold `SemanticDb`** on the exact
      same recovered input (not just `CacheHits > 0`).
@@ -455,6 +460,12 @@ Owned files: `crates/kagari-lint/src/lib.rs`, `crates/kagari-format/src/lib.rs` 
 - **L2 (`TestLspClient`):** Incremental edit flow, merged `"kagari"` +
   `"kagari-lint"` diagnostics (and live toggle via `didChangeConfiguration`),
   and `textDocument/rangeFormatting` UTF-16 round-trip.
+- **L3 (real binary):** In the warm 200-file disk project, send an incremental
+  `didChange` directly before `definition` and verify the exact target. Report
+  client round-trip latency, detached workspace discovery, projection assembly
+  and coordinator semantic preparation separately, plus exact SourceCache deltas.
+  Semantic preparation here ends at the `ProjectView` handoff. Lazy signature
+  replay and selected-body checking are included in the request, as needed.
 - Required local quality gates.
 
 ---
@@ -844,7 +855,7 @@ Owned files: `crates/kagari-analyzer/benches/` (extending [hir_baseline](../crat
 | Phase | Status | Summary / Validation | Carried Errors / Follow-Ups |
 | :--- | :--- | :--- | :--- |
 | `LSP01` | Implemented; local gates passed | Transport, versioned multi-root analysis and diagnostics, `TestLspClient`, core semantic and syntax handlers | Full-text sync, root rediscovery and projected-input cost carry to `LSP02`; broader editor/platform CI and `LSP05` editor launch remain pending. |
-| `LSP02` | Pending | Incremental UTF-16 sync, `DiskProject` projected `Arc` reuse + LRU `SourceCache`, narrowed Body-only Firewall (with cold-DB equivalence oracle), `kagari-lint::lint_files`, `kagari-format::format_range` (`rangeFormatting`) | — |
+| `LSP02` | Implemented; local gates passed | Incremental UTF-16 sync, exact source reuse with both workspace adapters, cold-equivalent signature replay, selected-file lint and range formatting | Disk discovery and lazy type-surface construction still dominate parts of the edit path. Carry the measured latency gap into `LSP05`. Full workspace and editor/platform matrices remain pending CI. |
 | `LSP03` | Pending | `LexicalIndex`, two-stage `references`/`implementation`/`rename`/`workspace/symbol`/`willRenameFiles`, `codeAction`+`resolve` (auto-import, trait stubs, lint fixes, organize imports), Lane 3 whole-workspace/external check | — |
 | `LSP04` | Pending | `semanticTokens` (`full`/`delta`/`range`), ranged `inlayHint`, `callHierarchy`, `typeHierarchy`, lazy `codeLens`+`resolve` | — |
 | `LSP05` | Pending | VS Code / Zed client integration, L4 smoke suite, 100k–300k LOC synthetic benchmarks & doc graduation | — |
@@ -913,3 +924,91 @@ input equality (even when the ready view can be reused). A true edit can wait fo
 discovery and semantic preparation; reusing a ready view during diagnostics does
 not measure those costs. Measure/invalidate these boundaries in `LSP02` before
 claiming a large-workspace win. Full editor integration remains `LSP05`.
+
+### LSP02 implementation evidence
+
+- `TextState` applies ordered UTF-16 changes against the overlay. The previous
+  line index handles the first ranged edit, and subsequent ranges use the
+  intermediate text. A malformed position leaves the overlay and its client
+  version unchanged. Closed buffers still reveal their retained disk base.
+- The same physical allocation supplies projected views to the library's
+  `DiskProject` and the server's committed graphs. The projection memo uses weak
+  bindings, while each Sema database retains its own bounded LRU of parse and
+  lowering products. The active-document sweep records recency before trimming.
+- clangd 19.1.7 gives each active translation unit a worker with a reusable
+  preamble and a separately built AST. Its reads may accept an older preamble.
+  Kagari prepares the current graph and declaration sites, then replays detached
+  signature facts with matching recovered item and participation fingerprints.
+  For example, `val x = items.` can recover at a balanced function's closing
+  brace while still reporting the parse error at the current site. A malformed
+  import or constant initializer disables signature replay for that snapshot.
+  [clangd TUScheduler ownership and read rules](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/clang-tools-extra/clangd/TUScheduler.cpp#L8-L47)
+- The open-file lane checks the selected physical files and their inline modules
+  once in the shared `ProjectView`. The lint pass reads ancestor policies from
+  HIR declarations and merges `kagari-lint` with `kagari` at the same version.
+  Disabling `kagari.lintEnabled` immediately removes stored lint contributions.
+- Real-server trace separates `textIngestion`, `workspaceDiscovery`,
+  `discoveryCommit`, `projectionAssembly` and `semanticPreparation`. Detached
+  discovery still reparses the selected disk root on a changed overlay. The
+  SemanticDb hit counts describe its own cache; the disk discovery parser runs
+  outside that cache.
+
+Local checks covered ordered edits and failure atomicity (`kagari-source`,
+2 targeted tests), parse provenance, capacity, signature replay and constant
+owner invalidation (`kagari-sema` DB, 49), lint policy and partial-body facts
+(`kagari-lint`, 21), scoped formatting (`kagari-format`, 66), both workspace
+adapters (14), and the real LSP admission, diagnostic merge, formatter and
+transport boundaries (78 in-memory/binary unit tests and 20 process tests).
+On macOS the shared project witness uses a physical temp directory, because the
+default spelling through `/var` passes through a system symlink. `kg fmt --check`
+passed for the four ordinary new Sema/lint fixtures. Deliberately unformatted
+range-format inputs retain their exact bytes. The final structure, workspace
+formatting, Clippy and diff checks passed. Full workspace tests, the formatter's
+50 ignored grammar-matrix tests and editor/platform matrices remain in CI.
+
+#### DiskProject cache and real server latency
+
+Apple M1 Max (10 logical CPUs, 32 GiB), macOS 26.6.2 (25G83), Rust/Cargo
+1.100.0 (`aarch64-apple-darwin`), default features and Cargo parallelism. The
+focused `workspace::` test in the optimized test profile (`opt-level = 1`)
+measured 22.104 ms for first projection plus preparation and 7.041 ms after a
+body edit. Both exclude reading the disk project and applying the edit. All 199
+untouched authored files and all 16 foundation files retained the exact projected
+allocation. The edited snapshot incurred **215 hits, 1 miss, 0 evictions**.
+
+For the stdio run, build with
+`cargo build --locked --release -p kagari-analyzer --bin kagari-analyzer`, launch
+with `--stdio --debounce-ms 0 --trace <jsonl>`, and exclude compilation and startup.
+The 200-file fixture declares 199 leaf modules from `main.kgr`, with 10,551 LOC
+and 156,070 UTF-8 bytes before foundation inputs. Each leaf defines an `Entry`
+struct, a public `answer` and eight arithmetic helpers. Open the root and the
+first leaf. Send one ranged edit after `"中😀"` in the leaf's `edit` function,
+immediately followed by `definition` at `crate::child_001::answer()` in the
+root. Verify the target URI and identifier range before allowing another edit.
+Use a separate warmed process per cohort, eight warmup edits and 40 measured
+edits. The valid cohort alternates `items.a;` and `items.b;`. The recovery
+cohort edits to `items.` and restores the valid body between samples. Wait for
+the leaf's current-version diagnostics between edits. Timing uses client
+wall-clock on a shared, non-isolated machine with tracing enabled and the
+default worker counts. Both cohorts recorded 215 hits, one miss and no evictions
+on every measured edit, and returned the exact declaration location.
+
+| Phase | Valid p95 | Recovering p95 |
+| --- | ---: | ---: |
+| Client `didChange` to completed `definition` | 460.682 ms | 327.171 ms |
+| Text ingestion | 0.044 ms | 0.032 ms |
+| Detached workspace discovery | 27.167 ms | 16.335 ms |
+| Accepted discovery commit | 1.618 ms | 0.568 ms |
+| Context projection assembly | 0.329 ms | 0.148 ms |
+| Semantic coordinator preparation | 11.720 ms | 7.871 ms |
+
+The coordinator stops at `ProjectView`. Request latency includes lazy signature
+preparation and selected-body work. In a separate optimized-debug profiling run
+of the valid cohort, macOS `sample` (four seconds, 1 ms interval) placed 333–344
+samples per active interactive worker under `TypeSurfaceData::bindings`. The
+hot signature path still binds reachable type surfaces separately for every
+declared module, and Lane 1 and Lane 2 can compute shared prerequisites before
+the first completion publishes them. These observations locate an architectural
+cost for `LSP05`; the p95 rows are independent distributions, with possible
+worker overlap. The 200-file benchmark does not meet the proposed interactive
+budget for a larger workspace.

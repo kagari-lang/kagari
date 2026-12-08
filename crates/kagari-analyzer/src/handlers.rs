@@ -14,12 +14,12 @@ use kagari_sema::db::ProjectView;
 use kagari_source::source::SourceFile;
 use lsp_types::{
     CompletionItem, CompletionParams, DocumentFormattingParams, DocumentHighlightParams,
-    DocumentSymbolParams, FoldingRangeParams, GotoDefinitionParams, HoverParams,
-    SelectionRangeParams, SignatureHelpParams, TextDocumentPositionParams, Uri,
+    DocumentRangeFormattingParams, DocumentSymbolParams, FoldingRangeParams, GotoDefinitionParams,
+    HoverParams, SelectionRangeParams, SignatureHelpParams, TextDocumentPositionParams, Uri,
     request::{
         Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest,
         Formatting, GotoDefinition, GotoTypeDefinition, GotoTypeDefinitionParams, HoverRequest,
-        Request as RequestMethod, ResolveCompletionItem, SelectionRangeRequest,
+        RangeFormatting, Request as RequestMethod, ResolveCompletionItem, SelectionRangeRequest,
         SignatureHelpRequest,
     },
 };
@@ -40,6 +40,7 @@ pub(crate) enum DocumentRequest {
     Folding(FoldingRangeParams),
     Selection(SelectionRangeParams),
     Formatting(DocumentFormattingParams),
+    RangeFormatting(Box<DocumentRangeFormattingParams>),
 }
 
 pub(crate) enum SemanticRequest {
@@ -98,6 +99,7 @@ impl DocumentRequest {
             FoldingRangeRequest::METHOD => decode(params).map(Self::Folding),
             SelectionRangeRequest::METHOD => decode(params).map(Self::Selection),
             Formatting::METHOD => decode(params).map(Self::Formatting),
+            RangeFormatting::METHOD => decode(params).map(Box::new).map(Self::RangeFormatting),
             _ => return None,
         };
         Some(request)
@@ -111,6 +113,7 @@ impl DocumentRequest {
             Self::Folding(params) => &params.text_document.uri,
             Self::Selection(params) => &params.text_document.uri,
             Self::Formatting(params) => &params.text_document.uri,
+            Self::RangeFormatting(params) => &params.text_document.uri,
         }
     }
 
@@ -148,6 +151,9 @@ impl DocumentRequest {
             Self::Folding(_) => symbols::folding_ranges(input, cancel),
             Self::Selection(params) => symbols::selection_ranges(input, params.positions, cancel),
             Self::Formatting(params) => formatting::run(input, params.options, cancel),
+            Self::RangeFormatting(params) => {
+                formatting::run_range(input, params.range, params.options, cancel)
+            }
         }
     }
 }

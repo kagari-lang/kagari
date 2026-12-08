@@ -8,9 +8,11 @@ use crate::{
     state::{ContextKey, ContextVersion, RunId},
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_lint::{lint_files, policy::Policy};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
-    diagnostic::Diagnostic as SourceDiagnostic, identity::FileId, source::SourceFile,
+    diagnostic::Diagnostic as SourceDiagnostic, identity::FileId, presentation::DiagnosticRecord,
+    source::SourceFile,
 };
 use lsp_server::Notification;
 use lsp_types::{
@@ -112,6 +114,7 @@ impl MainLoop<'_> {
             let run_id = run.id;
             let version = slot.version;
             let cancel = run.cancel.clone();
+            let lint_enabled = self.config.lint_enabled;
             run.submitted.insert((key.clone(), version));
             let key = key.clone();
             #[cfg(test)]
@@ -132,6 +135,7 @@ impl MainLoop<'_> {
                         return;
                     }
                 };
+                let mut lint = lint_for(&analysis, &files, lint_enabled, &cancel);
                 for (file, client_version) in files {
                     if cancel.check().is_err() {
                         break;
@@ -142,21 +146,32 @@ impl MainLoop<'_> {
                         .into_iter()
                         .filter_map(|record| language::diagnostic(&file, record))
                         .collect();
-                    let update = DiagnosticUpdate {
+                    let update = |source, items| DiagnosticUpdate {
                         run: run_id,
                         file: file.id(),
-                        source: DiagnosticSource::Sema,
+                        source,
                         context: key.clone(),
                         version,
                         revision: file.revision(),
                         client_version,
                         items,
                     };
+                    let sema = update(DiagnosticSource::Sema, items);
                     #[cfg(test)]
                     if let Some(hook) = &before_publish {
-                        hook(&update);
+                        hook(&sema);
                     }
-                    let _ = emit.send(Event::Diagnostic(update));
+                    let mut updates = vec![sema];
+                    if lint_enabled {
+                        let items = lint
+                            .remove(&file.id())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|record| language::lint_diagnostic(&file, record))
+                            .collect();
+                        updates.push(update(DiagnosticSource::Lint, items));
+                    }
+                    let _ = emit.send(Event::Diagnostics(updates));
                 }
             }) {
                 eprintln!("kagari-analyzer: {error}");
@@ -186,17 +201,29 @@ impl MainLoop<'_> {
         }
     }
 
-    pub(super) fn publish_update(&mut self, update: DiagnosticUpdate) {
+    pub(super) fn publish_updates(&mut self, updates: Vec<DiagnosticUpdate>) {
         let Some(run) = &self.publication.run else {
             return;
         };
-        let file = update.file;
-        let version = self.live_version(&update.context);
-        if self
-            .publication
-            .store
-            .update(update, run.id, self.text.stamp(file), version)
-        {
+        let mut affected = BTreeSet::new();
+        for update in updates {
+            let file = update.file;
+            let version = self.live_version(&update.context);
+            if self
+                .publication
+                .store
+                .update(update, run.id, self.text.stamp(file), version)
+            {
+                affected.insert(file);
+            }
+        }
+        for file in affected {
+            self.publish_file(file);
+        }
+    }
+
+    pub(super) fn clear_lint(&mut self) {
+        for file in self.publication.store.remove_source(DiagnosticSource::Lint) {
             self.publish_file(file);
         }
     }
@@ -247,6 +274,32 @@ fn diagnostics_for(
             .filter_map(|id| Some((id, records.get(&id)?.clone())))
             .collect()),
     }
+}
+
+fn lint_for(
+    analysis: &Analysis,
+    files: &[(Arc<SourceFile>, i32)],
+    enabled: bool,
+    cancel: &CancellationToken,
+) -> BTreeMap<FileId, Vec<DiagnosticRecord>> {
+    let mut by_file = BTreeMap::<_, Vec<_>>::new();
+    if enabled && let Analysis::View(view) = analysis {
+        let ids = files.iter().map(|(file, _)| file.id());
+        match lint_files(view, ids, &Policy::default(), cancel) {
+            Ok(records) => {
+                for record in records {
+                    if let Some(span) = record.span {
+                        by_file.entry(span.file).or_default().push(record);
+                    }
+                }
+            }
+            Err(error) if cancel.check().is_ok() => {
+                eprintln!("kagari-analyzer: cannot compute lint diagnostics: {error}");
+            }
+            Err(_) => {}
+        }
+    }
+    by_file
 }
 
 fn publish(uri: Uri, version: Option<i32>, items: Vec<Diagnostic>) -> Notification {

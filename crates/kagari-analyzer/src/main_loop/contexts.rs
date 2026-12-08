@@ -13,7 +13,7 @@ use kagari_source::{identity::FileId, source::SourceFile, source_database::Sourc
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 impl MainLoop<'_> {
@@ -87,6 +87,7 @@ impl MainLoop<'_> {
             .retain(|key, _| files_by_context.contains_key(key));
         let cancel = CancellationToken::default();
         for (key, files) in files_by_context {
+            let started = self.trace.is_enabled().then(Instant::now);
             let source = match &key {
                 ContextKey::Rootless => physical
                     .project_modules(
@@ -117,6 +118,10 @@ impl MainLoop<'_> {
                     graph.project_inputs(&physical, project, &cancel)
                 }
             };
+            if let Some(started) = started {
+                let status = if source.is_ok() { "ok" } else { "error" };
+                self.record_phase("projectionAssembly", started.elapsed(), status, None);
+            }
             self.update_context(key, files, source);
         }
         // Restore a still-valid ready view after a root commits, but never expose

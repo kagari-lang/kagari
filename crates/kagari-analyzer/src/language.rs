@@ -8,6 +8,7 @@ use kagari_source::{
     diagnostic::{Diagnostic as SourceDiagnostic, Severity},
     identity::FileSpan,
     line_index::{Position as SourcePosition, PositionEncoding},
+    presentation::DiagnosticRecord,
     source::SourceFile,
 };
 use lsp_types::{Diagnostic, DiagnosticSeverity, Location, NumberOrString, Position, Range};
@@ -83,6 +84,24 @@ pub(crate) fn diagnostic(source: &SourceFile, record: SourceDiagnostic) -> Optio
         code: Some(NumberOrString::String(record.kind.code().into())),
         source: Some("kagari".into()),
         message: record.kind.to_string(),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn lint_diagnostic(source: &SourceFile, record: DiagnosticRecord) -> Option<Diagnostic> {
+    let span = record.span?;
+    if span.file != source.id() || span.revision != source.revision() {
+        return None;
+    }
+    Some(Diagnostic {
+        range: range(source, span.range)?,
+        severity: Some(match record.severity {
+            Severity::Error => DiagnosticSeverity::ERROR,
+            Severity::Warning => DiagnosticSeverity::WARNING,
+        }),
+        code: Some(NumberOrString::String(record.code)),
+        source: Some("kagari-lint".into()),
+        message: record.message,
         ..Default::default()
     })
 }

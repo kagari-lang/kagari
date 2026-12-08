@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DiagnosticSource {
     Sema,
+    Lint,
 }
 
 pub(crate) struct DiagnosticUpdate {
@@ -41,6 +42,19 @@ impl Bucket {
 }
 
 impl DiagnosticStore {
+    pub(crate) fn remove_source(&mut self, source: DiagnosticSource) -> BTreeSet<FileId> {
+        let mut affected = BTreeSet::new();
+        self.buckets.retain(|&file, buckets| {
+            let count = buckets.len();
+            buckets.retain(|(producer, _), _| *producer != source);
+            if count != buckets.len() {
+                affected.insert(file);
+            }
+            !buckets.is_empty()
+        });
+        affected
+    }
+
     /// `true` means the update was admitted, including an empty contribution.
     pub(crate) fn update(
         &mut self,

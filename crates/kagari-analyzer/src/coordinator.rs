@@ -1,6 +1,9 @@
 //! Single-writer semantic snapshot preparation for detached context inputs.
 
-use crate::state::{ContextKey, ContextVersion};
+use crate::{
+    state::{ContextKey, ContextVersion},
+    transport::TraceSourceCache,
+};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::{
@@ -17,6 +20,7 @@ use std::{
     io, mem,
     sync::{Arc, Mutex, Weak},
     thread::{Builder, JoinHandle},
+    time::{Duration, Instant},
 };
 
 // Limit retention of old roots/selections without requiring a second cache lifecycle in Main.
@@ -40,6 +44,22 @@ pub(crate) enum ContextOutcome {
     RecoveryDiagnostics(BTreeMap<FileId, Vec<Diagnostic>>),
     Failed(String),
     Superseded,
+}
+
+impl ContextOutcome {
+    pub(crate) fn trace_status(&self) -> &'static str {
+        match self {
+            Self::Ready(_) => "ok",
+            Self::RecoveryDiagnostics(_) => "recovery",
+            Self::Failed(_) => "error",
+            Self::Superseded => "cancelled",
+        }
+    }
+}
+
+pub(crate) struct BuildMetrics {
+    pub(crate) elapsed: Duration,
+    pub(crate) cache: TraceSourceCache,
 }
 
 pub(crate) struct Coordinator {
@@ -67,14 +87,17 @@ impl Coordinator {
     /// Starts the builder. `deliver` runs on that thread and must not wait for Main.
     pub(crate) fn spawn(
         root: String,
-        deliver: impl Fn(ContextKey, ContextVersion, ContextOutcome) + Send + 'static,
+        trace: bool,
+        deliver: impl Fn(ContextKey, ContextVersion, ContextOutcome, Option<BuildMetrics>)
+        + Send
+        + 'static,
     ) -> io::Result<Self> {
         let mailbox = Arc::new(Mutex::new(Mailbox::default()));
         let (wake, ready) = bounded(1);
         let worker_mailbox = mailbox.clone();
         let worker = Builder::new()
             .name("kagari-sema".into())
-            .spawn(move || run(&root, &worker_mailbox, &ready, deliver))?;
+            .spawn(move || run(&root, &worker_mailbox, &ready, trace, deliver))?;
         Ok(Self {
             mailbox,
             wake,
@@ -157,7 +180,8 @@ fn run(
     root: &str,
     mailbox: &Mutex<Mailbox>,
     wake: &Receiver<()>,
-    deliver: impl Fn(ContextKey, ContextVersion, ContextOutcome),
+    trace: bool,
+    deliver: impl Fn(ContextKey, ContextVersion, ContextOutcome, Option<BuildMetrics>),
 ) {
     let mut cache = ContextCache::default();
     loop {
@@ -166,7 +190,7 @@ fn run(
             (mem::take(&mut mailbox.superseded), mailbox.next())
         };
         for (key, version) in superseded {
-            deliver(key, version, ContextOutcome::Superseded);
+            deliver(key, version, ContextOutcome::Superseded, None);
         }
         match next {
             NextBuild::Job(job) => {
@@ -174,7 +198,7 @@ fn run(
                 if let Some(hook) = &job.before_build {
                     hook(&job.key, job.version);
                 }
-                let outcome = cache.build(root, &job);
+                let (outcome, metrics) = cache.build(root, &job, trace);
                 let stopping = {
                     let mut mailbox = mailbox.lock().unwrap();
                     mailbox.active = None;
@@ -185,7 +209,7 @@ fn run(
                 } else {
                     outcome
                 };
-                deliver(job.key, job.version, outcome);
+                deliver(job.key, job.version, outcome, metrics);
             }
             NextBuild::Wait => {
                 if wake.recv().is_err() {
@@ -194,7 +218,7 @@ fn run(
             }
             NextBuild::Stop(pending) => {
                 for (_, job) in pending {
-                    deliver(job.key, job.version, ContextOutcome::Superseded);
+                    deliver(job.key, job.version, ContextOutcome::Superseded, None);
                 }
                 break;
             }
@@ -233,29 +257,54 @@ impl ContextCache {
         Ok(self.0.back_mut().expect("cached context"))
     }
 
-    fn build(&mut self, root: &str, job: &BuildJob) -> ContextOutcome {
+    fn build(
+        &mut self,
+        root: &str,
+        job: &BuildJob,
+        trace: bool,
+    ) -> (ContextOutcome, Option<BuildMetrics>) {
         if job.cancel.check().is_err() {
-            return ContextOutcome::Superseded;
+            return (ContextOutcome::Superseded, None);
         }
         let context = match self.get(root, &job.key) {
             Ok(context) => context,
-            Err(error) => return ContextOutcome::Failed(error.to_string()),
+            Err(error) => return (ContextOutcome::Failed(error.to_string()), None),
         };
         if let Some((version, view)) = &context.ready
             && *version == job.version
             && let Some(view) = view.upgrade()
         {
-            return ContextOutcome::Ready(view);
+            return (ContextOutcome::Ready(view), None);
         }
-        let result = match context.db.snapshot(job.source.clone(), &job.cancel) {
+        let start = trace.then(|| (Instant::now(), context.db.source_cache_stats()));
+        let outcome = context.prepare(job);
+        let metrics = start.map(|(start, before)| {
+            let elapsed = start.elapsed();
+            let after = context.db.source_cache_stats();
+            BuildMetrics {
+                elapsed,
+                cache: TraceSourceCache {
+                    hits: after.hits - before.hits,
+                    misses: after.misses - before.misses,
+                    evictions: after.evictions - before.evictions,
+                },
+            }
+        });
+        (outcome, metrics)
+    }
+}
+
+impl CachedContext {
+    fn prepare(&mut self, job: &BuildJob) -> ContextOutcome {
+        let result = match self.db.snapshot(job.source.clone(), &job.cancel) {
             Ok(project) => {
                 let view = Arc::new(project);
-                context.ready = Some((job.version, Arc::downgrade(&view)));
+                self.ready = Some((job.version, Arc::downgrade(&view)));
                 return ContextOutcome::Ready(view);
             }
-            Err(AnalysisError::ModuleIdentity(_)) => context
-                .db
-                .recover_diagnostics(job.source.clone(), &job.cancel),
+            Err(AnalysisError::ModuleIdentity(_)) => {
+                self.db.recover_diagnostics(job.source.clone(), &job.cancel)
+            }
             Err(error) => Err(error),
         };
         match result {

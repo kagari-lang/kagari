@@ -480,8 +480,9 @@ semantic justification for exports, trait lookup, traps and side effects; none i
 part of the six-rule release.
 
 The analyzer and syntax adapters are separate products. The [active LSP plan](lsp-implementation-plan.md)
-records `LSP01` transport, concurrent multi-root analysis, and the core editing and
-navigation handlers, with `LSP02` incremental sync and large-workspace work next.
+records the transport, concurrent multi-root analysis, incremental sync, exact
+source cache reuse, open-file lint, and core editing/navigation handlers from
+`LSP01`–`LSP02`. `LSP03` adds cross-file refactoring and workspace checks next.
 Current ownership belongs in [architecture](architecture.md#language-server-foundation);
 the [editor guide](../editors/README.md) owns launch and installation. Automatic
 editor server launch remains `LSP05`, and marketplace publication stays out of scope.

@@ -2414,9 +2414,10 @@ HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
 
 The binary defaults to stdio; TCP listen/connect are restricted to loopback.
 Stdout contains only LSP frames and trace goes to stderr or a designated file.
-It supports UTF-16 full-text synchronization, open-file push diagnostics, definition,
+It supports ordered UTF-16 incremental synchronization and complete replacements,
+open-file push diagnostics and lint, definition,
 type definition, document highlights, hover, signature help, completion and resolve,
-document symbols, folding and selection ranges, whole-file formatting, and live
+document symbols, folding and selection ranges, whole-file and range formatting, and live
 workspace-folder and configuration updates. The [editor guide](../editors/README.md#language-server-development)
 owns launch options; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 owns deferred features, editor integration, and pending CI.
@@ -2432,14 +2433,24 @@ not the shared physical file. A loose file under a root uses its exports; an
 `untitled:` or other rootless file uses only the bundled foundation.
 
 The semantic coordinator owns the mutable Sema databases and returns immutable views.
+Each physical source allocation reuses live projected bindings by logical module
+identity. Sema's exact-provenance document cache touches the active inputs before
+eviction. Signature replay can reuse a matching declaration and participation key
+when recovery errors stay inside balanced executable bodies.
 The main loop publishes ready views alongside the captured physical snapshot. An
 interactive request retains only the source and owning views it actually uses. A
 request awaiting those views occupies no worker and cannot adopt a newer text revision
 or silently switch an already bound root/context. Syntax-only requests use a separate
 interactive worker. The open-file diagnostic lane debounces independently, merges
-contributions by context, and rejects mismatched run, context or buffer versions.
+Sema and optional `kagari-lint` contributions by context, and rejects mismatched
+run, context or buffer versions. Lint checks only the selected open files and
+inherits policy from the ancestor declarations. `kagari.lintEnabled` defaults
+to true and can change during a session.
 Closing a buffer reveals any retained base without mutating older snapshots. Client
 versions can advance even when bytes, and hence source revisions, are unchanged.
+Each notification applies its edits in order to a temporary buffer before publishing
+one revision. UTF-16 edit columns past the line end clamp to the end, and an invalid
+line or surrogate boundary rejects the batch.
 
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document

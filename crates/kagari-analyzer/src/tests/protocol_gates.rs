@@ -7,9 +7,10 @@ use crate::{
 };
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
-    CancelParams, DidSaveTextDocumentParams, Location, NumberOrString, Position, Range,
-    TextDocumentIdentifier,
-    notification::{Cancel, DidSaveTextDocument},
+    CancelParams, DidChangeTextDocumentParams, DidSaveTextDocumentParams, Location, NumberOrString,
+    Position, Range, TextDocumentContentChangeEvent, TextDocumentIdentifier,
+    VersionedTextDocumentIdentifier,
+    notification::{Cancel, DidChangeTextDocument, DidSaveTextDocument},
     request::GotoDefinition,
 };
 use serde_json::Value;
@@ -64,7 +65,23 @@ fn superseded_definition_cannot_resolve_a_different_symbol_at_the_same_utf16_pos
     client.change(&file, 1, &before.text); // G1, now queued in the coordinator.
     old.wait();
     let request = client.request::<GotoDefinition>(definition_at(&file, position));
-    client.change(&file, 2, &after.text); // G2 inserts bar before foo.
+    client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier::new(file.clone(), 2),
+        content_changes: vec![
+            TextDocumentContentChangeEvent {
+                range: Some(Range::new(position, Position::new(5, 15))),
+                range_length: Some(3),
+                text: "bar".into(),
+            },
+            // Replace the next line, including the indentation. Excess UTF-16
+            // columns clamp without consuming the newline.
+            TextDocumentContentChangeEvent {
+                range: Some(Range::new(Position::new(6, 0), Position::new(6, 100))),
+                range_length: None,
+                text: "    foo();\n    missing_after;".into(),
+            },
+        ],
+    });
     assert_eq!(
         client.response(&request).unwrap_err().code,
         ErrorCode::ContentModified as i32

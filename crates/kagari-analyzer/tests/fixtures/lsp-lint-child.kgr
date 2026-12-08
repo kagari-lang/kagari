@@ -1,0 +1,8 @@
+fn quiet(ignored: i32) {}
+
+#[tool::warn("unused_parameter")]
+fn loud(visible: i32) {}
+
+fn error() {
+    unknown_name();
+}

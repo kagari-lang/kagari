@@ -1,5 +1,6 @@
 //! Bounded session storage for semantic products without source units or lowering IDs.
 
+use super::{SemanticCacheLimits, recency::Recency};
 use crate::{
     analysis::inputs::AnalysisInputs,
     db::{declarations::ModuleEntry, signatures::PureSignatures},
@@ -10,19 +11,14 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_hir::collections::HashMap;
 use kagari_source::{identity::FileId, package::PackageEnvironment};
 use kagari_syntax::parser::ParseLimits;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
 pub(crate) type Fingerprint = [u8; 32];
-
-const SIGNATURE_CAPACITY: usize = 4;
-const CONSTANT_OWNER_CAPACITY: usize = 128;
-const BODY_CAPACITY: usize = 512;
 
 #[cfg(test)]
 mod tests;
@@ -49,13 +45,14 @@ pub(super) fn workspace_key(
     hash.number(modules.len());
     for file in modules.values() {
         cancel.check()?;
-        // Recovery and duplicate declarations need their original lookup/order rules;
-        // an equal lowered structural hash alone does not prove equivalent recovery.
-        if !file.diagnostics.is_empty() || !file.parsed.physical_diagnostics().is_empty() {
+        // Header recovery and duplicate declarations retain their own lookup/order
+        // rules. Executable recovery may reuse signatures only against an equal
+        // header inventory and participation graph.
+        if file.has_header_errors {
             return Ok(None);
         }
         hash.module(file.source().module_identity());
-        hash.digest(&file.header.lowered.module.items_fingerprint());
+        hash.digest(&file.items_digest);
         hash.digest(
             &file
                 .header
@@ -168,13 +165,16 @@ impl SemanticHash {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct SemanticCache(Arc<Mutex<CacheEntries>>);
+pub(super) struct SemanticCache {
+    entries: Arc<Mutex<CacheEntries>>,
+    limits: SemanticCacheLimits,
+}
 
 #[derive(Debug, Default)]
 struct CacheEntries {
-    signatures: Fifo<PureSignatures, SIGNATURE_CAPACITY>,
-    constants: Fifo<PureConstants, CONSTANT_OWNER_CAPACITY>,
-    bodies: Fifo<CachedBody, BODY_CAPACITY>,
+    signatures: Recency<Fingerprint, Arc<PureSignatures>>,
+    constants: Recency<Fingerprint, Arc<PureConstants>>,
+    bodies: Recency<Fingerprint, Arc<CachedBody>>,
     #[cfg(test)]
     work: CacheHits,
 }
@@ -247,7 +247,13 @@ pub(crate) struct CachedBody {
 
 impl WorkspaceCache {
     pub(super) fn signatures(&self) -> Option<Arc<PureSignatures>> {
-        self.cache.0.lock().unwrap().signatures.get(&self.key)
+        self.cache
+            .entries
+            .lock()
+            .unwrap()
+            .signatures
+            .get(&self.key)
+            .cloned()
     }
 
     pub(super) fn publish_signatures(
@@ -257,6 +263,7 @@ impl WorkspaceCache {
     ) -> Result<(), Cancelled> {
         self.cache.publish(
             |cache| &mut cache.signatures,
+            self.cache.limits.signatures,
             self.key,
             Arc::new(value),
             cancel,
@@ -278,7 +285,13 @@ impl WorkspaceCache {
     }
 
     pub(super) fn constants(&self, key: &Fingerprint) -> Option<Arc<PureConstants>> {
-        self.cache.0.lock().unwrap().constants.get(key)
+        self.cache
+            .entries
+            .lock()
+            .unwrap()
+            .constants
+            .get(key)
+            .cloned()
     }
 
     pub(super) fn publish_constants(
@@ -287,12 +300,17 @@ impl WorkspaceCache {
         value: Arc<PureConstants>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        self.cache
-            .publish(|cache| &mut cache.constants, key, value, cancel)
+        self.cache.publish(
+            |cache| &mut cache.constants,
+            self.cache.limits.constant_owners,
+            key,
+            value,
+            cancel,
+        )
     }
 
     fn body(&self, key: &Fingerprint) -> Option<Arc<CachedBody>> {
-        self.cache.0.lock().unwrap().bodies.get(key)
+        self.cache.entries.lock().unwrap().bodies.get(key).cloned()
     }
 
     fn publish_body(
@@ -301,60 +319,54 @@ impl WorkspaceCache {
         value: CachedBody,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        self.cache
-            .publish(|cache| &mut cache.bodies, key, Arc::new(value), cancel)
+        self.cache.publish(
+            |cache| &mut cache.bodies,
+            self.cache.limits.bodies,
+            key,
+            Arc::new(value),
+            cancel,
+        )
     }
 }
 
 impl SemanticCache {
-    fn publish<T, const N: usize>(
+    pub(super) fn new(limits: SemanticCacheLimits) -> Self {
+        Self {
+            entries: Arc::default(),
+            limits,
+        }
+    }
+
+    pub(super) fn limits(&self) -> SemanticCacheLimits {
+        self.limits
+    }
+
+    fn publish<T>(
         &self,
-        tier: impl FnOnce(&mut CacheEntries) -> &mut Fifo<T, N>,
+        tier: impl FnOnce(&mut CacheEntries) -> &mut Recency<Fingerprint, Arc<T>>,
+        capacity: usize,
         key: Fingerprint,
         item: Arc<T>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        let evicted = {
-            let mut cache = self.0.lock().unwrap();
+        cancel.check()?;
+        if capacity == 0 {
+            return Ok(());
+        }
+        let removed = {
+            let mut cache = self.entries.lock().unwrap();
             cancel.check()?;
-            tier(&mut cache).insert(key, item)
+            let entries = tier(&mut cache);
+            let replaced = entries.insert(key, item);
+            if entries.len() > capacity {
+                entries.pop_oldest()
+            } else {
+                replaced
+            }
         };
         // A cache entry may own many typed facts; deallocate it outside the lock.
-        drop(evicted);
+        drop(removed);
         Ok(())
-    }
-}
-
-#[derive(Debug)]
-struct Fifo<T, const CAPACITY: usize> {
-    entries: HashMap<Fingerprint, Arc<T>>,
-    order: VecDeque<Fingerprint>,
-}
-
-impl<T, const CAPACITY: usize> Default for Fifo<T, CAPACITY> {
-    fn default() -> Self {
-        Self {
-            entries: HashMap::default(),
-            order: VecDeque::new(),
-        }
-    }
-}
-
-impl<T, const CAPACITY: usize> Fifo<T, CAPACITY> {
-    fn get(&self, key: &Fingerprint) -> Option<Arc<T>> {
-        self.entries.get(key).cloned()
-    }
-
-    fn insert(&mut self, key: Fingerprint, item: Arc<T>) -> Option<Arc<T>> {
-        if let Some(replaced) = self.entries.insert(key, item) {
-            return Some(replaced);
-        }
-        self.order.push_back(key);
-        if self.order.len() > CAPACITY {
-            let oldest = self.order.pop_front().expect("full semantic cache");
-            return self.entries.remove(&oldest);
-        }
-        None
     }
 }
 
@@ -370,25 +382,25 @@ pub(super) struct CacheHits {
 #[cfg(test)]
 impl SemanticCache {
     pub(super) fn hits(&self) -> CacheHits {
-        self.0.lock().unwrap().work
+        self.entries.lock().unwrap().work
     }
 }
 
 #[cfg(test)]
 impl WorkspaceCache {
     pub(super) fn count_signatures(&self, count: usize) {
-        self.cache.0.lock().unwrap().work.signatures += count;
+        self.cache.entries.lock().unwrap().work.signatures += count;
     }
 
     pub(super) fn count_type_surfaces(&self) {
-        self.cache.0.lock().unwrap().work.type_surfaces += 1;
+        self.cache.entries.lock().unwrap().work.type_surfaces += 1;
     }
 
     pub(super) fn count_const(&self) {
-        self.cache.0.lock().unwrap().work.constants += 1;
+        self.cache.entries.lock().unwrap().work.constants += 1;
     }
 
     fn count_body(&self) {
-        self.cache.0.lock().unwrap().work.bodies += 1;
+        self.cache.entries.lock().unwrap().work.bodies += 1;
     }
 }

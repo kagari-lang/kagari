@@ -456,6 +456,7 @@ impl MainLoop<'_> {
                 elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
                 cache: active.trace.cache,
                 status,
+                source_cache: None,
             }) {
                 eprintln!("kagari-analyzer: could not write trace: {error}");
             }

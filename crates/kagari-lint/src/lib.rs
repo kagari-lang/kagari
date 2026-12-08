@@ -12,12 +12,15 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, ModuleIdentityError},
 };
-use kagari_sema::{analysis::error::AnalysisError, db::ProjectView};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ModuleView, ProjectView},
+};
 use kagari_source::{
     identity::{FileId, FileSpan},
     presentation::DiagnosticRecord,
 };
-use std::{error::Error, fmt};
+use std::{collections::BTreeSet, error::Error, fmt};
 
 /// Failure to finish a lint pass. No partial findings are returned.
 #[derive(Debug)]
@@ -82,19 +85,69 @@ pub fn lint(
     let Some(root) = snapshot.source(root) else {
         return Ok(Vec::new());
     };
-    let package = root.module_identity().package();
+    lint_modules(
+        snapshot,
+        snapshot
+            .package_modules(root.module_identity().package())
+            .collect(),
+        policy,
+        cancel,
+    )
+}
+
+/// Lints only the requested physical source files, including their inline modules.
+/// Enclosing module declaration policies participate without checking ancestor bodies.
+pub fn lint_files(
+    snapshot: &ProjectView,
+    files: impl IntoIterator<Item = FileId>,
+    policy: &Policy,
+    cancel: &CancellationToken,
+) -> Result<Vec<DiagnosticRecord>, LintError> {
+    let origins = files.into_iter().collect::<BTreeSet<_>>();
+    let mut selected = Vec::new();
+    for module in snapshot.modules() {
+        cancel.check()?;
+        if origins.contains(&module.source().origin_id()) {
+            selected.push(module);
+        }
+    }
+    lint_modules(snapshot, selected, policy, cancel)
+}
+
+fn lint_modules(
+    snapshot: &ProjectView,
+    selected: Vec<ModuleView<'_>>,
+    policy: &Policy,
+    cancel: &CancellationToken,
+) -> Result<Vec<DiagnosticRecord>, LintError> {
     let mut findings = Vec::new();
     let mut scopes = Vec::new();
     let mut diagnostics = Vec::new();
-    snapshot.analyze_modules(
-        snapshot
-            .package_modules(package)
-            .map(|module| module.source().id()),
-        cancel,
-    )?;
-    for file in snapshot.package_modules(package) {
+    let modules = selected
+        .iter()
+        .map(ModuleView::identity)
+        .collect::<BTreeSet<_>>();
+    let mut ancestors = BTreeSet::new();
+    for module in &modules {
+        let mut parent = module.parent();
+        while let Some(identity) = parent {
+            cancel.check()?;
+            if modules.contains(&identity) || ancestors.contains(&identity) {
+                break;
+            }
+            parent = identity.parent();
+            ancestors.insert(identity);
+        }
+    }
+    for ancestor in ancestors {
+        if let Some(module) = snapshot.module_by_identity(&ancestor) {
+            scopes.extend(policy::scopes(&module, None, cancel)?);
+        }
+    }
+    snapshot.analyze_modules(selected.iter().map(|module| module.source().id()), cancel)?;
+    for file in selected {
         cancel.check()?;
-        scopes.extend(policy::scopes(&file, &mut diagnostics, cancel)?);
+        scopes.extend(policy::scopes(&file, Some(&mut diagnostics), cancel)?);
         rules::collect(&file, &mut findings, cancel)?;
     }
     diagnostics.extend(policy::apply(policy, &mut scopes, findings, cancel)?);

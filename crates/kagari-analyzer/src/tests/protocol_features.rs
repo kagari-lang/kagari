@@ -6,17 +6,17 @@ use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
     CancelParams, CompletionContext, CompletionParams, CompletionResponse, CompletionTriggerKind,
     DidChangeConfigurationParams, DocumentFormattingParams, DocumentHighlight,
-    DocumentHighlightKind, DocumentHighlightParams, DocumentSymbolParams, DocumentSymbolResponse,
-    Documentation, FoldingRange, FoldingRangeKind, FoldingRangeParams, FormattingOptions,
-    GotoDefinitionResponse, HoverContents, HoverParams, Location, MarkupContent, MarkupKind,
-    NumberOrString, Position, Range, SelectionRangeParams, SignatureHelpContext,
-    SignatureHelpParams, SignatureHelpTriggerKind, SymbolKind, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextEdit,
+    DocumentHighlightKind, DocumentHighlightParams, DocumentRangeFormattingParams,
+    DocumentSymbolParams, DocumentSymbolResponse, Documentation, FoldingRange, FoldingRangeKind,
+    FoldingRangeParams, FormattingOptions, GotoDefinitionResponse, HoverContents, HoverParams,
+    Location, MarkupContent, MarkupKind, NumberOrString, Position, Range, SelectionRangeParams,
+    SignatureHelpContext, SignatureHelpParams, SignatureHelpTriggerKind, SymbolKind,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit,
     notification::{Cancel, DidChangeConfiguration},
     request::{
         Completion, DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest,
         Formatting, GotoDefinition, GotoTypeDefinition, GotoTypeDefinitionParams, HoverRequest,
-        ResolveCompletionItem, SelectionRangeRequest, SignatureHelpRequest,
+        RangeFormatting, ResolveCompletionItem, SelectionRangeRequest, SignatureHelpRequest,
     },
 };
 use serde_json::json;
@@ -271,6 +271,43 @@ fn syntax_and_formatting_use_the_overlay_while_definition_waits_for_discovery() 
     client.change(&file, 4, &MarkedSource::new(INCOMPLETE).text);
     assert_eq!(
         client.roundtrip::<Formatting>(formatting).unwrap(),
+        Some(vec![])
+    );
+    client.shutdown();
+}
+
+#[test]
+fn range_formatting_expands_a_utf16_selection_to_its_statement() {
+    let workspace = Scratch::new();
+    let mut client = TestLspClient::start(&workspace.0, &[], Hooks::default());
+    let file = "untitled:format-range.kgr".parse().unwrap();
+    // Deliberately unformatted spacing on both the selected and neighboring statement.
+    let text = include_str!("../../tests/fixtures/lsp/range-format-unformatted.kgr");
+    client.open(&file, 1, text);
+    let request = DocumentRangeFormattingParams {
+        text_document: TextDocumentIdentifier::new(file.clone()),
+        range: line_range(1, 30, 34),
+        options: FormattingOptions {
+            tab_size: 4,
+            insert_spaces: true,
+            ..Default::default()
+        },
+        work_done_progress_params: Default::default(),
+    };
+    assert_eq!(
+        client
+            .roundtrip::<RangeFormatting>(request.clone())
+            .unwrap(),
+        Some(vec![TextEdit::new(
+            line_range(1, 14, 34),
+            "val greeting = \"你好😀\";".into(),
+        )])
+    );
+
+    let formatted = text.replace("greeting=", "greeting = ");
+    client.change(&file, 2, &formatted);
+    assert_eq!(
+        client.roundtrip::<RangeFormatting>(request).unwrap(),
         Some(vec![])
     );
     client.shutdown();

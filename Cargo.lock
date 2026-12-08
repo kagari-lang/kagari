@@ -607,6 +607,7 @@ dependencies = [
  "kagari-core-source",
  "kagari-format",
  "kagari-hir",
+ "kagari-lint",
  "kagari-package",
  "kagari-sema",
  "kagari-source",

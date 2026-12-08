@@ -405,9 +405,12 @@ pub(super) struct Scratch(pub(super) PathBuf);
 impl Scratch {
     pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let temp = env::temp_dir();
+        #[cfg(unix)]
+        let temp = temp.canonicalize().expect("physical temp directory");
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!("kagari-lsp-{}-{id}", process::id()));
+            let path = temp.join(format!("kagari-lsp-{}-{id}", process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(local_file_path(&file_uri(&path)).unwrap()),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

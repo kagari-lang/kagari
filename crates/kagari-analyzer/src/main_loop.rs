@@ -7,14 +7,14 @@ mod requests;
 mod sync;
 
 use crate::{
-    coordinator::{ContextOutcome, Coordinator},
+    coordinator::{BuildMetrics, ContextOutcome, Coordinator},
     diagnostics::DiagnosticUpdate,
     handlers::lifecycle::Lifecycle,
     scheduler::Pool,
     state::{
         ContextKey, ContextSlot, ContextVersion, ServerConfig, WorldSnapshot, text::TextState,
     },
-    transport::TraceSink,
+    transport::{TraceEvent, TraceSink, TraceSourceCache},
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 
@@ -42,9 +42,14 @@ enum Event {
         discovery: u64,
         result: Result<Box<DiscoveryReport>, String>,
     },
-    Context(ContextKey, ContextVersion, ContextOutcome),
+    Context(
+        ContextKey,
+        ContextVersion,
+        ContextOutcome,
+        Option<BuildMetrics>,
+    ),
     Reply(u64, Response),
-    Diagnostic(DiagnosticUpdate),
+    Diagnostics(Vec<DiagnosticUpdate>),
 }
 
 pub(crate) struct MainLoop<'a> {
@@ -116,10 +121,13 @@ impl<'a> MainLoop<'a> {
         .map_err(Error::other)?;
         let (emit, events) = unbounded();
         let completion = emit.clone();
-        let coordinator =
-            Coordinator::spawn(sources.root().to_owned(), move |key, version, outcome| {
-                let _ = completion.send(Event::Context(key, version, outcome));
-            })?;
+        let coordinator = Coordinator::spawn(
+            sources.root().to_owned(),
+            trace.is_enabled(),
+            move |key, version, outcome, metrics| {
+                let _ = completion.send(Event::Context(key, version, outcome, metrics));
+            },
+        )?;
         // Keep resource use practical on hosts reporting very large CPU counts.
         let workers = thread::available_parallelism()
             .map_or(2, |cores| cores.get().saturating_sub(1).clamp(2, 8));
@@ -211,7 +219,15 @@ impl<'a> MainLoop<'a> {
                 discovery,
                 result,
             } => self.commit_discovery(root, discovery, result),
-            Event::Context(key, version, outcome) => {
+            Event::Context(key, version, outcome, metrics) => {
+                if let Some(metrics) = metrics {
+                    self.record_phase(
+                        "semanticPreparation",
+                        metrics.elapsed,
+                        outcome.trace_status(),
+                        Some(metrics.cache),
+                    );
+                }
                 if let Some(context) = self.contexts.get_mut(&key)
                     && context.version == version
                 {
@@ -220,7 +236,26 @@ impl<'a> MainLoop<'a> {
                 }
             }
             Event::Reply(serial, response) => self.complete_worker(serial, response),
-            Event::Diagnostic(update) => self.publish_update(update),
+            Event::Diagnostics(updates) => self.publish_updates(updates),
+        }
+    }
+
+    fn record_phase(
+        &self,
+        method: &str,
+        elapsed: Duration,
+        status: &str,
+        source_cache: Option<TraceSourceCache>,
+    ) {
+        if let Err(error) = self.trace.record(TraceEvent {
+            method,
+            generation: Some(self.world.generation),
+            elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+            cache: None,
+            status,
+            source_cache,
+        }) {
+            eprintln!("kagari-analyzer: could not write trace: {error}");
         }
     }
 }

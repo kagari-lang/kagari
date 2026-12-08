@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -45,6 +45,7 @@ pub(super) struct DiscoveryReport {
     delta: DiscoveredGraphDelta,
     watch: Option<WatchTarget>,
     overlays: BTreeMap<String, Arc<SourceFile>>,
+    elapsed: Option<Duration>,
 }
 
 pub(super) enum DiscoveryState {
@@ -181,6 +182,7 @@ impl MainLoop<'_> {
         let probe_watch = root.watch.is_some();
         let overlays = self.text.overlays();
         let emit = self.emit.clone();
+        let trace_enabled = self.trace.is_enabled();
         #[cfg(test)]
         let hook = self.hooks.discover.clone();
         #[cfg(test)]
@@ -194,7 +196,9 @@ impl MainLoop<'_> {
                 if let Some(hook) = hook {
                     hook(&path, discovery)?;
                 }
+                let started = trace_enabled.then(Instant::now);
                 let delta = discover_project(&path, &overlays, previous.as_deref(), scan, &cancel)?;
+                let elapsed = started.map(|started| started.elapsed());
                 let target = if probe_watch {
                     delta
                         .declaration_directory()
@@ -206,6 +210,7 @@ impl MainLoop<'_> {
                     delta,
                     watch: target,
                     overlays,
+                    elapsed,
                 }))
             };
             let result = discover();
@@ -241,6 +246,9 @@ impl MainLoop<'_> {
         }
         let mut changes = Vec::new();
         if let Ok(report) = &result {
+            if let Some(elapsed) = report.elapsed {
+                self.record_phase("workspaceDiscovery", elapsed, "ok", None);
+            }
             let physical = self.text.snapshot();
             for (path, observed) in report.delta.observed_bases() {
                 let live_overlay = self
@@ -271,6 +279,7 @@ impl MainLoop<'_> {
                 }
             }
         }
+        let started = self.trace.is_enabled().then(Instant::now);
         let root = self.roots.entries.get_mut(&id).expect("registered root");
         match result.and_then(|result| {
             let DiscoveryReport { delta, watch, .. } = *result;
@@ -298,6 +307,14 @@ impl MainLoop<'_> {
                 );
                 root.state = DiscoveryState::Failed(discovery, error);
             }
+        }
+        if let Some(started) = started {
+            let status = if matches!(root.state, DiscoveryState::Committed(_)) {
+                "ok"
+            } else {
+                "error"
+            };
+            self.record_phase("discoveryCommit", started.elapsed(), status, None);
         }
         self.next_generation();
         self.synchronize_contexts();

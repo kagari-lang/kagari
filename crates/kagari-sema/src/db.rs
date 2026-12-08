@@ -2,8 +2,10 @@
 
 mod body;
 pub(crate) mod declarations;
+mod error_boundaries;
 mod full;
 mod input_fingerprint;
+mod recency;
 pub(crate) mod recovery;
 pub(crate) mod semantic_cache;
 pub(crate) mod signatures;
@@ -34,6 +36,32 @@ use source_cache::SourceCache;
 use std::sync::{Arc, OnceLock};
 
 const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
+
+/// Counts exact-provenance document-cache activity since the session began.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceCacheStats {
+    pub hits: usize,
+    pub misses: usize,
+    pub evictions: usize,
+}
+
+/// Least-recently-used cache budgets for source-independent semantic products.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticCacheLimits {
+    pub signatures: usize,
+    pub constant_owners: usize,
+    pub bodies: usize,
+}
+
+impl Default for SemanticCacheLimits {
+    fn default() -> Self {
+        Self {
+            signatures: 16,
+            constant_owners: 512,
+            bodies: 4096,
+        }
+    }
+}
 
 /// Owns source identities, analysis settings and bounded reusable query products.
 /// Source-bound semantic views are always built for the supplied snapshot.
@@ -96,6 +124,19 @@ impl SemanticDb {
         if self.parse_limits != limits {
             self.environment_fingerprint.take();
             self.parse_limits = limits;
+        }
+    }
+
+    /// Returns cumulative parse and lowering cache activity for supplied documents.
+    pub fn source_cache_stats(&self) -> SourceCacheStats {
+        self.source_cache.stats
+    }
+
+    /// Sets the cache budgets for future snapshots; zero disables a tier.
+    /// Changing the budgets starts a new semantic cache. Existing views keep theirs.
+    pub fn set_semantic_cache_limits(&mut self, limits: SemanticCacheLimits) {
+        if self.semantic_cache.limits() != limits {
+            self.semantic_cache = SemanticCache::new(limits);
         }
     }
 

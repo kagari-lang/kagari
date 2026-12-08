@@ -95,7 +95,7 @@ fn invalid_notifications_do_not_partially_commit_text_or_versions() {
         );
     }
     let mut ranged = full("ranged");
-    ranged.range = Some(Range::new(Position::new(0, 0), Position::new(0, 1)));
+    ranged.range = Some(Range::new(Position::new(0, 0), Position::new(1, 0)));
     let mut length_only = full("length only");
     length_only.range_length = Some(1);
     for invalid in [ranged, length_only] {
@@ -215,7 +215,9 @@ fn protocol_versions_advance_independently_of_source_revisions() {
     let uri = "memory://scratch/main.kgr?view=1#body";
     docs.open(open(uri, -1, "same")).unwrap();
     let before = docs.sources.snapshot().revision();
-    docs.change(change(uri, 7, vec![full("same")])).unwrap();
+    let mut same = full("same");
+    same.range = Some(Range::new(Position::new(0, 0), Position::new(0, 4)));
+    docs.change(change(uri, 7, vec![same])).unwrap();
     assert_eq!(docs.sources.snapshot().revision(), before);
     assert!(docs.change(change(uri, 7, vec![full("stale")])).is_err());
     docs.change(change(uri, 8, vec![])).unwrap();

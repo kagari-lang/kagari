@@ -258,6 +258,7 @@ impl SourceSnapshot {
     /// Omitted documents do not participate. The projected snapshot keeps the physical
     /// revision; selected files keep their text, FileId and file revision. Module ownership
     /// must be unique within the view, but packages in the environment need not have documents.
+    /// A repeated binding reuses the projected allocation while a consumer retains it.
     pub fn project_modules(
         &self,
         mut select: impl FnMut(&SourceFile) -> Option<ModuleIdentity>,
@@ -275,11 +276,7 @@ impl SourceSnapshot {
             if !modules.insert(module.clone()) {
                 return Err(SourceDatabaseError::ModuleAlreadyBound { module });
             }
-            let bound = if file.module_identity() == &module {
-                file.clone()
-            } else {
-                Arc::new(file.with_module(module))
-            };
+            let bound = file.project(module);
             files.insert(bound.id(), bound);
         }
         cancel

@@ -3,11 +3,13 @@
 use crate::protocol::source_name;
 use kagari_source::{
     identity::{FileId, Revision},
-    source::SourceFile,
+    line_index::Position,
+    source::{SourceFile, Utf16Edit},
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams, Uri,
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    Position as LspPosition, TextDocumentContentChangeEvent, Uri,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -97,11 +99,8 @@ impl TextState {
 
     pub(crate) fn change(&mut self, params: DidChangeTextDocumentParams) -> Result<String, String> {
         let name = source_name(&params.text_document.uri)?;
-        let document = self
-            .sources
-            .file_id(&name)
-            .and_then(|id| self.open.get_mut(&id))
-            .ok_or("document is not open")?;
+        let id = self.sources.file_id(&name).ok_or("document is not open")?;
+        let document = self.open.get_mut(&id).ok_or("document is not open")?;
         if params.text_document.version <= document.version {
             return Err(format!(
                 "document version {} is not newer than {}",
@@ -111,14 +110,20 @@ impl TextState {
         if params
             .content_changes
             .iter()
-            .any(|change| change.range.is_some() || change.range_length.is_some())
+            .any(|change| change.range.is_none() && change.range_length.is_some())
         {
-            return Err("full synchronization does not accept ranged changes".into());
+            return Err("a text edit specifying rangeLength requires a range".into());
         }
-        // Validate the whole notification before installing its last full replacement.
-        if let Some(change) = params.content_changes.into_iter().last() {
+        if !params.content_changes.is_empty() {
+            let text = self
+                .sources
+                .snapshot()
+                .file(id)
+                .expect("an open document has an overlay")
+                .apply_utf16_edits(params.content_changes.into_iter().map(utf16_edit))
+                .map_err(|error| error.to_string())?;
             self.sources
-                .set(&name, change.text, SourceLayer::Overlay)
+                .set(&name, text, SourceLayer::Overlay)
                 .map_err(|error| error.to_string())?;
         }
         document.version = params.text_document.version;
@@ -140,5 +145,19 @@ impl TextState {
             .map_err(|error| error.to_string())?;
         let document = self.open.remove(&id).expect("open document");
         Ok((name, id, document.uri))
+    }
+}
+
+fn utf16_edit(change: TextDocumentContentChangeEvent) -> Utf16Edit {
+    let position = |pos: LspPosition| Position {
+        line: pos.line as usize,
+        character: pos.character as usize,
+    };
+    match change.range {
+        Some(range) => Utf16Edit::Range {
+            range: position(range.start)..position(range.end),
+            text: change.text,
+        },
+        None => Utf16Edit::Full(change.text),
     }
 }

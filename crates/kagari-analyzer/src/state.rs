@@ -87,6 +87,7 @@ impl Drop for ContextSlot {
 #[derive(Clone, Copy)]
 pub(crate) struct ServerConfig {
     pub(crate) debounce: Duration,
+    pub(crate) lint_enabled: bool,
     // Whole-workspace checking consumes this limit in LSP03; it does not size Lane 1.
     max_check_threads: NonZeroUsize,
 }
@@ -95,6 +96,7 @@ pub(crate) struct ServerConfig {
 #[serde(default, rename_all = "camelCase")]
 struct ConfigUpdate {
     debounce_ms: Option<u64>,
+    lint_enabled: Option<bool>,
     max_check_threads: Option<NonZeroUsize>,
 }
 
@@ -102,6 +104,7 @@ impl ServerConfig {
     pub(crate) fn new(debounce_ms: u64, max_check_threads: usize) -> Self {
         Self {
             debounce: Duration::from_millis(debounce_ms),
+            lint_enabled: true,
             max_check_threads: NonZeroUsize::new(max_check_threads)
                 .expect("validated thread count"),
         }
@@ -114,6 +117,7 @@ impl ServerConfig {
             .debounce_ms
             .map_or(self.debounce, Duration::from_millis);
         self.max_check_threads = update.max_check_threads.unwrap_or(self.max_check_threads);
+        self.lint_enabled = update.lint_enabled.unwrap_or(self.lint_enabled);
         Ok(())
     }
 }

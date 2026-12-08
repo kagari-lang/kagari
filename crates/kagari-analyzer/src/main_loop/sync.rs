@@ -17,7 +17,10 @@ use lsp_types::{
     },
 };
 use serde_json::Value;
-use std::{process::ExitCode, time::Duration};
+use std::{
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
 impl MainLoop<'_> {
     pub(super) fn handle_notification(&mut self, notification: Notification) -> Option<ExitCode> {
@@ -61,8 +64,14 @@ impl MainLoop<'_> {
                 self.refresh_document(&name, Duration::ZERO);
             }
             DidChangeTextDocument::METHOD => {
+                let started = self.trace.is_enabled().then(Instant::now);
                 let before = self.text.snapshot().revision();
-                let name = self.text.change(decode(params)?)?;
+                let changed = decode(params).and_then(|params| self.text.change(params));
+                if let Some(started) = started {
+                    let status = if changed.is_ok() { "ok" } else { "error" };
+                    self.record_phase("textIngestion", started.elapsed(), status, None);
+                }
+                let name = changed?;
                 if before != self.text.snapshot().revision() {
                     self.refresh_document(&name, self.config.debounce);
                 } else {
@@ -85,6 +94,9 @@ impl MainLoop<'_> {
                 let params: DidChangeConfigurationParams = decode(params)?;
                 self.config.update(params.settings)?;
                 self.publication.restart(self.config.debounce);
+                if !self.config.lint_enabled {
+                    self.clear_lint();
+                }
             }
             DidChangeWatchedFiles::METHOD => {
                 let params: DidChangeWatchedFilesParams = decode(params)?;

@@ -1,5 +1,9 @@
 //! Session-owned Tier 1 products. Project views retain their own Arcs.
 
+use super::{
+    SourceCacheStats, error_boundaries::PhysicalParse, recency::Recency,
+    semantic_cache::Fingerprint,
+};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     collections::HashMap,
@@ -8,15 +12,15 @@ use kagari_hir::{
 use kagari_source::{identity::FileId, source::SourceFile};
 use kagari_syntax::{
     ast::module::{ModuleLocation, ModuleSyntax},
-    parser::{Parse, ParseLimits, ParseOptions, parse},
+    parser::{ParseLimits, ParseOptions, parse},
 };
 use std::{
-    collections::VecDeque,
     hash::{Hash, Hasher},
     sync::Arc,
 };
 
-pub(super) const DOCUMENT_CAPACITY: usize = 128;
+pub(super) const MIN_DOCUMENT_CAPACITY: usize = 4096;
+const SNAPSHOT_HEADROOM: usize = 256;
 const LOWERINGS_PER_DOCUMENT: usize = 32;
 
 /// The retained allocation proves equality of the complete supplied view, including
@@ -53,15 +57,23 @@ impl Hash for DocumentKey {
     }
 }
 
-/// FIFO by supplied view. Each parse retains at most a fixed number of logical
-/// lowerings; larger documents still prepare every module, without caching the excess.
+/// LRU by supplied view. Preparation touches the complete active snapshot before
+/// eviction, so a miss cannot evict an active document that it has yet to visit.
 #[derive(Debug, Default, Clone)]
 pub(super) struct SourceCache {
-    documents: HashMap<DocumentKey, CachedDocument>,
-    order: VecDeque<DocumentKey>,
+    documents: Recency<DocumentKey, CachedDocument>,
+    pub(super) stats: SourceCacheStats,
 }
 
 impl SourceCache {
+    pub(super) fn finish_prepare(&mut self, snapshot_files: usize) {
+        let capacity = MIN_DOCUMENT_CAPACITY.max(snapshot_files.saturating_add(SNAPSHOT_HEADROOM));
+        while self.documents.len() > capacity {
+            self.documents.pop_oldest().expect("overfull source cache");
+            self.stats.evictions += 1;
+        }
+    }
+
     pub(super) fn document(
         &mut self,
         source: &Arc<SourceFile>,
@@ -73,10 +85,16 @@ impl SourceCache {
             source: source.clone(),
             limits,
         };
-        if !self.documents.contains_key(&key) {
-            let physical = Arc::new(parse(source, ParseOptions { limits }, cancel)?);
+        if self.documents.contains(&key) {
+            self.stats.hits += 1;
+        } else {
+            self.stats.misses += 1;
+            let physical = Arc::new(PhysicalParse::new(parse(
+                source,
+                ParseOptions { limits },
+                cancel,
+            )?));
             cancel.check()?;
-            self.order.push_back(key.clone());
             self.documents.insert(
                 key.clone(),
                 CachedDocument {
@@ -84,10 +102,6 @@ impl SourceCache {
                     lowered: HashMap::default(),
                 },
             );
-            if self.order.len() > DOCUMENT_CAPACITY {
-                let oldest = self.order.pop_front().expect("full source cache");
-                self.documents.remove(&oldest);
-            }
         }
         cancel.check()?;
         Ok(self.documents.get_mut(&key).expect("cached source"))
@@ -96,8 +110,14 @@ impl SourceCache {
 
 #[derive(Debug, Clone)]
 pub(super) struct CachedDocument {
-    pub(super) physical: Arc<Parse>,
-    lowered: HashMap<FileId, (ModuleLocation, Arc<LoweredModule>)>,
+    pub(super) physical: Arc<PhysicalParse>,
+    lowered: HashMap<FileId, (ModuleLocation, CachedLowering)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedLowering {
+    pub(super) lowered: Arc<LoweredModule>,
+    pub(super) items_digest: Fingerprint,
 }
 
 impl CachedDocument {
@@ -110,7 +130,7 @@ impl CachedDocument {
         syntax: &ModuleSyntax,
         location: &ModuleLocation,
         cancel: &CancellationToken,
-    ) -> Result<Arc<LoweredModule>, Cancelled> {
+    ) -> Result<CachedLowering, Cancelled> {
         let file = source.id();
         if let Some((cached_location, lowered)) = self.lowered.get(&file)
             && cached_location == location
@@ -121,6 +141,13 @@ impl CachedDocument {
         let lowered = Arc::new(lower_module_controlled(source, syntax, cancel));
         // Controlled lowering may return partial HIR on cancellation.
         cancel.check()?;
+        let lowered = CachedLowering {
+            items_digest: lowered.module.items_fingerprint(),
+            lowered,
+        };
+        cancel.check()?;
+        // Larger documents still lower every logical module. Only the first
+        // modules fit the per-document budget.
         if self.lowered.len() < LOWERINGS_PER_DOCUMENT {
             self.lowered
                 .insert(file, (location.clone(), lowered.clone()));
@@ -128,3 +155,6 @@ impl CachedDocument {
         Ok(lowered)
     }
 }
+
+#[cfg(test)]
+mod tests;

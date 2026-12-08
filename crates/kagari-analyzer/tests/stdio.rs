@@ -146,7 +146,7 @@ impl Server {
             result["capabilities"],
             json!({
                 "positionEncoding": "utf-16",
-                "textDocumentSync": {"openClose": true, "change": 1, "save": true},
+                "textDocumentSync": {"openClose": true, "change": 2, "save": true},
                 "definitionProvider": true,
                 "typeDefinitionProvider": true,
                 "documentHighlightProvider": true,
@@ -157,6 +157,7 @@ impl Server {
                 "foldingRangeProvider": true,
                 "selectionRangeProvider": true,
                 "documentFormattingProvider": true,
+                "documentRangeFormattingProvider": true,
                 "workspace": {"workspaceFolders": {"supported": true, "changeNotifications": true}}
             }),
             "advertise exactly the implemented protocol features"
@@ -587,7 +588,26 @@ fn tcp_listen_announces_port_and_serves_hover_before_orderly_exit() {
     let reply = response_after_diagnostics(|| read_frame(&mut client).unwrap(), uri, 1);
     assert_eq!(assert_result(reply, 3), Value::Null);
     assert_eq!(read_frame(&mut client).expect("TCP EOF after reply"), None);
-    let traces: Vec<_> = stderr.lines().skip(1).collect();
+    let traces: Vec<_> = stderr
+        .lines()
+        .skip(1)
+        .filter(|line| {
+            let record: Value = from_str(line).expect("one JSON object per trace line");
+            match record["method"].as_str() {
+                Some("semanticPreparation") => {
+                    assert_eq!(record["status"], "ok");
+                    assert_eq!(record["source_cache"]["hits"], 0);
+                    assert!(record["source_cache"]["misses"].as_u64().unwrap() > 0);
+                    false
+                }
+                Some("projectionAssembly") => {
+                    assert_trace_line(line, "projectionAssembly", "ok", Some(2), false);
+                    false
+                }
+                _ => true,
+            }
+        })
+        .collect();
     assert_eq!(traces.len(), 3, "unexpected stderr: {stderr}");
     assert_trace_line(traces[0], "initialize", "ok", None, false);
     assert_trace_line(traces[1], "textDocument/hover", "ok", Some(2), true);

@@ -6,7 +6,11 @@ use kagari_base::{
     identity::{ModuleIdentity, ModuleIdentityError},
     span::Span,
 };
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 use thiserror::Error;
 
 #[derive(Debug, Clone)]
@@ -20,6 +24,24 @@ struct CopiedSource {
 struct SourceContent {
     text: String,
     lines: LineIndex,
+}
+
+/// One edit to a buffer, in the coordinates after any preceding edits.
+pub enum Utf16Edit {
+    Full(String),
+    Range {
+        range: Range<Position>,
+        text: String,
+    },
+}
+
+/// A batch contains an invalid UTF-16 text edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum Utf16EditError {
+    #[error("text edit range is reversed")]
+    ReversedRange,
+    #[error("invalid UTF-16 text edit position at line {line}, character {character}")]
+    InvalidPosition { line: usize, character: usize },
 }
 
 /// The logical part of the physical text represented by a [`SourceFile`].
@@ -49,7 +71,7 @@ pub enum SourceCopyError {
     NotDirectlyAuthored,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SourceFile {
     id: FileId,
     extent: SourceExtent,
@@ -58,6 +80,22 @@ pub struct SourceFile {
     name: String,
     content: Arc<SourceContent>,
     copies: Vec<CopiedSource>,
+    projections: OnceLock<Mutex<BTreeMap<ModuleIdentity, Weak<SourceFile>>>>,
+}
+
+impl Clone for SourceFile {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            extent: self.extent,
+            revision: self.revision,
+            module: self.module.clone(),
+            name: self.name.clone(),
+            content: self.content.clone(),
+            copies: self.copies.clone(),
+            projections: OnceLock::new(),
+        }
+    }
 }
 
 impl SourceFile {
@@ -112,6 +150,7 @@ impl SourceFile {
                 text,
             }),
             copies: vec![],
+            projections: OnceLock::new(),
         }
     }
 
@@ -168,6 +207,7 @@ impl SourceFile {
             name: parent.name.clone(),
             content: parent.content.clone(),
             copies: parent.copies.clone(),
+            projections: OnceLock::new(),
         })
     }
 
@@ -234,6 +274,7 @@ impl SourceFile {
             original,
             source,
         });
+        self.projections.take();
         Ok(())
     }
 
@@ -272,14 +313,73 @@ impl SourceFile {
             .offset(&self.content.text, position, encoding)
     }
 
-    /// Bind the same bytes, physical spans and revision in another analysis context.
-    pub(crate) fn with_module(&self, module: ModuleIdentity) -> Self {
-        Self {
-            module,
-            ..self.clone()
+    /// Apply an ordered batch to the physical text and return the resulting buffer.
+    /// Positions beyond a line's end clamp to that end. Nonexistent lines, reversed
+    /// ranges and positions inside a surrogate pair reject the batch. The file's
+    /// stored text and identity remain unchanged.
+    pub fn apply_utf16_edits(
+        &self,
+        edits: impl IntoIterator<Item = Utf16Edit>,
+    ) -> Result<String, Utf16EditError> {
+        let mut staged: Option<String> = None;
+        for edit in edits {
+            match edit {
+                Utf16Edit::Full(text) => staged = Some(text),
+                Utf16Edit::Range { range, text } => {
+                    let bytes = match staged.as_deref() {
+                        Some(current) => utf16_edit_range(&LineIndex::new(current), current, range),
+                        None => utf16_edit_range(&self.content.lines, self.text(), range),
+                    }?;
+                    staged
+                        .get_or_insert_with(|| self.text().to_owned())
+                        .replace_range(bytes, &text);
+                }
+            }
         }
+        Ok(staged.unwrap_or_else(|| self.text().to_owned()))
+    }
+
+    /// Reuse a live binding from this exact allocation. The physical source never
+    /// keeps an obsolete context alive, and a copied or edited source starts fresh.
+    pub(crate) fn project(self: &Arc<Self>, module: ModuleIdentity) -> Arc<Self> {
+        if self.module == module {
+            return self.clone();
+        }
+        let mut projections = self.projections.get_or_init(Mutex::default).lock().unwrap();
+        if let Some(projected) = projections.get(&module).and_then(Weak::upgrade) {
+            return projected;
+        }
+        projections.retain(|_, projected| projected.strong_count() != 0);
+        let projected = Arc::new(Self {
+            module: module.clone(),
+            ..self.as_ref().clone()
+        });
+        projections.insert(module, Arc::downgrade(&projected));
+        projected
     }
 }
+
+fn utf16_edit_range(
+    lines: &LineIndex,
+    text: &str,
+    range: Range<Position>,
+) -> Result<Range<usize>, Utf16EditError> {
+    if range.start > range.end {
+        return Err(Utf16EditError::ReversedRange);
+    }
+    let offset = |position: Position| {
+        lines
+            .offset_utf16_clamped(text, position)
+            .ok_or(Utf16EditError::InvalidPosition {
+                line: position.line,
+                character: position.character,
+            })
+    };
+    Ok(offset(range.start)?..offset(range.end)?)
+}
+
+#[cfg(test)]
+mod edits_tests;
 
 #[cfg(test)]
 mod tests {

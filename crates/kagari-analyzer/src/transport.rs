@@ -164,6 +164,15 @@ pub(crate) struct TraceEvent<'a> {
     pub(crate) elapsed_ms: f64,
     pub(crate) cache: Option<&'a str>,
     pub(crate) status: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_cache: Option<TraceSourceCache>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TraceSourceCache {
+    pub(crate) hits: usize,
+    pub(crate) misses: usize,
+    pub(crate) evictions: usize,
 }
 
 impl TraceSink {
