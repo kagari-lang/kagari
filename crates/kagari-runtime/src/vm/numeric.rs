@@ -1,24 +1,21 @@
 //! Execution of linked Compact scalar escapes.
 
 use super::{CallFrame, Execution, Fault};
-use kagari_bytecode::word::{Opcode, numeric::NumericEvaluation, read::InstructionWords};
+use kagari_bytecode::word::{Opcode, numeric::NumericEvaluation};
 use kagari_types::{
     arithmetic::{ArithmeticError, IntegerBinaryOp, i32_binary},
     scalar::error::ScalarError,
 };
 
 impl Execution<'_> {
-    pub(super) fn numeric(
-        &mut self,
-        frame: CallFrame,
-        instruction: InstructionWords,
-        evaluation: NumericEvaluation,
-    ) -> Result<(), Fault> {
-        let lanes = instruction.lanes;
+    pub(super) fn numeric(&mut self, frame: CallFrame) -> Result<(), Fault> {
+        let body = self.body(frame);
+        let instruction = body.instruction(frame.word_pc());
+        let evaluation = body.numeric_site(instruction.extension().bits());
         let slot = |index| frame.scalar_base as usize + index as usize;
-        let lhs = self.scratch.scalars[slot(lanes.b())];
+        let lhs = self.scratch.scalars[slot(instruction.b())];
         let rhs = if instruction.opcode == Opcode::NumericBinary {
-            self.scratch.scalars[slot(lanes.c())]
+            self.scratch.scalars[slot(instruction.c())]
         } else {
             0
         };
@@ -31,7 +28,7 @@ impl Execution<'_> {
             NumericEvaluation::U8ShrU32 => shr_u8(lhs, rhs),
         }
         .map_err(scalar_fault)?;
-        self.scratch.scalars[slot(lanes.a())] = value;
+        self.scratch.scalars[slot(instruction.a())] = value;
         Ok(())
     }
 }
@@ -51,6 +48,39 @@ pub(super) fn i32_remainder(lhs: i32, rhs: i32) -> Result<u64, ScalarError> {
     i32_binary(IntegerBinaryOp::Rem, lhs, rhs)
         .map(|value| value as u64)
         .map_err(ScalarError::from)
+}
+
+/// The multiplier of a link-time reduction of an `i32` remainder by `divisor`.
+///
+/// Returns `None` for `-1`, `0` and `1`: `-1` overflows for `i32::MIN` and `0`
+/// traps, so those keep the checked remainder as their only work.
+pub(crate) fn remainder_multiplier(divisor: i32) -> Option<u32> {
+    let magnitude = u64::from(divisor.unsigned_abs());
+    (magnitude > 1).then(|| {
+        // Granlund-Montgomery: with s = 32 + ceil(log2 magnitude),
+        // floor(n * (2^32 + multiplier) / 2^s) equals floor(n / magnitude) for
+        // every n below 2^32. The stored multiplier is the excess over 2^32.
+        let length = 64 - (magnitude - 1).leading_zeros();
+        ((1u64 << (32 + length)) / magnitude + 1 - (1 << 32)) as u32
+    })
+}
+
+/// The truncated `lhs % divisor` through a multiplier from [`remainder_multiplier`].
+///
+/// The quotient is exact for every `i32` dividend, and a reducible divisor
+/// cannot trap, so the result equals the checked remainder.
+#[inline]
+pub(super) fn reduced_remainder(lhs: i32, divisor: i32, multiplier: u32) -> i32 {
+    let dividend = u64::from(lhs.unsigned_abs());
+    let magnitude = divisor.unsigned_abs();
+    let quotient = ((dividend * u64::from(multiplier)) >> 32) + dividend;
+    let quotient = quotient >> (32 - (magnitude - 1).leading_zeros());
+    let signed = if (lhs < 0) == (divisor < 0) {
+        i64::from(quotient as u32)
+    } else {
+        -i64::from(quotient as u32)
+    };
+    (i64::from(lhs) - signed * i64::from(divisor)) as i32
 }
 
 pub(super) fn scalar_fault(error: ScalarError) -> Fault {

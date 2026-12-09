@@ -5,8 +5,15 @@ encoded as a `CompactOp(u32)` word, with extension words where the instruction
 requires more space. The independent verifier reconstructs slot types, branch
 landings, outgoing call windows, and required origins from that encoding.
 
-The VM uses a frame-local scalar cursor and outlines managed allocation, calls and
-parking. Exact typed-local operations can share scalar slots when checked source
+Linking resolves each verified word once into a fixed-width instruction record,
+and a word PC indexes those records directly, so every location, origin, watch
+and park keeps its word-PC identity. A `RemI32Imm` site with a reducible divisor
+carries a multiplier computed at link; `-1`, `0` and `1` keep the checked
+remainder for their exact traps.
+
+The VM uses a frame-local scalar cursor and outlines managed allocation and
+parking. Each opcode reads only the lanes it uses from its record. Exact
+typed-local operations can share scalar slots when checked source
 semantics permit the same load/store lifetime. The emitter preserves snapshots and
 commits when an expression can observe a previous value. Counted-loop rotation
 preserves the poll and the exact checked increment and branch positions. The

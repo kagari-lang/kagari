@@ -541,9 +541,11 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         assert_eq!(scratch.refs, saved_refs);
         assert_eq!(scratch.scalars, saved_scalars);
     };
+    let caller_body = image.image.function(entry).unwrap();
     let call = |execution: &mut Execution<'_>| {
         execution.call(
             frame,
+            caller_body,
             FunctionRef::new(1),
             [3, 2],
             ResultSlot::Ref(1),

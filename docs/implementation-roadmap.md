@@ -1266,6 +1266,14 @@ the sole IP08-IP12 ledger rather than maintaining another decision list here. Ke
 transfers and exact installed primitives; do not add workload recognition, a second
 semantic path or unchecked boundaries.
 
+On 2026-12-09 the [remediation checklist](interpreter-remediation-checklist.md)
+added IP13 to the same plan for the Compact interpreter's dispatch and call
+protocol. Its first checkpoint implements IE01, IE12, IE04 and IE03 and measured
+`calls` 0.43 and `fibonacci` 0.46 of `be1b772cb`
+([measurement](performance-baseline.md#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09));
+the checklist's decisions D2-D5 are open. It is independent of IP12's lifecycle
+gate and does not change Lua parity, which `fibonacci` still misses.
+
 
 Independent-session segmentation and abandoned-owner discovery remain deferred
 outside IP08-IP12. The [earlier attribution](performance-baseline.md#conditional-decisions-and-remaining-attribution)

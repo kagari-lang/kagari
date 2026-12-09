@@ -75,20 +75,20 @@ fn join_phase(image: &ProgramImage, render: FunctionRef) -> (Opcode, usize, usiz
         .find(|op| matches!(op.opcode, Opcode::StrConcatN | Opcode::MakeArrayRef))
         .expect("render has a join phase");
     let (dst, array) = if op.opcode == Opcode::StrConcatN {
-        (op.lanes.a(), op.lanes.c())
+        (op.a(), op.c())
     } else {
         let join = body
             .packed_instructions()
             .find(|op| op.opcode == Opcode::StringPartsJoin)
             .unwrap();
-        assert_eq!(op.lanes.a(), join.lanes.b());
-        (join.lanes.a(), op.lanes.a())
+        assert_eq!(op.a(), join.b());
+        (join.a(), op.a())
     };
     (
         op.opcode,
         dst as usize,
         array as usize,
-        op.lanes.b() as usize,
+        op.b() as usize,
         op.extension().bits() as usize,
     )
 }

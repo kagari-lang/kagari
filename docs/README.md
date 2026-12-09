@@ -124,12 +124,20 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   Measurements support scalar-only coloring, one-transition graph proofs and
   payload-independent version identity. Installation authority remains distinct from
   declaration names; R13 type-only code retention requires separately scoped work.
-- [Interpreter performance](interpreter-performance-plan.md): active IP08-IP12
-  cover attribution, internal calls, instruction/operand decisions and bounded
-  collection transactions. IP09/IP10 changes passed scoped local gates; IP11
-    candidates were rejected by their performance gates. IP12 execution/setup/size
-      gates passed; lifecycle collection timing acceptance remains outstanding.
-  IP01-IP07 completed local
+- [Interpreter remediation checklist](interpreter-remediation-checklist.md):
+  the `be1b772cb` evidence for the pure interpreter's gap to Lua and items
+  IE01–IE18 for dispatch, the call/frame protocol, codegen and runtime
+  re-checks. Its first step (IE01, IE12, IE04, IE03) was implemented on
+  2026-12-09; the other items wait on decisions D2–D5 or on their owners.
+  Adopted items move to their plan owners and the file is removed.
+- [Interpreter performance](interpreter-performance-plan.md): active IP08-IP13.
+  IP08-IP12 cover attribution, internal calls, instruction/operand decisions
+  and bounded collection transactions. IP09/IP10 changes passed scoped local
+  gates; IP11 candidates were rejected by their performance gates. IP12
+  execution/setup/size gates passed; lifecycle collection timing acceptance
+  remains outstanding. IP13 implements the checklist's dispatch and call items;
+  its first checkpoint measured `calls` 0.43 and `fibonacci` 0.46 of
+  `be1b772cb`, with decisions D2–D5 open. IP01-IP07 completed local
   acceptance; preserve their call/window foundations. The roadmap owns activation,
   pending CI and the unmet pure-interpreter Lua-parity objective.
 - [Bytecode optimization](bytecode-optimization-plan.md): independently prioritized

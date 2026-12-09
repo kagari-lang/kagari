@@ -3,7 +3,8 @@
 ## Status and authority
 
 **Status: active, authorized on 2026-10-17; IP08-IP11 evaluated; IP12 lifecycle
-performance acceptance remains blocked.** Retained changes and integrated execution
+performance acceptance remains blocked; IP13 first checkpoint measured on
+2026-12-09 with decisions D2-D5 open.** Retained changes and integrated execution
 results are committed; do not treat this status as complete acceptance. The user
 requested autonomous execution and coherent phase commits. The
 [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation
@@ -16,6 +17,11 @@ before IP12 completes, with their own current-revision baseline, acceptance and
 ledger. The former instruction-model extension is no longer part of this plan.
 This document retains only IP08-IP12 and its unresolved lifecycle gate; the separate
 migration neither waives that gate nor requires resolving it first.
+
+On 2026-12-09 the user authorized the first [IP13](#ip13--compact-dispatch-and-call-protocol)
+checkpoint from the [remediation checklist](interpreter-remediation-checklist.md).
+Its [ledger](#ip13--first-checkpoint-2026-12-09) holds the result, the open
+decisions D2-D5 and the remaining gap to the checklist's model.
 
 [Performance measurements](performance-baseline.md#interpreter-attribution-windows-2026-10-17)
 own the measured revision, machine/toolchain, raw-data methodology, results and
@@ -413,6 +419,43 @@ implementation scope complete, local checks passed, pending CI and Lua parity me
 unmet. Move lasting contracts to architecture/spec owners and measured conclusions
 to the existing performance document; remove this plan after completion and handoff.
 
+### IP13 — Compact dispatch and call protocol
+
+Reduce what the Compact interpreter re-derives per instruction and per call, as
+the [remediation checklist](interpreter-remediation-checklist.md) itemizes it.
+Lua 5.4.9 is the mature model for a switch-dispatch interpreter: `luaV_execute`
+decodes a 32-bit word per dispatch, `luaD_precall` reuses one frame record and
+`OP_RETURN` resumes the caller inline
+([lvm.c](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1681-L1697),
+[ldo.c](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L614-L643)). Kagari differs
+in four ways that the adaptation keeps: checked numerics and traps with exact
+origins, two typed banks with admission limits, retained leases across reload,
+and cancellation and heap polls at transfers and back edges. The work is
+grouped by what it removes, not by file:
+
+- **Framing once (IE01, IE12).** Link resolves each verified word into one
+  fixed-width record, indexed by the unchanged word PC. A constant remainder
+  carries a multiplier computed at link; `-1`, `0` and `1` keep the checked
+  remainder for their exact traps.
+- **Admission once per growth (IE04).** One successful admission records the
+  storage it found under a byte limit. A later need inside that storage under
+  the same limit commits without capacity arithmetic.
+- **Frames in the loop (IE03).** The dispatch loop keeps body, bases and cursor
+  in locals. A direct call whose caller runs the active image and whose callee
+  needs no lease, growth or fault, and a return to a caller register, switch
+  frames there. Closure, interface, helper, Native, static-destination,
+  retained-image, growth and fault cases use the same frame records through
+  the handoff in `call.rs`.
+- **Profile before the next step.** Attribute with instruction-pointer samples
+  on the shape that exists, as IP08 requires, and record each rejected probe.
+
+Acceptance is a measured benefit on `calls`, `fibonacci`, `direct`, `helper`
+and `interface` with no other workload above the regression limit, and the
+call, return, frame, lease, self-tail, debugger-step, watch, parking and resume
+contracts passing. IE05 and IE06 wait for decisions D3 and D2, IE02 for its
+proof inventory, and the codegen items IE08-IE14 for the
+[bytecode plan](bytecode-optimization-plan.md) owners.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
@@ -451,6 +494,8 @@ Documentation-only preparation needs link/content/diff checks, not workspace bui
 - [x] IP10: instruction/operand decision and justified local implementation.
 - [x] IP11: collection candidates evaluated/rejected; enum work deferred.
 - [ ] IP12: integrated evaluation, acceptance report and documentation handoff.
+- [ ] IP13: first checkpoint (IE01, IE12, IE04, IE03) measured; the remaining
+  checklist items wait on their decisions or owners.
 
 ### IP08 — 2026-10-17
 
@@ -776,3 +821,104 @@ jump, shared-zero initialization and return transport offer only once-per-call
 savings. The [direct listing](performance-baseline.md#direct-bytecode-inspection-2026-10-27)
 records the candidate, successful-commit/debug-origin constraints and illustrative
 work counts; no optimization was implemented or performance gate rerun.
+
+### IP13 — first checkpoint, 2026-12-09
+
+The user reviewed the [remediation checklist](interpreter-remediation-checklist.md)
+and authorized implementation. The agreed scope was IE01, IE12, IE03 and IE04,
+with `calls` and `fibonacci` compared to the checklist's model and a miss read
+as a missing cause rather than a reason to continue. D2-D5 were left for the
+discussion. D6 was not decided; this plan is used because it owns the call and
+instruction model and the checklist allows no second queue.
+
+**Target.** The model's `calls` 0.28 and `fibonacci` 0.19 of `be1b772cb`.
+
+**Result.** The [measurement record](performance-baseline.md#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09)
+holds all nineteen original and source-form workloads: `calls` 0.43,
+`fibonacci` 0.46, `arithmetic` 0.49, `branches` 0.56, and no workload slower
+than the baseline. `calls` is at Lua time on this box and `fibonacci` at 2.34
+times Lua.
+
+**Diagnosis of the miss.** The four items as the checklist states them measured
+`calls` 0.90 and `fibonacci` 0.94. Instruction-pointer samples showed that the
+item-level edits had left the mechanisms around them; each was removed and
+measured:
+
+- A `Result<_, Fault>` discarded on the ordinary path is a call, because the
+  recursive drop glue of `Fault` is never inlined. Hot checkpoints test
+  `poll_pending()` first.
+- The four capacity comparisons of one admission were one vectorized array
+  comparison over freshly written slots. They are scalar again.
+- The handoff moved three structs through the stack per call. A direct call and
+  a return to a caller register now switch frames in the loop.
+- The loop decoded every lane of every record before every arm and reached each
+  bank through `self` and `scratch` on every access. The record is read by
+  reference, and a hoist of the bank slices out of the loop made four workloads
+  slower, so it is not there.
+
+**What this changes for later items.**
+
+- The model's `decoded` row promised 0.82 on `fibonacci` from pre-decoding
+  alone. Production reached that only after the loop stopped decoding every
+  lane for every opcode; the by-reference record then took 14-17% more off the
+  restructured shape.
+- The model's `minimal` row omits the entry `Poll`, the three frame-PC
+  publications and the scalar zero-fill per call. Those remain and belong to
+  IE06 (D2), this phase and IE05 (D3).
+- One edit inside `drive_from` is not measurable on its own. Identical binaries
+  agree within 1%, yet forced inlining gained 3-10% and the bank hoist lost
+  7-12%; attribute with samples before the next edit.
+
+**Rejected or reverted.** Forced inlining of the handoff helpers; the
+per-instruction bank-slice hoist; skipping the callee's entry `Poll` from the
+call fast path, below 1% and inside D2's area; `Vec::resize` for the scalar
+zero-fill, slower than element pushes.
+
+**Preserved.** Poll positions and origins; frame, byte and lease limits and
+their fault kinds; the `ReturnTo::Static` retry; certified self-tail reuse;
+lease retention for older-image frames; PC publication before observation,
+parking and faults; word-PC identity for locations, origins, watches and parks.
+No check was removed: every fast path falls back to the general handoff on the
+first condition it does not meet, and the admission record is compared with
+the storage and the byte limit on every use.
+
+**Selected correctness and acceptance commands.** The runtime library owns the
+call, return, frame, lease, self-tail, debugger, cancellation, parking and
+resume contracts and gained the admission-record test; the bytecode library
+owns record resolution; `core_calls`, the SDK integration suites (source-free
+artifact, conversions, async tasks) and the CLI fixtures sample execution end
+to end.
+
+```text
+uv run --locked scripts/check_structure.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+git diff --check
+cargo test -p kagari-bytecode
+cargo test -p kagari-runtime --no-fail-fast
+uv run --locked python scripts/check_features.py --emit-mixed
+cargo test -p kagari --no-fail-fast
+cargo test -p kagari-cli --no-fail-fast
+```
+
+All passed on 2026-12-09: structure (1,450 files, no violations), format,
+workspace Clippy, diff; bytecode 93 and 2 tests; runtime 245, 15 and 2 with two
+pre-existing ignores; SDK 45, 39, 24, 2, 7 and 9 with one pre-existing ignore.
+The SDK's `artifact_features` needs the emitted fixture first and failed four
+tests before it existed. The CLI suite has one failure unrelated to this phase:
+`symbolic_file_and_directory_links_keep_their_relationship` needs a symlink
+privilege this machine does not grant (OS error 1314); the other 80 pass.
+
+**Not run.** Full-workspace tests, the feature, backend and platform matrix,
+and CI. No allocation or retained-memory diagnostics were built.
+
+**Carried limits.** `forms_byte_state` is 2% above the first implementation
+while 8% below the baseline; unattributed. The loop head is about 29% of the
+`fibonacci` samples, and the cursor grows by a loaded length, a serial L1 load
+per instruction.
+
+**Open before the next checkpoint.** Decisions D2 (IE06), D3 (IE05), D4
+(IE15/IE16) and D5 (IE13). Whether a frame PC should address dense records,
+which shortens that chain to an add and touches every word-PC consumer. The
+ownership of IE08-IE14, which need a register-machine body of 4.5 instructions
+per `fibonacci` call against today's ten.

@@ -10,14 +10,17 @@ use kagari_bytecode::word::Opcode::{
     LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32, MulI32Imm, Poll,
     ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
 };
+use kagari_bytecode::word::ResultSlot;
 use kagari_exec::ids::FunctionRef;
+use kagari_types::scalar::error::ScalarError;
 
 use super::{
-    Execution, Fault, FaultOrigin, Returned, RunOutcome,
+    CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
     debug::DebugDispatch,
     futures::PendingAwait,
-    numeric::{i32_remainder, scalar_fault},
+    numeric::{i32_remainder, reduced_remainder, scalar_fault},
 };
+use crate::heap::GcSlot;
 
 enum FrameEffect {
     Continue,
@@ -35,7 +38,7 @@ impl Execution<'_> {
         mut debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome, Fault> {
         'frame: loop {
-            let mut frame = *self.scratch.frames.last().expect("active compact frame");
+            let frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;
             let retained;
             let lease = if frame.image == 0 {
@@ -44,85 +47,181 @@ impl Execution<'_> {
                 retained = Arc::clone(self.frame_lease(frame));
                 &retained
             };
-            let body = lease.body(frame.body).expect("linked body slot");
-            let scalar_base = frame.scalar_base as usize;
-            let ref_base = frame.ref_base as usize;
-            let s = |slot: u32| scalar_base + slot as usize;
-            let r = |slot: u32| ref_base + slot as usize;
+            let mut body = lease.body(frame.body).expect("linked body slot");
+            let mut scalar_base = frame.scalar_base as usize;
+            let mut ref_base = frame.ref_base as usize;
             let mut pc = frame.word_pc();
+            // Absolute bank positions of a register in the frame the loop is
+            // running. They follow a frame switch inside the loop.
+            macro_rules! s {
+                ($slot:expr) => {
+                    scalar_base + $slot as usize
+                };
+            }
+            macro_rules! r {
+                ($slot:expr) => {
+                    ref_base + $slot as usize
+                };
+            }
+            // Continue in `next`, a frame of the active image, at word `$at`.
+            // The frame itself is read from the record again where a transfer
+            // needs it, so only the body, both bases and the cursor stay live
+            // across an instruction.
+            macro_rules! resume {
+                ($next:expr, $at:expr) => {{
+                    body = image.code.body($next.body).expect("linked body slot");
+                    ref_base = $next.ref_base as usize;
+                    scalar_base = $next.scalar_base as usize;
+                    pc = $at;
+                    continue;
+                }};
+            }
+            macro_rules! current {
+                () => {
+                    *self.scratch.frames.last().expect("active compact frame")
+                };
+            }
             loop {
-                // Scalar operations and branches keep the cursor local. Publish
-                // it for observation, frame transfer, parking, and faults.
-                // The back-edge GC poll scans the banks without using this PC.
-                frame.pc = pc as u32;
-                let instruction = body.instruction(pc);
-                let op = instruction.opcode;
+                // Scalar operations and branches keep the cursor in `pc`. It is
+                // published for observation, frame transfer, parking, and
+                // faults; the back-edge GC poll scans the banks without it.
+                // An observer may reenter, so the record is fetched after it
+                // and no operand is live across its call.
                 if let Some(debug) = &mut debug {
                     self.advance(pc);
-                    debug.observe(self, op);
+                    debug.observe(self, body.instruction(pc).opcode);
                 }
                 #[cfg(test)]
                 if self.before_instruction.is_some() {
                     self.advance(pc);
                     if let Some(observe) = &mut self.before_instruction {
-                        observe(self.heap, self.scratch, frame, op);
+                        let frame = CallFrame {
+                            pc: pc as u32,
+                            ..current!()
+                        };
+                        observe(self.heap, self.scratch, frame, body.instruction(pc).opcode);
                     }
                 }
-                let lanes = instruction.lanes;
-                let ext = instruction.extension();
+                let instruction = body.record(pc);
+                let op = instruction.opcode;
+                // The scalar bank as the straight-line arms reach it.
+                macro_rules! scalars {
+                    ($slot:expr) => {
+                        self.scratch.scalars[s!($slot)]
+                    };
+                }
+                macro_rules! checked {
+                    ($value:expr) => {
+                        match $value {
+                            Some(value) => scalars!(instruction.a()) = value as u64,
+                            None => return Err(self.scalar_overflow(pc)),
+                        }
+                    };
+                }
+                macro_rules! i32_binary {
+                    ($operator:ident, immediate) => {
+                        checked!(
+                            (scalars!(instruction.b()) as i32).$operator(instruction.signed_c())
+                        )
+                    };
+                    ($operator:ident, register) => {
+                        checked!(
+                            (scalars!(instruction.b()) as i32)
+                                .$operator(scalars!(instruction.c()) as i32)
+                        )
+                    };
+                }
+                // A poll at a transfer or a back edge. `Fault` owns `Box<Fault>`
+                // causes, so its drop glue is recursive and never inlined: the
+                // ordinary path leaves no `Result` temporary to drop.
+                macro_rules! poll {
+                    ($on_fault:expr) => {
+                        if self.poll_pending() {
+                            if let Err(fault) = self.poll() {
+                                $on_fault;
+                                return Err(fault);
+                            }
+                        }
+                    };
+                }
                 match op {
-                    LoadImmI => self.scratch.scalars[s(lanes.a())] = lanes.signed_bx() as u64,
+                    LoadImmI => {
+                        scalars!(instruction.a()) = instruction.imm() as i64 as u64;
+                    }
                     LoadConst | LoadConstWide => {
-                        self.scratch.scalars[s(lanes.a())] = body
+                        scalars!(instruction.a()) = body
                             .constant_bits(instruction.index())
                             .expect("verified scalar constant");
                     }
                     Opcode::LoadString | Opcode::LoadStringWide => {
-                        self.scratch.refs[r(lanes.a())] = body.literal_slot(instruction.index());
+                        self.scratch.refs[r!(instruction.a())] =
+                            body.literal_slot(instruction.index());
                     }
                     MoveScalar | MoveToOutScalar => {
-                        self.scratch.scalars[s(lanes.a())] = self.scratch.scalars[s(lanes.b())];
+                        scalars!(instruction.a()) = scalars!(instruction.b());
                     }
                     MoveRef | MoveToOutRef => {
-                        self.scratch.refs[r(lanes.a())] = self.scratch.refs[r(lanes.b())];
+                        self.scratch.refs[r!(instruction.a())] =
+                            self.scratch.refs[r!(instruction.b())];
                     }
-                    AddI32 | SubI32 | MulI32 | AddI64 | SubI64 | EqI32 | LtI32 | LtI64 => {
-                        self.scratch.scalars[s(lanes.a())] = arithmetic(
-                            op,
-                            self.scratch.scalars[s(lanes.b())],
-                            self.scratch.scalars[s(lanes.c())],
-                        )
-                        .ok_or_else(|| self.scalar_overflow(pc))?;
+                    AddI32 => i32_binary!(checked_add, register),
+                    AddI32Imm => i32_binary!(checked_add, immediate),
+                    SubI32 => i32_binary!(checked_sub, register),
+                    SubI32Imm => i32_binary!(checked_sub, immediate),
+                    MulI32 => i32_binary!(checked_mul, register),
+                    MulI32Imm => i32_binary!(checked_mul, immediate),
+                    AddI64 => checked!(
+                        (scalars!(instruction.b()) as i64)
+                            .checked_add(scalars!(instruction.c()) as i64)
+                    ),
+                    SubI64 => checked!(
+                        (scalars!(instruction.b()) as i64)
+                            .checked_sub(scalars!(instruction.c()) as i64)
+                    ),
+                    EqI32 => {
+                        scalars!(instruction.a()) = u64::from(
+                            (scalars!(instruction.b()) as i32)
+                                == (scalars!(instruction.c()) as i32),
+                        );
                     }
-                    AddI32Imm | SubI32Imm | MulI32Imm => {
-                        self.scratch.scalars[s(lanes.a())] = arithmetic(
-                            op,
-                            self.scratch.scalars[s(lanes.b())],
-                            lanes.signed_c() as u64,
-                        )
-                        .ok_or_else(|| self.scalar_overflow(pc))?;
+                    LtI32 => {
+                        scalars!(instruction.a()) = u64::from(
+                            (scalars!(instruction.b()) as i32) < (scalars!(instruction.c()) as i32),
+                        );
+                    }
+                    LtI64 => {
+                        scalars!(instruction.a()) = u64::from(
+                            (scalars!(instruction.b()) as i64) < (scalars!(instruction.c()) as i64),
+                        );
                     }
                     Opcode::RemI32Imm => {
-                        self.scratch.scalars[s(lanes.a())] = i32_remainder(
-                            self.scratch.scalars[s(lanes.b())] as i32,
-                            ext.bits() as i32,
-                        )
-                        .map_err(|error| {
-                            self.advance(pc);
-                            scalar_fault(error)
-                        })?;
+                        let lhs = scalars!(instruction.b()) as i32;
+                        let divisor = instruction.imm();
+                        // A reducible divisor cannot trap. The others keep the
+                        // checked remainder for their exact faults.
+                        let remainder = match body.resolved(pc) {
+                            0 => i32_remainder(lhs, divisor).map(|value| value as i32),
+                            multiplier => Ok(reduced_remainder(lhs, divisor, multiplier)),
+                        };
+                        match remainder {
+                            Ok(remainder) => scalars!(instruction.a()) = remainder as u64,
+                            Err(error) => return Err(self.remainder_fault(error, pc)),
+                        }
                     }
                     Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary => {
-                        self.numeric(frame, instruction, body.numeric_site(ext.bits()))
-                            .inspect_err(|_| self.advance(pc))?;
+                        self.numeric(CallFrame {
+                            pc: pc as u32,
+                            ..current!()
+                        })
+                        .inspect_err(|_| self.advance(pc))?;
                     }
                     Jump | JumpLong => {
-                        pc = frame.target(instruction.relative_offset());
+                        pc = target(pc, instruction.relative_offset());
                         continue;
                     }
                     JumpBack | JumpBackLong => {
-                        self.poll().inspect_err(|_| self.advance(pc))?;
-                        pc = frame.target(instruction.relative_offset());
+                        poll!({ self.advance(pc) });
+                        pc = target(pc, instruction.relative_offset());
                         if self.yield_after_transfer(budget) {
                             self.advance(pc);
                             return Ok(RunOutcome::Yielded);
@@ -131,34 +230,47 @@ impl Execution<'_> {
                     }
                     JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
                         let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
-                        if (self.scratch.scalars[s(lanes.a())] != 0) == when {
-                            pc = frame.target(instruction.relative_offset());
+                        if (scalars!(instruction.a()) != 0) == when {
+                            pc = target(pc, instruction.relative_offset());
                             continue;
                         }
                     }
                     Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm => {
                         let rhs = if op == Opcode::JumpIfLtI32 {
-                            self.scratch.scalars[s(lanes.b())] as i32
+                            scalars!(instruction.b()) as i32
                         } else {
-                            lanes.signed_b()
+                            instruction.signed_b()
                         };
-                        let invert = lanes.flags_c() != 0;
-                        if ((self.scratch.scalars[s(lanes.a())] as i32) < rhs) != invert {
-                            pc = frame.target(ext.signed_offset());
+                        let invert = instruction.flags_c() != 0;
+                        if ((scalars!(instruction.a()) as i32) < rhs) != invert {
+                            pc = target(pc, instruction.relative_offset());
                             continue;
                         }
                     }
                     Opcode::ForLoopI32 | Opcode::ForLoopI64 => {
-                        if self
-                            .for_loop(op, s(lanes.a()), s(lanes.b()), lanes.signed_c())
-                            .inspect_err(|_| self.advance(pc))?
-                        {
-                            if let Err(fault) = self.poll() {
+                        // The checked update commits before the edge is tested.
+                        let index = s!(instruction.a());
+                        let step = instruction.signed_c();
+                        let bank = &mut self.scratch.scalars;
+                        let next = if op == Opcode::ForLoopI32 {
+                            (bank[index] as i32)
+                                .checked_add(step)
+                                .map(|value| value as u64)
+                        } else {
+                            (bank[index] as i64)
+                                .checked_add(i64::from(step))
+                                .map(|value| value as u64)
+                        };
+                        let Some(next) = next else {
+                            return Err(self.scalar_overflow(pc));
+                        };
+                        bank[index] = next;
+                        if (next as i64) < (bank[s!(instruction.b())] as i64) {
+                            poll!({
                                 self.advance(pc);
                                 *fault_origin = FaultOrigin::ForLoopBackEdge;
-                                return Err(fault);
-                            }
-                            pc = frame.target(ext.signed_offset());
+                            });
+                            pc = target(pc, instruction.relative_offset());
                             if self.yield_after_transfer(budget) {
                                 self.advance(pc);
                                 return Ok(RunOutcome::Yielded);
@@ -167,62 +279,221 @@ impl Execution<'_> {
                         }
                     }
                     Opcode::Switch => {
-                        let offset = body
-                            .switch_offset(instruction.index(), self.scratch.scalars[s(lanes.a())]);
-                        pc = frame.target(offset);
+                        let offset =
+                            body.switch_offset(instruction.index(), scalars!(instruction.a()));
+                        pc = target(pc, offset);
                         continue;
                     }
                     CallDirect => {
                         self.advance(pc);
-                        self.poll()?;
-                        self.call(
-                            frame,
-                            FunctionRef::new(ext.function_target() as usize),
-                            [lanes.a(), lanes.b()],
-                            ext.direct_result(lanes).expect("verified direct result"),
-                            debug.is_some(),
-                        )?;
+                        poll!({});
+                        let slot =
+                            FunctionRef::new(instruction.extension().function_target() as usize);
+                        let bases = [instruction.a(), instruction.b()];
+                        let result = instruction.direct_result().expect("verified direct result");
+                        let observed = debug.is_some();
+                        // The common entry needs no handoff record: the caller
+                        // runs the active image, the callee takes no lease, is
+                        // not a certified self-tail replacement of the caller,
+                        // and fits the storage admitted before. Growth, faults
+                        // and every other case stay with `call`. Only options
+                        // appear here: a `Result` temporary carries drop glue.
+                        let entered = 'direct: {
+                            let caller = current!();
+                            if caller.image != 0 {
+                                break 'direct None;
+                            }
+                            let Some(index) = self.image.body_index(slot) else {
+                                break 'direct None;
+                            };
+                            let Some(callee) = image.code.body(index) else {
+                                break 'direct None;
+                            };
+                            if !observed
+                                && caller.body == index
+                                && callee.is_self_tail_call(pc as u32)
+                            {
+                                break 'direct None;
+                            }
+                            let [ref_users, scalar_users] =
+                                [callee.ref_param_count, callee.scalar_param_count];
+                            // A zero-length window need not lie in the outgoing bank.
+                            let [ref_base, scalar_base] = [
+                                caller.ref_base as usize
+                                    + if ref_users == 0 {
+                                        body.total_refs
+                                    } else {
+                                        bases[0] as usize
+                                    },
+                                caller.scalar_base as usize
+                                    + if scalar_users == 0 {
+                                        body.total_scalars
+                                    } else {
+                                        bases[1] as usize
+                                    },
+                            ];
+                            let ends = [
+                                ref_base + callee.total_refs + callee.max_out_refs,
+                                scalar_base + callee.total_scalars + callee.max_out_scalars,
+                            ];
+                            if !self.scratch.admits(ends, self.limits) {
+                                break 'direct None;
+                            }
+                            // Admission bounds both ends, and with them both
+                            // bases, by `u32::MAX`.
+                            let entered = CallFrame {
+                                body: index,
+                                pc: callee.entry_pc,
+                                ref_base: ref_base as u32,
+                                scalar_base: scalar_base as u32,
+                                image: 0,
+                                destination: CallFrame::to_caller(result),
+                            };
+                            let ref_outgoing = caller.ref_base as usize + body.total_refs;
+                            let scratch = &mut self.scratch;
+                            scratch.set_ref_end(ends[0]);
+                            scratch.set_scalar_end(ends[1]);
+                            scratch.refs[ref_outgoing..ref_base].fill(GcSlot::NULL);
+                            scratch.refs[ref_base + ref_users..].fill(GcSlot::NULL);
+                            scratch.frames.push(entered);
+                            break 'direct Some(entered);
+                        };
+                        let entered = match entered {
+                            Some(entered) => entered,
+                            None => self.call(
+                                CallFrame {
+                                    pc: pc as u32,
+                                    ..current!()
+                                },
+                                body,
+                                slot,
+                                bases,
+                                result,
+                                observed,
+                            )?,
+                        };
                         if self.yield_after_transfer(budget) {
                             return Ok(RunOutcome::Yielded);
                         }
-                        continue 'frame;
+                        if entered.image != 0 {
+                            continue 'frame;
+                        }
+                        resume!(entered, entered.word_pc());
                     }
                     ReturnUnit | ReturnScalar | ReturnRef => {
                         self.advance(pc);
-                        self.poll()?;
+                        poll!({});
                         let returned = match op {
                             ReturnUnit => Returned::Unit,
-                            ReturnScalar => Returned::Scalar(self.scratch.scalars[s(lanes.a())]),
-                            ReturnRef => Returned::Ref(self.scratch.refs[r(lanes.a())]),
+                            ReturnScalar => {
+                                Returned::Scalar(self.scratch.scalars[s!(instruction.a())])
+                            }
+                            ReturnRef => Returned::Ref(self.scratch.refs[r!(instruction.a())]),
                             _ => unreachable!("verified return"),
                         };
                         if self.scratch.frames.len() == floor + 1 {
-                            return self.finish(frame, returned).map(RunOutcome::Complete);
+                            return self.finish(current!(), returned).map(RunOutcome::Complete);
                         }
-                        self.return_to_caller(frame, returned)?;
-                        continue 'frame;
+                        // The common return stays inside the active image and
+                        // addresses a caller register: pop, restore the caller's
+                        // bank lengths, write the register and resume. A
+                        // retained lease or a static destination keeps the
+                        // general path.
+                        let resumed = 'returned: {
+                            let returning = current!();
+                            let destination = returning.destination();
+                            if returning.image != 0 || !matches!(destination, ReturnTo::Caller(_)) {
+                                break 'returned None;
+                            }
+                            let frames = &self.scratch.frames;
+                            let Some(caller) = frames.get(frames.len() - 2).copied() else {
+                                break 'returned None;
+                            };
+                            if caller.image != 0 {
+                                break 'returned None;
+                            }
+                            let Some(caller_body) = image.code.body(caller.body) else {
+                                break 'returned None;
+                            };
+                            let [ref_outgoing, scalar_outgoing] = [
+                                caller.ref_base as usize + caller_body.total_refs,
+                                caller.scalar_base as usize + caller_body.total_scalars,
+                            ];
+                            let scratch = &mut self.scratch;
+                            scratch.frames.pop();
+                            scratch.set_ref_end(ref_outgoing + caller_body.max_out_refs);
+                            scratch.refs[ref_outgoing..].fill(GcSlot::NULL);
+                            scratch.set_scalar_end(scalar_outgoing + caller_body.max_out_scalars);
+                            let ReturnTo::Caller(result) = destination else {
+                                unreachable!("caller destination")
+                            };
+                            match (returned, result) {
+                                (Returned::Unit, ResultSlot::Unit) => {}
+                                (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
+                                    scratch.scalars[caller.scalar_base as usize + slot as usize] =
+                                        bits
+                                }
+                                (Returned::Ref(value), ResultSlot::Ref(slot)) => {
+                                    scratch.refs[caller.ref_base as usize + slot as usize] = value
+                                }
+                                _ => unreachable!("verified return bank"),
+                            }
+                            let at = caller.word_pc();
+                            let next = caller_body.instruction(at).next_pc(at);
+                            scratch
+                                .frames
+                                .last_mut()
+                                .expect("surviving compact caller")
+                                .pc = next as u32;
+                            break 'returned Some((caller, next));
+                        };
+                        match resumed {
+                            Some((caller, next)) => resume!(caller, next),
+                            None => {
+                                // Only a frame of the active image can be resumed
+                                // without reloading a retained lease.
+                                let resumed = self.return_to_caller(current!(), returned)?;
+                                if resumed.image != 0 {
+                                    continue 'frame;
+                                }
+                                resume!(resumed, resumed.word_pc())
+                            }
+                        }
                     }
                     Poll => {
                         self.advance(pc);
-                        self.poll()?;
+                        poll!({});
                     }
                     Trap => {
                         self.advance(pc);
                         return Err(Fault::Trap);
                     }
-                    _ => match self.dispatch_effect(frame, lease, body, instruction)? {
-                        FrameEffect::Continue => {}
-                        FrameEffect::EnteredInitializer => continue 'frame,
-                        FrameEffect::EnteredFrame => {
-                            if self.yield_after_transfer(budget) {
-                                return Ok(RunOutcome::Yielded);
+                    _ => {
+                        let current = current!();
+                        let epoch = self.frame_lease(current).epoch();
+                        match self.dispatch_effect(
+                            CallFrame {
+                                pc: pc as u32,
+                                ..current
+                            },
+                            epoch,
+                            body,
+                        )? {
+                            FrameEffect::Continue => {}
+                            FrameEffect::EnteredInitializer => continue 'frame,
+                            FrameEffect::EnteredFrame => {
+                                if self.yield_after_transfer(budget) {
+                                    return Ok(RunOutcome::Yielded);
+                                }
+                                continue 'frame;
                             }
-                            continue 'frame;
+                            FrameEffect::Waiting(pending) => {
+                                return Ok(RunOutcome::Waiting(pending));
+                            }
                         }
-                        FrameEffect::Waiting(pending) => return Ok(RunOutcome::Waiting(pending)),
-                    },
+                    }
                 }
-                pc = instruction.next_pc;
+                pc = instruction.next_pc(pc);
             }
         }
     }
@@ -231,6 +502,12 @@ impl Execution<'_> {
     fn scalar_overflow(&mut self, pc: usize) -> Fault {
         self.advance(pc);
         Fault::Overflow
+    }
+
+    #[cold]
+    fn remainder_fault(&mut self, error: ScalarError, pc: usize) -> Fault {
+        self.advance(pc);
+        scalar_fault(error)
     }
 
     #[inline]
@@ -243,20 +520,11 @@ impl Execution<'_> {
     }
 }
 
-#[inline]
-fn arithmetic(op: Opcode, a: u64, b: u64) -> Option<u64> {
-    let (x, y) = (a as i32, b as i32);
-    match op {
-        AddI32 | AddI32Imm => x.checked_add(y).map(|value| value as u64),
-        SubI32 | SubI32Imm => x.checked_sub(y).map(|value| value as u64),
-        MulI32 | MulI32Imm => x.checked_mul(y).map(|value| value as u64),
-        AddI64 => (a as i64).checked_add(b as i64).map(|value| value as u64),
-        SubI64 => (a as i64).checked_sub(b as i64).map(|value| value as u64),
-        EqI32 => Some(u64::from(x == y)),
-        LtI32 => Some(u64::from(x < y)),
-        LtI64 => Some(u64::from((a as i64) < (b as i64))),
-        _ => unreachable!("verified arithmetic opcode"),
-    }
+/// Jump to the instruction `offset` words from the one at `pc`.
+///
+/// The verifier proves that the sum is a logical start in the same body.
+fn target(pc: usize, offset: i64) -> usize {
+    (pc as i64 + offset) as usize
 }
 
 /// Identify the ordinary words accepted by this interpreter before linking.

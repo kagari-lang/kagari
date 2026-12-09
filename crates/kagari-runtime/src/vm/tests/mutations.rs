@@ -150,7 +150,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             .packed_instructions()
             .find(|site| site.opcode == Opcode::ArrayRepeatRef)
             .unwrap();
-        let dst = repeat.lanes.a();
+        let dst = repeat.a();
         let mut scratch = Scratch::default();
         let mut execution = Execution {
             tasks: None,

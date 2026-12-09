@@ -349,7 +349,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                     .packed_instructions()
                     .find(|code| code.opcode == fused)
                     .unwrap();
-                let index = site.lanes.a();
+                let index = site.a();
                 (fused, index, index, fused)
             } else {
                 let add_op = body
@@ -361,7 +361,7 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                     .packed_instructions()
                     .find(|code| code.opcode == less)
                     .unwrap();
-                (add, add_op.lanes.b(), compare.lanes.b(), Opcode::JumpBack)
+                (add, add_op.b(), compare.b(), Opcode::JumpBack)
             };
             let (fault, opcode, source, slot) = observe_fault(
                 &image.image,

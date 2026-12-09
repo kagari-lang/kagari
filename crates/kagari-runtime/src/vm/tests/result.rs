@@ -104,9 +104,12 @@ fn transfer_slots(image: &ProgramImage, frame: CallFrame) -> (usize, usize, usiz
         instruction.opcode,
         Opcode::MakeErrResidual | Opcode::ForwardErrOrigin
     ));
-    let lanes = instruction.lanes;
     let local = |register| frame.ref_base as usize + register as usize;
-    (local(lanes.a()), local(lanes.b()), local(lanes.c()))
+    (
+        local(instruction.a()),
+        local(instruction.b()),
+        local(instruction.c()),
+    )
 }
 
 fn assert_payload(heap: &GcHeap, result: &TypedRoot, ordinal: u16, payload: u64) {

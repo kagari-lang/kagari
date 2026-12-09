@@ -13,7 +13,7 @@ use std::{slice, sync::Arc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::SlotBank,
-    word::{ResultSlot, read::InstructionWords},
+    word::{ResultSlot, read::PreparedInstruction},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -587,17 +587,15 @@ impl Execution<'_> {
     pub(super) fn call_native(
         &mut self,
         frame: CallFrame,
-        instruction: InstructionWords,
+        instruction: PreparedInstruction,
     ) -> Result<(), Fault> {
         self.poll()?;
-        let lanes = instruction.lanes;
-        let ext = instruction.extension();
-        let result = ext.direct_result(lanes).expect("verified Native result");
-        let handoff = self.call_handoff(frame, [lanes.a(), lanes.b()]);
+        let result = instruction.direct_result().expect("verified Native result");
+        let handoff = self.call_handoff(frame, [instruction.a(), instruction.b()]);
         // The exact body supplies the bank coordinates. The current image
         // supplies an adapter admitted for that exact witness.
         let image = self.image;
-        let linked = image.native_call(ext.function_target());
+        let linked = image.native_call(instruction.extension().function_target());
         self.call_linked_native(frame, result, linked, handoff)
     }
 

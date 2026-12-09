@@ -100,7 +100,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .packed_instructions()
         .scan(resume.entry_pc, |pc, op| {
             let start = *pc;
-            *pc = op.next_pc as u32;
+            *pc = op.next_pc(*pc as usize) as u32;
             Some((start, op.opcode))
         })
         .find_map(|(pc, opcode)| (opcode == Opcode::Await).then_some(pc))
@@ -195,7 +195,7 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
     ));
     for body in [before, after] {
         let get = body.instruction(0);
-        let set = body.instruction(get.next_pc);
+        let set = body.instruction(get.next_pc(0));
         assert_eq!(
             (get.opcode, set.opcode),
             (Opcode::HostGetFieldScalar, Opcode::HostSetFieldScalar)

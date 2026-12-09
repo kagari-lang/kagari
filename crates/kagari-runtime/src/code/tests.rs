@@ -246,11 +246,8 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
         let call = caller.instruction(0);
         assert_eq!(call.opcode, Opcode::CallDirect);
         assert_eq!(call.extension().function_target() as usize, slot.index());
-        assert_eq!(
-            call.extension().direct_result(call.lanes),
-            Some(ResultSlot::Scalar(0))
-        );
-        assert_eq!(call.next_pc, 2);
+        assert_eq!(call.direct_result(), Some(ResultSlot::Scalar(0)));
+        assert_eq!(call.next_pc(0), 2);
         assert_eq!(
             caller.park(0, ParkKind::Before).unwrap().kind,
             ParkKind::Before
@@ -261,25 +258,34 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
         );
         assert!(
             caller
-                .park(call.next_pc as u32, ParkKind::Continuation)
+                .park(call.next_pc(0) as u32, ParkKind::Continuation)
                 .is_none()
         );
-        assert_eq!(size_of_val(caller.words.as_ref()), 12);
+        assert_eq!(caller.word_count(), 3);
     }
     let old_body = first.image.function(slot).unwrap();
     let new_body = second.image.function(slot).unwrap();
     assert!(!ptr::eq(old_body, new_body));
     assert_eq!(old_body.constant_bits(0), Some(-7_i64 as u64));
     assert_eq!(new_body.constant_bits(0), Some(-19_i64 as u64));
-    assert_eq!(size_of_val(new_body.words.as_ref()), 20);
+    assert_eq!(new_body.word_count(), 5);
     let jump = new_body.instruction(0);
     assert_eq!(
-        (jump.opcode, jump.next_pc, jump.relative_offset()),
+        (jump.opcode, jump.next_pc(0), jump.relative_offset()),
         (Opcode::JumpLong, 2, 2)
     );
     let load = new_body.instruction(2);
-    assert_eq!((load.opcode, load.next_pc), (Opcode::LoadConstWide, 4));
+    assert_eq!((load.opcode, load.next_pc(2)), (Opcode::LoadConstWide, 4));
     assert_eq!(new_body.instruction(4).opcode, Opcode::ReturnScalar);
+    // Every word of an instruction indexes that instruction's resolved record.
+    assert_eq!(new_body.word_count(), 5);
+    for (start, next) in [(0, 2), (2, 4), (4, 5)] {
+        let record = new_body.instruction(start);
+        assert_eq!(record.next_pc(start), next);
+        for word in start..next {
+            assert_eq!(new_body.instruction(word), record);
+        }
+    }
     assert_eq!(new_body.origin(4), Some(&Origin::Synthetic));
 
     let retired = Arc::downgrade(&first.image.code);

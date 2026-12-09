@@ -12,6 +12,10 @@ pub(super) struct Scratch {
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
     pub(super) images: Vec<Arc<CodeLease>>,
+    /// Storage the last successful admission found sufficient, kept across
+    /// pooling. It carries its byte limit and is compared with the storage
+    /// again on every use, so another execution's limit decides each time.
+    pub(super) admission: Admission,
     pub(super) reentry_depth: u8,
     pub(super) reentry_failure: Option<Arc<ExecutionError>>,
     #[cfg(test)]
@@ -20,6 +24,20 @@ pub(super) struct Scratch {
 
 const MAX_POOL_ENTRIES: usize = 8;
 const REUSE_BYTES: usize = 64 * 1024;
+
+/// The storage one successful admission found within a byte limit.
+///
+/// A need inside these capacities under the same limit requires no growth and
+/// commits no bytes. The capacities are compared with the storage again on
+/// every use, so growth or another byte limit returns to the ordinary path.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Admission {
+    refs: usize,
+    scalars: usize,
+    frames: usize,
+    images: usize,
+    bytes: usize,
+}
 
 impl Scratch {
     pub(super) fn reusable(&self) -> bool {
@@ -63,6 +81,8 @@ impl Scratch {
         }
     }
 
+    /// Admit one frame whose banks end at the absolute positions `refs` and
+    /// `scalars`, optionally retaining one more lease.
     pub(super) fn reserve(
         &mut self,
         refs: usize,
@@ -70,17 +90,88 @@ impl Scratch {
         retain_image: bool,
         limits: Limits,
     ) -> Result<(), Fault> {
-        let frames = self
-            .frames
+        // Plain options: a `Result` temporary carries drop glue into the path.
+        let (Some(frames), Some(images)) = (
+            self.frames.len().checked_add(1),
+            self.images.len().checked_add(usize::from(retain_image)),
+        ) else {
+            return Err(Fault::StackOverflow);
+        };
+        if self.admitted([refs, scalars], frames, images, limits) {
+            return Ok(());
+        }
+        self.reserve_chain([refs, scalars], frames, images, limits)
+    }
+
+    /// Whether [`Self::reserve`] admits one more frame whose banks end at
+    /// `ends`, so a caller that commits the lengths itself can stay inline.
+    #[inline]
+    pub(super) fn admits(&self, ends: [usize; 2], limits: Limits) -> bool {
+        self.frames
             .len()
             .checked_add(1)
-            .ok_or(Fault::StackOverflow)?;
-        let images = self
-            .images
-            .len()
-            .checked_add(usize::from(retain_image))
-            .ok_or(Fault::StackOverflow)?;
-        self.reserve_chain([refs, scalars], frames, images, limits)
+            .is_some_and(|frames| self.admitted(ends, frames, self.images.len(), limits))
+    }
+
+    /// Whether a need lies inside the recorded storage under the same byte
+    /// limit, where [`Self::reserve_chain`] has already found storage sufficient.
+    ///
+    /// The storage is read again, so capacity gained by other means since the
+    /// record leaves the decision to the ordinary path.
+    #[inline]
+    fn admitted(
+        &self,
+        [refs, scalars]: [usize; 2],
+        frames: usize,
+        images: usize,
+        limits: Limits,
+    ) -> bool {
+        let admission = self.admission;
+        let bound = u32::MAX as usize;
+        // Item by item: an array comparison becomes unaligned vector loads
+        // over freshly written slots, which stall every store they overlap.
+        admission.bytes == limits.bytes
+            && refs <= admission.refs
+            && scalars <= admission.scalars
+            && frames <= limits.frames
+            && frames <= admission.frames
+            && images <= admission.images
+            && self.refs.capacity().min(bound) == admission.refs
+            && self.scalars.capacity().min(bound) == admission.scalars
+            && self.frames.capacity() == admission.frames
+            && self.images.capacity().min(bound) == admission.images
+    }
+
+    /// Set the reference bank's length to `end`, clearing what it adds.
+    #[inline]
+    pub(super) fn set_ref_end(&mut self, end: usize) {
+        if self.refs.len() != end {
+            self.refs.resize(end, GcSlot::NULL);
+        }
+    }
+
+    /// Set the scalar bank's length to `end`, zero-filling what it adds.
+    #[inline]
+    pub(super) fn set_scalar_end(&mut self, end: usize) {
+        // A callee's storage is a few words: element pushes stay inline where
+        // `Vec::resize` and `extend` are calls.
+        while self.scalars.len() < end {
+            self.scalars.push(0);
+        }
+        self.scalars.truncate(end);
+    }
+
+    /// Record the storage a successful admission found under a byte limit,
+    /// with the banks and leases bounded as admission bounds them.
+    fn record_admission(&mut self, bytes: usize) {
+        let bound = u32::MAX as usize;
+        self.admission = Admission {
+            refs: self.refs.capacity().min(bound),
+            scalars: self.scalars.capacity().min(bound),
+            frames: self.frames.capacity(),
+            images: self.images.capacity().min(bound),
+            bytes,
+        };
     }
 
     /// Reserve absolute physical bank ends and total frame/lease counts. Only
@@ -113,13 +204,14 @@ impl Scratch {
         {
             let committed =
                 stack_bytes(capacities[0], capacities[1], capacities[2], capacities[3])?;
-            return if committed <= limits.bytes {
-                Ok(())
-            } else {
-                Err(Fault::StackOverflow)
-            };
+            if committed > limits.bytes {
+                return Err(Fault::StackOverflow);
+            }
+        } else {
+            self.grow_chain([refs, scalars], frames, images, limits.bytes)?;
         }
-        self.grow_chain([refs, scalars], frames, images, limits.bytes)
+        self.record_admission(limits.bytes);
+        Ok(())
     }
 
     #[cold]
@@ -351,6 +443,57 @@ mod tests {
         ));
         assert!(scratch.frames.is_empty() && scratch.images.is_empty());
         assert!(scratch.refs.is_empty() && scratch.scalars.is_empty());
+    }
+
+    #[test]
+    fn a_recorded_admission_covers_only_its_storage_under_its_limit() {
+        fn committed(scratch: &Scratch) -> usize {
+            stack_bytes(
+                scratch.refs.capacity(),
+                scratch.scalars.capacity(),
+                scratch.frames.capacity(),
+                scratch.images.capacity(),
+            )
+            .unwrap()
+        }
+        let mut scratch = Scratch::default();
+        scratch.reserve(4, 8, false, Limits::default()).unwrap();
+        let tight = Limits {
+            bytes: committed(&scratch),
+            ..Limits::default()
+        };
+        // A need inside storage already found within the limit is admitted.
+        scratch.reserve(1, 1, false, tight).unwrap();
+        assert_eq!(committed(&scratch), tight.bytes);
+        // The record does not cover a limit that no longer holds the storage,
+        // a frame beyond the frame limit, or a lease beyond the lease storage.
+        assert!(matches!(
+            scratch.reserve(
+                1,
+                1,
+                false,
+                Limits {
+                    bytes: tight.bytes - 1,
+                    ..tight
+                }
+            ),
+            Err(Fault::StackOverflow)
+        ));
+        assert!(matches!(
+            scratch.reserve(1, 1, false, Limits { frames: 0, ..tight }),
+            Err(Fault::StackOverflow)
+        ));
+        assert!(matches!(
+            scratch.reserve(1, 1, true, tight),
+            Err(Fault::StackOverflow)
+        ));
+        // Storage grown by other means is no longer the recorded storage, so
+        // its spare capacity counts against the limit again.
+        scratch.scalars.try_reserve_exact(64).unwrap();
+        assert!(matches!(
+            scratch.reserve(1, 1, false, tight),
+            Err(Fault::StackOverflow)
+        ));
     }
 
     #[test]

@@ -65,15 +65,19 @@ impl Execution<'_> {
         Ok(())
     }
 
+    /// Enter the current body of `slot` for an ordinary call from `caller`,
+    /// whose running body is `caller_body`. Returns the frame then on top: the
+    /// callee's, or `caller` after a certified self-tail replacement.
+    #[inline]
     pub(super) fn call(
         &mut self,
         caller: CallFrame,
+        caller_body: &PreparedFunc,
         slot: FunctionRef,
         bases: [u32; 2],
         result: ResultSlot,
         observed: bool,
-    ) -> Result<(), Fault> {
-        let handoff = self.call_handoff(caller, bases);
+    ) -> Result<CallFrame, Fault> {
         // Ordinary calls select current code even in a retained frame.
         let index = self
             .image
@@ -81,7 +85,7 @@ impl Execution<'_> {
             .expect("linked current dispatch");
         let body = self.image.code.body(index).expect("linked direct target");
         if !observed && self.can_reuse_tail(caller, index, body) {
-            let start = handoff.arguments[1];
+            let start = caller.scalar_base as usize + bases[1] as usize;
             let count = body.scalar_param_count;
             if count != 0 {
                 // The outgoing snapshot already has parallel-assignment order.
@@ -92,9 +96,9 @@ impl Execution<'_> {
             let frame = self.scratch.frames.last_mut().expect("active tail frame");
             frame.pc = body.entry_pc;
             frame.destination |= TAIL_ELIDED_BIT;
-            return Ok(());
+            return Ok(*frame);
         }
-        handoff
+        Ok(CallHandoff::new(caller_body, caller, bases)
             .reserve(
                 self.scratch,
                 ScriptCall {
@@ -106,8 +110,7 @@ impl Execution<'_> {
                 ReturnTo::Caller(result),
                 self.limits,
             )?
-            .enter(self.scratch);
-        Ok(())
+            .enter(self.scratch))
     }
 
     fn can_reuse_tail(&self, caller: CallFrame, target: BodyIndex, body: &PreparedFunc) -> bool {
@@ -126,25 +129,17 @@ impl Execution<'_> {
     }
 
     pub(super) fn call_handoff(&self, caller: CallFrame, bases: [u32; 2]) -> CallHandoff {
-        let from = self.body(caller);
-        let r = caller.ref_base as usize;
-        let s = caller.scalar_base as usize;
-        let outgoing = [r + from.total_refs, s + from.total_scalars];
-        CallHandoff {
-            outgoing,
-            arguments: [r + bases[0] as usize, s + bases[1] as usize],
-            caller_ends: [
-                outgoing[0] + from.max_out_refs,
-                outgoing[1] + from.max_out_scalars,
-            ],
-        }
+        CallHandoff::new(self.body(caller), caller, bases)
     }
 
+    /// Retire `frame` and hand `returned` to its caller. Returns the frame
+    /// then on top, whose cursor is the instruction after the call, or the
+    /// same static access once its initializer finished and is to be retried.
     pub(super) fn return_to_caller(
         &mut self,
         frame: CallFrame,
         returned: Returned,
-    ) -> Result<(), Fault> {
+    ) -> Result<CallFrame, Fault> {
         let destination = frame.destination();
         if let ReturnTo::Static(slot) = destination {
             self.finish_static(slot, returned)?;
@@ -162,7 +157,7 @@ impl Execution<'_> {
         self.call_handoff(caller, [0, 0]).restore(self.scratch);
         let ReturnTo::Caller(result) = destination else {
             // Retry only the static instruction, with caller locals intact.
-            return Ok(());
+            return Ok(caller);
         };
         match (returned, result) {
             (Returned::Unit, ResultSlot::Unit) => {}
@@ -174,12 +169,33 @@ impl Execution<'_> {
             }
             _ => unreachable!("verified return bank"),
         }
-        self.advance(self.body(caller).instruction(caller.word_pc()).next_pc);
-        Ok(())
+        let pc = caller.word_pc();
+        self.advance(self.body(caller).instruction(pc).next_pc(pc));
+        Ok(*self
+            .scratch
+            .frames
+            .last()
+            .expect("surviving compact caller"))
     }
 }
 
 impl CallHandoff {
+    /// The transfer out of `caller`, whose running body is `from`.
+    #[inline]
+    fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
+        let r = caller.ref_base as usize;
+        let s = caller.scalar_base as usize;
+        let outgoing = [r + from.total_refs, s + from.total_scalars];
+        Self {
+            outgoing,
+            arguments: [r + bases[0] as usize, s + bases[1] as usize],
+            caller_ends: [
+                outgoing[0] + from.max_out_refs,
+                outgoing[1] + from.max_out_scalars,
+            ],
+        }
+    }
+
     pub(super) fn entry() -> Self {
         Self {
             outgoing: [0, 0],
@@ -190,6 +206,7 @@ impl CallHandoff {
 
     /// Reserve both banks, the frame, and any exact lease without consuming
     /// staged arguments. Only spare capacity can change on failure.
+    #[inline]
     pub(super) fn reserve<'a>(
         self,
         scratch: &mut Scratch,
@@ -272,9 +289,9 @@ impl CallHandoff {
         let [refs, scalars] = self.caller_ends;
         debug_assert!(refs <= scratch.refs.capacity());
         debug_assert!(scalars <= scratch.scalars.capacity());
-        scratch.refs.resize(refs, GcSlot::NULL);
+        scratch.set_ref_end(refs);
         scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
-        scratch.scalars.resize(scalars, 0);
+        scratch.set_scalar_end(scalars);
     }
 }
 
@@ -290,7 +307,8 @@ pub(super) struct ReservedCall<'a> {
 }
 
 impl ReservedCall<'_> {
-    pub(super) fn enter(self, scratch: &mut Scratch) {
+    #[inline]
+    pub(super) fn enter(self, scratch: &mut Scratch) -> CallFrame {
         let [refs, scalars] = self.ends;
         let ref_base = self.frame.ref_base as usize;
         let scalar_base = self.frame.scalar_base as usize;
@@ -301,8 +319,8 @@ impl ReservedCall<'_> {
             }
             CallPrefix::Interface(receiver) => receiver.banks(),
         };
-        scratch.refs.resize(refs, GcSlot::NULL);
-        scratch.scalars.resize(scalars, 0);
+        scratch.set_ref_end(refs);
+        scratch.set_scalar_end(scalars);
         bind_prefix(&mut scratch.refs, ref_base, self.users[0], prefix_refs);
         bind_prefix(
             &mut scratch.scalars,
@@ -316,6 +334,7 @@ impl ReservedCall<'_> {
             scratch.images.push(lease);
         }
         scratch.frames.push(self.frame);
+        self.frame
     }
 }
 

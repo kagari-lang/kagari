@@ -29,10 +29,166 @@ Keep workloads, hashes, environment and timing scope together. Allocation reques
 are not RSS; compilation/setup and execution are separate. Small differences are
 not significance claims, and local correctness does not imply GitHub CI or Lua parity.
 
-The latest interpreter result is [BO17-BO19 scalar dispatch on the i9-12900K](#bo17-bo19-scalar-dispatch-windows-2026-10-27).
-It includes all 19 original/forms timings and arithmetic machine-code attribution.
-[BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the preceding bytecode
-improvement. Earlier i7 measurements below remain revision-specific evidence.
+The latest interpreter result is [IP13 Compact dispatch and call protocol on
+the i7-10700F](#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09): all
+nineteen original/forms workloads against `be1b772cb`, with instruction-pointer
+attribution. [BO17-BO19 scalar dispatch on the i9-12900K](#bo17-bo19-scalar-dispatch-windows-2026-10-27)
+holds the preceding bytecode steps and arithmetic machine-code attribution.
+[BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the bytecode
+improvement before it. Earlier i7 measurements below remain revision-specific
+evidence.
+
+## IP13 Compact dispatch and call protocol, Windows 2026-12-09
+
+The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
+checkpoint implements four items of the
+[remediation checklist](interpreter-remediation-checklist.md), then removes what
+an instruction-pointer profile attributed inside that shape. All candidates are
+the baseline `be1b772cb` plus working-tree changes, in three shapes:
+
+- **ie03a**: IE01 link-time instruction records, IE12 constant-remainder
+  multiplier, IE04 cached admission and the first IE03 step, each as the
+  checklist describes it.
+- **r1**: the same with the call and return to a caller register switched inside
+  the dispatch loop, scalar admission without capacity arithmetic, polls that
+  leave no `Result` temporary on the ordinary path, and the `ForLoop` update
+  inlined.
+- **final**: r1 without a per-instruction hoist of both bank slices, and with
+  the instruction record read by reference so that each opcode reads only its
+  own lanes.
+
+### Environment and method
+
+Windows 10 build 19045, Intel Core i7-10700F (8 cores, 16 logical processors),
+rustc 1.100.0 (`0ef1bc386`), x64 MSVC, workspace release profile, default
+features and Cargo parallelism. Each executable is the release
+`kagari-lua-benchmark` binary, started once per workload with
+`--interpreter-only --workload=<name>` or `--source-forms`; a process takes the
+harness's three warmups and eleven samples. Seven rounds ran with every
+executable once per workload and round, in a rotating order, without affinity
+pinning, while the machine was otherwise idle and no build or sampler ran.
+Compilation, verification, preparation and linking are outside the timed
+window and each workload is warmed, so the cache state is the harness's steady
+state. Checksums agreed for every workload and executable.
+
+"min" is the smallest sample over all processes of an executable and "med" the
+median of the per-process medians; a ratio divides the baseline's corresponding
+figure. This is an in-process comparison of several executables, not the paired
+driver of [the benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow).
+Two binaries with identical runtime code (r1 and a rebuild) agreed within 1% in
+the minima and 3% in the medians of all fifteen workloads: that is the noise
+floor. A rebuild of the final sources, after two readability edits to the
+effect and numeric handlers, agreed with the measured final shape within 1% of
+the minima in two further comparisons. Lua figures are the checklist's
+measurement on the same box and were not rerun.
+
+### Result
+
+Microseconds for the baseline, ratios for the candidates.
+
+| Workload | Baseline min / med | ie03a min | Final min | Final med |
+| --- | ---: | ---: | ---: | ---: |
+| arithmetic | 863.3 / 869.0 | 0.84 | 0.49 | 0.49 |
+| branches | 1681.0 / 1699.0 | 0.83 | 0.56 | 0.57 |
+| calls | 1079.9 / 1090.3 | 0.90 | 0.43 | 0.43 |
+| fibonacci | 2329.3 / 2377.6 | 0.94 | 0.46 | 0.46 |
+| forms_byte_state | 1492.6 / 1511.5 | 0.90 | 0.92 | 0.92 |
+| forms_capture_cell | 971.1 / 976.0 | 0.89 | 0.75 | 0.75 |
+| forms_concrete_generic | 536.7 / 540.9 | 0.92 | 0.43 | 0.43 |
+| forms_direct | 132.2 / 134.3 | 0.83 | 0.48 | 0.48 |
+| forms_field | 360.6 / 364.0 | 0.90 | 0.76 | 0.76 |
+| forms_helper | 529.9 / 537.4 | 0.92 | 0.43 | 0.42 |
+| forms_host_callback | 307.5 / 310.5 | 0.94 | 0.82 | 0.83 |
+| forms_interface | 702.7 / 707.6 | 0.88 | 0.66 | 0.66 |
+| forms_native | 307.8 / 310.9 | 0.94 | 0.81 | 0.82 |
+| forms_string_calls | 978.3 / 989.1 | 0.87 | 0.61 | 0.62 |
+| forms_string_constants | 515.9 / 525.7 | 0.87 | 0.77 | 0.78 |
+
+Per unit, the final shape takes 8.5 ns per `arithmetic` iteration of three
+instructions, 46.4 ns per `calls` iteration of ten and 49.3 ns per
+`fibonacci` call, which averages ten instructions over its call tree. Against
+Lua on this box (`arithmetic` 17.90, `calls` 45.92, `fibonacci` 21.10 ns), that
+is 0.48, 1.01 and 2.34 times Lua time; the baseline took 0.97, 2.42 and 5.09.
+
+`forms_byte_state` is the one workload where the final shape is not faster than
+ie03a: 0.92 against 0.90 in both of its comparisons, a 2% difference at twice
+the noise floor, while every other workload improved by 10% or more. Its 33
+instructions include fourteen `NumericBinary` and `NumericConvert` operations
+and two Native calls; the cause of the difference was not attributed.
+
+### Why the first implementation fell short
+
+ie03a reached 0.90 and 0.94 where the checklist's model promised 0.28 and 0.19
+for the structural steps. Two probes were rejected before profiling: forced
+inlining of the handoff helpers gained 3-10%, and hoisting both bank slices out
+of the dispatch loop made every workload 7-12% slower.
+
+The profile came from a user-mode sampler. The benchmark process's threads were
+suspended about 5,500 times per second and their instruction pointers resolved
+through the public PDB symbols with DbgHelp; `dumpbin /disasm` annotated the
+hot ranges. WPR needs an administrator prompt on this box. Public symbols name
+functions but not code inlined into them, and code after the last symbol is
+attributed to it. Skid moves a sample a few instructions past the one that was
+running, so a heavily sampled line is read as the stall of the chain before it.
+A disposable target ran one workload for twelve seconds and printed its
+execution count, which served as a quick proxy between shapes
+(`fibonacci`: 8,526 per twelve seconds before the last change, 9,926 after,
+under sampling).
+
+Findings on the r1 shape, about 63 ns per `fibonacci` call:
+
+- **Recursive drop glue.** `Fault::DtoMember` owns a boxed `Fault`, so
+  `drop_glue<Fault>` is recursive and LLVM never inlines it
+  (`-pass-remarks-missed=inline`: "should never be inlined (cost=never):
+  recursive"). Every `?` on a `Result<_, Fault>` that the ordinary path
+  discarded was a real call: 5% of the samples. Hot checkpoints now test
+  `poll_pending()` first and build no `Result` until the slow path runs.
+- **Vectorized array comparison.** `Scratch::reserve` compared two
+  `[usize; 4]` capacities with `==`, which became `movdqu` and `pcmpeqb` over
+  slots that a `push` had just written: 10.7% of the samples in
+  store-forwarding stalls. The comparison is item by item.
+- **Struct passing.** `Execution::call` and `ReservedCall::enter` moved
+  `CallHandoff`, `ScriptCall` and `ReservedCall` through the stack in `movups`
+  pairs, 13.1% of the samples together. A direct call and a return to a caller
+  register now switch frames in the loop's locals.
+- **The loop head.** About 25 machine instructions before any opcode arm:
+  seven record loads with a sign extension in front of every arm, and the bank
+  pointer chain `self`, `scratch`, `scalars.ptr` and `scalars.len` reloaded in
+  each arm. Removing the bank hoist restored four workloads that r1 had
+  regressed (`field`, `string_constants`, `native`, `host_callback` from about
+  0.95 to about 0.85) and reading the record by reference removed a further
+  14-17% on six workloads, 6-10% on eight and 3% on `forms_capture_cell`.
+
+Intermediate shapes, ratios of minima for `fibonacci`, `calls`, `arithmetic`
+and `branches`: ie03a 0.94, 0.90, 0.84, 0.83; r1 0.59, 0.56, 0.73, 0.81;
+without the bank hoist 0.54, 0.50, 0.59, 0.65; final 0.46, 0.43, 0.49, 0.56.
+
+Also tried and not kept: skipping the callee's entry `Poll` from the call fast
+path measured below 1% and reaches into the area of decision D2; `Vec::resize`
+for the scalar zero-fill measured slower than element pushes, which stay.
+
+### What remains on this path
+
+On the final shape the loop head takes about 29% of the in-image
+`fibonacci` samples and the one indirect jump at its end 11%. The cursor chain
+is serial: `pc` grows by the record's loaded `len`, so each instruction waits
+one L1 load before the next record is known. A frame PC that addressed dense
+records would reduce that to an add and needs a mapping for every word-PC
+consumer. Per call, the protocol still publishes the frame PC three times (call
+site, entry `Poll`, return), polls three times, and pushes six zeroed scalars
+when a call reaches a new depth. `fibonacci` executes ten instructions per call
+where a register-machine body needs 4.5, and the entry `Poll` is one of them;
+both are compiler or decision work outside this checkpoint.
+
+### Limits
+
+No hardware counters, call stacks or WPR trace were collected. The comparison
+is unpinned and in-process, uses three executables and reports minima next to
+medians. No allocation or retained-memory diagnostics were built for this
+checkpoint. Full-workspace tests and CI were not run; the selected local
+commands are in the [ledger](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09).
+The comparison binaries and the sampler were disposable and are not tracked;
+the paired driver is the repository procedure for a two-image comparison.
 
 ## SY01 trivia-boundary experiments, Windows 2026-12-06
 

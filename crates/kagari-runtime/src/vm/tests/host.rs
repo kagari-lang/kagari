@@ -791,17 +791,16 @@ fn probe_storage_operand(
     let mut scratch = Scratch::default();
     let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
         if op == opcode {
-            let lanes = vm
+            let instruction = vm
                 .active
                 .code
                 .body(frame.body)
                 .unwrap()
-                .instruction(frame.pc as usize)
-                .lanes;
+                .instruction(frame.pc as usize);
             let src = match op {
-                Opcode::ArrayRepeatRef => lanes.b(),
-                Opcode::ArraySetRef => lanes.c(),
-                Opcode::StoreStaticRef => lanes.a(),
+                Opcode::ArrayRepeatRef => instruction.b(),
+                Opcode::ArraySetRef => instruction.c(),
+                Opcode::StoreStaticRef => instruction.a(),
                 _ => unreachable!("expected a storage operation"),
             };
             // Source rejects repeating Host values, and populated targets

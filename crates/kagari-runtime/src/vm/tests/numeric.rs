@@ -41,6 +41,89 @@ fn compile(level: OptLevel, cancel: &CancellationToken) -> VerifiedCompactProgra
     VerifiedCompactProgram::new(wire::decode(&bytes, cancel).unwrap(), cancel).unwrap()
 }
 
+/// Fixed arithmetic sequence, so a failure reproduces without a random crate.
+struct Sequence(u64);
+
+impl Sequence {
+    fn next_i32(&mut self) -> i32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as i32
+    }
+}
+
+#[test]
+fn reduced_constant_remainders_equal_the_checked_remainder() {
+    use crate::vm::numeric::{i32_remainder, reduced_remainder, remainder_multiplier};
+
+    // Every small magnitude, the neighbours of each power of two, the
+    // extremes and a fixed pseudo-random tail, each with both signs.
+    let mut divisors = Vec::new();
+    for magnitude in 2..=2048i32 {
+        divisors.extend([magnitude, -magnitude]);
+    }
+    for shift in 2..31 {
+        for delta in [-1i64, 0, 1] {
+            let magnitude = (1i64 << shift) + delta;
+            if (2..=1 << 31).contains(&magnitude) {
+                divisors.push(magnitude as i32);
+                divisors.push(-magnitude as i32);
+            }
+        }
+    }
+    divisors.extend([i32::MAX, i32::MIN]);
+    let mut sequence = Sequence(0x9e37_79b9_7f4a_7c15);
+    divisors.extend((0..512).map(|_| sequence.next_i32()));
+
+    let mut dividends = vec![
+        i32::MIN,
+        i32::MIN + 1,
+        i32::MAX,
+        0,
+        -1,
+        1,
+        1 << 30,
+        -(1 << 30),
+    ];
+    dividends.extend((0..256).map(|_| sequence.next_i32()));
+
+    let mut reduced = 0;
+    for divisor in divisors {
+        let Some(multiplier) = remainder_multiplier(divisor) else {
+            assert!((-1..=1).contains(&divisor), "{divisor}");
+            continue;
+        };
+        reduced += 1;
+        // Multiples and neighbours exercise where the quotient rounds.
+        let mut near = Vec::new();
+        for k in [1i64, 2, 3, 12_345, 1 << 20] {
+            for delta in [-1i64, 0, 1] {
+                if let Ok(lhs) = i32::try_from(k * i64::from(divisor) + delta) {
+                    near.push(lhs);
+                }
+            }
+        }
+        for lhs in dividends.iter().copied().chain(near) {
+            let expected = i32_remainder(lhs, divisor).unwrap() as u32 as i32;
+            assert_eq!(
+                reduced_remainder(lhs, divisor, multiplier),
+                expected,
+                "{lhs} % {divisor}"
+            );
+        }
+    }
+    assert!(reduced > 4_000);
+    // The unreducible divisors keep the checked path for their exact faults.
+    for divisor in [-1, 0, 1] {
+        assert_eq!(remainder_multiplier(divisor), None);
+    }
+    assert!(i32_remainder(i32::MIN, -1).is_err());
+    assert!(i32_remainder(5, 0).is_err());
+    assert_eq!(i32_remainder(i32::MIN, 1).unwrap(), 0);
+}
+
 #[test]
 fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
     let cancel = CancellationToken::default();

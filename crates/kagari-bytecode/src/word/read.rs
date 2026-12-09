@@ -1,6 +1,8 @@
 //! Framing and field extraction shared by the wire decoder and execution.
 
-use super::{CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot};
+use super::{
+    CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot, form::Form,
+};
 use kagari_types::range::RangeKind;
 pub(super) const FUNCTION_FLAGS_SHIFT: u32 = 24;
 pub(super) const RESULT_KIND_SHIFT: u32 = 16;
@@ -257,6 +259,147 @@ impl InstructionWords {
     #[inline]
     pub fn extension(self) -> Extension {
         self.extension
+    }
+
+    /// The operand payload with its encoded width resolved.
+    ///
+    /// Returns the table index of `ABx` and `Index24` forms, the immediate of
+    /// `Imm16` sign-extended to `i32`, the transfer offset of relative forms
+    /// sign-extended to `i32`, and the extension word of every other form,
+    /// which is zero when that form has none.
+    #[inline]
+    pub fn payload(self) -> u32 {
+        match self.opcode.form() {
+            Form::Index16 | Form::Index24 => self.index(),
+            Form::Imm16 => i32::from(self.lanes.signed_bx()) as u32,
+            _ if self.opcode.form().is_relative() => self.relative_offset() as u32,
+            _ => self.extension.bits(),
+        }
+    }
+}
+
+/// One instruction with its framing resolved for repeated execution.
+///
+/// A linked body resolves each verified instruction once. `a`, `b` and `c`
+/// are the register lanes after `Wide`, `payload` is [`InstructionWords::payload`]
+/// and `len` is the word distance to the next instruction start. A lane or
+/// payload that the opcode does not use is zero.
+///
+/// ```
+/// use kagari_bytecode::word::{Opcode, Operands, encode, read::InstructionWords};
+///
+/// let encoded = encode(Opcode::AddI32Imm, Operands::AluImm { dst: 1, lhs: 2, imm: -3 })?;
+/// let prepared = InstructionWords::at(encoded.as_words(), 0)?.resolve();
+/// assert_eq!(prepared.opcode, Opcode::AddI32Imm);
+/// assert_eq!((prepared.a(), prepared.b(), prepared.signed_c()), (1, 2, -3));
+/// assert_eq!(prepared.next_pc(0), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparedInstruction {
+    /// The primary opcode.
+    pub opcode: Opcode,
+    len: u8,
+    a: u16,
+    b: u16,
+    c: u16,
+    payload: u32,
+}
+
+impl InstructionWords {
+    /// Resolve this framing into a [`PreparedInstruction`].
+    #[inline]
+    pub fn resolve(self) -> PreparedInstruction {
+        let lanes = self.lanes;
+        PreparedInstruction {
+            opcode: self.opcode,
+            len: u8::try_from(1 + usize::from(self.wide) + usize::from(self.extended))
+                .expect("an instruction spans at most three words"),
+            a: lanes.a() as u16,
+            b: lanes.b() as u16,
+            c: lanes.c() as u16,
+            payload: self.payload(),
+        }
+    }
+}
+
+impl PreparedInstruction {
+    /// Register lane A after `Wide`.
+    #[inline]
+    pub fn a(self) -> u32 {
+        u32::from(self.a)
+    }
+
+    /// Register lane B after `Wide`.
+    #[inline]
+    pub fn b(self) -> u32 {
+        u32::from(self.b)
+    }
+
+    /// Register lane C after `Wide`.
+    #[inline]
+    pub fn c(self) -> u32 {
+        u32::from(self.c)
+    }
+
+    /// Lane B's low byte as a signed `i8`.
+    #[inline]
+    pub fn signed_b(self) -> i32 {
+        i32::from(self.b as u8 as i8)
+    }
+
+    /// Lane C's low byte as a signed `i8`.
+    #[inline]
+    pub fn signed_c(self) -> i32 {
+        i32::from(self.c as u8 as i8)
+    }
+
+    /// Lane C's low byte as a flag byte, with no register widening.
+    #[inline]
+    pub fn flags_c(self) -> u8 {
+        self.c as u8
+    }
+
+    /// The `ABx` or `Index24` table index.
+    #[inline]
+    pub fn index(self) -> u32 {
+        self.payload
+    }
+
+    /// The `Imm16` or `AluImm32` immediate.
+    #[inline]
+    pub fn imm(self) -> i32 {
+        self.payload as i32
+    }
+
+    /// The transfer offset of a relative form, with sign extension.
+    #[inline]
+    pub fn relative_offset(self) -> i64 {
+        i64::from(self.payload as i32)
+    }
+
+    /// The extension word of a form that has one.
+    #[inline]
+    pub fn extension(self) -> Extension {
+        Extension(CompactOp(self.payload))
+    }
+
+    /// The result slot of a `Call`-form instruction.
+    #[inline]
+    pub fn direct_result(self) -> Option<ResultSlot> {
+        result_slot(self.extension().function_flags(), self.c())
+    }
+
+    /// The result slot of an `Await`.
+    #[inline]
+    pub fn await_result(self) -> Option<ResultSlot> {
+        result_slot(self.flags_c(), self.b())
+    }
+
+    /// The word PC of the next instruction start.
+    #[inline]
+    pub fn next_pc(self, pc: usize) -> usize {
+        pc + usize::from(self.len)
     }
 }
 

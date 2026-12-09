@@ -6,7 +6,6 @@ mod arrays;
 pub(crate) mod async_failure;
 mod call;
 mod closures;
-mod control;
 pub(crate) mod debug;
 pub(super) mod dispatch;
 pub(crate) mod driver;
@@ -16,7 +15,7 @@ mod hashing;
 mod host;
 mod interfaces;
 pub(crate) mod native;
-mod numeric;
+pub(super) mod numeric;
 mod parking;
 pub(super) mod publication;
 mod ranges;
@@ -559,24 +558,32 @@ impl CallFrame {
         [refs, scalars]: [usize; 2],
         destination: ReturnTo,
     ) -> Result<Self, Fault> {
-        let (tag, slot) = match destination {
-            ReturnTo::Caller(ResultSlot::Unit) => (0, 0),
-            ReturnTo::Caller(ResultSlot::Scalar(slot)) => (1, slot),
-            ReturnTo::Caller(ResultSlot::Ref(slot)) => (2, slot),
-            ReturnTo::Static(slot) => (3, slot),
+        let destination = match destination {
+            ReturnTo::Caller(result) => Self::to_caller(result),
+            ReturnTo::Static(slot) => {
+                assert!(slot <= DESTINATION_MASK, "linked return destination");
+                (3 << DESTINATION_BITS) | slot
+            }
         };
-        assert!(
-            slot <= DESTINATION_MASK && (tag == 3 || slot < TAIL_ELIDED_BIT),
-            "linked return destination"
-        );
         Ok(Self {
             body,
             pc: entry_pc,
             ref_base: u32::try_from(refs).map_err(|_| Fault::StackOverflow)?,
             scalar_base: u32::try_from(scalars).map_err(|_| Fault::StackOverflow)?,
             image,
-            destination: (tag << DESTINATION_BITS) | slot,
+            destination,
         })
+    }
+
+    /// The packed destination of a frame that returns to its caller's `result`.
+    fn to_caller(result: ResultSlot) -> u32 {
+        let (tag, slot) = match result {
+            ResultSlot::Unit => (0, 0),
+            ResultSlot::Scalar(slot) => (1, slot),
+            ResultSlot::Ref(slot) => (2, slot),
+        };
+        assert!(slot < TAIL_ELIDED_BIT, "linked return destination");
+        (tag << DESTINATION_BITS) | slot
     }
 
     fn word_pc(self) -> usize {
@@ -596,11 +603,6 @@ impl CallFrame {
 
     fn tail_calls_elided(self) -> bool {
         self.destination >> DESTINATION_BITS != 3 && self.destination & TAIL_ELIDED_BIT != 0
-    }
-
-    fn target(self, offset: i64) -> usize {
-        // The verifier proves that this sum is a logical start in this body.
-        (i64::from(self.pc) + offset) as usize
     }
 
     fn bank_ends(self, body: &PreparedFunc) -> Result<[usize; 2], Fault> {
@@ -838,6 +840,14 @@ impl<'a> Execution<'a> {
         unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, 0) }
     }
 
+    /// Whether [`Self::poll`] stops or collects here: cancellation requested,
+    /// or the heap predicate due. A hot checkpoint reads this first, because
+    /// `Fault`'s recursive drop glue turns a discarded `Result` into a call.
+    #[inline]
+    fn poll_pending(&self) -> bool {
+        self.cancel.check().is_err() || self.heap.collection_due_for(0)
+    }
+
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {
         let frame = *self.scratch.frames.last()?;
         let image = self.frame_lease(frame);
@@ -845,7 +855,7 @@ impl<'a> Execution<'a> {
         let origin_pc = match fault_origin {
             FaultOrigin::Instruction => pc,
             // The offset word carries the original JumpBack poll's origin.
-            FaultOrigin::ForLoopBackEdge => self.body(frame).instruction(pc).next_pc - 1,
+            FaultOrigin::ForLoopBackEdge => self.body(frame).instruction(pc).next_pc(pc) - 1,
         };
         Some(Location::at(
             image,

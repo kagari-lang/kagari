@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, hash_map::Entry},
+    iter::repeat_n,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -29,7 +30,7 @@ use kagari_bytecode::{
         CompactOp, DecodedInstruction, Opcode, Operands,
         hashing::HashInput,
         numeric::NumericEvaluation,
-        read::{Extension, InstructionWords, Lanes},
+        read::{Extension, InstructionWords, Lanes, PreparedInstruction},
     },
 };
 use kagari_exec::{
@@ -64,7 +65,7 @@ use super::{
     },
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{dispatch, dto::schema::DtoSchemas},
+    vm::{dispatch, dto::schema::DtoSchemas, numeric::remainder_multiplier},
 };
 
 pub(super) mod aggregate;
@@ -870,9 +871,14 @@ pub(super) struct PreparedFunc {
     pub(super) identity: Arc<ConcreteFunctionIdentity>,
     pub(super) entry_pc: u32,
     pub(super) is_async: bool,
-    // Same word spans as the verified body. Prepared operands can address
-    // stable slots or exact data in this lease instead of their wire tables.
-    words: Box<[CompactOp]>,
+    /// One resolved record per word of the verified body. Every word of an
+    /// instruction repeats that instruction, so a word PC indexes directly and
+    /// all word-PC identities of the wire body are unchanged.
+    instructions: Box<[PreparedInstruction]>,
+    /// Link-resolved operand per word, parallel to `instructions`. Zero except
+    /// at a `RemI32Imm` site with a reducible divisor, where it is the
+    /// multiplier of [`vm::numeric::remainder_multiplier`].
+    resolved: Box<[u32]>,
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[NumericEvaluation]>,
     hash_plans: Box<[Option<HashPlan>]>,
@@ -1074,6 +1080,24 @@ impl PreparedFunc {
                 SlotType::Cell(_) => None,
             });
         }
+        // Resolve the framing of the relocated words once. The capture prefix
+        // is not executed, but it keeps its records like every other word.
+        let mut instructions = Vec::with_capacity(body.words.len());
+        let mut resolved = Vec::with_capacity(body.words.len());
+        for instruction in facts.decoded {
+            poll(cancel)?;
+            let framing = InstructionWords::at(&body.words, instruction.start_pc)
+                .expect("verified compact instruction framing")
+                .resolve();
+            let operand = if framing.opcode == Opcode::RemI32Imm {
+                remainder_multiplier(framing.imm()).unwrap_or(0)
+            } else {
+                0
+            };
+            let span = instruction.next_pc - instruction.start_pc;
+            instructions.extend(repeat_n(framing, span));
+            resolved.extend(repeat_n(operand, span));
+        }
         Ok(Self {
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
@@ -1089,7 +1113,8 @@ impl PreparedFunc {
             identity: Arc::new(body.identity),
             entry_pc: u32::try_from(entry_pc).expect("verified compact entry word PC"),
             is_async: body.is_async,
-            words: body.words.into_boxed_slice(),
+            instructions: instructions.into_boxed_slice(),
+            resolved: resolved.into_boxed_slice(),
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
@@ -1107,21 +1132,41 @@ impl PreparedFunc {
         })
     }
 
-    /// Fetch at an already verified logical start, including its `Wide` if present.
+    /// Fetch the record at an already verified logical start, including its
+    /// `Wide` prefix and extension word.
     #[inline]
-    pub(super) fn instruction(&self, pc: usize) -> InstructionWords {
-        InstructionWords::at(&self.words, pc).expect("verified compact instruction framing")
+    pub(super) fn instruction(&self, pc: usize) -> PreparedInstruction {
+        self.instructions[pc]
+    }
+
+    /// The same record by reference, for a loop that reads only the lanes an
+    /// opcode uses.
+    #[inline]
+    pub(super) fn record(&self, pc: usize) -> &PreparedInstruction {
+        &self.instructions[pc]
+    }
+
+    /// The link-resolved operand of the instruction at `pc`.
+    #[inline]
+    pub(super) fn resolved(&self, pc: usize) -> u32 {
+        self.resolved[pc]
+    }
+
+    /// Number of words in the body, which is also the record table's length.
+    #[cfg(test)]
+    pub(super) fn word_count(&self) -> usize {
+        self.instructions.len()
     }
 
     #[cfg(test)]
-    pub(super) fn packed_instructions(&self) -> impl Iterator<Item = InstructionWords> + '_ {
+    pub(super) fn packed_instructions(&self) -> impl Iterator<Item = PreparedInstruction> + '_ {
         let mut pc = self.entry_pc as usize;
         std::iter::from_fn(move || {
-            if pc == self.words.len() {
+            if pc >= self.instructions.len() {
                 return None;
             }
-            let instruction = self.instruction(pc);
-            pc = instruction.next_pc;
+            let instruction = self.instructions[pc];
+            pc = instruction.next_pc(pc);
             Some(instruction)
         })
     }
@@ -1159,6 +1204,7 @@ impl PreparedFunc {
         self.switches[table as usize].offset(selector)
     }
 
+    #[inline]
     pub(super) fn is_self_tail_call(&self, pc: u32) -> bool {
         self.tail_calls.binary_search(&pc).is_ok()
     }

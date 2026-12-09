@@ -13,7 +13,15 @@ A Native call uses an installed adapter and checked import layout and callable
 requirements.
 
 The VM admits a frame with the selected body, local banks, outgoing windows and
-continuation. A frame or queued task retains that exact executable body. If a Host
+continuation. One successful admission records the storage it found under the
+execution's byte limit. A later frame that fits inside that storage under the
+same limit commits without deriving capacities again; anything else returns to
+the ordinary admission. A direct call whose caller runs the active image, and a
+return to a caller register, switch frames inside the dispatch loop. Closure,
+interface, helper, Native, static-destination, retained-image, growth and fault
+cases take the frame handoff in [`call`](../../../crates/kagari-runtime/src/vm/call.rs),
+which uses the same frame records. A
+frame or queued task retains that exact executable body. If a Host
 callback reenters script, the nested frames occupy a distinct suffix. Returning or
 trapping releases the inner suffix without invalidating rooted outer values.
 
