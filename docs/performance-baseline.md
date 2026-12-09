@@ -28,6 +28,8 @@ Neither relocation reruns or revalidates the recorded measurements.
 Keep workloads, hashes, environment and timing scope together. Allocation requests
 are not RSS; compilation/setup and execution are separate. Small differences are
 not significance claims, and local correctness does not imply GitHub CI or Lua parity.
+New cross-language runs use the [common Lua comparison report](../benchmarks/lua-comparison/README.md#report-format).
+The recorded tables below keep their original estimators and units.
 
 The latest interpreter result is [IP13 Compact dispatch and call protocol on
 the i7-10700F](#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09): all
@@ -655,6 +657,133 @@ step/watch (1) tests passed. The authored fixtures pass `kg fmt --check`;
 structure, workspace formatting and Clippy, and `git diff --check` passed.
 No new unsafe path or verifier assumption was introduced. Full-workspace
 and platform test matrices remain CI-only.
+
+### IP13 experiment 5 — move Fault diagnostics off the hot return path (rejected)
+
+Freeze `95e1f031f` on the same Windows i9 Release interpreter-only harness.
+The baseline missed-inline remarks still identify recursive Fault drop glue
+inside the effect interpreter after the earlier poll workaround. This trial
+changes only representation and disposal of execution failures: keep core
+faults inline, bound the hot enum to 16 bytes, and move owned diagnostics to
+one fallibly allocated payload with an erased cold destructor. Preserve
+classified causes and exact execution locations; do not remove checks or
+polls. Historical nested wrappers retain their error chain, not a flattened
+string. Check both actual Call/Return code and the remarks; a smaller Rust
+layout alone does not prove a register return on MSVC.
+
+Predeclared retention gate: `field` (forms) or `struct_field_rw` (micro) at
+most 0.95 of baseline paired median with at least 6/7 faster pairs and no
+worse minimum. All 45 execution rows must remain at or below 1.05. Compare
+micros, source forms and original with seven alternating process pairs; no
+performance change is claimed from smoke checks or a different Lua denominator.
+
+**Outcome:** Both field targets passed, but four Native-heavy source forms
+failed the 1.05 guard in a consistent direction (7/7 slower each). The Runtime
+prototype was withdrawn. The following is evidence about that prototype, not
+about current production layout or speed.
+
+- **Ownership and errors.** A thin owner moved big or recursive cases out of
+  `Fault`, including `TaskDependency` (`TaskFailure.original` also leads back
+  to `Fault`), Host callback strings, and Native errors. The owner moved its
+  existing Box into a cold non-inlined erased destructor without allocation.
+  The detail allocation used the global allocator fallibly and returned inline
+  `AllocationFailure` on null, while core fault constructors were unchanged.
+  Nested causes remained typed and diagnostic formatting delegated to them.
+  The scope did not replace existing `Arc` publication at task/Native SDK
+  boundaries; there is no claim of end-to-end allocator fault-injection coverage.
+- **Layout.** `cargo +nightly rustc --release --locked -p kagari-runtime --lib
+  -- -Zprint-type-sizes` reported **32 → 16 bytes** each for `Fault`,
+  `Result<(), Fault>`, and `Result<u64, Fault>`, alignment 8. Release MSVC PE
+  disassembly still shows a caller-owned return buffer for `call_native`'s
+  `Result<(), Fault>`; the narrower Rust layout does not imply register return.
+- **LLVM and assembly.** With `-C llvm-args=-pass-remarks-missed=inline`, the
+  baseline refused to inline `drop_glue<Fault>` for recursion, including into
+  `dispatch_effect` and on `ExecutionError` destruction. The candidate no longer
+  reports that reason for the `Fault` drop callee: recursive work remains below
+  the intentionally non-inlined cold destroy boundary. Some Fault drops are
+  still rejected for size (`cost=110, threshold=45` in dispatch; this is not a
+  proof that every success path is free of drop calls). In the original suite's
+  exact linked PEs, `drive_from` reserves `0x308 → 0x2f8` bytes of stack and
+  copies one instead of two 16-byte chunks before testing an effect result;
+  `dispatch_effect` reserves `0x2e8 → 0x2a8`. The selected successful scalar
+  field arm has no Fault destructor call. A baseline effect arm calls
+  `drop_glue<Fault>` at RVA `0xc7b12f`; compare symbolic calls and their executed
+  branches rather than attributing every occurrence to `Ok`.
+- **Collateral code shape.** `CallNative` still calls the same two helpers
+  with an indirect return. Its linked helper grows `0xd8 → 0xe8` bytes of
+  frame. On the `StringLength` success leg the candidate adds overlapping
+  scalar stack loads/stores before the Native result join (candidate RVA
+  `0xc27ef5..0xc27f03`); the general success leg also rearranges overlapping
+  loads/stores of `NativeOutput` before materialization (`0xc27f38..0xc27f56`).
+  The corresponding baseline legs do not have those copies. This identifies
+  codegen to isolate next, not a measured stall count or proof that the copies
+  explain every failed guard. Do not repeat the general box migration unchanged.
+  Isolate consumption of a successful Native/leaf result from its cold
+  diagnostic edge before proposing another representation-wide change.
+
+All 42 processes passed checksums. Use `scripts/benchmark_lua.py
+--interpreter-only --runs 7 --baseline-executable` against the same frozen
+suite, with `--micro-ops`, `--source-forms`, or neither. The times below are
+process medians aggregated by median and minimum, in µs per complete entry.
+Ratios are the median and range of within-pair candidate/base times, not Lua
+ratios. Bold rows are primaries or guard failures.
+
+| Suite / workload | Median µs, base → trial | Minimum µs, base → trial | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Forms `byte_state` | 783.0 → 805.6 | 776.2 → 797.7 | 1.030 [1.003, 1.067] |
+| Forms `capture_cell` | 441.8 → 426.0 | 438.2 → 415.8 | 0.970 [0.917, 1.018] |
+| Forms `concrete_generic` | 176.7 → 170.1 | 169.5 → 166.4 | 0.960 [0.942, 1.003] |
+| Forms `direct` | 64.2 → 64.2 | 64.1 → 64.1 | 0.998 [0.995, 1.005] |
+| **Forms `field`** | 161.5 → 147.7 | 159.1 → 145.2 | **0.920 [0.899, 0.942]** |
+| Forms `helper` | 163.2 → 159.8 | 162.1 → 156.0 | 0.976 [0.952, 0.996] |
+| **Forms `host_callback`** | 183.8 → 201.4 | 181.7 → 198.2 | **1.108 [1.066, 1.214]** |
+| Forms `interface` | 296.5 → 273.1 | 286.0 → 267.0 | 0.919 [0.828, 0.955] |
+| **Forms `native`** | 184.2 → 200.3 | 181.7 → 197.0 | **1.087 [1.073, 1.118]** |
+| **Forms `string_calls`** | 376.1 → 398.0 | 364.8 → 388.0 | **1.080 [1.023, 1.091]** |
+| **Forms `string_constants`** | 267.9 → 296.4 | 258.7 → 285.2 | **1.109 [1.080, 1.151]** |
+| Micro `alloc_short_lived_enum` | 4399.5 → 4318.2 | 4346.5 → 4270.9 | 0.975 [0.946, 0.989] |
+| Micro `alloc_short_lived_struct` | 3618.0 → 3460.8 | 3435.0 → 3419.9 | 0.977 [0.957, 1.015] |
+| Micro `alloc_struct_reuse_control` | 2581.0 → 2541.0 | 2549.0 → 2427.3 | 0.970 [0.943, 1.619] |
+| Micro `array_i32_rw` | 1754.9 → 1618.4 | 1709.5 → 1576.2 | 0.941 [0.876, 0.969] |
+| Micro `array_ref_rw` | 1937.2 → 1877.6 | 1909.1 → 1837.2 | 0.968 [0.946, 1.024] |
+| Micro `array_ref_rw_host` | 2121.3 → 2041.1 | 2082.5 → 2019.8 | 0.968 [0.953, 0.990] |
+| Micro `call_multi_arg_ref` | 2211.8 → 2153.0 | 2180.1 → 2123.7 | 0.978 [0.947, 0.988] |
+| Micro `call_multi_arg_scalar` | 2182.9 → 2164.7 | 2149.3 → 2127.5 | 0.990 [0.957, 1.022] |
+| Micro `call_one_arg_ref` | 1706.5 → 1603.6 | 1644.5 → 1581.9 | 0.941 [0.898, 0.990] |
+| Micro `call_one_arg_scalar` | 1258.3 → 1256.3 | 1248.0 → 1241.7 | 0.998 [0.884, 1.013] |
+| Micro `closure_captured_cell` | 4674.9 → 4557.7 | 4647.6 → 4441.7 | 0.971 [0.944, 0.993] |
+| Micro `closure_captured_read` | 3758.2 → 3460.7 | 3613.3 → 3423.9 | 0.936 [0.898, 0.959] |
+| Micro `closure_stateless` | 3492.6 → 3361.4 | 3427.9 → 3302.5 | 0.963 [0.946, 0.986] |
+| Micro `enum_construct_match` | 6197.3 → 5902.6 | 6081.8 → 5827.9 | 0.955 [0.937, 1.002] |
+| Micro `enum_match` | 4605.0 → 4442.1 | 4490.0 → 4323.0 | 0.963 [0.682, 0.970] |
+| Micro `float_f64_loop` | 622.2 → 629.0 | 615.3 → 615.7 | 1.004 [0.982, 1.030] |
+| Micro `interface_poly` | 3967.0 → 3742.5 | 3891.8 → 3656.9 | 0.943 [0.876, 1.013] |
+| Micro `nested_loop` | 491.7 → 480.6 | 487.0 → 480.3 | 0.979 [0.637, 0.990] |
+| Micro `option_chain` | 13762.7 → 13711.2 | 13706.6 → 13442.0 | 0.996 [0.914, 1.090] |
+| Micro `result_chain` | 44310.2 → 43375.6 | 43612.0 → 42785.1 | 0.981 [0.975, 0.990] |
+| Micro `string_concat` | 14624.0 → 14815.0 | 14523.2 → 14465.1 | 0.994 [0.932, 1.059] |
+| Micro `string_eq_different_length` | 987.7 → 1012.1 | 969.9 → 1007.8 | 1.034 [0.886, 1.065] |
+| Micro `string_eq_equal_distinct` | 1214.6 → 1253.9 | 1195.9 → 1244.4 | 1.036 [0.973, 1.063] |
+| Micro `string_eq_equal_length` | 1043.7 → 1031.1 | 1018.3 → 1024.9 | 0.994 [0.928, 1.021] |
+| Micro `string_eq_same_ref` | 1212.5 → 1265.8 | 1194.0 → 1228.3 | 1.037 [1.008, 1.073] |
+| Micro `struct_field_flat_rw` | 2179.8 → 1996.3 | 2149.5 → 1963.0 | 0.911 [0.888, 0.953] |
+| **Micro `struct_field_rw`** | 2668.8 → 2491.7 | 2632.5 → 2468.6 | **0.934 [0.914, 0.972]** |
+| Micro `switch_dispatch` | 2546.6 → 2552.8 | 2520.4 → 2502.2 | 1.006 [0.979, 1.109] |
+| Micro `tail_recursion` | 35.7 → 35.6 | 35.6 → 35.5 | 0.997 [0.883, 1.006] |
+| Original `arithmetic` | 392.0 → 397.4 | 389.9 → 393.7 | 1.012 [0.827, 1.037] |
+| Original `branches` | 963.6 → 954.2 | 948.0 → 950.9 | 0.987 [0.976, 1.052] |
+| Original `calls` | 328.7 → 328.4 | 319.9 → 326.3 | 1.004 [0.991, 1.027] |
+| Original `entry` | 0.0841 → 0.0697 | 0.0835 → 0.0692 | 0.829 [0.786, 0.855] |
+| Original `fibonacci` | 743.1 → 729.1 | 735.4 → 715.9 | 0.983 [0.962, 1.078] |
+
+`program_link` medians in ms: 4.213 → 4.042 (forms), 4.355 → 4.327 (micro),
+4.277 → 4.251 (original). No RSS or instrumented allocation sweep for this
+rejected trial. Prototype validation sampled Runtime `core_calls` (15 pass,
+2 ignored) and SDK `async_facade`/`async_execution` (9 pass, with Serde enabled).
+The full fault-specific prototype migration and allocation-failure injection
+were not run after the timing rejection. On the restored implementation, the
+Runtime DTO/Serde, managed allocation failure, Native reentry, and pair suites
+(11 pass) and SDK `compact_composition` (14 pass) verified the affected contracts.
 
 ## LSP05 stdio at 100k and 300k LOC on macOS arm64
 

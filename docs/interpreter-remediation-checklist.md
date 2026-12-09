@@ -1,16 +1,29 @@
-# Compact Interpreter Remediation Checklist (`be1b772cb`)
+# Compact Interpreter Remediation Checklist (`be1b772cb` → `95e1f031f`)
 
-**Status:** first step activated on 2026-12-09. The user authorized IE01, IE12,
-IE04 and IE03; they are implemented and measured in
-[IP13](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09). The
-other items are not activated: D2-D5 are open and the codegen items wait for
-their owners. Evidence and source line anchors below describe the baseline
-revision. Selected items move to the owners named in
-[relationship to existing plans](#6-relationship-to-existing-plans);
-this file is then removed. It is not a second review queue: observations that
-remain unresolved belong to the [review](review.md).
+**Status:** IP13 first checkpoint and first-batch follow-up experiments are
+recorded at `95e1f031f` in
+[IP13](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09) and
+[IP13 follow-up](interpreter-performance-plan.md#ip13-follow-up--guarded-roofline-and-single-mechanism-experiments).
+Retained so far: `IE01` (word-indexed), `IE04`, `IE12` (`RemI32Imm`), `IE03`
+first checkpoint (in-loop direct call and register return), `IE10` first slice
+(`f64` add/mul), and `IE08` first slice (Release same-block stable
+reference-local read coalescing). Reverted experiments that must not be repeated
+verbatim: narrow `IE09` adjacent i32 literal-move absorption, `IE02` naive
+scalar `Cell` relocation into `drive_from`, naive `IE14` watch-scope merging,
+and 16-byte boxed `Fault`.
 
-**Baseline:** `be1b772cb` on `design/hir-native-model`, clean working tree.
+[Section 4](#4-proposed-order) defines the reorganized **Wave 1–3 sequential
+`/goal` queue (`G1`–`G13`)**, incorporating `IE19`–`IE21` from the post-IP13
+39-row matched roofline and runtime audit. Decisions `D2`–`D5` and the
+separate-track architecture items at the end of section 4 remain **not
+authorized** for autonomous execution. Evidence and source line anchors below
+note where `95e1f031f` supersedes the original `be1b772cb` baseline. Selected
+items move to the owners named in
+[relationship to existing plans](#6-relationship-to-existing-plans); this file
+is then removed. It is not a second review queue: observations that remain
+unresolved belong to the [review](review.md).
+
+**Baseline:** original `be1b772cb`, refreshed at `95e1f031f` on `design/hir-native-model`.
 **Scope:** warm execution cost of the pure interpreter without JIT: instruction
 dispatch, the call/frame protocol, codegen for hot loops, runtime re-checks on
 those paths, and the measurement method.
@@ -170,26 +183,29 @@ Items are grouped by owner. Each names the problem, the evidence at the
 baseline, the change, what is preserved, and what must be proved before a check
 may go, following the plan's [adoption rule](interpreter-performance-plan.md#adoption-rule).
 
-| ID | Item | Visible outside the runtime | Depends on |
-| --- | --- | --- | --- |
-| [IE01](#ie01--pre-decode-instructions-when-linking) | Pre-decode instructions when linking | none | implemented |
-| [IE02](#ie02--execute-non-allocating-accesses-in-the-dispatch-loop) | Execute non-allocating accesses in the dispatch loop | none | IE01 |
-| [IE03](#ie03--switch-frames-inside-the-dispatch-loop) | Switch frames inside the dispatch loop | none | IE01, IE04; first checkpoint implemented |
-| [IE04](#ie04--cache-the-admission-limit) | Cache the admission limit | none | implemented |
-| [IE05](#ie05--stop-zero-filling-scalar-storage-on-every-call) | Stop zero-filling scalar storage on every call | none through the debugger API (D3) | IE03 |
-| [IE06](#ie06--remove-the-entry-poll-instruction) | Remove the entry `Poll` instruction | debugger entry location (D2) | IE03 |
-| [IE07](#ie07--reference-bank-precise-live-top) | Reference bank: precise live top | none | measurement |
-| [IE08](#ie08--compute-values-into-their-destination) | Compute values into their destination | emitted code | — |
-| [IE09](#ie09--keep-constants-as-immediates) | Keep constants as immediates | emitted code | IE01 for width |
-| [IE10](#ie10--resolve-numeric-sites-to-one-kernel) | Resolve numeric sites to one kernel | emitted code | IE01 |
-| [IE11](#ie11--fold-conversions-that-keep-the-bits) | Fold conversions that keep the bits | emitted code | IE10 |
-| [IE12](#ie12--replace-division-and-remainder-by-a-constant) | Replace division and remainder by a constant | none | implemented |
-| [IE13](#ie13--lower-sealed-reads-to-opcodes) | Lower sealed reads to opcodes | one checkpoint fewer per lowered read (D5) | IE01 |
-| [IE14](#ie14--fuse-more-induction-tails) | Fuse more induction tails | emitted code | — |
-| [IE15](#ie15--store-the-closure-target-in-the-closure-object) | Store the closure target in the closure object | heap layout (D4) | — |
-| [IE16](#ie16--remove-the-per-call-signature-comparison) | Remove the per-call signature comparison | none | IE15 or proof |
-| [IE17](#ie17--enter-interface-methods-through-the-direct-path) | Enter interface methods through the direct path | none | IE03, measurement |
-| [IE18](#ie18--restructure-then-measure) | Restructure, then measure | process | — |
+| ID | Item | Status (`95e1f031f`) | Visible outside the runtime | Depends on |
+| --- | --- | --- | --- | --- |
+| [IE01](#ie01--pre-decode-instructions-when-linking) | Pre-decode instructions when linking | **Implemented** (word-indexed; dense PC deferred) | none | — |
+| [IE02](#ie02--execute-non-allocating-accesses-in-the-dispatch-loop) | Execute non-allocating accesses in the dispatch loop | **Open — Wave 3 (`G13`)** (scalar `Cell` slice reverted: `array_ref_rw_host +9.2%`) | none | IE01, strict 45-row guard |
+| [IE03](#ie03--switch-frames-inside-the-dispatch-loop) | Switch frames inside the dispatch loop | **Partial** (direct call/return done; self-tail bit/reuse in **Wave 2 `G10`**) | none | IE01, IE04 |
+| [IE04](#ie04--cache-the-admission-limit) | Cache the admission limit | **Implemented** | none | — |
+| [IE05](#ie05--stop-zero-filling-scalar-storage-on-every-call) | Stop zero-filling scalar storage on every call | **Gated (D3)** | none through the debugger API (D3) | IE03, reader proof |
+| [IE06](#ie06--remove-the-entry-poll-instruction) | Remove the entry `Poll` instruction | **Gated (D2)** | debugger entry location (D2) | IE03 |
+| [IE07](#ie07--reference-bank-precise-live-top) | Reference bank: precise live top | **Deferred** (measure ref-heavy share after Wave 2) | none | IE03, measurement |
+| [IE08](#ie08--compute-values-into-their-destination) | Compute values into their destination | **Partial** (same-block scalar & ref reads done; **Wave 1 `G3`–`G4`**) | emitted code | — |
+| [IE09](#ie09--keep-constants-as-immediates) | Keep constants as immediates | **Open — Wave 1 (`G7`)** (adj i32 literal move reverted: `1.9% < 3%`) | emitted code | IE01 for width |
+| [IE10](#ie10--resolve-numeric-sites-to-one-kernel) | Resolve numeric sites to one kernel | **Partial** (`f64` add/mul retained; **Wave 1 `G5`**) | emitted code / link | IE01 |
+| [IE11](#ie11--fold-conversions-that-keep-the-bits) | Fold conversions that keep the bits | **Open — Wave 1 (`G6`)** | emitted code | IE10 carrier proof |
+| [IE12](#ie12--replace-division-and-remainder-by-a-constant) | Replace division and remainder by a constant | **Implemented** (`RemI32Imm`; other widths with `IE10`) | none | IE01 |
+| [IE13](#ie13--lower-sealed-reads-to-opcodes) | Lower sealed reads to opcodes | **Gated (D5)** | one checkpoint fewer per lowered read (D5) | IE01 |
+| [IE14](#ie14--fuse-more-induction-tails) | Fuse more induction tails | **Open — Wave 1 (`G8`)** (scope-preserving only) | emitted code | — |
+| [IE15](#ie15--store-the-closure-target-in-the-closure-object) | Store the closure target in the closure object | **Gated (D4)** | heap layout (D4) | — |
+| [IE16](#ie16--remove-the-per-call-signature-comparison) | Remove the per-call signature comparison | **Gated (D4 / proof)** | none | IE15 or proof |
+| [IE17](#ie17--enter-interface-methods-through-the-direct-path) | Enter interface methods through the direct path | **Open — Wave 2 (`G11`)** | none | IE03, measurement |
+| [IE18](#ie18--restructure-then-measure) | Restructure, then measure | **Active policy** | process | — |
+| [IE19](#ie19--dense-jump-table-for-switch) | Dense jump table for `Switch` | **Open — Wave 1 (`G1`)** | none | — |
+| [IE20](#ie20--string-equality-displaystring-alias-and-small-page-strings) | String equality short-circuits, `DisplayString` alias and small page strings | **Open — Wave 1 (`G2`: `IE20a`/`IE20b`) & Wave 2 (`G9`: `IE20c`)** | none | Miri for `IE20c` |
+| [IE21](#ie21--route-current-epoch-callclosure-through-ie03) | Route current-epoch `CallClosure` through `IE03` | **Open — Wave 2 (`G12`)** | none | IE03, strict 45-row guard |
 
 ### Dispatch
 
@@ -677,12 +693,118 @@ call 0.620, reference array 0.934, 45 passing execution rows.
 - **Problem.** `CallInterface` resolves a view and a method in two tables, stages
   the receiver and uses the generic handoff
   ([interfaces.rs](../crates/kagari-runtime/src/vm/interfaces.rs#L117-L174)).
-- **Evidence.** `interface` is 3.87× and carries a regression watch, with pairs
-  from 0.9993 to 1.0597 against post-P0.
-- **Change.** Resolve view and method to a body in the image's tables, then enter
-  through IE03.
-- **Status.** Measure first; the watch on this workload is narrow.
+- **Evidence.** `interface` is 2.53× and `interface_poly` is 3.43× in the
+  post-IP13 matched roofline
+  ([table](performance-baseline.md#ip13-follow-up-matched-interpreter-roofline-windows-2026-12-09));
+  `interface` also carries a narrow regression watch.
+- **Change.** Flatten `(application, source_view, call)` resolution to a direct
+  `BodyIndex` / `InterfaceTarget` lookup in link tables, then enter active-image
+  script methods through IE03 in-loop frame switching (preserving `CallPrefix::Interface(receiver)`
+  staging, Native interface dispatch and reload selection).
+- **Status.** Scheduled in Wave 2 (`G11`) after Wave 1 `IE08` removes outer
+  staging moves.
 - **Depends on.** IE03.
+
+#### IE19 — Dense jump table for `Switch`
+
+- **Problem.** `PreparedSwitch::offset` runs `binary_search_by_key` over a boxed
+  `(u64, i32)` slice on every `Switch` dispatch
+  ([control.rs](../crates/kagari-runtime/src/code/control.rs#L6-L35),
+  [dispatch.rs](../crates/kagari-runtime/src/vm/dispatch.rs#L295-L300)).
+- **Evidence.** `switch_dispatch` (2.43× Lua) executes 43,752 switch searches
+  over compact integer tags.
+- **Change.** Represent `PreparedSwitch` as either a compact dense table
+  (`Dense { base: u64, offsets: Box<[i32]>, default: i32 }`) when the sorted
+  case keys span a bounded, sufficiently dense range (checked with wrapping-safe
+  `u64` subtraction and a strict density/size cap to avoid link-time memory
+  blowup) or the existing `Sparse` sorted binary search. No wire, verifier, or
+  `drive_from` arm changes.
+- **Preserved.** Exact default branch on out-of-range and gap values, signed/
+  unsigned bit matching (`scalar_bits`), negative jump offsets, link
+  cancellation polling and `Switch` fault/location identity.
+- **Depends on.** Nothing.
+- **Validation.** Unit tests for dense, sparse, negative signed keys, unsigned
+  high-bit keys, gaps hitting `default`, and size-cap fallback; paired
+  `switch_dispatch` and full 45-row execution guard.
+
+#### IE20 — String equality, `DisplayString` alias and small page strings
+
+Split into three independent, individually gated slices:
+
+- **`IE20a` — `string_equal` identity and length short-circuits.**
+  - *Problem.* `Execution::string_equal`
+    ([strings.rs](../crates/kagari-runtime/src/vm/strings.rs#L89-L95)) always
+    delegates to `compare_utf8`
+    ([text.rs](../crates/kagari-runtime/src/vm/text.rs#L65-L86)), which compares
+    4 KB chunks even when `left == right` or `left.len() != right.len()`.
+  - *Evidence.* Post-IP13 roofline: `string_eq_same_ref` 2.22×,
+    `string_eq_different_length` 1.98×.
+  - *Change.* Validate **both** inputs with `string_input(left)?` and
+    `string_input(right)?` first; then return `Ok(true)` if `left == right`, and
+    `Ok(false)` if `a.len() != b.len()`; otherwise run `compare_utf8` with the
+    existing chunked cancellation polls.
+  - *Preserved.* Both inputs are validated before any short-circuit (so an
+    invalid handle still faults on `left == right` or length mismatch); long
+    equal-length distinct strings keep exact `TEXT_BATCH_BYTES` cancellation
+    polling.
+- **`IE20b` — `display_string` immutable-string alias reuse.**
+  - *Problem.* `Execution::display_string`
+    ([strings.rs](../crates/kagari-runtime/src/vm/strings.rs#L18-L32)) allocates
+    a fresh `StringBuilder` (`Block::new`) and copies every byte of an already
+    immutable `String` value.
+  - *Evidence.* `string_concat` (4.31× Lua) performs three `DisplayString`
+    allocations and byte copies per iteration before `StrConcatN` even joins the
+    parts.
+  - *Change.* Validate `let len = self.string_input(source)?.len();`, enforce
+    `if len > MAX_DISPLAY_BYTES { return Err(Fault::StringFormatLimit); }`, and
+    write `source` directly to `dst` without allocating or copying.
+  - *Preserved.* `Fault::StringFormatLimit` above 1 MiB, invalid-handle
+    rejection, and same-lineage literal/heap string immutability across GC and
+    reload (`StringLiteralPool` leases outlive the actor lineage).
+- **`IE20c` — Small page-allocated `String`s in `GcHeap`.**
+  - *Problem.* `StringBuilder`
+    ([storage.rs](../crates/kagari-runtime/src/heap/storage.rs#L489-L543))
+    allocates every dynamic string via `Block::new` (system `malloc`/`free`) and
+    registers it in `GcHeap`'s `individual` list regardless of size.
+  - *Evidence.* `string_concat` (4.31× Lua) allocates a fresh 72–92 B string on
+    every iteration; Release samples hit Windows heap allocator routines.
+  - *Change.* For small mutable-heap strings whose `ObjHeader + len` fits a
+    `Classes` size class (e.g. `<= 504 B` payload, matching fixed-size page
+    slots), allocate from `GcHeap` pages after the exact same `poll_heap`
+    budget/collection check; keep `Block::new` for large and immortal strings.
+  - *Preserved.* Exact `live_bytes` accounting, `GC_IMMORTAL` literal handling,
+    mark/sweep reclamation, `ObjKind::String` header layout, UTF-8 validity and
+    allocation-failure rollback.
+  - *Validation.* Dedicated heap/GC unit tests for small vs. large string
+    reclamation, allocation-failure limits, and strict-provenance Miri on
+    `kagari-runtime` heap storage tests before pairing `string_concat` and the
+    45-row guard.
+
+#### IE21 — Route current-epoch `CallClosure` through `IE03`
+
+- **Problem.** `Opcode::CallClosure` always leaves `drive_from` through
+  `dispatch_effect`
+  ([effects.rs](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L149-L158))
+  into `Execution::call_closure`
+  ([closures.rs](../crates/kagari-runtime/src/vm/closures.rs#L60-L120)), paying
+  `CallHandoff`/`ScriptCall`/`ReservedCall` plumbing and a `'frame` reload on
+  every call even for active-image closures with cached stack capacity.
+- **Evidence.** Post-IP13 roofline: `closure_stateless` 4.14×,
+  `closure_captured_read` 3.84×, `closure_captured_cell` 4.33×, `capture_cell`
+  3.51×.
+- **Change.** Handle the common active-image `CallClosure` case in `drive_from`
+  using the same `IE03` local frame switch as `CallDirect` (both
+  `Callable::Named` and current-image `Callable::Generated` with capacity fit
+  and exact capture copy into the callee's prefix), keeping every existing
+  lineage, signature and capture-count check, and falling back to `call_closure`
+  on cross-epoch leases, growth, faults or invalid callables.
+- **Preserved.** Cross-epoch closure body retention (`Callable::Generated` lease
+  pinning), exact signature/lineage/capture-count validation (until `IE16` proof
+  exists), poll and budget checkpoints, debugger observation, and reload
+  semantics.
+- **Depends on.** IE03; run in Wave 2 (`G12`) after `IE08` reduces outer staging
+  moves, and verify all 45 guards (especially `array_ref_rw_host` and the four
+  `CallNative` forms) against `drive_from` codegen perturbation.
 
 ### Method
 
@@ -704,22 +826,108 @@ call 0.620, reference array 0.934, 45 passing execution rows.
 
 ## 4. Proposed order
 
-| Step | Items | Basis |
-| --- | --- | --- |
-| 1 | IE01, then IE12 | no dependency; 0.61 to 0.82 of today from dispatch alone, and the constant-remainder reduction removes a hardware division from every `original` row |
-| 2 | IE04, IE03, then IE05 and IE06 if D2 and D3 are accepted | `calls` 0.28, `fibonacci` 0.19 of today |
-| 3 | IE08, IE09, IE14, then IE10, IE11, IE13 | instruction counts: `fibonacci` 10 → 4.5 per call, `calls` 10 → 8, `byte_state` 33 → about 14 |
-| 4 | IE02, then IE15, IE16 and IE17 as measurements demand | per-workload evidence |
+### 4.1 Completed baseline checkpoints (2026-12-09)
 
-The model's `fibonacci` end result already includes IE06 and IE08, so the
-figures overlap; the order follows dependencies, not independent gains.
+- **IP13 first checkpoint (`7bc90dfa08`):** implemented `IE01` (word-indexed),
+  `IE12` (`RemI32Imm`), `IE04` and `IE03` first checkpoint (`calls` 0.43×,
+  `fibonacci` 0.46×, `arithmetic` 0.49×, `branches` 0.56× of `be1b772cb`;
+  [ledger](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09)).
+- **IP13 follow-up batch (`fc65f405e` → `95e1f031f`):** retained `IE10` `f64`
+  add/mul (`float_f64_loop` 0.718×) and `IE08` same-block stable reference-local
+  read coalescing (`call_multi_arg_ref` 0.620×, `array_ref_rw` 0.934×). Reverted
+  `IE09` narrow adjacent i32 literal-move absorption (1.9% < 3%), `IE02` naive
+  scalar `Cell` relocation into `drive_from` (`array_ref_rw_host` +9.2%, 7/7
+  slower), and 16-byte boxed `Fault` (Win64 `sret` + four `CallNative` forms
+  +8.0%–10.9%). See
+  [IP13 follow-up](interpreter-performance-plan.md#ip13-follow-up--guarded-roofline-and-single-mechanism-experiments).
 
-On 2026-12-09 step 1 and the first half of step 2 were implemented and measured
-([IP13](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09)):
-`calls` 0.43 and `fibonacci` 0.46, against 0.28 and 0.19 modeled for steps 1-2
-together with IE05 and IE08. The item-level edits alone reached 0.90 and 0.94;
-the difference was code around them, found with instruction-pointer samples
-and recorded in the [measurement](performance-baseline.md#why-the-first-implementation-fell-short).
+### 4.2 Goal execution protocol (mandatory for every step `G1`–`G13`)
+
+Execute steps strictly **one single mechanism at a time** in the order below.
+Do not bundle unrelated mechanisms into one edit or one benchmark pair.
+
+1. **Pre-declare before editing:** target workload(s), expected dynamic
+   instruction or runtime cost removed, preserved invariants, and exact
+   correctness/Miri commands.
+2. **Retention gate:** primary target paired median **≤ 0.970** (≥ 3% faster),
+   7/7 or non-crossing paired range, **and** all **45 execution guard rows**
+   (`original` + `source-forms` + `micro-ops`) **≤ 1.050**. Explicitly inspect
+   `array_ref_rw_host` and the four `CallNative` rows (`host_callback`,
+   `native`, `string_calls`, `string_constants`) on any runtime/dispatch change.
+3. **Stop-and-revert rule:** if a step misses the 0.970 target or breaches any
+   1.050 guard, **revert production code immediately**, log the paired data and
+   diagnosis in [performance-baseline.md](performance-baseline.md) and
+   [interpreter-performance-plan.md](interpreter-performance-plan.md), and
+   proceed to the next step. Do not widen a failing patch or weaken a guard.
+4. **Local quality & correctness gates for every retained step:** focused crate
+   tests (plus strict-provenance Miri whenever `unsafe` heap/pointer code
+   changes) and all four workspace checks:
+   ```text
+   uv run --locked scripts/check_structure.py
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   git diff --check
+   ```
+
+### 4.3 Sequential `/goal` queue (`G1`–`G13`)
+
+Steps are ordered to harvest **zero-`drive_from`-perturbation compiler and
+cold-table wins first** (Wave 1), then **string allocation and dynamic/tail call
+protocol wins** (Wave 2), and finally **strictly isolated, guard-gated
+`drive_from` access inlining** (Wave 3).
+
+#### Wave 1 — Compiler & cold-table wins (zero `drive_from` register-pressure risk)
+
+| Step | Item | Scope & primary files | Primary target(s) (post-IP13 vs Lua) | Key invariant / proof gate |
+| --- | --- | --- | --- | --- |
+| **G1** | [IE19](#ie19--dense-jump-table-for-switch) | Add bounded dense jump table to `PreparedSwitch` (`kagari-runtime/src/code/control.rs`) | `switch_dispatch` (2.43×) | Exact `default` on gaps/out-of-range, signed/unsigned `scalar_bits`, density/size cap |
+| **G2** | [IE20a](#ie20--string-equality-displaystring-alias-and-small-page-strings), then [IE20b](#ie20--string-equality-displaystring-alias-and-small-page-strings) | Two separate commits in `kagari-runtime/src/vm/strings.rs`: `string_equal` ptr/len short-circuit after validating both inputs; `display_string` alias reuse after `MAX_DISPLAY_BYTES` check | `string_eq_same_ref` (2.22×), `string_eq_different_length` (1.98×), `string_concat` (4.31×) | Validate both handles before short-circuit; keep chunk poll on equal-len distinct; keep 1 MiB limit and literal/heap lifetimes |
+| **G3** | [IE08](#ie08--compute-values-into-their-destination) Slice 2 | Extend Release destination coalescing (`kagari-compiler/src/bytecode/compact_emit/slots/local_slots.rs`) beyond `Numeric\|Binary\|Convert\|Unary` scalar stores to other commit-on-success producers (`Call*`, `GetField`, `ArrayGet`, `CellGet`, `LoadConst`, aggregate constructors, `StrConcatN`, `DisplayString`) for scalar & ref locals | `struct_field_rw` (2.77×), `struct_field_flat_rw` (2.40×), `array_i32_rw` (3.06×), `enum_match` (2.80×), `string_concat` (4.31×), `calls` (1.51×), `fibonacci` (2.49×) | Producer must write destination only on success; no intervening read of old local value; keep standalone stops, `Cell` exclusion, and `None`/`Debug` dedicated slots |
+| **G4** | [IE08](#ie08--compute-values-into-their-destination) Slice 3 | Cross-block stable `LoadLocal` coalescing for locals with zero stores across the CFG (params, `val`, immutable non-`Cell` captures); evaluate stopping `kagari-mir/src/passes/copies.rs` from invalidating non-`Cell` frame-local aliases on `effects().calls` | `closure_captured_read` (3.84×), `closure_captured_cell` (4.33×), `branches` (1.42×), `enum_match` (2.80×), `switch_dispatch` (2.43×), `string_eq_*` (1.47–2.22×), `nested_loop` (1.81×) | Prove zero writes to local on all CFG paths (including back edges); preserve watch ranges, standalone stops and `Cell` exclusion |
+| **G5** | [IE10](#ie10--resolve-numeric-sites-to-one-kernel) Slice 2 | Link-selected kernels for `u8`/`u32`/`u64`/`i64` arithmetic, shifts, bitwise (`&`, `\|`, `^`), comparisons and remaining `f64` ops (`sub`/`div`/`cmp`) following the `f64` add/mul template (`kagari-runtime/src/vm/dispatch.rs`, `vm/numeric.rs`, `code/`) | `byte_state` (6.14×), `float_f64_loop` (~1.53×), numeric matrix | Keep shared `kagari-exec` checked semantics & existing domain checks; keep dispatch compact so `drive_from` does not regress any of the 45 guard rows |
+| **G6** | [IE11](#ie11--fold-conversions-that-keep-the-bits) | First commit/record the complete canonical-carrier producer proof inventory (all scalar producers + boundary writers), then fold bit-preserving widening casts (`u8→u32`, `u32→u64`, `i8→i32`, `i32→i64`) at Release | `byte_state` (6.14×; removes 5 of 8 casts/iter), numeric matrix | Signed sign-extension / unsigned zero-extension proven at every producer & Host/Native entry; keep `InvalidOperandDomain` at boundaries and `None`/`Debug` unchanged |
+| **G7** | [IE09](#ie09--keep-constants-as-immediates) Slice 2 | Stop `copies.rs` constant deduplication from blocking existing wire immediate ops (only when the constant fits wire width), plus link-time constant/immediate selection where verified | `fibonacci` (2.49×), `branches` (1.42×), `tail_recursion` (2.54×), `switch_dispatch` (2.43×), `byte_state` (6.14×) | Do not repeat the reverted sole-use `i32` literal-move slice; keep checked overflow/shift origins; no unverified direct-to-out writes |
+| **G8** | [IE14](#ie14--fuse-more-induction-tails) | Scope-aware `ForLoop` induction fusion (`compact_emit/fusion/loops.rs`) | `byte_state` (6.14×), `switch_dispatch` (2.43×) | **Strict:** do not merge distinct update and condition lexical watch scopes; skip and record if no watch-preserving lowering applies |
+
+#### Wave 2 — String storage & dynamic / self-tail call protocol
+
+| Step | Item | Scope & primary files | Primary target(s) | Key invariant / proof gate |
+| --- | --- | --- | --- | --- |
+| **G9** | [IE20c](#ie20--string-equality-displaystring-alias-and-small-page-strings) | Allocate small dynamic strings (`<= 504 B` payload) in `GcHeap` `Classes` pages (`kagari-runtime/src/heap/storage.rs`, `heap.rs`) | `string_concat` (4.31×) | Exact `live_bytes`, `GC_IMMORTAL` preservation, sweep/mark, allocation-failure rollback, **strict-provenance Miri** on heap storage tests |
+| **G10** | [IE03](#ie03--switch-frames-inside-the-dispatch-loop) remaining | Replace `callee.is_self_tail_call(pc)` binary search with a link-time bit on `PreparedInstruction` and handle active-image non-observed self-tail reuse in `drive_from` | `tail_recursion` (2.54×), `fibonacci` (2.49×) | Preserve debugger observation fallback, epoch/body match, certified tail reuse, poll & budget checks |
+| **G11** | [IE17](#ie17--enter-interface-methods-through-the-direct-path) | Flatten `(application, source_view, call)` vtable lookup at link and route active-image script `CallInterface` through `IE03` in-loop frame switching (`code/interfaces.rs`, `vm/interfaces.rs`, `vm/dispatch.rs`) | `interface_poly` (3.43×), `interface` (2.53×) | Preserve reload selection, receiver null check, `CallPrefix::Interface(receiver)` staging, Native interface dispatch and narrow `interface` watch |
+| **G12** | [IE21](#ie21--route-current-epoch-callclosure-through-ie03) | Route active-image `CallClosure` (both `Named` and current-image `Generated`) through `IE03` in-loop frame switching (`vm/closures.rs`, `vm/dispatch.rs`) | `closure_stateless` (4.14×), `closure_captured_read` (3.84×), `closure_captured_cell` (4.33×), `capture_cell` (3.51×) | Keep lineage, signature and capture-count checks; cross-epoch lease & growth fall back to `call_closure`; verify all 45 guards |
+
+#### Wave 3 — Guard-gated `drive_from` non-allocating accesses (`IE02`)
+
+| Step | Item | Scope & primary files | Primary target(s) | Key invariant / proof gate |
+| --- | --- | --- | --- | --- |
+| **G13** | [IE02](#ie02--execute-non-allocating-accesses-in-the-dispatch-loop) (guard-safe families) | Test **one small checked family at a time** (separate experiments & commits): (a) `GetStructField*` / `SetStructFieldScalar`, (b) `ArrayGetScalar` / `ArraySetScalar`, (c) `EnumTag` / `TestEnumVariant`, (d) `ArrayGetRef` (reads only; never bypass Host checks on ref writes). No `unsafe` unchecked bank access in this step. | `struct_field_rw` (2.77×), `struct_field_flat_rw` (2.40×), `field` (1.70×), `array_i32_rw` (3.06×), `array_ref_rw` (3.48×), `enum_match` (2.80×) | Each family must individually pass `<= 0.970` target **and** `<= 1.050` on all 45 rows (measuring `array_ref_rw_host` and `CallNative` controls explicitly). Revert any family that triggers codegen perturbation like the rejected scalar `Cell` slice. |
+
+### 4.4 Explicit stop boundary — DO NOT execute inside this `/goal`
+
+Stop after `G13` (and report the updated 45-row matched table). The following
+items require separate user sign-off or a dedicated architectural plan and must
+**not** be started autonomously:
+
+- **Open contract decisions `D2`–`D5`:** `IE06` (remove entry `Poll`), `IE05`
+  (stop scalar zero-fill), `IE15`/`IE16` (closure heap layout & removing
+  per-call signature check), and `IE13` (lower sealed `[T]` read & `String.len`
+  to poll-free opcodes). `IE07` (reference-bank precise live top) also waits for
+  post-Wave-2 reference-heavy attribution.
+- **Dense `PreparedInstruction` PC:** replacing word-PC indexing with dense
+  record indices touches every `Location`, origin, watch and park consumer.
+- **8-byte strict-provenance `NonNull<u8>` tagged `Fault`:** do not retry
+  compact `Fault` until the Native `NativeOutput` stack-slot spill observed in
+  Experiment 5 is isolated first; any future prototype must fit in a single
+  8-byte Win64 register with zero-alloc `AllocationFailure` and pass Miri.
+- **Unboxed `Option` / `Result` and `ErrorTrace` redesign:** separate major
+  project owning the remaining gap on `option_chain` (5.66×) and `result_chain`
+  (17.21×).
+- **Startup, GC-mark, Host & multi-actor tracks:** `P0.4` startup (`A1a`–`A1c`),
+  `PageHeader::slot_bit` reciprocal, `StructureOrigins` inline epoch,
+  `SharedProgram` `AtomicU64` and Host setter single-box stay in
+  [compact-performance-review.md](compact-performance-review.md).
 
 ## 5. Decisions for the discussion
 
