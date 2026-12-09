@@ -87,7 +87,15 @@ impl Execution<'_> {
     }
 
     pub(super) fn string_equal(&self, left: GcSlot, right: GcSlot) -> Result<bool, Fault> {
-        compare_utf8(self.string_input(left)?, self.string_input(right)?, || {
+        let a = self.string_input(left)?;
+        let b = self.string_input(right)?;
+        if left == right {
+            return Ok(true);
+        }
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        compare_utf8(a, b, || {
             // Only check cancellation while borrowing immutable string bytes.
             self.cancel.check().map_err(|_| Fault::Cancelled)
         })
@@ -251,9 +259,25 @@ mod tests {
             StagedProgram,
             tests::{empty_product, verify},
         },
-        heap::strings::StringLiteralPool,
+        heap::{GcSlot, strings::StringLiteralPool},
         vm::{Execution, Fault, GcError, Limits, Scratch, Vm},
     };
+
+    #[test]
+    fn string_equality_validates_both_operands() {
+        let cancel = CancellationToken::default();
+        let image = StagedProgram::link(verify(empty_product("string-equality")), &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.image, Limits::default());
+        let literal = StringLiteralPool::default().intern("valid").unwrap();
+        vm.with_execution([0, 0], &cancel, |execution| {
+            for left in [GcSlot::NULL, literal.slot()] {
+                assert!(matches!(
+                    execution.string_equal(left, GcSlot::NULL),
+                    Err(Fault::Heap(GcError::InvalidSlot))
+                ));
+            }
+        });
+    }
 
     #[test]
     fn join_polls_with_output_size_before_allocating() {

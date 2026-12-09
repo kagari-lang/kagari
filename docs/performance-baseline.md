@@ -146,6 +146,82 @@ of the nominal search gain but do not isolate a microarchitectural cause.
 The production patch and its focused tests were removed at the timing gate.
 No retained-change correctness or Clippy result is claimed for this trial.
 
+### G2 / IE20a string equality: pre-edit evidence
+
+`kg inspect` shows `StringEq` at word 7 in the shared `score_string_eq` body.
+All three profiles run 50,003 iterations. `--micro-counts` reports 350,039
+instructions for `string_eq_same_ref`, including two extra taken jumps per
+iteration, and 250,033 each for `string_eq_different_length` and
+`string_eq_equal_length`. Each iteration reads two reference slots and both
+validated string headers, then five logical scalar reads and four writes
+including the boolean result, checked sum and induction. There is no per-loop
+heap allocation or call in the language. The observed edge poll remains on
+the taken `ForLoopI32`. Setup enters the scorer via two direct calls per entry.
+
+Release `dispatch_effect` validates null and `String` tag and loads byte
+length for each operand. At `0x1007653cc`, it passes a stack result slot to
+`compare_utf8`. That helper saves 96 bytes of registers and calls `memcmp`
+once in these workloads (`0x1007f75a0`), with a 63-byte same-reference or
+62-byte common prefix compared from each operand. The separate equal-length
+control differs at its last byte and still needs that comparison.
+
+The same-reference and different-length rows are 1,350.000 and 1,109.416 µs
+per invocation on the frozen machine. Time Profiler attributes 1,119/8,805
+and 1,094/8,787 ms (12.71% and 12.45%) inclusively to `compare_utf8` and
+also observes the libc leaf. The equal-length control is at 1,143/8,792 ms
+(13.00%). External call-stack frames can be incomplete, so the libc leaf
+share is reported independently. The floor for both shortcut cases is two
+validated operands, pointer or length comparison, and the existing boolean
+commit. It removes the compare call, frame, chunk accounting and payload
+reads on those cases. The expected net wall reduction is about 10–15%.
+Distinct equal-length values still use the existing per-chunk comparisons
+and 4 KiB cancellation checkpoints. Existing loop polls, overflow, watch
+locations and Host isolation stay in force.
+
+OpenJDK 25's [`String.equals`](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/java.base/share/classes/java/lang/String.java#L1838-L1845)
+short-circuits object identity, and its [byte equality helper](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/java.base/share/classes/java/lang/StringLatin1.java#L90-L102)
+checks length before scanning. Java's invocation already has a validated
+receiver. Kagari's effect handler validates both rooted `GcSlot`s first,
+and its long comparison has cooperative cancellation.
+
+### G2 / IE20a paired experiment retained
+
+All 45 execution rows pass. The primary absolute-time ranges are disjoint
+in the seven pairs. The 29 micro opcode vectors and the three inspected
+comparison artifacts are byte-for-byte unchanged.
+
+| Workload | Paired median | Range | Faster pairs |
+| --- | ---: | ---: | ---: |
+| `string_eq_same_ref` | 0.8542 | 0.8310–0.8662 | 7/7 |
+| `string_eq_different_length` | 0.7765 | 0.7523–0.8092 | 7/7 |
+| `string_eq_equal_length` | 1.0368 | 1.0155–1.0427 | 0/7 |
+| `string_eq_equal_distinct` | 1.0045 | 0.9794–1.0255 | 3/7 |
+| `array_ref_rw_host` | 0.9928 | 0.9779–1.0254 | 4/7 |
+| `host_callback` | 0.6061 | 0.5772–1.7204 | 4/7 |
+| `native` | 0.6213 | 0.5859–1.7055 | 4/7 |
+| `string_calls` | 0.8192 | 0.8026–1.2543 | 4/7 |
+| `string_constants` | 0.7509 | 0.7248–1.3661 | 4/7 |
+
+Same-reference pair ratios were 0.8348, 0.8610, 0.8542, 0.8661, 0.8662,
+0.8341, 0.8310. Different-length ratios were 0.7901, 0.8092, 0.7523, 0.8033,
+0.7765, 0.7710, 0.7669. The four `CallNative` control ranges still cross 1.0
+with the bimodality seen in G1.
+
+`drive_from` stays 11,200 bytes with a 736-byte frame. The 752-byte
+`dispatch_effect` frame is also unchanged. At `0x1007653b8..0x1007653c8`,
+after both null and tag checks, two compare/branch pairs select a boolean
+without the result buffer or the compare call. Distinct equal-length strings
+pay both new comparisons and still call the original chunk loop at
+`0x1007653d8`. This is the only guard with a median slowdown above 2%,
+at 3.68%. Both successful shortcuts perform no stack spill or drop call
+between the guard and the original checked boolean store. Existing slot
+identity and borrowed byte lengths preserve heap lifetimes.
+
+The focused operand-validation test, the multi-chunk cancellation test and
+all three `vm::tests::arrays_strings` tests passed. The structure check,
+workspace formatting, workspace Clippy with all targets and diff check passed.
+Full-workspace tests remain CI scope.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

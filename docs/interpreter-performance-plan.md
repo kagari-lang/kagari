@@ -965,6 +965,19 @@ are verified independently of the timing gate.
   sample redistributed weight to the scalar branch and poll. The [assembly,
   sample and pair data](performance-baseline.md#g1--ie19-outcome-withdrawn)
   retain the finding. No runtime code from the trial remains.
+- **G2 / IE20a predeclared.** Require both `string_eq_same_ref` and
+  `string_eq_different_length` at ≤0.970 and 7/7 wins or non-crossing
+  paired evidence. Include all 45 execution guards, including the
+  equal-length controls. Validate both slots before early return and
+  preserve the long comparison and loop polls. If accepted, run
+  `cargo test -p kagari-runtime --lib string_equality_validates_both_operands`,
+  `cargo test -p kagari-runtime --lib utf8_comparison_checks_cancellation_before_the_differing_chunk`,
+  `cargo test -p kagari-runtime --lib vm::tests::arrays_strings`, and
+  the four local quality gates. This changes no unsafe access.
+- **G2 / IE20a retained.** Both shortcuts passed with non-crossing ranges
+  (0.8542 and 0.7765, each 7/7 faster), as did all 45 guard medians and
+  local correctness/quality gates. The [paired evidence and assembly](performance-baseline.md#g2--ie20a-paired-experiment-retained)
+  record the preserved equal-length fallback and its 1.0368 guard ratio.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
