@@ -277,6 +277,14 @@ impl GcPtr {
         unsafe { (*self.0.as_ptr()).gc_color &= !GC_MARKED };
     }
 
+    /// The caller owns a reserved, unpublished slot on a live page.
+    pub(super) unsafe fn keep_reserved_page_slot(self) {
+        let (page, offset) = self.page();
+        // SAFETY: a reservation has an occupied bit even before its object
+        // header exists. Collection exclusively owns the page bitmap.
+        unsafe { (&mut *page).mark(offset) };
+    }
+
     /// Seal a fresh one-field allocation without changing its tail layout.
     pub(super) unsafe fn seal_interface(self, application: u32) {
         // SAFETY: caller owns the freshly allocated, unpublished object.
@@ -470,7 +478,7 @@ impl GcPtr {
         })
     }
 
-    fn page(self) -> (*mut PageHeader, usize) {
+    pub(super) fn page(self) -> (*mut PageHeader, usize) {
         let ptr = self.0.as_ptr();
         let base = ptr.map_addr(|addr| addr & !(PAGE_BYTES - 1));
         (base.cast(), ptr.addr() - base.addr())
@@ -489,8 +497,7 @@ impl GcPtr {
 /// A flat string allocation outside the heap until all bytes are initialized.
 pub(crate) struct StringBuilder {
     block: Block,
-    len: u32,
-    written: u32,
+    writer: StringWriter,
 }
 
 impl StringBuilder {
@@ -502,43 +509,79 @@ impl StringBuilder {
         len: u32,
         poll: impl FnOnce(usize) -> Result<(), E>,
     ) -> Result<Self, E> {
-        let layout = Layout::array::<u8>(len as usize)
-            .and_then(|tail| Layout::new::<ObjHeader>().extend(tail))
-            .map(|(layout, _)| layout.pad_to_align())
-            .map_err(|_| GcError::LayoutOverflow);
+        let layout = StringWriter::layout(len);
         poll_before_allocation(poll, layout)?;
-        Ok(Self {
-            block: Block::new(layout?)?,
-            len,
-            written: 0,
-        })
+        let block = Block::new(layout?)?;
+        let writer = StringWriter::new(len);
+        Ok(Self { block, writer })
     }
 
     pub(crate) fn push(&mut self, text: &str) {
+        // SAFETY: the block owns this writer's unpublished slot.
+        unsafe { self.writer.push(self.block.object_ptr(), text) };
+    }
+
+    pub(super) fn finish(self, immortal: bool) -> Block {
+        // SAFETY: the block still owns the writer's slot.
+        unsafe {
+            self.writer.finish(
+                self.block.object_ptr(),
+                if immortal { GC_IMMORTAL } else { GC_LARGE },
+            )
+        };
+        self.block
+    }
+}
+
+pub(super) struct StringWriter {
+    len: u32,
+    written: u32,
+}
+
+impl StringWriter {
+    pub(super) fn layout(len: u32) -> Result<Layout, GcError> {
+        Layout::array::<u8>(len as usize)
+            .and_then(|tail| Layout::new::<ObjHeader>().extend(tail))
+            .map(|(layout, _)| layout.pad_to_align())
+            .map_err(|_| GcError::LayoutOverflow)
+    }
+
+    pub(super) fn new(len: u32) -> Self {
+        Self { len, written: 0 }
+    }
+
+    /// The writer must have exclusive access to this unpublished allocation.
+    pub(super) unsafe fn push(&mut self, ptr: GcPtr, text: &str) {
         assert!(text.len() <= (self.len - self.written) as usize);
         // SAFETY: the end is bounded by the checked allocation. The pending
         // block has no external aliases, and each input is valid UTF-8.
         unsafe {
             ptr::copy_nonoverlapping(
                 text.as_ptr(),
-                self.block.base().add(HEADER_SIZE + self.written as usize),
+                ptr.at(HEADER_SIZE + self.written as usize),
                 text.len(),
             );
         }
         self.written += text.len() as u32;
     }
 
-    pub(super) fn finish(self, immortal: bool) -> Block {
+    /// The writer must still own its slot. Flags describe the allocation owner.
+    unsafe fn finish(&self, ptr: GcPtr, gc_color: u8) {
         assert_eq!(self.written, self.len);
         let header = ObjHeader {
-            gc_color: if immortal { GC_IMMORTAL } else { GC_LARGE },
+            gc_color,
             kind: ObjKind::String,
             layout_tag: 0,
             aux: self.len,
         };
-        // SAFETY: the builder owns a block aligned and sized for this header.
-        unsafe { self.block.object_ptr().0.as_ptr().write(header) };
-        self.block
+        // SAFETY: this slot is aligned and sized for the checked string layout.
+        unsafe { ptr.0.as_ptr().write(header) };
+    }
+
+    /// The slot must be exclusively reserved from a live page.
+    pub(super) unsafe fn finish_page(&self, ptr: GcPtr) {
+        // SAFETY: the page reservation owns this slot and retains no GC flags.
+        unsafe { self.finish(ptr, 0) };
     }
 }
 

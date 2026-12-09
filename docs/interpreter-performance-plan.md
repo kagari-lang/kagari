@@ -1057,6 +1057,25 @@ are verified independently of the timing gate.
   live watch interval boundary. The existing one-scope `ForLoopI32` already
   serves both `nested_loop` latches. No production change or paired candidate
   was made.
+- **G9 / IE20c pre-edit model.** [Mac samples](performance-baseline.md#g9--ie20c-small-dynamic-string-storage-pre-edit-evidence)
+  isolate the joined string's individual allocation and free stacks. The
+  experiment keeps the existing heap/page as owner and reserves one
+  unpublished slot across the join's collecting polls. OpenJDK 25
+  [makes TLABs parsable with filler objects](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/gc/shared/threadLocalAllocBuffer.cpp)
+  at GC boundaries. Kagari's exclusive actor collector already sweeps
+  small objects using page bitmaps, so it can preserve a private slot
+  through a bitmap reservation without exposing an unfinished object to
+  the tracer, Host, or VM locals. Keep the original individual writer for
+  large joins and immortal literals.
+- **G9 / IE20c retained for joins.** The [paired guard, instruction and
+  assembly evidence](performance-baseline.md#g9--ie20c-page-backed-string-joins-retained)
+  records 0.5488 against the frozen image (7/7 faster and disjoint), or
+  0.8752 after normalization to the previous retained image's frozen
+  ratio. All 45 guards passed. The activated small reservation remains
+  private to a non-reentrant join and rolls back on an unsuccessful fill.
+  Keep exact-layout allocation for bounded actors where the class stride
+  would change the admitted size, and keep individual storage in other
+  producers. No general string-construction migration is scheduled here.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

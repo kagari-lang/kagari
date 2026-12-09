@@ -112,6 +112,7 @@ pub(super) struct GcHeap {
     futures: FutureTable,
     structure_origins: StructureOrigins,
     classes: Classes,
+    reserved_string: Option<(GcPtr, usize)>,
     individual: Vec<Block>,
     pool: Option<PagePool>,
     roots: RootSlab,
@@ -143,6 +144,7 @@ impl GcHeap {
             futures: FutureTable::default(),
             structure_origins: StructureOrigins::default(),
             classes: Classes::default(),
+            reserved_string: None,
             individual: Vec::new(),
             pool: None,
             roots: RootSlab::default(),
@@ -691,7 +693,12 @@ impl GcHeap {
     }
 
     fn sweep(&mut self) {
-        let small_bytes = self.classes.sweep(self.pool.as_ref());
+        let reserved_bytes = self.reserved_string.map_or(0, |(ptr, class)| {
+            // SAFETY: the private string scope still owns this page slot.
+            unsafe { ptr.keep_reserved_page_slot() };
+            SLOT_SIZES[class]
+        });
+        let small_bytes = self.classes.sweep(self.pool.as_ref()) - reserved_bytes;
         let mut individual_bytes = 0;
         self.individual.retain(|block| {
             // SAFETY: this entry owns an initialized individual object.

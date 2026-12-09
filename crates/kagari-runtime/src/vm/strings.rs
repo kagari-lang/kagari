@@ -3,7 +3,7 @@ use kagari_bytecode::{program::SlotBank, word::formatting::BuiltinFormat};
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 use std::fmt::{self, Write};
 
-use crate::heap::{GcError, GcSlot, storage::StringBuilder};
+use crate::heap::{GcError, GcHeap, GcSlot, storage::StringBuilder};
 
 use super::{
     CallFrame, Execution, Fault, poll_heap,
@@ -159,44 +159,29 @@ impl Execution<'_> {
                 .ok_or(Fault::StringTooLong)?;
         }
 
-        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
-            // SAFETY: the verified locals still root the parts and separator;
-            // the remaining live execution edges are in the same bank.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
-        })
-        .map_err(|fault| match fault {
+        let input = StringJoin {
+            parts,
+            separator,
+            count,
+            roots: &self.scratch.refs,
+            cancel: self.cancel,
+        };
+        if let Some(class) = self.heap.page_string_class(len) {
+            input.poll(self.heap, class.bytes)?;
+            // SAFETY: fill only reads rooted parts and polls the same heap.
+            return unsafe {
+                self.heap.build_page_string(class, |heap, builder| {
+                    input.fill(heap, |text| builder.push(text))
+                })
+            };
+        }
+        let mut builder = StringBuilder::new_with_poll(len, |bytes| input.poll(self.heap, bytes))
+            .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
             fault => fault,
         })?;
-        for index in 0..count {
-            if index != 0 {
-                if index.is_multiple_of(PART_BATCH) {
-                    self.poll()?;
-                }
-                if let Some(separator) = separator {
-                    self.copy_string(separator, &mut builder)?;
-                }
-            }
-            let part = self.join_part(parts, index)?;
-            self.copy_string(part, &mut builder)?;
-        }
-        self.poll()?;
+        input.fill(self.heap, |text| builder.push(text))?;
         Ok(self.heap.finish_string(builder)?)
-    }
-
-    fn copy_string(&mut self, source: GcSlot, builder: &mut StringBuilder) -> Result<(), Fault> {
-        let len = self.string_input(source)?.len();
-        let mut offset = 0usize;
-        while offset < len {
-            // Poll before every nonempty chunk, including short fragments.
-            // The source remains rooted by the separator local or parts array.
-            self.poll()?;
-            let input = self.string_input(source)?;
-            let end = input.floor_char_boundary(offset.saturating_add(COPY_BYTES).min(len));
-            builder.push(&input[offset..end]);
-            offset = end;
-        }
-        Ok(())
     }
 
     fn join_part(&self, parts: GcSlot, index: usize) -> Result<GcSlot, Fault> {
@@ -209,6 +194,59 @@ impl Execution<'_> {
         // SAFETY: private callers pass a rooted local or a traced part.
         // Literal allocations are leased by the current image lineage.
         Ok(unsafe { self.heap.string(slot) }?)
+    }
+}
+
+struct StringJoin<'a> {
+    parts: GcSlot,
+    separator: Option<GcSlot>,
+    count: usize,
+    roots: &'a [GcSlot],
+    cancel: &'a CancellationToken,
+}
+
+impl StringJoin<'_> {
+    fn poll(&self, heap: &mut GcHeap, upcoming_bytes: usize) -> Result<(), Fault> {
+        // SAFETY: verified live locals include the parts and separator, and
+        // the root bank covers all other execution edges.
+        unsafe { poll_heap(heap, self.roots, self.cancel, upcoming_bytes) }
+    }
+
+    fn fill(&self, heap: &mut GcHeap, mut push: impl FnMut(&str)) -> Result<(), Fault> {
+        for index in 0..self.count {
+            if index != 0 {
+                if index.is_multiple_of(PART_BATCH) {
+                    self.poll(heap, 0)?;
+                }
+                if let Some(separator) = self.separator {
+                    self.copy(heap, separator, &mut push)?;
+                }
+            }
+            // SAFETY: the live root bank keeps the parts array and its edges.
+            let part = unsafe { heap.refs(self.parts) }?[index];
+            self.copy(heap, part, &mut push)?;
+        }
+        self.poll(heap, 0)
+    }
+
+    fn copy(
+        &self,
+        heap: &mut GcHeap,
+        source: GcSlot,
+        push: &mut impl FnMut(&str),
+    ) -> Result<(), Fault> {
+        // SAFETY: the source is a rooted separator or a traced array edge.
+        let len = unsafe { heap.string(source) }?.len();
+        let mut offset = 0usize;
+        while offset < len {
+            self.poll(heap, 0)?;
+            // SAFETY: root ownership is unchanged after this safepoint.
+            let input = unsafe { heap.string(source) }?;
+            let end = input.floor_char_boundary(offset.saturating_add(COPY_BYTES).min(len));
+            push(&input[offset..end]);
+            offset = end;
+        }
+        Ok(())
     }
 }
 

@@ -673,6 +673,73 @@ is required even on a fused back edge. The qualifying same-scope
 opportunity in both target latches is zero. No production edit or paired
 candidate was made.
 
+### G9 / IE20c small dynamic string storage: pre-edit evidence
+
+The retained Release image runs 1,000,072 instructions in 50,003
+`string_concat` iterations. `kg inspect` shows three `DisplayString`
+aliases, one `StrConcatN` with three staged inputs, and one sealed
+Native length call per iteration. `StrConcatN` allocates a page-backed
+three-reference parts array and an individual flat string with a 72- or
+92-byte payload. The join sizes three immutable inputs, then rereads the
+three parts and copies 72 or 92 bytes once. It keeps the entry poll, the
+allocation check, three chunk polls, and the final poll before publication.
+The following Native length read has its own admission and poll. Page
+storage changes no bytecode, Native calls, watch intervals, or copy count.
+
+The ARM64 join allocates via `__rust_alloc` at `0x100760b88` before
+the copying calls and calls `finish_string` at `0x100760df0` after the
+final poll. The finish path initializes the eight-byte string header and
+tail-branches to `publish_individual`. The retained image's Time Profiler
+trace has 8,829 ms of running VM samples. The direct join allocator
+stack accounts for about 4.4%, and collector free stacks under the join
+for 4.5%, mostly outside page sweep. These are disjoint paths. The copy
+helper is 12.91% inclusive and the Native invocation 5.07%, neither
+removable by storage selection. Replacing individual allocation and
+reclamation with a free-bit reservation and bitmap sweep gives an
+allocator ceiling around 9%, with a tentative 3–6% net estimate after
+maintaining the page reservation and charging the published object.
+
+Small joins can reserve a size-class slot after the allocation poll, keep
+it private across all subsequent polls, and write UTF-8 directly into it.
+The collector must keep the reserved slot without tracing its unfinished
+header or counting it as a published object. Publication charges the
+actual size class, and errors or unwinding release the reservation. Large
+joins and independently leased immortal strings keep the individual
+owner. No copying poll moves across an allocation or publication.
+
+### G9 / IE20c page-backed string joins retained
+
+The result uses an occupied page slot while copying. Collection preserves
+the bit without reading the uninitialized header and excludes its stride
+from the live-byte sum until publication. The reservation returns the
+slot on error or unwind. A bounded actor uses the original individual
+allocation when size-class rounding would change its live-byte admission.
+Large strings, other dynamic-string producers, and leased literals keep
+their existing builders. This trial changes the hot join route only.
+
+The seven cumulative `string_concat` ratios against the frozen image were
+0.5546, 0.5496, 0.5499, 0.5458, 0.5456, 0.5294 and 0.5488. The median is
+0.5488, 7/7 faster with disjoint process-median ranges. The prior retained
+image's ratio against that same floor was 0.6271. Normalizing both
+measurements to the frozen image gives 0.8752 for the incremental effect.
+This is a ratio of campaign medians. All 45 execution guards passed, with
+maximum 1.0212 (`string_eq_equal_length`). The explicit Host-reference
+array, Host callback, Native, string calls and string constants ratios
+were 0.9699, 0.9303, 0.9388, 0.9649 and 0.9980.
+
+All 29 micro instruction vectors match the preceding image, including
+`string_concat` at 1,000,072. ARM64 replaces the join's per-result system
+allocation with `Classes::allocate` at the call site `0x1007a42f8`.
+The remaining allocator samples under the join are infrequent page
+refills and sweeps. Inclusive join samples fell from 38.60% to 32.18%.
+The `drive_from` frame is still 736 bytes, with the same 185 SP-relative
+instructions and the same vector spill/reload pair. The extracted hot
+copy helper shrank from 564 to 536 bytes and its frame from 144 to 128
+bytes. The enclosing join grew from a 224-byte to a 352-byte frame to
+carry the input descriptor, layout decision and error result across the
+two storage paths. The copy still dispatches a poll per nonempty chunk,
+and the writer performs one payload copy per fragment.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

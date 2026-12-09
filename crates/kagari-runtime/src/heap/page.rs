@@ -177,6 +177,14 @@ impl Page {
         }
     }
 
+    fn release(&mut self, offset: usize) {
+        let header = self.header_mut();
+        let (word, mask) = header.slot_bit(offset);
+        header.occupied[word] &= !mask;
+        self.word = 0;
+        self.seek_free_word();
+    }
+
     fn is_full(&self) -> bool {
         self.word == WORDS
     }
@@ -255,6 +263,20 @@ impl Class {
         }
         bytes
     }
+
+    fn release(&mut self, ptr: GcPtr) {
+        let (base, offset) = ptr.page();
+        let index = self
+            .pages
+            .iter()
+            .position(|page| page.block.base().cast() == base)
+            .expect("live reservation page");
+        self.pages[index].release(offset);
+        if index >= self.available {
+            self.pages.swap(index, self.available);
+            self.available += 1;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -286,5 +308,9 @@ impl Classes {
                 page.header_mut().marked = [0; WORDS];
             }
         }
+    }
+
+    pub(super) fn release(&mut self, class: usize, ptr: GcPtr) {
+        self.0[class].release(ptr);
     }
 }

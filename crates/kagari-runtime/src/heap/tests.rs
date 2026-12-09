@@ -81,6 +81,57 @@ fn heap_stress() {
 }
 
 #[test]
+fn page_string_reservation_survives_collection_and_rolls_back() {
+    let mut heap = GcHeap::with_limit(16);
+    let class = heap.page_string_class(8).unwrap();
+    assert_eq!(class.bytes, 16);
+    assert!(heap.page_string_class(505).is_none());
+    assert!(heap.page_string_class(72).is_none());
+    heap.fail_object_allocation = true;
+    // SAFETY: the callback keeps the heap untouched.
+    let failed = unsafe { heap.build_page_string(class, |_, _| Ok::<_, GcError>(())) };
+    assert_eq!(failed, Err(GcError::AllocationFailure));
+
+    let mut released = None;
+    // SAFETY: the callback keeps the heap in place. The private reservation
+    // is the only occupied slot, so collection does not need other roots.
+    let interrupted = unsafe {
+        heap.build_page_string(class, |heap, writer| {
+            writer.push("κ");
+            released = heap.reserved_string;
+            heap.collect(&[])?;
+            assert_eq!(heap.live_bytes, 0);
+            Err(GcError::InvalidSlot)
+        })
+    };
+    assert_eq!(interrupted, Err(GcError::InvalidSlot));
+    assert!(heap.reserved_string.is_none());
+
+    // SAFETY: the same empty-root collection contract applies on reuse.
+    let slot = unsafe {
+        heap.build_page_string(class, |heap, writer| {
+            assert_eq!(heap.reserved_string, released);
+            writer.push("κ");
+            heap.collect(&[])?;
+            writer.push("agari!");
+            Ok::<_, GcError>(())
+        })
+    }
+    .unwrap();
+    assert_eq!(heap.live_bytes, 16);
+    assert_eq!(heap.check_allocation(1), Err(GcError::LimitExceeded));
+    assert!(heap.individual.is_empty());
+    // SAFETY: the exact result stays rooted until its final use.
+    unsafe {
+        heap.collect(&[slot]).unwrap();
+        assert_eq!(heap.string(slot), Ok("κagari!"));
+        heap.collect(&[]).unwrap();
+    }
+    assert_eq!(heap.live_bytes, 0);
+    assert!(heap.check_allocation(16).is_ok());
+}
+
+#[test]
 fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
     #[derive(Debug, PartialEq, Eq)]
     enum Abort {
