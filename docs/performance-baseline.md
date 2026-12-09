@@ -31,14 +31,120 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 New cross-language runs use the [common Lua comparison report](../benchmarks/lua-comparison/README.md#report-format).
 The recorded tables below keep their original estimators and units.
 
-The latest interpreter result is [IP13 Compact dispatch and call protocol on
-the i7-10700F](#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09): all
+The [IP13 G1–G13 macOS run](#ip13-g1g13-interpreter-experiments-macos-2026-12-10)
+uses a separate 45-row M1 Max baseline. [IP13 Compact dispatch and call protocol
+on the i7-10700F](#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09) covers all
 nineteen original/forms workloads against `be1b772cb`, with instruction-pointer
 attribution. [BO17-BO19 scalar dispatch on the i9-12900K](#bo17-bo19-scalar-dispatch-windows-2026-10-27)
 holds the preceding bytecode steps and arithmetic machine-code attribution.
 [BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the bytecode
 improvement before it. Earlier i7 measurements below remain revision-specific
 evidence.
+
+## IP13 G1–G13 interpreter experiments, macOS 2026-12-10
+
+The common paired control is `7a920fad385058da2a3788adffb28343e44002d8`
+on an AC-powered MacBook Pro with Apple M1 Max (10 logical CPUs, 32 GiB),
+macOS 26.6.2 (25G83), and rustc 1.100.0 (LLVM 23.1.5). The release image
+SHA-256 is `ef386b7fafa423265e75389caea0a91a0b7de2fdb7dcd6d5025a7d8f511cc215`.
+Workspace release defaults (opt-level 3), default Cargo parallelism, single-threaded
+sequential benchmark processes, fresh process state and warmed execution apply.
+The locked Lua is vendored PUC Lua 5.4.9 (`lua-src` 551.0.2), and Kagari JIT is off.
+The complete freeze uses the [benchmark driver](../benchmarks/lua-comparison/README.md#micro-op-suite)
+with `--interpreter-only --runs 7` in each of the original, source forms, and
+micro-op modes, adding `--micro-counts` for the micro-op suite. All 45 workload
+checksums passed. Each process used three warmups and eleven measurements.
+Build wall times, excluded from execution, were 62.060 s, 19.679 s, and 62.952 s
+respectively (the last includes building `kg`). The saved executable was
+verified against all three reports. Each candidate uses seven fresh alternating
+process pairs against this image and the same workload inputs. The Windows
+measurements below are historical context for choosing mechanisms.
+
+### G1 / IE19 dense prepared switch: pre-edit evidence
+
+`--micro-counts` and `kg inspect` report 943,808 Compact instructions in
+50,003 iterations, including 43,752 `Switch`, 87,503 `EqI32` and
+150,009 `JumpBack`. `Switch` at word 26 resolves keys 1–4 and default;
+the zero case bypasses it and keys 5–7 take its default. The iteration
+averages 18.88 Compact instructions, 17.75 logical scalar reads and
+11.75 writes, with three back-edge checkpoints, zero allocations and no
+per-iteration calls at the language level. The bytecode contains two
+entry `Poll` and one wrapper `CallDirect` per invocation. `switch_dispatch`
+is 3,554.833 µs per Kagari invocation and 3.01× Lua by the process estimator.
+
+Release ARM64 puts the switch arm inside `drive_from`, with a 736-byte
+frame including register saves. At `0x100763310..0x10076334c` the search
+executes a nine-instruction inner loop twice for four keys, loading a
+dependent key each time. A final key load and compare selects an offset or
+the default. There are no calls, allocations or hot stack accesses in that
+subsequence. The hot-path floor for this switch is one selector read,
+wrapping subtraction, bounded offset indexing or default, and the existing
+word-PC addition. The change targets two search key reads and the final
+key read, their dependent compares and the loop, while retaining the offset
+load, selector/table bounds and the original case and default word PCs.
+No Compact instruction, checked counter update, checkpoint, watch range or
+Host boundary changes.
+
+Time Profiler (`xctrace`, 9 s, 1 ms weights, running main-thread VM samples
+with rebased PCs) assigns 138/8,802 ms to the main switch block, including
+71 ms to the search sequence. Another 291 ms lands at the default-only
+branch target, which is fed by the final key comparison. The search plus
+that landing account for 4.11%; the whole arm accounts for 4.87%. The
+expected gain is about 1–4% of total time depending on how much of the
+default transition cost the shorter dependency chain removes. The sample
+at the default target can include branch landing effects. The common dispatch
+jump-table load alone accounts for 16.19% and lies outside this experiment.
+
+Mechanism reference: OpenJDK 11's [AArch64 template interpreter](https://android.googlesource.com/toolchain/jdk/jdk11/%2B/e85c3f88beca5ea95cb36a4f1ea955935be2f5b1/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp)
+uses bounded direct indexing for `tableswitch` and separate sparse lookup.
+The JVM classfile supplies a signed 32-bit dense range. Kagari's verified
+wire supplies exact typed scalar keys, including 64-bit unsigned keys.
+The loaded code image can own a bounded dense table selected from those
+canonical bits during linking, using default-filled holes and an unsigned
+distance bounds check. Sparse tables retain exact bit equality.
+
+### G1 / IE19 outcome: withdrawn
+
+The bounded 256-entry, ≥50%-dense table kept the target artifact byte-for-byte
+identical and all 29 micro opcode inventories identical. The candidate ARM64
+dense block (`0x1007634ec..0x10076350c`) selects the checked offset or default
+address with `sub`, `cmp`, `add` and `csel`, then uses the common `ldrsw` and
+word-PC addition. The dense execution path has no search or new spill/call.
+`drive_from` kept its 736-byte stack frame and grew from 11,200 to 11,264 bytes
+for the added table arm. The jump-table base and several branch destinations
+shifted. The field/array/Native `dispatch_effect` helper remained 9,664 bytes
+and the Native thunk remained 544 bytes. Their observed assembly differences
+are moved addresses and PC-relative address immediates.
+
+All 45 execution rows were paired. The primary median was **1.0210**
+with zero faster pairs, 1.0105–1.0530, or 3,551.917 → 3,617.292 µs as
+independently aggregated process medians. Individual ratios, in order:
+1.0174, 1.0135, 1.0221, 1.0210, 1.0218, 1.0530, 1.0105. All other
+44 rows passed the 1.050 median guard.
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `array_ref_rw_host` | 0.9957 | 0.9749–1.0317 |
+| `host_callback` | 0.6035 | 0.5921–1.7192 |
+| `native` | 0.5925 | 0.5737–1.6710 |
+| `string_calls` | 0.7960 | 0.7663–1.2471 |
+| `string_constants` | 0.7595 | 0.7230–1.3821 |
+
+The four Native-heavy rows are bimodal in both images. For example
+`host_callback` is 164–167 or 280–282 µs in the baseline processes, and
+166–171 or 281–287 µs in the candidate processes. The medians pass the guard;
+the overlapping process modes and stable helper shape leave that variation
+unattributed.
+
+After withdrawal, a separate Time Profiler run on the saved candidate assigns
+40/8,483 ms to the dense switch arm and common exit (0.47%, down from 4.87%).
+The candidate shifts samples to the entry to a scalar branch and the back-edge
+poll (607 and 628 ms at `0x1007626b4` and `0x100762fd8`, up from 5 and 14 ms).
+The instructions at those addresses stay the same. Different branch and
+jump-table placement can shift stall attribution; these samples show the loss
+of the nominal search gain but do not isolate a microarchitectural cause.
+The production patch and its focused tests were removed at the timing gate.
+No retained-change correctness or Clippy result is claimed for this trial.
 
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 

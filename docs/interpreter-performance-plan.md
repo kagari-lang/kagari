@@ -948,6 +948,24 @@ classifies all 39 rows above 1.3× Lua. Static schedules without a measured
 floor or exact watch/poll proof are not implementation acceptance. The data
 supports investigating several owners rather than one generic dispatch fix.
 
+The sequential macOS run uses the [frozen 45-row baseline and pre-edit evidence](performance-baseline.md#ip13-g1g13-interpreter-experiments-macos-2026-12-10).
+G1 tests only bounded dense `PreparedSwitch` selection, preserving default
+and signed offsets, scalar identity, cancel checkpoints and word PCs. The
+primary target is `switch_dispatch` at ≤0.970 with 7/7 faster or non-crossing
+paired evidence, and all 45 execution guards must stay at ≤1.050. Check
+`cargo test -p kagari-runtime --lib switch --no-fail-fast`,
+`cargo test -p kagari-bytecode --lib switch_cases_use_exact_types_and_targets`,
+and the four local gates before retention. The change requires no unsafe
+access. Unchanged fixture checksums, exact bytecode and Release ARM64 shape
+are verified independently of the timing gate.
+
+- **G1 / IE19 withdrawn.** `switch_dispatch` measured 1.0210 (0/7 faster);
+  the other 44 guard medians passed. The dense path removed the two search
+  rounds, the stack frame and bytecode stayed the same, and the follow-up
+  sample redistributed weight to the scalar branch and poll. The [assembly,
+  sample and pair data](performance-baseline.md#g1--ie19-outcome-withdrawn)
+  retain the finding. No runtime code from the trial remains.
+
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
   [paired data](performance-baseline.md#ie10-experiment-1--link-selected-f64-add-and-multiply-retained)
