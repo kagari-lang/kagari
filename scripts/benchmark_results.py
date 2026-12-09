@@ -214,7 +214,18 @@ def validate_fixture_evidence(report: dict, runs: int) -> None:
 
 
 def process_summary(report: dict) -> list[dict]:
-    grouped = validate_report(report)
+    return _summarize_processes(validate_report(report))
+
+
+def diagnostic_process_summary(rows: list[dict]) -> list[dict]:
+    """Summarize JIT and numeric diagnostics without admitting them as timing gates."""
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row["run"], *row_key(row)].append(row)
+    return _summarize_processes(grouped)
+
+
+def _summarize_processes(grouped: dict) -> list[dict]:
     result = []
     for (run, phase, workload, engine), rows in sorted(grouped.items()):
         values = [row["ns"] / row["batch"] for row in rows]
@@ -222,6 +233,46 @@ def process_summary(report: dict) -> list[dict]:
                            phase=phase, workload=workload, engine=engine, samples=len(rows),
                            median_ns=median(values), min_ns=min(values), max_ns=max(values)))
     return result
+
+
+def summarize(processes: list[dict]) -> list[dict]:
+    grouped = defaultdict(list)
+    for row in processes:
+        grouped[row["variant"], *row_key(row)].append(row["median_ns"])
+    return [
+        dict(variant=variant, phase=phase, workload=workload, engine=engine, processes=len(values),
+             median_ns=median(values), min_ns=min(values), max_ns=max(values))
+        for (variant, phase, workload, engine), values in sorted(grouped.items())
+    ]
+
+
+def compare_lua_routes(processes: list[dict], counts: dict | None = None) -> list[dict]:
+    """Compare interpreters within each candidate process, never across revisions."""
+    engines = ("kagari_vm", "lua54")
+    groups = defaultdict(lambda: defaultdict(dict))
+    for row in processes:
+        engine = row["engine"]
+        if row["phase"] != "execute" or row["variant"] != "candidate" or engine not in engines:
+            continue
+        routes = groups[row["workload"]][row["run"]]
+        require(engine not in routes, f"duplicate Lua comparison route: {row['workload']}")
+        routes[engine] = row["median_ns"]
+
+    result = []
+    for workload, runs in groups.items():
+        require(all(len(routes) == len(engines) for routes in runs.values()),
+                f"missing same-process interpreter timing: {workload}")
+        vm, lua = ([routes[engine] for routes in runs.values()] for engine in engines)
+        require(all(0 < time < math.inf for time in vm + lua), f"invalid interpreter time: {workload}")
+        ratios = [a / b for a, b in zip(vm, lua, strict=True)]
+        row = dict(workload=workload, kagari_ns=median(vm), lua_ns=median(lua), processes=len(ratios),
+                   ratio=median(ratios), ratio_min=min(ratios), ratio_max=max(ratios),
+                   processes_over_1_3=sum(ratio > 1.3 for ratio in ratios))
+        if counts is not None and workload in counts:
+            count = counts[workload]
+            row["compact_per_unit"] = count["kagari_total"] / count["units"]
+        result.append(row)
+    return sorted(result, key=lambda row: (-row["ratio"], row["workload"]))
 
 
 def cost_deltas(processes: list[dict]) -> list[dict]:

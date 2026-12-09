@@ -89,6 +89,33 @@ own image/machine; lifecycle timing acceptance remains outstanding. The
 owns active/deferred work. These analysis measurements do not close IP12/BO04,
 establish Lua parity or substitute for complete GitHub CI acceptance.
 
+## Report format
+
+Every run with both interpreters writes `lua-comparison.md` beside `results.json`
+under `target/lua-comparison/<run>/` and prints the same table. The table records
+revision, machine, profile, locked vendored Lua version and Kagari JIT status.
+Each row is identified by suite and workload. Time is reported in µs per complete
+invocation, excluding setup. In JSON, the corresponding `lua_comparison` entries
+use nanoseconds per invocation. Raw CSV and JSON samples retain their original
+units, batch sizes and checksums.
+
+For each candidate process, divide execution samples by batch size, take each
+engine's sample median, then compute Kagari VM / Lua using those two medians.
+The reported ratio is the median of the process ratios, with their min/max and
+process count. The two absolute time columns are independently aggregated
+process medians: dividing those columns is not the ratio estimator. This format
+applies to `original`, `source_forms`, `micro_ops`, cost, numeric and migration
+runs wherever both interpreters execute. A `--check` report is labeled as a
+checksum check, not a timing baseline.
+
+`Compact/unit` is blank unless `--micro-counts` or `--cost-counts` collected
+instruction evidence in a separate run. Full counts remain in `instruction_counts`.
+Native Kagari JIT timings, when available, appear separately and do not enter
+Lua ratios. Execution-only lifecycle controls have no Lua rows. For a runtime
+change, use the distinct [before/after workflow](#beforeafter-workflow); its
+candidate/baseline Kagari ratios remain the only timing gate. Historical tables
+below retain their recorded estimators and units.
+
 ## Matching and timing
 
 Kagari and Lua have different grammars. The paired `.kgr` and `.lua` files use

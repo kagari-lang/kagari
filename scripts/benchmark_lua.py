@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections import defaultdict
+
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -13,14 +13,15 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import statistics
+
 import subprocess
 import time
 import tomllib
 
 from benchmark_results import (
-    COMPACT_ORIGINAL, COST_CASES, MICRO_CASES, ORIGINAL, EvidenceError, cost_deltas,
-    fixture_names, process_summary, validate_baseline,
+    COMPACT_ORIGINAL, COST_CASES, COST_ITERATIONS, MICRO_CASES, ORIGINAL, EvidenceError,
+    compare_lua_routes, cost_deltas, diagnostic_process_summary, fixture_names, process_summary,
+    summarize, validate_baseline,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +57,8 @@ def count_cost_workloads(executable: Path, output: Path, expected_fixtures: dict
                            cwd=ROOT, stdout=stdout, stderr=stderr, check=True)
         if process_fixture_hashes(stderr_path) != expected_fixtures:
             raise EvidenceError(f"fixture bytes differ in opcode observation for {name}")
-        reports[name] = parse_cost_counts(name, stdout_path.read_text(encoding="utf-8"))
+        reports[name] = dict(parse_cost_counts(name, stdout_path.read_text(encoding="utf-8")),
+                             units=COST_ITERATIONS)
     return reports
 
 
@@ -125,23 +127,6 @@ def count_micro_workloads(executable: Path, kg: Path, output: Path, expected_fix
     return reports
 
 
-def compare_micro_routes(processes: list[dict], counts: dict | None) -> list[dict]:
-    groups = defaultdict(dict)
-    for row in processes:
-        if row["phase"] == "execute" and row["variant"] == "candidate":
-            groups[row["workload"]][row["run"], row["engine"]] = row["median_ns"]
-    results = []
-    for name, routes in groups.items():
-        runs = sorted({run for run, _ in routes})
-        vm, lua = ([routes[run, engine] for run in runs] for engine in ("kagari_vm", "lua54"))
-        ratios = [a / b for a, b in zip(vm, lua)]
-        results.append({"workload": name, "kagari_ns": statistics.median(vm),
-                        "lua_ns": statistics.median(lua), "ratio": statistics.median(ratios),
-                        "ratio_min": min(ratios), "ratio_max": max(ratios),
-                        "processes_over_1_3": sum(ratio > 1.3 for ratio in ratios),
-                        **(counts[name] if counts else {})})
-    return sorted(results, key=lambda row: row["ratio"], reverse=True)
-
 
 def command(*args: str) -> str:
     return subprocess.check_output(args, cwd=ROOT, text=True, encoding="utf-8").strip()
@@ -167,18 +152,49 @@ def machine() -> dict:
     return info
 
 
-def summarize(rows: list[dict]) -> list[dict]:
-    processes = defaultdict(list)
-    for row in rows:
-        processes[(row["phase"], row["workload"], row["engine"], row["run"])].append(row["ns"] / row["batch"])
-    grouped = defaultdict(list)
-    for (*key, _run), values in processes.items():
-        grouped[tuple(key)].append(statistics.median(values))
-    return [
-        {"phase": phase, "workload": workload, "engine": engine, "processes": len(values),
-         "median_ns": statistics.median(values), "min_ns": min(values), "max_ns": max(values)}
-        for (phase, workload, engine), values in sorted(grouped.items())
+def locked_lua_version(lock: bytes) -> str:
+    versions = sorted({package["version"] for package in tomllib.loads(lock.decode("utf-8"))["package"]
+                       if package["name"] == "lua-src"})
+    if versions == ["551.0.2"]:
+        # lua-src 551.0.2 ships lua-5.4.9; _VERSION only returns Lua 5.4.
+        return "PUC Lua 5.4.9 (vendored lua-src 551.0.2)"
+    return f"PUC Lua 5.4 (patch not identified; locked lua-src: {', '.join(versions) or 'unknown'})"
+
+
+def render_lua_comparison(metadata: dict, comparison: list[dict], summary: list[dict]) -> str:
+    machine = metadata["machine"]
+    cpu = machine.get("cpu") or machine.get("processor") or "unknown CPU"
+    jit = [row for row in summary if row["engine"] == "kagari_jit"
+           and row["variant"] == "candidate" and row["phase"] == "execute"]
+    jit_mode = ("disabled" if metadata["interpreter_only"] else
+                "measured separately" if jit else "not measured")
+    lines = [
+        "# Kagari vs. Lua execution",
+        "",
+        f"- Revision: `{metadata['revision']}` ({'dirty' if metadata['git_status'] else 'clean'})",
+        f"- Machine: {cpu}; {machine['platform']}",
+        f"- Profile: {metadata['profile']}; Lua: {metadata['lua_version']}; Kagari JIT: {jit_mode}",
+        f"- Run: {'checksum check, not a performance baseline' if metadata['check'] else 'timing'}; "
+        f"warmups: {metadata['warmups_per_route']}; samples per process: {metadata['samples_per_process']}",
+        "",
+        "Times are medians of process medians, in µs per complete workload invocation, excluding setup.",
+        "Kagari/Lua is the median [min, max] of within-process ratios, using candidate processes only.",
+        "Compact counts per unit (iteration or call) are from a separate observation run, when available.",
+        "",
+        "| Suite / workload | Kagari (µs/invocation) | Lua (µs/invocation) | Kagari/Lua [range] | Processes | Compact/unit |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
+    for row in comparison:
+        count = row.get("compact_per_unit")
+        compact = "" if count is None else f"{count:.2f}"
+        lines.append(f"| `{metadata['suite']}` / `{row['workload']}` | {row['kagari_ns']/1000:.3f} | "
+                     f"{row['lua_ns']/1000:.3f} | {row['ratio']:.2f}× "
+                     f"[{row['ratio_min']:.2f}, {row['ratio_max']:.2f}] | {row['processes']} | {compact} |")
+    if jit:
+        lines.extend(["", "## Separate Kagari JIT timings", "",
+                      "| Workload | Kagari JIT (µs/invocation) |", "| --- | ---: |"])
+        lines.extend(f"| `{row['workload']}` | {row['median_ns']/1000:.3f} |" for row in jit)
+    return "\n".join(lines) + "\n"
 
 
 def main() -> None:
@@ -381,20 +397,24 @@ def main() -> None:
         raise EvidenceError("benchmark inputs changed during build or measurement")
     if read_input(Path("Cargo.lock")).replace(b"\r\n", b"\n") != lock:
         raise EvidenceError("benchmark lockfile changed during build or measurement")
-    summary = []
-    for variant in sorted({row["variant"] for row in rows}):
-        summary.extend(dict(row, variant=variant) for row in summarize([row for row in rows if row["variant"] == variant]))
-    report = {"metadata": metadata, "summary": summary, "raw": rows}
+    report = {"metadata": metadata, "raw": rows}
     if names:
         report["process_fixtures"] = process_fixtures
     if args.interpreter_only and not args.numeric_matrix:
-        report["processes"] = process_summary(report)
+        processes = report["processes"] = process_summary(report)
+    else:
+        processes = diagnostic_process_summary(rows)
+    summary = report["summary"] = summarize(processes)
     if suite == "cost":
-        report["cost_deltas"] = cost_deltas(report["processes"])
+        report["cost_deltas"] = cost_deltas(processes)
     if counts is not None:
         report["instruction_counts"] = counts
-    if suite == "micro":
-        report["micro_comparison"] = compare_micro_routes(report["processes"], counts)
+    comparison = compare_lua_routes(processes, counts)
+    if comparison:
+        metadata["lua_version"] = locked_lua_version(lock)
+        report["lua_comparison"] = comparison
+        markdown = render_lua_comparison(metadata, comparison, summary)
+        (output / "lua-comparison.md").write_text(markdown, encoding="utf-8")
     if args.baseline_executable:
         report["baseline"] = baseline
     (output / "results.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -419,28 +439,8 @@ def main() -> None:
         return
     if migration:
         print(f"\nShared generic migration ({migration}); not a strict pair.")
-    print("\nExecution median per complete workload (microseconds):")
-    results = {(row["workload"], row["engine"]): row["median_ns"] / 1_000
-               for row in summary if row["phase"] == "execute" and row["variant"] == "candidate"}
-    if suite == "micro":
-        for row in report["micro_comparison"]:
-            print(f"{row['workload']}: Kagari VM={row['kagari_ns']/1000:.3f}; Lua={row['lua_ns']/1000:.3f}; "
-                  f"paired VM/Lua={row['ratio']:.2f} [{row['ratio_min']:.2f}, {row['ratio_max']:.2f}]"
-                  + (f"; Compact/entry={row['kagari_total']}; Compact/unit={row['kagari_total']/row['units']:.2f}"
-                     if counts else ""))
-        print(f"Build wall time (excluded from execution): {metadata['build_wall_seconds']:.3f}s")
-        return
-    if args.workload:
-        names = (args.workload,)
-    elif suite == "original":
-        names = COMPACT_ORIGINAL
-    else:
-        names = sorted({name for name, engine in results if engine == "kagari_vm"})
-    for name in names:
-        vm, lua = results[name, "kagari_vm"], results[name, "lua54"]
-        jit = results.get((name, "kagari_jit"))
-        print(f"{name}: Kagari VM={vm:.3f}; Lua={lua:.3f}; VM/Lua={vm/lua:.2f}; "
-              f"Kagari JIT={f'{jit:.3f}' if jit is not None else ('disabled' if args.interpreter_only else 'unsupported')}")
+    if comparison:
+        print(f"\n{markdown}", end="")
     if suite == "cost":
         print("\nIncrement over each control (ns/unit, median and process range; not an opcode latency):")
         for row in report["cost_deltas"]:

@@ -10,12 +10,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmark_lua import (
-    compare_micro_routes, cutover_evidence, parse_cost_counts, process_fixture_hashes,
-    summarize, workload_digest,
+    cutover_evidence, locked_lua_version, parse_cost_counts, process_fixture_hashes,
+    render_lua_comparison, workload_digest,
 )
 from benchmark_results import (
-    COST_ITERATIONS, MICRO_CASES, ORIGINAL, EvidenceError, compare, cost_deltas, expected_rows,
-    fixture_names, process_summary, validate_baseline, validate_report,
+    COST_ITERATIONS, MICRO_CASES, ORIGINAL, EvidenceError, compare, compare_lua_routes,
+    cost_deltas, diagnostic_process_summary, expected_rows, fixture_names, process_summary,
+    summarize, validate_baseline, validate_report,
 )
 
 
@@ -170,13 +171,42 @@ class BenchmarkResultsTests(unittest.TestCase):
                 report["raw"].append(dict(run=run, pair=run, variant="candidate", phase=phase,
                                           workload=workload, engine=engine, size=MICRO_CASES[workload],
                                           batch=1, sample=0, ns=ns, checksum=0))
-        tail = next(row for row in compare_micro_routes(process_summary(report), None)
-                    if row["workload"] == "tail_recursion")
+        counts = {"tail_recursion": {"kagari_total": 10016, "units": 1000}}
+        comparison = compare_lua_routes(process_summary(report), counts)
+        tail = next(row for row in comparison if row["workload"] == "tail_recursion")
         self.assertEqual((tail["kagari_ns"], tail["lua_ns"], tail["ratio"], tail["ratio_min"]),
                          (10, 100, 1, 0.1))
+        self.assertEqual(tail["compact_per_unit"], 10.016)
+        self.assertNotIn("compact_per_unit", next(row for row in comparison if row is not tail))
         report["raw"][0]["size"] -= 1
         with self.assertRaisesRegex(EvidenceError, "one complete fixed-size entry"):
             process_summary(report)
+
+    def test_lua_comparison_ignores_baseline_and_jit_but_requires_complete_pairs(self):
+        report = fixture(before=[80, 80, 80], after=[10, 10, 100])
+        for row in report["raw"]:
+            if row["variant"] == "candidate" and row["phase"] == "execute" and row["engine"] == "lua54":
+                row["ns"] = (10, 100, 100)[row["pair"]]
+        processes = process_summary(report)
+        jit = dict(processes[-1], engine="kagari_jit", phase="execute", workload="calls",
+                   variant="candidate", median_ns=3_500)
+        processes.append(jit)
+        comparison, = compare_lua_routes(processes)
+        self.assertEqual((comparison["processes"], comparison["ratio"], comparison["ratio_min"]),
+                         (3, 1, 0.1))
+        self.assertNotIn("compact_per_unit", comparison)
+        config = dict(report["metadata"], git_status="", interpreter_only=False,
+                      machine={"cpu": "test CPU", "platform": "test OS"},
+                      lua_version=locked_lua_version(b'[[package]]\nname="lua-src"\nversion="551.0.2"\n'))
+        markdown = render_lua_comparison(config, [comparison], summarize(processes))
+        self.assertIn("PUC Lua 5.4.9", markdown)
+        self.assertIn("| `original` / `calls` | 0.010 | 0.100 | 1.00× [0.10, 1.00] | 3 |  |", markdown)
+        self.assertIn("## Separate Kagari JIT timings", markdown)
+        self.assertIn("| `calls` | 3.500 |", markdown)
+        processes = [row for row in processes if not (row["run"] == 1 and row["engine"] == "lua54"
+                                                      and row["phase"] == "execute")]
+        with self.assertRaisesRegex(EvidenceError, "missing same-process"):
+            compare_lua_routes(processes)
 
     def test_cost_opcode_observation_requires_matching_workload_and_totals(self):
         sample = ("PROFILE_WORKLOAD,cost_numeric_casts\nLUA_INSTRUCTION_TOTAL,3\n"
@@ -216,8 +246,9 @@ class BenchmarkResultsTests(unittest.TestCase):
     def test_summary_uses_process_medians_instead_of_pooling(self):
         distributions = [[0, 0, 0], [1, 10, 10], [2, 11, 11]]
         rows = [dict(phase="execute", workload="calls", engine="kagari_vm", run=run,
-                     ns=value, batch=1) for run, values in enumerate(distributions) for value in values]
-        self.assertEqual(summarize(rows)[0]["median_ns"], 10)
+                     pair=run, variant="candidate", ns=2 * value, batch=2)
+                for run, values in enumerate(distributions) for value in values]
+        self.assertEqual(summarize(diagnostic_process_summary(rows))[0]["median_ns"], 10)
 
     def test_paired_median_is_not_ratio_of_aggregate_medians(self):
         result = compare(fixture([10, 10, 10, 100, 100, 100, 100], [9, 9, 9, 9, 90, 90, 90]))
