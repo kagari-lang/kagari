@@ -520,6 +520,56 @@ already-running micro pairs finished with the unchanged candidate image.
 There is no retained-change test, numeric-matrix or workspace Clippy
 result for this trial.
 
+### G6 / IE11 canonical carrier proof before editing
+
+Interpret a 64-bit lane according to its exact verified type. A signed
+integer uses the sign extension of its mathematical value. An unsigned
+integer uses zero extension. The invariant is over initialized slots and
+rooted typed payloads. It does not infer initialization from scratch
+capacity. A strict widening preserves these bits when the source is
+unsigned or the target is also signed. An unsigned source going to a
+wider signed target fits its positive range. For example `u8(255)` can
+be copied to `i32`, while `i8(-1)` cannot be copied to `u32` this way.
+
+| Producer or boundary | Canonical-carrier evidence |
+| --- | --- |
+| `LoadImmI`, scalar `LoadConst` | [Instruction verification](../crates/kagari-bytecode/src/verify/structure/ops.rs) checks the immediate's exact destination bounds and exact typed constant. [Constant payload admission](../crates/kagari-bytecode/src/program.rs) and [linking](../crates/kagari-runtime/src/code.rs) encode signed/unsigned constants into `u64` only after their domain is checked. |
+| Inline I32/I64 arithmetic and induction | [`drive_from`](../crates/kagari-runtime/src/vm/dispatch.rs) uses checked typed operations. A successful narrow signed result casts to `u64` from its signed type, including the checked `ForLoopI32` increment. Reduced I32 remainder produces the exact signed I32 value. I64's entire carrier space is valid. Comparison/identity opcodes write Bool 0/1. |
+| Numeric arithmetic, bitwise, shifts, negation and casts | [`NumericOp` contracts](../crates/kagari-bytecode/src/word/numeric.rs) prove exact input and result types. [`NumericEvaluation`](../crates/kagari-runtime/src/vm/numeric.rs) and the [shared kernels](../crates/kagari-exec/src/numeric_exec/payload.rs) validate domains, apply numeric rules, and return the full canonical bits. [Integer operations](../crates/kagari-types/src/integer.rs) check output width or apply the defined wrap before packing. String/hash length and hash lanes return U64, and predicates return Bool. |
+| Ordinary banking, outgoing arguments, control merges, calls and returns | [Forward flow verification](../crates/kagari-bytecode/src/verify/flow.rs) requires initialized reads and exact typed staged inputs. The [runtime handoff](../crates/kagari-runtime/src/vm/call.rs) copies admitted input and result bits, including ordinary, tail and interface routing. Linked closure and Future bodies require matching capture and argument types and copy pre-existing canonical payloads. Debug observation reads a typed slot without writing it. |
+| Heap aggregate, array, Cell, enum, tuple, range and interface carriers | The verifier admits exact managed element/field/payload types. Runtime [aggregate](../crates/kagari-runtime/src/vm/aggregate.rs), [array](../crates/kagari-runtime/src/vm/arrays.rs), [Cell](../crates/kagari-runtime/src/vm/closures.rs), [range](../crates/kagari-runtime/src/vm/ranges.rs) and [interface](../crates/kagari-runtime/src/vm/interfaces.rs) paths copy those bits through typed layouts and preserve bounds, slot kind and Host storage checks. Public aggregate/DTO scalar inputs validate exact types and bits before allocating or storing. |
+| Statics, parked frames, and asynchronous completion | [Static initialization](../crates/kagari-runtime/src/vm/statics.rs) validates exact scalar output before publication. Reads and stores keep the declared type. [Parking](../crates/kagari-runtime/src/vm/parking.rs) saves and restores the associated frame banks. [Task completions](../crates/kagari-runtime/src/task.rs) and [script task publication](../crates/kagari-runtime/src/vm/driver/script.rs) validate scalar bits against the result type before the checked await copies them. |
+| Host ingress, typed API and declared field getters | [Entry argument admission](../crates/kagari-runtime/src/vm.rs) uses `valid_scalar` before writing raw bits. [Typed Rust scalars](../crates/kagari-runtime/src/scalar.rs) use sealed concrete encoders. [Host field binding](../crates/kagari-runtime/src/host/binding.rs) fixes the exact returned type and uses the same encoding before the runtime publishes the getter result. Argument/view/ownership checks remain at the existing boundaries. |
+| Native adapters and bundled builtins | [Typed Native output](../crates/kagari-runtime/src/native/binding.rs) uses `Scalar::encode`, including boxed Option and declared Host returns. [Bundled integer methods and checked casts/parsers](../crates/kagari-runtime/src/native/bundled/numeric.rs) use bounded or wrapped arithmetic and exact parse/convert contracts before writing scalar, Option, tuple or Result payloads. Generic bundled raw adapters are internal and their numeric callers use [sealed typed scalar encoding](../crates/kagari-runtime/src/native/bundled/scalars.rs), zero constants or the valid Char-to-U32 identity. [Prepared array and reduction operations](../crates/kagari-runtime/src/vm/native.rs) copy exact array elements, compute U64/Bool lengths and predicates, or use the checked typed accumulator. Native reentry with preselected bits comes from these typed bank or receiver payload paths, while raw ingress validates as above. |
+| Native code execution and reload | The [native scalar projection](../crates/kagari-bytecode/src/native/scalar.rs) supports Unit/Bool/I32 slots and cannot admit the narrow or 64-bit integer slots needed by these widened pairs. The [explicit AOT entry](../crates/kagari-runtime/src/vm/aot.rs) returns its checked result to the host without writing to an interpreter result lane. Current and retained images independently verify their exact executable contracts; reload, closure leases and park/resume do not retype a saved payload. |
+
+`kg inspect` and the 155,013-instruction `--profile=byte_state` observation
+record 40,000 conversions over 5,000 iterations. The five bit-preserving
+sites are three U8→U32, one U32→U64 and one U8→I32. U32→U8 is executed
+twice and I32→U32 once, and those need conversion behavior. The five
+eligible sites currently read and write one bank slot and each call
+`ScalarOperation::evaluate` and the shared converter. They require no
+allocation or language call. As in G5, the full loop has two checked Native
+array reads, no loop allocation, one array mutation and an existing checked
+back edge per iteration. The converter is 1,340 bytes in Release. It saves
+80 bytes in its prologue, selects source and target, then tests against
+`0xff` at `0x100a5a158` or checks the high half at `0x100a5a120` before
+writing the same bits through a result buffer. The accepted-image Time
+Profiler samples assign 703/8,771 ms to this converter. Proportionally the
+five eligible calls are about 5% of the full workload, before removing
+their evaluator and fault-result setup. The expected time reduction is
+around 6–10%. One checked bank read and write per cast remain needed for
+the two exact slot types. There is no change to watch scopes, polls, checked
+overflow, Native handoff or fault order for non-widening conversions.
+
+[JVMS 25 `i2l`](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-6.html#jvms-6.5.i2l)
+defines widening int to long by sign extension. Its operands have different
+JVM stack categories. Kagari already stores both widths in canonical 64-bit
+lanes. Release can lower a provably bit-preserving conversion to a local
+`MoveScalar` while the verifier admits only the exact range inclusion.
+The existing exact outgoing types, non-widening conversion checks and
+source-free admission remain authoritative.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

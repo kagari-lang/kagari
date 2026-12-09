@@ -20,6 +20,17 @@ preserves the poll and the exact checked increment and branch positions. The
 immediate remainder carries a signed divisor without suppressing checked arithmetic
 or changing its trap origin.
 
+An initialized integer lane contains the full 64-bit canonical carrier of
+its exact verified type. Signed values are sign-extended and unsigned
+values are zero-extended. For example `i8(-2)` and `i32(-2)` both carry
+`0xffff_ffff_ffff_fffe`. `u8(255)` and `i32(255)` both carry `0xff`.
+Integer arithmetic commits only a representable result, and conversions,
+typed constant decoding and native adapters construct the canonical form for
+their declared output. Managed reads, staged call arguments, return values
+and parked frames carry forward the bits of an already admitted value.
+Raw scalar arguments and completions validate the exact target domain before
+they enter those paths. See the [producer and boundary inventory](../../performance-baseline.md#g6--ie11-canonical-carrier-proof-before-editing).
+
 See [execution](../../spec/execution.md#common-executable-contract) and
 [the Runtime architecture](../runtime.md). Performance measurements live with the
 [baseline](../../performance-baseline.md).

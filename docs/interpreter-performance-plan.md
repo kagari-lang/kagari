@@ -1033,6 +1033,15 @@ are verified independently of the timing gate.
   16-byte prepared-site argument also introduces a hot stack store despite
   a stable frame. All 45 median guards pass. The candidate code was removed
   at the failed primary gate.
+- **G6 / IE11 proof recorded before implementation.** The [complete
+  producer inventory and pre-edit evidence](performance-baseline.md#g6--ie11-canonical-carrier-proof-before-editing)
+  cover interpreter producers and Host/Native ingress. Select only strict
+  bit-preserving integer widenings at Release and restrict the verifier
+  change to the ordinary local scalar move. `forms_byte_state` is the
+  primary ≤0.970 target with 7/7 wins or a non-crossing range. All 45 median
+  guards stay ≤1.050. Run `cargo test -p kagari-bytecode --lib numeric_cases`,
+  `cargo test -p kagari-runtime --lib vm::tests::numeric`, a checked numeric
+  matrix and the four local gates if the experiment passes.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
