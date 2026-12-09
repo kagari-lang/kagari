@@ -570,6 +570,38 @@ lanes. Release can lower a provably bit-preserving conversion to a local
 The existing exact outgoing types, non-widening conversion checks and
 source-free admission remain authoritative.
 
+### G6 / IE11 widening move trial withdrawn
+
+The Release artifact changes 25,000 `NumericConvert` events to local
+`MoveScalar` events on `byte_state` (40,000 → 15,000 conversions), with
+155,013 total events and the three bit-changing casts still present.
+The 29 micro opcode vectors stay identical. The checked local moves use
+the existing ARM64 two-bank-index-check, load and store path. `drive_from`
+retains its 11,200-byte body and 736-byte frame. The effect and Native
+handlers retain the same instruction shapes. Differences in their dumps
+are address and literal relocations. The candidate sample reduces converter
+leaf weight from 8.02% to 363/8,834 ms (4.11%).
+
+The primary paired median is 0.6753, but only 5/7 pairs are faster and
+the range crosses 1.0 (0.6691–1.2206). The seven ratios are 0.6753, 0.6691,
+1.2092, 1.2206, 0.6742, 0.6720 and 0.8882. As in G5 the primary and the
+Native-heavy controls show timing modes that vary with workload order.
+All 45 median guards pass (maximum 1.0249 on `string_eq_equal_length`).
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `float_f64_loop` | 0.9995 | 0.9980–1.0312 |
+| `array_ref_rw_host` | 0.9709 | 0.9677–0.9823 |
+| `host_callback` | 0.5480 | 0.5398–1.6489 |
+| `native` | 0.5529 | 0.5397–1.6372 |
+| `string_calls` | 0.8136 | 0.7775–1.2238 |
+| `string_constants` | 0.7428 | 0.7242–1.3883 |
+
+Production code was withdrawn at the primary consistency failure. The
+in-flight micro suite finished on the same binaries. The canonical carrier
+inventory describes the existing contract and remains available. There is
+no retained-change correctness or Clippy claim for this candidate.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

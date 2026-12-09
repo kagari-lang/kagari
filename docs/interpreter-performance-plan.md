@@ -1042,6 +1042,11 @@ are verified independently of the timing gate.
   guards stay ≤1.050. Run `cargo test -p kagari-bytecode --lib numeric_cases`,
   `cargo test -p kagari-runtime --lib vm::tests::numeric`, a checked numeric
   matrix and the four local gates if the experiment passes.
+- **G6 / IE11 withdrawn.** The [experiment](performance-baseline.md#g6--ie11-widening-move-trial-withdrawn)
+  changes 25,000 conversions to local moves with unchanged VM machinery.
+  All 45 median guards pass, but the primary 0.6753 median comes from 5/7
+  wins and a range ending at 1.2206. The production code was removed and
+  the existing-representation proof retained.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
