@@ -49,6 +49,13 @@ Actor-local state persists under its compatible static/type contracts.
 See [module activation](../spec/module-activation.md) and the
 [reload walkthrough](runtime/reload.md).
 
+Active-image closure calls can switch frames inside Compact dispatch
+after the shared validator and cached scratch admission succeed. The
+ordinary call path owns exact leases and handles observed calls, faults,
+and capacity growth. Source-free self-tail certificates live on prepared
+direct-call records. An eligible restart keeps its frame and bank bases,
+preserving the call and entry checkpoints and transfer budget.
+
 ### Values and roots
 
 Machine scalars and checked reference slots are distinct banks. Each actor grows
@@ -57,6 +64,12 @@ small objects, with a separately accounted large-object route. Page reuse is
 bounded. Runtime-owned aggregates and Native managed payloads expose only their
 verified tracing edges. A boxed `Option<T>` uses the ordinary enum layout and
 retains its payload when present.
+
+Small string joins can reserve a page slot while copying. The collector
+preserves the reserved bit without reading a partial string or charging
+it as live. Publication initializes the header and charges the page
+stride. A bounded actor keeps individual allocation when that stride
+would change checked quota admission. Errors release the reservation.
 
 Explicit roots cover live/parked bank prefixes, host-visible managed roots,
 statics, tasks, protected temporary Native values and scoped reentry. Source and

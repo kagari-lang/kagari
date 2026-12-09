@@ -941,6 +941,8 @@ Three focused closure tests and one synchronous Native reentry test
 passed. The borrowed-callable lease-through-sweep test passed under
 strict-provenance Miri. The fixture-compiling Miri variant initially
 stopped at the isolated `getcwd`; native tests covered those fixtures.
+Supplemental fixture and stripped-artifact Miri runs were ended before
+reporting a result. The focused borrowed-lease Miri test completed.
 Structure, fmt, workspace Clippy and diff checks passed.
 
 ### G13a / IE02 checked struct fields: pre-edit evidence
@@ -1145,6 +1147,119 @@ byte-for-byte identical to G13c. The main dispatch arms are
 reordered, with the same 11,904-byte text size and 736-byte frame.
 Samples still show `reject_host_storage` on writes and the fast
 wrapper on reads. All 29 micro instruction vectors match G13c.
+
+### Final macOS match against Lua 5.4.9
+
+The final execution image was built from clean revision
+`f7c6e74623bc9ce86becc76001c47e417672909b`, with SHA-256
+`a33bba68ce6fca816e654bbb6ce284d2396c0377024d3f017c0cc9698462b0f5`.
+The machine, toolchain, release profile and checksum requirements are
+the same as for the freeze. A fresh seven-process run of each suite
+used `--interpreter-only --runs 7`, adding `--source-forms` for the
+forms and `--micro-ops --micro-counts` for the micros. All 45 workload
+checksums passed in every process. Times are medians of process medians.
+Each ratio and range are calculated from within-process Kagari/Lua
+ratios. The frozen column is from the original three unpaired suites,
+on the same Mac and Lua build.
+
+The final standalone forms campaign observed both timing modes on
+Native-heavy workloads. For example its process range is 8.188–10.443×
+on `forms_byte_state` and 1.063–1.919× on `forms_native`. The final
+image's seven alternating pairs for G13d remained within all 45 guards.
+The frozen and final standalone columns summarize different process
+sets. The alternating candidate/frozen pairs are the admission data.
+
+#### Original
+
+| Workload | Kagari µs | Lua µs | Kagari/Lua [process range] | Frozen Kagari/Lua |
+| --- | ---: | ---: | ---: | ---: |
+| `fibonacci` | 1022.959 | 353.167 | 2.900× [2.875, 2.923] | 3.012× |
+| `entry` | 0.083 | 0.031 | 2.654× [2.617, 2.751] | 2.672× |
+| `calls` | 414.000 | 226.125 | 1.833× [1.824, 1.836] | 1.860× |
+| `branches` | 1294.416 | 816.958 | 1.576× [1.568, 1.606] | 1.590× |
+| `arithmetic` | 532.292 | 387.500 | 1.376× [1.344, 1.389] | 1.369× |
+
+#### Source forms
+
+| Workload | Kagari µs | Lua µs | Kagari/Lua [process range] | Frozen Kagari/Lua |
+| --- | ---: | ---: | ---: | ---: |
+| `forms_byte_state` | 1153.292 | 111.208 | 10.358× [8.188, 10.443] | 8.482× |
+| `forms_string_constants` | 458.000 | 67.667 | 6.753× [4.890, 6.808] | 4.915× |
+| `forms_capture_cell` | 732.500 | 141.167 | 5.160× [3.917, 5.275] | 4.345× |
+| `forms_string_calls` | 587.750 | 127.167 | 4.659× [3.700, 4.715] | 3.963× |
+| `forms_interface` | 463.291 | 137.167 | 3.391× [2.563, 3.429] | 2.840× |
+| `forms_concrete_generic` | 228.750 | 103.792 | 2.191× [2.170, 2.302] | 2.201× |
+| `forms_field` | 196.041 | 91.583 | 2.141× [2.139, 2.141] | 2.489× |
+| `forms_native` | 273.625 | 143.000 | 1.905× [1.063, 1.919] | 1.170× |
+| `forms_host_callback` | 273.625 | 168.542 | 1.619× [0.898, 1.635] | 0.974× |
+| `forms_helper` | 188.666 | 143.125 | 1.320× [1.305, 1.330] | 1.463× |
+| `forms_direct` | 87.583 | 76.500 | 1.144× [1.144, 1.147] | 1.144× |
+
+#### Micro-ops
+
+| Workload | Kagari µs | Lua µs | Kagari/Lua [process range] | Frozen Kagari/Lua |
+| --- | ---: | ---: | ---: | ---: |
+| `result_chain` | 43985.250 | 2255.709 | 19.484× [19.340, 19.654] | 20.210× |
+| `option_chain` | 15787.292 | 2160.791 | 7.320× [6.997, 7.380] | 7.736× |
+| `closure_captured_cell` | 5753.083 | 1125.875 | 5.106× [5.082, 5.131] | 5.784× |
+| `closure_stateless` | 4349.291 | 885.833 | 4.923× [4.871, 5.057] | 5.981× |
+| `array_ref_rw_host` | 2586.667 | 528.500 | 4.893× [4.891, 4.916] | 5.153× |
+| `closure_captured_read` | 4557.625 | 979.625 | 4.660× [4.631, 4.689] | 5.498× |
+| `array_ref_rw` | 2379.500 | 527.959 | 4.502× [4.486, 4.536] | 4.710× |
+| `interface_poly` | 4900.583 | 1389.709 | 3.557× [3.224, 3.577] | 3.729× |
+| `enum_match` | 5563.500 | 1678.917 | 3.311× [3.278, 3.383] | 3.484× |
+| `array_i32_rw` | 1962.125 | 604.583 | 3.241× [3.230, 3.324] | 3.749× |
+| `struct_field_rw` | 2876.000 | 915.292 | 3.142× [2.688, 3.158] | 4.008× |
+| `call_multi_arg_scalar` | 2851.875 | 908.917 | 3.140× [2.971, 3.153] | 3.204× |
+| `switch_dispatch` | 3520.167 | 1174.208 | 2.998× [2.994, 3.003] | 3.010× |
+| `struct_field_flat_rw` | 2369.833 | 855.500 | 2.771× [2.676, 3.167] | 3.854× |
+| `alloc_struct_reuse_control` | 2952.334 | 1137.500 | 2.596× [2.586, 2.628] | 2.986× |
+| `string_concat` | 8640.667 | 3429.250 | 2.523× [2.509, 2.551] | 4.611× |
+| `call_multi_arg_ref` | 2688.791 | 1077.041 | 2.496× [2.458, 2.516] | 2.697× |
+| `string_eq_equal_distinct` | 1329.250 | 622.750 | 2.137× [2.127, 2.326] | 2.131× |
+| `call_one_arg_scalar` | 1591.916 | 749.959 | 2.123× [1.993, 2.149] | 2.220× |
+| `float_f64_loop` | 853.667 | 405.625 | 2.106× [2.079, 2.110] | 2.106× |
+| `call_one_arg_ref` | 2013.459 | 986.875 | 2.039× [2.033, 2.111] | 2.202× |
+| `nested_loop` | 650.917 | 323.333 | 2.011× [1.998, 2.022] | 2.014× |
+| `string_eq_equal_length` | 1134.541 | 569.875 | 1.993× [1.977, 2.088] | 1.973× |
+| `string_eq_same_ref` | 1128.166 | 580.000 | 1.944× [1.939, 1.962] | 2.289× |
+| `tail_recursion` | 26.458 | 14.166 | 1.854× [1.841, 1.894] | 3.070× |
+| `string_eq_different_length` | 845.500 | 520.166 | 1.624× [1.617, 1.627] | 2.093× |
+| `enum_construct_match` | 6928.375 | 6834.792 | 1.014× [1.006, 1.041] | 1.076× |
+| `alloc_short_lived_enum` | 5247.958 | 5879.166 | 0.891× [0.870, 0.895] | 0.918× |
+| `alloc_short_lived_struct` | 4031.917 | 5070.417 | 0.794× [0.792, 0.800] | 0.868× |
+
+#### Remaining execution costs above 1.5×
+
+There are 39 rows above 1.5×. The table assigns each to the observed
+cost or to a specific retained execution path. The final image also
+ran separate seven-second main-thread samples with `sample` at a 1 ms
+interval during a warmed profiling window. These samples identify
+executed paths. They are separate from the paired execution estimator.
+
+| Rows | Retained work and evidence |
+| --- | --- |
+| `result_chain` | 2,900,173 events for 50,003 iterations, with 75,003 `MakeResultErr`, 25,001 `MakeErrResidual` and 25,001 `ForwardErrOrigin`. Reporting allocation captures owned frame/source information and publishes it in a weak-key trace map. Trace capture has 1,557/5,137 inclusive main-thread samples, with allocator, byte copying and trace-map work also prominent. Boxed results and the diagnostic contract both contribute. |
+| `option_chain` | 2,450,155 events, including 175,010 `MakeEnum`, 225,012 variant tests and 175,011 ordinary calls. The boxed producer, intermediate propagation and consumer checks incur allocations, tag reads, payload movement and frame polls. `allocate_tail` accounts for 640/5,206 inclusive samples. |
+| `forms_byte_state` | Eight checked numeric conversions, six generic binary operations and two sealed Native reads per 31-event iteration. The failed G5/G6 candidates isolated scalar kernels and conversion costs. The retained eight casts, Native admission and polls, and split watch-scope latch all remain. |
+| `forms_string_constants`, `forms_string_calls`, `forms_native`, `forms_host_callback` | String constants perform 5,000 sealed length calls and u64-to-i32 conversions in 80,010 events. String calls add a reference-argument script round trip. The other two forms carry numeric arguments through Native or Host-callback admission. `call_native` accounts for 1,333/5,134 inclusive samples on string constants, including 848 in linked Native. Registry/execute glue and typed bank restoration remain. The mode ranges above qualify the timing on these forms. |
+| `closure_stateless`, `closure_captured_read`, `closure_captured_cell`, `forms_capture_cell` | All repeatedly enter the same admitted callable. The fast switch still performs lookup, exact signature/lineage and capture-count checks, binding and entry poll. The captured-read fast path spends 26.14% inclusive in the common validator. The mutable cases additionally read/write a managed cell through its checked reference edge. |
+| `interface_poly`, `forms_interface` | Current-image target selection, receiver extraction and null checking, erased receiver binding and ordinary frame reserve/entry remain. Same-view lookup samples were below 2%. Ordinary reserve and entry were 20.36% and 25.72% inclusive. The faster interface trial failed the assembly gate. |
+| `array_ref_rw`, `array_ref_rw_host`, `array_i32_rw` | About ten Compact events per iteration. Masked addressing, checked bank and element bounds, carry/induction moves and a polling back edge remain after direct access admission. Host reference storage additionally validates retention on each write. Those checks used 8.92% inclusive in the Host trace versus 1.78% without the installed registry. |
+| `struct_field_rw`, `struct_field_flat_rw`, `forms_field`, `alloc_struct_reuse_control` | Mutable fields retain checked receiver and payload access and ordered writes. The nested micro reads a reference receiver first. The scalar source form retains the arithmetic and fused tail. The reuse control allocates at setup and keeps a field write, a field read and one direct call per iteration. The remaining work is transport/checks and call or loop dispatch. |
+| `enum_match` | 75,004 checked variant tests, 50,003 payload extractions, one ordinary call per iteration and several match branches, payload moves and polling transfers. The two boxed inputs are allocated in setup. Only the tag dispatch was bypassed. |
+| `fibonacci`, `calls`, `call_one_arg_scalar`, `call_multi_arg_scalar`, `call_one_arg_ref`, `call_multi_arg_ref`, `forms_concrete_generic` | Ordinary calls retain staged argument windows, frame capacity checks, call/entry polls and return restoration. Fibonacci uses 21,891 ordinary calls in 218,912 events. Five-reference calls still move 250,015 outgoing refs and read one struct field per invocation. The concrete generic resolves to an ordinary scalar direct call for the already specialized body. |
+| `tail_recursion` | The in-loop restart has eliminated repeated certificates/body lookup. Its checked decrement/add, parallel snapshot copy, entry/call polls and budget transfer still execute. Actual restart reuses the frame. The 11,016-event observer also counts the ordinary returns used during observation. |
+| `switch_dispatch`, `branches`, `nested_loop`, `float_f64_loop` | Shared record dispatch, checked numerics and branch/poll shape dominate. Switch retains 43,752 lookups and 150,009 polling transfers. Branch remainder immediates are already selected. Both nested tails already use `ForLoopI32`. The float loop has two bank constant loads, two linked f64 operations and a fused tail per iteration, and its final sample is concentrated in `drive_from`. |
+| `string_eq_same_ref`, `string_eq_different_length`, `string_eq_equal_length`, `string_eq_equal_distinct`, `string_concat` | Same-reference and unequal-length inputs resolve after validating their carriers. Equal-length distinct inputs still compare actual bytes with the cancellation checkpoint. The outer loop/argument moves and effect dispatch remain on all four rows. The join retains three display aliases, the traced parts array, a page-backed result, one payload copy, chunk polls and a Native length call. |
+| `entry` | The 0.083 µs measured invocation includes the typed entry boundary, scratch/frame initialization, return and extraction. The report excludes artifact and engine setup. |
+
+The matched table and attribution close the Mac G1–G13 queue. Final
+local acceptance passed the repository structure checker, workspace
+format check, workspace all-target Clippy with warnings denied, and
+diff check. The per-step records above carry the scoped regression and
+Miri results. Workspace tests and the full feature/backend/platform
+matrices remain CI work.
 
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 

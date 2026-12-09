@@ -871,6 +871,12 @@ Do not bundle unrelated mechanisms into one edit or one benchmark pair.
 
 ### 4.3 Sequential `/goal` queue (`G1`–`G13`)
 
+The Mac campaign completed this sequence. See the
+[final 45-row match and remaining costs](performance-baseline.md#final-macos-match-against-lua-549)
+and the [IP13 plan ledger](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
+for step dispositions. The table below preserves the original trial order
+and historical target ratios.
+
 Steps are ordered to harvest **zero-`drive_from`-perturbation compiler and
 cold-table wins first** (Wave 1), then **string allocation and dynamic/tail call
 protocol wins** (Wave 2), and finally **strictly isolated, guard-gated

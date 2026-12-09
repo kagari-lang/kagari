@@ -1163,32 +1163,12 @@ are verified independently of the timing gate.
   regress by 8.0%–10.9% despite the faster field cases. No representation or
   constructor change remains. Isolate the Native success-path result join
   before retrying this design; do not infer register return from type size.
-- **Not implemented / next sequential `/goal` queue:** the remaining authorized
-  interpreter work is ordered into **Wave 1–3 (`G1`–`G13`)** in
-  [interpreter-remediation-checklist.md](interpreter-remediation-checklist.md#43-sequential-goal-queue-g1g13):
-  - *Wave 1 (`G1`–`G8`, zero `drive_from` register-pressure risk):* `IE19`
-    dense `Switch` jump table, `IE20a`/`IE20b` (`string_equal` short-circuits
-    and `display_string` alias reuse), `IE08` Slices 2–3 (defining-producer
-    destination coalescing and cross-block zero-store read coalescing), `IE10`
-    Slice 2 (link-selected narrow/bitwise/comparison/remaining `f64` kernels
-    with existing guards), `IE11` (canonical-carrier producer proof inventory +
-    bit-preserving widening fold), `IE09` Slice 2 (wire-width immediate
-    selection beyond sole-use `i32` moves), and scope-preserving `IE14`.
-  - *Wave 2 (`G9`–`G12`, string allocation and dynamic/tail calls):* `IE20c`
-    small page-allocated `String`s (`<= 504 B`, Miri-gated), `IE03` self-tail
-    record bit + in-loop self-tail reuse, `IE17` flattened interface vtable +
-    `IE03` entry, and `IE21` active-image `CallClosure` via `IE03`.
-  - *Wave 3 (`G13`, guard-gated `drive_from` accesses):* one small checked
-    `IE02` family at a time (struct fields, scalar arrays, enum tags, ref array
-    reads—never bypassing Host checks on ref writes and never bundling `unsafe`
-    bank access), each independently passing the 0.970 target and all 45 rows
-    at `<= 1.050`.
-  - *Explicit stop boundary (not authorized inside `/goal`):* `D2`–`D5`
-    (`IE06`, `IE05`, `IE15`/`IE16`, `IE13`), `IE07`, dense `PreparedInstruction`
-    PC, 8-byte `NonNull<u8>` tagged `Fault` (blocked until Native `NativeOutput`
-    stack-slot spill is isolated), unboxed `Option`/`Result` and `ErrorTrace`
-    redesign, and startup/Track C items in
-    [compact-performance-review.md](compact-performance-review.md).
+- **Mac G1–G13 campaign complete.** The [final 45-row
+  report](performance-baseline.md#final-macos-match-against-lua-549)
+  records the retained image and all remaining execution costs above
+  1.5×. Each checked access family was measured separately. The
+  [G13 stop boundary](interpreter-remediation-checklist.md#44-explicit-stop-boundary--do-not-execute-inside-this-goal)
+  retains the open contract decisions and the other deferred runtime work.
 
 Local validation for the retained change: source-free numeric None/Release
 checks (including rounded multiply then add, NaN, signed zeros and existing
