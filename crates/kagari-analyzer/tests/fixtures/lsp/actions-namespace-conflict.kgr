@@ -1,0 +1,7 @@
+mod api;
+
+fn Token() -> i32 {
+    1
+}
+
+fn consume(value: Tok) {}

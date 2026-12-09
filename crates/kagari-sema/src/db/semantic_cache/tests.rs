@@ -33,6 +33,10 @@ const LOCALS: &str =
     include_str!("../../../tests/fixtures/analysis/incremental/local_siblings.kgr");
 const GEOMETRY: &str =
     include_str!("../../../tests/fixtures/analysis/incremental/diagnostic_geometry.kgr");
+const EXECUTABLE_RECOVERY: &str =
+    include_str!("../../../tests/fixtures/analysis/incremental/executable_recovery.kgr");
+const BODY_CACHE_EVICTION: &str =
+    include_str!("../../../tests/fixtures/analysis/incremental/body_cache_eviction.kgr");
 
 #[test]
 fn structural_definition_key_matches_canonical_bytes() {
@@ -152,6 +156,152 @@ fn function_id(module: ModuleView<'_>, name: &str) -> DefinitionId {
         .definition(ResolvedName::Function(function.id))
         .unwrap()
         .clone()
+}
+
+#[test]
+fn recovered_executable_body_reuses_signatures_and_matches_a_cold_database() {
+    let mut sources = SourceDatabase::default();
+    let file = insert_import_test_source(&mut sources, "recovery", EXECUTABLE_RECOVERY);
+    let mut db = SemanticDb::default();
+    let cancel = CancellationToken::default();
+    let original = snapshot(&mut db, &sources);
+    assert!(original.diagnostics(file, &cancel).unwrap().is_empty());
+    let original_module = original.module(file).unwrap();
+    let original_key = original_module
+        .project
+        .signature_facts(&cancel)
+        .unwrap()
+        .cache
+        .as_ref()
+        .unwrap()
+        .key;
+
+    let changed = EXECUTABLE_RECOVERY
+        .replace(
+            "val x = items;",
+            "fn helper() {}\n    fn helper() {}\n    val x = items.",
+        )
+        .replace("        1\n", "        self.\n");
+    sources
+        .set("mem://recovery", changed.clone(), SourceLayer::Overlay)
+        .unwrap();
+    let active = snapshot(&mut db, &sources);
+    let hot = active.module(file).unwrap();
+    assert!(!hot.entry.has_header_errors);
+    for receiver in ["items.", "self."] {
+        let expression_end = changed.find(receiver).unwrap() + receiver.len();
+        let closing = expression_end + changed[expression_end..].find('}').unwrap();
+        assert!(hot.declaration_diagnostics().iter().any(|diagnostic| {
+            diagnostic.kind == DiagnosticKind::ExpectedFieldName
+                && diagnostic.span == Some(Span::new(closing, closing + 1))
+        }));
+    }
+    assert!(hot.declaration_diagnostics().iter().any(|diagnostic| {
+        matches!(&diagnostic.kind, DiagnosticKind::DuplicateDeclaration { name } if name == "helper")
+    }));
+    let before = db.semantic_cache.hits();
+    let hot_analysis = hot.analyze(&cancel).unwrap();
+    let after = db.semantic_cache.hits();
+    assert_eq!(after.signatures - before.signatures, 2);
+    assert_eq!(after.type_surfaces - before.type_surfaces, 1);
+    let active_key = hot
+        .project
+        .signature_facts(&cancel)
+        .unwrap()
+        .cache
+        .as_ref()
+        .unwrap()
+        .key;
+    assert_eq!(active_key, original_key);
+
+    let cold_project = snapshot(&mut SemanticDb::default(), &sources);
+    let cold = cold_project.module(file).unwrap();
+    let cold_analysis = cold.analyze(&cancel).unwrap();
+    assert_eq!(hot_analysis.diagnostics(), cold_analysis.diagnostics());
+    assert_eq!(
+        active.diagnostics(file, &cancel).unwrap(),
+        cold_project.diagnostics(file, &cancel).unwrap()
+    );
+    assert!(active.check_program(file, &cancel).is_err());
+    let signatures = |module: ModuleView<'_>| {
+        module
+            .signatures(&cancel)
+            .unwrap()
+            .functions()
+            .iter()
+            .map(|function| {
+                let params = function
+                    .params
+                    .iter()
+                    .map(|param| (param.name.clone(), param.ty.clone()))
+                    .collect::<Vec<_>>();
+                (function.name.clone(), params, function.return_type.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(signatures(hot), signatures(cold));
+    let expression_types = |module: ModuleView<'_>| {
+        let analysis = module.analyze(&cancel).unwrap().facts();
+        let lowered = &analysis.lowered.module;
+        lowered
+            .nodes
+            .expressions()
+            .map(|(expr, _)| {
+                (
+                    lowered.expr_span(expr),
+                    analysis.typed.type_table().expr_type(expr),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let hot_types = expression_types(hot);
+    assert!(
+        hot_types
+            .iter()
+            .any(|(_, ty)| *ty == Some(Ty::builtin(BuiltinType::I32)))
+    );
+    assert_eq!(hot_types, expression_types(cold));
+}
+
+#[test]
+fn header_initializers_and_escaping_delimiters_disable_workspace_reuse() {
+    let mut sources = SourceDatabase::default();
+    let file = insert_import_test_source(&mut sources, "recovery", EXECUTABLE_RECOVERY);
+    let mut db = SemanticDb::default();
+    let cancel = CancellationToken::default();
+    assert!(
+        snapshot(&mut db, &sources)
+            .diagnostics(file, &cancel)
+            .unwrap()
+            .is_empty()
+    );
+    let before = db.semantic_cache.hits();
+    for (valid, broken) in [
+        ("items: Item", "items:"),
+        ("as Item;", "as ;"),
+        ("BASE: i32 = 1", "BASE: i32 = 1 +"),
+        ("TOTAL: i32 = 2", "TOTAL: i32 = { 2 + }"),
+        ("val x = items;", "{ val x = items.;"),
+    ] {
+        let changed = EXECUTABLE_RECOVERY.replace(valid, broken);
+        sources
+            .set("mem://recovery", changed, SourceLayer::Overlay)
+            .unwrap();
+        let active = snapshot(&mut db, &sources);
+        let module = active.module(file).unwrap();
+        assert!(!module.declaration_diagnostics().is_empty(), "{broken}");
+        assert!(module.entry.has_header_errors, "{broken}");
+        assert!(
+            module
+                .project
+                .signature_facts(&cancel)
+                .unwrap()
+                .cache
+                .is_none(),
+            "{broken}"
+        );
+        assert_eq!(db.semantic_cache.hits(), before);
+    }
 }
 
 #[test]
@@ -604,46 +754,51 @@ fn package_rebinding_changes_semantic_keys_without_moving_source_sites() {
 #[test]
 fn bounded_body_eviction_cannot_invalidate_a_retained_view() {
     let mut sources = SourceDatabase::default();
-    let mut text = "fn first() -> i32 { 43 }\n".to_owned();
-    for index in 0..BODY_CAPACITY {
-        text.push_str(&format!("fn filler{index}() {{}}\n"));
-    }
-    let file = insert_import_test_source(&mut sources, "bounded", &text);
+    let body_capacity = 2;
+    let file = insert_import_test_source(&mut sources, "bounded", BODY_CACHE_EVICTION);
     let mut db = SemanticDb::default();
+    db.set_semantic_cache_limits(SemanticCacheLimits {
+        bodies: body_capacity,
+        ..Default::default()
+    });
     let cancel = CancellationToken::default();
     let old = snapshot(&mut db, &sources);
     let module = old.module(file).unwrap();
-    let id = function_id(module, "first");
-    let body = module.body(&id, &cancel).unwrap().unwrap();
+    let first = function_id(module, "first");
+    let second = function_id(module, "second");
+    let third = function_id(module, "third");
+    let body = module.body(&first, &cancel).unwrap().unwrap();
     let BodyOwner::Function(function) = body.body_owner() else {
         panic!("function")
     };
     let root = body.lowered().module.function_body(function).unwrap();
     let expr = body.lowered().module.nodes.block(root).tail_expr().unwrap();
     assert_eq!(expr.owner(), HirOwner::Body(body.body_owner()));
-    old.check_program(file, &cancel).unwrap();
+    module.body(&second, &cancel).unwrap().unwrap();
+
+    let active = snapshot(&mut db, &sources);
+    let next = active.module(file).unwrap();
+    next.body(&first, &cancel).unwrap().unwrap();
+    next.body(&third, &cancel).unwrap().unwrap();
     assert_eq!(
-        db.semantic_cache.0.lock().unwrap().bodies.entries.len(),
-        BODY_CAPACITY
+        db.semantic_cache.entries.lock().unwrap().bodies.len(),
+        body_capacity
     );
-    let next = snapshot(&mut db, &sources);
     let before = db.semantic_cache.hits();
-    let next = next
-        .module(file)
-        .unwrap()
-        .body(&id, &cancel)
-        .unwrap()
-        .unwrap();
+    next.body(&first, &cancel).unwrap().unwrap();
     assert_eq!(
         db.semantic_cache.hits().bodies,
-        before.bodies,
-        "the first body was evicted"
+        before.bodies + 1,
+        "touching the first body preserved its cache entry"
     );
+    next.body(&second, &cancel).unwrap().unwrap();
+    assert_eq!(db.semantic_cache.hits().bodies, before.bodies + 1);
+    active.check_program(file, &cancel).unwrap();
     drop(db);
     assert!(body.is_valid());
     assert_eq!(
         body.expr_type(expr),
         Some(&ScalarValue::integer(43, IntegerType::I32).unwrap().ty())
     );
-    assert_eq!(next.source().text(), text);
+    assert_eq!(next.source().text(), BODY_CACHE_EVICTION);
 }

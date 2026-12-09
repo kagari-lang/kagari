@@ -1,0 +1,8 @@
+fn range_test() {
+    val outside=0;
+    if true {
+        val first=1; // note
+        val second=2; // retained
+    }
+    use_it( first );
+}

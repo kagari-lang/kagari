@@ -1,8 +1,11 @@
 //! Source lowering, import solving and declaration identities.
-use super::source_preparation::{self, ParsedModule, PreparedSource, SourcePreparer};
-use crate::AnalyzedModule;
+use super::{
+    semantic_cache::Fingerprint,
+    source_cache::CachedLowering,
+    source_preparation::{self, ParsedModule, PreparedSource, SourcePreparer},
+};
 use crate::{
-    AnalysisResult, DiagnosticBuffer,
+    AnalysisResult, AnalyzedModule, DiagnosticBuffer,
     analysis::error::AnalysisError,
     db::SemanticDb,
     declarations::Declarations,
@@ -65,6 +68,8 @@ pub(crate) struct DeclaredModule {
 pub(super) struct ModuleEntry {
     pub(super) parsed: ParsedModule,
     pub(super) header: DeclaredModule,
+    pub(super) items_digest: Fingerprint,
+    pub(super) has_header_errors: bool,
     pub(super) diagnostics: DiagnosticBuffer,
     pub(super) checked: OnceLock<AnalysisResult<AnalyzedModule>>,
 }
@@ -99,7 +104,9 @@ impl SemanticDb {
         let limits = self.import_solver_limits;
         #[cfg(not(test))]
         let limits = None;
-        let modules = lowered_files.values().map(|file| file.lowered.as_ref());
+        let modules = lowered_files
+            .values()
+            .map(|file| file.lowering.lowered.as_ref());
         let graph = ModuleGraph::build_with_limits(modules, source.packages(), cancel, limits)?;
         finish_declarations(lowered_files, graph, cancel)
     }
@@ -111,8 +118,12 @@ fn finish_declarations(
     cancel: &CancellationToken,
 ) -> Result<(ModuleGraph, BTreeMap<FileId, ModuleEntry>), AnalysisError> {
     let mut files = BTreeMap::new();
-    for (id, PreparedSource { parsed, lowered }) in lowered_files {
+    for (id, PreparedSource { parsed, lowering }) in lowered_files {
         cancel.check()?;
+        let CachedLowering {
+            lowered,
+            items_digest,
+        } = lowering;
         let unit = graph
             .catalog
             .unit_for_lowering(&lowered)
@@ -122,11 +133,14 @@ fn finish_declarations(
             .expect("declared module is in graph")
             .clone();
         let declared = declare_analysis(lowered, imports, graph.catalog.clone(), cancel)?;
+        let has_header_errors = parsed.has_header_errors(&declared.names.diagnostics, cancel)?;
         let mut diagnostics = declared.names.diagnostics.clone();
         diagnostics.extend(parsed.diagnostics().cloned());
         let file = ModuleEntry {
             parsed,
             header: declared,
+            items_digest,
+            has_header_errors,
             diagnostics,
             checked: OnceLock::new(),
         };

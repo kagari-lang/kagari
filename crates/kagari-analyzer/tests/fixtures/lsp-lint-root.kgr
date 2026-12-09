@@ -1,0 +1,2 @@
+#[tool::allow("unused_parameter")]
+mod child;

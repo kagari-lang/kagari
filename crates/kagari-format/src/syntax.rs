@@ -100,6 +100,16 @@ pub(crate) fn document(
     Ok(node(root, comments, cancel)?.map_or(Doc::Concat(Vec::new()), |piece| piece.doc))
 }
 
+pub(crate) fn fragment<'a>(
+    owner: NodeRef<'a>,
+    elements: &[ElementRef<'a>],
+    comments: &Comments,
+    cancel: &CancellationToken,
+) -> Result<Doc, Cancelled> {
+    let pieces = pieces(owner, elements, comments, cancel)?;
+    Ok(sequence(&pieces, Context::of(owner), comments))
+}
+
 fn node<'a>(
     root: NodeRef<'a>,
     comments: &Comments,
@@ -116,9 +126,34 @@ fn node<'a>(
             kind: PieceKind::Node(context),
         }));
     }
-    let mut pieces: Vec<Piece<'_>> = Vec::new();
+    let pieces = pieces(root, &root.elements(), comments, cancel)?;
+    let Some(first) = pieces.first().map(|piece| piece.first) else {
+        return Ok(None);
+    };
+    let last = pieces.last().expect("nonempty pieces").last;
+    let doc = sequence(&pieces, context, comments);
+    let kind = if matches!(root, NodeRef::Attribute(_)) {
+        PieceKind::Attribute
+    } else {
+        PieceKind::Node(context)
+    };
+    Ok(Some(Piece {
+        first,
+        last,
+        kind,
+        doc,
+    }))
+}
+
+fn pieces<'a>(
+    root: NodeRef<'a>,
+    elements: &[ElementRef<'a>],
+    comments: &Comments,
+    cancel: &CancellationToken,
+) -> Result<Vec<Piece<'a>>, Cancelled> {
+    let mut pieces = Vec::new();
     let mut previous_declaration = None;
-    for element in root.elements() {
+    for &element in elements {
         cancel.check()?;
         match element {
             ElementRef::Node(child) => {
@@ -156,23 +191,7 @@ fn node<'a>(
             ElementRef::Missing { .. } => unreachable!("formatter rejects malformed source"),
         }
     }
-    if pieces.is_empty() {
-        return Ok(None);
-    }
-    let first = pieces.first().expect("nonempty pieces").first;
-    let last = pieces.last().expect("nonempty pieces").last;
-    let doc = sequence(&pieces, context, comments);
-    let kind = if matches!(root, NodeRef::Attribute(_)) {
-        PieceKind::Attribute
-    } else {
-        PieceKind::Node(context)
-    };
-    Ok(Some(Piece {
-        first,
-        last,
-        kind,
-        doc,
-    }))
+    Ok(pieces)
 }
 
 fn mark_declaration_boundary(
@@ -213,7 +232,7 @@ fn mark_declaration_boundary(
     }
 }
 
-fn declaration_child(owner: NodeRef<'_>, child: NodeRef<'_>) -> bool {
+pub(crate) fn declaration_child(owner: NodeRef<'_>, child: NodeRef<'_>) -> bool {
     match owner {
         NodeRef::ModuleBody(_) | NodeRef::FieldList(_) | NodeRef::VariantList(_) => true,
         NodeRef::TraitDef(_) | NodeRef::ImplBlock(_) => matches!(

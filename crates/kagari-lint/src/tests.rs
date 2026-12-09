@@ -146,7 +146,7 @@ fn invalid_child_facts_do_not_authorize_semantic_rules() {
 
 #[test]
 fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed() {
-    let (_, _, snapshot, root) = analyze(
+    let (_, sources, snapshot, root) = analyze(
         &[
             (
                 "root",
@@ -159,11 +159,21 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
         ],
         100,
     );
+    let child = sources.file_id("child.kgr").unwrap();
+    let scoped = lint_files(&snapshot, [child], &Policy::default(), &Default::default()).unwrap();
     // Ordinary language checking treats tool metadata as opaque.
     snapshot.check_program(root, &Default::default()).unwrap();
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     assert_eq!(codes(&records, "unused_parameter"), 2, "{records:?}");
     assert_eq!(codes(&records, "KG_LINT_POLICY"), 1, "{records:?}");
+    assert_eq!(
+        scoped,
+        records
+            .iter()
+            .filter(|item| item.span.is_some_and(|span| span.file == child))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     let mut policy = Policy {
         deny_warnings: true,
         ..Default::default()

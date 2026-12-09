@@ -1,4 +1,5 @@
 use super::{
+    SignatureReuse,
     declarations::ModuleEntry,
     full::{AnalysisPolicy, analyze_parsed},
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
@@ -8,26 +9,27 @@ use super::{
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
     AnalysisResult, AnalyzedModule,
+    aggregates::AggregateCatalog,
     analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
     declarations::{Declaration, DeclarationId, Declarations},
     typeck::ModuleSignatures,
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
+    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_hir::{
     collections::HashSet,
     hir::{
         ids::{BodyOwner, FunctionId, StaticId},
-        item::ModuleItems,
+        item::{Item, ModuleItems},
     },
     imports::{ModuleGraph, scope::DeclarationNames},
     lower::LoweredModule,
 };
 use kagari_source::{
     diagnostic::Diagnostic,
-    identity::{FileId, Revision},
+    identity::{FileId, FileSpan, Revision},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
@@ -181,6 +183,15 @@ impl ProjectView {
         &self.0.graph
     }
 
+    /// Checked aggregate and implementation contracts for this exact project.
+    /// This prepares signatures without evaluating constants or checking bodies.
+    pub fn aggregates(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&AggregateCatalog, AnalysisError> {
+        Ok(&self.0.signature_facts(cancel)?.aggregates)
+    }
+
     /// Selects an exact logical module by its physical or synthetic file ID.
     pub fn module(&self, file: FileId) -> Option<ModuleView<'_>> {
         self.0.modules.get(&file).map(|entry| ModuleView {
@@ -261,6 +272,11 @@ impl ProjectView {
             BTreeMap::new(),
             cancel,
         )?))
+    }
+
+    /// Reports reuse from the published signature stage, without starting it.
+    pub fn signature_reuse(&self) -> Option<SignatureReuse> {
+        self.0.signatures.get().map(|facts| facts.reuse)
     }
 
     pub(crate) fn signature_facts(
@@ -391,6 +407,21 @@ impl<'a> ModuleView<'a> {
         cancel: &CancellationToken,
     ) -> Result<&'a Declarations, AnalysisError> {
         Ok(self.signed(cancel)?.declarations())
+    }
+
+    /// Finds the authored block for a checked implementation identity. An impl
+    /// has no named declaration token, so the returned span covers the block.
+    pub fn implementation_location(&self, id: &DefinitionId) -> Option<FileSpan> {
+        let lowered = self.lowered();
+        let item = lowered
+            .module
+            .headers
+            .impls
+            .iter()
+            .find(|item| self.declarations().impl_identity(item.id) == Some(id))?;
+        lowered
+            .source
+            .span(lowered.module.item_site(Item::Impl(item.id)).full)
     }
 
     /// Parse, declaration and signature diagnostics, without body checks.

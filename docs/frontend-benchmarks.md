@@ -1,6 +1,6 @@
 # Frontend benchmarks
 
-This guide owns the current AST and HIR benchmark procedure. Recorded observations
+This guide owns the current AST, HIR and language-server benchmark procedures. Recorded observations
 belong in [Performance Measurements](performance-baseline.md); they apply only to
 their recorded images, inputs and environment. The runners validate evidence and
 report measurements, not performance acceptance budgets. Historical Rowan migration
@@ -18,6 +18,30 @@ small correctness checks used for routine local validation (see [testing](testin
 `kagari-sema`). All three are explicit Cargo `[[bench]]` targets with
 `harness = false` and `test = false`; their drivers accept Cargo's injected
 `--bench` argument.
+
+## LSP: synthetic multi-package workspace over stdio
+
+The [LSP scale runner](../crates/kagari-analyzer/benches/lsp_scale/) drives the
+release `kagari-analyzer` process through its standard LSP transport. Use the
+500-file and 1,500-file workloads to measure 100,000 and 300,000 authored lines
+across twelve packages. Build the executable separately from measurement.
+
+```sh
+cargo build --locked --release -p kagari-analyzer --bin kagari-analyzer
+uv run python crates/kagari-analyzer/benches/lsp_scale/run.py --files 500 --output target/lsp-scale/100k
+uv run python crates/kagari-analyzer/benches/lsp_scale/run.py --files 1500 --output target/lsp-scale/300k
+uv run python crates/kagari-analyzer/benches/lsp_scale/rotation.py --files 500 --output target/lsp-scale/rotation
+```
+
+The runner divides client-observed latency from server timings. Source cache
+counts measure parses owned by Sema, and workspace discovery has its own phase.
+Versioned diagnostic notifications establish the end-to-end edit latency, while
+the worker trace measures compute. The trace timestamps also identify hover
+samples that overlap actual workspace-check work. Cold sessions start with a new
+language server process. Record OS file-cache conditions separately. The rotation
+control visits all twelve package contexts twice. For each visit, it checks
+the exact definition and the cache results for two consecutive edits, so the
+shared workspace size and the selected context's reuse can be assessed separately.
 
 ## AST: neutral same-lock comparisons
 

@@ -1,0 +1,7 @@
+pub fn answer() -> i32 {
+    7
+}
+
+pub fn alternate() -> i32 {
+    9
+}

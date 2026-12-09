@@ -201,6 +201,23 @@ impl HirNodes {
         })
     }
 
+    /// Visits expression addresses and source spans for only the selected body.
+    /// The returned IDs carry this exact lowering and owner, suitable for
+    /// querying the matching analyzed body without decoding unrelated nodes.
+    pub fn body_expression_sites(&self, owner: BodyOwner) -> impl Iterator<Item = (ExprId, Span)> {
+        self.entry(owner).into_iter().flat_map(move |entry| {
+            entry
+                .sources
+                .rows(BodySourceKind::Expr)
+                .iter()
+                .copied()
+                .enumerate()
+                .map(move |(slot, span)| {
+                    (ExprId::new(self.arena, HirOwner::Body(owner), slot), span)
+                })
+        })
+    }
+
     /// Looks up a relative source slot in the selected body and category.
     pub fn body_source_span(
         &self,

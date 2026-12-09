@@ -1,0 +1,4 @@
+pub struct Items {
+    /// A member provided by this dependency.
+    pub val length: i32,
+}

@@ -1,0 +1,7 @@
+pub fn sentinel() -> i32 {
+    5
+}
+
+pub fn answer() -> i32 {
+    23
+}

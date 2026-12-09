@@ -1,0 +1,13 @@
+pub struct Token {}
+
+pub fn helper() -> i32 {
+    7
+}
+
+fn hidden() -> i32 {
+    0
+}
+
+pub fn alpha() {}
+
+pub fn zebra() {}

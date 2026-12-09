@@ -479,24 +479,27 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the six-rule release.
 
-The stdio analyzer and syntax adapters are implemented; current ownership belongs
-in [architecture](architecture.md#language-server-foundation), and the
-[editor guide](../editors/README.md) owns installation and selected local validation.
+The [LSP plan](lsp-implementation-plan.md) records implementation and acceptance
+for the language server and both editor clients. Current ownership belongs in
+[architecture](architecture.md#language-server-foundation). The
+[editor guide](../editors/README.md) owns launch and installation, including
+the packaged VSIX and staged Zed extension. Marketplace publication is out of scope.
+Both installed hosts resolved exact definitions locally on macOS arm64. The
+VS Code host and Zed checklist now expect single-quote pairing for character
+literals. Theme token-inspector and editing coverage still have their own scope.
 The complete editor-tooling CI job, full syntax-example inventory, clean Linux
-installation and broader editor/platform matrix remain pending CI. Windows local
-acceptance does not establish those results. The protocol-neutral analyzer query library is
-implemented; exposing semantic IDE features over LSP, editor server-launch integration and
-marketplace publication remain deferred.
+installation and broader editor/platform matrix remain pending CI.
 
-Before the next actual-editor acceptance, reconcile the pre-existing single-quote
-oracle drift: `editors/tests/vscode-host/index.cjs` expects no apostrophe autoclose,
-while `editors/vscode/language-configuration.json` enables character-quote pairing.
-The VS Code host README and Zed manual checklist also retain the old no-single-quote
-wording despite current pairing configuration. Resolve those oracles/checklists
-against the current character-literal contract, then run the real host checks;
-this source-level mismatch is not a reproduced current-host failure. It was not
-silently fixed or counted as passing by the test-organization migration. Zed's
-actual-host probe exit 2 remains incomplete even after successful grammar loading.
+The [100k/300k LSP baseline](performance-baseline.md#lsp05-stdio-at-100k-and-300k-loc-on-macos-arm64)
+found latency above the interactive and diagnostics budgets after the editor
+integration. Benchmark follow-up starts with package-tree acquisition and lazy
+type-surface imports. Workspace discovery still captures and parses a complete
+root for an ordinary body edit. Preserve exact overlay, module, package and Host
+export observations when isolating topology changes. Sema still expands import
+visibility for every module in the lazy signature stage after contract replay.
+Any granularity change must preserve source provenance, exact signatures and
+diagnostics, and cooperative cancellation across the interactive and diagnostic
+lanes. Remeasure the stdio cohorts after each ownership change.
 
 Old analyzer repository retirement remains a separately authorized administrative
 action. Its public tree at `4a05bc564dd56c5e32f68c7f0138ddc83840cec2` and public

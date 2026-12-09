@@ -152,6 +152,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Install Rust with the Zed extension target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
       - name: Install Node.js
         uses: actions/setup-node@v7
         with:
@@ -184,7 +189,7 @@ jobs:
       - name: Test grammar corpus and selected syntax boundaries
         run: npm run test:grammar
 
-      - name: Build and validate Zed WASM grammar (download official WASI SDK 34)
+      - name: Build the Zed adapter and WASM grammar (download official WASI SDK 34)
         timeout-minutes: 6
         run: npm run build:zed -- --download-sdk
 

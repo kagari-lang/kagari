@@ -1,6 +1,7 @@
-use crate::{FormatError, Newline, Options, format};
-use kagari_base::cancellation::CancellationToken;
+use crate::{FormatError, Newline, Options, RangeEdit, format, format_range, shape, tokens};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::source::SourceFile;
+use kagari_syntax::{ast::visit::NodeRef, parser::parse};
 use rstest::rstest;
 use std::{
     fs,
@@ -131,6 +132,65 @@ fn layout_fixtures(
             "fixture=tests/fixtures/layout/{fixture}; width={width}; narrow idempotence"
         );
     }
+}
+
+#[rstest]
+#[case::smallest_statement("1;", "val first = 1;")]
+#[case::sibling_sequence("2;", "val first = 1; // note\n        val second = 2;")]
+fn range_preserves_siblings_grammar_and_trailing_comments(
+    #[case] end_token: &str,
+    #[case] replacement: &str,
+) {
+    let text = include_str!("../tests/fixtures/layout/range-siblings.input.kgr");
+    let source = SourceFile::new("range.kgr", text);
+    let first = text.find("val first").unwrap();
+    let end = text.find(end_token).unwrap() + end_token.len();
+    let edit = format_range(
+        &source,
+        Span::new(text.find("1;").unwrap(), end),
+        Options::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        edit,
+        Some(RangeEdit {
+            range: Span::new(first, end),
+            replacement: replacement.into(),
+        })
+    );
+    let RangeEdit { range, replacement } = edit.unwrap();
+    let mut updated = text.to_owned();
+    updated.replace_range(range.start..range.end, &replacement);
+    assert_eq!(&updated[..first], &text[..first]);
+    assert_eq!(&updated[first + replacement.len()..], &text[end..]);
+    assert!(updated.contains("val first = 1; // note\n"));
+
+    let updated = SourceFile::new("range.kgr", &updated);
+    let cancel = CancellationToken::default();
+    let original_parse = parse(&source, Default::default(), &cancel).unwrap();
+    let updated_parse = parse(&updated, Default::default(), &cancel).unwrap();
+    assert!(updated_parse.diagnostics().is_empty());
+    assert_eq!(
+        shape(NodeRef::ModuleBody(original_parse.module().body()), &cancel).unwrap(),
+        shape(NodeRef::ModuleBody(updated_parse.module().body()), &cancel).unwrap()
+    );
+    assert_eq!(
+        tokens(source.text(), &cancel).unwrap(),
+        tokens(updated.text(), &cancel).unwrap()
+    );
+}
+
+#[test]
+fn range_refuses_malformed_source_even_outside_the_selection() {
+    let text = "fn run() {}\nfn broken(";
+    let result = format_range(
+        &SourceFile::new("broken.kgr", text),
+        Span::new(0, text.find('\n').unwrap()),
+        Options::default(),
+        &Default::default(),
+    );
+    assert!(matches!(result, Err(FormatError::Diagnostics(records)) if !records.is_empty()));
 }
 
 #[rstest]

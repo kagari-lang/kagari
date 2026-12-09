@@ -1,0 +1,9 @@
+fn foo() {}
+
+fn bar() {}
+
+fn run() {
+    ("中😀", $0bar());
+    $1foo();
+    missing_after;
+}

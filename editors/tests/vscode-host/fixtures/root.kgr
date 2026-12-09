@@ -1,0 +1,5 @@
+mod values;
+
+fn read() -> i32 {
+    values::answer()
+}

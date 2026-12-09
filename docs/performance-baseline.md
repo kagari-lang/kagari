@@ -539,6 +539,106 @@ run after the throughput gate rejected the change. After withdrawal, the
 three runtime closure tests, the shared-Cell parking test, the structure
 check, workspace formatting and Clippy, and `git diff --check` passed.
 
+## LSP05 stdio at 100k and 300k LOC on macOS arm64
+
+The [stdio scale runner](frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)
+generated separate 500-file and 1,500-file workspaces. Each has twelve packages,
+200 authored lines per file, cross-module imports, a package dependency,
+documented declarations and trait implementations. The documents total
+1,605,916 and 4,817,916 UTF-8 bytes. The edited leaf projects its package and
+its provider. The other packages participate in discovery, the lexical index
+and the save-triggered workspace check.
+
+Apple M1 Max (8 performance and 2 efficiency cores, 32 GiB), macOS 26.6.2
+(25G83), aarch64 rustc 1.100.0 (`0ef1bc386`), workspace release profile, default
+features and Cargo parallelism. The release analyzer SHA-256 was
+`91376ca6e6b7b18642ea5d48e4944c77d1b44d1d590a211dfb33a18e7ccf524b`.
+The Python 3.14 client used real stdio framing, trace to a file, a zero diagnostic
+debounce and one workspace-check worker. Each workspace started in a fresh
+server after the generator had written its files to disk. Compilation and input
+generation are outside the measurements. The filesystem cache was left in its
+normal state. The edit, cross-file and token cohorts each have 20 samples
+per operation after two warmups. Reported p95s use nearest rank. Startup, first
+open and the save-triggered check are single observations. Unrelated builds
+were visible during the cohorts. The results characterize that recorded load.
+
+| Measurement | 100k LOC | 300k LOC |
+| --- | ---: | ---: |
+| Fresh session `initialized` to indexed workspace-symbol reply, ms | 124.208 | 421.863 |
+| Cold workspace discovery, ms | 80.451 | 285.644 |
+| Cold lexical index, ms | 37.039 | 119.975 |
+| Index-ready RSS / lifetime peak, MiB | 47.906 / 229.984 | 120.641 / 510.781 |
+| Incremental `didChange` text ingestion p95, ms | 0.076 | 0.170 |
+| Body edit → completion p95, ms | 297.922 | 867.542 |
+| Body edit → hover p95, ms | 332.906 | 893.116 |
+| Body edit → definition p95, ms | 274.957 | 986.684 |
+| Body edit → signature help p95, ms | 222.767 | 637.241 |
+| Warm references p95, ms | 7.946 | 7.050 |
+| Warm implementation p95, ms | 0.270 | 3.199 |
+| Warm workspace symbol p95, ms | 0.686 | 1.513 |
+| Body edit → semantic token delta p95, ms | 172.232 | 915.983 |
+| First `didOpen` diagnostics compute / open → publication, ms | 230.808 / 468.028 | 1,087.352 / 1,412.373 |
+| Lane 2 diagnostics compute p95, ms | 163.174 | 552.935 |
+| Edit → first current-version parse diagnostic p95, ms | 362.431 | 957.219 |
+| Lane 3 full save → end (12 contexts), ms | 3,924.380 | 11,640.726 |
+| Hover p95 during actual Lane 3 worker execution, ms | 5.778 | 15.240 |
+| Cancellation response p95, ms | 0.754 | 6.598 |
+
+Each of the twenty sampled hovers in both Lane 3 runs replied inside a worker
+interval. Cancellation samples pair a references request and `$/cancelRequest`
+in one client write and require the `RequestCanceled` response. Current-version
+diagnostic samples require a parse diagnostic from the incomplete `items.` edit.
+An empty invalidation publication cannot satisfy that oracle.
+
+All measured completion edits reused 98 and 265 exact Sema parses respectively,
+with one miss and zero evictions per edit. Both sizes restored the type surfaces
+and reused at least one type in 93 and 260 callable contracts per edit. These counts
+include foundation files. Each edit returned the expected completion for `items.`
+despite the body parse error. The 500-file 12-package rotation separately showed
+56–98 unchanged projected misses on every rotated edit before the active-context
+lifetime fix. The same control on the final image showed zero unchanged misses.
+The 1,500-file control likewise had zero unchanged misses. Both final controls
+checked two edits for each package in each of two cycles (48 edits per size).
+
+Text ingestion met 5 ms and the three warmed cross-file operations met 100 ms at
+both sizes. Interactive edit requests exceeded the 30 ms budgets and the 50 ms
+edit target. Lane 2 compute and edit-to-publication exceeded 100 ms. The single
+first-open observations also exceeded 100 ms. The save keeps the document version
+and can leave identical open diagnostics deduplicated. Its recorded result is the
+separate whole-workspace check. No speedup is inferred across the earlier LSP02
+200-file workload and these different workspaces.
+
+For completion, full-root discovery, the sum of twelve projection assemblies,
+and eager Sema preparation had separate p95s of 241.316, 1.060 and 10.730 ms at
+100k LOC, and 404.596, 3.280 and 18.828 ms at 300k LOC. The phase p95s are
+independent distributions. Discovery runs for every edit in a configured root,
+re-reading the package tree and parsing its authored modules to observe `mod`
+edges. The request waits for that discovery before the exact context can be
+published. Sema cache hits describe reuse after this separate traversal. The lazy
+signature stage still binds current import and aggregate data after pure contract
+replay. The diagnostics lane can enter that same signature stage independently
+while Lane 1 needs it. The 30 ms latency gap therefore sits outside text ingestion
+and remains even with exact source-parse reuse.
+
+A separate stack sample of the final release image on the 1,500-file rotation
+control used macOS `sample` for eight seconds at a nominal 1 ms interval. Its two
+discovery workers showed 1,566 and 1,629 samples in the main package-capture
+branch, including module file loading and Kagari parsing. During independent
+definition and diagnostics jobs the stack passed through `ProjectData::signature_facts`,
+then `TypeSurfaceData::bindings` and `NamespaceCatalog::reachable_sources`.
+The diagnostics worker had 2,390 samples in type-surface bindings, and the eight
+interactive workers had 85–886 each. These stacks identify work in the respective
+lanes. They were collected separately from the latency cohorts and do not divide
+the client RTT into time shares.
+
+The next architectural work is to reuse module-topology captures under an exact
+changed-input contract and make rebinding a bounded function of actual import
+visibility changes. That work must keep publication tied to exact overlays,
+manifest and Host export observations, and prevent a cancelled worker from making
+a stale result available. Body edits, module-edge changes and downstream
+provider edits need distinct validity cases. The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+retains these items.
+
 ## SY01 trivia-boundary experiments, Windows 2026-12-06
 
 Neither prototype replaced the eager `Lexical` boundary map. Lazy scanning removed

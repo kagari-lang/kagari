@@ -3,18 +3,22 @@
 
 mod comments;
 mod layout;
+mod range;
 mod syntax;
 #[cfg(test)]
 mod tests;
 
 use crate::comments::Comments;
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_source::{presentation::DiagnosticRecord, source::SourceFile};
 use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},
     kind::SyntaxKind,
     lexer::lex_with_cancellation,
-    parser::{ParseOptions, parse},
+    parser::{Parse, ParseOptions, parse},
     token::TokenKind,
 };
 
@@ -51,6 +55,7 @@ pub enum FormatError {
     Diagnostics(Vec<DiagnosticRecord>),
     Cancelled,
     InvalidOptions,
+    InvalidRange,
     Preservation,
 }
 
@@ -68,6 +73,78 @@ pub fn format(
     options: Options,
     cancel: &CancellationToken,
 ) -> Result<String, FormatError> {
+    let parsed = parse_input(source, options, cancel)?;
+    let module = parsed.module();
+    let root = NodeRef::ModuleBody(module.body());
+    let attached = Comments::collect(root, source.text(), cancel)?;
+    let doc = syntax::document(root, &attached, cancel)?;
+    let output = layout::print(&doc, options, newline(source, options), None, cancel)?;
+    verify_preservation(root, source, &output, cancel)?;
+    Ok(output)
+}
+
+/// Replacement for a byte span in the exact original text passed to [`format_range`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct RangeEdit {
+    pub range: Span,
+    pub replacement: String,
+}
+
+/// Formats the smallest enclosing complete item or contiguous statements in a selection.
+/// The range uses half-open UTF-8 byte offsets. Leading line indentation and bytes
+/// outside the returned edit are preserved. A selection without an applicable unit
+/// or a fragment already formatted yields no edit.
+///
+/// Invalid byte boundaries and invalid formatting options return errors. A malformed
+/// parse returns diagnostics on `source`; a replacement that changes tokens or the
+/// typed grammar is refused. No partial edit is returned on cancellation.
+pub fn format_range(
+    source: &SourceFile,
+    byte_range: Span,
+    options: Options,
+    cancel: &CancellationToken,
+) -> Result<Option<RangeEdit>, FormatError> {
+    let text = source.text();
+    if text.get(byte_range.start..byte_range.end).is_none() {
+        return Err(FormatError::InvalidRange);
+    }
+    let parsed = parse_input(source, options, cancel)?;
+    let module = parsed.module();
+    let root = NodeRef::ModuleBody(module.body());
+    let comments = Comments::collect(root, text, cancel)?;
+    let Some(fragment) = range::find(root, byte_range, &comments, cancel)? else {
+        return Ok(None);
+    };
+    let doc = syntax::fragment(fragment.owner, &fragment.elements, &comments, cancel)?;
+    let range = fragment.span;
+    let prefix = text[..range.start]
+        .rsplit(['\r', '\n'])
+        .next()
+        .unwrap_or("");
+    let replacement = layout::print(
+        &doc,
+        options,
+        newline(source, options),
+        Some(prefix),
+        cancel,
+    )?;
+    if replacement == text[range.start..range.end] {
+        return Ok(None);
+    }
+    let mut output =
+        String::with_capacity(text.len() - (range.end - range.start) + replacement.len());
+    output.push_str(&text[..range.start]);
+    output.push_str(&replacement);
+    output.push_str(&text[range.end..]);
+    verify_preservation(root, source, &output, cancel)?;
+    Ok(Some(RangeEdit { range, replacement }))
+}
+
+fn parse_input(
+    source: &SourceFile,
+    options: Options,
+    cancel: &CancellationToken,
+) -> Result<Parse, FormatError> {
     if !(1..=16).contains(&options.indent_width) || !(20..=1000).contains(&options.max_width) {
         return Err(FormatError::InvalidOptions);
     }
@@ -82,11 +159,11 @@ pub fn format(
                 .collect(),
         ));
     }
-    let module = parsed.module();
-    let root = NodeRef::ModuleBody(module.body());
-    let attached = Comments::collect(root, source.text(), cancel)?;
-    let doc = syntax::document(root, &attached, cancel)?;
-    let newline = match options.newline {
+    Ok(parsed)
+}
+
+fn newline(source: &SourceFile, options: Options) -> &'static str {
+    match options.newline {
         Newline::Lf => "\n",
         Newline::Crlf => "\r\n",
         Newline::Preserve => {
@@ -101,26 +178,27 @@ pub fn format(
                 "\n"
             }
         }
-    };
-    let output = layout::print(
-        &doc,
-        options.max_width,
-        options.indent_width,
-        newline,
-        cancel,
-    )?;
+    }
+}
+
+fn verify_preservation(
+    root: NodeRef<'_>,
+    source: &SourceFile,
+    output: &str,
+    cancel: &CancellationToken,
+) -> Result<(), FormatError> {
     let reparsed = parse(
-        &SourceFile::new(source.name(), &output),
+        &SourceFile::new(source.name(), output),
         ParseOptions::default(),
         cancel,
     )?;
     if !reparsed.diagnostics().is_empty()
         || shape(root, cancel)? != shape(NodeRef::ModuleBody(reparsed.module().body()), cancel)?
-        || tokens(source.text(), cancel)? != tokens(&output, cancel)?
+        || tokens(source.text(), cancel)? != tokens(output, cancel)?
     {
         return Err(FormatError::Preservation);
     }
-    Ok(output)
+    Ok(())
 }
 
 fn tokens(text: &str, cancel: &CancellationToken) -> Result<Vec<(TokenKind, String)>, Cancelled> {

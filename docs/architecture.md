@@ -1500,7 +1500,7 @@ Ordinary reflection stays within declared metadata and member adapters.
 
 ### Language server foundation
 
-`kagari-analyzer` has a protocol-neutral query library and a separate stdio binary.
+`kagari-analyzer` has a protocol-neutral query library and a separate LSP binary.
 The library's `AnalyzerQueries::queries()` borrows a `ProjectView` as `SnapshotQueries`.
 Declaration, signature, selected-body and whole-module queries use that view's exact
 sources and facts at the required depth. Scope, declaration-site, reference-token
@@ -1509,25 +1509,74 @@ presentation live here, while Sema shares semantic member eligibility. No
 HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
 [query contract](architecture/hir.md#editor-query-views-and-indexes).
 
-The binary is launched over stdio with
-`cargo run --locked -p kagari-analyzer` or the built executable. Stdout contains
-only LSP frames; logs/errors use stderr. It advertises UTF-16 positions and
-open/close/full-text synchronization, not diagnostics, semantic IDE queries,
-formatting or editor server-launch integration. Syntax highlighting is a separate
-editor-grammar concern. The [editor guide](../editors/README.md) owns installation
-and validation scope; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
-owns deferred IDE features and pending CI.
+The binary defaults to stdio; TCP listen/connect are restricted to loopback.
+Stdout contains only LSP frames and trace goes to stderr or a designated file.
+It supports ordered UTF-16 incremental synchronization and complete replacements,
+open-file push diagnostics and lint, definition,
+type definition, document highlights, hover, signature help, completion and resolve,
+document symbols, folding and selection ranges, whole-file and range formatting, and live
+workspace-folder and configuration updates. The [editor guide](../editors/README.md#language-server-development)
+owns launch options; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+owns deferred features, editor integration, and pending CI.
 
-The library depends on Sema, HIR, syntax and source, not SDK/runtime execution;
-the binary owns protocol/transport and source document services. `server` drives transport;
-`session` owns lifecycle and capabilities; `protocol` validates URIs; `documents` tracks original URI, language
-ID and client version by source-owned FileId. Text, source revisions, overlays and
-retained snapshots remain in `kagari-source`. For example, opening an unsaved
-`untitled:Untitled-1` installs an overlay; a full change replaces its text without
-requiring valid syntax. Closing removes current content, retains the identity for
-reopen and leaves earlier snapshots readable. If a base was already retained,
-closing restores it instead. Document versions are independent of source revisions,
-including when a notification leaves text unchanged.
+The library depends on Sema, HIR, syntax and source, not SDK/runtime execution.
+The LSP main loop exclusively writes the shared physical `SourceDatabase`, per-root
+package graphs, request state and diagnostic buckets. Detached discovery reads the
+frozen overlays and disk and returns path-keyed observations; only the main loop
+assigns live `FileId`s. It rejects superseded root IDs and retries a scan whose disk
+observations conflict with a sibling root's newer accepted bases, even under a live
+overlay. Published package bindings and Host export identities belong to each context,
+not the shared physical file. A loose file under a root uses its exports; an
+`untitled:` or other rootless file uses only the bundled foundation.
+
+The semantic coordinator initializes and mutates Sema databases and returns
+immutable views. Each live context keeps its database across input revisions.
+Removing a context releases its handle and cancels the outstanding build;
+an in-flight job releases its own handle when it stops.
+Each physical source allocation reuses live projected bindings by logical module
+identity. Sema's exact-provenance document cache touches the active inputs before
+eviction. Signature replay can reuse a matching declaration and participation key
+when recovery errors stay inside balanced executable bodies.
+The main loop publishes ready views alongside the captured physical snapshot. An
+interactive request retains only the source and owning views it actually uses. A
+request awaiting those views occupies no worker and cannot adopt a newer text revision
+or silently switch an already bound root/context. Syntax-only requests use a separate
+interactive worker. The open-file diagnostic lane debounces independently, merges
+Sema and optional `kagari-lint` contributions by context, and rejects mismatched
+run, context or buffer versions. Lint checks only the selected open files and
+inherits policy from the ancestor declarations. `kagari.lintEnabled` defaults
+to true and can change during a session.
+Closing a buffer reveals any retained base without mutating older snapshots. Client
+versions can advance even when bytes, and hence source revisions, are unchanged.
+Each notification applies its edits in order to a temporary buffer before publishing
+one revision. UTF-16 edit columns past the line end clamp to the end, and an invalid
+line or surrogate boundary rejects the batch.
+
+The lexical index updates physical-file summaries on a background worker.
+Its identifier and alias postings narrow cross-file lookups. Semantic references
+and refactorings confirm each site in the retained consumer views, including
+downstream package selections. An incomplete index falls back to checking the
+eligible scope. Workspace symbols use the syntax outlines without preparing
+semantic views. Auto-import actions resolve qualified paths with module
+visibility and both name namespaces checked before inserting a `use`.
+
+The workspace check lane runs on save, manifest or lock change, and
+`kagari/runCheck`. It pins context generations separately from open-file
+diagnostics and reports progress to capable clients. Repeated saves preempt the
+previous check even when the source revision is unchanged. External checker
+diagnostics enter the editor only with a verified receipt for the current
+source closure and its bindings. Ordinary external commands still report
+their run status.
+
+Semantic token clients negotiate a stable legend at initialization. The server
+issues full or viewport results and computes deltas in units of the flat LSP
+integer array. Token history belongs to the open document lifetime. Call
+hierarchy reads checked call sites, including protocol dispatch. Type hierarchy
+reads checked trait and implementation relations. Ranged inlay hints use
+selected-body facts. CodeLens issues syntax-only entries and resolves references
+or implementations on demand. Inlay hints are enabled by default. CodeLens
+counts are enabled independently through `kagari.codeLens.references` and
+`kagari.codeLens.implementations` in the server configuration.
 
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document
@@ -1537,17 +1586,26 @@ rejected. Non-file URI text is explicitly supplied, never disk-loaded, and retai
 opaque scheme-specific identity; source normalizes only the scheme's case.
 Single-letter prefixes are reserved for Windows drives, so analyzer rejects
 single-letter URI schemes explicitly. Source callers can use `./` to disambiguate
-URI-like relative paths. No project crawling, dependency loading or background
-analysis occurs. There is no second VFS, database or coordinate converter, and the
-library queries are not yet exposed as LSP features.
+URI-like relative paths. The LSP adapter uses the same source-owned positions and
+normalization for overlays, definitions and diagnostics. Package acquisition and
+Host export discovery occur off the main loop. The dynamic watcher maintains the
+Host export tree registration; other disk changes can be supplied by the client.
 
-### Editor syntax adapters
+The optional JSON Lines trace is separate from the protocol stream. Its monotonic
+timestamps correlate preparation, reply and workspace-check worker intervals.
+Semantic preparation reports exact-provenance parse cache counts. Document
+responses can report already prepared pure signature reuse, and open-diagnostic
+ready events carry their captured client version. Reproducible wire benchmarks
+live in [frontend benchmarks](frontend-benchmarks.md).
+
+### Editor clients and syntax adapters
 
 The [editor tooling workspace](../editors/README.md) independently owns a
-Tree-sitter grammar, Zed queries/configuration and a VS Code TextMate extension.
-No adapter starts `kagari-analyzer` for basic highlighting or adds Node/editor
-libraries to SDK/runtime dependencies. Compiler syntax/HIR remain authoritative;
-editor grammars do not perform type checking, resolve symbols or feed compilation.
+Tree-sitter grammar, Zed queries and adapter, and a VS Code extension with a
+bundled language client. Both editors launch the separate `kagari-analyzer`
+binary over stdio by default. Grammar-based highlighting and editing remain
+available independently. The compiler's syntax and HIR own typed semantics;
+editor grammars stay outside analysis and compilation.
 
 Tree-sitter's generated ABI15 C/JSON/header assets are built from the same
 repository. Its stateless external scanner handles atomic nested comments and
@@ -1565,10 +1623,10 @@ Local development stages current grammar assets into a disposable, deterministic
 uses a resolved `file://` revision plus the monorepo subpath; no second maintained
 grammar repository or machine-specific committed manifest is required.
 
-VS Code independently uses TextMate/Oniguruma contexts and standard scopes,
-classifying identifiers inside interpolation holes as code rather than String text.
-Its VSIX is declarative and contains no activation code, language client or Node
-dependencies. Both adapters support multiline cooked/raw text; holes accept only
+VS Code independently uses TextMate/Oniguruma contexts and standard scopes.
+Identifiers inside interpolation holes retain code scopes. Its VSIX packages the
+client and activates on Kagari documents. Both adapters support multiline
+cooked/raw text. Holes accept only
 `{name}` or `{name:?}` without whitespace or comments. Raw text never interpolates.
 An unmatched String delimiter or block comment extends to EOF; a newline cannot
 establish an unterminated String or promise recovery to the next declaration.

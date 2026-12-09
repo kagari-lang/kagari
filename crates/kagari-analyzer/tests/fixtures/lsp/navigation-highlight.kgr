@@ -1,0 +1,23 @@
+struct Counter {
+    var count: i32,
+}
+
+mod inner {
+    use super::Counter as LocalCounter;
+    fn inside(counter: LocalCounter) -> i32 {
+        counter.count
+    }
+}
+
+fn sample(start: i32) -> i32 {
+    var count = start;
+    count += 1;
+    {
+        val count = 10;
+        val ignored = count;
+    }
+    val counter = Counter { count: count };
+    counter.count = count;
+    val witness = ("中文😀", count);
+    counter.count
+}

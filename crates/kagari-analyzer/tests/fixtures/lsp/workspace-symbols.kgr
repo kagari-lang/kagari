@@ -1,0 +1,8 @@
+mod menu {
+    fn retry_menu() {}
+}
+
+fn render_menu() {
+    fn internal_menu() {}
+    internal_menu();
+}

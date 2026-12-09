@@ -1,0 +1,17 @@
+mod helpers {
+    //! Helpers for the editor.
+
+    /// Return the supplied value unchanged.
+    pub fn keep<T>(value: T) -> T {
+        value
+    }
+}
+
+struct Entry {
+    /// The stored count.
+    val count: i32,
+}
+
+fn use_help(entry: Entry) ->(String, i32) {
+    ("文😀", crate::helpers::keep(entry.count))
+}

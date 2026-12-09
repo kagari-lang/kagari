@@ -102,6 +102,10 @@ export async function stageZed({ directory } = {}) {
   manifest.grammars.kagari.rev = revision;
 
   const extensionDirectory = path.join(output, 'extension');
+  await mkdir(path.join(extensionDirectory, 'src'), { recursive: true });
+  for (const name of ['Cargo.toml', 'Cargo.lock', 'src/lib.rs']) {
+    await copyFile(path.join(source, name), path.join(extensionDirectory, name));
+  }
   const languageSource = path.join(source, 'languages', 'kagari');
   const languageDestination = path.join(extensionDirectory, 'languages', 'kagari');
   await mkdir(languageDestination, { recursive: true });

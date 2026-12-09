@@ -82,6 +82,19 @@ function wslPath(distribution, hostPath) {
   return converted;
 }
 
+async function buildAdapter(stage, timeoutMs) {
+  const targetDirectory = path.join(stage.directory, 'adapter-target');
+  run('cargo', ['build', '--locked', '--release', '--target', 'wasm32-wasip2',
+    '--target-dir', targetDirectory], { cwd: stage.extensionDirectory, timeoutMs });
+  const adapterPath = path.join(stage.extensionDirectory, 'extension.wasm');
+  await rename(path.join(targetDirectory, 'wasm32-wasip2', 'release', 'kagari_zed.wasm'), adapterPath);
+  const bytes = await readFile(adapterPath);
+  assert.deepEqual(bytes.subarray(0, 8), Buffer.from([0, 97, 115, 109, 13, 0, 1, 0]),
+    'The Rust adapter must use the WASM component model');
+  assert.ok(bytes.includes(Buffer.from('zed:api-version')), 'Zed requires its extension API version section');
+  return { adapterPath, adapterBytes: bytes.length, adapterSha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
 /** Build with Zed's exact C arguments, optionally using a host-visible Linux SDK through WSL. */
 export async function buildZed({ stage, sdkPath, download = false, timeoutMs = 120000, wsl } = {}) {
   const sdk = await resolveSdk({ sdkPath, download, wsl });
@@ -105,7 +118,8 @@ export async function buildZed({ stage, sdkPath, download = false, timeoutMs = 1
     && entry.name === 'tree_sitter_kagari'), 'WASM must export the grammar entrypoint');
   assert.equal(WebAssembly.Module.customSections(module, 'dylink.0').length, 1,
     'Zed loads the grammar as a Tree-sitter WASM dynamic library');
-  const result = { ...stage, wasmPath, wasmBytes: bytes.length,
+  const adapter = await buildAdapter(stage, timeoutMs);
+  const result = { ...stage, ...adapter, wasmPath, wasmBytes: bytes.length,
     sdkDirectory: sdk.directory, sdkVersion: sdk.version, clangVersion: clangVersion.trim(),
     zedCommit, compilerArguments: args, wasmSha256: createHash('sha256').update(bytes).digest('hex'),
     compilerInvocation: { command: wsl ? 'wsl.exe' : compiler,
@@ -114,6 +128,7 @@ export async function buildZed({ stage, sdkPath, download = false, timeoutMs = 1
       wslDistribution: wsl ?? null } };
   await writeFile(path.join(stage.directory, 'build.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(`[zed-build] Real WASM grammar built and validated (${bytes.length} bytes): ${wasmPath}`);
+  console.log(`[zed-build] WASM analyzer adapter built (${adapter.adapterBytes} bytes): ${adapter.adapterPath}`);
   return result;
 }
 

@@ -1,6 +1,9 @@
 //! Physical parse retention and logical inline source preparation.
 
-use super::source_cache::SourceCache;
+use super::{
+    error_boundaries::PhysicalParse,
+    source_cache::{CachedLowering, SourceCache},
+};
 use crate::analysis::error::AnalysisError;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -8,7 +11,7 @@ use kagari_base::{
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
-    lower::{LoweredModule, supplied_module_syntax},
+    lower::supplied_module_syntax,
 };
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
@@ -39,7 +42,7 @@ pub(super) struct SourcePreparer<'a> {
 /// A logical view paired with the exact immutable parse that owns its locator.
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedModule {
-    physical: Arc<Parse>,
+    physical: Arc<PhysicalParse>,
     location: ModuleLocation,
     diagnostics: Arc<[usize]>,
 }
@@ -49,7 +52,7 @@ impl ParsedModule {
     pub(super) fn with_all_diagnostics(parsed: Parse, location: ModuleLocation) -> Self {
         Self {
             diagnostics: (0..parsed.diagnostics().len()).collect(),
-            physical: Arc::new(parsed),
+            physical: Arc::new(PhysicalParse::new(parsed)),
             location,
         }
     }
@@ -67,17 +70,25 @@ impl ParsedModule {
     }
 
     pub(crate) fn physical(&self) -> &Parse {
-        &self.physical
+        &self.physical.parse
     }
 
     pub(super) fn physical_diagnostics(&self) -> &[Diagnostic] {
-        self.physical.diagnostics().as_slice()
+        self.physical().diagnostics().as_slice()
+    }
+
+    pub(super) fn has_header_errors(
+        &self,
+        declarations: &[Diagnostic],
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        self.physical.has_header_errors(declarations, cancel)
     }
 }
 
 pub(super) struct PreparedSource {
     pub(super) parsed: ParsedModule,
-    pub(super) lowered: Arc<LoweredModule>,
+    pub(super) lowering: CachedLowering,
 }
 
 struct LogicalSource {
@@ -94,6 +105,17 @@ struct LogicalSource {
 /// Cancellation and invalid supplied inline ranges always abort. An unrepresentable
 /// child aborts unless the diagnostics-only caller retains its declaration error.
 pub(super) fn prepare(
+    preparer: SourcePreparer<'_>,
+    cache: &mut SourceCache,
+    sources: &SourceSnapshot,
+    cancel: &CancellationToken,
+) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
+    let files = prepare_active_sources(preparer, cache, sources, cancel);
+    cache.finish_prepare(sources.files().count());
+    files
+}
+
+fn prepare_active_sources(
     mut preparer: SourcePreparer<'_>,
     cache: &mut SourceCache,
     sources: &SourceSnapshot,
@@ -104,17 +126,17 @@ pub(super) fn prepare(
         let document = cache.document(source, preparer.limits, cancel)?;
         // Discovery and diagnostic assignment belong to the active request, including
         // its choice to reject or report over-limit inline identities.
-        for logical in discover_modules(source, &document.physical, &mut preparer, cancel)? {
+        for logical in discover_modules(source, &document.physical.parse, &mut preparer, cancel)? {
             cancel.check()?;
             let file = logical.source.id();
             let location = logical.syntax.location();
-            let lowered = document.lower(logical.source, &logical.syntax, &location, cancel)?;
+            let lowering = document.lower(logical.source, &logical.syntax, &location, cancel)?;
             let parsed = ParsedModule {
                 physical: document.physical.clone(),
                 location,
                 diagnostics: logical.diagnostics.into(),
             };
-            files.insert(file, PreparedSource { parsed, lowered });
+            files.insert(file, PreparedSource { parsed, lowering });
         }
     }
     cancel.check()?;

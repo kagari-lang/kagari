@@ -42,12 +42,12 @@ pub(crate) struct Scope {
 
 pub(crate) fn scopes(
     file: &ModuleView<'_>,
-    errors: &mut Vec<DiagnosticRecord>,
+    mut errors: Option<&mut Vec<DiagnosticRecord>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Scope>, LintError> {
     // Policy scopes are projected from HIR's typed attribute attachments.
     let mut scopes = Vec::new();
-    for (attribute, span) in file.analyze(cancel)?.facts().lowered.module.attributes() {
+    for (attribute, span) in file.lowered().module.attributes() {
         cancel.check()?;
         let level = match attribute.name.as_str() {
             "tool::allow" => Level::Allow,
@@ -57,6 +57,9 @@ pub(crate) fn scopes(
         };
         let site =
             attributes::policy_site(file, attribute.target).map_err(LintError::ModuleIdentity)?;
+        if errors.is_none() && site.module.is_none() {
+            continue;
+        }
         let rules = match attribute.target {
             AttributeTarget::Item(_)
             | AttributeTarget::Use(_)
@@ -69,7 +72,9 @@ pub(crate) fn scopes(
         let rules = match rules {
             Ok(rules) => rules,
             Err(message) => {
-                errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                if let Some(errors) = errors.as_deref_mut() {
+                    errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                }
                 continue;
             }
         };

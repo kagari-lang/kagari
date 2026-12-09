@@ -1,0 +1,8 @@
+/// Returns the answer.
+pub fn answer() -> i32 {
+    42
+}
+
+fn use_answer() -> i32 {
+    answer()
+}

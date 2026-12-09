@@ -21,7 +21,11 @@ use std::{
     path::Path,
 };
 
+/// Detached filesystem discovery and root-scoped semantic inputs.
+pub mod discovery;
 mod disk_project;
+mod local;
+mod project;
 
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,6 @@
 //! Shared signature contracts and request-local constant prerequisites.
 use super::{
+    SignatureReuse,
     declarations::{DeclaredModule, ModuleEntry},
     semantic_cache::WorkspaceCache,
 };
@@ -79,6 +80,7 @@ pub(crate) struct SignatureFacts {
     pub(crate) aggregates: AggregateCatalog,
     pub(super) shared_valid: bool,
     pub(super) cache: Option<WorkspaceCache>,
+    pub(super) reuse: SignatureReuse,
 }
 
 /// Canonical workspace signature inputs. Source sites and the current catalog are
@@ -215,6 +217,10 @@ pub(super) fn prepare_signatures(
             })
         })
         .transpose()?;
+    let mut reuse = SignatureReuse {
+        type_surfaces: cached.is_some(),
+        callable_contracts: 0,
+    };
     let mut imported_types = HashMap::default();
     for (id, file) in declared.iter() {
         cancel.check()?;
@@ -233,10 +239,7 @@ pub(super) fn prepare_signatures(
             declaration
                 .header
                 .check_signatures(imported, &mut budget, contracts, cancel)?;
-        #[cfg(test)]
-        if let Some(contracts) = contracts {
-            cache.as_ref().unwrap().count_signatures(contracts.len());
-        }
+        reuse.callable_contracts += signed.signatures.facts().reused_callable_contracts;
         if let Some(pure) = &mut pending {
             pure.functions.insert(
                 identity.clone(),
@@ -281,12 +284,17 @@ pub(super) fn prepare_signatures(
             .extend(file.signatures.diagnostics().iter().cloned());
     }
     cancel.check()?;
+    #[cfg(test)]
+    if let Some(cache) = &cache {
+        cache.count_signatures(reuse.callable_contracts);
+    }
     Ok((
         SignatureFacts {
             files,
             aggregates,
             shared_valid,
             cache,
+            reuse,
         },
         pending,
     ))

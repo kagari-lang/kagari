@@ -1,4 +1,5 @@
-//! Dynamic LSP registration for the declaration tree selected by this workspace.
+//! Dynamic LSP declaration watches. Workers probe; the MainLoop commits targets and owns registrations.
+
 use crate::protocol::source_uri;
 use lsp_server::{Message, Request, RequestId, Response};
 use lsp_types::{
@@ -9,149 +10,187 @@ use lsp_types::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
-    Ancestor(PathBuf),
+    Ancestor,
     Tree,
 }
 
-struct Registration {
-    id: RequestId,
+/// The export watch frontier observed by a discovery worker, not a live filesystem view.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WatchTarget {
     scope: Scope,
-}
-
-pub(crate) struct DeclarationWatch {
-    base: PathBuf,
+    path: PathBuf,
     base_uri: Uri,
-    directory: PathBuf,
-    relative: bool,
-    sequence: u64,
-    active: Option<Registration>,
-    pending: Option<Registration>,
+    relative_pattern: String,
+    absolute_pattern: String,
 }
 
-impl DeclarationWatch {
-    pub(crate) fn new(root: &Path, directory: &Path, relative: bool) -> Option<Self> {
-        // An external export keeps its own parent base, not a watch on ancestors of the workspace.
+impl WatchTarget {
+    /// Probe only the literal intermediate directories, without following symlinks.
+    /// Call off-loop with normalized absolute paths. The export directory itself may
+    /// be absent; an external export keeps its own parent as the relative pattern base.
+    pub(crate) fn probe(root: &Path, directory: &Path) -> Option<Self> {
+        if !root.is_absolute()
+            || !directory.is_absolute()
+            || [root, directory]
+                .into_iter()
+                .any(|path| path.components().any(|part| part == Component::ParentDir))
+        {
+            return None;
+        }
+        directory.to_str()?;
         let base = if directory.starts_with(root) {
             root
         } else {
             directory.parent()?
         };
+        let base_uri = source_uri(base.to_str()?)?;
+        let mut path = base.to_owned();
+        let mut scope = Scope::Tree;
+        // Zed can miss a tree registered before its ignored parents exist.
+        for component in directory.strip_prefix(base).ok()?.components() {
+            path.push(component);
+            if path == directory {
+                break;
+            }
+            if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+                scope = Scope::Ancestor;
+                break;
+            }
+        }
+        let relative_pattern = path_pattern(path.strip_prefix(base).ok()?)?;
+        let absolute_pattern = path_pattern(&path)?;
         Some(Self {
-            base: base.to_owned(),
-            base_uri: source_uri(base.to_str()?)?,
-            directory: directory.to_owned(),
-            relative,
-            sequence: 0,
-            active: None,
-            pending: None,
+            scope,
+            path,
+            base_uri,
+            relative_pattern,
+            absolute_pattern,
         })
     }
 
-    fn desired(&self) -> Scope {
-        // Registering the final tree before its ignored parents exist can leave it unscanned
-        // in Zed even after a later registration. Probe only the literal parent chain.
-        let mut path = self.base.clone();
-        let relative = self
-            .directory
-            .strip_prefix(&path)
-            .expect("watch path below base");
-        for component in relative.components() {
-            path.push(component);
-            if path == self.directory {
-                break;
-            }
-            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-                return Scope::Ancestor(path);
-            }
+    fn watchers(&self, relative: bool) -> Vec<Value> {
+        let literal = if relative {
+            &self.relative_pattern
+        } else {
+            &self.absolute_pattern
+        };
+        let watcher = |pattern: &str| {
+            let glob = if relative {
+                json!({"baseUri": self.base_uri, "pattern": pattern})
+            } else {
+                json!(pattern)
+            };
+            json!({"globPattern": glob})
+        };
+        let mut watchers = vec![watcher(literal)];
+        if self.scope == Scope::Tree {
+            let pattern = if literal.ends_with('/') || literal.is_empty() {
+                format!("{literal}**/*")
+            } else {
+                format!("{literal}/**/*")
+            };
+            watchers.push(watcher(&pattern));
         }
-        Scope::Tree
+        watchers
+    }
+}
+
+struct Registration {
+    id: RequestId,
+    target: WatchTarget,
+}
+
+pub(crate) struct DeclarationWatch {
+    root_id: u64,
+    relative: bool,
+    sequence: u64,
+    target: Option<WatchTarget>,
+    active: Option<Registration>,
+    pending: Option<Registration>,
+    retired: bool,
+}
+
+impl DeclarationWatch {
+    /// Create one watch for a root on a client supporting dynamic registration.
+    /// The root ID must be unique for the session, including removals and re-additions.
+    pub(crate) fn new(root_id: u64, relative: bool) -> Self {
+        Self {
+            root_id,
+            relative,
+            sequence: 0,
+            target: None,
+            active: None,
+            pending: None,
+            retired: false,
+        }
     }
 
+    /// Apply a probe result only after its root discovery commits. `None` withdraws
+    /// the export watch without retiring the root or resetting its request sequence.
+    pub(crate) fn update_target(
+        &mut self,
+        target: Option<WatchTarget>,
+        outgoing: &mut Vec<Message>,
+    ) {
+        if !self.retired {
+            self.target = target;
+            self.reconcile(outgoing);
+        }
+    }
+
+    /// Test a normalized local path against the acknowledged frontier, not the latest probe.
     pub(crate) fn observes(&self, path: &Path) -> bool {
-        // Notifications carry no registration ID. Ignore superseded ancestor probes;
-        // the next acknowledgement catches changes before its registration became active.
+        // Notifications carry no registration ID. An acknowledgement triggers a new
+        // discovery to catch changes hidden during registration and ancestor handoffs.
         self.active
             .as_ref()
-            .is_some_and(|active| match &active.scope {
-                Scope::Ancestor(ancestor) => self.pending.is_none() && path == ancestor,
-                Scope::Tree => path.starts_with(&self.directory),
+            .is_some_and(|active| match active.target.scope {
+                Scope::Ancestor => self.pending.is_none() && path == active.target.path,
+                Scope::Tree => path.starts_with(&active.target.path),
             })
     }
 
-    fn next_id(&mut self) -> RequestId {
-        self.sequence += 1;
-        format!("kagari-declaration-watch-{}", self.sequence).into()
-    }
-
+    /// Retry or advance the frontier using only the latest committed target.
     pub(crate) fn reconcile(&mut self, outgoing: &mut Vec<Message>) {
-        if self.pending.is_some() {
+        let Some(target) = &self.target else {
+            self.unregister_active(outgoing);
             return;
-        }
-        let scope = self.desired();
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.scope == scope)
+        };
+        if self.pending.is_some()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.target == *target)
         {
             return;
         }
-        let path = match &scope {
-            Scope::Ancestor(path) => path,
-            Scope::Tree => &self.directory,
-        };
-        let pattern_path = if self.relative {
-            path.strip_prefix(&self.base)
-                .expect("watch path below base")
-        } else {
-            path
-        };
-        let literal = literal_pattern(
-            &pattern_path
-                .to_str()
-                .expect("UTF-8 declaration path")
-                .replace('\\', "/"),
-        );
-        let mut patterns = vec![literal.clone()];
-        if scope == Scope::Tree {
-            patterns.push(format!("{literal}/**/*"));
-        }
-        let watchers: Vec<_> = patterns
-            .into_iter()
-            .map(|pattern| {
-                let glob = if self.relative {
-                    json!({"baseUri": self.base_uri, "pattern": pattern})
-                } else {
-                    json!(pattern)
-                };
-                json!({"globPattern": glob})
-            })
-            .collect();
+        let watchers = target.watchers(self.relative);
+        let target = target.clone();
         let id = self.next_id();
         outgoing.push(Request::new(id.clone(), RegisterCapability::METHOD.into(), json!({
             "registrations": [{"id": id, "method": DidChangeWatchedFiles::METHOD, "registerOptions": {"watchers": watchers}}]
         })).into());
-        self.pending = Some(Registration { id, scope });
+        self.pending = Some(Registration { id, target });
     }
 
-    /// Returns true only when a newly acknowledged watch needs a declaration rescan.
-    pub(crate) fn acknowledge(&mut self, response: Response, outgoing: &mut Vec<Message>) -> bool {
-        if self
-            .pending
+    /// Match an outstanding registration even after root retirement. Unregistration
+    /// replies do not change the frontier and do not need to be routed to the watch.
+    pub(crate) fn owns_response(&self, id: &RequestId) -> bool {
+        self.pending
             .as_ref()
-            .is_none_or(|pending| pending.id != response.id)
-        {
-            // Retirement replies and late/duplicate responses cannot advance the frontier.
-            if let Err(error) = response.response_result {
-                eprintln!(
-                    "kagari-analyzer: client request {} failed: {}",
-                    response.id, error.message
-                );
-            }
+            .is_some_and(|pending| pending.id == *id)
+    }
+
+    /// Returns true when the MainLoop must schedule fresh discovery for this root.
+    /// Even if the committed target is unchanged, files may have appeared before the
+    /// client installed the watch. Reconcile may also send a newer committed target.
+    pub(crate) fn acknowledge(&mut self, response: Response, outgoing: &mut Vec<Message>) -> bool {
+        if !self.owns_response(&response.id) {
             return false;
         }
         let next = self.pending.take().expect("matched pending registration");
@@ -166,23 +205,68 @@ impl DeclarationWatch {
             }
             Err(error) => {
                 eprintln!(
-                    "kagari-analyzer: could not register declaration watcher: {}",
-                    error.message
+                    "kagari-analyzer: could not register declaration watcher {}: {}",
+                    response.id, error.message
                 );
                 return false;
             }
         }
-        if let Some(old) = self.active.replace(next) {
-            outgoing.push(Request::new(self.next_id(), UnregisterCapability::METHOD.into(), json!({
-                "unregisterations": [{"id": old.id, "method": DidChangeWatchedFiles::METHOD}]
-            })).into());
+        if self.target.is_none() {
+            // Unregister only once the client has confirmed it knows this registration.
+            self.unregister(next.id, outgoing);
+            return false;
         }
+        self.unregister_active(outgoing);
+        self.active = Some(next);
         self.reconcile(outgoing);
         true
     }
+
+    /// Stop observing immediately and unregister the active watch. Retain this object
+    /// for reply routing while `has_pending_registration()` is true; a late success
+    /// emits only an unregistration, never a rescan or another registration.
+    pub(crate) fn retire(&mut self, outgoing: &mut Vec<Message>) {
+        self.retired = true;
+        self.target = None;
+        self.unregister_active(outgoing);
+    }
+
+    pub(crate) fn has_pending_registration(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn next_id(&mut self) -> RequestId {
+        self.sequence += 1;
+        format!(
+            "kagari-declaration-watch-{}-{}",
+            self.root_id, self.sequence
+        )
+        .into()
+    }
+
+    fn unregister_active(&mut self, outgoing: &mut Vec<Message>) {
+        if let Some(active) = self.active.take() {
+            self.unregister(active.id, outgoing);
+        }
+    }
+
+    fn unregister(&mut self, id: RequestId, outgoing: &mut Vec<Message>) {
+        // The spelling of `unregisterations` is part of the LSP wire format.
+        outgoing.push(
+            Request::new(
+                self.next_id(),
+                UnregisterCapability::METHOD.into(),
+                json!({
+                    "unregisterations": [{"id": id, "method": DidChangeWatchedFiles::METHOD}]
+                }),
+            )
+            .into(),
+        );
+    }
 }
 
-fn literal_pattern(path: &str) -> String {
+fn path_pattern(path: &Path) -> Option<String> {
+    let path = path.to_str()?.replace('\\', "/");
     let mut pattern = String::with_capacity(path.len());
     for ch in path.chars() {
         match ch {
@@ -196,81 +280,8 @@ fn literal_pattern(path: &str) -> String {
             _ => pattern.push(ch),
         }
     }
-    pattern
+    Some(pattern)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        env, process,
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
-    fn take_request(messages: &mut Vec<Message>, method: &str) -> Request {
-        let [Message::Request(request)] = messages.as_slice() else {
-            panic!("expected one request: {messages:?}")
-        };
-        assert_eq!(request.method, method);
-        let request = request.clone();
-        messages.clear();
-        request
-    }
-
-    #[test]
-    fn delayed_and_rejected_handoffs_do_not_retire_the_live_registration() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = env::temp_dir().join(format!("kagari-watch-{}-{nonce}", process::id()));
-        fs::create_dir(&root).unwrap();
-        let target = root.join("target");
-        let directory = target.join("game/declarations");
-        let mut watch = DeclarationWatch::new(&root, &directory, true).unwrap();
-        let mut sent = Vec::new();
-        watch.reconcile(&mut sent);
-        let first = take_request(&mut sent, RegisterCapability::METHOD);
-        let registration = &first.params["registrations"][0];
-        assert_eq!(
-            registration["registerOptions"]["watchers"],
-            json!([{"globPattern":{"baseUri":source_uri(root.to_str().unwrap()).unwrap(),"pattern":"target"}}])
-        );
-
-        // The entire export parent chain appears while the initial request is in flight.
-        fs::create_dir_all(directory.parent().unwrap()).unwrap();
-        watch.reconcile(&mut sent);
-        assert!(sent.is_empty());
-        let ack = |request: &Request| Response::new_ok(request.id.clone(), ());
-        assert!(watch.acknowledge(ack(&first), &mut sent));
-        let second = take_request(&mut sent, RegisterCapability::METHOD);
-        assert_ne!(first.id, second.id);
-        assert!(!watch.observes(&target));
-        assert!(!watch.acknowledge(ack(&first), &mut sent));
-        assert!(!watch.acknowledge(
-            Response::new_err(second.id.clone(), -32603, "rejected".into()),
-            &mut sent
-        ));
-        assert!(sent.is_empty());
-        assert!(watch.observes(&target));
-        assert!(!watch.observes(&directory));
-        assert!(!watch.observes(&target.join("other")));
-
-        watch.reconcile(&mut sent);
-        let retry = take_request(&mut sent, RegisterCapability::METHOD);
-        assert_ne!(second.id, retry.id);
-        assert!(!watch.acknowledge(ack(&second), &mut sent));
-        assert!(watch.acknowledge(ack(&retry), &mut sent));
-        let retire = take_request(&mut sent, UnregisterCapability::METHOD);
-        assert_eq!(
-            retire.params["unregisterations"][0]["id"],
-            registration["id"]
-        );
-        assert!(!watch.acknowledge(ack(&retire), &mut sent));
-        assert!(!watch.observes(&target));
-        assert!(watch.observes(&directory.join("api.kgr")));
-        watch.reconcile(&mut sent);
-        assert!(sent.is_empty());
-        fs::remove_dir_all(root).unwrap();
-    }
-}
+mod tests;

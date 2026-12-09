@@ -8,6 +8,8 @@ pub mod calls;
 pub mod declarations;
 pub mod documentation;
 pub mod file;
+pub mod ide;
+pub mod lexical_index;
 pub mod methods;
 pub mod navigation;
 pub mod snapshot;

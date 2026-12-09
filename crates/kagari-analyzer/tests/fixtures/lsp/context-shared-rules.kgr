@@ -1,0 +1,9 @@
+mod witness;
+
+pub fn check() {
+    backend::verify();
+}
+
+fn common() -> i32 {
+    witness::answer()
+}

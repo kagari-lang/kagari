@@ -10,6 +10,7 @@ const script = fileURLToPath(import.meta.url);
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const extensionSource = path.join(repository, 'editors', 'vscode');
 const hostTests = path.join(repository, 'editors', 'tests', 'vscode-host', 'index.cjs');
+const fixtures = path.join(path.dirname(hostTests), 'fixtures');
 const artifacts = path.join(repository, 'target', 'editors');
 
 function cleanEnvironment() {
@@ -123,8 +124,8 @@ async function cliInvocation(executable) {
     environment: { ...cleanEnvironment(), ELECTRON_RUN_AS_NODE: '1' } };
 }
 
-function hostArguments(directory, extensions, sample) {
-  return [sample, '--new-window', '--disable-gpu', '--disable-updates', '--skip-welcome',
+function hostArguments(directory, extensions, workspace) {
+  return [workspace, '--new-window', '--disable-gpu', '--disable-updates', '--skip-welcome',
     '--skip-release-notes', '--disable-workspace-trust',
     '--disable-extension=github.copilot', '--disable-extension=github.copilot-chat',
     `--user-data-dir=${path.join(directory, 'user-data')}`, `--extensions-dir=${extensions}`,
@@ -136,7 +137,7 @@ async function worker() {
   assert.equal(mode, 'dev');
   const directory = process.env.KAGARI_HOST_RUN_DIRECTORY;
   const launchArgs = hostArguments(directory, process.env.KAGARI_HOST_EXTENSIONS_DIRECTORY,
-    process.env.KAGARI_HOST_SAMPLE);
+    process.env.KAGARI_HOST_WORKSPACE);
   const options = {
     vscodeExecutablePath: process.env.KAGARI_HOST_EXECUTABLE,
     extensionDevelopmentPath: extensionSource,
@@ -146,7 +147,8 @@ async function worker() {
       KAGARI_HOST_MODE: mode, KAGARI_HOST_RUN_DIRECTORY: directory,
       KAGARI_HOST_EXTENSION_SOURCE: extensionSource,
       KAGARI_HOST_EXTENSIONS_DIRECTORY: process.env.KAGARI_HOST_EXTENSIONS_DIRECTORY,
-      KAGARI_HOST_SAMPLE: process.env.KAGARI_HOST_SAMPLE },
+      KAGARI_HOST_SAMPLE: process.env.KAGARI_HOST_SAMPLE,
+      KAGARI_HOST_ANALYZER: process.env.KAGARI_HOST_ANALYZER },
   };
   await writeFile(path.join(directory, 'launch.json'), JSON.stringify({
     vscodeExecutablePath: options.vscodeExecutablePath,
@@ -156,14 +158,30 @@ async function worker() {
   await runTests(options);
 }
 
-async function runMode(mode, executable, cli, vsix, timeoutMs) {
+async function createWorkspace(directory) {
+  const workspace = path.join(directory, 'smoke.code-workspace');
+  const folders = ['first', 'second'];
+  for (const name of folders) {
+    const folder = path.join(directory, name);
+    await mkdir(folder);
+    await writeFile(path.join(folder, 'Kagari.toml'),
+      `[package]\nname = '${name}'\nversion = '0.1.0'\nroot = 'root.kgr'\n`);
+    await copyFile(path.join(fixtures, 'root.kgr'), path.join(folder, 'root.kgr'));
+    await copyFile(path.join(fixtures, `${name}-values.kgr`), path.join(folder, 'values.kgr'));
+  }
+  await writeFile(workspace, JSON.stringify({ folders: folders.map((folder) => ({ path: folder })) }, null, 2) + '\n');
+  return workspace;
+}
+
+async function runMode(mode, executable, cli, vsix, analyzer, timeoutMs) {
   const directory = await mkdtemp(path.join(artifacts, `vscode-host-${mode}-`));
   const userData = path.join(directory, 'user-data');
   const extensions = path.join(directory, 'extensions');
   const sample = path.join(directory, 'standalone.kgr');
   await mkdir(path.join(userData, 'User'), { recursive: true });
   await mkdir(extensions);
-  await writeFile(sample, '// Isolated standalone editor acceptance; no analyzer is launched.\nval answer = 42;\n');
+  await copyFile(path.join(fixtures, 'standalone.kgr'), sample);
+  const workspace = await createWorkspace(directory);
   await writeFile(path.join(userData, 'User', 'settings.json'), JSON.stringify({
     'telemetry.telemetryLevel': 'off',
     'update.mode': 'none',
@@ -182,6 +200,8 @@ async function runMode(mode, executable, cli, vsix, timeoutMs) {
     'git.enabled': false,
     'chat.disableAIFeatures': true,
     'chat.agent.enabled': false,
+    'kagari.server.path': analyzer,
+    'kagari.checkOnSave.mode': 'off',
   }, null, 2) + '\n');
   console.log(`[kagari-host] ${mode} isolated artifacts: ${directory}`);
   if (mode === 'installed') {
@@ -204,6 +224,7 @@ async function runMode(mode, executable, cli, vsix, timeoutMs) {
     KAGARI_HOST_MODE: mode, KAGARI_HOST_RUN_DIRECTORY: directory,
     KAGARI_HOST_EXECUTABLE: executable, KAGARI_HOST_EXTENSION_SOURCE: extensionSource,
     KAGARI_HOST_EXTENSIONS_DIRECTORY: extensions, KAGARI_HOST_SAMPLE: sample,
+    KAGARI_HOST_WORKSPACE: workspace, KAGARI_HOST_ANALYZER: analyzer,
   };
   if (mode === 'dev') {
     await boundedProcess(process.execPath, [script, '--worker'], {
@@ -230,7 +251,7 @@ async function runMode(mode, executable, cli, vsix, timeoutMs) {
       timeoutMs: 60000, environment: { ...cli.environment, VSCODE_PORTABLE: directory },
       logPath: path.join(directory, 'install-harness.log'),
     });
-    const launchArgs = hostArguments(directory, extensions, sample);
+    const launchArgs = hostArguments(directory, extensions, workspace);
     await writeFile(path.join(directory, 'launch.json'), JSON.stringify({
       vscodeExecutablePath: executable, extensionDevelopmentPath: [], launchArgs,
     }, null, 2) + '\n');
@@ -256,7 +277,10 @@ async function runMode(mode, executable, cli, vsix, timeoutMs) {
   assert.equal(result.mode, mode, 'The host must actually execute the expected test runner');
   assert.equal(result.loadOrigin, mode === 'dev' ? 'development-source' : 'isolated-installed-vsix');
   assert.equal(result.standaloneLanguageId, 'kagari');
-  assert.equal(result.extensionActive, false);
+  assert.equal(result.extensionActive, true);
+  assert.deepEqual(result.workspaceDefinitions, ['first', 'second']);
+  assert.equal(result.incrementalDefinition, true);
+  assert.equal(result.codeLens, true);
   assert.equal(result.themes.length, 2);
   assert.ok(result.themes.every((theme) => theme.comments && theme.pairs && theme.bracketJump));
   console.log(`[kagari-host] verified ${mode}: ${path.join(directory, 'result.json')}`);
@@ -275,12 +299,12 @@ async function main() {
     });
   }
   if (args.includes('--help')) {
-    console.log('node editors/scripts/test-vscode-host.mjs [both|dev|installed] [--vscode=/absolute/executable] [--vsix=/absolute/package.vsix] [--timeout-ms=120000]');
+    console.log('node editors/scripts/test-vscode-host.mjs [both|dev|installed] [--vscode=/absolute/executable] [--vsix=/absolute/package.vsix] [--analyzer=/absolute/kagari-analyzer] [--timeout-ms=120000]');
     return;
   }
   const mode = args.find((arg) => !arg.startsWith('--')) ?? 'both';
   assert.ok(['both', 'dev', 'installed'].includes(mode), `Unknown host mode: ${mode}`);
-  const known = ['--vscode=', '--vsix=', '--timeout-ms='];
+  const known = ['--vscode=', '--vsix=', '--analyzer=', '--timeout-ms='];
   for (const arg of args.filter((arg) => arg.startsWith('--'))) {
     assert.ok(known.some((option) => arg.startsWith(option)), `Unknown option: ${arg}`);
   }
@@ -290,15 +314,22 @@ async function main() {
     'Host timeout must be 1000..300000 milliseconds');
   const manifest = JSON.parse(await readFile(path.join(extensionSource, 'package.json'), 'utf8'));
   const vsix = path.resolve(option('vsix') ?? path.join(artifacts, `${manifest.name}-${manifest.version}.vsix`));
+  const analyzer = path.resolve(option('analyzer') ?? path.join(repository, 'target', 'release',
+    process.platform === 'win32' ? 'kagari-analyzer.exe' : 'kagari-analyzer'));
+  await access(analyzer);
   const executable = await executablePath(option('vscode'));
   const cli = await cliInvocation(executable);
   const version = await boundedProcess(cli.command, [...cli.args, '--version'], {
     timeoutMs: 15000, environment: cli.environment,
   });
   console.log(`[kagari-host] existing executable: ${executable}; version=${version.trim().split(/\r?\n/)[0]}; no download`);
+  console.log(`[kagari-host] real analyzer: ${analyzer}`);
   await mkdir(artifacts, { recursive: true });
+  if (mode !== 'installed') {
+    await boundedProcess(process.execPath, [path.join(path.dirname(script), 'package-vscode.mjs'), '--build-only'], { timeoutMs: 60000 });
+  }
   for (const selected of mode === 'both' ? ['dev', 'installed'] : [mode]) {
-    await runMode(selected, executable, cli, vsix, timeoutMs);
+    await runMode(selected, executable, cli, vsix, analyzer, timeoutMs);
   }
 }
 

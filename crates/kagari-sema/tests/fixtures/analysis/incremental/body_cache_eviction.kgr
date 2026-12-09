@@ -1,0 +1,7 @@
+fn first() -> i32 {
+    43
+}
+
+fn second() {}
+
+fn third() {}

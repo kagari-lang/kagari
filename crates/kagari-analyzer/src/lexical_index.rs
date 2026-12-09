@@ -1,0 +1,235 @@
+//! Immutable syntax-only candidates for bounded workspace navigation.
+
+mod summary;
+#[cfg(test)]
+mod tests;
+
+use self::summary::FileSummary;
+use crate::ide::symbols::SymbolKind;
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
+use kagari_source::{
+    identity::{FileId, Revision},
+    source_database::SourceSnapshot,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// An authored outline site. It can be private or recovered; semantic consumers
+/// must verify the declaration and its visibility in the consuming context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineEntry {
+    pub file: FileId,
+    pub revision: Revision,
+    pub name: Arc<str>,
+    pub kind: SymbolKind,
+    /// Name selection in the physical source's bytes.
+    pub span: Span,
+    pub container: Option<Arc<str>>,
+}
+
+/// Candidate postings and declaration outlines over exact physical source revisions.
+/// Each successor retains unchanged file summaries and posting allocations.
+#[derive(Debug, Clone, Default)]
+pub struct LexicalIndex {
+    files: BTreeMap<FileId, Arc<FileSummary>>,
+    postings: BTreeMap<Arc<str>, Arc<BTreeSet<FileId>>>,
+    aliases: BTreeMap<Arc<str>, Arc<BTreeMap<Arc<str>, usize>>>,
+    contextual_aliases: BTreeMap<Arc<str>, usize>,
+    glob_files: BTreeSet<FileId>,
+    outlines: BTreeMap<Arc<str>, Arc<Vec<OutlineEntry>>>,
+}
+
+impl LexicalIndex {
+    /// Build or update one immutable index. Parse only added and changed documents.
+    /// Cancelled work leaves the previous index unchanged.
+    pub fn update(
+        previous: Option<&Self>,
+        source: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        cancel.check()?;
+        let mut index = previous.cloned().unwrap_or_default();
+        let mut removed = Vec::new();
+        for (&id, file) in &index.files {
+            cancel.check()?;
+            if source
+                .file(id)
+                .is_none_or(|current| current.revision() != file.revision)
+            {
+                removed.push(id);
+            }
+        }
+        for id in removed {
+            cancel.check()?;
+            index.remove(id, cancel)?;
+        }
+        for source in source.files() {
+            cancel.check()?;
+            if !index.files.contains_key(&source.id()) {
+                let (file, outline) = FileSummary::prepare(source, cancel)?;
+                index.insert(source.id(), file, outline, cancel)?;
+            }
+        }
+        cancel.check()?;
+        Ok(index)
+    }
+
+    /// Whether all and only the supplied physical documents are represented
+    /// at their exact revisions. Use the shared physical workspace across all
+    /// consumer views so a stale alias cannot narrow a separate consumer.
+    pub fn covers(&self, source: &SourceSnapshot) -> bool {
+        source.files().count() == self.files.len()
+            && source.files().all(|file| {
+                self.files
+                    .get(&file.id())
+                    .is_some_and(|indexed| indexed.revision == file.revision())
+            })
+    }
+
+    /// Find documents spelling this name or any transitive import alias.
+    /// `None` requires a conservative scan of all eligible consumers. A
+    /// concrete set may overselect; resolve sites semantically before replying.
+    /// Use unfiltered candidates for relations with implicit spellings.
+    pub fn candidates(
+        &self,
+        name: &str,
+        current: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<Option<BTreeSet<FileId>>, Cancelled> {
+        cancel.check()?;
+        if !self.covers(current) {
+            return Ok(None);
+        }
+        let mut pending = vec![Arc::from(name)];
+        pending.extend(self.contextual_aliases.keys().cloned());
+        let mut seen = BTreeSet::new();
+        let mut result = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            cancel.check()?;
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(aliases) = self.aliases.get(&name) {
+                pending.extend(aliases.keys().cloned());
+            }
+            if let Some(files) = self.postings.get(&name) {
+                for &file in files.iter() {
+                    cancel.check()?;
+                    result.insert(file);
+                }
+            }
+        }
+        Ok(Some(result))
+    }
+
+    /// Enumerate outline entries spelling one exact name.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &OutlineEntry> {
+        self.outlines
+            .get(name)
+            .into_iter()
+            .flat_map(|entries| entries.iter())
+    }
+
+    /// Enumerate case-sensitive prefix matches in name order. Pass an empty
+    /// prefix to enumerate the workspace outline.
+    pub fn prefixed<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a OutlineEntry> {
+        self.outlines
+            .range(Arc::<str>::from(prefix)..)
+            .take_while(move |(name, _)| name.starts_with(prefix))
+            .flat_map(|(_, entries)| entries.iter())
+    }
+
+    /// Visit files spelling any identifier with this prefix. A file can appear
+    /// more than once when multiple identifiers match. This includes written
+    /// import aliases, which are not declarations in the outline.
+    pub fn files_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = FileId> + 'a {
+        self.postings
+            .range(Arc::<str>::from(prefix)..)
+            .take_while(move |(name, _)| name.starts_with(prefix))
+            .flat_map(|(_, files)| files.iter().copied())
+    }
+
+    /// Visit files with a written path glob, which can export a name without
+    /// spelling it. Resolve each prospective re-export before showing it.
+    pub fn glob_files(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.glob_files.iter().copied()
+    }
+
+    fn insert(
+        &mut self,
+        id: FileId,
+        file: FileSummary,
+        outline: Vec<OutlineEntry>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for name in &file.identifiers {
+            cancel.check()?;
+            Arc::make_mut(self.postings.entry(name.clone()).or_default()).insert(id);
+        }
+        for (target, alias) in &file.aliases {
+            cancel.check()?;
+            let names = Arc::make_mut(self.aliases.entry(target.clone()).or_default());
+            *names.entry(alias.clone()).or_default() += 1;
+        }
+        for alias in &file.contextual_aliases {
+            cancel.check()?;
+            *self.contextual_aliases.entry(alias.clone()).or_default() += 1;
+        }
+        for entry in outline {
+            cancel.check()?;
+            Arc::make_mut(self.outlines.entry(entry.name.clone()).or_default()).push(entry);
+        }
+        if file.has_glob {
+            self.glob_files.insert(id);
+        }
+        self.files.insert(id, Arc::new(file));
+        Ok(())
+    }
+
+    fn remove(&mut self, id: FileId, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        let file = self.files.remove(&id).expect("indexed file");
+        self.glob_files.remove(&id);
+        for name in &file.identifiers {
+            cancel.check()?;
+            let members = Arc::make_mut(self.postings.get_mut(name).expect("identifier posting"));
+            members.remove(&id);
+            if members.is_empty() {
+                self.postings.remove(name);
+            }
+        }
+        for (target, alias) in &file.aliases {
+            cancel.check()?;
+            let names = Arc::make_mut(self.aliases.get_mut(target).expect("alias posting"));
+            remove_owner(names, alias);
+            if names.is_empty() {
+                self.aliases.remove(target);
+            }
+        }
+        for alias in &file.contextual_aliases {
+            cancel.check()?;
+            remove_owner(&mut self.contextual_aliases, alias);
+        }
+        for name in &file.outline_names {
+            cancel.check()?;
+            let entries = Arc::make_mut(self.outlines.get_mut(name).expect("outline posting"));
+            entries.retain(|entry| entry.file != id);
+            if entries.is_empty() {
+                self.outlines.remove(name);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn remove_owner(names: &mut BTreeMap<Arc<str>, usize>, name: &str) {
+    let owners = names.get_mut(name).expect("alias contribution");
+    *owners -= 1;
+    if *owners == 0 {
+        names.remove(name);
+    }
+}

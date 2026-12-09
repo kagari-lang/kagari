@@ -98,6 +98,7 @@ pub struct ModuleSignatures {
     /// Signature type-reference, field and constraint facts.
     pub(crate) signature_facts: Arc<SignatureFacts>,
     pub(crate) diagnostics: SmallVec<[AnchoredDiagnostic<ItemAnchor>; 4]>,
+    pub(crate) reused_callable_contracts: usize,
 }
 
 /// Per-module constant type index available to body checking.

@@ -1,0 +1,18 @@
+use lib::damage as downstream;
+
+use lib::math as m;
+
+fn entry() -> i32 {
+    downstream() + m::sum() + lib::math::sum()
+}
+
+fn typed(value: lib::math::Amount) -> lib::math::Amount {
+    value
+}
+
+mod forwarded {
+    use lib::damage;
+    fn direct() -> i32 {
+        damage()
+    }
+}

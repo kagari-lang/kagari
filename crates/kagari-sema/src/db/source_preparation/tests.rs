@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::{ModuleView, ProjectView, SemanticDb, source_cache::DOCUMENT_CAPACITY};
+use crate::db::{ModuleView, ProjectView, SemanticDb, source_cache::MIN_DOCUMENT_CAPACITY};
 use kagari_base::{
     identity::{ModuleIdentity, PackageId},
     span::Span,
@@ -163,7 +163,7 @@ fn inline_views_share_exact_parse_and_lowerings_and_outlive_eviction() {
     }
     assert!(declarations.module(nested_source.id()).is_some());
 
-    for _ in 0..DOCUMENT_CAPACITY {
+    for _ in 0..MIN_DOCUMENT_CAPACITY {
         let filler = Arc::new(SourceFile::new("filler.kgr", ""));
         db.snapshot(SourceSnapshot::single_file(filler), &Default::default())
             .unwrap();

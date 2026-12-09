@@ -1,0 +1,32 @@
+struct Sample {
+    val inner: i32,
+}
+
+impl Sample {
+    fn wrap(self) -> Sample {
+        self
+    }
+}
+
+fn make() -> Sample {
+    Sample { inner: 7 }
+}
+
+fn apply(_tag: char, callback: fn(Sample) -> i32) -> i32 {
+    callback(make())
+}
+
+fn inspect() -> i32 {
+    val annotated: Sample = make();
+    val local = make();
+    val output = apply('😀', |value| value.inner);
+    val chained = make() // intermediate receiver
+    .wrap() // intermediate result
+    .inner;
+    annotated.inner + local.inner + output + chained
+}
+
+fn outside() -> i32 {
+    val other = make();
+    other.inner
+}

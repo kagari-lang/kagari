@@ -1,0 +1,11 @@
+trait Reader<T> {
+    type Item;
+
+    fn read(self, value: T) -> T;
+}
+
+struct Handle {}
+
+impl Reader<i32> for Handle {}
+
+fn noisy(value: i32) {}

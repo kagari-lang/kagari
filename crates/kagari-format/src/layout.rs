@@ -1,5 +1,6 @@
 //! Small layout documents and the sole owner of width decisions.
 
+use crate::Options;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 #[derive(Debug, Clone)]
@@ -39,33 +40,52 @@ impl Doc {
 
 pub(crate) fn print(
     doc: &Doc,
-    width: usize,
-    indent: usize,
+    options: Options,
     newline: &str,
+    fragment_prefix: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<String, Cancelled> {
+    let prefix = fragment_prefix.unwrap_or("");
+    let line_indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
+    let column = measured_column(prefix, options.indent_width);
+    let alignment = column - measured_column(line_indent, options.indent_width);
     let mut printer = Printer {
         output: String::new(),
-        column: 0,
-        pending_indent: 0,
-        width,
-        indent,
+        column,
+        pending_indent: None,
+        line_indent,
+        base_column: column,
+        alignment,
+        width: options.max_width,
+        indent: options.indent_width,
         newline,
         cancel,
     };
     printer.write(doc, 0, false)?;
-    while printer.output.ends_with(['\r', '\n']) {
-        printer.output.pop();
+    if fragment_prefix.is_none() {
+        while printer.output.ends_with(['\r', '\n']) {
+            printer.output.pop();
+        }
+        printer.output.push_str(newline);
     }
-    printer.output.push_str(newline);
     cancel.check()?;
     Ok(printer.output)
+}
+
+fn measured_column(text: &str, tab_size: usize) -> usize {
+    text.chars().fold(0, |column, ch| match ch {
+        '\t' => column + tab_size - column % tab_size,
+        _ => column + 1,
+    })
 }
 
 struct Printer<'a> {
     output: String,
     column: usize,
-    pending_indent: usize,
+    pending_indent: Option<usize>,
+    line_indent: &'a str,
+    base_column: usize,
+    alignment: usize,
     width: usize,
     indent: usize,
     newline: &'a str,
@@ -78,10 +98,10 @@ impl Printer<'_> {
         match doc {
             Doc::Text(text) => {
                 if !text.is_empty() {
-                    if self.pending_indent > 0 {
-                        self.output.push_str(&" ".repeat(self.pending_indent));
-                        self.column = self.pending_indent;
-                        self.pending_indent = 0;
+                    if let Some(indent) = self.pending_indent.take() {
+                        self.output.push_str(self.line_indent);
+                        self.output.push_str(&" ".repeat(self.alignment + indent));
+                        self.column = self.base_column + indent;
                     }
                     self.output.push_str(text);
                     self.column = text
@@ -91,11 +111,7 @@ impl Printer<'_> {
                         });
                 }
             }
-            Doc::RequiredLine => {
-                self.output.push_str(self.newline);
-                self.column = 0;
-                self.pending_indent = depth * self.indent;
-            }
+            Doc::RequiredLine => self.line_break(depth),
             Doc::Line {
                 flat: replacement,
                 hard,
@@ -103,9 +119,7 @@ impl Printer<'_> {
                 if flat && !hard {
                     self.write(&Doc::text(*replacement), depth, flat)?;
                 } else {
-                    self.output.push_str(self.newline);
-                    self.column = 0;
-                    self.pending_indent = depth * self.indent;
+                    self.line_break(depth);
                 }
             }
             Doc::Concat(parts) => {
@@ -115,14 +129,21 @@ impl Printer<'_> {
             }
             Doc::Indent(inner) => self.write(inner, depth + 1, flat)?,
             Doc::Group(inner) => {
-                let remaining = self
-                    .width
-                    .saturating_sub(self.column.max(self.pending_indent));
+                let column = self
+                    .pending_indent
+                    .map_or(self.column, |indent| self.base_column + indent);
+                let remaining = self.width.saturating_sub(column);
                 let fits = flat || flat_width(inner, remaining, self.cancel)?.is_some();
                 self.write(inner, depth, fits)?;
             }
         }
         Ok(())
+    }
+
+    fn line_break(&mut self, depth: usize) {
+        self.output.push_str(self.newline);
+        self.column = 0;
+        self.pending_indent = Some(depth * self.indent);
     }
 }
 
@@ -174,16 +195,25 @@ mod tests {
         ])
         .group();
         assert_eq!(
-            print(&list, 100, 4, "\n", &Default::default()).unwrap(),
+            print(&list, Options::default(), "\n", None, &Default::default()).unwrap(),
             "call(first, second)\n"
         );
+        let narrow = Options {
+            max_width: 12,
+            indent_width: 2,
+            ..Options::default()
+        };
         assert_eq!(
-            print(&list, 12, 2, "\r\n", &Default::default()).unwrap(),
+            print(&list, narrow, "\r\n", None, &Default::default()).unwrap(),
             "call(\r\n  first,\r\n  second\r\n)\r\n"
         );
         let literal = Doc::Concat(vec![Doc::hard(), Doc::text("\"first\n  second\n\"")]).indent();
+        let width_one = Options {
+            max_width: 1,
+            ..Options::default()
+        };
         assert_eq!(
-            print(&literal, 1, 4, "\r\n", &Default::default()).unwrap(),
+            print(&literal, width_one, "\r\n", None, &Default::default()).unwrap(),
             "\r\n    \"first\n  second\n\"\r\n"
         );
     }

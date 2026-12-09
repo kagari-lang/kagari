@@ -1,0 +1,7 @@
+pub struct Amount {
+    val value: i32,
+}
+
+pub fn sum() -> i32 {
+    7
+}

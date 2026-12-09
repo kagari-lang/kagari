@@ -4,7 +4,7 @@ pub enum PositionEncoding {
     Utf16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     pub line: usize,
     pub character: usize,
@@ -64,12 +64,26 @@ impl LineIndex {
         position: Position,
         encoding: PositionEncoding,
     ) -> Option<usize> {
+        self.encoded_offset(text, position, encoding, false)
+    }
+
+    pub(crate) fn offset_utf16_clamped(&self, text: &str, position: Position) -> Option<usize> {
+        self.encoded_offset(text, position, PositionEncoding::Utf16, true)
+    }
+
+    fn encoded_offset(
+        &self,
+        text: &str,
+        position: Position,
+        encoding: PositionEncoding,
+        clamp: bool,
+    ) -> Option<usize> {
         let start = *self.starts.get(position.line)?;
         let line = text.get(start..*self.ends.get(position.line)?)?;
         match encoding {
-            PositionEncoding::Utf8 => (position.character <= line.len()
-                && line.is_char_boundary(position.character))
-            .then_some(start + position.character),
+            PositionEncoding::Utf8 => line
+                .is_char_boundary(position.character)
+                .then(|| start + position.character),
             PositionEncoding::Utf16 => {
                 let mut units = 0;
                 for (offset, ch) in line.char_indices() {
@@ -81,7 +95,7 @@ impl LineIndex {
                         return None;
                     }
                 }
-                (units == position.character).then_some(start + line.len())
+                (clamp || units == position.character).then_some(start + line.len())
             }
         }
     }

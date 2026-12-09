@@ -1,0 +1,709 @@
+//! Request admission, exact-input waiting and the single reply/cancellation registry.
+
+pub(super) mod semantic_tokens;
+
+use crate::{
+    coordinator::ContextOutcome,
+    handlers::{
+        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, decode,
+        lifecycle::{self, ClientFeatures, Lifecycle},
+        refactoring::{self, WorkspaceInputs},
+    },
+    main_loop::{Event, MainLoop, discovery::DiscoveryState},
+    state::{ContextKey, ContextVersion},
+    transport::{TraceEvent, TraceSignatureReuse},
+};
+use kagari_analyzer::workspace::discovery::DeclarationScan;
+use kagari_base::cancellation::CancellationToken;
+use kagari_sema::db::ProjectView;
+use kagari_source::source::SourceFile;
+use lsp_server::{ErrorCode, Request, RequestId, Response};
+use lsp_types::{
+    InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
+    request::{
+        CodeLensRefresh, Initialize, InlayHintRefreshRequest, Request as RequestMethod, Shutdown,
+        WillRenameFiles, WorkspaceSymbolRequest,
+    },
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(super) struct Requests {
+    active: HashMap<RequestId, Active>,
+    next: u64,
+}
+
+struct Active {
+    serial: u64,
+    trace: RequestTrace,
+    cancel: CancellationToken,
+    // None denotes a dispatched worker, still cancellable by ID.
+    pending: Option<Pending>,
+    edit_generation: Option<u64>,
+}
+
+struct RequestTrace {
+    method: String,
+    started: Option<Instant>,
+    generation: Option<u64>,
+    cache: Option<&'static str>,
+    signature_reuse: Option<TraceSignatureReuse>,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+enum Pending {
+    Document(WaitingDocument),
+    Refresh(BTreeMap<u64, u64>),
+    WorkspaceSymbols(WorkspaceSymbolParams),
+    FileRename(RenameFilesParams, BTreeMap<u64, u64>),
+}
+
+struct WaitingDocument {
+    request: DocumentRequest,
+    file: Arc<SourceFile>,
+    discovery: Option<BTreeMap<u64, u64>>,
+    contexts: BTreeMap<ContextKey, ContextVersion>,
+    waited: bool,
+}
+
+enum Admission {
+    Wait,
+    Empty,
+    Error(ErrorCode, String),
+    Document(Vec<Arc<ProjectView>>, Option<WorkspaceInputs>),
+}
+
+impl MainLoop<'_> {
+    pub(super) fn refresh_presentation(&mut self, hints: bool, lenses: bool) {
+        for (needed, method) in [
+            (
+                hints && self.client.refresh_inlay_hints,
+                InlayHintRefreshRequest::METHOD,
+            ),
+            (
+                lenses && self.client.refresh_code_lenses,
+                CodeLensRefresh::METHOD,
+            ),
+        ] {
+            if needed {
+                self.requests.next += 1;
+                let id = RequestId::from(format!("kagari-presentation-{}", self.requests.next));
+                self.outgoing
+                    .push(Request::new(id, method.to_owned(), ()).into());
+            }
+        }
+    }
+
+    pub(super) fn handle_request(&mut self, request: Request) {
+        let Request { id, method, params } = request;
+        if self.requests.active.contains_key(&id) {
+            // The outstanding request retains the ID and receives its one reply.
+            eprintln!("kagari-analyzer: duplicate active LSP request ID {id}");
+            return;
+        }
+        let trace = RequestTrace {
+            method,
+            started: self.trace.is_enabled().then(Instant::now),
+            generation: (self.lifecycle == Lifecycle::Running && self.world.generation != 0)
+                .then_some(self.world.generation),
+            cache: None,
+            signature_reuse: None,
+        };
+        self.requests.next += 1;
+        self.requests.active.insert(
+            id.clone(),
+            Active {
+                serial: self.requests.next,
+                trace,
+                cancel: CancellationToken::default(),
+                pending: None,
+                edit_generation: None,
+            },
+        );
+        let method = self.requests.active[&id].trace.method.clone();
+        if let Err((code, error)) = self.route_request(&id, &method, params) {
+            self.respond(Response::new_err(id, code as i32, error));
+        }
+    }
+
+    fn route_request(
+        &mut self,
+        id: &RequestId,
+        method: &str,
+        params: Value,
+    ) -> Result<(), (ErrorCode, String)> {
+        let invalid = |error| (ErrorCode::InvalidParams, error);
+        if self.lifecycle == Lifecycle::Shutdown {
+            return Err((ErrorCode::InvalidRequest, "server has shut down".into()));
+        }
+        if method == Initialize::METHOD {
+            if self.lifecycle != Lifecycle::Uninitialized {
+                return Err((
+                    ErrorCode::InvalidRequest,
+                    "server is already initialized".into(),
+                ));
+            }
+            let params: InitializeParams = decode(params).map_err(invalid)?;
+            self.client = ClientFeatures::from_initialize(&params);
+            self.tokens.negotiate(&params);
+            self.set_check_progress(
+                params
+                    .capabilities
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.work_done_progress == Some(true)),
+            );
+            self.roots.watch_support = lifecycle::watch_support(&params);
+            for root in lifecycle::roots(params, &self.cwd) {
+                self.add_root(root);
+            }
+            self.lifecycle = Lifecycle::AwaitingInitialized;
+            self.respond(Response::new_ok(
+                id.clone(),
+                lifecycle::capabilities(self.tokens.capability()),
+            ));
+            return Ok(());
+        }
+        if self.lifecycle != Lifecycle::Running {
+            return Err((
+                ErrorCode::ServerNotInitialized,
+                "server is not initialized".into(),
+            ));
+        }
+        if method == Shutdown::METHOD {
+            decode::<()>(params).map_err(invalid)?;
+            self.lifecycle = Lifecycle::Shutdown;
+            self.publication.stop();
+            self.stop_checks();
+            self.contexts.clear();
+            for root in self.roots.entries.values_mut() {
+                root.cancel_discovery();
+            }
+            let pending: Vec<_> = self
+                .requests
+                .active
+                .keys()
+                .filter(|key| *key != id)
+                .cloned()
+                .collect();
+            for pending in pending {
+                self.cancel_request(pending);
+            }
+            self.respond(Response::new_ok(id.clone(), ()));
+            return Ok(());
+        }
+        if method == REFRESH_DECLARATIONS {
+            decode::<()>(params).map_err(invalid)?;
+            let roots: Vec<_> = self.roots.entries.keys().copied().collect();
+            let waiting = roots
+                .into_iter()
+                .map(|root| {
+                    (
+                        root,
+                        self.begin_discovery(root, DeclarationScan::RequireConfigured),
+                    )
+                })
+                .collect();
+            self.requests
+                .active
+                .get_mut(id)
+                .expect("active request")
+                .pending = Some(Pending::Refresh(waiting));
+            self.changed(Duration::ZERO);
+            return Ok(());
+        }
+        if method == RUN_CHECK {
+            decode::<()>(params).map_err(invalid)?;
+            self.run_check();
+            self.respond(Response::new_ok(id.clone(), ()));
+            return Ok(());
+        }
+        let workspace_request = match method {
+            WorkspaceSymbolRequest::METHOD => Some(Pending::WorkspaceSymbols(
+                decode(params.clone()).map_err(invalid)?,
+            )),
+            WillRenameFiles::METHOD => Some(Pending::FileRename(
+                decode(params.clone()).map_err(invalid)?,
+                self.roots
+                    .entries
+                    .keys()
+                    .map(|&root| (root, self.discovery_id(root)))
+                    .collect(),
+            )),
+            _ => None,
+        };
+        if let Some(request) = workspace_request {
+            self.requests
+                .active
+                .get_mut(id)
+                .expect("active request")
+                .pending = Some(request);
+            return Ok(());
+        }
+        let Some(request) = DocumentRequest::parse(method, params) else {
+            return Err((ErrorCode::MethodNotFound, "unsupported request".into()));
+        };
+        let request = request.map_err(invalid)?;
+        let Some(file) = self
+            .text
+            .file(&self.world.sources, request.uri())
+            .map_err(invalid)?
+        else {
+            self.respond(Response::new_ok(id.clone(), Value::Null));
+            return Ok(());
+        };
+        if request.is_text_only() {
+            self.dispatch(id.clone(), request, file, Vec::new(), None, None);
+            return Ok(());
+        }
+        self.requests
+            .active
+            .get_mut(id)
+            .expect("active request")
+            .pending = Some(Pending::Document(WaitingDocument {
+            request,
+            file,
+            discovery: None,
+            contexts: BTreeMap::new(),
+            waited: false,
+        }));
+        Ok(())
+    }
+
+    pub(super) fn advance_requests(&mut self) {
+        let pending: Vec<_> = self
+            .requests
+            .active
+            .iter()
+            .filter(|(_, active)| active.pending.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in pending {
+            let work = self
+                .requests
+                .active
+                .get_mut(&id)
+                .and_then(|active| active.pending.take())
+                .expect("pending request");
+            self.advance_request(id, work);
+        }
+    }
+
+    fn advance_request(&mut self, id: RequestId, mut work: Pending) {
+        let decision = match &mut work {
+            Pending::Document(document) => self.admission(document),
+            Pending::Refresh(waiting) => match self.discoveries(waiting) {
+                Ok(true) => Admission::Empty,
+                Ok(false) => Admission::Wait,
+                Err((code, error)) => Admission::Error(code, error),
+            },
+            Pending::WorkspaceSymbols(params) => match self.workspace_symbol_work(params) {
+                Ok(Some(symbols)) => {
+                    self.submit_workspace(id, false, move |cancel| symbols.run(cancel));
+                    return;
+                }
+                Ok(None) => Admission::Wait,
+                Err(error) => Admission::Error(ErrorCode::RequestFailed, error),
+            },
+            Pending::FileRename(_, roots) => match self.discoveries(roots) {
+                Ok(true)
+                    if roots.len() == self.roots.entries.len()
+                        && self.contexts.values().all(|slot| slot.outcome.is_some()) =>
+                {
+                    let Pending::FileRename(params, _) = work else {
+                        unreachable!("file rename")
+                    };
+                    let workspace = self.workspace_inputs(
+                        self.world
+                            .ready
+                            .values()
+                            .map(|(_, view)| view.clone())
+                            .collect(),
+                    );
+                    let lexical = self.world.lexical_index.clone();
+                    self.submit_workspace(id, true, move |cancel| {
+                        refactoring::file_rename(&workspace, lexical.as_deref(), params, cancel)
+                    });
+                    return;
+                }
+                Ok(true) if roots.len() != self.roots.entries.len() => Admission::Error(
+                    ErrorCode::ContentModified,
+                    "workspace folders changed".into(),
+                ),
+                Ok(_) => Admission::Wait,
+                Err((code, error)) => Admission::Error(code, error),
+            },
+        };
+        match decision {
+            Admission::Wait => {
+                self.requests
+                    .active
+                    .get_mut(&id)
+                    .expect("active request")
+                    .pending = Some(work)
+            }
+            Admission::Empty => self.respond(Response::new_ok(id, Value::Null)),
+            Admission::Error(code, error) => {
+                self.respond(Response::new_err(id, code as i32, error))
+            }
+            Admission::Document(views, workspace) => {
+                let Pending::Document(document) = work else {
+                    unreachable!("document admission")
+                };
+                self.dispatch(
+                    id,
+                    document.request,
+                    document.file,
+                    views,
+                    workspace,
+                    Some(if document.waited { "miss" } else { "hit" }),
+                );
+            }
+        }
+    }
+
+    fn admission(&self, document: &mut WaitingDocument) -> Admission {
+        let modified = || {
+            Admission::Error(
+                ErrorCode::ContentModified,
+                "document or its analysis context changed".into(),
+            )
+        };
+        if self
+            .world
+            .sources
+            .file(document.file.id())
+            .is_none_or(|file| file.revision() != document.file.revision())
+        {
+            return modified();
+        }
+        let owners = self.context_keys(&document.file);
+        let cross_file = document.request.is_cross_file();
+        let keys: Vec<_> = if cross_file {
+            self.contexts.keys().cloned().collect()
+        } else {
+            owners.clone()
+        };
+        let relevant = if cross_file {
+            self.roots.entries.keys().copied().collect()
+        } else {
+            self.roots.relevant(document.file.name())
+        };
+        let involved = relevant
+            .iter()
+            .copied()
+            .chain(keys.iter().filter_map(ContextKey::root));
+        let discovery = document.discovery.get_or_insert_with(|| {
+            involved
+                .clone()
+                .map(|root| (root, self.discovery_id(root)))
+                .collect()
+        });
+        if involved
+            .into_iter()
+            .any(|root| !discovery.contains_key(&root))
+        {
+            return modified();
+        }
+        let discovered = match self.discoveries(discovery) {
+            Ok(ready) => ready,
+            Err((code, error)) => return Admission::Error(code, error),
+        };
+        // Pin already-known package contexts even while a different owning root
+        // is discovering. A loose context is provisional until all owners are known.
+        if document
+            .contexts
+            .iter()
+            .any(|(key, version)| !keys.contains(key) || self.live_version(key) != Some(*version))
+        {
+            return modified();
+        }
+        for key in keys {
+            if (discovered || matches!(key, ContextKey::Package(..)))
+                && let Some(version) = self.live_version(&key)
+            {
+                document.contexts.insert(key, version);
+            }
+        }
+        if !discovered {
+            document.waited = true;
+            return Admission::Wait;
+        }
+        let mut views = Vec::new();
+        let mut consumers = Vec::new();
+        let mut waiting = false;
+        for (key, version) in &document.contexts {
+            match &self.contexts[key].outcome {
+                Some(ContextOutcome::Ready(_)) => {
+                    let Some((published, view)) = self.world.ready.get(key) else {
+                        return modified();
+                    };
+                    if published != version {
+                        return modified();
+                    }
+                    if owners.contains(key) {
+                        views.push(view.clone());
+                    }
+                    if cross_file {
+                        consumers.push(view.clone());
+                    }
+                }
+                Some(ContextOutcome::RecoveryDiagnostics(_)) if !owners.contains(key) => {}
+                Some(ContextOutcome::RecoveryDiagnostics(_)) => return Admission::Empty,
+                Some(ContextOutcome::Failed(message)) => {
+                    return Admission::Error(ErrorCode::RequestFailed, message.clone());
+                }
+                Some(ContextOutcome::Superseded) => return modified(),
+                None => waiting = true,
+            }
+        }
+        if waiting {
+            document.waited = true;
+            Admission::Wait
+        } else {
+            Admission::Document(views, cross_file.then(|| self.workspace_inputs(consumers)))
+        }
+    }
+
+    fn discovery_id(&self, root: u64) -> u64 {
+        match self.roots.entries[&root].state {
+            DiscoveryState::Committed(id)
+            | DiscoveryState::InFlight(id)
+            | DiscoveryState::Failed(id, _) => id,
+        }
+    }
+
+    fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
+        let physical = self.world.sources.clone();
+        let read_only = physical
+            .files()
+            .filter(|file| {
+                self.roots.entries.values().any(|root| {
+                    root.graph.as_ref().is_some_and(|graph| {
+                        graph.owners(file.id()).is_empty()
+                            && graph.contains_declaration_path(file.name())
+                    })
+                })
+            })
+            .map(|file| file.id())
+            .collect();
+        WorkspaceInputs {
+            views,
+            physical,
+            read_only,
+        }
+    }
+
+    fn discoveries(&self, requirements: &BTreeMap<u64, u64>) -> Result<bool, (ErrorCode, String)> {
+        let mut ready = true;
+        for (&root, &id) in requirements {
+            match self.roots.entries.get(&root).map(|root| &root.state) {
+                Some(DiscoveryState::Committed(active)) if *active == id => {}
+                Some(DiscoveryState::InFlight(active)) if *active == id => ready = false,
+                Some(DiscoveryState::Failed(active, error)) if *active == id => {
+                    return Err((ErrorCode::RequestFailed, error.clone()));
+                }
+                _ => {
+                    return Err((
+                        ErrorCode::ContentModified,
+                        "workspace discovery was superseded".into(),
+                    ));
+                }
+            }
+        }
+        Ok(ready)
+    }
+
+    fn dispatch(
+        &mut self,
+        id: RequestId,
+        request: DocumentRequest,
+        file: Arc<SourceFile>,
+        views: Vec<Arc<ProjectView>>,
+        workspace: Option<WorkspaceInputs>,
+        cache: Option<&'static str>,
+    ) {
+        if let DocumentRequest::SemanticTokens(tokens) = request {
+            self.dispatch_semantic_tokens(id, *tokens, file, views, cache);
+            return;
+        }
+        let active = self.requests.active.get_mut(&id).expect("active request");
+        active.trace.cache = cache;
+        if request.is_cross_file() {
+            active.edit_generation = Some(self.world.generation);
+        }
+        let serial = active.serial;
+        let tracing = active.trace.started.is_some();
+        let cancel = active.cancel.clone();
+        let emit = self.emit.clone();
+        let reply_id = id.clone();
+        let client = self.client;
+        let inlay_hints = self.config.inlay_hints;
+        let code_lens = self.config.code_lens;
+        let generation = self.world.generation;
+        let lexical = request
+            .uses_lexical_index()
+            .then(|| self.world.lexical_index.clone())
+            .flatten();
+        #[cfg(test)]
+        let hook = self.hooks.request.clone();
+        let pool = if request.is_text_only() {
+            &self.syntax
+        } else {
+            &self.interactive
+        };
+        let result = pool.submit(move || {
+            #[cfg(test)]
+            if let Some(hook) = hook {
+                hook(&reply_id, &views);
+            }
+            if cancel.check().is_err() {
+                return;
+            }
+            let input = RequestInput {
+                views: &views,
+                lexical: lexical.as_deref(),
+                client,
+                workspace: workspace.as_ref(),
+                inlay_hints,
+                code_lens,
+                generation,
+            };
+            let reply = match request.run(&file, &input, &cancel) {
+                Ok(value) => Response::new_ok(reply_id, value),
+                Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
+            };
+            let mut signature_reuse = None;
+            if tracing && reply.response_result.is_ok() {
+                for reuse in views.iter().filter_map(|view| view.signature_reuse()) {
+                    let total = signature_reuse.get_or_insert_with(TraceSignatureReuse::default);
+                    total.type_surfaces |= reuse.type_surfaces;
+                    total.callable_contracts += reuse.callable_contracts;
+                }
+            }
+            let _ = emit.send(Event::Reply(serial, reply, signature_reuse));
+        });
+        if let Err(error) = result {
+            self.respond(Response::new_err(
+                id,
+                ErrorCode::RequestFailed as i32,
+                error,
+            ));
+        }
+    }
+
+    fn submit_workspace(
+        &mut self,
+        id: RequestId,
+        edit: bool,
+        run: impl FnOnce(&CancellationToken) -> Result<Value, String> + Send + 'static,
+    ) {
+        let active = self
+            .requests
+            .active
+            .get_mut(&id)
+            .expect("active workspace request");
+        active.edit_generation = edit.then_some(self.world.generation);
+        let serial = active.serial;
+        let cancel = active.cancel.clone();
+        let emit = self.emit.clone();
+        let reply_id = id.clone();
+        let pool = if edit {
+            &self.interactive
+        } else {
+            &self.syntax
+        };
+        if let Err(error) = pool.submit(move || {
+            if cancel.check().is_err() {
+                return;
+            }
+            let reply = match run(&cancel) {
+                Ok(value) => Response::new_ok(reply_id, value),
+                Err(error) => Response::new_err(reply_id, ErrorCode::RequestFailed as i32, error),
+            };
+            let _ = emit.send(Event::Reply(serial, reply, None));
+        }) {
+            self.respond(Response::new_err(
+                id,
+                ErrorCode::RequestFailed as i32,
+                error,
+            ));
+        }
+    }
+
+    pub(super) fn cancel_request(&mut self, id: RequestId) {
+        self.respond(Response::new_err(
+            id,
+            ErrorCode::RequestCanceled as i32,
+            "request cancelled".into(),
+        ));
+    }
+
+    pub(super) fn complete_worker(
+        &mut self,
+        serial: u64,
+        response: Response,
+        signature_reuse: Option<TraceSignatureReuse>,
+    ) {
+        let Some(active) = self
+            .requests
+            .active
+            .get_mut(&response.id)
+            .filter(|active| active.serial == serial)
+        else {
+            return;
+        };
+        let response = if active
+            .edit_generation
+            .is_some_and(|generation| generation != self.world.generation)
+        {
+            Response::new_err(
+                response.id,
+                ErrorCode::ContentModified as i32,
+                "workspace changed during the request".into(),
+            )
+        } else {
+            active.trace.signature_reuse = signature_reuse;
+            response
+        };
+        self.respond(response);
+    }
+
+    fn respond(&mut self, response: Response) {
+        let Some(active) = self.requests.active.remove(&response.id) else {
+            return;
+        };
+        if let Some(started) = active.trace.started {
+            let completed = Instant::now();
+            let status = match &response.response_result {
+                Ok(_) => "ok",
+                Err(err) if err.code == ErrorCode::RequestCanceled as i32 => "cancelled",
+                Err(err) if err.code == ErrorCode::ContentModified as i32 => "content_modified",
+                Err(_) => "error",
+            };
+            self.record_trace(TraceEvent {
+                method: &active.trace.method,
+                generation: active.trace.generation,
+                elapsed_ms: completed.duration_since(started).as_secs_f64() * 1000.0,
+                at_ms: self.trace.timestamp(completed),
+                cache: active.trace.cache,
+                status,
+                source_cache: None,
+                signature_reuse: active.trace.signature_reuse,
+                document_version: None,
+                run_id: None,
+            });
+        }
+        self.outgoing.push(response.into());
+    }
+}
