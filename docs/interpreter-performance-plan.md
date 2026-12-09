@@ -1103,6 +1103,12 @@ are verified independently of the timing gate.
   from the existing top frame. Retained leases, observation and a
   failed fast attempt use ordinary admission. All four targets and
   45 execution guards passed, with no growth of the dispatch stack.
+- **G13a / IE02 checked struct fields retained.** [Mac pairs and assembly](performance-baseline.md#g13a--ie02-checked-struct-field-dispatch-retained)
+  show 0.7855, 0.7863 and 0.4807 for the nested, flat and source-form
+  field workloads, with all 45 guards passing. Checked field accesses
+  share the ordinary implementation and resume directly on success.
+  Faults take the full effect route. Reference writes retain the
+  original Host check.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

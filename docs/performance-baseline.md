@@ -943,6 +943,62 @@ strict-provenance Miri. The fixture-compiling Miri variant initially
 stopped at the isolated `getcwd`; native tests covered those fixtures.
 Structure, fmt, workspace Clippy and diff checks passed.
 
+### G13a / IE02 checked struct fields: pre-edit evidence
+
+The retained image executes 550,054 (`struct_field_rw`) and 500,048
+(`struct_field_flat_rw`) events in 50,003 iterations. The nested case
+reads one traced field and two scalar fields, then writes two scalar
+fields. The flat case has the same scalar traffic without the outer
+reference load. Source-form `field` executes 40,013 events in 5,000
+iterations. Its inspected loop has two scalar reads and one scalar
+write around the checked arithmetic. All allocate only at setup.
+There is no per-iteration language call. Object layout, bounds, exact
+Local/Host ownership and checked arithmetic determine the required
+receiver/field accesses and the store commit order.
+
+ARM64 `dispatch_effect` publishes the PC, reloads the 12-byte record,
+and jumps through its table in `0x100764d80..0x100764e28`. This
+prefix alone is 16.97%, 17.94% and 16.71% in the three current
+workloads. The field readers and writers themselves also contain
+required checks (`read_field` at `0x100790c28`,
+`store_struct_field` at `0x10076a71c`). The trial can remove the
+generic effect entry and redispatch from each eligible field access
+while sharing the exact read and write helpers, using checked scratch
+indices and leaving PC publication with the complete failure path.
+Both success and failure produce the same Compact instruction vector.
+Successful operations write their destination or field once. Any
+failed attempt precedes a write and falls back to the full effect
+implementation. Reference stores retain the original Host check.
+Estimated removable time after a narrow helper branch is 8–14%.
+
+### G13a / IE02 checked struct field dispatch retained
+
+| Target | Median vs frozen | Pair range | Faster |
+| --- | ---: | ---: | ---: |
+| `struct_field_rw` | 0.7855 | 0.7833–0.7911 | 7/7 |
+| `struct_field_flat_rw` | 0.7863 | 0.7748–0.7943 | 7/7 |
+| `forms_field` | 0.4807 | 0.4801–0.8808 | 7/7 |
+
+All three paired process-median ranges are disjoint. The preceding
+frozen-normalized ratios were 0.9109, 0.9234 and 0.9998. The source
+form has two baseline timing modes; all seven pairs favor the trial.
+All 45 guards pass, maximum 1.0102 (`enum_construct_match`). Host
+reference array, Host callback, Native, string calls and string
+constants ratios are 0.9708, 0.9207, 0.9179, 0.9595 and 1.0072.
+The actual Native stub keeps the same argument setup after relocation.
+
+The success path calls a 220-byte family helper, then branches
+straight to the next prepared word at `0x1007628e4`. The only
+`Fault` drop in the helper is behind the failure branch, which also
+replays through the existing effect. The copy of `AggregateSite` to
+the helper's argument area is a 24-byte ABI transfer. The common
+`drive_from` frame stays 736 bytes with the same vector spill pair.
+Dispatch text grows by 128 bytes, and the cold effect function
+shrinks by 500 bytes. The candidate's call stack samples show the
+shared field read/write helpers directly under `try_struct_field`.
+The 29 micro instruction vectors remain identical, including the
+nested and flat primary workloads.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

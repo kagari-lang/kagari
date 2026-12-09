@@ -239,11 +239,21 @@ impl Execution<'_> {
             | Opcode::EnumTag
             | Opcode::TestEnumVariant => {
                 let site = body.aggregate_site(ext.bits());
-                self.read_aggregate(frame, instruction.a(), instruction.b(), site)?;
+                self.read_aggregate(
+                    [frame.ref_base as usize, frame.scalar_base as usize],
+                    instruction.a(),
+                    instruction.b(),
+                    site,
+                )?;
             }
             Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {
                 let site = body.aggregate_site(ext.bits());
-                self.write_struct_field(frame, instruction.a(), instruction.b(), site)?;
+                self.write_struct_field(
+                    [frame.ref_base as usize, frame.scalar_base as usize],
+                    instruction.a(),
+                    instruction.b(),
+                    site,
+                )?;
             }
             _ => unreachable!("unsupported opcode rejected at compact link"),
         }

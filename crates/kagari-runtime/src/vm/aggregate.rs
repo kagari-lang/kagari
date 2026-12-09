@@ -1,7 +1,10 @@
 use std::{slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotBank;
+use kagari_bytecode::{
+    program::SlotBank,
+    word::{Opcode, read::PreparedInstruction},
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -10,6 +13,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
+        PreparedFunc,
         aggregate::{AggregateSite, FieldTag},
         reflection::{FieldSelection, ReflectedStruct},
     },
@@ -299,15 +303,36 @@ impl Execution<'_> {
         self.scratch.scalars[scalar_out..].fill(0);
     }
 
+    /// Attempt only non-allocating struct reads and scalar writes. A failed
+    /// check leaves both banks and the object untouched for ordinary dispatch.
+    #[inline(never)]
+    pub(super) fn try_struct_field(
+        &mut self,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+        ref_base: usize,
+        scalar_base: usize,
+    ) -> bool {
+        let site = body.aggregate_site(instruction.extension().bits());
+        let bases = [ref_base, scalar_base];
+        let receiver = instruction.a();
+        let operand = instruction.b();
+        let result = if instruction.opcode == Opcode::SetStructFieldScalar {
+            self.write_struct_field(bases, receiver, operand, site)
+        } else {
+            self.read_aggregate(bases, receiver, operand, site)
+        };
+        result.is_ok()
+    }
+
     pub(super) fn read_aggregate(
         &mut self,
-        frame: CallFrame,
+        [ref_base, scalar_base]: [usize; 2],
         receiver: u32,
         dst: u32,
         site: AggregateSite,
     ) -> Result<(), Fault> {
-        let ref_base = frame.ref_base as usize;
-        let scalar_dst = frame.scalar_base as usize + dst as usize;
+        let scalar_dst = scalar_base + dst as usize;
         let receiver = self.scratch.refs[ref_base + receiver as usize];
         // SAFETY: the verifier checks a live exact-type receiver bank slot;
         // checked ingress, moves, construction and tracing preserve ownership.
@@ -338,7 +363,7 @@ impl Execution<'_> {
 
     pub(super) fn write_struct_field(
         &mut self,
-        frame: CallFrame,
+        [refs, scalars]: [usize; 2],
         receiver: u32,
         src: u32,
         site: AggregateSite,
@@ -351,13 +376,10 @@ impl Execution<'_> {
         else {
             unreachable!("linked struct write site");
         };
-        let refs = frame.ref_base as usize;
         let parent = self.scratch.refs[refs + receiver as usize];
         let value = match bank {
             SlotBank::Ref => Returned::Ref(self.scratch.refs[refs + src as usize]),
-            SlotBank::Scalar => {
-                Returned::Scalar(self.scratch.scalars[frame.scalar_base as usize + src as usize])
-            }
+            SlotBank::Scalar => Returned::Scalar(self.scratch.scalars[scalars + src as usize]),
         };
         // SAFETY: the verifier and ingress preserve the exact mutable field,
         // both local types and their rooted liveness across this operation.
