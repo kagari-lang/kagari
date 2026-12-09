@@ -231,15 +231,19 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// A scalar array access can skip effect dispatch on success. On fault
-    /// the banks and array are unchanged, so ordinary dispatch can retry.
+    /// Reads and scalar writes can skip effect dispatch on success. On
+    /// fault the banks and array are unchanged for ordinary dispatch.
     #[inline(never)]
-    pub(super) fn try_scalar_array(
+    pub(super) fn try_array_access(
         &mut self,
         instruction: &PreparedInstruction,
         refs: usize,
         scalars: usize,
     ) -> bool {
+        debug_assert!(matches!(
+            instruction.opcode,
+            Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar
+        ));
         self.array_access(
             [refs, scalars],
             instruction.opcode,

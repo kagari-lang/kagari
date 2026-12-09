@@ -1101,6 +1101,51 @@ with the same vector spill pair. The post-edit samples hit the
 expected successful tag helper. All 29 micro instruction vectors
 match the previous image.
 
+### G13d / IE02 checked reference array reads: pre-edit evidence
+
+Both `array_ref_rw` and `array_ref_rw_host` execute 500,069 events
+in 50,003 iterations, including 50,005 `ArrayGetRef` and 50,003
+`ArraySetRef`. `kg inspect` places the repeating read and write at
+words 31 and 32, with two extra reads in the checksum. Each
+iteration reads one traced slot, writes another traced slot, and
+moves one local reference snapshot. The array and its objects are
+created before the loop. There are no per-iteration allocations or
+language calls. The extra work in the Host variant is checked
+retention during reference writes.
+
+In G13c ARM64, generic effect entry and redispatch at
+`0x100764e40..0x100764ee8` account for 7.98% and 7.35% in the two
+Time Profiler traces. That prefix covers reads and writes. The
+ordinary write calls `reject_host_storage` at `0x100767ee4`
+before mutation. Its inclusive share is 1.78% without the Host
+registry and 8.92% with the registry. The read's checked ref tail,
+including the tag, size, null and index checks, remains in the same
+shared array handler. Route that read through the accepted scalar
+array wrapper, keeping reads bounded and the same complete failure
+path. Roughly half the effect entry is eligible. The expected net
+benefit is about 3–5%, without modifying the Host write or the
+existing user-visible read and write order.
+
+### G13d / IE02 checked reference array reads retained
+
+The seven frozen-image `array_ref_rw` ratios were 0.9453, 0.9482,
+0.9331, 0.9465, 0.9334, 0.9516 and 0.9458. Median 0.9458, 7/7
+faster, with disjoint process-median ranges. G13c was 0.9886
+against the same comparator. `array_ref_rw_host` also had seven
+faster pairs and a 0.9472 median. All 45 guards passed with maximum
+1.0115 (`string_eq_equal_length`). The Host callback, Native, string
+calls and string constants ratios were 0.9756, 0.9796, 0.9672 and
+1.0092. The slower Native-family observations stay in the report.
+
+The ARM64 jump table sends `ArrayGetRef` to the existing checked
+wrapper through `0x1007624d0`. `ArraySetRef` still lands in the
+ordinary effect path at `0x1007629b8`. The 8328-byte effect function,
+1128-byte shared array validator, and 536-byte `call_native` are
+byte-for-byte identical to G13c. The main dispatch arms are
+reordered, with the same 11,904-byte text size and 736-byte frame.
+Samples still show `reject_host_storage` on writes and the fast
+wrapper on reads. All 29 micro instruction vectors match G13c.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

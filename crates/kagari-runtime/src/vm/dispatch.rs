@@ -505,8 +505,8 @@ impl Execution<'_> {
                     | Opcode::GetStructFieldRef
                     | Opcode::SetStructFieldScalar
                         if self.try_struct_field(body, instruction, ref_base, scalar_base) => {}
-                    Opcode::ArrayGetScalar | Opcode::ArraySetScalar
-                        if self.try_scalar_array(instruction, ref_base, scalar_base) => {}
+                    Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar
+                        if self.try_array_access(instruction, ref_base, scalar_base) => {}
                     Opcode::EnumTag | Opcode::TestEnumVariant
                         if self.try_enum_tag(body, instruction, ref_base, scalar_base) => {}
                     _ => {

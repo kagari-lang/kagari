@@ -1117,6 +1117,12 @@ are verified independently of the timing gate.
   shows 0.9634 on `enum_match`, 7/7 faster, and 45 passing guards.
   Runtime shares the checked ordinal operation. Payload access and
   the full tag fault path retain the original effect admission.
+- **G13d / IE02 checked reference array reads retained.** The [read-only
+  array comparison](performance-baseline.md#g13d--ie02-checked-reference-array-reads-retained)
+  gives 0.9458 on `array_ref_rw` and 0.9472 on the Host-registered
+  workload, both 7/7 faster. All 45 guards passed. The reference
+  write, Host validation and Native call machinery keep their exact
+  ARM64 instructions.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
