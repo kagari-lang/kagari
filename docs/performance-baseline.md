@@ -1045,6 +1045,62 @@ call stacks show `array_access` under the scalar wrapper; all 29
 micro instruction vectors match G13a. Ref writes keep the same checked
 Host retention route.
 
+### G13c / IE02 checked enum tags: pre-edit evidence
+
+In 50,003 iterations, `enum_match` executes 1,375,100 instructions
+and `enum_construct_match` executes 1,450,100. Each has 75,004
+`TestEnumVariant` events and no dynamic `EnumTag` events. `kg inspect`
+shows one or two tests in the shared `payload_score` callee, at
+words 2 and 10. Each tag test reads one ref and a checked ordinal
+and writes one boolean. Payload reads remain different operations.
+The workloads call the script callee once per iteration. The
+construction micro allocates one enum per loop iteration, and the
+plain match reuses both preallocated alternatives.
+
+In the G13b image the generic effect prologue and record dispatch
+(`0x100764e00..0x100764ea8`) account for 5.09% and 4.83% of
+running samples. General aggregate argument setup adds 2.03% and
+1.39%, and its read prologue adds 2.36% and 1.82%. Payload reads
+and allocation share parts of those samples. The actual tag block,
+`0x10076a7e4..0x10076a824`, is 0.48% and 0.47%. The trial avoids
+the effect and general aggregate entry on valid tag reads. It uses
+the same null and ordinal range checks in both paths, changes no
+poll or opcode, and retains exactly one checked destination write.
+With the tag sites accounting for roughly three fifths of aggregate
+reads, the expected savings are approximately 4–6%, concentrated
+in call and dispatch overhead.
+
+### G13c / IE02 checked enum tag dispatch retained
+
+The frozen-image `enum_match` pairs measured 0.9206, 0.9500,
+0.9648, 0.9634, 0.9603, 0.9642 and 0.9652. The median was
+0.9634, 7/7 faster, with disjoint process-median ranges. The
+previous image was 1.0062 on the same comparator. The construction
+guard measured 0.9692 [0.9552, 0.9805]. The global maximum guard
+was 1.0105, and all 45 passed. Host reference array, Host callback,
+Native, string calls and string constants were 0.9802, 0.9760,
+0.9770, 0.9625 and 1.0105.
+
+In the seventh forms pair, the four Native rows have timing ratios
+1.6646, 1.6562, 1.1942 and 1.3976, respectively. Both modes are
+included. The ARM64 Native effect stub encodes the same five
+instructions at a relocated address. `call_native` is still 134
+instructions, with changes in address formation and call offsets
+only. There is no new Native argument movement or register spill
+in that path. Those timing excursions do not identify a Native
+codegen regression.
+
+The new arm calls the checked tag helper at `0x100762324`.
+The return on valid ordinals requires neither aggregate redispatch
+nor fault materialization. ARM64 directly loads the ordinal and
+compares it against the variant limit at `0x10076a2ac`. It then
+compares the selected variant when requested and writes once.
+The single generic drop is on the failed check route. The
+`drive_from` frame remains 736 bytes and adds 64 bytes of text,
+with the same vector spill pair. The post-edit samples hit the
+expected successful tag helper. All 29 micro instruction vectors
+match the previous image.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

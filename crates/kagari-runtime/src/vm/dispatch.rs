@@ -507,6 +507,8 @@ impl Execution<'_> {
                         if self.try_struct_field(body, instruction, ref_base, scalar_base) => {}
                     Opcode::ArrayGetScalar | Opcode::ArraySetScalar
                         if self.try_scalar_array(instruction, ref_base, scalar_base) => {}
+                    Opcode::EnumTag | Opcode::TestEnumVariant
+                        if self.try_enum_tag(body, instruction, ref_base, scalar_base) => {}
                     _ => {
                         let current = current!();
                         let epoch = self.frame_lease(current).epoch();

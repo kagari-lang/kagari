@@ -1113,6 +1113,10 @@ are verified independently of the timing gate.
   show 0.8612 on `array_i32_rw`, 7/7 faster, and all 45 guards
   passing. The same array checks serve both paths, with full effect
   dispatch on failure and existing Host checks on reference writes.
+- **G13c / IE02 checked enum tags retained.** The [enum trial](performance-baseline.md#g13c--ie02-checked-enum-tag-dispatch-retained)
+  shows 0.9634 on `enum_match`, 7/7 faster, and 45 passing guards.
+  Runtime shares the checked ordinal operation. Payload access and
+  the full tag fault path retain the original effect admission.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

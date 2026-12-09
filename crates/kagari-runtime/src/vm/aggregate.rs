@@ -325,6 +325,24 @@ impl Execution<'_> {
         result.is_ok()
     }
 
+    #[inline(never)]
+    pub(super) fn try_enum_tag(
+        &mut self,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+        ref_base: usize,
+        scalar_base: usize,
+    ) -> bool {
+        let site = body.aggregate_site(instruction.extension().bits());
+        let receiver = self.scratch.refs[ref_base + instruction.a() as usize];
+        // SAFETY: the live verified local keeps the exact enum receiver here.
+        let Ok(value) = (unsafe { enum_tag_bits(self.heap, receiver, site) }) else {
+            return false;
+        };
+        self.scratch.scalars[scalar_base + instruction.b() as usize] = value;
+        true
+    }
+
     pub(super) fn read_aggregate(
         &mut self,
         [ref_base, scalar_base]: [usize; 2],
@@ -345,16 +363,9 @@ impl Execution<'_> {
                     Returned::Unit => unreachable!("fields always have a bank slot"),
                 }
             }
-            AggregateSite::EnumTag { variants } | AggregateSite::TestVariant { variants, .. } => {
-                let tag = unsafe { self.heap.layout_tag(receiver) }?;
-                if usize::from(tag) >= variants {
-                    return Err(Fault::InvalidAggregateLayout);
-                }
-                self.scratch.scalars[scalar_dst] = match site {
-                    AggregateSite::EnumTag { .. } => u64::from(tag),
-                    AggregateSite::TestVariant { expected, .. } => u64::from(tag == expected),
-                    _ => unreachable!("linked enum tag site"),
-                };
+            AggregateSite::EnumTag { .. } | AggregateSite::TestVariant { .. } => {
+                self.scratch.scalars[scalar_dst] =
+                    unsafe { enum_tag_bits(self.heap, receiver, site) }?;
             }
             AggregateSite::Construct { .. } => unreachable!("linked aggregate read site"),
         }
@@ -426,6 +437,25 @@ impl Execution<'_> {
         }
         Ok(())
     }
+}
+
+// The receiver is a live slot of the exact linked enum layout.
+#[inline]
+unsafe fn enum_tag_bits(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    site: AggregateSite,
+) -> Result<u64, Fault> {
+    let (variants, expected) = match site {
+        AggregateSite::EnumTag { variants } => (variants, None),
+        AggregateSite::TestVariant { variants, expected } => (variants, Some(expected)),
+        _ => unreachable!("linked enum tag site"),
+    };
+    let tag = unsafe { heap.layout_tag(receiver) }?;
+    if usize::from(tag) >= variants {
+        return Err(Fault::InvalidAggregateLayout);
+    }
+    Ok(expected.map_or(u64::from(tag), |expected| u64::from(tag == expected)))
 }
 
 // The receiver must be live, and its exact layout is proven by the caller.
