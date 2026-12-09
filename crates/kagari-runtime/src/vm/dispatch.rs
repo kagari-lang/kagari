@@ -396,6 +396,23 @@ impl Execution<'_> {
                         }
                         resume!(entered, entered.word_pc());
                     }
+                    Opcode::CallClosure => {
+                        self.advance(pc);
+                        poll!({});
+                        let entered_in_loop =
+                            debug.is_none() && self.try_call_active_closure(body, instruction);
+                        if !entered_in_loop {
+                            self.call_closure(body, instruction)?;
+                        }
+                        if self.yield_after_transfer(budget) {
+                            return Ok(RunOutcome::Yielded);
+                        }
+                        if !entered_in_loop {
+                            continue 'frame;
+                        }
+                        let entered = current!();
+                        resume!(entered, entered.word_pc());
+                    }
                     ReturnUnit | ReturnScalar | ReturnRef => {
                         self.advance(pc);
                         poll!({});

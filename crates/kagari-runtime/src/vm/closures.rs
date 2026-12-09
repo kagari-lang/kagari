@@ -1,16 +1,16 @@
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::word::{Opcode, ResultSlot};
+use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_types::ty::TyKind;
 
 use crate::{
-    code::ClosureTarget,
-    heap::{GcError, callables::Callable},
+    code::{BodyIndex, ClosureTarget, CodeLease, PreparedFunc, ProgramImage},
+    heap::{GcError, GcHeap, GcSlot, callables::Callable},
 };
 
 use super::{
     CallFrame, Execution, Fault, ReturnTo,
-    call::{CallPrefix, Captures, ScriptCall},
+    call::{CallHandoff, CallPrefix, Captures, ScriptCall},
 };
 
 impl Execution<'_> {
@@ -56,77 +56,70 @@ impl Execution<'_> {
         Ok(())
     }
 
+    #[inline(never)]
+    pub(super) fn try_call_active_closure(
+        &mut self,
+        caller_body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+    ) -> bool {
+        #[cfg(test)]
+        if self.before_instruction.is_some() {
+            return false;
+        }
+        let caller = *self.scratch.frames.last().expect("active caller");
+        if caller.image != 0 {
+            return false;
+        }
+        let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
+        let Ok(plan) = closure_plan(
+            self.image,
+            self.heap,
+            caller_body,
+            instruction.a(),
+            receiver,
+        ) else {
+            return false;
+        };
+        if plan.retained.is_some() {
+            return false;
+        }
+        CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
+            .try_enter_active(
+                self.scratch,
+                plan.script(),
+                instruction
+                    .extension()
+                    .closure_result()
+                    .expect("verified closure result"),
+                self.limits,
+            )
+            .is_some()
+    }
+
+    #[inline(never)]
     pub(super) fn call_closure(
         &mut self,
-        caller: CallFrame,
-        receiver: u32,
-        bases: [u32; 2],
-        result_slot: ResultSlot,
+        caller_body: &PreparedFunc,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
-        let handoff = self.call_handoff(caller, bases);
-        let TyKind::Function { params, result } = self.body(caller).closure_type(receiver).kind()
-        else {
-            unreachable!("verified closure receiver type");
-        };
-        let receiver = self.scratch.refs[caller.ref_base as usize + receiver as usize];
-        // SAFETY: the receiver is a live caller local and no collecting or
-        // reentrant work follows before the callee roots its captures.
-        let target = unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
-        let (owner, index, generated) = match target {
-            Callable::Named(slot) => (
-                &self.image.code,
-                self.image.body_index(slot).ok_or(Fault::InvalidCallable)?,
-                false,
-            ),
-            Callable::Generated { lease, body } => (lease, body, true),
-        };
-        let body = owner.body(index).ok_or(Fault::InvalidCallable)?;
-        if owner.lineage_id() != self.image.code.lineage_id()
-            || body.signature.params != *params
-            || body.signature.result != **result
-            || generated != body.closure_captures.is_some()
-        {
-            return Err(Fault::InvalidCallable);
-        }
-        if !generated {
-            handoff
-                .reserve(
-                    self.scratch,
-                    ScriptCall {
-                        index,
-                        body,
-                        retained: None,
-                        prefix: CallPrefix::None,
-                    },
-                    ReturnTo::Caller(result_slot),
-                    self.limits,
-                )?
-                .enter(self.scratch);
-            return Ok(());
-        }
-        // SAFETY: same live object as for the metadata lookup. Its tails are
-        // immutable, and their reference edges remain rooted by the receiver.
-        let captures = unsafe {
-            Captures {
-                refs: self.heap.refs(receiver)?,
-                scalars: self.heap.scalars(receiver)?,
-            }
-        };
-        if [captures.refs.len(), captures.scalars.len()] != body.closure_captures.unwrap_or([0, 0])
-        {
-            return Err(Fault::InvalidCallable);
-        }
-        let retained = (owner.image_id() != self.image.image_id()).then(|| Arc::clone(owner));
-        handoff
+        let caller = *self.scratch.frames.last().expect("active caller");
+        let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
+        let plan = closure_plan(
+            self.image,
+            self.heap,
+            caller_body,
+            instruction.a(),
+            receiver,
+        )?;
+        let result = instruction
+            .extension()
+            .closure_result()
+            .expect("verified closure result");
+        CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .reserve(
                 self.scratch,
-                ScriptCall {
-                    index,
-                    body,
-                    retained,
-                    prefix: CallPrefix::Closure(captures),
-                },
-                ReturnTo::Caller(result_slot),
+                plan.script(),
+                ReturnTo::Caller(result),
                 self.limits,
             )?
             .enter(self.scratch);
@@ -187,4 +180,74 @@ impl Execution<'_> {
         }
         Ok(())
     }
+}
+
+struct ClosurePlan<'a> {
+    index: BodyIndex,
+    body: &'a PreparedFunc,
+    retained: Option<&'a Arc<CodeLease>>,
+    prefix: CallPrefix<'a>,
+}
+
+impl<'a> ClosurePlan<'a> {
+    fn script(self) -> ScriptCall<'a, 'a> {
+        ScriptCall {
+            index: self.index,
+            body: self.body,
+            retained: self.retained.cloned(),
+            prefix: self.prefix,
+        }
+    }
+}
+
+fn closure_plan<'a>(
+    image: &'a ProgramImage,
+    heap: &'a GcHeap,
+    caller_body: &PreparedFunc,
+    source: u32,
+    receiver: GcSlot,
+) -> Result<ClosurePlan<'a>, Fault> {
+    let TyKind::Function { params, result } = caller_body.closure_type(source).kind() else {
+        unreachable!("verified closure receiver type");
+    };
+    // SAFETY: the caller keeps the receiver in a live local until admission
+    // finishes. No collecting or reentrant work occurs in either route.
+    let target = unsafe { heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
+    let (owner, index, generated) = match target {
+        Callable::Named(slot) => (
+            &image.code,
+            image.body_index(slot).ok_or(Fault::InvalidCallable)?,
+            false,
+        ),
+        Callable::Generated { lease, body } => (lease, body, true),
+    };
+    let body = owner.body(index).ok_or(Fault::InvalidCallable)?;
+    if owner.lineage_id() != image.code.lineage_id()
+        || body.signature.params != *params
+        || body.signature.result != **result
+        || generated != body.closure_captures.is_some()
+    {
+        return Err(Fault::InvalidCallable);
+    }
+    let prefix = if let Some(counts) = body.closure_captures {
+        // SAFETY: the same immutable tails remain rooted by the receiver.
+        let captures = unsafe {
+            Captures {
+                refs: heap.refs(receiver)?,
+                scalars: heap.scalars(receiver)?,
+            }
+        };
+        if [captures.refs.len(), captures.scalars.len()] != counts {
+            return Err(Fault::InvalidCallable);
+        }
+        CallPrefix::Closure(captures)
+    } else {
+        CallPrefix::None
+    };
+    Ok(ClosurePlan {
+        index,
+        body,
+        retained: (owner.image_id() != image.image_id()).then_some(owner),
+        prefix,
+    })
 }

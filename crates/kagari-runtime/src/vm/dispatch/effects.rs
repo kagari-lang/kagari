@@ -146,16 +146,6 @@ impl Execution<'_> {
             | Opcode::HostSetFieldRef => {
                 self.host_field(frame, op, instruction.a(), instruction.b(), ext.bits())?;
             }
-            Opcode::CallClosure => {
-                self.poll()?;
-                self.call_closure(
-                    frame,
-                    instruction.a(),
-                    [instruction.b(), instruction.c()],
-                    ext.closure_result().expect("verified closure result"),
-                )?;
-                return Ok(FrameEffect::EnteredFrame);
-            }
             Opcode::MakeInterface => {
                 let bank = if instruction.c() == 0 {
                     SlotBank::Ref

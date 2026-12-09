@@ -183,7 +183,7 @@ impl Execution<'_> {
 impl CallHandoff {
     /// The transfer out of `caller`, whose running body is `from`.
     #[inline]
-    fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
+    pub(super) fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
         let r = caller.ref_base as usize;
         let s = caller.scalar_base as usize;
         let outgoing = [r + from.total_refs, s + from.total_scalars];
@@ -205,18 +205,9 @@ impl CallHandoff {
         }
     }
 
-    /// Reserve both banks, the frame, and any exact lease without consuming
-    /// staged arguments. Only spare capacity can change on failure.
-    #[inline]
-    pub(super) fn reserve<'a>(
-        self,
-        scratch: &mut Scratch,
-        target: ScriptCall<'_, 'a>,
-        destination: ReturnTo,
-        limits: Limits,
-    ) -> Result<ReservedCall<'a>, Fault> {
-        let mut users = [target.body.ref_param_count, target.body.scalar_param_count];
-        match target.prefix {
+    fn placement(&self, body: &PreparedFunc, prefix: &CallPrefix<'_>) -> ([usize; 2], [usize; 2]) {
+        let mut users = [body.ref_param_count, body.scalar_param_count];
+        match prefix {
             CallPrefix::Interface(InterfaceReceiver::Ref(_)) => users[0] -= 1,
             CallPrefix::Interface(InterfaceReceiver::Scalar(_)) => users[1] -= 1,
             CallPrefix::Future(_) => users = [0, 0],
@@ -229,12 +220,63 @@ impl CallHandoff {
                 self.arguments[bank]
             }
         };
+        ([base(0), base(1)], users)
+    }
+
+    /// Commit only if the current image and cached capacity can admit the call.
+    #[inline]
+    pub(super) fn try_enter_active(
+        self,
+        scratch: &mut Scratch,
+        target: ScriptCall<'_, '_>,
+        result: ResultSlot,
+        limits: Limits,
+    ) -> Option<()> {
+        if target.retained.is_some() {
+            return None;
+        }
+        let ([refs, scalars], users) = self.placement(target.body, &target.prefix);
+        let frame = CallFrame {
+            body: target.index,
+            pc: target.body.entry_pc,
+            ref_base: u32::try_from(refs).ok()?,
+            scalar_base: u32::try_from(scalars).ok()?,
+            image: 0,
+            destination: CallFrame::to_caller(result),
+        };
+        let ends = frame.checked_bank_ends(target.body)?;
+        if !scratch.admits(ends, limits) {
+            return None;
+        }
+        ReservedCall {
+            frame,
+            ends,
+            ref_outgoing: self.outgoing[0],
+            users,
+            prefix: target.prefix,
+            retained: None,
+        }
+        .enter(scratch);
+        Some(())
+    }
+
+    /// Reserve both banks, the frame, and any exact lease without consuming
+    /// staged arguments. Only spare capacity can change on failure.
+    #[inline]
+    pub(super) fn reserve<'a>(
+        self,
+        scratch: &mut Scratch,
+        target: ScriptCall<'_, 'a>,
+        destination: ReturnTo,
+        limits: Limits,
+    ) -> Result<ReservedCall<'a>, Fault> {
+        let (bases, users) = self.placement(target.body, &target.prefix);
         let retain = target.retained.is_some();
         let frame = CallFrame::new(
             target.index,
             target.body.entry_pc,
             scratch.image_index(retain)?,
-            [base(0), base(1)],
+            bases,
             destination,
         )?;
         let ends = frame.bank_ends(target.body)?;

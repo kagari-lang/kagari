@@ -1097,6 +1097,12 @@ are verified independently of the timing gate.
   timing guards passing, but grew the common dispatch frame by 112
   bytes and introduced stack traffic. The assembly gate rejected the
   patch and production code was restored.
+- **G12 / IE21 retained.** The [closure admission experiment](performance-baseline.md#g12--ie21-guarded-closure-frame-switch-retained)
+  keeps a single validator for named and generated closures and one
+  checked prefix bind. On cached admission success the loop resumes
+  from the existing top frame. Retained leases, observation and a
+  failed fast attempt use ordinary admission. All four targets and
+  45 execution guards passed, with no growth of the dispatch stack.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

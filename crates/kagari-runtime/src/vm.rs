@@ -606,13 +606,16 @@ impl CallFrame {
     }
 
     fn bank_ends(self, body: &PreparedFunc) -> Result<[usize; 2], Fault> {
+        self.checked_bank_ends(body).ok_or(Fault::StackOverflow)
+    }
+
+    fn checked_bank_ends(self, body: &PreparedFunc) -> Option<[usize; 2]> {
         let end = |base: u32, locals: usize, outgoing: usize| {
             (base as usize)
                 .checked_add(locals)
                 .and_then(|end| end.checked_add(outgoing))
-                .ok_or(Fault::StackOverflow)
         };
-        Ok([
+        Some([
             end(self.ref_base, body.total_refs, body.max_out_refs)?,
             end(self.scalar_base, body.total_scalars, body.max_out_scalars)?,
         ])

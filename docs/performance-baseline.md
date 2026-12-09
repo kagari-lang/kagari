@@ -870,6 +870,79 @@ All 29 micro instruction vectors match the previous image. The
 production patch was withdrawn after assembly review, while the
 already-built candidate finished its remaining measurements.
 
+### G12 / IE21 current-image closure admission: pre-edit evidence
+
+The three micros execute 500,041 (`closure_stateless`), 500,044
+(`closure_captured_read`), and 700,057 (`closure_captured_cell`) Compact
+events in 50,003 iterations each. Source-form `capture_cell` executes
+60,016 events in 5,000 iterations. Each has one `CallClosure` and one
+callee entry poll and return per iteration. `kg inspect` shows each
+micro stages one scalar argument. The generated prefix is empty,
+one scalar, or one traced cell reference, respectively. The source
+form has one traced cell and no arguments. The two cell bodies each
+perform one cell write and either one or two cell reads. Closure and
+cell allocations occur in setup. Live calls reuse the same object.
+
+The 1,596-byte ARM64 `call_closure` loads the frame's body again for
+placement and receiver type, calls `GcHeap::callable` at
+`0x100761760`, validates its signature/lineage and capture shape, and
+calls generic reserve/entry at `0x1007619f8` and `0x100761a50` on the
+generated route. The named route has its own reserve call. Time
+Profiler puts the total call helper at 60.57%, 61.71%, 51.77%, and
+48.89%, respectively. The ordinary reserve and entry portions sum
+to 23.69%, 24.88%, 29.47%, and 28.93%. These percentages include
+mandatory binding, clearing and cached limit checks. The generated
+receiver still needs its borrowed weak-table entry. The signature and
+capture layout checks are shared with the complete fallback.
+
+The trial keeps a small success/failure return at the interpreter call
+site, using the already published top frame on success. It can avoid
+the generic reserve result and outer frame/lease restart when current
+code and previously admitted scratch suffice. The estimate is 8–15%
+after retaining all necessary validation and writes. There should be
+no change in Compact instruction events or allocations. A retained
+caller or callee, fault, observation or need for growth takes the full
+original admission path, including lease ownership when necessary.
+
+### G12 / IE21 guarded closure frame switch retained
+
+| Target | Median vs frozen | Seven ratios | Pairs faster |
+| --- | ---: | --- | ---: |
+| `closure_stateless` | 0.8437 | 0.8337, 0.8464, 0.8513, 0.8431, 0.8657, 0.8418, 0.8437 | 7/7 |
+| `closure_captured_read` | 0.8528 | 0.8176, 0.8556, 0.8366, 0.8540, 0.8528, 0.8558, 0.8491 | 7/7 |
+| `closure_captured_cell` | 0.8852 | 0.8770, 0.8862, 0.8663, 0.8852, 0.9154, 0.8806, 0.8897 | 7/7 |
+| `forms_capture_cell` | 0.7947 | 0.7857, 0.7875, 0.8952, 0.8748, 0.7917, 0.7947, 0.8918 | 7/7 |
+
+All 45 guards passed. The highest was 1.0035 (`switch_dispatch`).
+Host reference array, Host callback, Native, string calls and string
+constants were 0.9675, 0.9733, 0.9712, 0.9532 and 0.9953. The source
+form has overlapping ranges when pooling processes in reverse and
+forward order, but all 11 within-process observations in every pair
+are disjoint. One stateless candidate sample (6.066 ms in pair five)
+exceeds that pair's baseline range. Its ten neighbors are all below
+the baseline range, and the process medians are disjoint. The outlier
+remains in the reported data.
+
+The ARM64 arm at `0x1007630bc` calls a 988-byte out-of-line checked
+admission. It receives the boolean in `w0`, with no frame-result stack
+transport. The fast helper calls the same `closure_plan` as the slow
+helper and keeps the same `ReservedCall::enter` prefix binding. It does
+not call generic `CallHandoff::reserve`. The dispatch frame stays
+736 bytes, with the same general vector spill/reload pair. Dispatch
+text increases by 448 bytes for the added branch and transfer.
+In the captured-read Time Profiler trace, the complete validator is
+26.14% inclusive and required entry is 8.91%. Generic reserve drops
+out of the captured-read top stack. The callable object representation,
+capture and signature policy, observation, polls, and transfer budget
+stay the same. All 29 micro instruction vectors and the 60,016-event
+source-form vector match the previous image.
+
+Three focused closure tests and one synchronous Native reentry test
+passed. The borrowed-callable lease-through-sweep test passed under
+strict-provenance Miri. The fixture-compiling Miri variant initially
+stopped at the isolated `getcwd`; native tests covered those fixtures.
+Structure, fmt, workspace Clippy and diff checks passed.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
