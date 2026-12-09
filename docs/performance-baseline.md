@@ -394,6 +394,45 @@ workspace formatting, workspace Clippy and diff check passed. The initial
 formatting check required whitespace-only rustfmt changes. Full-workspace
 tests remain CI scope.
 
+### G4 / IE08 slice 3 zero-write local reads skipped
+
+The formatted G3 checkpoint was rebuilt for sampling. Its `drive_from`
+and `dispatch_effect` instruction bytes and addresses match the measured
+G3 image. For this screen, a disposable read-only probe used the normal
+checked std/core providers and Release MIR lowering with the same fixture
+sizes. It recorded every `StoreLocal`, then found ordinary `LoadLocal`
+results used by instructions, terminators or edge arguments in another
+block. It excluded Cell carriers and standalone observations, and also
+counted repeated zero-write local reads separated by calls within a block.
+The latter count is zero in each of the named hot bodies and reached
+callees. The audited `tail_sum` is present in the control module but
+unreachable on the selected switch and nested-loop routes.
+
+| Target | Executed Compact instructions | Eligible hot cross-block copies |
+| --- | ---: | --- |
+| `closure_captured_read` | 500,044 | 0. The receiver is read in its frame slot and the generated body's capture uses stay in one block. |
+| `closure_captured_cell` | 700,057 | 0. The mutable capture is a Cell and the scalar argument's uses stay in one block. |
+| `branches` | 349,933 | 0. The zero-write `n` parameter already supplies the `ForLoopI32` limit. |
+| `switch_dispatch` | 943,808 | 0. The remaining snapshots and copies concern stored locals, constants and selected arm results. |
+| `enum_match` | 1,375,100 | 50,003. `payload_score` copies `ref[0]` to `ref[2]` at word 1 for several successor blocks. |
+| `string_eq_same_ref` | 350,038 | 0. `StringEq` reads both incoming reference slots directly. The equal/different-length routes share this body. |
+| `nested_loop` | 178,250 | 0. `row` is stored on the outer back edge and the inner add already reads its local slot directly. |
+
+The only recurring eligible site would change `enum_match` from 27.5 to
+26.5 instructions per iteration and save one frame-bank read and write per
+iteration. It would keep the one script call, variant/payload checks, polls
+and all zero per-iteration allocations. Release ARM64 has the reference
+copy arm at `0x1007625dc..0x100762610`, including the existing frame-base
+reload from `[sp, #0x60]`, followed by the common load/store. Time Profiler
+attributes 121/8,789 ms (1.38%) to this arm across all 175,010 copies, and
+23.73% to common fetch/dispatch. Proportional attribution to the eligible
+50,003 copies is about 1.3% of execution. Even assigning the entire reference
+copy arm to this one site plus its dispatch share yields about 2.2% in the
+same model. Time Profiler attributes 62.31% and 51.04% inclusively to
+`call_closure` on the two closure targets, including the callee. This is
+evidence for the separate call-path work. No production edit or before/after
+timing pair is warranted for G4 on these targets.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

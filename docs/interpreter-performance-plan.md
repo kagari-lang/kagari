@@ -1013,6 +1013,12 @@ are verified independently of the timing gate.
   record all 45 passing medians, reduced moves and unchanged VM frames.
   The closure and Result opcode changes prompted their focused Runtime
   filters. All 23 selected tests and the four local checks pass.
+- **G4 / IE08 slice 3 skipped.** The [Release MIR and sampling audit](performance-baseline.md#g4--ie08-slice-3-zero-write-local-reads-skipped)
+  finds one hot cross-block load in the named targets. Its estimated
+  contribution is 1.3% on `enum_match`. No zero-write reload after calls
+  appears in the profiled bodies. The closure targets spend their inclusive
+  time in the call path, owned by G12. No runtime or compiler change and no
+  timed candidate for this step.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
