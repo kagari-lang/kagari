@@ -602,6 +602,40 @@ in-flight micro suite finished on the same binaries. The canonical carrier
 inventory describes the existing contract and remains available. There is
 no retained-change correctness or Clippy claim for this candidate.
 
+### G7 / IE09 slice 2 shared constants skipped
+
+The retained image's `--profile=fibonacci` reports 218,912 instructions,
+21,891 `JumpIfLtI32`, 10,945 `SubI32Imm` and 10,945 `SubI32`. `kg inspect`
+shows `LoadImmI 2` at word 2, consumed by the branch at word 3 and reused
+through a temporary by `n - 2` at word 12. The branch-only scope of this
+slice could use the signed i8 `JumpIfLtI32Imm` while keeping the literal
+for the later arithmetic. This leaves the instruction count constant and
+saves one checked bank read per call. It adds no allocation, changes no
+call staging, and leaves all entry polls, checked subtract behavior and
+watch points in place. Absorbing the single adjacent move at the second
+subtract is the already withdrawn narrow slice.
+
+In ARM64 the register branch uses `0x1007627b4..0x1007627d8` to compute,
+check and read the RHS and jump to the shared branch tail. The immediate
+arm at `0x1007628c8` loads the signed byte before that same tail. On the
+Fibonacci workload, Time Profiler puts 51/8,829 ms (0.58%) in the register
+RHS sequence, 439 ms (4.97%) in the retained shared branch tail, and
+27 ms (0.31%) in the entire immediate-load arm used by literal producers.
+The short RHS replacement has an expected contribution below 1%, with
+the common dispatch, comparison and branch still present.
+
+The other targets do not supply a larger same-wire case. `branches`
+executes all 90,000 remainder events as `RemI32Imm`. `tail_recursion`
+executes 1,000 `SubI32Imm` and still needs its exact zero equality,
+which has no immediate opcode. In `switch_dispatch`, its loop limit
+50,003 does not fit the signed i8 branch immediate, the mask has no
+integer immediate form, and its arm literals produce match results.
+`byte_state` uses U32 constants in generic arithmetic/bitwise operations,
+for which there are no corresponding immediate words. The proof would
+need a different wire or a different mechanism for these targets. The
+experiment was skipped before a production edit. There is no candidate
+or paired improvement to report.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

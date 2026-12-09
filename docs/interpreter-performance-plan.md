@@ -1047,6 +1047,11 @@ are verified independently of the timing gate.
   All 45 median guards pass, but the primary 0.6753 median comes from 5/7
   wins and a range ending at 1.2206. The production code was removed and
   the existing-representation proof retained.
+- **G7 / IE09 slice 2 skipped.** The [same-wire audit](performance-baseline.md#g7--ie09-slice-2-shared-constants-skipped)
+  finds the shared Fibonacci branch literal, but the removable RHS path
+  is 0.58% of sampled execution. Other hot uses already have their immediate
+  encoding or do not fit an existing opcode. No production change or paired
+  candidate was made.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
