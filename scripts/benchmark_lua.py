@@ -19,8 +19,8 @@ import time
 import tomllib
 
 from benchmark_results import (
-    COMPACT_ORIGINAL, COST_CASES, ORIGINAL, EvidenceError, cost_deltas, fixture_names,
-    process_summary, validate_baseline,
+    COMPACT_ORIGINAL, COST_CASES, MICRO_CASES, ORIGINAL, EvidenceError, cost_deltas,
+    fixture_names, process_summary, validate_baseline,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +80,69 @@ def parse_cost_counts(name: str, output: str) -> dict:
     return {"kagari_opcodes": opcodes, "kagari_total": kagari, "lua_hook_events": lua}
 
 
+def count_micro_workloads(executable: Path, kg: Path, output: Path, expected_fixtures: dict) -> dict:
+    evidence = output / "micro-evidence"
+    evidence.mkdir()
+    stdout_path, stderr_path = evidence / "observer.log", evidence / "observer.stderr.log"
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        subprocess.run([str(executable), "--micro-ops", f"--micro-counts={evidence}", "--fixture-evidence"],
+                       cwd=ROOT, stdout=stdout, stderr=stderr, check=True)
+    if process_fixture_hashes(stderr_path) != expected_fixtures:
+        raise EvidenceError("fixture bytes differ in micro opcode observation")
+    reports = {}
+    for section in stdout_path.read_text(encoding="utf-8").split("PROFILE_WORKLOAD,")[1:]:
+        name = section.splitlines()[0]
+        if name in reports or name not in MICRO_CASES:
+            raise EvidenceError(f"unexpected micro observation: {name}")
+        report = parse_cost_counts(name, f"PROFILE_WORKLOAD,{section}")
+        with (evidence / f"{name}.inspect").open("wb") as disassembly:
+            subprocess.run([str(kg), "inspect", str(evidence / f"{name}.kbc")],
+                           cwd=ROOT, stdout=disassembly, check=True)
+        text = (evidence / f"{name}.inspect").read_text(encoding="utf-8")
+        static = set(re.findall(r"^  \d+: (\w+)", text, re.MULTILINE))
+        if missing := report["kagari_opcodes"].keys() - static:
+            raise EvidenceError(f"observed opcodes absent from {name} disassembly: {missing}")
+        if name == "tail_recursion":
+            # Observation deliberately disables frame reuse. The ordinary timed route
+            # completed under eight frames, and every self call is directly followed
+            # by a scalar return. Reusing that frame skips exactly that return.
+            n = MICRO_CASES[name]
+            counts = report["kagari_opcodes"]
+            tail = re.search(r'^fn @(\d+) [^\n]+::tail_sum\([^\n]+\n(?P<body>(?:(?!\nfn @).)*)',
+                             text, re.MULTILINE | re.DOTALL)
+            if (not tail or not re.search(rf'^  \d+: CallDirect [^\n]+body=@{tail[1]}\n'
+                                         r'(?:    [^\n]+\n)*  \d+: ReturnScalar\b',
+                                         tail["body"], re.MULTILINE)
+                    or counts.get("CallDirect") != n + 2 or counts.get("ReturnScalar") != n + 3):
+                raise EvidenceError("tail recursion no longer has the expected self-call/return shape")
+            report["kagari_observed_total"] = report["kagari_total"]
+            report["kagari_total"] -= n
+            counts["ReturnScalar"] -= n
+        report["units"] = MICRO_CASES[name] * (16 if name == "nested_loop" else 1)
+        reports[name] = report
+    if reports.keys() != MICRO_CASES.keys():
+        raise EvidenceError(f"missing micro observations: {MICRO_CASES.keys() - reports.keys()}")
+    return reports
+
+
+def compare_micro_routes(processes: list[dict], counts: dict | None) -> list[dict]:
+    groups = defaultdict(dict)
+    for row in processes:
+        if row["phase"] == "execute" and row["variant"] == "candidate":
+            groups[row["workload"]][row["run"], row["engine"]] = row["median_ns"]
+    results = []
+    for name, routes in groups.items():
+        runs = sorted({run for run, _ in routes})
+        vm, lua = ([routes[run, engine] for run in runs] for engine in ("kagari_vm", "lua54"))
+        ratios = [a / b for a, b in zip(vm, lua)]
+        results.append({"workload": name, "kagari_ns": statistics.median(vm),
+                        "lua_ns": statistics.median(lua), "ratio": statistics.median(ratios),
+                        "ratio_min": min(ratios), "ratio_max": max(ratios),
+                        "processes_over_1_3": sum(ratio > 1.3 for ratio in ratios),
+                        **(counts[name] if counts else {})})
+    return sorted(results, key=lambda row: row["ratio"], reverse=True)
+
+
 def command(*args: str) -> str:
     return subprocess.check_output(args, cwd=ROOT, text=True, encoding="utf-8").strip()
 
@@ -132,6 +195,10 @@ def main() -> None:
                            help="Measure unchanged recurrence forms, byte state, strings and host callbacks")
     selection.add_argument("--cost-breakdown", action="store_true",
                            help="Compare matched numeric, array and call cases against their controls")
+    selection.add_argument("--micro-ops", action="store_true",
+                           help="Measure matched low-level interpreter operations")
+    parser.add_argument("--micro-counts", action="store_true",
+                        help="Observe each micro entry separately and inspect its exact Compact artifact with kg")
     parser.add_argument("--cost-counts", action="store_true",
                         help="Collect candidate instruction counts after the cost timing runs")
     selection.add_argument("--shared-generic-migration", choices=("fixed",),
@@ -151,10 +218,13 @@ def main() -> None:
     if migration and (args.baseline_executable or args.freeze_baseline):
         parser.error("run legacy and fixed migration variants separately, without strict pairing or freezing")
     suite = ("forms-migration" if migration else "forms" if args.source_forms else
-             "cost" if args.cost_breakdown else "controls" if args.execution_controls else
+             "cost" if args.cost_breakdown else "micro" if args.micro_ops else
+             "controls" if args.execution_controls else
              "numeric" if args.numeric_matrix else "original")
     if args.cost_counts and suite != "cost":
         parser.error("--cost-counts requires --cost-breakdown")
+    if args.micro_counts and suite != "micro":
+        parser.error("--micro-counts requires --micro-ops")
     if suite != "original" or args.baseline_executable:
         args.interpreter_only = True
     if args.runs is None:
@@ -192,10 +262,11 @@ def main() -> None:
                 "workloads": {"controls": "owned execution controls", "numeric": "numeric matrix",
                               "forms": "unchanged source forms, byte state, strings and host callbacks",
                               "cost": "matched numeric, array and call cases with controls",
+                              "micro": "matched control, data, dispatch, allocation, string and float operations",
                               "forms-migration": f"shared generic migration ({migration}); not a strict pair",
                               "original": args.workload or "five available original workloads"}[suite],
                 "setup_scope": "excluded; lifecycle only" if args.execution_controls else
-                               "per workload" if suite == "original" else "one matrix module per process",
+                               "per workload" if suite in ("original", "micro") else "one matrix module per process",
                 "runs": args.runs, "check": args.check,
                 "paired": bool(args.baseline_executable),
                 "suite": suite,
@@ -220,6 +291,9 @@ def main() -> None:
     print(f"Output: {output}", flush=True)
     start = time.perf_counter()
     with (output / "build.log").open("w", encoding="utf-8") as log:
+        if args.micro_counts:
+            subprocess.run(["cargo", "build", "--release", "--locked", "-p", "kagari-cli", "--bin", "kg"],
+                           cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         build = ["cargo", "build", "--release", "--locked", "-p", "kagari-lua-benchmark",
                  "--bin", "kagari-lua-benchmark"]
         subprocess.run(build, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -258,6 +332,8 @@ def main() -> None:
             argv.append("--source-forms")
         if args.cost_breakdown:
             argv.append("--cost-breakdown")
+        if args.micro_ops:
+            argv.append("--micro-ops")
         if migration:
             argv.append(f"--shared-generic-migration={migration}")
         if names:
@@ -291,6 +367,10 @@ def main() -> None:
     if args.cost_counts:
         print("Collecting candidate instruction counts outside the timing runs", flush=True)
         counts = count_cost_workloads(executable, output, metadata["fixture_sha256"])
+    if args.micro_counts:
+        print("Observing micro instructions and running kg inspect outside the timing runs", flush=True)
+        kg = executable.with_name("kg" + executable.suffix)
+        counts = count_micro_workloads(executable, kg, output, metadata["fixture_sha256"])
     images = {executable: metadata["binary_sha256"]}
     if args.baseline_executable:
         images[args.baseline_executable] = metadata["baseline_binary_sha256"]
@@ -313,6 +393,8 @@ def main() -> None:
         report["cost_deltas"] = cost_deltas(report["processes"])
     if counts is not None:
         report["instruction_counts"] = counts
+    if suite == "micro":
+        report["micro_comparison"] = compare_micro_routes(report["processes"], counts)
     if args.baseline_executable:
         report["baseline"] = baseline
     (output / "results.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -340,6 +422,14 @@ def main() -> None:
     print("\nExecution median per complete workload (microseconds):")
     results = {(row["workload"], row["engine"]): row["median_ns"] / 1_000
                for row in summary if row["phase"] == "execute" and row["variant"] == "candidate"}
+    if suite == "micro":
+        for row in report["micro_comparison"]:
+            print(f"{row['workload']}: Kagari VM={row['kagari_ns']/1000:.3f}; Lua={row['lua_ns']/1000:.3f}; "
+                  f"paired VM/Lua={row['ratio']:.2f} [{row['ratio_min']:.2f}, {row['ratio_max']:.2f}]"
+                  + (f"; Compact/entry={row['kagari_total']}; Compact/unit={row['kagari_total']/row['units']:.2f}"
+                     if counts else ""))
+        print(f"Build wall time (excluded from execution): {metadata['build_wall_seconds']:.3f}s")
+        return
     if args.workload:
         names = (args.workload,)
     elif suite == "original":
@@ -384,8 +474,9 @@ def workload_digest(suite: str, migration: str | None = None, read=read_input) -
         # Keep the full original inventory so a focused run can use a full freeze.
         paths.append(source / "workloads.rs")
         paths.extend(WORKLOADS / f"{name}.{extension}" for name in ORIGINAL for extension in ("kgr", "lua"))
-    elif suite == "cost":
-        paths.extend(source / name for name in ("cost_breakdown.rs", "forms.rs", "profile.rs"))
+    elif suite in ("cost", "micro"):
+        module = "cost_breakdown.rs" if suite == "cost" else "micro_ops.rs"
+        paths.extend(source / name for name in (module, "forms.rs", "profile.rs"))
         paths.extend(WORKLOADS / name for name in fixture_names(suite, migration))
     else:
         paths.append(source / {"forms": "forms.rs", "forms-migration": "forms.rs",

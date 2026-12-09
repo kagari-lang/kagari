@@ -839,6 +839,17 @@ holds all nineteen original and source-form workloads: `calls` 0.43,
 than the baseline. `calls` is at Lua time on this box and `fibonacci` at 2.34
 times Lua.
 
+**Follow-up evidence on the committed runtime.** The [29-case matched micro-op
+baseline](../benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline)
+adds independent Compact opcode observations and uninstrumented PUC Lua 5.4.9
+pairs without replacing the original workloads. It separates argument staging,
+closure and Cell access, Host-checked reference stores, and fresh allocation.
+The largest gaps are `Result`/`Option` propagation; fresh struct/enum allocation
+is faster than the matched Lua table operations. Do not treat those opposite
+results as contradictory GC evidence or use the micro data as a before/after
+IP13 speedup. No runtime changes or additional IP decisions are authorized by
+this measurement.
+
 **Diagnosis of the miss.** The four items as the checklist states them measured
 `calls` 0.90 and `fibonacci` 0.94. Instruction-pointer samples showed that the
 item-level edits had left the mechanisms around them; each was removed and

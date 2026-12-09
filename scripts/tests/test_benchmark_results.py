@@ -9,9 +9,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from benchmark_lua import cutover_evidence, parse_cost_counts, process_fixture_hashes, summarize, workload_digest
+from benchmark_lua import (
+    compare_micro_routes, cutover_evidence, parse_cost_counts, process_fixture_hashes,
+    summarize, workload_digest,
+)
 from benchmark_results import (
-    COST_ITERATIONS, ORIGINAL, EvidenceError, compare, cost_deltas, expected_rows,
+    COST_ITERATIONS, MICRO_CASES, ORIGINAL, EvidenceError, compare, cost_deltas, expected_rows,
     fixture_names, process_summary, validate_baseline, validate_report,
 )
 
@@ -153,6 +156,26 @@ class BenchmarkResultsTests(unittest.TestCase):
         self.assertEqual(cast["gap"], cast["kagari_vm"])
         report["raw"][0]["size"] -= 1
         with self.assertRaisesRegex(EvidenceError, "one complete fixed-size loop"):
+            process_summary(report)
+
+    def test_micro_comparison_pairs_by_process_and_requires_full_size(self):
+        config = dict(metadata(runs=3), suite="micro", workload=None, samples_per_process=1)
+        config["fixture_sha256"] = {name: "d" * 64 for name in fixture_names("micro")}
+        report = dict(metadata=config, raw=[], process_fixtures=[config["fixture_sha256"]] * 3)
+        for run in range(3):
+            for phase, workload, engine in expected_rows(config):
+                ns = 100
+                if phase == "execute" and workload == "tail_recursion":
+                    ns = ((10, 10, 100) if engine == "kagari_vm" else (10, 100, 100))[run]
+                report["raw"].append(dict(run=run, pair=run, variant="candidate", phase=phase,
+                                          workload=workload, engine=engine, size=MICRO_CASES[workload],
+                                          batch=1, sample=0, ns=ns, checksum=0))
+        tail = next(row for row in compare_micro_routes(process_summary(report), None)
+                    if row["workload"] == "tail_recursion")
+        self.assertEqual((tail["kagari_ns"], tail["lua_ns"], tail["ratio"], tail["ratio_min"]),
+                         (10, 100, 1, 0.1))
+        report["raw"][0]["size"] -= 1
+        with self.assertRaisesRegex(EvidenceError, "one complete fixed-size entry"):
             process_summary(report)
 
     def test_cost_opcode_observation_requires_matching_workload_and_totals(self):

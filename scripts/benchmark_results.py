@@ -27,6 +27,19 @@ COST_CONTRASTS = (
     ("call_host", "call_inline", "host call plus moved computation"),
     ("ref_script", "ref_inline", "reference identity call"),
 )
+MICRO_CASES = {
+    name: 50_003 for name in (
+        "switch_dispatch", "call_one_arg_scalar", "call_multi_arg_scalar",
+        "call_one_arg_ref", "call_multi_arg_ref",
+        "array_i32_rw", "array_ref_rw", "array_ref_rw_host", "struct_field_flat_rw",
+        "struct_field_rw", "enum_match", "enum_construct_match", "option_chain", "result_chain",
+        "interface_poly", "closure_stateless", "closure_captured_read", "closure_captured_cell",
+        "string_eq_equal_length", "string_eq_different_length", "string_eq_same_ref",
+        "string_eq_equal_distinct", "string_concat",
+        "alloc_short_lived_struct", "alloc_struct_reuse_control", "alloc_short_lived_enum",
+        "float_f64_loop",
+    )
+} | {"tail_recursion": 1_000, "nested_loop": 3_127}
 MIGRATIONS = ("legacy", "fixed")
 CONTROLS = tuple(f"roots_{population}_{order}_{mode}"
                  for population, order in ((1, "tail"), (32, "tail"), (256, "forward"), (256, "random"))
@@ -60,6 +73,9 @@ def fixture_names(suite: str, migration: str | None = None) -> tuple[str, ...]:
         return (f"source_forms_shared_generic_{migration}.kgr",)
     if suite == "cost":
         return "cost_breakdown.kgr", "cost_breakdown.lua", "source_forms_numeric.kgr"
+    if suite == "micro":
+        return tuple(f"micro_ops/{family}.{ext}" for family in ("control", "data", "dynamic", "values")
+                     for ext in ("kgr", "lua"))
     return ()
 
 
@@ -99,6 +115,12 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
                 result["execute", f"{prefix}_{name}", engine] = samples
         for phase in ("source_to_artifact", "artifact_prepare", "runtime_init", "program_link"):
             result[phase, module, "kagari_vm"] = setup
+    elif metadata["suite"] == "micro":
+        for name in MICRO_CASES:
+            for engine in ("kagari_vm", "lua54"):
+                result["execute", name, engine] = samples
+            for phase in ("source_to_artifact", "artifact_prepare", "runtime_init", "program_link"):
+                result[phase, name, "kagari_vm"] = setup
     elif metadata["suite"] == "controls":
         require(not metadata["workload"], "controls cannot select an original workload")
         model = metadata.get("controls_model")
@@ -151,6 +173,9 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
         if metadata["suite"] == "cost":
             require(row["size"] == COST_ITERATIONS and row["batch"] == 1,
                     "cost workload must cover one complete fixed-size loop")
+        if metadata["suite"] == "micro":
+            require(row["size"] == MICRO_CASES[row["workload"]] and row["batch"] == 1,
+                    "micro workload must cover one complete fixed-size entry")
         contract = row["size"], row["batch"], row["checksum"]
         require(contracts.setdefault(key, contract) == contract,
                 f"changed size/batch/checksum for {key}")

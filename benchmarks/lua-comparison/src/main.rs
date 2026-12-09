@@ -4,11 +4,12 @@ mod cost_breakdown;
 mod diagnostics;
 mod execution_controls;
 mod forms;
+mod micro_ops;
 mod numeric;
 mod profile;
 mod workloads;
 
-use std::{env, hint::black_box, time::Instant};
+use std::{env, hint::black_box, path::PathBuf, time::Instant};
 
 use kagari::{
     engine::source::{self, SourceSession},
@@ -34,6 +35,8 @@ struct Options {
     numeric_matrix: bool,
     source_forms: bool,
     cost_breakdown: bool,
+    micro_ops: bool,
+    micro_counts: Option<PathBuf>,
     shared_generic_migration: bool,
     fixture_evidence: bool,
     diagnostics: bool,
@@ -52,6 +55,8 @@ impl Options {
             numeric_matrix: false,
             source_forms: false,
             cost_breakdown: false,
+            micro_ops: false,
+            micro_counts: None,
             shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
@@ -67,6 +72,13 @@ impl Options {
                 "--interpreter-only" => options.interpreter_only = true,
                 "--numeric-matrix" => options.numeric_matrix = true,
                 "--source-forms" => options.source_forms = true,
+                "--micro-ops" => {
+                    options.micro_ops = true;
+                    options.interpreter_only = true;
+                }
+                _ if argument.starts_with("--micro-counts=") => {
+                    options.micro_counts = Some(argument["--micro-counts=".len()..].into());
+                }
                 "--cost-breakdown" => {
                     options.cost_breakdown = true;
                     options.interpreter_only = true;
@@ -92,7 +104,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --cost-breakdown, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --micro-counts=DIR, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }
@@ -138,11 +150,28 @@ impl Options {
             "cost breakdown requires a separate run"
         );
         assert!(
+            !options.micro_ops
+                || (!options.numeric_matrix
+                    && !options.source_forms
+                    && !options.cost_breakdown
+                    && !options.shared_generic_migration
+                    && !options.execution_controls
+                    && !options.diagnostics
+                    && options.profile.is_none()
+                    && options.workload.is_none()),
+            "micro ops requires a separate interpreter run"
+        );
+        assert!(
+            options.micro_ops || options.micro_counts.is_none(),
+            "--micro-counts requires --micro-ops"
+        );
+        assert!(
             !options.fixture_evidence
                 || options.source_forms
                 || options.cost_breakdown
+                || options.micro_ops
                 || options.shared_generic_migration,
-            "fixture evidence is available for source forms, cost breakdown, and migration"
+            "fixture evidence is available for source forms, cost breakdown, micro ops, and migration"
         );
         options
     }
@@ -375,6 +404,10 @@ fn run_entry(runtime: &mut Runtime, cancel: &CancellationToken) -> i32 {
 fn main() {
     let options = Options::parse();
     println!("phase,workload,engine,size,batch,sample,ns,checksum");
+    if options.micro_ops {
+        micro_ops::run(&options);
+        return;
+    }
     if options.execution_controls {
         execution_controls::run(&options);
         return;

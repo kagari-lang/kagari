@@ -157,6 +157,175 @@ entries. Physical bank cleanup, allocations and capacity misses are not observed
 by opcode counting. To reproduce a single untimed observation, run the release
 benchmark binary with `--cost-breakdown --profile=cost_call_closure`.
 
+## Micro-op suite
+
+```text
+uv run python scripts/benchmark_lua.py --micro-ops --check --runs 1
+uv run python scripts/benchmark_lua.py --micro-ops --micro-counts --interpreter-only --runs 7
+uv run python scripts/benchmark_lua.py --interpreter-only --runs 7
+uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --runs 7
+```
+
+`--micro-ops` forces interpreter-only mode. It adds no dependencies or changes to
+existing workload sources or checksum oracles. The four matched fixture pairs in
+[`workloads/micro_ops`](workloads/micro_ops/) cover control/calls, data, dynamic
+calls, and strings/allocation/float. Every warmup, sample and observed run checks
+that engine's result against the independent Rust oracle in
+[`micro_ops.rs`](src/micro_ops.rs). A `*.kgr` fixture supplies named functions;
+the benchmark appends an entry selecting exactly one of them. Static linking,
+source compilation and Lua chunk setup are outside the execution samples. Small
+entry work (including construction of fixed receivers and the final checksum) is
+included. This measures matched operations, not isolated opcode latencies or
+complete numerical/Host equivalence between the languages.
+
+- Scalar and reference calls have separate one-argument controls. The five-argument
+  versions return the same last argument (or read the same single field), so they
+  add argument staging, not extra callee arithmetic or field reads.
+- The array scans use i32 indices with a bit mask and no narrowing or remainder;
+  Lua offsets them by one for dense tables. Reference stores rotate existing
+  objects. The Host-registered contrast links the identical code against an
+  installed, unused Host schema, exercising the normal-reference storage check;
+  it does not store a Host handle, price failures, or traverse transparent tuples.
+- Interface calls rotate three prebuilt concrete receivers at one call site.
+  The same closure loop is used with no capture, an immutable capture, and a
+  mutable capture with a cell read and write. The stateless row still calls an
+  actual generated closure, not a named direct function.
+- String equality compares long strings: unequal lengths, same length and
+  different content, equal content in distinct objects, and the same reference.
+  Compare the two true rows for an identity/content contrast; true and false
+  take different checksum branches. Concatenation has three string fragments, no
+  scalar formatting. Allocation rows retain one live result at a time at most,
+  use the same reader on each engine, and leave automatic collection enabled.
+  The struct reuse control swaps construction/allocation for a field write.
+- `Option` and `Result` exercise both successful and propagated outcomes; Lua
+  uses a status/value pair without heap boxing or Kagari error origins. The float
+  loop uses an exactly representable recurrence and converts once, at exit.
+
+`--micro-counts` uses the same Release binary and fixture inputs in a separate,
+untimed pass. It saves the exact `.kbc` used by the opcode observer and the output
+of `kg inspect` under `micro-evidence/`, and checks that every observed opcode
+exists in the disassembly. `kg inspect` only describes static sites; the observer
+provides the dynamic counts. A Compact instruction is a logical decoded opcode,
+not a word, dispatch cycle or CPU instruction. Lua hook events are also recorded,
+but are not equivalent units of work. Self-tail compilation uses ordinary
+`CallDirect`; observation disables frame reuse. Successful unobserved execution
+of 1,000 recursive calls with an eight-frame limit proves reuse; the inspected
+self-call followed by `ReturnScalar` accounts for the 1,000 extra observed
+returns (11,016 observed, 10,016 reconstructed for timing). Other totals are
+observed. No GC events, profiler samples, or per-op latencies are inferred from
+opcode totals alone.
+
+The original suites and their strict frozen-binary validation keep their old
+rules. Their workload definitions remain directly comparable; a freeze from
+before the shared runner gained the new suite has a different runner hash and
+is not silently treated as a strict binary pair.
+
+### Post-IP13 micro-op baseline
+
+Runtime revision `7bc90dfa086249c33de3378efca8e7062bcb2ece` plus this benchmark
+change, Windows 11 10.0.26300 / Intel Core i9-12900K (24 logical CPUs), Rust
+1.100.0 x86_64-pc-windows-msvc and workspace Release opt-level 3. PUC Lua 5.4.9
+is the C source selected by locked `lua-src` 551.0.2 through `mlua` 0.12.2
+(`lua54,vendored`), not LuaJIT. Cargo used default parallelism and the existing
+build cache; execution used single-threaded, sequential fresh processes with
+three warmups, eleven samples, alternating order within and across processes,
+and JIT disabled for Kagari as well. No forced CPU affinity. The medians are
+per-process medians aggregated across seven runs. The ratio is the median of
+**within-process** Kagari/Lua ratios. All 26 rows marked in bold exceeded 1.3×
+in all seven processes; this is a screening threshold, not a statistical test.
+
+Times are µs per complete entry; 50,003 operations per entry except 1,000
+self-tail calls and 50,032 inner loop iterations (3,127 × 16). The `Compact`
+column gives logical instructions per entry and per operation. The opcode
+column names relevant executed work and plausible cost sources, not attributed
+CPU samples. The complete histograms, Lua hook totals and per-process ranges
+are emitted to `results.json` by the reproduction command above.
+
+| Case | Kagari µs | Lua µs | K/L | Compact / entry (per op) | Relevant opcodes and initial interpretation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `result_chain` | 42006.2 | 2432.4 | **17.21×** | 2,975,177 (59.50) | `TestEnumVariant`, `CallDirect`, `MakeResultErr`, `MakeErrResidual`: expanded propagation, boxing and reporting origins |
+| `option_chain` | 13435.6 | 2389.5 | **5.66×** | 2,475,157 (49.50) | `TestEnumVariant`, `CallDirect`, `MakeEnum`: expanded propagation and boxed cases |
+| `closure_captured_cell` | 4745.9 | 1097.0 | **4.33×** | 800,063 (16.00) | `CallClosure`, `ReadCellScalar`, `WriteCellScalar`: call boundary plus heap cell work |
+| `string_concat` | 14533.4 | 3392.2 | **4.31×** | 1,250,090 (25.00) | `DisplayString` ×3, `StrConcatN` (internally builds a fragment array), `CallNative` (length) and length conversion |
+| `closure_stateless` | 3602.8 | 863.5 | **4.14×** | 600,047 (12.00) | `CallClosure`, `MoveToOutScalar`, `Poll`, `ReturnScalar`: call path even without captures |
+| `closure_captured_read` | 3727.8 | 971.1 | **3.84×** | 600,050 (12.00) | `CallClosure`, `AddI32`, moves; `MakeClosure` captures a scalar once, no per-call cell load |
+| `array_ref_rw_host` | 2295.6 | 605.8 | **3.79×** | 650,084 (13.00) | `ArrayGetRef`, `ArraySetRef`, `MoveRef`: identical opcode counts to the no-Host route |
+| `array_ref_rw` | 2095.0 | 600.2 | **3.48×** | 650,084 (13.00) | `ArrayGetRef`, `ArraySetRef`, `MoveRef`, `NumericBinary`: ref slot traffic even without Host registry |
+| `interface_poly` | 4398.0 | 1313.4 | **3.43×** | 950,081 (19.00) | `CallInterface`, `MoveRef`, `GetStructFieldScalar`: dispatch plus rotation and field read |
+| `array_i32_rw` | 1881.7 | 612.4 | **3.06×** | 550,057 (11.00) | `ArrayGetScalar`, `ArraySetScalar`, `NumericBinary` (mask), checked add |
+| `call_multi_arg_ref` | 3659.2 | 1212.9 | **3.02×** | 850,081 (17.00) | `MoveToOutRef` ×5, `MoveRef`, `CallDirect`; one field read |
+| `enum_match` | 4384.9 | 1569.0 | **2.80×** | 1,375,102 (27.50) | `TestEnumVariant`, payload loads, moves and branches; no loop allocation |
+| `struct_field_rw` | 2836.1 | 1011.6 | **2.77×** | 750,069 (15.00) | `GetStructFieldRef` plus 2 scalar gets and 2 scalar sets; nested access adds a ref load and move |
+| `tail_recursion` | 36.0 | 14.2 | **2.54×** | 10,016 (10.02) | `CallDirect`, 2 `MoveToOutScalar` and entry `Poll`: reuse avoids frame growth, not staging |
+| `switch_dispatch` | 2517.1 | 1037.9 | **2.43×** | 943,808 (18.88) | `Switch` 43,752, `EqI32` and `JumpIfFalse` 87,503 each, `JumpBack` 150,009: more than one dispatch opcode per selection |
+| `struct_field_flat_rw` | 2286.4 | 968.6 | **2.40×** | 650,059 (13.00) | `GetStructFieldScalar` / `SetStructFieldScalar` ×2 each, scalar moves |
+| `alloc_struct_reuse_control` | 2806.9 | 1195.0 | **2.36×** | 750,057 (15.00) | `SetStructFieldScalar`, `CallDirect`, `GetStructFieldScalar`: field and call cost, no loop allocation |
+| `string_eq_same_ref` | 1502.4 | 680.9 | **2.22×** | 450,045 (9.00) | `StringEq`, ref moves, true-path jumps; the ratio does not isolate byte comparison |
+| `float_f64_loop` | 871.4 | 416.8 | **2.09×** | 250,027 (5.00) | 2 `NumericBinary` (f64 Mul/Add), 2 `LoadConst`, `ForLoopI32`: VM path despite fewer events than Lua |
+| `call_one_arg_ref` | 1990.4 | 958.5 | **2.06×** | 450,041 (9.00) | `MoveToOutRef` ×1, `CallDirect`, `GetStructFieldScalar` |
+| `string_eq_different_length` | 1249.2 | 627.8 | **1.98×** | 350,039 (7.00) | `StringEq`, ref moves, same false-path instructions as equal-length mismatch |
+| `call_multi_arg_scalar` | 2112.5 | 1088.9 | **1.94×** | 750,055 (15.00) | `MoveToOutScalar` ×5 and immediate loads, `CallDirect` |
+| `nested_loop` | 476.6 | 264.7 | **1.81×** | 178,250 (3.56) | `ForLoopI32` 53,159 (inner and outer sites), `AddI32` ×2 per inner iteration |
+| `string_eq_equal_distinct` | 1511.0 | 981.8 | **1.57×** | 450,056 (9.00) | `StringEq`, same true path as same-ref; one-time slice before the loop |
+| `call_one_arg_scalar` | 1222.0 | 829.2 | **1.48×** | 350,031 (7.00) | `MoveToOutScalar` ×1, `CallDirect`, `Poll`, `ReturnScalar` |
+| `string_eq_equal_length` | 1311.6 | 887.4 | **1.47×** | 350,039 (7.00) | `StringEq` with an equal-length late mismatch; more Lua time for same hook count |
+| `enum_construct_match` | 5972.1 | 6833.7 | 0.87× | 1,475,102 (29.50) | `MakeEnum` ×1 plus variant test and payload loads; faster than fresh Lua tables in this case |
+| `alloc_short_lived_struct` | 3686.6 | 5036.3 | 0.73× | 750,054 (15.00) | `MakeStruct`, direct reader call and field load; cheaper here than fresh Lua tables |
+| `alloc_short_lived_enum` | 4374.1 | 6203.5 | 0.71× | 1,050,072 (21.00) | `MakeEnum`, reader call, `TestEnumVariant`, scalar payload load |
+
+**What the contrasts distinguish:**
+
+- Four extra staged arguments add **17.69 ns/call for scalars** and **33.70 ns/call
+  for references** on Kagari, vs. **5.19/5.07 ns** on Lua (within-process
+  differences, then median). Both Kagari variants add eight decoded instructions
+  per call, but time does not rise equally. Investigate ref-window preparation
+  and clearing separately from excess emitted moves rather than concluding that
+  instructions have interchangeable costs.
+- Enabling the Host registry adds **3.95 ns/reference swap** in Kagari (Lua
+  control +0.09 ns) with identical instruction histograms. It does not explain
+  the remaining 3.48× gap when the registry is absent. Likewise the nested field
+  route costs **+10.99 ns** per iteration on Kagari versus **+1.97 ns** on Lua.
+- Immutable capture adds **3.04 ns/call** over a stateless closure in Kagari;
+  cell capture adds a further **20.32 ns** (Lua: **+2.17**, then **+2.55 ns**).
+  Focus first on the shared closure call protocol, then on the cell-specific
+  carrier/heap path. The equal-content-vs-same-reference contrast is only
+  **+0.26 ns** for Kagari, versus **+5.90 ns** for Lua; the whole-loop ratio
+  alone does not demonstrate a missing identity shortcut.
+- `float_f64_loop` executes 250,027 Compact instructions versus 300,026 Lua
+  hook events. Together with the disassembly, that points to investigating
+  the generic numeric/constant/dispatch path, not just reducing operation count.
+  For switch/enum tests and propagation, the compiler also has visible room to
+  remove control flow or materializations. `Result` additionally preserves error
+  provenance, unlike the Lua control; the data does not price that feature alone.
+- Fresh short-lived struct vs. reuse costs **+18.13 ns/iteration** in Kagari vs.
+  **+77.04 ns** in Lua; mixed enum construction adds **31.00 ns** vs.
+  **105.23 ns** over prebuilt match. These contrasts include the allocation
+  representation and differences in field writes or staging. They do
+  not establish that either GC is faster in general or that boxing is free.
+
+The unchanged companion runs also passed all checksums (µs per entry except the
+entry row). Their K/L column is the historical driver’s ratio of aggregate
+medians, not the paired micro estimator above.
+
+| Suite and case | Kagari | Lua | K/L |
+| --- | ---: | ---: | ---: |
+| Original `entry` (ns) | 85 | 37 | 2.27× |
+| Original `arithmetic` | 385.2 | 367.5 | 1.05× |
+| Original `branches` | 942.2 | 663.7 | 1.42× |
+| Original `calls` | 329.1 | 218.0 | 1.51× |
+| Original `fibonacci` | 734.5 | 294.8 | 2.49× |
+| Forms `byte_state` | 803.8 | 130.9 | 6.14× |
+| Forms `capture_cell` | 451.7 | 128.7 | 3.51× |
+| Forms `concrete_generic` | 169.2 | 111.0 | 1.52× |
+| Forms `direct` | 63.7 | 55.3 | 1.15× |
+| Forms `field` | 173.9 | 102.0 | 1.70× |
+| Forms `helper` | 160.1 | 113.5 | 1.41× |
+| Forms `host_callback` | 183.9 | 173.6 | 1.06× |
+| Forms `interface` | 305.5 | 120.8 | 2.53× |
+| Forms `native` | 184.2 | 113.1 | 1.63× |
+| Forms `string_calls` | 396.6 | 137.8 | 2.88× |
+| Forms `string_constants` | 265.9 | 81.4 | 3.27× |
+
 ## Before/after workflow
 
 1. Before editing the runtime, save its release executable and workload report.
