@@ -978,6 +978,21 @@ are verified independently of the timing gate.
   (0.8542 and 0.7765, each 7/7 faster), as did all 45 guard medians and
   local correctness/quality gates. The [paired evidence and assembly](performance-baseline.md#g2--ie20a-paired-experiment-retained)
   record the preserved equal-length fallback and its 1.0368 guard ratio.
+- **G2 / IE20b predeclared.** This separate experiment drops only the
+  three redundant display copies and allocations on `string_concat`.
+  Retain validation, the 1 MiB limit, the 4 KiB and due-collection
+  checkpoints, and write the output only after those checks. Require
+  `string_concat` ≤0.970, 7/7 wins or non-crossing paired evidence, and
+  all 45 guard medians ≤1.050. If accepted, run
+  `cargo test -p kagari-runtime --lib vm::tests::interpolation`,
+  `cargo test -p kagari-runtime --lib vm::tests::arrays_strings`,
+  `cargo test -p kagari-runtime --lib vm::strings::tests`, and the four
+  quality gates. Verify exact alias edges in the existing interpolation
+  lifecycle test while keeping its value, poll, error and cleanup assertions.
+- **G2 / IE20b retained.** `string_concat` measured 0.6329 (7/7 faster and
+  non-crossing), all 45 guards passed, and every selected correctness and
+  quality check passed. The [paired evidence and assembly](performance-baseline.md#g2--ie20b-paired-displaystring-experiment-retained)
+  record the smaller handler, complete guard results and preserved polls.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

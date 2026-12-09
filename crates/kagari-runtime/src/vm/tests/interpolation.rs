@@ -183,12 +183,11 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
             assert_eq!(seen_display, 3);
             assert_eq!(pending.unwrap(), part_slots);
             assert_eq!(parts_and_text, expected);
-            for index in [1, 3, 5] {
-                assert!(
-                    !inputs.contains(&part_slots[index]),
-                    "DisplayString must allocate a copy"
-                );
-            }
+            assert_eq!(
+                [part_slots[1], part_slots[3], part_slots[5]],
+                [inputs[0], inputs[1], inputs[0]],
+                "DisplayString reuses the corresponding immutable input"
+            );
             if fail_mark {
                 assert!(matches!(
                     result,

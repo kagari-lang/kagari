@@ -222,6 +222,78 @@ all three `vm::tests::arrays_strings` tests passed. The structure check,
 workspace formatting, workspace Clippy with all targets and diff check passed.
 Full-workspace tests remain CI scope.
 
+### G2 / IE20b immutable DisplayString reuse before editing
+
+The IE20a image has the same `string_concat` opcode inventory as the frozen
+control. `kg inspect` shows `DisplayString` at words 13, 14 and 15,
+`StrConcatN` at 19 and `CallNative` at 23, with no `StringEq` in the hot
+body. `--micro-counts` reports 1,050,078 instructions in 50,003 iterations.
+Per iteration, five `MoveRef` and four `MoveToOutRef` events transfer nine
+reference slots. The three display ops each read one ref slot, validate
+the header twice, and store one new ref. The remaining allocation work is
+one traced parts array and one joined output string. The built-in length
+uses one `CallNative` handoff per iteration and the checked StringLength
+leaf. The loop alternates 26- and 36-byte outer strings around a 20-byte
+middle, so display reads and writes 72 or 92 payload bytes in total each
+iteration. The join copies the same number of bytes into its own result.
+
+Release ARM64 `display_string` is 596 bytes. Its success path calls
+`StringBuilder::new_with_poll` at `0x100761478`, the libc copy stub at
+`0x1007614d0` and `publish_individual` at `0x100761500`. Time Profiler
+attributes 2,083/8,808 ms (23.65%) inclusively to this handler on the
+retained IE20a image. Join work is 27.04%; heap collection is 14.94%
+across call sites. The shortest display path loads and validates one
+immutable `GcSlot`, checks the 1 MiB limit and publishes the same ref in
+the checked output slot. Existing longer input and due-collection
+checkpoints still execute before the commit. This removes three allocations,
+three payload copies and three redundant header validations per iteration.
+The estimate is about 18–25% wall time, with the separate join, checked
+arithmetic, frame/watch contract and Native isolation preserved.
+
+OpenJDK 25's [`String.toString`](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/java.base/share/classes/java/lang/String.java#L4205-L4212)
+returns the immutable receiver. Kagari likewise needs only the string value
+here. Its caller must validate the slot and enforce format limits and
+cancellation before publishing. The source stays rooted in the reference
+bank across any poll. Literal leasing and heap tracing already own those
+references.
+
+### G2 / IE20b paired DisplayString experiment retained
+
+`string_concat` reached 0.6329 paired median with 7/7 wins and a
+non-crossing range. The paired process-ratio range is 0.6252–0.6497,
+and the independently aggregated process medians are 16,068.958 →
+10,184.500 µs. The measured candidate is 2.92× Lua. Pair ratios in order
+are 0.6284, 0.6329, 0.6252, 0.6433, 0.6294, 0.6496, 0.6497. All 45 guards
+pass (maximum 1.0282 on `string_eq_equal_length`).
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `array_ref_rw_host` | 1.0138 | 0.9801–1.0223 |
+| `host_callback` | 0.5905 | 0.5835–1.7393 |
+| `native` | 0.6039 | 0.5940–1.7004 |
+| `string_calls` | 0.8139 | 0.7863–1.2642 |
+| `string_constants` | 0.7423 | 0.6962–1.3604 |
+
+All 29 observed opcode vectors are unchanged and the inspected target
+artifact is byte-identical. Release ARM64 `display_string` shrinks from
+596 to 380 bytes with a 192 → 64 byte frame. It validates the source,
+checks `0x100000`, and commits the original pointer at `0x1007614e0`.
+The short ordinary path has no allocator, payload copy, destructor or
+additional call. The wide-string and due-collection path still checks
+cancellation and can call the collector. `drive_from`, `dispatch_effect`
+and `call_native` retain their frame and instruction shapes relative to
+IE20a. The address and literal-pool immediates relocate with the shorter
+handler, including the jump-table base in `drive_from`. The Host-array
+guard has no new write-barrier instruction, call or spill. Its small
+median shift crosses 1.0 across pairs. The four Native-heavy guards again
+have separate process timing modes and broad overlapping ranges.
+
+Seven focused Runtime tests pass, covering exact alias edges across a
+collecting join, UTF-8 content, `DisplayString` cancellation and limit
+precedence, literal publication and cleanup. The structure check,
+workspace formatting, workspace Clippy and diff check pass. Full-workspace
+tests remain CI scope.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

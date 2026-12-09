@@ -24,10 +24,13 @@ impl Execution<'_> {
         let base = frame.ref_base as usize;
         let source = self.scratch.refs[base + source as usize];
         let len = self.string_input(source)?.len();
-        let mut builder = self.format_builder(len)?;
-        builder.push(self.string_input(source)?);
-        let result = self.heap.finish_string(builder)?;
-        self.scratch.refs[base + dst as usize] = result;
+        if len > MAX_DISPLAY_BYTES {
+            return Err(Fault::StringFormatLimit);
+        }
+        if len >= COPY_BYTES || self.heap.collection_due() {
+            self.poll()?;
+        }
+        self.scratch.refs[base + dst as usize] = source;
         Ok(())
     }
 
