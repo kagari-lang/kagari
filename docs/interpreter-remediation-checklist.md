@@ -444,6 +444,26 @@ producers cannot write an outgoing lane under today's verifier, and retaining
 entry `Poll` moves the practical `fibonacci` schedule to 10/3 with ordinary
 staging or 8/3 with a separately admitted outgoing producer. See the
 [guarded schedules](performance-baseline.md#structural-and-sampled-diagnosis-before-optimization).
+Release now coalesces stable reference loads on the same local-slot proof as
+scalar loads. It preserves a distinct snapshot before a later write, and
+keeps standalone-expression observations. It does not redirect any result
+producer into outgoing storage. [Paired evidence](performance-baseline.md#ie08-experiment-4--coalesce-stable-reference-local-reads-retained):
+call 0.620, reference array 0.934, 45 passing execution rows.
+
+**Boundaries of Release reference-load coalescing** ([slot selector](../crates/kagari-compiler/src/bytecode/compact_emit/slots/local_slots.rs)):
+
+- **Cross-block uses are deferred.** A use in another MIR basic block keeps its
+  snapshot, even when all branches appear to leave the local unchanged. A future
+  extension must prove the same stored reference reaches each use on every
+  incoming path, including back edges. Source braces alone do not define this
+  control-flow boundary.
+- **Standalone expression stops are preserved.** A read such as `record;` may
+  have no value consumer but still owns a source observation. Keep the read
+  unless an equivalent breakpoint site with the same watch availability is
+  preserved.
+- **Cell carriers are excluded.** A captured mutable binding can be updated
+  through a shared `Cell` without replacing the frame slot that holds the Cell.
+  The local-store proof does not establish stability of the Cell payload.
 
 - **Problem.** MIR models a named variable as storage. `LoadLocal`, `StoreLocal`
   and `Move` all emit `MoveScalar` or `MoveRef`

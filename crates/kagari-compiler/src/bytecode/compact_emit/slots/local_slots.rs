@@ -1,4 +1,4 @@
-//! Match scalar reads and adjacent arithmetic assignments to their frame slots.
+//! Coalesce stable local reads and adjacent scalar assignments into their frame slots.
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
@@ -33,7 +33,8 @@ pub(super) fn select(
             match *instruction {
                 Instruction::LoadLocal { dst, local }
                     if matches!(function.local_type(local), Some(MirTy::Value(ty))
-                        if SlotBank::for_value(ty) == SlotBank::Scalar) =>
+                        if SlotBank::for_value(ty) == SlotBank::Scalar
+                            || !function.debug.observes_statement(block.instruction_spans[index])) =>
                 {
                     selected[dst.temp.index()] = Some(LocalSlot {
                         block: block_id,
@@ -119,6 +120,8 @@ fn observe_use(
     input: MirValue,
 ) {
     let slot = &mut selected[input.temp.index()];
+    // Only a frame-local store can replace its carrier. Mutating a referent
+    // through an alias cannot change the reference held in this frame slot.
     if slot.is_some_and(|slot| {
         slot.block != block
             || (slot.initializing_store != Some(position)

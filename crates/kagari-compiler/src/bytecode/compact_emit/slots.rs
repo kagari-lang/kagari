@@ -16,7 +16,7 @@ use std::{
     collections::{BinaryHeap, HashMap, VecDeque},
 };
 
-mod scalar_locals;
+mod local_slots;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Slot {
@@ -38,7 +38,7 @@ impl Slots {
     pub(super) fn new(
         function: &MirFunction,
         intervals: Option<Vec<Interval>>,
-        coalesce_scalar_locals: bool,
+        coalesce_locals: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         let mut slots = Self {
@@ -71,8 +71,8 @@ impl Slots {
             }
         }
         if let Some(intervals) = intervals {
-            if coalesce_scalar_locals {
-                for (temp, local) in scalar_locals::select(function, cancel)?
+            if coalesce_locals {
+                for (temp, local) in local_slots::select(function, cancel)?
                     .into_iter()
                     .enumerate()
                 {

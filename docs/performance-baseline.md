@@ -539,6 +539,123 @@ run after the throughput gate rejected the change. After withdrawal, the
 three runtime closure tests, the shared-Cell parking test, the structure
 check, workspace formatting and Clippy, and `git diff --check` passed.
 
+### IE08 experiment 4 — coalesce stable reference-local reads (retained)
+
+Base `dd472b06d`, same Windows i9 Release interpreter-only setup as above.
+Before editing, fresh `--micro-ops --micro-counts --check` verified all 29
+checksums. Five-argument reference calls use 17 records per iteration, including
+five `MoveRef` snapshots and five `MoveToOutRef` stages. The active-image
+`CallDirect` uses that outgoing window as the callee's argument bank; there is
+no second VM copy of the whole window. `array_i32_rw` uses 11 records including
+one `MoveRef` of the array carrier per iteration. A same-block load coalescer
+can remove the first five moves in the call and the one move in the array
+without changing the required stage, field or array checks, or physical
+reference-bank/heap operations other than the removed slot reads and writes.
+No isolated timing floor is claimed.
+
+**Predeclared gate:** extend the existing Release slot selector only for
+ordinary reference local reads. Keep statement observation points that would
+lose their only origin, exact slot types, mutable local stores, independent
+bytecode verification, and original `None`/`Debug` placement. Invalidate a
+candidate if a use crosses a block or a store to its local; changing the
+referent is not changing the reference in the frame. No new outgoing writer,
+control-flow fusion, or VM mechanism. Seven alternating processes against
+`ie08-ref-base` frozen binaries per suite: `call_multi_arg_ref` median paired
+ratio ≤0.95, at least six faster pairs, no worse minimum; at least one of
+`array_i32_rw` or `array_ref_rw` ≤0.97 and six faster pairs. All 45 execution
+rows ≤1.05. Check histograms, link timings and independent RSS if retained.
+
+The existing [Compact slot selector](../crates/kagari-compiler/src/bytecode/compact_emit/slots/local_slots.rs)
+now accepts a reference `LoadLocal` (not a Cell carrier) if every use is in
+its defining block and still sees the same last store. The emitter consumes
+that proof by assigning the temp to the dedicated local's exact slot; its
+already-redundant physical load is omitted. The verifier establishes the
+original local/load type equality. A later store or a cross-block use requires
+an independent snapshot. A standalone source expression still emits its
+observation. No mutable object load is forwarded, no roots or stable watch
+slots are removed from the model, and the independent bytecode verifier
+recomputes executable/park liveness from the emitted slots.
+
+**Outcome:** Both primary gates and all 45 execution rows pass. Across the
+29 dynamic micro histograms, 20 changed, and the only change was fewer
+`MoveRef` operations. The five-reference call went from **850,081 to 550,063**
+operations (five caller snapshots and one callee receiver snapshot gone each
+iteration); all **250,015** reference argument stages remain. The reference
+array, with or without the Host registry, went from **650,084 to 550,076**;
+scalar array **550,057 to 500,053**. Lua hook totals are identical in all 29
+cases; elapsed Lua times moved between cohorts, so use paired Kagari times for
+attribution, not the change in Kagari/Lua ratios. No VM or wire change.
+
+Run `scripts/benchmark_lua.py --interpreter-only --runs 7 --baseline-executable`
+with the frozen executable for each suite; for micro add `--micro-ops
+--micro-counts`, for forms add `--source-forms`. All checksums passed in all 42
+processes. The table reports medians of process medians and their minimum, in
+µs per complete entry, plus the median and range of candidate/base within-pair
+ratios. The retention threshold is on the paired median, not every pair.
+
+| Suite / workload | Median µs, base → trial | Minimum µs, base → trial | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Micro `alloc_short_lived_enum` | 4404.4 → 4430.1 | 4234.1 → 4360.7 | 1.025 [0.991, 1.070] |
+| Micro `alloc_short_lived_struct` | 3885.0 → 3560.6 | 3675.9 → 3495.7 | 0.916 [0.812, 1.542] |
+| Micro `alloc_struct_reuse_control` | 2845.4 → 2563.6 | 2801.9 → 2527.7 | 0.899 [0.830, 0.915] |
+| Micro `array_i32_rw` | 1753.5 → 1728.4 | 1723.6 → 1704.1 | 0.981 [0.940, 1.064] |
+| **Micro `array_ref_rw`** | 2072.0 → 1927.2 | 2030.5 → 1895.7 | **0.934 [0.903, 0.999]** |
+| Micro `array_ref_rw_host` | 2251.0 → 2126.0 | 2204.3 → 2071.3 | 0.940 [0.916, 0.966] |
+| **Micro `call_multi_arg_ref`** | 3595.9 → 2212.7 | 3464.9 → 2176.4 | **0.620 [0.565, 0.834]** |
+| Micro `call_multi_arg_scalar` | 2153.7 → 2157.2 | 2125.3 → 2140.8 | 1.000 [0.967, 1.015] |
+| Micro `call_one_arg_ref` | 2016.9 → 1677.1 | 1955.6 → 1642.6 | 0.825 [0.814, 0.858] |
+| Micro `call_one_arg_scalar` | 1258.0 → 1247.1 | 1201.9 → 1199.4 | 0.996 [0.948, 1.059] |
+| Micro `closure_captured_cell` | 4918.6 → 4681.0 | 4742.3 → 4573.9 | 0.962 [0.930, 1.336] |
+| Micro `closure_captured_read` | 3963.8 → 3682.3 | 3766.8 → 3656.3 | 0.929 [0.886, 1.285] |
+| Micro `closure_stateless` | 3660.0 → 3532.0 | 3579.2 → 3454.8 | 0.959 [0.934, 0.987] |
+| Micro `enum_construct_match` | 5916.9 → 6212.1 | 5801.5 → 6007.1 | 1.043 [0.972, 1.089] |
+| Micro `enum_match` | 4647.6 → 4615.7 | 4327.7 → 4472.2 | 0.988 [0.707, 1.074] |
+| Micro `float_f64_loop` | 621.7 → 618.5 | 617.0 → 616.7 | 1.002 [0.980, 1.022] |
+| Micro `interface_poly` | 4619.2 → 3990.9 | 4450.0 → 3891.1 | 0.870 [0.794, 0.946] |
+| Micro `nested_loop` | 485.2 → 485.3 | 481.1 → 480.7 | 1.003 [0.973, 1.067] |
+| Micro `option_chain` | 13660.6 → 14000.7 | 13511.6 → 13542.4 | 1.011 [0.945, 1.029] |
+| Micro `result_chain` | 44110.2 → 45060.8 | 43693.7 → 43601.2 | 0.995 [0.958, 1.033] |
+| Micro `string_concat` | 15181.2 → 15145.4 | 14671.2 → 14638.8 | 0.986 [0.954, 1.120] |
+| Micro `string_eq_different_length` | 1226.8 → 995.8 | 1215.2 → 976.4 | 0.807 [0.771, 0.830] |
+| Micro `string_eq_equal_distinct` | 1492.9 → 1279.3 | 1468.9 → 1196.1 | 0.813 [0.671, 1.094] |
+| Micro `string_eq_equal_length` | 1274.2 → 1045.5 | 1267.2 → 1009.6 | 0.824 [0.775, 0.896] |
+| Micro `string_eq_same_ref` | 1497.3 → 1227.6 | 1464.3 → 1188.0 | 0.821 [0.799, 1.129] |
+| Micro `struct_field_flat_rw` | 2211.5 → 2189.3 | 2176.0 → 2130.6 | 1.003 [0.941, 1.034] |
+| Micro `struct_field_rw` | 2691.3 → 2658.5 | 2638.2 → 2614.2 | 0.978 [0.739, 1.070] |
+| Micro `switch_dispatch` | 2528.6 → 2556.9 | 2514.7 → 2543.6 | 1.009 [0.973, 1.278] |
+| Micro `tail_recursion` | 35.7 → 35.7 | 35.7 → 35.6 | 1.000 [0.997, 1.272] |
+| Forms `byte_state` | 793.4 → 796.9 | 776.3 → 779.9 | 1.009 [0.914, 1.183] |
+| Forms `capture_cell` | 486.6 → 469.3 | 449.6 → 445.0 | 0.954 [0.913, 1.093] |
+| Forms `concrete_generic` | 178.0 → 177.5 | 168.8 → 174.2 | 0.997 [0.951, 1.033] |
+| Forms `direct` | 64.3 → 64.3 | 64.2 → 64.0 | 0.998 [0.994, 1.017] |
+| Forms `field` | 171.9 → 164.0 | 166.8 → 160.3 | 0.965 [0.467, 0.997] |
+| Forms `helper` | 163.9 → 163.4 | 160.9 → 156.1 | 0.985 [0.910, 1.034] |
+| Forms `host_callback` | 184.6 → 185.1 | 183.9 → 182.9 | 0.992 [0.984, 1.054] |
+| Forms `interface` | 308.0 → 304.7 | 294.5 → 288.3 | 0.962 [0.902, 1.117] |
+| Forms `native` | 184.4 → 186.1 | 183.6 → 181.3 | 0.996 [0.983, 1.119] |
+| Forms `string_calls` | 405.6 → 379.1 | 398.2 → 377.1 | 0.936 [0.905, 0.970] |
+| Forms `string_constants` | 274.4 → 270.9 | 269.2 → 266.9 | 0.994 [0.973, 1.057] |
+| Original `entry` | 0.0844 → 0.0840 | 0.0837 → 0.0835 | 0.999 [0.968, 1.017] |
+| Original `arithmetic` | 387.2 → 391.4 | 386.4 → 388.9 | 1.011 [0.997, 1.034] |
+| Original `branches` | 953.0 → 960.3 | 943.7 → 949.5 | 1.007 [1.001, 1.018] |
+| Original `calls` | 332.3 → 331.0 | 318.9 → 318.9 | 0.985 [0.633, 1.038] |
+| Original `fibonacci` | 736.8 → 748.2 | 732.5 → 735.0 | 1.012 [0.994, 1.114] |
+
+Runtime `program_link` row medians in ms were 4.478 → 4.420 (micro),
+4.525 → 4.171 (forms), and 4.277 → 4.461 (original): no consistent change.
+Separate alternating `--micro-ops --check --interpreter-only` process samples
+(7 pairs, Windows `GetProcessMemoryInfo`, 15 ms requested interval) gave median
+peak working sets of 59,248,640 → 59,244,544 bytes; no demonstrated memory change.
+
+The source-free runtime snapshot test exercises rebinding a later argument
+under `None` and `Release`. The compiler checks that a standalone reference
+read retains its origin under `Debug` and `Release`. The Compact emitter suite
+(51), VM mutation (4), async/parking (28), closure/reload (3), and public async
+step/watch (1) tests passed. The authored fixtures pass `kg fmt --check`;
+structure, workspace formatting and Clippy, and `git diff --check` passed.
+No new unsafe path or verifier assumption was introduced. Full-workspace
+and platform test matrices remain CI-only.
+
 ## LSP05 stdio at 100k and 300k LOC on macOS arm64
 
 The [stdio scale runner](frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)

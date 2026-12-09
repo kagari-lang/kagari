@@ -77,3 +77,19 @@ fn scalar_snapshot(start: i32) -> i32 {
     );
     recorded + current
 }
+
+fn ref_pair(first: Item, second: Item) -> i32 {
+    first.count * 10 + second.count
+}
+
+fn ref_snapshot(first: Item, second: Item) -> i32 {
+    var current = first;
+    val recorded = ref_pair(
+        current,
+        {
+            current = second;
+            current
+        }
+    );
+    recorded + current.count
+}

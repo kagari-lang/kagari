@@ -43,28 +43,44 @@ fn field(vm: &mut Vm, function: FunctionRef, value: &TypedRoot) -> u64 {
 }
 
 #[test]
-fn scalar_read_keeps_its_snapshot_when_a_later_argument_stores_the_local() {
+fn local_reads_keep_their_snapshots_when_a_later_argument_stores_the_local() {
     let cancel = CancellationToken::default();
     let mut moves = Vec::new();
     for level in [OptLevel::None, OptLevel::Release] {
-        let (mut vm, [entry]) = setup(level, ["scalar_snapshot"]);
+        let (mut vm, [item, scalar, reference_snapshot]) =
+            setup(level, ["item", "scalar_snapshot", "ref_snapshot"]);
         assert!(matches!(
-            vm.run(entry, &[Argument::Scalar(7)], &cancel),
+            vm.run(scalar, &[Argument::Scalar(7)], &cancel),
+            Ok(Value::Scalar(86))
+        ));
+        let first = reference(&mut vm, item, &[Argument::Scalar(7)]);
+        let second = reference(&mut vm, item, &[Argument::Scalar(8)]);
+        assert!(matches!(
+            vm.run(
+                reference_snapshot,
+                &[Argument::Ref(&first), Argument::Ref(&second)],
+                &cancel
+            ),
             Ok(Value::Scalar(86))
         ));
         moves.push(
-            vm.active
-                .function(entry)
-                .unwrap()
-                .packed_instructions()
-                .filter(|word| word.opcode == Opcode::MoveScalar)
-                .count(),
+            [
+                (scalar, Opcode::MoveScalar),
+                (reference_snapshot, Opcode::MoveRef),
+            ]
+            .map(|(entry, opcode)| {
+                vm.active
+                    .function(entry)
+                    .unwrap()
+                    .packed_instructions()
+                    .filter(|word| word.opcode == opcode)
+                    .count()
+            }),
         );
     }
-    assert!(
-        moves[1] < moves[0],
-        "stable reads in the same body can share local slots"
-    );
+    for (plain, release) in moves[0].into_iter().zip(moves[1]) {
+        assert!(release < plain, "stable reads can share local slots");
+    }
 }
 
 #[test]

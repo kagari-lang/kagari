@@ -967,6 +967,13 @@ supports investigating several owners rather than one generic dispatch fix.
   evidence](performance-baseline.md#ie02-experiment-3--checked-scalar-cell-dispatch-rejected)
   separate the local gain from the guard failure; the cause of the latter is
   not isolated. Do not extend that patch to aggregate or array arms.
+- **Retained IE08 reference-local slice:** Release reuses the exact local slot
+  for same-block reads whose uses precede the next write to the local. Keep
+  standalone expression observations, dedicated watch slots, and `None`/
+  `Debug` placement. The [paired data](performance-baseline.md#ie08-experiment-4--coalesce-stable-reference-local-reads-retained)
+  show that only `MoveRef` counts changed in the 29 micros. The five-reference
+  call is at 0.620 and the reference array at 0.934 (both 7/7 faster); all 45
+  execution rows pass. The outgoing-window and frame protocol did not change.
 - **IE14:** a disposable scope probe confirmed the latch rejection on
   `byte_state` and `switch_dispatch`. Counter reads alone are not the blocker;
   `nested_loop` already has both fused tails. Do not merge distinct update and

@@ -1,7 +1,7 @@
 use crate::tests::common::lower_root;
-use crate::{source::lower::instances::MirLoweringOptions, tests::common};
+use crate::{bytecode::compact_emit, source::lower::instances::MirLoweringOptions, tests::common};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::Origin;
+use kagari_bytecode::{program::Origin, verify::VerifiedCompactProgram};
 use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     instruction::{CallTarget, Constant, Instruction, Terminator},
@@ -60,6 +60,7 @@ fn optimized_statement_breakpoints_survive_without_redundant_field_loads() {
     let original = lower_root(&input, &Default::default()).unwrap();
     let offsets = [
         source.find("    record.value;").unwrap() + "    record.".len(),
+        source.find("    record;").unwrap() + "    ".len(),
         source.find("    first;").unwrap() + "    ".len(),
         source.find('+').unwrap(),
     ];
@@ -73,8 +74,11 @@ fn optimized_statement_breakpoints_survive_without_redundant_field_loads() {
             &Default::default(),
         )
         .unwrap();
-        let bytecode = common::compact_with_edited_root(&input, &result.module);
-        let entry = &bytecode.functions[0];
+        let mir = common::mir_with_edited_root(&input, &result.module);
+        let cancel = CancellationToken::default();
+        let bytecode = compact_emit::emit_with_level(&mir, level, &cancel).unwrap();
+        let verified = VerifiedCompactProgram::new(bytecode, &cancel).unwrap();
+        let entry = &verified.program().functions[0];
         for offset in offsets {
             assert!(
                 entry

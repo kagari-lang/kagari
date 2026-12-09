@@ -50,7 +50,8 @@ pub struct MirFunctionDebugMetadata {
 }
 
 impl MirFunctionDebugMetadata {
-    pub(crate) fn observes_statement(&self, span: Span) -> bool {
+    /// Whether this exact span owns a standalone expression's observation point.
+    pub fn observes_statement(&self, span: Span) -> bool {
         self.statement_spans
             .binary_search_by_key(&(span.start, span.end), |span| (span.start, span.end))
             .is_ok()
