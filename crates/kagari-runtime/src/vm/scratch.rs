@@ -85,6 +85,7 @@ impl Scratch {
 
     /// Reserve absolute physical bank ends and total frame/lease counts. Only
     /// spare capacity may change on failure; callers commit lengths afterward.
+    #[inline]
     pub(super) fn reserve_chain(
         &mut self,
         [refs, scalars]: [usize; 2],
@@ -99,6 +100,36 @@ impl Scratch {
         {
             return Err(Fault::StackOverflow);
         }
+        let capacities = [
+            self.refs.capacity(),
+            self.scalars.capacity(),
+            self.frames.capacity(),
+            self.images.capacity(),
+        ];
+        if refs <= capacities[0]
+            && scalars <= capacities[1]
+            && frames <= capacities[2]
+            && images <= capacities[3]
+        {
+            let committed =
+                stack_bytes(capacities[0], capacities[1], capacities[2], capacities[3])?;
+            return if committed <= limits.bytes {
+                Ok(())
+            } else {
+                Err(Fault::StackOverflow)
+            };
+        }
+        self.grow_chain([refs, scalars], frames, images, limits.bytes)
+    }
+
+    #[cold]
+    fn grow_chain(
+        &mut self,
+        [refs, scalars]: [usize; 2],
+        frames: usize,
+        images: usize,
+        bytes: usize,
+    ) -> Result<(), Fault> {
         // Check all minimum requirements before any allocation. Reserved spare
         // capacity in any bank still belongs to this execution.
         let required = stack_bytes(
@@ -107,10 +138,7 @@ impl Scratch {
             frames.max(self.frames.capacity()),
             images.max(self.images.capacity()),
         )?;
-        let mut headroom = limits
-            .bytes
-            .checked_sub(required)
-            .ok_or(Fault::StackOverflow)?;
+        let mut headroom = bytes.checked_sub(required).ok_or(Fault::StackOverflow)?;
         grow(&mut self.refs, refs, &mut headroom)?;
         grow(&mut self.scalars, scalars, &mut headroom)?;
         #[cfg(test)]
@@ -276,6 +304,53 @@ mod tests {
         assert!(!scratch.reusable());
         assert!(matches!(vm.run(entry, &[], &cancel), Ok(Value::Unit)));
         assert!(vm.dedicated.as_ref().unwrap().reusable());
+    }
+
+    #[test]
+    fn spare_capacity_still_counts_against_the_current_limits() {
+        let mut scratch = Scratch::default();
+        scratch
+            .reserve_chain([4, 8], 3, 2, Limits::default())
+            .unwrap();
+        let committed = stack_bytes(
+            scratch.refs.capacity(),
+            scratch.scalars.capacity(),
+            scratch.frames.capacity(),
+            scratch.images.capacity(),
+        )
+        .unwrap();
+        let limits = Limits {
+            bytes: committed,
+            frames: 3,
+            ..Limits::default()
+        };
+        scratch.reserve_chain([1, 1], 3, 2, limits).unwrap();
+        assert!(matches!(
+            scratch.reserve_chain(
+                [1, 1],
+                3,
+                2,
+                Limits {
+                    bytes: committed - 1,
+                    ..limits
+                }
+            ),
+            Err(Fault::StackOverflow)
+        ));
+        assert!(matches!(
+            scratch.reserve_chain(
+                [1, 1],
+                3,
+                2,
+                Limits {
+                    frames: 2,
+                    ..limits
+                }
+            ),
+            Err(Fault::StackOverflow)
+        ));
+        assert!(scratch.frames.is_empty() && scratch.images.is_empty());
+        assert!(scratch.refs.is_empty() && scratch.scalars.is_empty());
     }
 
     #[test]

@@ -217,11 +217,12 @@ fn compact_installation_rejects_wrong_pair_and_unmatched_selector() {
     };
     let stale = core.map.replace("\tspawn\t0\t0\n", "\tspawn\t0\t1\n");
     assert_ne!(stale, core.map);
+    let core_artifact = CompactArtifact::from_bytes(&core.bytes, &cancel).unwrap();
     for (map, expected) in [
         (standard.map.as_str(), "different image"),
         (stale.as_str(), "missing or repeated checked Native target"),
     ] {
-        let error = runtime_image::install((&core.bytes, map), None, &cancel)
+        let error = runtime_image::install((&core_artifact, map), None, &cancel)
             .err()
             .unwrap();
         assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);

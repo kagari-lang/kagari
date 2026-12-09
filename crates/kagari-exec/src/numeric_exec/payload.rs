@@ -2,7 +2,12 @@
 use kagari_types::{
     integer::{self, IntegerOp},
     numeric::{self, Number},
-    scalar::{BuiltinType, IntegerType, error::ScalarError},
+    scalar::{
+        BuiltinType,
+        BuiltinType::{I32, U8, U32, U64},
+        IntegerType,
+        error::ScalarError,
+    },
 };
 
 pub mod comparison;
@@ -134,6 +139,23 @@ pub fn boolean_not(value: u64, _: u64) -> Result<u64, ScalarError> {
 /// Conversion policy is owned by numeric::cast, including saturation/truncation.
 #[inline(never)]
 pub fn convert(value: u64, source: BuiltinType, target: BuiltinType) -> Result<u64, ScalarError> {
+    // These integer casts need only validate the source carrier and keep or
+    // truncate its low bits; they do not need the general Number representation.
+    let hot = match (source, target) {
+        (I32, U8) => Some(i32::try_from(value as i64).ok().map(|n| u64::from(n as u8))),
+        (I32, U32) => Some(
+            i32::try_from(value as i64)
+                .ok()
+                .map(|n| u64::from(n as u32)),
+        ),
+        (U32, U8) => Some(u32::try_from(value).ok().map(|n| u64::from(n as u8))),
+        (U8, I32 | U32) => Some(u8::try_from(value).ok().map(u64::from)),
+        (U32, U64) => Some(u32::try_from(value).ok().map(u64::from)),
+        _ => None,
+    };
+    if let Some(converted) = hot {
+        return converted.ok_or(ScalarError::InvalidOperandDomain);
+    }
     let number = match source {
         BuiltinType::F32 => Number::F32(f32::from_bits(value as u32)),
         BuiltinType::F64 => Number::F64(f64::from_bits(value)),

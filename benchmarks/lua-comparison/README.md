@@ -121,6 +121,42 @@ loops. Its ratios are diagnostic, outside the frozen matched parity gate; it doe
 not claim Lua implements Kagari's entire integer/float domain or checked-overflow
 semantics.
 
+## Differential cost breakdown
+
+```text
+uv run python scripts/benchmark_lua.py --cost-breakdown --cost-counts --runs 7
+```
+
+This separate suite uses matched [Kagari](workloads/cost_breakdown.kgr) and
+[Lua](workloads/cost_breakdown.lua) modules, with an independent Rust checksum
+for every case. Both engines run 5,000 iterations per sample with JIT off; the
+dense arrays/tables are populated before warmup and measurement. It reports raw
+end-to-end loop time and signed deltas against controls for each engine:
+
+| Family | Control and added work |
+| --- | --- |
+| Numeric | The same recurrence and loop control with a `u8` round trip (Lua masks the byte) or a shift/XOR pair. |
+| Array | The same index calculation with no memory access, an indexed read, or a write/read pair. The added-write contrast uses different read values; it is not a pure store instruction latency. |
+| Call | The same recurrence inline or called through a named script function, a closure created once per run of the loop, or the same Rust callback. The Host contrast moves the computation into Rust; it does not measure a bare calling convention. |
+| Ref | The same literal selection and length query, with or without a script identity call to pass and return the reference. |
+
+Within each process, subtract the control's sample median from the case's
+sample median and divide by 5,000, then report the median and range of those
+per-process differences. `extra Kagari cost` is the median of the within-process
+Kagari-minus-Lua differences. A signed difference near zero (or a range crossing
+zero) is not evidence of an optimization. These are workload deltas including
+any related control flow, moves and setup inside the entry, not machine or
+opcode latencies. Lua integers and dense tables do not implement Kagari's exact
+checked numeric and array semantics outside these bounded inputs.
+
+`--cost-counts` adds checked candidate opcode counts and Lua hook events to the
+JSON in **separate** processes after all timings; the observer wrapper contributes
+a small fixed count. The two totals are not one-to-one. Counts for wire
+`CallNative` events include prepared fast paths; they do not imply callback
+entries. Physical bank cleanup, allocations and capacity misses are not observed
+by opcode counting. To reproduce a single untimed observation, run the release
+benchmark binary with `--cost-breakdown --profile=cost_call_closure`.
+
 ## Before/after workflow
 
 1. Before editing the runtime, save its release executable and workload report.
@@ -137,8 +173,9 @@ uv run python scripts/benchmark_lua.py --baseline-executable target/perf/before
 uv run python scripts/check_benchmark.py <paired-results.json>
 ```
 
-Use `--source-forms` or `--execution-controls` on both steps
-for those suites. A focused
+Use `--source-forms`, `--cost-breakdown`, or `--execution-controls` on both
+steps for those suites. Strict pairing requires the same harness inputs;
+old saved reports remain historical measurements after a harness change. A focused
 `--workload calls` run can use the full original baseline report. Optional
 `--baseline-report` selects a report stored elsewhere. Use `--target calls=0.90`
 with the checker when a 10% improvement is required; otherwise the execution

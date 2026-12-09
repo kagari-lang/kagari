@@ -35,8 +35,8 @@ use crate::{
     native::{
         array::{ArrayOperation, PreparedArray},
         binding::{
-            Managed, ManagedOutput, NativeFault, NativeOutput, NativeRef, NativeValue,
-            PendingNative, PreparedCallback, PreparedNativeCall, PreparedNativeResult,
+            Managed, ManagedOutput, NativeFault, NativeInvoker, NativeOutput, NativeRef,
+            NativeValue, PendingNative, PreparedCallback, PreparedNativeCall, PreparedNativeResult,
             PreparedRefResult, ReferenceType,
         },
         reduction::PreparedReduction,
@@ -242,6 +242,12 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let execution = self.execution;
         let array = execution.scratch.refs[refs];
         let operation = prepared.operation;
+        if matches!(operation, ArrayOperation::Index) && prepared.bank == SlotBank::Scalar {
+            return execution
+                .native_scalar_array_index([refs, scalars])
+                .map(|bits| NativeOutput::Value(NativeValue::Scalar(bits)))
+                .map_err(NativeFault::from);
+        }
         let index = if matches!(operation, ArrayOperation::Index) {
             u32::try_from(execution.scratch.scalars[scalars])
                 .map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize
@@ -256,9 +262,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 NativeValue::Scalar(match operation {
                     ArrayOperation::Length => elements.len() as u64,
                     ArrayOperation::IsEmpty => u64::from(elements.is_empty()),
-                    ArrayOperation::Index => {
-                        *elements.get(index).ok_or(Fault::ArrayIndexOutOfBounds)?
-                    }
+                    ArrayOperation::Index => unreachable!("handled scalar index"),
                     ArrayOperation::Equal => unreachable!("equal arrays have a selected callback"),
                 })
             }
@@ -604,7 +608,34 @@ impl Execution<'_> {
         linked: &PreparedNativeCall,
         handoff: CallHandoff,
     ) -> Result<(), Fault> {
-        let output = self.invoke_linked(linked, handoff.argument_bases());
+        let bases = handoff.argument_bases();
+        // Only installed leaves that cannot reenter, allocate, or produce a
+        // reference can avoid the general adapter protocol.
+        let leaf = match (&linked.invoker, result) {
+            (
+                NativeInvoker::Array(PreparedArray {
+                    operation: ArrayOperation::Index,
+                    bank: SlotBank::Scalar,
+                }),
+                ResultSlot::Scalar(dst),
+            ) => Some((dst, self.native_scalar_array_index(bases))),
+            (NativeInvoker::StringLength, ResultSlot::Scalar(dst)) => {
+                let string = self.scratch.refs[bases[0]];
+                // SAFETY: the linked String argument is in the live outgoing window.
+                let length = unsafe { self.heap.string(string) }
+                    .map(|text| text.len() as u64)
+                    .map_err(|error| Fault::Native(error.into()));
+                Some((dst, length))
+            }
+            _ => None,
+        };
+        if let Some((dst, output)) = leaf {
+            let output = self.check_native_exit().and(output);
+            handoff.restore(self.scratch);
+            self.scratch.scalars[frame.scalar_base as usize + dst as usize] = output?;
+            return Ok(());
+        }
+        let output = self.invoke_linked(linked, bases);
         handoff.restore(self.scratch);
         let output = output?;
         let returned = self.materialize_native_output(linked, &output)?;
@@ -623,6 +654,20 @@ impl Execution<'_> {
         Ok(())
     }
 
+    fn native_scalar_array_index(&self, [refs, scalars]: [usize; 2]) -> Result<u64, Fault> {
+        let array = self.scratch.refs[refs];
+        let index = u32::try_from(self.scratch.scalars[scalars])
+            .map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize;
+        // SAFETY: the installed array adapter proved the carrier and the
+        // argument is still rooted in the live outgoing slot.
+        let elements =
+            unsafe { self.heap.scalars(array) }.map_err(|error| Fault::Native(error.into()))?;
+        elements
+            .get(index)
+            .copied()
+            .ok_or(Fault::ArrayIndexOutOfBounds)
+    }
+
     fn invoke_linked(
         &mut self,
         linked: &PreparedNativeCall,
@@ -637,12 +682,16 @@ impl Execution<'_> {
             },
             bases,
         );
+        self.check_native_exit()?;
+        output.map_err(NativeFault::into_fault)
+    }
+
+    fn check_native_exit(&self) -> Result<(), Fault> {
         if let Some(error) = self.scratch.reentry_failure.as_ref() {
             return Err(Fault::NativeCallback(Arc::clone(error)));
         }
         // Post-call termination wins over a provider's error or result.
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
-        output.map_err(NativeFault::into_fault)
+        self.cancel.check().map_err(|_| Fault::Cancelled)
     }
 
     pub(super) fn call_native_selected(

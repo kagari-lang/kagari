@@ -103,6 +103,10 @@ pub fn trim_text(value: String) -> String {
     value.trim()
 }
 
+pub fn byte_length(value: String) -> u64 {
+    value.len()
+}
+
 pub async fn scoped(scope: TaskScope, value: i32) -> i32 {
     match scope.spawn(
         async {

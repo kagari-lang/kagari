@@ -29,6 +29,8 @@ pub enum NumericEvaluation {
     Scalar(ScalarOperation),
     NegateInteger(ScalarOperation),
     I32Remainder,
+    U8Xor,
+    U8ShrU32,
 }
 
 pub struct NumericContract {
@@ -126,10 +128,13 @@ impl NumericBinaryOp {
                 rhs: Some(rhs),
             }
             .contract()?;
-            let evaluation = if input == BuiltinType::I32 && op == IntegerOp::CheckedRem {
-                NumericEvaluation::I32Remainder
-            } else {
-                NumericEvaluation::Scalar(ScalarOperation::integer(op, input, Some(rhs))?)
+            let evaluation = match (op, input, rhs) {
+                (IntegerOp::CheckedRem, BuiltinType::I32, BuiltinType::I32) => {
+                    NumericEvaluation::I32Remainder
+                }
+                (IntegerOp::BitXor, BuiltinType::U8, BuiltinType::U8) => NumericEvaluation::U8Xor,
+                (IntegerOp::Shr, BuiltinType::U8, BuiltinType::U32) => NumericEvaluation::U8ShrU32,
+                _ => NumericEvaluation::Scalar(ScalarOperation::integer(op, input, Some(rhs))?),
             };
             return Some(NumericContract {
                 input,

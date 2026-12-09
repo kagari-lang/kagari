@@ -10,17 +10,16 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::{CompactArtifact, provider};
+use kagari_core_image as core_image;
 use kagari_exec::{declarations::executable::ExecutableModule, source::checked_text_fingerprint};
 use kagari_source::{package::PackageEnvironment, source_database::SourceSnapshot};
+#[cfg(feature = "stdlib")]
+use kagari_stdlib::portable;
 use std::{collections::BTreeSet, fmt::Display, sync::Arc};
 
 impl SourceProviders {
-    pub(in crate::engine) fn load_core(
-        core_bytes: &[u8],
-        cancel: &CancellationToken,
-    ) -> CompileResult<Arc<Self>> {
-        let core = load(core_bytes, core_owners(), cancel)?;
-        let (source, evidence) = project_core(&core, cancel)?;
+    pub(in crate::engine) fn load_core(cancel: &CancellationToken) -> CompileResult<Arc<Self>> {
+        let (source, evidence) = project_core(embedded_core(cancel)?, cancel)?;
         let bundle = InstalledBundle {
             owners: source.package_ids(),
             aliases: Default::default(),
@@ -31,21 +30,23 @@ impl SourceProviders {
 
     /// Stage the full Core/Std source profile without installing any runtime providers.
     #[cfg(feature = "stdlib")]
-    pub(in crate::engine) fn load_standard(
-        core_bytes: &[u8],
-        standard_bytes: &[u8],
+    pub(in crate::engine) fn load_standard(cancel: &CancellationToken) -> CompileResult<Arc<Self>> {
+        let core = embedded_core(cancel)?;
+        let standard = portable::verified(cancel).map_err(|error| staging_error(error, cancel))?;
+        Self::capture_standard(core, standard, cancel)
+    }
+
+    #[cfg(feature = "stdlib")]
+    fn capture_standard(
+        core: &CompactArtifact,
+        standard: &CompactArtifact,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
-        let core = load(core_bytes, core_owners(), cancel)?;
-        let standard = load(
-            standard_bytes,
-            core_owners().chain(standard_owners()),
-            cancel,
-        )?;
-        let (foundation, mut evidence) = project_core(&core, cancel)?;
-        check_shared_foundation(&core, &standard, cancel)?;
+        check_owners(standard, core_owners().chain(standard_owners()), cancel)?;
+        let (foundation, mut evidence) = project_core(core, cancel)?;
+        check_shared_foundation(core, standard, cancel)?;
         let source = standard_sources(&foundation, cancel)?;
-        evidence.extend(project(&standard, standard_owners(), &source, cancel)?);
+        evidence.extend(project(standard, standard_owners(), &source, cancel)?);
         let bundle = InstalledBundle::with_standard_defaults(source.package_ids())?;
         Self::finish_compact_capture(source, evidence, bundle, cancel)
     }
@@ -78,22 +79,26 @@ impl SourceProviders {
     }
 }
 
+fn embedded_core(cancel: &CancellationToken) -> CompileResult<&'static CompactArtifact> {
+    core_image::verified(cancel).map_err(|error| staging_error(error, cancel))
+}
+
 fn project_core(
     artifact: &CompactArtifact,
     cancel: &CancellationToken,
 ) -> CompileResult<(SourceSnapshot, Vec<ExecutableModule>)> {
+    check_owners(artifact, core_owners(), cancel)?;
     let source = core_sources(cancel)?;
     let evidence = project(artifact, core_owners(), &source, cancel)?;
     Ok((source, evidence))
 }
 
-fn load<'a>(
-    bytes: &[u8],
+fn check_owners<'a>(
+    artifact: &CompactArtifact,
     owners: impl Iterator<Item = &'a ModuleIdentity>,
     cancel: &CancellationToken,
-) -> CompileResult<CompactArtifact> {
-    let artifact =
-        CompactArtifact::from_bytes(bytes, cancel).map_err(|error| staging_error(error, cancel))?;
+) -> CompileResult<()> {
+    cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
     if artifact.source_package().is_some() {
         return Err(staging_error(
             "expected a source-free library image",
@@ -124,7 +129,7 @@ fn load<'a>(
             cancel,
         ));
     }
-    Ok(artifact)
+    Ok(())
 }
 
 fn project<'a>(
@@ -214,6 +219,7 @@ fn staging_error(error: impl Display, cancel: &CancellationToken) -> EmbeddingEr
 
 #[cfg(all(test, feature = "stdlib"))]
 mod tests {
+    use super::project;
     use crate::{
         engine::{
             bundled_image::generate_compact,
@@ -243,12 +249,13 @@ mod tests {
         };
         let task_owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
         let bytes = {
+            let core = CompactArtifact::from_bytes(&core.bytes, &cancel).unwrap();
+            let standard = CompactArtifact::from_bytes(&standard.bytes, &cancel).unwrap();
             assert!(matches!(
-                SourceProviders::load_standard(&core.bytes, &core.bytes, &cancel),
+                SourceProviders::capture_standard(&core, &core, &cancel),
                 Err(EmbeddingError::Source { message }) if message.contains("missing library image owner")
             ));
-            let providers =
-                SourceProviders::load_standard(&core.bytes, &standard.bytes, &cancel).unwrap();
+            let providers = SourceProviders::capture_standard(&core, &standard, &cancel).unwrap();
             let checked = {
                 let engine = SourceSession::new(None, providers).unwrap();
                 let checked = engine.compile_source(SourceFile::new(URI, SOURCE)).unwrap();
@@ -267,6 +274,10 @@ mod tests {
                 let substituted = snapshot
                     .include_files([Arc::new(impostor)], &cancel)
                     .unwrap();
+                assert!(matches!(
+                    project(&core, [&task_owner].into_iter(), &substituted, &cancel),
+                    Err(EmbeddingError::Source { message }) if message.contains("source anchor mismatch")
+                ));
                 assert!(matches!(
                     engine.compile_snapshot(substituted, root, &cancel),
                     Err(EmbeddingError::ProviderBinding(error))

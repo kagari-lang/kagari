@@ -8,7 +8,10 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_hir::imports::ModuleOrderError;
-use kagari_runtime::compact::{CompactProviders, DriveStatus, Program, StringRoot, TaskScopeRoot};
+use kagari_runtime::{
+    compact::{CompactProviders, DriveStatus, Program, StringRoot, TaskScopeRoot},
+    error::RuntimeErrorKind,
+};
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -108,6 +111,13 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
     let array = program
         .bind::<(u64, u64, i32), bool>("check_array")
         .unwrap();
+    for index in [3, u64::MAX] {
+        let error = actor.call(array, (index, 3, 22), cancel).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        let location = error.location().unwrap();
+        assert_eq!(location.function().declaration.name(), Some("array"));
+        assert!(location.source().is_some());
+    }
     assert!(actor.call(array, (1, 3, 22), cancel).unwrap());
 
     let default = program.bind::<(), StringRoot>("default_text").unwrap();
@@ -119,6 +129,9 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
     let trimmed = actor.call(trim, (&input,), cancel).unwrap();
     assert_eq!(actor.string(&default).unwrap(), "");
     assert_eq!(actor.string(&trimmed).unwrap(), "café");
+    let length = program.bind::<(StringRoot,), u64>("byte_length").unwrap();
+    assert_eq!(actor.call(length, (&trimmed,), cancel).unwrap(), 5);
+    assert_eq!(actor.call(length, (&default,), cancel).unwrap(), 0);
 
     let scoped = program
         .bind_async::<(TaskScopeRoot, i32), i32>("scoped")

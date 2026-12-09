@@ -8,15 +8,15 @@ mod tests;
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
-    native::binding::{NativeFault, NativeFn, NativeRef},
+    native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef},
     vm::{Fault, native::NativeCtx},
 };
 
-use super::CompactBinding;
+use super::{CompactBinding, Installer};
 
 impl CompactBinding {
     pub(crate) fn string_length() -> Self {
-        Self::typed::<Length>()
+        Self(Installer::Exact(NativeBindings::bind_string_length))
     }
 
     pub(crate) fn string_is_empty() -> Self {
@@ -57,20 +57,6 @@ impl CompactBinding {
 
     pub(crate) fn string_replace() -> Self {
         Self::typed::<Replace>()
-    }
-}
-
-struct Length;
-
-impl NativeFn for Length {
-    type Args = (&'static str,);
-    type Output = u64;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source,): (NativeRef<'call, str>,),
-    ) -> Result<u64, NativeFault> {
-        Ok(cx.string(&source)?.len() as u64)
     }
 }
 

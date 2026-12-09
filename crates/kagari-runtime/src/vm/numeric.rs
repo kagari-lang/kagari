@@ -26,11 +26,24 @@ impl Execution<'_> {
             NumericEvaluation::Scalar(op) => op.evaluate(lhs, rhs),
             NumericEvaluation::NegateInteger(sub) => sub.evaluate(0, lhs),
             NumericEvaluation::I32Remainder => i32_remainder(lhs as i32, rhs as i32),
+            NumericEvaluation::U8Xor if (lhs | rhs) <= u64::from(u8::MAX) => Ok(lhs ^ rhs),
+            NumericEvaluation::U8Xor => Err(ScalarError::InvalidOperandDomain),
+            NumericEvaluation::U8ShrU32 => shr_u8(lhs, rhs),
         }
         .map_err(scalar_fault)?;
         self.scratch.scalars[slot(lanes.a())] = value;
         Ok(())
     }
+}
+
+#[inline]
+fn shr_u8(lhs: u64, rhs: u64) -> Result<u64, ScalarError> {
+    let value = u8::try_from(lhs).map_err(|_| ScalarError::InvalidOperandDomain)?;
+    let count = u32::try_from(rhs).map_err(|_| ScalarError::InvalidOperandDomain)?;
+    value
+        .checked_shr(count)
+        .map(u64::from)
+        .ok_or(ScalarError::ShiftOutOfRange)
 }
 
 #[inline]

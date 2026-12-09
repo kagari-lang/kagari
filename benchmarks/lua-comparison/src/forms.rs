@@ -46,7 +46,7 @@ const FORMS: &[&str] = &[
     "string_calls",
 ];
 
-fn emit_fixture(enabled: bool, name: &str, source: &str) {
+pub(super) fn emit_fixture(enabled: bool, name: &str, source: &str) {
     if enabled {
         // Report the embedded compiler inputs, not a second read from the working tree.
         let mut hex = String::with_capacity(source.len() * 2);
@@ -153,15 +153,36 @@ fn lua_source(name: &str) -> String {
 
 fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
     emit_fixture(options.fixture_evidence, "source_forms.kgr", SOURCE);
-    emit_fixture(
-        options.fixture_evidence,
-        "source_forms_numeric.kgr",
-        NATIVE_SOURCE,
+    emit_native_fixture(options.fixture_evidence);
+    let text = options.profile.as_ref().map_or_else(
+        || SOURCE.to_owned(),
+        |name| {
+            assert!(
+                FORMS.contains(&name.as_str()),
+                "unknown source-form workload"
+            );
+            format!("{SOURCE}\nfn main() -> i32 {{ {}() }}\n", export_name(name))
+        },
     );
+    compile_native_fixture("source-forms", "source_forms.kgr", &text, |start| {
+        setup("source_to_artifact", "forms_module", N, start);
+    })
+}
+
+pub(super) fn emit_native_fixture(enabled: bool) {
+    emit_fixture(enabled, "source_forms_numeric.kgr", NATIVE_SOURCE);
+}
+
+pub(super) fn compile_native_fixture(
+    root: &str,
+    filename: &str,
+    text: &str,
+    record_compile: impl FnOnce(Instant),
+) -> (Engine, Vec<u8>) {
     let cancel = CancellationToken::default();
     let bench = PackageId::new("bench");
     let native = ModuleIdentity::new(bench.clone(), ["numeric"]).unwrap();
-    let root = ModuleIdentity::root("source-forms");
+    let root = ModuleIdentity::root(root);
     let packages = PackageEnvironment::new(
         [
             (
@@ -176,16 +197,6 @@ fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
         .into(),
     )
     .unwrap();
-    let text = options.profile.as_ref().map_or_else(
-        || SOURCE.to_owned(),
-        |name| {
-            assert!(
-                FORMS.contains(&name.as_str()),
-                "unknown source-form workload"
-            );
-            format!("{SOURCE}\nfn main() -> i32 {{ {}() }}\n", export_name(name))
-        },
-    );
     let capture = |name: &str, module, text: &str| {
         SourceDatabase::default()
             .replace_captured(
@@ -201,7 +212,7 @@ fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
             .unwrap()
     };
     let providers = capture("source_forms_numeric.kgr", native.clone(), NATIVE_SOURCE);
-    let application = capture("source_forms.kgr", root.clone(), &text);
+    let application = capture(filename, root.clone(), text);
     let binding = binding_id(&native, "native_step").unwrap();
     let scalar = Ty::builtin(BuiltinType::I32);
     let contract = ExecutableModule {
@@ -246,10 +257,12 @@ fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
     let file = application.module(&root).unwrap().id();
     let checked = source
         .compile_snapshot(application, file, &cancel)
-        .expect("source forms compilation");
-    let artifact = source::export(&checked, Default::default()).expect("source forms emission");
-    let bytes = artifact.to_bytes(&cancel).expect("source forms encoding");
-    setup("source_to_artifact", "forms_module", start);
+        .unwrap_or_else(|error| panic!("{filename} compilation: {error:?}"));
+    let artifact = source::export(&checked, Default::default()).expect("benchmark artifact");
+    let bytes = artifact
+        .to_bytes(&cancel)
+        .expect("benchmark artifact encoding");
+    record_compile(start);
     (engine, bytes)
 }
 
@@ -261,15 +274,62 @@ fn compile_migration(options: &Options) -> (Engine, Vec<u8>) {
     let cancel = CancellationToken::default();
     let start = Instant::now();
     let artifact = compile_artifact(&sdk, SourceFile::new(name, source), &cancel);
-    setup("source_to_artifact", "forms_migration_module", start);
+    setup("source_to_artifact", "forms_migration_module", N, start);
     (engine, artifact)
 }
 
-fn setup(phase: &str, module: &str, start: Instant) {
+pub(super) fn setup(phase: &str, module: &str, size: i32, start: Instant) {
     println!(
-        "{phase},{module},kagari_vm,{N},1,0,{},0",
+        "{phase},{module},kagari_vm,{size},1,0,{},0",
         start.elapsed().as_nanos()
     );
+}
+
+pub(super) fn lua_with_native_step() -> Lua {
+    let lua = Lua::new();
+    lua.globals()
+        .set(
+            "host_step",
+            lua.create_function(|_, state: i32| host_step(state).map_err(LuaError::external))
+                .unwrap(),
+        )
+        .unwrap();
+    lua
+}
+
+pub(super) fn warm_pair(
+    options: &Options,
+    name: &str,
+    expected: i32,
+    mut execute: impl FnMut(&str) -> i32,
+) {
+    for _ in 0..options.warmups {
+        for engine in ["kagari_vm", "lua54"] {
+            assert_eq!(execute(engine), expected, "warmup {name}/{engine}");
+        }
+    }
+}
+
+pub(super) fn measure_pair(
+    options: &Options,
+    name: &str,
+    size: i32,
+    expected: i32,
+    mut execute: impl FnMut(&str) -> i32,
+) {
+    for sample in 0..options.samples {
+        let mut engines = ["kagari_vm", "lua54"];
+        if (sample % 2 == 1) != options.reverse {
+            engines.reverse();
+        }
+        for engine in engines {
+            let start = Instant::now();
+            let value = black_box(execute(engine));
+            let elapsed = start.elapsed().as_nanos();
+            assert_eq!(value, expected, "{name}/{engine}");
+            println!("execute,{name},{engine},{size},1,{sample},{elapsed},{value}");
+        }
+    }
 }
 
 pub(super) fn run(options: &Options) {
@@ -285,21 +345,14 @@ pub(super) fn run(options: &Options) {
     let cancel = CancellationToken::default();
     let start = Instant::now();
     let verified = verify_artifact(&artifact, &cancel);
-    setup("artifact_prepare", module, start);
+    setup("artifact_prepare", module, N, start);
     let start = Instant::now();
     let program = engine.link(verified, &cancel).unwrap();
-    setup("program_link", module, start);
+    setup("program_link", module, N, start);
     let start = Instant::now();
     let mut runtime = program.runtime(Default::default());
-    setup("runtime_init", module, start);
-    let lua = Lua::new();
-    lua.globals()
-        .set(
-            "host_step",
-            lua.create_function(|_, state: i32| host_step(state).map_err(LuaError::external))
-                .unwrap(),
-        )
-        .unwrap();
+    setup("runtime_init", module, N, start);
+    let lua = lua_with_native_step();
     let mut names = names.to_vec();
     if let Some(selected) = &options.profile {
         assert!(
@@ -333,30 +386,14 @@ pub(super) fn run(options: &Options) {
             diagnostics::measure(name, expected, || execute("kagari_vm"));
             continue;
         }
-        for _ in 0..options.warmups {
-            for engine in ["kagari_vm", "lua54"] {
-                assert_eq!(execute(engine), expected);
-            }
-        }
+        warm_pair(options, name, expected, &mut execute);
         if options.profile.is_some() {
             profile::count_lua(&lua, &entry, expected);
             profile::run(name, expected, || execute("kagari_vm"));
             profile::count_entry(&mut runtime, expected);
             continue;
         }
-        for sample in 0..options.samples {
-            let mut engines = ["kagari_vm", "lua54"];
-            if (sample % 2 == 1) != options.reverse {
-                engines.reverse();
-            }
-            for engine in engines {
-                let start = Instant::now();
-                let value = black_box(execute(engine));
-                let elapsed = start.elapsed().as_nanos();
-                assert_eq!(value, expected, "{name}/{engine}");
-                println!("execute,forms_{name},{engine},{N},1,{sample},{elapsed},{value}");
-            }
-        }
+        measure_pair(options, &format!("forms_{name}"), N, expected, execute);
     }
 }
 

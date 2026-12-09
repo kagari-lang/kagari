@@ -42,6 +42,10 @@ pub fn shift_left(value: u8, count: i32) -> u8 {
     value << count
 }
 
+pub fn shift_right(value: u8, count: u32) -> u8 {
+    value >> count
+}
+
 pub fn mask(value: u8, flags: u8, bits: u8) -> u8 {
     (value | bits) ^ (flags & bits)
 }
@@ -68,6 +72,14 @@ pub fn narrow_order(value: u32, rhs: u32) -> bool {
 
 pub fn cast_mix(value: u16) -> i16 {
     (value as i8) as i16
+}
+
+pub fn cast_hot_signed(value: i32) -> u64 {
+    (value as u32) as u64 + ((value as u8) as i32) as u64
+}
+
+pub fn cast_hot_unsigned(value: u32) -> u32 {
+    (value as u8) as u32
 }
 
 pub fn saturate(value: f64) -> u8 {

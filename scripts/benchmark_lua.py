@@ -19,7 +19,8 @@ import time
 import tomllib
 
 from benchmark_results import (
-    COMPACT_ORIGINAL, ORIGINAL, EvidenceError, forms_fixtures, process_summary, validate_baseline,
+    COMPACT_ORIGINAL, COST_CASES, ORIGINAL, EvidenceError, cost_deltas, fixture_names,
+    process_summary, validate_baseline,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,41 @@ def process_fixture_hashes(stderr: Path) -> dict[str, str]:
             raise EvidenceError(f"duplicate fixture {name} in {stderr}")
         observed[name] = hashlib.sha256(bytes.fromhex(data)).hexdigest()
     return observed
+
+
+def count_cost_workloads(executable: Path, output: Path, expected_fixtures: dict) -> dict:
+    reports = {}
+    for case in COST_CASES:
+        name = f"cost_{case}"
+        stdout_path = output / f"counts-{name}.log"
+        stderr_path = output / f"counts-{name}.stderr.log"
+        with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+            subprocess.run([str(executable), "--cost-breakdown", f"--profile={name}", "--fixture-evidence"],
+                           cwd=ROOT, stdout=stdout, stderr=stderr, check=True)
+        if process_fixture_hashes(stderr_path) != expected_fixtures:
+            raise EvidenceError(f"fixture bytes differ in opcode observation for {name}")
+        reports[name] = parse_cost_counts(name, stdout_path.read_text(encoding="utf-8"))
+    return reports
+
+
+def parse_cost_counts(name: str, output: str) -> dict:
+    fields, opcodes = {}, {}
+    for line in output.splitlines():
+        key, *values = line.split(",")
+        if key == "INSTRUCTION":
+            opcode, count = values
+            if opcode in opcodes or int(count) <= 0:
+                raise EvidenceError(f"invalid opcode evidence for {name}: {line}")
+            opcodes[opcode] = int(count)
+        elif key in ("PROFILE_WORKLOAD", "INSTRUCTION_TOTAL", "LUA_INSTRUCTION_TOTAL"):
+            if key in fields or len(values) != 1:
+                raise EvidenceError(f"invalid observation for {name}: {line}")
+            fields[key] = values[0]
+    kagari = int(fields.get("INSTRUCTION_TOTAL", 0))
+    lua = int(fields.get("LUA_INSTRUCTION_TOTAL", 0))
+    if fields.get("PROFILE_WORKLOAD") != name or not (kagari == sum(opcodes.values()) > 0 and lua > 0):
+        raise EvidenceError(f"incomplete instruction evidence for {name}")
+    return {"kagari_opcodes": opcodes, "kagari_total": kagari, "lua_hook_events": lua}
 
 
 def command(*args: str) -> str:
@@ -94,6 +130,10 @@ def main() -> None:
                            help="Measure bounded numeric/bit/cast loops in every numeric domain")
     selection.add_argument("--source-forms", action="store_true",
                            help="Measure unchanged recurrence forms, byte state, strings and host callbacks")
+    selection.add_argument("--cost-breakdown", action="store_true",
+                           help="Compare matched numeric, array and call cases against their controls")
+    parser.add_argument("--cost-counts", action="store_true",
+                        help="Collect candidate instruction counts after the cost timing runs")
     selection.add_argument("--shared-generic-migration", choices=("fixed",),
                            help="Measure the fixed-interface workload separately")
     selection.add_argument("--execution-controls", action="store_true",
@@ -111,7 +151,10 @@ def main() -> None:
     if migration and (args.baseline_executable or args.freeze_baseline):
         parser.error("run legacy and fixed migration variants separately, without strict pairing or freezing")
     suite = ("forms-migration" if migration else "forms" if args.source_forms else
-             "controls" if args.execution_controls else "numeric" if args.numeric_matrix else "original")
+             "cost" if args.cost_breakdown else "controls" if args.execution_controls else
+             "numeric" if args.numeric_matrix else "original")
+    if args.cost_counts and suite != "cost":
+        parser.error("--cost-counts requires --cost-breakdown")
     if suite != "original" or args.baseline_executable:
         args.interpreter_only = True
     if args.runs is None:
@@ -123,7 +166,7 @@ def main() -> None:
     if args.runtime_cutover and (not args.baseline_executable or suite not in ("original", "forms")):
         parser.error("--runtime-cutover requires a paired original or source forms run")
     if args.freeze_baseline and (args.baseline_executable or args.check or args.numeric_matrix):
-        parser.error("freeze an ordinary unpaired original/forms run")
+        parser.error("freeze an ordinary unpaired timing suite")
     if args.freeze_baseline:
         args.interpreter_only = True
     if args.baseline_executable and args.numeric_matrix:
@@ -148,6 +191,7 @@ def main() -> None:
                 "setup_samples_per_workload": 1,
                 "workloads": {"controls": "owned execution controls", "numeric": "numeric matrix",
                               "forms": "unchanged source forms, byte state, strings and host callbacks",
+                              "cost": "matched numeric, array and call cases with controls",
                               "forms-migration": f"shared generic migration ({migration}); not a strict pair",
                               "original": args.workload or "five available original workloads"}[suite],
                 "setup_scope": "excluded; lifecycle only" if args.execution_controls else
@@ -164,7 +208,7 @@ def main() -> None:
         metadata["original_inventory"] = COMPACT_ORIGINAL
     if suite == "controls":
         metadata["controls_model"] = "compact-async"
-    names = forms_fixtures(suite, migration)
+    names = fixture_names(suite, migration)
     if migration:
         metadata["migration"] = migration
     if names:
@@ -212,6 +256,8 @@ def main() -> None:
             argv.append("--numeric-matrix")
         if args.source_forms:
             argv.append("--source-forms")
+        if args.cost_breakdown:
+            argv.append("--cost-breakdown")
         if migration:
             argv.append(f"--shared-generic-migration={migration}")
         if names:
@@ -241,6 +287,10 @@ def main() -> None:
                 row["variant"] = variant
                 rows.append(row)
         print(f"Run {run + 1}/{len(routes)} ({variant}): all checksums pass", flush=True)
+    counts = None
+    if args.cost_counts:
+        print("Collecting candidate instruction counts outside the timing runs", flush=True)
+        counts = count_cost_workloads(executable, output, metadata["fixture_sha256"])
     images = {executable: metadata["binary_sha256"]}
     if args.baseline_executable:
         images[args.baseline_executable] = metadata["baseline_binary_sha256"]
@@ -259,6 +309,10 @@ def main() -> None:
         report["process_fixtures"] = process_fixtures
     if args.interpreter_only and not args.numeric_matrix:
         report["processes"] = process_summary(report)
+    if suite == "cost":
+        report["cost_deltas"] = cost_deltas(report["processes"])
+    if counts is not None:
+        report["instruction_counts"] = counts
     if args.baseline_executable:
         report["baseline"] = baseline
     (output / "results.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -297,6 +351,16 @@ def main() -> None:
         jit = results.get((name, "kagari_jit"))
         print(f"{name}: Kagari VM={vm:.3f}; Lua={lua:.3f}; VM/Lua={vm/lua:.2f}; "
               f"Kagari JIT={f'{jit:.3f}' if jit is not None else ('disabled' if args.interpreter_only else 'unsupported')}")
+    if suite == "cost":
+        print("\nIncrement over each control (ns/unit, median and process range; not an opcode latency):")
+        for row in report["cost_deltas"]:
+            if row["variant"] != "candidate":
+                continue
+            vm, lua, gap = (row[engine] for engine in ("kagari_vm", "lua54", "gap"))
+            print(f"{row['case']} - {row['control']} ({row['unit']}): "
+                  f"Kagari {vm['median_ns']:.2f} [{vm['min_ns']:.2f}, {vm['max_ns']:.2f}]; "
+                  f"Lua {lua['median_ns']:.2f} [{lua['min_ns']:.2f}, {lua['max_ns']:.2f}]; "
+                  f"extra Kagari cost {gap['median_ns']:.2f}")
     print(f"Build wall time (excluded from execution): {metadata['build_wall_seconds']:.3f}s")
 
 
@@ -320,10 +384,13 @@ def workload_digest(suite: str, migration: str | None = None, read=read_input) -
         # Keep the full original inventory so a focused run can use a full freeze.
         paths.append(source / "workloads.rs")
         paths.extend(WORKLOADS / f"{name}.{extension}" for name in ORIGINAL for extension in ("kgr", "lua"))
+    elif suite == "cost":
+        paths.extend(source / name for name in ("cost_breakdown.rs", "forms.rs", "profile.rs"))
+        paths.extend(WORKLOADS / name for name in fixture_names(suite, migration))
     else:
         paths.append(source / {"forms": "forms.rs", "forms-migration": "forms.rs",
                                "controls": "execution_controls.rs", "numeric": "numeric.rs"}[suite])
-        paths.extend(WORKLOADS / name for name in forms_fixtures(suite, migration))
+        paths.extend(WORKLOADS / name for name in fixture_names(suite, migration))
     if suite == "controls":
         paths.append(WORKLOADS / "execution_controls.kgr")
     return digest_inputs(paths, read)
@@ -343,12 +410,13 @@ def cutover_inputs(suite: str, read) -> str:
         body, end, _ = remainder.partition(last)
         if not (start and end):
             raise EvidenceError("source-form workload definitions could not be located")
-        return start + body
+        # Visibility of the following helper is not part of the workload.
+        return start + body.removesuffix(b"pub(super) ")
 
     end_constants = b"#[derive(Clone, Copy)]" if b"enum Migration" in forms else b"fn emit_fixture("
     constants = section(b"const N: i32", end_constants)
     recurrence = section(b"fn reference(", b"fn compile_forms(")
-    paths = [WORKLOADS / name for name in forms_fixtures(suite)]
+    paths = [WORKLOADS / name for name in fixture_names(suite)]
     return digest_inputs([forms_path, *paths],
                          lambda path: constants + recurrence if path == forms_path else read(path))
 

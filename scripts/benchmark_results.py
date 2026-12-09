@@ -11,6 +11,22 @@ ORIGINAL = ("entry", "arithmetic", "branches", "calls", "fibonacci", "arrays", "
 COMPACT_ORIGINAL = ORIGINAL[:5]
 FORMS = ("direct", "helper", "concrete_generic", "interface", "capture_cell", "field",
          "native", "byte_state", "host_callback", "string_constants", "string_calls")
+COST_CASES = ("numeric_control", "numeric_casts", "numeric_bits", "array_control",
+              "array_read", "array_write_read", "call_inline", "call_script", "call_closure",
+              "call_host", "ref_inline", "ref_script")
+COST_ITERATIONS = 5_000
+COST_CONTRASTS = (
+    ("numeric_casts", "numeric_control", "cast round trip"),
+    ("numeric_bits", "numeric_control", "shift/XOR pair"),
+    ("array_read", "array_control", "indexed read"),
+    ("array_write_read", "array_control", "write/read pair"),
+    ("array_write_read", "array_read", "added write (different read values)"),
+    ("call_script", "call_inline", "script call"),
+    ("call_closure", "call_inline", "closure call"),
+    ("call_closure", "call_script", "closure vs. named call"),
+    ("call_host", "call_inline", "host call plus moved computation"),
+    ("ref_script", "ref_inline", "reference identity call"),
+)
 MIGRATIONS = ("legacy", "fixed")
 CONTROLS = tuple(f"roots_{population}_{order}_{mode}"
                  for population, order in ((1, "tail"), (32, "tail"), (256, "forward"), (256, "random"))
@@ -35,13 +51,15 @@ def row_key(row: dict) -> tuple[str, str, str]:
     return row["phase"], row["workload"], row["engine"]
 
 
-def forms_fixtures(suite: str, migration: str | None = None) -> tuple[str, ...]:
+def fixture_names(suite: str, migration: str | None = None) -> tuple[str, ...]:
     if suite == "forms":
         require(migration is None, "strict forms cannot select a migration fixture")
         return "source_forms.kgr", "source_forms_numeric.kgr"
     if suite == "forms-migration":
         require(migration in MIGRATIONS, "missing or unknown migration variant")
         return (f"source_forms_shared_generic_{migration}.kgr",)
+    if suite == "cost":
+        return "cost_breakdown.kgr", "cost_breakdown.lua", "source_forms_numeric.kgr"
     return ()
 
 
@@ -67,14 +85,18 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
                 result["execute", name, engine] = samples
                 for phase in phases:
                     result[phase, name, engine] = setup
-    elif metadata["suite"] in ("forms", "forms-migration"):
-        require(not metadata["workload"], "forms cannot select an original workload")
+    elif metadata["suite"] in ("forms", "forms-migration", "cost"):
+        require(not metadata["workload"], "a matrix cannot select an original workload")
         migration = metadata["suite"] == "forms-migration"
         require(not migration or not metadata["paired"], "migration is not a strict pair")
-        for name in (("shared_generic",) if migration else FORMS):
+        prefix, names, module = {
+            "forms": ("forms", FORMS, "forms_module"),
+            "forms-migration": ("forms", ("shared_generic",), "forms_migration_module"),
+            "cost": ("cost", COST_CASES, "cost_module"),
+        }[metadata["suite"]]
+        for name in names:
             for engine in ("kagari_vm", "lua54"):
-                result["execute", f"forms_{name}", engine] = samples
-        module = "forms_migration_module" if migration else "forms_module"
+                result["execute", f"{prefix}_{name}", engine] = samples
         for phase in ("source_to_artifact", "artifact_prepare", "runtime_init", "program_link"):
             result[phase, module, "kagari_vm"] = setup
     elif metadata["suite"] == "controls":
@@ -126,6 +148,9 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
         require(key in schema, f"unexpected row {key}")
         require(row["batch"] > 0 and row["ns"] >= 0 and row["size"] >= 0,
                 "invalid timing/batch/size")
+        if metadata["suite"] == "cost":
+            require(row["size"] == COST_ITERATIONS and row["batch"] == 1,
+                    "cost workload must cover one complete fixed-size loop")
         contract = row["size"], row["batch"], row["checksum"]
         require(contracts.setdefault(key, contract) == contract,
                 f"changed size/batch/checksum for {key}")
@@ -149,7 +174,7 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
 
 def validate_fixture_evidence(report: dict, runs: int) -> None:
     metadata = report["metadata"]
-    names = forms_fixtures(metadata["suite"], metadata.get("migration"))
+    names = fixture_names(metadata["suite"], metadata.get("migration"))
     if not names:
         return
     expected = metadata.get("fixture_sha256")
@@ -171,6 +196,33 @@ def process_summary(report: dict) -> list[dict]:
         result.append(dict(run=run, pair=rows[0]["pair"], variant=rows[0]["variant"],
                            phase=phase, workload=workload, engine=engine, samples=len(rows),
                            median_ns=median(values), min_ns=min(values), max_ns=max(values)))
+    return result
+
+
+def cost_deltas(processes: list[dict]) -> list[dict]:
+    """Subtract controls inside each process before taking suite medians."""
+    engines = ("kagari_vm", "lua54")
+    groups = defaultdict(dict)
+    for row in processes:
+        if row["phase"] == "execute":
+            groups[row["variant"]][row["run"], row["workload"], row["engine"]] = row["median_ns"]
+
+    def distribution(values):
+        return {"median_ns": median(values), "min_ns": min(values), "max_ns": max(values)}
+
+    result = []
+    for variant, values in sorted(groups.items()):
+        runs = sorted({run for run, _, _ in values})
+        for case, control, unit in COST_CONTRASTS:
+            def increments(engine):
+                return [(values[run, f"cost_{case}", engine] - values[run, f"cost_{control}", engine])
+                        / COST_ITERATIONS for run in runs]
+
+            vm, lua = (increments(engine) for engine in engines)
+            result.append(dict(variant=variant, case=case, control=control, unit=unit,
+                               count=COST_ITERATIONS, processes=len(runs),
+                               kagari_vm=distribution(vm), lua54=distribution(lua),
+                               gap=distribution([a - b for a, b in zip(vm, lua)])))
     return result
 
 
@@ -197,7 +249,7 @@ def validate_baseline(current: dict, baseline: dict) -> None:
         if cutover is not None and key in ("workload_sha256", "lock_sha256"):
             continue  # The runner checked exact workload inputs and external package identities.
         require(current[key] == baseline["metadata"][key], f"baseline configuration mismatch: {key}")
-    if current["suite"] == "forms":
+    if current["suite"] in ("forms", "cost"):
         require(current.get("fixture_sha256") == baseline["metadata"]["fixture_sha256"],
                 "baseline fixture manifest differs")
     require(current["baseline_binary_sha256"] == baseline["metadata"]["binary_sha256"],

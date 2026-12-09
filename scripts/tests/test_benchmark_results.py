@@ -9,8 +9,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from benchmark_lua import cutover_evidence, process_fixture_hashes, summarize, workload_digest
-from benchmark_results import ORIGINAL, EvidenceError, compare, expected_rows, validate_baseline, validate_report
+from benchmark_lua import cutover_evidence, parse_cost_counts, process_fixture_hashes, summarize, workload_digest
+from benchmark_results import (
+    COST_ITERATIONS, ORIGINAL, EvidenceError, compare, cost_deltas, expected_rows,
+    fixture_names, process_summary, validate_baseline, validate_report,
+)
 
 
 def metadata(paired=False, runs=1):
@@ -127,6 +130,41 @@ class BenchmarkResultsTests(unittest.TestCase):
             stderr.write_bytes(line + line)
             with self.assertRaisesRegex(EvidenceError, "duplicate fixture"):
                 process_fixture_hashes(stderr)
+
+    def test_cost_increments_subtract_controls_inside_each_process(self):
+        config = dict(metadata(runs=3), suite="cost", workload=None, samples_per_process=1)
+        config["fixture_sha256"] = {name: "d" * 64 for name in fixture_names("cost")}
+        report = dict(metadata=config, raw=[], process_fixtures=[config["fixture_sha256"]] * 3)
+        control = (1000, 20000, 100000)
+        case = (25000, 21000, 99000)
+        for run in range(3):
+            for phase, workload, engine in expected_rows(config):
+                ns = 5000
+                if engine == "kagari_vm" and workload == "cost_numeric_control":
+                    ns = control[run]
+                if engine == "kagari_vm" and workload == "cost_numeric_casts":
+                    ns = case[run]
+                report["raw"].append(dict(run=run, pair=run, variant="candidate", phase=phase,
+                                          workload=workload, engine=engine, size=COST_ITERATIONS,
+                                          batch=1, sample=0, ns=ns, checksum=0))
+        cast = next(row for row in cost_deltas(process_summary(report)) if row["case"] == "numeric_casts")
+        self.assertEqual(cast["kagari_vm"], {"median_ns": 0.2, "min_ns": -0.2, "max_ns": 4.8})
+        self.assertEqual(cast["lua54"]["median_ns"], 0)
+        self.assertEqual(cast["gap"], cast["kagari_vm"])
+        report["raw"][0]["size"] -= 1
+        with self.assertRaisesRegex(EvidenceError, "one complete fixed-size loop"):
+            process_summary(report)
+
+    def test_cost_opcode_observation_requires_matching_workload_and_totals(self):
+        sample = ("PROFILE_WORKLOAD,cost_numeric_casts\nLUA_INSTRUCTION_TOTAL,3\n"
+                  "INSTRUCTION_TOTAL,5\nINSTRUCTION,NumericConvert,4\nINSTRUCTION,ReturnScalar,1\n")
+        stats = parse_cost_counts("cost_numeric_casts", sample)
+        self.assertEqual(stats["kagari_opcodes"]["NumericConvert"], 4)
+        self.assertEqual(stats["lua_hook_events"], 3)
+        with self.assertRaisesRegex(EvidenceError, "incomplete instruction evidence"):
+            parse_cost_counts("cost_numeric_bits", sample)
+        with self.assertRaisesRegex(EvidenceError, "incomplete instruction evidence"):
+            parse_cost_counts("cost_numeric_casts", sample.replace("NumericConvert,4", "NumericConvert,3"))
 
     def test_setup_and_lua_changes_are_diagnostics_only(self):
         report = fixture(after=[88] * 7)

@@ -17,7 +17,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_core_image::PAIR as CORE_PAIR;
+use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
 use kagari_exec::declarations::{NativeDeclaration, host::HostCallPolicy};
 use kagari_types::{
     callable::Signature,
@@ -304,7 +304,12 @@ pub struct CompactProviders(NativeBindings);
 impl CompactProviders {
     /// Install the bundled Core and Alloc providers from their verified artifact and map.
     pub fn core(cancel: &CancellationToken) -> Result<Self, RuntimeError> {
-        compact::install(CORE_PAIR, None, cancel)
+        let image = core_image::verified(cancel);
+        check_cancel(cancel)?;
+        let image = image.map_err(|error| {
+            RuntimeError::module_validation(format!("bundled Compact image: {error}"))
+        })?;
+        compact::install((image, CORE_PAIR.1), None, cancel)
     }
 
     pub(crate) fn validate_task_storage(

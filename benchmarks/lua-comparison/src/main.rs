@@ -1,4 +1,5 @@
 //! Matched Lua/Kagari execution with setup separated and every checksum verified.
+mod cost_breakdown;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod execution_controls;
@@ -32,6 +33,7 @@ struct Options {
     workload: Option<String>,
     numeric_matrix: bool,
     source_forms: bool,
+    cost_breakdown: bool,
     shared_generic_migration: bool,
     fixture_evidence: bool,
     diagnostics: bool,
@@ -49,6 +51,7 @@ impl Options {
             workload: None,
             numeric_matrix: false,
             source_forms: false,
+            cost_breakdown: false,
             shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
@@ -64,6 +67,10 @@ impl Options {
                 "--interpreter-only" => options.interpreter_only = true,
                 "--numeric-matrix" => options.numeric_matrix = true,
                 "--source-forms" => options.source_forms = true,
+                "--cost-breakdown" => {
+                    options.cost_breakdown = true;
+                    options.interpreter_only = true;
+                }
                 "--shared-generic-migration=fixed" => {
                     options.shared_generic_migration = true;
                 }
@@ -85,7 +92,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --cost-breakdown, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }
@@ -121,8 +128,21 @@ impl Options {
             "shared generic migration requires a separate timing run"
         );
         assert!(
-            !options.fixture_evidence || options.source_forms || options.shared_generic_migration,
-            "fixture evidence is available for source forms and migration"
+            !options.cost_breakdown
+                || (!options.numeric_matrix
+                    && !options.source_forms
+                    && !options.shared_generic_migration
+                    && !options.execution_controls
+                    && !options.diagnostics
+                    && options.workload.is_none()),
+            "cost breakdown requires a separate run"
+        );
+        assert!(
+            !options.fixture_evidence
+                || options.source_forms
+                || options.cost_breakdown
+                || options.shared_generic_migration,
+            "fixture evidence is available for source forms, cost breakdown, and migration"
         );
         options
     }
@@ -357,6 +377,10 @@ fn main() {
     println!("phase,workload,engine,size,batch,sample,ns,checksum");
     if options.execution_controls {
         execution_controls::run(&options);
+        return;
+    }
+    if options.cost_breakdown {
+        cost_breakdown::run(&options);
         return;
     }
     if options.source_forms || options.shared_generic_migration {

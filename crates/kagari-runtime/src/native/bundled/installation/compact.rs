@@ -1,12 +1,9 @@
 //! Cold installation from trusted Compact provider image/map pairs. No source or legacy seed.
 
-use crate::{
-    error::RuntimeError,
-    native::bundled::{
-        Binding, CompactProviders, NativeResult, RequirementCatalog,
-        core::bindings as core_bindings,
-        image::{ImageMap, SelectedBinding, check_cancel, conflict},
-    },
+use crate::native::bundled::{
+    Binding, CompactProviders, NativeResult, RequirementCatalog,
+    core::bindings as core_bindings,
+    image::{ImageMap, SelectedBinding, check_cancel, conflict},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -23,87 +20,72 @@ use std::collections::BTreeMap;
 /// Trusted Std adapter inventory and its independently generated pair.
 #[doc(hidden)]
 pub struct StandardImage<'a> {
-    pub pair: (&'a [u8], &'a str),
+    pub pair: (&'a CompactArtifact, &'a str),
     pub adapters: Vec<(ModuleIdentity, Vec<Binding>)>,
     pub omit_output: bool,
 }
 
-/// Decode and independently verify both pairs before installing any usable registry.
-/// Only the trusted provider bytes, not application imports, authorize declarations.
+/// Validate both pairs and authorize their adapters before returning a registry.
+/// Only independently verified provider images, not application imports, authorize declarations.
 /// The map fingerprint checks correspondence; it does not authenticate publisher identity.
 #[doc(hidden)]
 pub fn install(
-    core_pair: (&[u8], &str),
+    (core_image, text): (&CompactArtifact, &str),
     standard: Option<StandardImage<'_>>,
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
-    let Image {
-        artifact: core_image,
-        map,
-    } = Image::load(core_pair, is_core, cancel)?;
-    let foundation = owners(&core_image, is_core);
+    check_cancel(cancel)?;
+
+    let foundation = owners(core_image, is_core);
+    let map = checked_map(core_image, text, &foundation)?;
     CompactProviders::validate_task_storage(core_image.program())?;
     let mut providers = CompactProviders::default();
     let catalog = requirement_catalog(foundation.values().copied(), cancel)?;
-    let selected = authorize(&core_image, map, core_bindings(), &catalog, None, cancel)?;
+    let selected = authorize(core_image, map, core_bindings(), &catalog, None, cancel)?;
     install_selected(&mut providers, selected, cancel)?;
 
     if let Some(standard) = standard {
-        let Image { artifact, map } = Image::load(standard.pair, is_std, cancel)?;
-        verify_foundation(&foundation, &owners(&artifact, is_core), cancel)?;
+        check_cancel(cancel)?;
+        let (artifact, text) = standard.pair;
+        let standard_owners = owners(artifact, is_std);
+        let map = checked_map(artifact, text, &standard_owners)?;
+        verify_foundation(&foundation, &owners(artifact, is_core), cancel)?;
         let catalog = requirement_catalog(
             foundation
                 .values()
                 .copied()
-                .chain(owners(&artifact, is_std).into_values()),
+                .chain(standard_owners.into_values()),
             cancel,
         )?;
         let output = ModuleIdentity::new("kagari-std", ["io"]).map_err(conflict)?;
         let omitted = standard.omit_output.then_some(&output);
-        let selected = authorize(&artifact, map, standard.adapters, &catalog, omitted, cancel)?;
+        let selected = authorize(artifact, map, standard.adapters, &catalog, omitted, cancel)?;
         install_selected(&mut providers, selected, cancel)?;
     }
     check_cancel(cancel)?;
     Ok(providers)
 }
 
-struct Image {
-    artifact: CompactArtifact,
-    map: ImageMap,
-}
-
-impl Image {
-    fn load(
-        (bytes, text): (&[u8], &str),
-        select: fn(&ModuleIdentity) -> bool,
-        cancel: &CancellationToken,
-    ) -> NativeResult<Self> {
-        check_cancel(cancel)?;
-        let (fingerprint, map) = ImageMap::parse(text)?;
-        let artifact = CompactArtifact::from_bytes(bytes, cancel).map_err(|error| {
-            check_cancel(cancel).err().unwrap_or_else(|| {
-                RuntimeError::module_validation(format!("bundled Compact image: {error}"))
-            })
-        })?;
-        if artifact.source_package().is_some() {
-            return Err(conflict(
-                "Compact provider image must not carry source text",
-            ));
-        }
-        if artifact.executable_fingerprint() != fingerprint {
-            return Err(conflict("binding map was generated for a different image"));
-        }
-        if !map
-            .providers
-            .iter()
-            .eq(owners(&artifact, select).into_keys())
-        {
-            return Err(conflict(
-                "binding map does not select the exact provider owner cohort",
-            ));
-        }
-        Ok(Self { artifact, map })
+fn checked_map(
+    artifact: &CompactArtifact,
+    text: &str,
+    owners: &BTreeMap<&ModuleIdentity, &CompactModule>,
+) -> NativeResult<ImageMap> {
+    let (fingerprint, map) = ImageMap::parse(text)?;
+    if artifact.source_package().is_some() {
+        return Err(conflict(
+            "Compact provider image must not carry source text",
+        ));
     }
+    if artifact.executable_fingerprint() != fingerprint {
+        return Err(conflict("binding map was generated for a different image"));
+    }
+    if !map.providers.iter().eq(owners.keys().copied()) {
+        return Err(conflict(
+            "binding map does not select the exact provider owner cohort",
+        ));
+    }
+    Ok(map)
 }
 
 fn owners(

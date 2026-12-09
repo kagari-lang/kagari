@@ -218,6 +218,7 @@ pub(crate) enum NativeInvoker {
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
     Array(PreparedArray),
+    StringLength,
     Collection(PreparedCollection),
     CollectionDebug(ViewId),
     Reduction(PreparedReduction),
@@ -232,6 +233,7 @@ impl fmt::Debug for NativeInvoker {
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",
             Self::Array(_) => "Array",
+            Self::StringLength => "StringLength",
             Self::Collection(_) => "Collection",
             Self::CollectionDebug(_) => "CollectionDebug",
             Self::Reduction(_) => "Reduction",
@@ -251,6 +253,9 @@ impl NativeInvoker {
             Self::HostHandles(adapter) => adapter.invoke(cx, next),
             Self::Bound(invoke) => invoke(cx, next),
             Self::Array(array) => cx.array_operation(*array, next),
+            Self::StringLength => cx
+                .string_at(next[0])
+                .map(|text| Output::encode(text.len() as u64)),
             Self::Collection(collection) => cx.collection_equality(*collection, next[0]),
             Self::CollectionDebug(view) => cx.collection_debug(*view, next[0]),
             Self::Reduction(reduction) => cx.reduce(*reduction, next),
@@ -698,6 +703,22 @@ impl NativeBindings {
         operation: ArrayOperation,
     ) -> Result<(), NativeLinkFault> {
         self.insert(authorized, Adapter::Array(operation))
+    }
+
+    pub(crate) fn bind_string_length(
+        &mut self,
+        authorized: NativeDeclaration,
+    ) -> Result<(), NativeLinkFault> {
+        self.insert(
+            authorized,
+            Adapter::Exact {
+                signature: signature::<(&str,), u64>(),
+                receiver_access: None,
+                invoker: NativeInvoker::StringLength,
+                encoding: ResultEncoding::Direct,
+                storage: Box::default(),
+            },
+        )
     }
 
     pub(crate) fn bind_collection(

@@ -23,7 +23,6 @@ use kagari_compiler::{
         provenance::collect_authored_sources,
     },
 };
-use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_exec::source::{SourceDocument, SourcePackage};
 use kagari_mir::{passes::PassOptions, program::VerifiedMirProgram};
@@ -56,7 +55,7 @@ impl Default for ArtifactOptions {
 impl SourceSession {
     /// Check source with the bundled Core and Alloc providers.
     pub fn core(source_root: Option<&str>, cancel: &CancellationToken) -> CompileResult<Self> {
-        let providers = SourceProviders::load_core(CORE_PAIR.0, cancel)?;
+        let providers = SourceProviders::load_core(cancel)?;
         Self::new(source_root, providers)
     }
 
@@ -64,7 +63,7 @@ impl SourceSession {
     /// the I/O signatures. The linked engine determines which callbacks are available.
     #[cfg(feature = "stdlib")]
     pub fn standard(source_root: Option<&str>, cancel: &CancellationToken) -> CompileResult<Self> {
-        let providers = SourceProviders::load_standard(CORE_PAIR.0, portable::PAIR.0, cancel)?;
+        let providers = SourceProviders::load_standard(cancel)?;
         Self::new(source_root, providers)
     }
 
