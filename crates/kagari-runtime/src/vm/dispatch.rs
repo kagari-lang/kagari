@@ -304,12 +304,21 @@ impl Execution<'_> {
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
                         let bases = [instruction.a(), instruction.b()];
+                        if instruction.is_self_tail()
+                            && debug.is_none()
+                            && let Some(entry) =
+                                self.restart_self_tail(current!(), body, slot, bases[1])
+                        {
+                            if self.yield_after_transfer(budget) {
+                                return Ok(RunOutcome::Yielded);
+                            }
+                            pc = entry;
+                            continue;
+                        }
                         let result = instruction.direct_result().expect("verified direct result");
-                        let observed = debug.is_some();
                         // The common entry needs no handoff record: the caller
-                        // runs the active image, the callee takes no lease, is
-                        // not a certified self-tail replacement of the caller,
-                        // and fits the storage admitted before. Growth, faults
+                        // runs the active image, the callee takes no lease and
+                        // fits the storage admitted before. Growth, faults
                         // and every other case stay with `call`. Only options
                         // appear here: a `Result` temporary carries drop glue.
                         let entered = 'direct: {
@@ -323,12 +332,6 @@ impl Execution<'_> {
                             let Some(callee) = image.code.body(index) else {
                                 break 'direct None;
                             };
-                            if !observed
-                                && caller.body == index
-                                && callee.is_self_tail_call(pc as u32)
-                            {
-                                break 'direct None;
-                            }
                             let [ref_users, scalar_users] =
                                 [callee.ref_param_count, callee.scalar_param_count];
                             // A zero-length window need not lie in the outgoing bank.
@@ -383,7 +386,6 @@ impl Execution<'_> {
                                 slot,
                                 bases,
                                 result,
-                                observed,
                             )?,
                         };
                         if self.yield_after_transfer(budget) {

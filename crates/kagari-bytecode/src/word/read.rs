@@ -283,7 +283,8 @@ impl InstructionWords {
 /// A linked body resolves each verified instruction once. `a`, `b` and `c`
 /// are the register lanes after `Wide`, `payload` is [`InstructionWords::payload`]
 /// and `len` is the word distance to the next instruction start. A lane or
-/// payload that the opcode does not use is zero.
+/// payload that the opcode does not use is zero. The linker can add the
+/// self-tail certificate in reserved bits of a prepared direct-call payload.
 ///
 /// ```
 /// use kagari_bytecode::word::{Opcode, Operands, encode, read::InstructionWords};
@@ -305,6 +306,8 @@ pub struct PreparedInstruction {
     c: u16,
     payload: u32,
 }
+
+const PREPARED_SELF_TAIL: u32 = 1 << 31;
 
 impl InstructionWords {
     /// Resolve this framing into a [`PreparedInstruction`].
@@ -378,7 +381,7 @@ impl PreparedInstruction {
         i64::from(self.payload as i32)
     }
 
-    /// The extension word of a form that has one.
+    /// The prepared extension payload, including any link-only call flag.
     #[inline]
     pub fn extension(self) -> Extension {
         Extension(CompactOp(self.payload))
@@ -387,7 +390,22 @@ impl PreparedInstruction {
     /// The result slot of a `Call`-form instruction.
     #[inline]
     pub fn direct_result(self) -> Option<ResultSlot> {
-        result_slot(self.extension().function_flags(), self.c())
+        let extension = Extension(CompactOp(self.payload & !PREPARED_SELF_TAIL));
+        result_slot(extension.function_flags(), self.c())
+    }
+
+    /// Attach the verifier's self-tail certificate at link time.
+    /// This bit occupies reserved call payload space in the prepared record.
+    pub fn certify_self_tail(&mut self) {
+        debug_assert_eq!(self.opcode, Opcode::CallDirect);
+        self.payload |= PREPARED_SELF_TAIL;
+    }
+
+    /// Whether the linker attached a self-tail certificate to this direct call.
+    #[inline]
+    pub fn is_self_tail(self) -> bool {
+        debug_assert_eq!(self.opcode, Opcode::CallDirect);
+        self.payload & PREPARED_SELF_TAIL != 0
     }
 
     /// The result slot of an `Await`.

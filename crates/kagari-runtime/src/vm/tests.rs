@@ -549,7 +549,6 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
             FunctionRef::new(1),
             [3, 2],
             ResultSlot::Ref(1),
-            false,
         )
     };
     let ref_capacity = execution.scratch.refs.capacity();

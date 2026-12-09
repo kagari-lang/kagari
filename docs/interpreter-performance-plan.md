@@ -1076,6 +1076,20 @@ are verified independently of the timing gate.
   Keep exact-layout allocation for bounded actors where the class stride
   would change the admitted size, and keep individual storage in other
   producers. No general string-construction migration is scheduled here.
+- **G10 / IE03 pre-edit model.** The [certified-tail audit](performance-baseline.md#g10--ie03-certified-tail-restart-pre-edit-evidence)
+  measures the duplicate prepared-table and current-body paths on
+  `tail_recursion`. Keep the certificate at the verified word's prepared
+  record, with the original call/entry polls and argument copy. Use the
+  normal direct admission for observed calls, retained frames and body or
+  destination mismatches. Fibonacci's two recursive calls are ordinary
+  calls and serve as dispatch guards.
+- **G10 / IE03 retained.** [Seven frozen-Mac pairs](performance-baseline.md#g10--ie03-prepared-self-tail-restart-retained)
+  give 0.6282 on `tail_recursion`, all faster with disjoint process-median
+  ranges, and 45 passing execution guards. The shared call path retains
+  shape and fault admission for observed and retained frames. The
+  unobserved same-image restart keeps its bases and skips both searches.
+  The measured elapsed-time benefit is larger than the sampled PC-local
+  contribution of the removed work.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

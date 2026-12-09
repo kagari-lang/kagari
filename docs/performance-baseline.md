@@ -740,6 +740,71 @@ carry the input descriptor, layout decision and error result across the
 two storage paths. The copy still dispatches a poll per nonempty chunk,
 and the writer performs one payload copy per fragment.
 
+### G10 / IE03 certified tail restart: pre-edit evidence
+
+`kg inspect` shows a two-scalar outgoing snapshot at words 8 and 9
+in `tail_sum`, a direct self call at word 10 and its private return at
+word 12. The micro observer records 11,016 logical events for 1,000
+recursive iterations, including 1,002 direct calls and 1,003 entry
+polls. Its ordinary return events include 1,000 elided under the current
+unobserved interpreter. Each physical restart copies two scalar reads to
+two scalar writes and updates the entry PC and tail diagnostic bit in an
+existing frame. It allocates no frame, lease, or heap object.
+
+ARM64 first loads/searches the tail-site table on the ordinary direct path
+and then resolves the same body and consults the table again in the
+inlined fallback. The calls use the singleton exits of two emitted binary
+searches (`0x100763348..0x100763370`, `0x100763568..0x1007635b8`,
+`0x100763464..0x10076349c`, `0x10076361c..0x10076364c`). Across an
+8,809 ms running Time Profiler sample these ranges are 5.69%. The required
+argument copy still contributes 2.27% in `memmove` plus 1.04% in range
+checking. A link-only instruction bit permits a single certificate test
+and same-image/body check, reusing the loop's body and bank bases after
+the copy. The estimate is 4–6% after retaining the call poll, entry poll,
+budget transfer, observed fallback, and tail attribution.
+
+The 218,912 observed Fibonacci events include 21,891 direct calls and
+21,892 entry polls. Both recursive calls continue with ordinary work.
+The two tail-reuse search bodies have zero Fibonacci samples. The
+common body match/empty-list path overlaps ordinary target resolution,
+so its inclusive 2.01% is only a ceiling. Fibonacci is a guard for the
+common dispatch shape; the qualifying primary mechanism is the tail row.
+The Compact wire and verifier's certificate checks stay in place.
+
+### G10 / IE03 prepared self-tail restart retained
+
+The seven frozen-image comparisons for `tail_recursion` were 0.6282,
+0.6311, 0.6301, 0.6819, 0.6247, 0.6162 and 0.6278. Median 0.6282,
+7/7 faster, with disjoint ranges. The preceding image measured 0.9991
+against the same frozen comparator. Fibonacci, an ordinary recursive
+call guard, was 0.9740. All 45 guarded medians passed, with maximum
+1.0261 (`string_eq_equal_length`). Host reference array, Host callback,
+Native, string calls and string constants were 0.9703, 0.9398, 0.9221,
+0.9572 and 0.9997.
+
+ARM64 tests the link bit with `tbz w13, #31` at `0x100762f60`.
+A current body-index match and caller destination check lead to the
+same checked argument copy and entry PC write. The two binary searches
+and the post-copy frame-result materialization/body lookup are absent
+on restart. The 12-byte prepared record and 736-byte dispatch stack
+frame remain. The main dispatch grows by 64 bytes in total, with the
+same one vector spill/reload pair and five fewer explicit SP/FP memory
+operands. In the 8,557 ms candidate trace, the bit/eligibility path is
+5.63% including target extraction and the existing epoch/body checks.
+The copy is still present and shows up in `memmove` and range checks.
+The paired improvement exceeds the pre-edit direct-PC estimate. Search
+and copy path samples can establish the changed work, but do not isolate
+the full elapsed-time difference from code layout and dispatch effects.
+
+All 29 observed micro instruction vectors agree with G9. Observation
+still uses ordinary frames and reports 11,016 logical events on the
+tail case. The unobserved call route continues to reuse its already
+admitted frame and consume a transfer budget, with no new wire opcode.
+Five focused tests cover verifier admission, scalar argument order,
+observed overflow/cancellation, retained-image calls, reservation rollback
+and a bounded scheduler transfer. Structure, fmt, workspace Clippy and
+diff checks passed. Workspace tests remain in CI.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

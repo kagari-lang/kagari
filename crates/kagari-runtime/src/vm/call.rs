@@ -65,9 +65,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// Enter the current body of `slot` for an ordinary call from `caller`,
-    /// whose running body is `caller_body`. Returns the frame then on top: the
-    /// callee's, or `caller` after a certified self-tail replacement.
+    /// Enter the current body of `slot` for an ordinary call from `caller`.
     #[inline]
     pub(super) fn call(
         &mut self,
@@ -76,7 +74,6 @@ impl Execution<'_> {
         slot: FunctionRef,
         bases: [u32; 2],
         result: ResultSlot,
-        observed: bool,
     ) -> Result<CallFrame, Fault> {
         // Ordinary calls select current code even in a retained frame.
         let index = self
@@ -84,20 +81,6 @@ impl Execution<'_> {
             .body_index(slot)
             .expect("linked current dispatch");
         let body = self.image.code.body(index).expect("linked direct target");
-        if !observed && self.can_reuse_tail(caller, index, body) {
-            let start = caller.scalar_base as usize + bases[1] as usize;
-            let count = body.scalar_param_count;
-            if count != 0 {
-                // The outgoing snapshot already has parallel-assignment order.
-                self.scratch
-                    .scalars
-                    .copy_within(start..start + count, caller.scalar_base as usize);
-            }
-            let frame = self.scratch.frames.last_mut().expect("active tail frame");
-            frame.pc = body.entry_pc;
-            frame.destination |= TAIL_ELIDED_BIT;
-            return Ok(*frame);
-        }
         Ok(CallHandoff::new(caller_body, caller, bases)
             .reserve(
                 self.scratch,
@@ -113,19 +96,37 @@ impl Execution<'_> {
             .enter(self.scratch))
     }
 
-    fn can_reuse_tail(&self, caller: CallFrame, target: BodyIndex, body: &PreparedFunc) -> bool {
+    /// Restart a certified scalar-only tail site in the active body.
+    #[inline]
+    pub(super) fn restart_self_tail(
+        &mut self,
+        caller: CallFrame,
+        body: &PreparedFunc,
+        slot: FunctionRef,
+        outgoing: u32,
+    ) -> Option<usize> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
-            return false;
+            return None;
         }
-        // A retained frame cannot reuse itself for a current-epoch body, even
-        // when both epochs happened to assign that body the same dense index.
-        caller.image == 0
-            && caller.body == target
-            && body.is_self_tail_call(caller.pc)
-            && body.total_refs == 0
-            && body.max_out_refs == 0
-            && matches!(caller.destination(), ReturnTo::Caller(_))
+        if caller.image != 0
+            || self.image.body_index(slot) != Some(caller.body)
+            || !matches!(caller.destination(), ReturnTo::Caller(_))
+        {
+            return None;
+        }
+        debug_assert_eq!((body.total_refs, body.max_out_refs), (0, 0));
+        let base = caller.scalar_base as usize;
+        let start = base + outgoing as usize;
+        let count = body.scalar_param_count;
+        if count != 0 {
+            // Outgoing slots already contain the parallel argument snapshot.
+            self.scratch.scalars.copy_within(start..start + count, base);
+        }
+        let frame = self.scratch.frames.last_mut().expect("active tail frame");
+        frame.pc = body.entry_pc;
+        frame.destination |= TAIL_ELIDED_BIT;
+        Some(body.entry_pc as usize)
     }
 
     pub(super) fn call_handoff(&self, caller: CallFrame, bases: [u32; 2]) -> CallHandoff {

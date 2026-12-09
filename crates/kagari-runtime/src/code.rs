@@ -890,7 +890,6 @@ pub(super) struct PreparedFunc {
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
     switches: Box<[PreparedSwitch]>,
-    tail_calls: Box<[u32]>,
     constants: Constants,
     origins: Box<[PcOrigin]>,
     debug_locals: Box<[DebugLocal]>,
@@ -1071,11 +1070,6 @@ impl PreparedFunc {
             .iter()
             .map(|table| PreparedSwitch::link(table, cancel))
             .collect::<Result<_, _>>()?;
-        let mut tail_calls = Vec::with_capacity(facts.tail_calls.len());
-        for candidate in facts.tail_calls {
-            poll(cancel)?;
-            tail_calls.push(candidate.call_pc as u32);
-        }
         let (ref_param_count, scalar_param_count) = body.param_counts();
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
         for local in &body.debug.locals {
@@ -1107,6 +1101,10 @@ impl PreparedFunc {
             instructions.extend(repeat_n(framing, span));
             resolved.extend(repeat_n(operand, span));
         }
+        for candidate in facts.tail_calls {
+            poll(cancel)?;
+            instructions[candidate.call_pc].certify_self_tail();
+        }
         Ok(Self {
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
@@ -1131,7 +1129,6 @@ impl PreparedFunc {
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
             switches,
-            tail_calls: tail_calls.into_boxed_slice(),
             constants: link.linked.constants.clone(),
             origins: body.debug.origins.into_boxed_slice(),
             debug_locals: body.debug.locals.into_boxed_slice(),
@@ -1211,11 +1208,6 @@ impl PreparedFunc {
 
     pub(super) fn switch_offset(&self, table: u32, selector: u64) -> i64 {
         self.switches[table as usize].offset(selector)
-    }
-
-    #[inline]
-    pub(super) fn is_self_tail_call(&self, pc: u32) -> bool {
-        self.tail_calls.binary_search(&pc).is_ok()
     }
 
     /// Verified liveness for a savepoint, or `None` if no such site is certified.
