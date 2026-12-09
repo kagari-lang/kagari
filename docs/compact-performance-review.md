@@ -1412,3 +1412,47 @@ A5 trials `20261209T040926Z-paired`, `20261209T041004Z-forms-paired`,
 sign-off: split exact provider proof/installation authority from publication
 membership, with explicit retained script-target coverage. No verifier bypass,
 provider installation change, wire/ABI change, or image refresh was attempted.
+
+### 9.6 Current Branch versus Main: Matched Warm Execution
+
+Compared local `main` (`43d55706a7091a5057b386de1a33aaffa089c31c`) with
+`be1b772cb` on the §6 Windows machine/toolchain. This is a cumulative comparison
+of runtime routes, not attribution to one checkpoint. Build each revision
+with `cargo build --release --locked -p kagari-lua-benchmark --bin
+kagari-lua-benchmark` from its own source tree, using the workspace Release
+profile, default parallelism and target, and warm execution after setup. The
+revisions use their respective lockfiles; `mlua`, `mlua-sys` and `lua-src`
+package versions and checksums match, and neither engine uses JIT.
+
+Use the common `entry`, `arithmetic`, `branches`, `calls`, and `fibonacci`
+workloads. Their tracked sources, parameters, and Rust reference functions
+match. The archived main `.kgr` fixtures differed only in checkout line endings;
+copy the current fixture bytes into the temporary archive before building to
+match all ten embedded files byte-for-byte. There is no semantic overlay.
+For each workload, run `kagari-lua-benchmark --interpreter-only --workload=<name>`
+in seven serial fresh-process pairs, alternating revision order and balancing
+`--reverse` identically within each pair. Each process runs three warmups and
+11 timed samples. Verify size, batch, sample IDs and result checksums across
+all rows. Compare process medians per invocation (divide by batch size), then
+take the median and range of the seven branch/main ratios. Setup and compilation
+are excluded; the public entry/return route is included and differs by revision.
+
+| Workload | Main Kagari | Current Kagari | Paired branch/main (range) | Faster pairs | Kagari/Lua, main → current |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `entry` | 1,822.4 ns | 96.1 ns | 0.0527 (0.0507–0.0535) | 7/7 | 49.79× → 2.63× |
+| `arithmetic` | 524.2 µs | 502.1 µs | 0.9622 (0.9419–1.0084) | 6/7 | 1.43× → 1.53× |
+| `branches` | 923.8 µs | 1,106.4 µs | 1.1958 (1.1502–1.2267) | 0/7 | 1.38× → 1.65× |
+| `calls` | 2,872.8 µs | 653.5 µs | 0.2287 (0.2238–0.2336) | 7/7 | 13.69× → 3.47× |
+| `fibonacci` | 15,581.9 µs | 1,454.2 µs | 0.0937 (0.0911–0.0969) | 7/7 | 52.20× → 5.29× |
+
+The main comparison clearly favors current entry and calls, and reproducibly
+regresses the branch loop. The arithmetic gain is small and its pair range
+crosses parity. Lua controls are not perfectly stable between binaries
+(e.g. arithmetic **366.1 → 328.6 µs**); use paired Kagari timings to judge
+branch progress, and the same-run Lua ratios to show the remaining gap.
+The historical macOS cutover comparison in §8 used a different baseline and
+already found a slower branch loop; the Windows result does not identify a
+specific regression commit or the cause. `byte_state`, closure and other
+source forms, and cold startup are not part of this main comparison. The
+[earlier frontend comparison](performance-baseline.md#main-versus-se04-checked-program-handoff-windows-2026-12-06)
+stops before compilation and is a separate measurement.
