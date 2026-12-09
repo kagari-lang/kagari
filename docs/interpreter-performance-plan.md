@@ -993,6 +993,26 @@ are verified independently of the timing gate.
   non-crossing), all 45 guards passed, and every selected correctness and
   quality check passed. The [paired evidence and assembly](performance-baseline.md#g2--ie20b-paired-displaystring-experiment-retained)
   record the smaller handler, complete guard results and preserved polls.
+- **G3 / IE08 slice 2 predeclared.** The [macOS evidence](performance-baseline.md#g3--ie08-slice-2-adjacent-producer-destinations-before-editing)
+  identifies three and two recurring copies in the nested and flat field
+  loops. Both `struct_field_rw` and `struct_field_flat_rw` must reach ≤0.970
+  with 7/7 wins or non-crossing evidence, and all remaining rows must pass
+  the 1.050 execution guard. The Release emitter selects only an adjacent
+  checked producer with an exact ordinary local result and keeps the
+  observed-statement, same-block use, Cell and outgoing-window boundaries.
+  If accepted, run `cargo test -p kagari-compiler --lib field_writes`,
+  `cargo test -p kagari-compiler --lib compact_emit::tests::arrays`,
+  `cargo test -p kagari-compiler --lib compact_emit::tests::interpolation`,
+  `cargo test -p kagari-runtime --lib vm::tests::interpolation`,
+  `cargo test -p kagari-runtime --lib vm::tests::arrays_strings`,
+  `cargo test -p kagari-runtime --lib compact_debugger_restores_a_shadowed_watch_only_reference_across_await`,
+  and the four workspace checks.
+- **G3 / IE08 slice 2 retained.** `struct_field_rw` and
+  `struct_field_flat_rw` reached 0.9227 and 0.9504 with 7/7 wins and
+  non-crossing ranges. The [gate results](performance-baseline.md#g3--ie08-slice-2-paired-producer-destination-experiment-retained)
+  record all 45 passing medians, reduced moves and unchanged VM frames.
+  The closure and Result opcode changes prompted their focused Runtime
+  filters. All 23 selected tests and the four local checks pass.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

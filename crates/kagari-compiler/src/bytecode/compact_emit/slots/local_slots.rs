@@ -1,4 +1,4 @@
-//! Coalesce stable local reads and adjacent scalar assignments into their frame slots.
+//! Coalesce stable local reads and adjacent assignments into their frame slots.
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
@@ -48,17 +48,16 @@ pub(super) fn select(
                 }
                 _ => {}
             }
-            if matches!(
-                instruction,
-                Instruction::Numeric { .. }
-                    | Instruction::Binary { .. }
-                    | Instruction::Convert { .. }
-                    | Instruction::Unary { .. }
-            ) && let Some(Instruction::StoreLocal { local, src }) =
-                block.instructions.get(index + 1)
+            if let Some(Instruction::StoreLocal { local, src }) = block.instructions.get(index + 1)
                 && instruction.output() == Some(*src)
-                && matches!(function.local_type(*local), Some(MirTy::Value(ty))
-                    if SlotBank::for_value(ty) == SlotBank::Scalar)
+                && let Some(MirTy::Value(ty)) = function.local_type(*local)
+                && initializes_local(
+                    instruction,
+                    SlotBank::for_value(ty),
+                    function
+                        .debug
+                        .observes_statement(block.instruction_spans[index + 1]),
+                )
             {
                 // These slots are written only after a successful operation.
                 // No other instruction observes the two adjacent writes.
@@ -106,6 +105,30 @@ pub(super) fn select(
         .into_iter()
         .map(|slot| slot.map(|slot| slot.local))
         .collect())
+}
+
+fn initializes_local(instruction: &Instruction, bank: SlotBank, observed_store: bool) -> bool {
+    match instruction {
+        Instruction::Numeric { .. }
+        | Instruction::Binary { .. }
+        | Instruction::Convert { .. }
+        | Instruction::Unary { .. } => bank == SlotBank::Scalar,
+        // These operations stage inputs and commit only the final result to
+        // the destination. A standalone observation still owns its store.
+        Instruction::LoadConst { .. }
+        | Instruction::Call { .. }
+        | Instruction::ReadAggregateField { .. }
+        | Instruction::ReadAggregateIndex { .. }
+        | Instruction::ReadCell { .. }
+        | Instruction::ReadEnumPayload { .. }
+        | Instruction::MakeTuple { .. }
+        | Instruction::MakeRange { .. }
+        | Instruction::MakeArray { .. }
+        | Instruction::RepeatArray { .. }
+        | Instruction::MakeStruct { .. }
+        | Instruction::MakeEnum { .. } => !observed_store,
+        _ => false,
+    }
 }
 
 fn preceding_store(store: Store, block: usize) -> Option<usize> {

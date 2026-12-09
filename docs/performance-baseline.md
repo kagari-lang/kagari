@@ -294,6 +294,106 @@ precedence, literal publication and cleanup. The structure check,
 workspace formatting, workspace Clippy and diff check pass. Full-workspace
 tests remain CI scope.
 
+### G3 / IE08 slice 2 adjacent producer destinations before editing
+
+`kg inspect` on the current retained image and `--micro-counts` give the
+following material sites. Micro rows have 50,003 iterations. The original
+counts come from the execution-only `--profile` observer, and `kg build`
+and `kg inspect` use the corresponding fixtures with the harness inputs
+10,000 and 20.
+
+| Workload | Dynamic Compact instructions | Adjacent producer and local assignment |
+| --- | ---: | --- |
+| `struct_field_rw` | 700,065 | One reference field read plus two scalar field reads per iteration each copy into a named local. |
+| `struct_field_flat_rw` | 600,055 | Two scalar field reads per iteration each copy into a named local. |
+| `array_i32_rw` | 500,053 | The loop's read feeds a checked add. Its array constructor copies into a local once at setup. |
+| `enum_match` | 1,375,102 | The hot enum payload bindings cross block edges. The per-iteration call result directly feeds the checked sum. |
+| `string_concat` | 1,050,078 | The join result has one move to its named local. Its outgoing length argument still needs staging. |
+| `calls` | 100,011 | The call result feeds checked add. One move per iteration stages the outgoing argument. |
+| `fibonacci` | 218,912 | Recursive calls feed checked add. The transfers stage arguments, materialize a literal or carry a branch result. |
+
+The nested and flat field loops execute roughly 14 and 12 Compact records
+per iteration. Their payload work is respectively three or two managed
+field reads and two writes. Each performs 12 logical scalar bank reads and
+eight writes. The nested loop also performs six reference bank reads and two
+writes (four reads and no reference writes in the flat loop). Neither loop
+allocates or calls in steady state. Moving the producer's final write into
+the exact local gives floors of 11 and 10 records, replacing three or two
+bank reads and writes along with their record fetch and dispatch. The field
+checks, checked arithmetic, back-edge polls, Host checks, observation stops
+and the lexical lifetime of each local remain necessary.
+
+The current ARM64 jump table selects `MoveRef` at `0x10076249c` and
+`MoveScalar` at `0x1007624d0` (including their outgoing aliases). Each
+checks both bank indices and branches to the load/store at `0x100762364`.
+The reference path reloads the bank base from `[sp, #0x60]`. The field path
+still uses the shared effect call at `0x100762dc0`. Running main-thread
+Time Profiler samples place 280/8,799 ms and 273/8,792 ms in the move arms
+for the nested and flat field loops, and 17.51% and 18.88% in the common
+fetch/dispatch range. Applying the removed-record fractions to the shared
+cost and the matching move fractions to the arms gives estimates of about
+6% and 5% respectively. Shared dispatch is attributed proportionally for
+this estimate. It cannot identify individual opcodes in a sampled PC.
+`array_i32_rw` and `enum_match` have 1.17% and 2.94% total move-arm samples
+and no recurring matching adjacent pair in the inspected loop. Separate
+`sample` runs put original calls and Fibonacci heavily in `drive_from` and
+the string workload mostly below the effect call. Those samples group leaf
+PCs and the outlined work dominates the remaining string-boundary cost.
+
+Rust 1.90's [MIR destination propagation](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dest_prop.rs)
+requires equal types and non-interfering live storage for the merged locals.
+Kagari already owns local coordinates through the Release emitter. Limit
+this extension to an adjacent checked producer and store, with the existing
+same-block lifetime check for every use. Calls and managed producers commit
+their chosen result slot after validated completion. The verifier still
+owns type and access bounds, and the emitter preserves observed statements,
+dedicated Debug/None slots and outgoing-window rules.
+
+### G3 / IE08 slice 2 paired producer destination experiment retained
+
+The two primary medians are 0.9227 and 0.9504 with 7/7 wins and disjoint
+absolute-time ranges for each target. The nested pair ratios in order are
+0.9091, 0.9503, 0.9227, 0.9140, 0.9166, 0.9376, 0.9233. The flat ratios
+are 0.9323, 0.9517, 0.9377, 0.9591, 0.9210, 0.9739, 0.9504. All 45
+guard medians pass, with a maximum of 1.0279 on `string_eq_equal_length`.
+
+| Workload | Paired median | Pair range |
+| --- | ---: | ---: |
+| `struct_field_rw` | 0.9227 | 0.9091–0.9503 |
+| `struct_field_flat_rw` | 0.9504 | 0.9210–0.9739 |
+| `array_i32_rw` | 0.9853 | 0.9757–1.0143 |
+| `enum_match` | 0.9986 | 0.9901–1.0157 |
+| `string_concat` | 0.6271 | 0.6164–0.6398 |
+| `calls` | 1.0008 | 0.9758–1.0488 |
+| `fibonacci` | 0.9931 | 0.9536–1.0280 |
+| `array_ref_rw_host` | 0.9652 | 0.9421–0.9812 |
+| `host_callback` | 0.5465 | 0.5349–1.6821 |
+| `native` | 0.5568 | 0.5342–1.7074 |
+| `string_calls` | 0.7818 | 0.7496–1.2146 |
+| `string_constants` | 0.7269 | 0.7160–1.4127 |
+
+The ratio for `string_concat` includes the retained display optimization.
+The G3 artifact has one fewer copy after each join and three fewer in setup
+(50,006 fewer `MoveRef` overall). The nested field
+getters now write directly to `state` (ref 1), `left` (scalar 1), and `right`
+(scalar 2), with 150,011 fewer moves in total. The flat getters directly
+write scalar 1 and 2 and remove 100,007 moves including setup. Across the
+29 micros, the only opcode changes are fewer `MoveRef`/`MoveScalar` events.
+This includes 50,007 fewer `MoveRef` events on each reference-array route
+and one fewer per-iteration scalar copy on each closure route. The checked
+field, array and call instructions, arithmetic and poll counts stay intact.
+
+Release `drive_from`, `dispatch_effect` and `call_native` retain their
+instruction and stack shapes from IE20b. ARM64 differences are link addresses
+and address-materialization offsets. The VM executes fewer dispatches for the
+same checked field/array writes. There is no new unchecked bank path.
+
+All 23 selected Compiler and Runtime tests passed. The count differences
+also select the Runtime closure and Result tests. The structure check,
+workspace formatting, workspace Clippy and diff check passed. The initial
+formatting check required whitespace-only rustfmt changes. Full-workspace
+tests remain CI scope.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
