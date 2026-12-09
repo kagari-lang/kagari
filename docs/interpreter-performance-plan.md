@@ -1090,6 +1090,13 @@ are verified independently of the timing gate.
   unobserved same-image restart keeps its bases and skips both searches.
   The measured elapsed-time benefit is larger than the sampled PC-local
   contribution of the removed work.
+- **G11 / IE17 table flattening skipped and frame trial withdrawn.**
+  The [same-view samples and ARM64 trial](performance-baseline.md#g11--ie17-in-loop-interface-admission-withdrawn)
+  put lookup below 2% on both witnesses, so the table stayed intact.
+  The script-frame candidate reached 0.8632 and 0.5849 with all 45
+  timing guards passing, but grew the common dispatch frame by 112
+  bytes and introduced stack traffic. The assembly gate rejected the
+  patch and production code was restored.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

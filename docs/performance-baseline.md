@@ -805,6 +805,71 @@ observed overflow/cancellation, retained-image calls, reservation rollback
 and a bounded scheduler transfer. Structure, fmt, workspace Clippy and
 diff checks passed. Workspace tests remain in CI.
 
+### G11 / IE17 interface admission: pre-edit evidence
+
+The retained Release image records 750,069 instructions in 50,003
+`interface_poly` iterations and 45,014 in 5,000 source-form
+`interface` iterations. `kg inspect` shows `CallInterface` at word 28
+of the polymorphic loop with an empty user window, and at word 13 of
+the scalar loop after one `MoveToOutScalar`. Each iteration reads one
+box, resolves one method and stages one receiver. The micro method
+reads one scalar field through its reference receiver. The source form
+shifts one staged scalar argument to bind its scalar receiver. Both
+execute one call, one callee entry poll and one return, without
+per-iteration heap allocation. The micro allocates three structs and
+three boxes in setup; the source form allocates one box.
+
+ARM64 at `0x10075da08`, `0x10075dbf8`, and `0x10075dc5c` calls
+the method lookup, generic reserve and generic entry helpers,
+respectively, from a 1,316-byte `call_interface`. The cross-view
+search part of the method helper (`0x100844130..0x1008441bc`)
+has zero leaf samples on either workload. The full method helper is
+1.80% in the micro and 1.89% in the source form. Both call the original
+box view and execute the same-view fast path. Even eliminating that
+helper entirely would miss the 3% threshold. G11 skips table flattening.
+
+In separate 8.84-second running samples, ordinary `reserve` and
+`enter` account for a combined 20.36% and 25.72% inclusive. The entry
+portion includes the required prefix copy and ref clearing. A current
+script target can share the existing argument placement and binding,
+check the cached scratch admission, and switch to the admitted frame
+without a generic effect result, out-of-line reserve or outer lease
+restart. This should remove approximately 8–15% after retaining
+the method lookup, receiver null rejection, reference roots, entry
+and call polls, transfer budget and ordinary Native/growth fallback.
+The call wire and per-iteration memory traffic for script-visible
+operands remain the same.
+
+### G11 / IE17 in-loop interface admission withdrawn
+
+The isolated script-frame experiment shared the ordinary placement,
+prefix binding, and scratch admission. It tried the fast route only
+for the active image and used the complete ordinary path otherwise.
+No interface table changed.
+
+Both target rows met the timing gate. The seven `interface_poly` ratios
+were 0.8594, 0.8680, 0.8615, 0.8697, 0.8632, 0.8928 and 0.8496
+(median 0.8632). The seven `forms_interface` ratios were 0.5834,
+0.5825, 0.7601, 0.7500, 0.5849, 0.5800 and 0.7540 (median 0.5849).
+Both had 7/7 faster pairs and disjoint process-median ranges. All 45
+timing guards passed, with maximum 1.0348 (`array_i32_rw`). Host
+reference array, Host callback, Native, string calls and string
+constants were 0.9847, 0.5544, 0.5539, 0.7875 and 0.7940.
+
+The ARM64 quality gate rejected the new frame transfer. `drive_from`
+grew from 11,264 to 13,376 bytes and its stack frame from 736 to 848
+bytes. Explicit SP/FP-relative memory operands grew from 182 to 310,
+including new recurring stack traffic to carry the call operands and
+frame result. At `0x1007627c8` the new out-of-line admission writes
+its result to the stack; the following loads unpack the result and
+spill two frame coordinates back onto the stack. The original effect's
+`CallNative` stub still emits the same argument setup and call shape
+at a new address. Time Profiler puts the new admission helper at
+19.54% inclusive on the micro, replacing the reserve/entry stack.
+All 29 micro instruction vectors match the previous image. The
+production patch was withdrawn after assembly review, while the
+already-built candidate finished its remaining measurements.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
