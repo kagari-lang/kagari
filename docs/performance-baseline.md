@@ -999,6 +999,52 @@ shared field read/write helpers directly under `try_struct_field`.
 The 29 micro instruction vectors remain identical, including the
 nested and flat primary workloads.
 
+### G13b / IE02 checked scalar arrays: pre-edit evidence
+
+The Release `array_i32_rw` observer records 500,052 events in 50,003
+iterations, with 50,006 `ArrayGetScalar` and 50,003 `ArraySetScalar`.
+`kg inspect` puts the loop pair at words 12 and 14, followed by
+three final reads outside the loop. Each iteration reads the array
+ref and checked index for each operation, loads one scalar element,
+performs the checked increment and stores one scalar element. One
+256-element scalar array is allocated in setup. There are no calls
+or allocations inside the loop. The back-edge poll and index domain
+remain as before.
+
+In the retained G13a ARM64 image, the generic effect entry
+`0x100764e00..0x100764ea8` consumes 752/8,819 ms (8.53%) in Time
+Profiler. The complete effect is 24.97% inclusive, including the
+required element access. The scalar reader calls
+`load_array_element` at `0x10076536c`; its range, receiver and type
+handling remain charged. A checked helper can reuse the live bank
+bases and bypass PC publication, a record reload and generic
+redispatch on success. A failed access writes nothing, and the
+ordinary path reports the original bounds/layout fault. Retain
+reference access rules and the sealed Native array read in
+`byte_state`. Estimated removable time after the narrow helper
+and success branch is 4–7%.
+
+### G13b / IE02 checked scalar array dispatch retained
+
+The seven frozen-Mac ratios on `array_i32_rw` were 0.8612, 0.8716,
+0.8603, 0.8612, 0.8728, 0.8612 and 0.8510. The median was 0.8612,
+7/7 faster with disjoint process-median ranges. The last retained
+image measured 0.9776 on the same comparator. All 45 guards passed,
+maximum 1.0091 (`enum_construct_match`). Host reference array, Host
+callback, Native, string calls and string constants ratios were
+0.9785, 0.9262, 0.9132, 0.9692 and 0.9996.
+
+The scalar array success path calls the 92-byte wrapper at `0x10076820c`
+and resumes at the next word without going through the generic effect
+entry. The shared array implementation keeps the index conversion,
+element bank and length checks. Only a failure branches to the wrapper's
+`Fault` drop and then to ordinary dispatch. ARM64 `drive_from` remains
+11,840 bytes with its 736-byte frame and the same vector spill pair.
+Its effect helper shrinks from 9,064 to 8,328 bytes. The snapshot
+call stacks show `array_access` under the scalar wrapper; all 29
+micro instruction vectors match G13a. Ref writes keep the same checked
+Host retention route.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

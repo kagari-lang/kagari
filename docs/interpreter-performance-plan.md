@@ -1109,6 +1109,10 @@ are verified independently of the timing gate.
   share the ordinary implementation and resume directly on success.
   Faults take the full effect route. Reference writes retain the
   original Host check.
+- **G13b / IE02 checked scalar arrays retained.** [Mac pairs and assembly](performance-baseline.md#g13b--ie02-checked-scalar-array-dispatch-retained)
+  show 0.8612 on `array_i32_rw`, 7/7 faster, and all 45 guards
+  passing. The same array checks serve both paths, with full effect
+  dispatch on failure and existing Host checks on reference writes.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

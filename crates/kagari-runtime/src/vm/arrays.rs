@@ -1,7 +1,10 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{program::SlotBank, word::Opcode};
+use kagari_bytecode::{
+    program::SlotBank,
+    word::{Opcode, read::PreparedInstruction},
+};
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
@@ -228,16 +231,33 @@ impl Execution<'_> {
         Ok(())
     }
 
+    /// A scalar array access can skip effect dispatch on success. On fault
+    /// the banks and array are unchanged, so ordinary dispatch can retry.
+    #[inline(never)]
+    pub(super) fn try_scalar_array(
+        &mut self,
+        instruction: &PreparedInstruction,
+        refs: usize,
+        scalars: usize,
+    ) -> bool {
+        self.array_access(
+            [refs, scalars],
+            instruction.opcode,
+            instruction.a(),
+            instruction.b(),
+            instruction.c(),
+        )
+        .is_ok()
+    }
+
     pub(super) fn array_access(
         &mut self,
-        frame: CallFrame,
+        [refs, scalars]: [usize; 2],
         opcode: Opcode,
         array: u32,
         index: u32,
         value: u32,
     ) -> Result<(), Fault> {
-        let refs = frame.ref_base as usize;
-        let scalars = frame.scalar_base as usize;
         let array = self.scratch.refs[refs + array as usize];
         // Signed scalars are sign-extended. A negative index therefore cannot
         // fit any u32-length tail, even on a 64-bit target.

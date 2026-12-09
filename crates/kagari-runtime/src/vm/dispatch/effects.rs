@@ -54,9 +54,13 @@ impl Execution<'_> {
             Opcode::ArrayGetScalar
             | Opcode::ArrayGetRef
             | Opcode::ArraySetScalar
-            | Opcode::ArraySetRef => {
-                self.array_access(frame, op, instruction.a(), instruction.b(), instruction.c())?
-            }
+            | Opcode::ArraySetRef => self.array_access(
+                [frame.ref_base as usize, frame.scalar_base as usize],
+                op,
+                instruction.a(),
+                instruction.b(),
+                instruction.c(),
+            )?,
             Opcode::DisplayString => {
                 self.display_string(frame, instruction.a(), instruction.b())?;
             }

@@ -505,6 +505,8 @@ impl Execution<'_> {
                     | Opcode::GetStructFieldRef
                     | Opcode::SetStructFieldScalar
                         if self.try_struct_field(body, instruction, ref_base, scalar_base) => {}
+                    Opcode::ArrayGetScalar | Opcode::ArraySetScalar
+                        if self.try_scalar_array(instruction, ref_base, scalar_base) => {}
                     _ => {
                         let current = current!();
                         let epoch = self.frame_lease(current).epoch();
