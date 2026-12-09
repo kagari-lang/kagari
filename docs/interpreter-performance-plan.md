@@ -1052,6 +1052,11 @@ are verified independently of the timing gate.
   is 0.58% of sampled execution. Other hot uses already have their immediate
   encoding or do not fit an existing opcode. No production change or paired
   candidate was made.
+- **G8 / IE14 skipped.** The [Release watch-scope audit and samples](performance-baseline.md#g8--ie14-induction-fusion-skipped)
+  confirm that both target latches split update and condition scopes at a
+  live watch interval boundary. The existing one-scope `ForLoopI32` already
+  serves both `nested_loop` latches. No production change or paired candidate
+  was made.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The

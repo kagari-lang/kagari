@@ -636,6 +636,43 @@ need a different wire or a different mechanism for these targets. The
 experiment was skipped before a production edit. There is no candidate
 or paired improvement to report.
 
+### G8 / IE14 induction fusion skipped
+
+The retained Release image executes 155,013 instructions in 5,000
+`byte_state` iterations and 943,808 in 50,003 `switch_dispatch` iterations.
+In both inspected bodies the induction tail is `LoadImmI 1`, `AddI32`,
+`MoveScalar` of the invariant limit, `JumpIfLtI32`, and `JumpBack` on
+continuation. The checked bank traffic is five payload reads and three writes
+per regular iteration. A latch with one scope could do one checked read of
+each of the counter and limit, one counter write, one checked add and one
+comparison, and retain the single continuation poll. It would save nearly
+four dispatches per iteration without modifying allocations or calls. The
+two Native reads per `byte_state` iteration and two inner match transfers per
+`switch_dispatch` iteration would still execute.
+
+`kg inspect` places the `byte_state` local `index` at words 35..57,
+between the update at 56 and the conditional jump at 58. For
+`switch_dispatch`, local `value` spans words 16..19, between the update
+at 18 and the conditional jump at 20. A disposable pass over the actual
+Release MIR confirms update/condition scopes 5/4 and 3/2, respectively.
+The existing `ForLoopI32` represents one watch scope while its two origin
+entries attribute the checked add and the polling back edge separately.
+The inner and outer `nested_loop` latches have matching scopes (4 and 2,
+respectively), emit both fused sites, and execute 53,159 fused loop events
+in 178,250 total instructions.
+
+ARM64 `AddI32` at `0x100762878` reads both bank operands and branches on
+the checked add's overflow. The fused arm at `0x100762640` loads the
+signed step from its record and still branches on overflow. Time Profiler
+puts 32.05% of `switch_dispatch` and 16.98% of `byte_state` in common
+record dispatch. Weighting only that component by four removable events
+per iteration gives illustrative ceilings of about 6.8% and 2.2%,
+respectively, for the dispatch component alone. The `JumpBack` poll
+prelude accounts for 5.08% and 0.44%, respectively, across all sites and
+is required even on a fused back edge. The qualifying same-scope
+opportunity in both target latches is zero. No production edit or paired
+candidate was made.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
