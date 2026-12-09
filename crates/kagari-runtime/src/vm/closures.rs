@@ -72,13 +72,13 @@ impl Execution<'_> {
         // SAFETY: the receiver is a live caller local and no collecting or
         // reentrant work follows before the callee roots its captures.
         let target = unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
-        let (owner, index, generated) = match &target {
+        let (owner, index, generated) = match target {
             Callable::Named(slot) => (
                 &self.image.code,
-                self.image.body_index(*slot).ok_or(Fault::InvalidCallable)?,
+                self.image.body_index(slot).ok_or(Fault::InvalidCallable)?,
                 false,
             ),
-            Callable::Generated { lease, body } => (lease, *body, true),
+            Callable::Generated { lease, body } => (lease, body, true),
         };
         let body = owner.body(index).ok_or(Fault::InvalidCallable)?;
         if owner.lineage_id() != self.image.code.lineage_id()

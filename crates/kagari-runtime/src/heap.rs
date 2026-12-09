@@ -8,7 +8,7 @@
 use core::{error::Error, fmt};
 use std::{alloc::Layout, slice, sync::Arc};
 
-use crate::host::HostHandle;
+use crate::{code::CodeLease, host::HostHandle};
 
 #[cfg(test)]
 use std::mem;
@@ -302,7 +302,7 @@ impl GcHeap {
     /// as in `alloc`. The caller roots the result before the next safepoint.
     pub(super) unsafe fn alloc_callable(
         &mut self,
-        target: Callable,
+        target: Callable<Arc<CodeLease>>,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
@@ -323,9 +323,11 @@ impl GcHeap {
 
     /// # Safety
     /// `slot` must be null or name a live, correctly typed callable in this heap.
-    pub(super) unsafe fn callable(&self, slot: GcSlot) -> Option<Callable> {
+    pub(super) unsafe fn callable(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
         // SAFETY: the caller keeps the object live and readable.
-        unsafe { read_named(slot) }.or_else(|| self.callables.get(slot))
+        unsafe { read_named(slot) }
+            .map(Callable::Named)
+            .or_else(|| self.callables.get(slot))
     }
 
     /// Allocate a reporting object and register its detached trace before it

@@ -28,7 +28,7 @@ use crate::{
 
 use super::{
     GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool, StringBuilder,
-    repeat::RepeatValue, strings::StringLiteralPool,
+    callables::Callable, repeat::RepeatValue, strings::StringLiteralPool,
 };
 
 #[cfg(not(debug_assertions))]
@@ -299,7 +299,7 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
 }
 
 // The body is an opaque identity here; bytecode execution is tested by the VM.
-fn future_target() -> (Arc<CodeLease>, BodyIndex) {
+fn leased_body() -> (Arc<CodeLease>, BodyIndex) {
     let image = StagedProgram::link(
         verify(calling_product(i32_constant(9), false)),
         &CancellationToken::default(),
@@ -313,9 +313,36 @@ fn future_target() -> (Arc<CodeLease>, BodyIndex) {
 }
 
 #[test]
+fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
+    let mut heap = GcHeap::new();
+    let (lease, body) = leased_body();
+    let old_code = Arc::downgrade(&lease);
+    let slot = heap.alloc_leaf(0, &[]).unwrap();
+    heap.callables.reserve().unwrap();
+    heap.callables.insert_new(slot, lease, body);
+
+    // SAFETY: the registered callable is live and rooted by the first sweep.
+    unsafe { heap.collect(&[slot]) }.unwrap();
+    // SAFETY: the rooted callable survived collection and is still readable.
+    let target = unsafe { heap.callable(slot) };
+    let Some(Callable::Generated {
+        lease,
+        body: selected,
+    }) = target
+    else {
+        panic!("rooted callable must keep its code");
+    };
+    assert_eq!(selected, body);
+    assert!(Arc::ptr_eq(lease, &old_code.upgrade().unwrap()));
+    // SAFETY: the borrowed lookup has ended; the slot is never read after sweep.
+    unsafe { heap.collect(&[]) }.unwrap();
+    assert!(old_code.upgrade().is_none());
+}
+
+#[test]
 fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
     let mut heap = GcHeap::new();
-    let (lease, body) = future_target();
+    let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let child = heap.alloc_leaf(0, &[23]).unwrap();
     // SAFETY: allocation does not collect and the child is from this heap.
@@ -359,7 +386,7 @@ fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
 #[test]
 fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
     let mut heap = GcHeap::new();
-    let (lease, body) = future_target();
+    let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let child = heap.alloc_leaf(0, &[17]).unwrap();
     // SAFETY: child is live in this heap; allocating the Future cannot collect.
@@ -398,7 +425,7 @@ fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
 #[test]
 fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
     let mut heap = GcHeap::new();
-    let (lease, body) = future_target();
+    let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let result = Ty::builtin(BuiltinType::I32);
     let (pending, completion) = PendingFuture::new(result.clone()).unwrap();

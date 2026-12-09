@@ -8,13 +8,11 @@ use super::{GcError, GcSlot};
 
 /// An actor-local callable capability. Named slots select the active image;
 /// a generated closure selects its exact image, including zero-capture bodies.
-#[derive(Clone)]
-pub(crate) enum Callable {
+/// A lookup can borrow the lease until admission; executing across a safepoint
+/// requires ownership if the target is not in the current image.
+pub(crate) enum Callable<L> {
     Named(FunctionRef),
-    Generated {
-        lease: Arc<CodeLease>,
-        body: BodyIndex,
-    },
+    Generated { lease: L, body: BodyIndex },
 }
 
 // This discriminator is local to callable objects, not a general type tag.
@@ -25,7 +23,7 @@ pub(super) const NAMED_CALLABLE_TAG: u16 = u16::MAX;
 ///
 /// # Safety
 /// The slot must be null or a live object of verified callable type.
-pub(super) unsafe fn read_named(slot: GcSlot) -> Option<Callable> {
+pub(super) unsafe fn read_named(slot: GcSlot) -> Option<FunctionRef> {
     let ptr = slot.0?;
     // SAFETY: the caller keeps the object readable; the tagged allocation
     // is a single scalar leaf, not a reference or an aggregate.
@@ -35,7 +33,7 @@ pub(super) unsafe fn read_named(slot: GcSlot) -> Option<Callable> {
     let [slot] = (unsafe { ptr.scalars() }) else {
         return None;
     };
-    (*slot < MAX_FUNCTIONS as u64).then(|| Callable::Named(FunctionRef::new(*slot as usize)))
+    (*slot < MAX_FUNCTIONS as u64).then(|| FunctionRef::new(*slot as usize))
 }
 
 /// Weak keys own only generated code leases, not their capture graphs.
@@ -57,12 +55,9 @@ impl CallableTable {
         );
     }
 
-    pub(super) fn get(&self, slot: GcSlot) -> Option<Callable> {
+    pub(super) fn get(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
         let (lease, body) = self.0.get(&slot)?;
-        Some(Callable::Generated {
-            lease: lease.clone(),
-            body: *body,
-        })
+        Some(Callable::Generated { lease, body: *body })
     }
 
     /// Call only after complete marking and before reclaiming any allocation.

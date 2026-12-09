@@ -2,8 +2,9 @@
 
 **Status:** Post-`RE04` benchmark review (`1465b8773` baseline); P0.1–P0.3
 implemented. [Phase 1](#94-phase-1-experiment-ledger) is complete locally:
-A4a, A2a and A2b retained, A4b rejected by measurement. Phase 2 has not started;
-A1 remains design-only. Start with the [attribution handoff](#8-benchmark-attribution-handoff),
+A4a, A2a and A2b retained, A4b rejected by measurement. The
+[Phase 2 warm-runtime experiments](#95-phase-2-experiment-ledger) retain A3a
+only; A1 remains design-only. Start with the [attribution handoff](#8-benchmark-attribution-handoff),
 then use §6 for baseline profiles, §7 for paired changes and differential controls,
 and §9 for implementation gates and the new measurement results.
 **Scope:**
@@ -1341,5 +1342,73 @@ Focused Runtime scratch and compiled numeric execution (None/Release), executabl
 numeric-kernel tests, `vm::scratch` Miri (five passed), fixture format, structure,
 workspace Clippy, bundled-image consistency and diff checks passed. The discarded
 A4b candidate also passed the bytecode word suite and 28 async/parking/debugger
-cases. No image regeneration, wire schema change, Phase 2 work or full workspace
-test run; workspace tests remain CI scope.
+cases. No image regeneration, wire schema change or full workspace test run;
+workspace tests remain CI scope.
+
+### 9.5 Phase 2 Experiment Ledger
+
+Start from `346af97b5`. A repeat against post-P0 reproduced the `interface`
+slowdown: **1.0526** paired median (0.9956–1.0743), above 1.05. `byte_state`
+remained faster at **0.8444**. This is a carried regression relative to post-P0,
+not a new Phase 2 effect or a known cause. Use independently frozen `original`,
+`forms` and `cost` reports for attribution; keep post-P0 as a cumulative check.
+
+Before A3a timing: use the matched closure workload and `capture_cell` as the
+primary routes. Require a paired median ratio at most 0.98 with five of seven
+pairs faster on each, and at least 2 ns improvement on the closure-versus-named
+paired difference per iteration. Require all forms and cost median guards to
+stay within 1.05. For A5 dispatch trials, use the same ratio and pair-count target
+on `arithmetic` and `branches`; keep the other original rows and `interface`
+as guards. A1 remains design-only.
+
+| Step | Paired results | Decision |
+| --- | --- | --- |
+| **A3a**, vs. `346af97b5` | `cost_call_closure` **0.8948** (0.8569–0.9402), `capture_cell` **0.9410** (0.9214–0.9565), both 7/7 faster. Median paired closure-minus-named increment fell **9.96 ns/call** (−16.36 to −6.76). All forms/cost VM median guards passed. | Retain. [Callable lookup](../crates/kagari-runtime/src/heap/callables.rs) borrows the generated target's lease. The current image already owns its code; [`call_closure`](../crates/kagari-runtime/src/vm/closures.rs) acquires an owned lease only for an older image before committing its frame. Borrowing ends before execution can collect or reenter. Named values select current slots as before. The test-only reentry path still acquires an owned target before allowing a callback to collect. |
+| **A3b**, vs. A3a | Tested exact signature classes scoped to one `CodeLease`, with the existing structural equality across epochs rather than adding a persistent lineage catalog. `cost_call_closure` **1.0059**, `capture_cell` **1.0288**, paired closure-minus-named delta **−2.06 ns** with range crossing zero. `byte_state` **1.0780**, `direct` **1.0568**, and two array guard rows exceeded 1.05. | Discard. Existing `Ty` equality already tries pointer identity and a cached structural hash before descending. Do not introduce lineage-wide signature interning or a GC `LeasePool` without a new type-shaped workload isolating remaining signature/lookup cost. |
+| **A5a**, vs. A3a | Debugger specialization with two compiler-instantiated dispatch loops: `arithmetic` **1.0843**, `branches` **0.9776**, `calls` **1.1472**, `fibonacci` **1.1078**. Multiple forms also crossed 1.05. Async/debugger/parking behavior passed. | Discard. Removing the source-level observer branch did not pay for the changed compiled loop; no hardware-counter attribution was collected. |
+| **A5b**, vs. A3a | Moving full `Wide` framing into a cold helper gave `arithmetic` **2.5696**, `branches` **2.6425**, `calls` **1.6917**. A smaller retry moved only chained-`Wide` rejection off the ordinary path: **1.0633**, **0.9814**, **0.9952**, respectively. Word framing and Runtime control tests passed in both trials. | Discard both. On the sampled release executables, the cold-helper variant materialized lane data on the stack and loaded it again on the ordinary path; the baseline kept the ordinary primary word in registers. This was inspected in the `Execution::drive_from` disassembly using matching MSVC PDB public symbol RVAs (`llvm-pdbutil dump -publics`, `llvm-objdump -h -d`). It is evidence of changed code generation, not a measured share of elapsed cycles. |
+| **A5c**, vs. A3a | No-allocation poll specialized to `quarantined || live_bytes >= next_threshold`, preserving the cancel check and moving collection off the hot path. `arithmetic` **1.0892**, `branches` **1.0046**, `calls` **1.0115**. Heap quarantine and runtime control regressions passed. | Discard. Keep all existing poll, GC pressure and budget behavior. No cached flag or new GC state remains. |
+
+The removed ownership traffic is concrete: `alloc::sync::Arc::clone` in the
+measured Rust 1.100.0 toolchain (`0ef1bc386`) does a relaxed atomic strong-count
+increment. Borrowing uses the already-live table owner during admission instead
+of manufacturing another owning handle. This does not assign a CPU-time share
+to the increment/decrement pair.
+
+All comparisons used the §6 Windows toolchain and the same JIT-off Release,
+process pairing, warmups, sample count, and independent checksum protocol as
+Phase 1. For A3a the net value is the within-pair difference of `(closure − named)
+/ 5000`, not a subtraction of suite medians. The retained tree also passed all
+five original VM median guards against `346af97b5` (ratio 0.9848–1.0153).
+
+The final forms comparison against **post-P0** put `interface` back within its
+ceiling: **1.0148** (0.9857–1.0326), versus **1.0526** on entry to Phase 2.
+`byte_state` is **0.8232**, `capture_cell` **0.9122**, and `string_calls` **0.9247**
+against that same older baseline. All eleven cumulative forms median guards
+passed. A3a does not change vtable dispatch; do not attribute the observed
+interface recovery to removal of a closure `Arc` clone or call the earlier
+regression disproved. Continue watching the guard.
+
+The final diff is only A3a, a source-free heap regression and this ledger.
+The regression checks that a rooted callable still returns the exact borrowed
+lease after a sweep and that removing its root releases the lease; it passed
+`cargo +nightly miri test -p kagari-runtime --lib
+ a_borrowed_callable_lookup_preserves_the_lease_until_sweep` on Windows. The
+source-based `vm::tests::closures` Miri run failed during source setup with
+isolation enabled and timed out after 190 s with `-Zmiri-disable-isolation`;
+that broader run is not a pass. All seven regular `--lib closure` tests passed,
+including exact old-body retention and current inner calls after reload. The
+structure, format, workspace Clippy and diff gates passed on the retained tree.
+
+Local raw report IDs (optional lookup): interface recheck `20261209T040344Z-forms-paired`;
+A3a `20261209T040637Z-forms-paired` and `20261209T040706Z-cost-paired`;
+A3b `20261209T041736Z-forms-paired` and `20261209T041805Z-cost-paired`;
+A5 trials `20261209T040926Z-paired`, `20261209T041004Z-forms-paired`,
+`20261209T041148Z-paired`, `20261209T041322Z-paired`, and
+`20261209T041449Z-paired`; final checks `20261209T042341Z-forms-paired` and
+`20261209T042409Z-paired`.
+
+**Remaining:** A1a/A1b/A1c are unimplemented. Startup policy still needs design
+sign-off: split exact provider proof/installation authority from publication
+membership, with explicit retained script-target coverage. No verifier bypass,
+provider installation change, wire/ABI change, or image refresh was attempted.

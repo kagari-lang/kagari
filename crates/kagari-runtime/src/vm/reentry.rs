@@ -8,7 +8,7 @@ use stacker::remaining_stack;
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
-    code::{BodyIndex, NamedEntry},
+    code::{BodyIndex, CodeLease, NamedEntry},
     heap::{GcError, GcSlot, callables::Callable},
     native::binding::NativeFault,
 };
@@ -60,7 +60,13 @@ impl Execution<'_> {
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
         // SAFETY: the exact function-typed Native argument is still rooted in
         // the outer outgoing bank. No bank or heap borrow spans the callback.
-        let target = unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
+        let target = match unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)? {
+            Callable::Named(slot) => Callable::Named(slot),
+            Callable::Generated { lease, body } => Callable::Generated {
+                lease: Arc::clone(lease),
+                body,
+            },
+        };
         self.reenter_target(target, Some(receiver), EntryArguments::Ingress(arguments))
     }
 
@@ -93,7 +99,7 @@ impl Execution<'_> {
 
     fn reenter_target(
         &mut self,
-        target: Callable,
+        target: Callable<Arc<CodeLease>>,
         receiver: Option<GcSlot>,
         arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
