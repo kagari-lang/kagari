@@ -3,6 +3,7 @@ use super::{
     Origin, SemanticDb, SourceFile, SourceSnapshot, StagedProgram, Value, VerifiedCompactProgram,
     Vm, assert_idle, compact_emit, lower_program_with_demands, wire,
 };
+use crate::vm::numeric::{F64_ADD_SITE, F64_MUL_SITE};
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
@@ -147,6 +148,19 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         let image = StagedProgram::link(product, &cancel).unwrap();
         let entry = |name| image.function_ref(&identities[name]).unwrap();
         let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let float = entry("float64_mul_add");
+        let sites: Vec<_> = image
+            .image
+            .function(float)
+            .unwrap()
+            .packed_instructions()
+            .filter(|instruction| instruction.opcode == Opcode::NumericBinary)
+            .map(|instruction| instruction.extension().bits())
+            .collect();
+        assert_eq!(sites, [F64_MUL_SITE, F64_ADD_SITE]);
+        let args = [f64::INFINITY, 0.0, 1.0].map(|value| Argument::Scalar(value.to_bits()));
+        let nan = vm.run(float, &args, &cancel).unwrap();
+        assert!(matches!(nan, Value::Scalar(bits) if f64::from_bits(bits).is_nan()));
         let f32_bits = |n: f32| u64::from(n.to_bits());
         let cases: [(&str, &[u64], u64); _] = [
             ("divide", &[(-43i32) as u64, 2], (-21i32) as u64),
@@ -165,6 +179,24 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 "float64",
                 &[1.0f64.to_bits(), 0.0f64.to_bits()],
                 f64::INFINITY.to_bits(),
+            ),
+            (
+                "float64_mul_add",
+                &[
+                    (-0.0_f64).to_bits(),
+                    1.0_f64.to_bits(),
+                    (-0.0_f64).to_bits(),
+                ],
+                (-0.0_f64).to_bits(),
+            ),
+            (
+                "float64_mul_add",
+                &[
+                    (1.0 + 2.0_f64.powi(-27)).to_bits(),
+                    (1.0 - 2.0_f64.powi(-27)).to_bits(),
+                    (-1.0_f64).to_bits(),
+                ],
+                0.0_f64.to_bits(),
             ),
             ("ordered", &[f64::NAN.to_bits(), 0.0f64.to_bits()], 0),
             ("unequal", &[f64::NAN.to_bits(), f64::NAN.to_bits()], 1),

@@ -271,6 +271,13 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
 - **Validation.** Array, aggregate, enum, cell, identity and static contract
   tests with exact fault origins; strict-provenance Miri on the changed access;
   paired `capture_cell`, `field` and `byte_state`.
+- **Post-IP13 status.** The exact Cell-only relocation preserved checks and
+  the dynamic instruction histogram and was 7.4%/11.4% faster on the two Cell
+  rows. It failed the Host reference array guard (+9.2% paired median, 7/7
+  slower) and was withdrawn; no unchecked access was tested. See the
+  [paired evidence](performance-baseline.md#ie02-experiment-3--checked-scalar-cell-dispatch-rejected).
+  Keep this as a dispatch-cost diagnosis, not a reason to widen the patch to
+  arrays and fields or to remove any Host check.
 
 ### Call and frame protocol
 
@@ -431,6 +438,13 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
 
 #### IE08 — Compute values into their destination
 
+Post-IP13 audit: adjacent eligible checked assignments already alias their named
+scalar home. `calls` has one steady-state staging move, not two. Ordinary
+producers cannot write an outgoing lane under today's verifier, and retaining
+entry `Poll` moves the practical `fibonacci` schedule to 10/3 with ordinary
+staging or 8/3 with a separately admitted outgoing producer. See the
+[guarded schedules](performance-baseline.md#structural-and-sampled-diagnosis-before-optimization).
+
 - **Problem.** MIR models a named variable as storage. `LoadLocal`, `StoreLocal`
   and `Move` all emit `MoveScalar` or `MoveRef`
   ([function.rs](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs#L334-L352));
@@ -477,7 +491,13 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
   immediate arithmetic, bitwise and compare-branch forms. With IE01 the record
   carries the immediate, so the wire's lane width stops limiting the selection.
 - **Preserved.** Checked overflow and shift semantics; fault kinds and origins.
-- **Depends on.** Emitter-only selection; IE01 lifts the width limit.
+- **Depends on.** The existing wire forms keep their signed i8 limit even with
+  IE01. Wider/new forms or direct-to-out writes require separately admitted
+  encoding and verification, not just an emitter selection change.
+- **Post-IP13 status.** Adjacent literal-copy absorption selected `SubI32Imm 2`
+  for recursive Fibonacci. The paired median was 0.981 of baseline despite
+  −5.0% logical instructions, missing the 0.970 gate. The prototype was
+  withdrawn. See [paired evidence](performance-baseline.md#ie09-experiment-2--absorb-adjacent-literal-move-rejected).
 
 #### IE10 — Resolve numeric sites to one kernel
 
@@ -507,6 +527,10 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
 - **Preserved.** Checked numerics; `InvalidOperandDomain` at entry boundaries;
   fault kinds and origins.
 - **Depends on.** IE01 for a per-site kernel identity.
+- **Post-IP13 status.** Link-selected exact `f64` add/mul is retained (0.718
+  paired target; 45 execution rows passed). Same shared evaluator, no wire or
+  cursor changes and no integer domain assumptions. Other widths/operations
+  remain open. See [measurements](performance-baseline.md#ie10-experiment-1--link-selected-f64-add-and-multiply-retained).
 
 #### IE11 — Fold conversions that keep the bits
 
@@ -577,8 +601,11 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
   The counter of the `while` loop in `byte_state` is also read in the body and is
   not fused: loop control takes `LoadImmI`, `AddI32`, `MoveScalar`,
   `JumpIfLtI32` and `JumpBack`, where `arithmetic` uses one `ForLoopI32`.
-- **Change.** Accept a counter with additional reads of its pre-update value and
-  one update. Identify the rejecting condition when the item is scheduled.
+- **Change.** Address the emitted watch-scope mismatch without weakening the
+  update, condition or poll contract. A disposable scope-shortening probe
+  restored fusion in `byte_state` and `switch_dispatch` with the same body
+  counter reads. Neither edited fixture is a semantic-equivalence proposal.
+  Both loops of `nested_loop` already fuse.
 - **Preserved.** The checked update overflow trap and the back-edge poll origin.
 - **Depends on.** Nothing.
 

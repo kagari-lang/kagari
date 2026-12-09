@@ -1,11 +1,32 @@
 //! Execution of linked Compact scalar escapes.
 
 use super::{CallFrame, Execution, Fault};
-use kagari_bytecode::word::{Opcode, numeric::NumericEvaluation};
+use kagari_bytecode::word::{MAX_FUNCTION_WORDS, Opcode, numeric::NumericEvaluation};
+use kagari_exec::numeric_exec::payload::operation::{FloatOperation, FloatType, ScalarOperation};
 use kagari_types::{
     arithmetic::{ArithmeticError, IntegerBinaryOp, i32_binary},
     scalar::error::ScalarError,
 };
+
+// Relocated numeric extensions normally index a table with fewer entries
+// than the word stream. These tags are outside that verified index range.
+pub(crate) const F64_ADD_SITE: u32 = u32::MAX;
+pub(crate) const F64_MUL_SITE: u32 = u32::MAX - 1;
+const _: () = assert!(MAX_FUNCTION_WORDS < F64_MUL_SITE as usize);
+
+pub(crate) fn float_site(evaluation: NumericEvaluation) -> Option<u32> {
+    match evaluation {
+        NumericEvaluation::Scalar(ScalarOperation::Float {
+            domain: FloatType::F64,
+            op,
+        }) => match op {
+            FloatOperation::Add => Some(F64_ADD_SITE),
+            FloatOperation::Mul => Some(F64_MUL_SITE),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 impl Execution<'_> {
     pub(super) fn numeric(&mut self, frame: CallFrame) -> Result<(), Fault> {

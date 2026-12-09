@@ -190,6 +190,355 @@ commands are in the [ledger](interpreter-performance-plan.md#ip13--first-checkpo
 The comparison binaries and the sampler were disposable and are not tracked;
 the paired driver is the repository procedure for a two-image comparison.
 
+## IP13 follow-up: matched interpreter roofline, Windows 2026-12-09
+
+Base: `314e36a43` (Runtime `7bc90dfa0`), i9-12900K / Windows 11 26300, Rust
+1.100.0 MSVC, workspace Release, PUC Lua 5.4.9, JIT off. Prior [matched
+ratios](../benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline) rank
+work; new frozen executable/report pairs are the acceptance inputs. This is
+not a continuation of the earlier i7/Lua denominator. Whole-process memory,
+linked metadata bytes and managed tail accesses are distinct measurements.
+
+### Structural and sampled diagnosis before optimization
+
+`Current` and `target` count logical instructions in the recurring path, not
+machine instructions. Targets are explicit guarded instruction schedules where
+one could be constructed, not proof that all copies or stops are dispensable.
+`?` means no smaller sound schedule was established. Fusing or redirecting
+an operation must retain left-to-right commits, exact failure/source origins,
+all existing polls, named-current / generated-retained selection, and required
+watch/breakpoint stops. Costs below exclude one-time setup and exit where
+noted; the standalone checksums and complete dynamic totals are in the matched
+suite. Samples are main-thread RIPs, not inclusive CPU cost. `Static` means a
+structural diagnosis only, not a sample from that particular workload.
+
+| Workload (Kagari/Lua) | Current → guarded target | Mandatory work or observed evidence | Owner / next investigation |
+| --- | ---: | --- | --- |
+| `result_chain` (17.21×) | 47 Ok / 72 Err → 41 / 64 | Three success boxes; residual has four, trace capture/transfer and four named calls. Samples include Windows heap routines; no exclusive trace share. | IE08 and CFG; separate origin and boxing costs |
+| `option_chain` (5.66×) | 47 Some / 52 None → 41 / 48 | Three success/four residual boxes; three/four calls. Keep existing polls and payload checks. Static. | IE08 and CFG, boxing later |
+| `closure_captured_cell` (4.33×) | 16 → 9 | Capture edge read plus one managed scalar read/write; sampled dispatch jump, not 50,003 allocations. | IE08, IE14 and checked IE02; defer D4 |
+| `string_concat` (4.31×) | 25 → 17 | Three display conversions, parts array and joined string still allocated; two byte-copy passes, 72/92 B per pass, existing chunk polls retained. Heap RIPs sampled. | IE08/IE14 then string construction |
+| `closure_stateless` (4.14×) | 12 → 6 | Stage argument, call, entry poll, add, return, loop tail; same admitted closure. Static. | IE08/IE14; then protocol |
+| `closure_captured_read` (3.84×) | 12 → 6 | Same dispatch count; one scalar capture bound at every admission. Static. | IE08/IE14; then protocol |
+| `array_ref_rw_host` (3.79×) | 13 → 5 + stops | One ref load/store; same instruction histogram as no-registry row, +3.95 ns/swap from full paired contrast. Host checks still required. | IE08/IE14; do not move writes through Host check |
+| `array_ref_rw` (3.48×) | 13 → 5 + stops | Mask, get, set, carry move, tail; one ref payload read and write. Static. | IE08/IE14, then checked IE02 read |
+| `interface_poly` (3.43×) | 19 → 10 | Three rotating receiver identities; one receiver/field read per call. Keep current method selection. Static. | IE08/IE14 before IE17 |
+| `array_i32_rw` (3.06×) | 11 → 5 + stops | Mask, get, add, set, tail; one scalar payload read and write. Dispatch jump sampled. | IE08/IE14 and checked IE02 |
+| `call_multi_arg_ref` (3.02×) | 17 → 11 | Five ref stages, one field payload read, outgoing refs cleared. Static; compare one-arg control. | IE08; then ref-window protocol |
+| `enum_match` (2.80×) | 27 scalar / 28 ref → ? | One scalar or two ref/field payload reads; two/four tag checks including projection. Static. | IE08/CFG then checked IE02 |
+| `struct_field_rw` (2.77×) | 15 → 7 + stops | One ref + two scalar field reads, two writes. First write commits before the checked add. Static. | IE08/IE14 and checked IE02 |
+| `tail_recursion` (2.54×) | 10 reused → 9; 7 with exact zero branch | Two checked updates, two staged arguments copied into formal homes, call/entry polls. Static. | IE08/IE09, keep reuse selection |
+| `switch_dispatch` (2.43×) | 18.88 → 9 with present mask | Mixed table/chain; 43,752 searches and 150,009 polling transfers. Target retains two match-internal polls and a tail poll. Static. | IE08/IE09, table coverage, scope-aware IE14 |
+| `struct_field_flat_rw` (2.40×) | 13 → 6 + stops | Two scalar field reads/writes each and one checked add plus tail. Static. | IE08/IE14 and checked IE02 |
+| `alloc_struct_reuse_control` (2.36×) | 15 → 8 + stops | No loop allocation; one store, one read, one direct call with staged ref. Static. | IE08/IE14 and checked IE02 |
+| `string_eq_same_ref` (2.22×) | 9 → 4 + stops | Keep both input validations and chunk rules. Static. | IE08 then string comparator |
+| `float_f64_loop` (2.09×) | 5 → 3 with invariant constants | 2 pool reads + 6 scalar reads / 5 writes now, at least 6R/3W in the three-record model; numeric decoder load chain sampled. | IE10 first experiment; IE09 separate |
+| `call_one_arg_ref` (2.06×) | 9 → 7 | One ref stage and one field read. Static. | IE08 and checked IE02 |
+| `string_eq_different_length` (1.98×) | 7 → 4 + stops | Current comparator reads inputs; length does not shortcut before both validations. Static. | IE08 then comparator |
+| `call_multi_arg_scalar` (1.94×) | 15 → 10 | Five exact lanes even though only last used; 5 payload writes remain for staging. Direct producer needs admitted form. Static. | IE08/IE09, no unchecked window writes |
+| `nested_loop` (1.81×) | 57 → 54 per row | Both tails already fuse; 16 × (two checked adds + tail), nine current row instructions. Static. | IE08/IE09 row setup, not IE14 |
+| `string_eq_equal_distinct` (1.57×) | 9 → 4 + stops | Equal content in two different objects, one-time slice excluded from recurring contrast. Static. | IE08, no identity shortcut claim |
+| `call_one_arg_scalar` (1.48×) | 7 → 6 | One literal + stage; same return and polls. Static. | IE08/IE09 |
+| `string_eq_equal_length` (1.47×) | 7 → 4 + stops | Late mismatch; 2 ref reads and content comparison remain. Static. | IE08 then comparator |
+| Original `entry` (2.27×) | ? | Empty-body control prices embedding admission and return; not a loop. | Host/entry boundary, guard only this checkpoint |
+| Original `fibonacci` (2.49×) | 13 internal/7 leaf → 10/3 with staging; 8/3 with typed out producer | 218,912 observed including wrapper; dispatch jump sampled, entry `Poll` retained. | IE08/IE09; no IE05/06 |
+| Original `calls` (1.51×) | 10 → 9 with typed out producer | 100,011 observed; one stage, not two; `RemI32Imm` already reduced and tail already fused. | IE08; no IE09 credit for remainder |
+| Original `branches` (1.42×) | 11.66 average → ? | 349,934 observed; three remainders/iteration and dispatch jump sampled. | IE08/IE09; inspect branch destinations |
+| Forms `byte_state` (6.14×) | 33 → ? | 165,015 observed; 8 converts, 6 generic binaries, 2 Native reads per iteration; scope mismatch reproduced in disposable lowering probe. | IE08–IE11/IE14; IE13 gated |
+| Forms `capture_cell` (3.51×) | 13 → ? | 65,016 observed; two scalar Cell reads and one write per iteration, separate from closure admission. | Checked IE02 and IE08 |
+| Forms `string_constants` (3.27×) | 16 → ? | 80,010 observed; 5,000 `CallNative` length calls and 5,000 conversions; branch and loop work included. | IE08/IE14; IE13 gated |
+| Forms `string_calls` (2.88×) | 22 → ? | 110,010 observed; adds reference identity call to length path; keep returned-edge rooting. | IE08, ref call protocol |
+| Forms `interface` (2.53×) | 11 → ? | 55,014 observed; receiver lookup and frame admission, no proven independent cost share. | IE08 then IE17 |
+| Forms `field` (1.70×) | 9 → ? | 45,014 observed; two reads and one write in the hot path. | Checked IE02; IE08 |
+| Forms `native` (1.63×) | 5 → ? | 25,012 observed; installed adapter executes Rust arithmetic, unlike the Lua route. | Adapter diagnostic; retain as guard |
+| Forms `concrete_generic` (1.52×) | 11 → ? | 55,012 observed; already concrete, no per-iteration generic inference. | IE08 staging; no new generic mechanism |
+| Forms `helper` (1.41×) | 10 → 9 with typed out producer | 50,012 observed; same scalar staging pattern as `calls`. | IE08 |
+
+For original/forms the observed counts come from the benchmark's `--profile`
+route. For micros `kg inspect` and opcode histograms are from the same checked
+artifacts. Address correlation: `scripts/profile_lua_comparison.py --micro-ops`
+with the matching Release PDB, rebasing main-image RIPs by the sampled module
+base and `llvm-objdump -p` image base, then `llvm-objdump -d` on that PE. DbgHelp
+could not prove many ranges in the selected processes, so bucket percentages
+from unresolved public symbols are not used. In the sampled executable, exact
+RVA `0xc6933e/41` is the dispatch table add/indirect jump and recurs across the
+array, Cell, call and Fibonacci runs. In `float_f64_loop`, 1,359 of 4,178 RIPs
+map to RVA `0xc695a9..0xc69650`, around the second prepared record fetch, numeric
+descriptor fetch/decode and selection. This is an address-range observation,
+not a cycle price or evidence for dropping operand validation.
+
+`cargo rustc --release --locked -p kagari-runtime --lib --
+-C llvm-args=-pass-remarks-missed=inline` reports recursive `Fault` drop glue
+and out-of-line field/handoff work. `DtoMember` is already boxed; recursion
+also reaches `Fault` through `ExecutionError` in Native callbacks and tasks.
+Wrapping individual payloads in another box would not break that graph.
+The current ordinary `poll_pending()` arm avoids constructing that `Result`
+entirely. A global error-box redesign has no measured success-path target yet.
+
+**Float calibration and first lever.** An isolated, bounds-checked three-record
+register loop (`Mul`, `Add`, checked advance/commit/branch) measured **3.86 ns**
+median and **3.53 ns** minimum per iteration; a direct Rust loop was **1.48 /
+1.44 ns**. Seven batches of 64 × 50,003 iterations, opt-level 3 MSVC, black-boxed
+records/inputs and final checksum, separate multiply and add, cancellation and
+empty-heap threshold checks on taken edges. This is a local lower-envelope
+reference for the empty-heap, no-event workload only. It does not model frame
+admission, collection, debugger observations, image lease selection or word-PC
+publication and is not an attainable contract-wide bound. Other rows do not
+have newly measured isolated timing floors yet.
+
+Before editing: test **only** link-selected `f64` add/mul on the existing wire
+`NumericBinary` descriptor. Primary `float_f64_loop` ≤0.90 of the frozen median
+with at least 6/7 pairs faster and no worse minimum; other original, source form
+and micro execution rows ≤1.05 median regression guard. Keep the verified F64
+lane contract; every carrier bit pattern is valid, and the same floating kernel
+runs without reassociation. All typed ingress, checks for every other type,
+polls, observers, word PCs, reload selection and prepared record/wire widths
+stay intact. Measure `program_link` and separate whole-process working set.
+
+### IE10 experiment 1 — link-selected f64 add and multiply (retained)
+
+Only the exact verified F64/F64 add/multiply descriptor is relocated to a
+private prepared tag. Link owns the tag; `drive_from` consumes it from the
+same immutable record and CodeLease. Function word count bounds all regular
+site indices away from the tags. Reload constructs new records; old frames
+cannot combine a tag with a successor's operands. Both cases use the same
+shared floating evaluator and checked slots. Wire, NumericBinary observer
+opcode, mathematical order, managed roots and poll locations are unchanged.
+The matching candidate PE emits separate `addsd` and `mulsd` arms with two
+checked input loads and one checked destination store. RIP samples reached
+both stores, not the old numeric descriptor extraction for those sites.
+
+Seven alternating process pairs per suite, one separately frozen baseline
+executable and report per suite, same harness and inputs; three warmups and
+eleven measurements per process. Use `scripts/benchmark_lua.py` with
+`--interpreter-only --runs 1 --freeze-baseline` before the change and
+`--interpreter-only --runs 7 --baseline-executable` after it for each of the
+original, `--source-forms` and `--micro-ops` routes. `scripts/check_benchmark.py`
+uses `--target float_f64_loop=0.90` for the micro pair. All 45 rows clear the
+predeclared gates. The target improves **28.2%** (7/7; 0.710–0.728 pair range);
+its absolute minimum improves 23.8%. Candidate/Lua on that round is 1.53×.
+Do not credit unrelated guard timing changes to this mechanism.
+
+Execution below in µs per entry (`entry` sampled in 1,000-call batches,
+divided by 1,000). Medians are medians of process medians; minima are the
+minimum sample. The last column is the median of per-pair process-median
+ratios and its range.
+
+| Suite / workload | Baseline → candidate median | Baseline → candidate min | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Micro `alloc_short_lived_enum` | 4366.7 → 4276.9 | 4178.8 → 4134.0 | 0.979 [0.924, 1.022] |
+| Micro `alloc_short_lived_struct` | 3733.9 → 3669.6 | 3557.0 → 3528.9 | 0.981 [0.948, 1.020] |
+| Micro `alloc_struct_reuse_control` | 2851.0 → 2866.5 | 2755.4 → 2783.6 | 1.001 [0.982, 1.120] |
+| Micro `array_i32_rw` | 1772.3 → 1728.8 | 1695.4 → 1683.3 | 0.973 [0.928, 0.985] |
+| Micro `array_ref_rw` | 2098.3 → 2061.9 | 2004.8 → 1988.4 | 0.972 [0.952, 1.028] |
+| Micro `array_ref_rw_host` | 2287.7 → 2227.7 | 2216.5 → 2144.1 | 0.971 [0.967, 1.001] |
+| Micro `call_multi_arg_ref` | 3623.1 → 3462.9 | 3083.9 → 3059.9 | 0.946 [0.909, 0.983] |
+| Micro `call_multi_arg_scalar` | 2122.8 → 2152.3 | 2044.1 → 2110.7 | 1.014 [1.001, 1.031] |
+| Micro `call_one_arg_ref` | 1988.2 → 2000.8 | 1926.3 → 1943.1 | 1.006 [0.998, 1.025] |
+| Micro `call_one_arg_scalar` | 1225.8 → 1254.1 | 1201.2 → 1201.7 | 1.026 [0.999, 1.039] |
+| Micro `closure_captured_cell` | 4800.8 → 4788.7 | 4582.9 → 4585.7 | 0.998 [0.962, 1.058] |
+| Micro `closure_captured_read` | 3764.4 → 3755.7 | 3664.1 → 3618.8 | 0.995 [0.985, 1.098] |
+| Micro `closure_stateless` | 3572.8 → 3609.2 | 3494.5 → 3466.3 | 1.011 [0.986, 1.044] |
+| Micro `enum_construct_match` | 5928.8 → 5749.9 | 5624.4 → 5478.2 | 0.985 [0.939, 1.009] |
+| Micro `enum_match` | 4427.2 → 4453.5 | 4294.9 → 4251.2 | 1.004 [0.977, 1.042] |
+| **Micro `float_f64_loop`** | **868.6 → 622.0** | **806.9 → 614.5** | **0.718 [0.710, 0.728]** |
+| Micro `interface_poly` | 4438.2 → 4495.4 | 4297.2 → 4320.0 | 1.006 [0.828, 1.021] |
+| Micro `nested_loop` | 485.4 → 482.6 | 478.4 → 472.5 | 0.995 [0.980, 1.009] |
+| Micro `option_chain` | 13127.5 → 13166.4 | 12566.8 → 12334.6 | 0.995 [0.979, 1.047] |
+| Micro `result_chain` | 42777.5 → 42161.5 | 41074.4 → 40006.4 | 0.986 [0.969, 1.035] |
+| Micro `string_concat` | 14825.8 → 14805.9 | 14355.6 → 13928.4 | 0.996 [0.966, 1.016] |
+| Micro `string_eq_different_length` | 1244.8 → 1218.8 | 1213.9 → 1174.2 | 0.976 [0.972, 0.991] |
+| Micro `string_eq_equal_distinct` | 1506.5 → 1466.7 | 1449.3 → 1408.0 | 0.975 [0.954, 0.991] |
+| Micro `string_eq_equal_length` | 1309.2 → 1273.4 | 1259.7 → 1228.5 | 0.976 [0.964, 1.030] |
+| Micro `string_eq_same_ref` | 1509.5 → 1467.4 | 1460.2 → 1417.7 | 0.974 [0.964, 1.040] |
+| Micro `struct_field_flat_rw` | 2236.7 → 2174.4 | 2176.5 → 2105.6 | 0.970 [0.947, 0.981] |
+| Micro `struct_field_rw` | 2793.2 → 2662.4 | 2696.5 → 2574.7 | 0.957 [0.835, 0.991] |
+| Micro `switch_dispatch` | 2525.0 → 2542.4 | 2467.2 → 2481.4 | 1.005 [0.989, 1.027] |
+| Micro `tail_recursion` | 35.8 → 35.8 | 35.7 → 35.5 | 1.000 [0.997, 1.000] |
+| Original `arithmetic` | 389.4 → 387.4 | 381.3 → 382.6 | 0.998 [0.989, 1.008] |
+| Original `branches` | 953.3 → 950.7 | 942.3 → 931.6 | 0.992 [0.982, 1.020] |
+| Original `calls` | 330.2 → 329.6 | 320.6 → 317.8 | 1.002 [0.937, 1.079] |
+| Original `entry` | 0.084 → 0.086 | 0.084 → 0.083 | 1.017 [0.966, 1.066] |
+| Original `fibonacci` | 727.0 → 731.9 | 708.7 → 710.6 | 1.007 [0.982, 1.092] |
+| Forms `byte_state` | 804.8 → 806.4 | 772.7 → 770.5 | 1.019 [0.976, 1.034] |
+| Forms `capture_cell` | 453.7 → 460.6 | 435.8 → 442.3 | 1.007 [0.985, 1.063] |
+| Forms `concrete_generic` | 169.4 → 174.1 | 163.3 → 166.6 | 1.025 [0.958, 1.055] |
+| Forms `direct` | 63.7 → 64.4 | 63.1 → 64.1 | 1.011 [1.006, 1.024] |
+| Forms `field` | 175.4 → 167.9 | 165.2 → 161.7 | 0.952 [0.945, 1.013] |
+| Forms `helper` | 160.0 → 161.8 | 156.3 → 155.0 | 1.012 [0.950, 1.018] |
+| Forms `host_callback` | 183.9 → 184.6 | 180.4 → 180.7 | 1.005 [0.943, 1.018] |
+| Forms `interface` | 302.1 → 302.6 | 292.5 → 289.3 | 1.001 [0.975, 1.051] |
+| Forms `native` | 185.0 → 184.4 | 181.1 → 180.7 | 0.983 [0.968, 1.009] |
+| Forms `string_calls` | 399.6 → 402.5 | 380.8 → 382.3 | 0.998 [0.968, 1.037] |
+| Forms `string_constants` | 270.3 → 268.9 | 257.5 → 256.5 | 0.997 [0.977, 1.024] |
+
+`program_link` medians over each suite's link rows were 4.184 → 4.160 ms
+(micro), 4.029 → 4.102 ms (original), and 4.307 → 4.159 ms (forms). These
+aggregate diagnostics are not an improvement claim. In a separate seven-pair
+run of the frozen micro executables with `--micro-ops --check`, polling Windows
+`GetProcessMemoryInfo` every nominal 15 ms gave median process peak working set
+51,666,944 → 51,785,728 bytes (49.27 → 49.39 MiB, +116 KiB). Includes setup, both
+engines and code pages; neither a managed heap delta nor a precise late-exit
+peak. The optimization changes no record size and omits a numeric table entry
+for each specialized site.
+
+### IE09 experiment 2 — absorb adjacent literal move (rejected)
+
+Starting from the retained F64 change, the compiler recognized a sole-use
+adjacent `Move` of a verifier-proven dominating exact i32 literal into the
+existing immediate arithmetic form. It retained the dominating producer,
+original subtraction origin and `n` watch home and declined different watch
+scopes. No width, frame window, verifier or debugger contract changed. A
+compiler test exercised the positive and watch-scope rejection paths; all 52
+focused Compact emitter tests passed on the prototype.
+
+For `fib(20)`, `MoveScalar; SubI32` became `SubI32Imm 2` at the same source
+subtraction. Executed instructions fell **218,912 → 207,967** (one saved per
+internal invocation, −5.0%). The IP13 dispatch/jump evidence led to testing
+this emitter change, not altering the interpreter. The predeclared retention
+gate was ≤0.970 median paired time and at least six faster pairs with no worse
+minimum. In seven original-suite pairs, Fibonacci was faster 7/7, but median
+ratio **0.981 [0.964, 0.995]** missed the effect-size gate. All checksums passed.
+The implementation and its dedicated prototype fixtures were withdrawn.
+
+| Original workload | Baseline → candidate median µs | Baseline → candidate minimum µs | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| `entry` | 0.0854 → 0.0844 | 0.0844 → 0.0835 | 0.986 [0.975, 1.007] |
+| `arithmetic` | 386.2 → 386.5 | 382.7 → 382.8 | 1.003 [0.994, 1.018] |
+| `branches` | 947.3 → 940.7 | 925.4 → 924.9 | 0.995 [0.964, 0.998] |
+| `calls` | 325.6 → 330.8 | 317.7 → 317.7 | 1.015 [0.993, 1.519] |
+| `fibonacci` | 730.8 → 716.9 | 712.5 → 691.9 | 0.981 [0.964, 0.995] |
+
+`program_link` medians over original-suite link rows: 4.059 → 4.160 ms;
+not a causal change claim. The candidate failed its primary gate, so the
+remaining micro/form guards and separate RSS diagnostics were not run for it.
+Do not repeat this narrow experiment unchanged. A subsequent literal change
+should address ownership of both compare and arithmetic uses, not retain a
+separate reachability pass for this one copy shape. No new per-case timing
+floors from this experiment are implied by its instruction-count gain.
+
+### IE02 experiment 3 — checked scalar Cell dispatch (rejected)
+
+`kg inspect` shows one `ReadCellScalar` and one `WriteCellScalar` in the
+16-record `closure_captured_cell` steady-state path (4.33× Lua in the matched
+IP13 matrix); the immutable and stateless controls take 12 records with no
+Cell accesses. Forms `capture_cell` takes 13 records (65,016 total with
+setup/exit), reading twice and writing once per iteration (3.51× Lua). With
+current typed banks and independently observable instructions, the Cell slice
+alone needs two and three dispatch records respectively, with 4 reads/2 writes
+and 6 reads/3 writes of logical operand, payload and destination words before
+counting heap metadata. The previously sketched nine-record whole micro loop
+also requires separate codegen work. No isolated Cell timing floor was
+measured; subtracting the closure controls would mix different bytecode,
+arithmetic, and closure admission behavior.
+
+Rebased RIPs against the exact sampled Release PE (image base `0x140000000`):
+`0xc69a37/3a` is the dispatch table add/jump (713/4,234 micro Cell samples,
+660/4,233 immutable-control samples, 470/4,227 forms Cell samples). The
+`0xbeb9b0..0xbeba01` checked scalar heap store has 54 and 53 RIPs in the Cell
+runs and none in the immutable control. That range contains null/layout/index
+checks as well as the payload store; it is not an estimate of removable cost.
+LLVM remarks confirm the `dispatch_effect` noinline boundary and a missed
+inline of `GcHeap::set_scalar` inside it. The additional source-level `cell`
+match is already inlined into `dispatch_effect`, not another machine call.
+
+**Predeclared gate:** move only the two scalar access arms to the prepared
+record dispatch, preserving checked banks and heap checks. Verification
+establishes an exact Cell lane; the live frame roots it and the access neither
+collects nor reenters after fetching operands. On the fault branch publish the
+same word PC before reporting `GcError`. Reference writes, allocation, observer
+order, parks, polls and leases are unchanged. Use the frozen post-IE10
+executables: median of paired ratios ≤0.93 for micro Cell and ≤0.95 for forms
+Cell, at least 6/7 faster pairs and no worse minimum for each. All 45 execution
+rows (including both primaries) must stay within 1.05. Record link and separate
+process memory only if the primary gate passes.
+
+**Outcome:** both primaries passed, but `array_ref_rw_host` regressed in all
+seven pairs (median 1.092; range 1.061–1.116). The other 44 rows passed the
+execution bound. The prototype was withdrawn, without changing the guard or
+retrying until it passed. The script-only reference-array control was flat
+(1.001); neither `ArraySetRef` nor its Host retention path was changed in
+source. This is a measured collateral regression, not yet a causal attribution
+to instruction alignment, register pressure, or a specific Host check.
+
+Exact forms candidate PE: opcode-table entries for `ReadCellScalar` and
+`WriteCellScalar` split from the common effect entry to RVAs `0xc6a281` and
+`0xc6a12b`. Rebased samples reach both arms, including the read layout check
+at `0xc6a2b4` and the write's inlined layout dispatch at `0xc6a191`. Bank and
+heap checks are still present, and `ArraySetRef` still enters the effect route.
+The forms Cell run matches the baseline's entire dynamic histogram (10,000
+reads, 5,000 writes, 65,016 total); a full candidate micro histogram sweep was
+not collected. This isolates a real Cell dispatch saving without evidence of
+any change to closure admission or Compact instruction count.
+
+Seven alternating baseline/candidate processes per suite, using the same
+post-IE10 frozen binaries as IE09 and the commands above with `--runs 7
+--interpreter-only`; select `--micro-ops`, `--source-forms`, or neither.
+Each suite built its own candidate from the same source, so its measured
+binary is not assumed byte-identical to the others. All checksums passed in
+all 42 timing processes. Times below are medians of process medians, and the
+minimum of process medians (not a single fastest inner sample). Ratios are
+paired candidate/base medians and ranges. Bold rows are primaries or failures.
+
+| Suite / workload | Median µs, base → trial | Minimum µs, base → trial | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Micro `alloc_short_lived_enum` | 4276.7 → 4350.4 | 4184.3 → 4253.4 | 1.021 [0.989, 1.040] |
+| Micro `alloc_short_lived_struct` | 3645.2 → 3699.9 | 3586.3 → 3605.0 | 1.013 [0.976, 1.050] |
+| Micro `alloc_struct_reuse_control` | 2840.1 → 2898.6 | 2806.9 → 2802.8 | 1.026 [0.987, 1.049] |
+| Micro `array_i32_rw` | 1736.4 → 1703.3 | 1701.8 → 1698.8 | 0.991 [0.976, 1.031] |
+| Micro `array_ref_rw` | 2027.2 → 2025.8 | 1994.1 → 1997.0 | 1.001 [0.981, 1.026] |
+| **Micro `array_ref_rw_host`** | 2204.0 → 2413.5 | 2190.6 → 2400.7 | **1.092 [1.061, 1.116]** |
+| Micro `call_multi_arg_ref` | 3415.4 → 3119.8 | 3261.4 → 3068.2 | 0.912 [0.878, 0.959] |
+| Micro `call_multi_arg_scalar` | 2139.2 → 2163.2 | 2119.8 → 2154.3 | 1.014 [0.980, 1.027] |
+| Micro `call_one_arg_ref` | 1994.0 → 2010.9 | 1978.6 → 1980.8 | 1.011 [0.967, 1.033] |
+| Micro `call_one_arg_scalar` | 1250.7 → 1264.3 | 1204.9 → 1252.7 | 1.015 [0.976, 1.068] |
+| **Micro `closure_captured_cell`** | 4781.4 → 4398.6 | 4687.3 → 4350.0 | **0.926 [0.869, 0.948]** |
+| Micro `closure_captured_read` | 3772.6 → 3808.9 | 3697.1 → 3749.2 | 1.019 [0.988, 1.030] |
+| Micro `closure_stateless` | 3673.5 → 3643.7 | 3619.2 → 3589.3 | 0.995 [0.977, 1.018] |
+| Micro `enum_construct_match` | 5606.7 → 5728.5 | 5547.6 → 5651.8 | 1.023 [0.829, 1.035] |
+| Micro `enum_match` | 4404.0 → 4584.0 | 4367.9 → 4409.5 | 1.040 [1.010, 1.072] |
+| Micro `float_f64_loop` | 618.7 → 621.0 | 616.7 → 617.5 | 1.005 [0.990, 1.015] |
+| Micro `interface_poly` | 4479.4 → 4501.7 | 4446.0 → 4443.4 | 1.001 [0.992, 1.007] |
+| Micro `nested_loop` | 484.3 → 483.1 | 480.1 → 477.6 | 0.996 [0.983, 1.017] |
+| Micro `option_chain` | 12901.6 → 13077.8 | 12632.8 → 12916.3 | 1.022 [0.992, 1.046] |
+| Micro `result_chain` | 42266.3 → 42098.2 | 41555.2 → 41842.3 | 0.997 [0.988, 1.015] |
+| Micro `string_concat` | 14550.2 → 14525.9 | 14219.7 → 14237.6 | 1.005 [0.982, 1.022] |
+| Micro `string_eq_different_length` | 1214.3 → 1226.2 | 1207.5 → 1215.9 | 1.007 [0.993, 1.015] |
+| Micro `string_eq_equal_distinct` | 1449.6 → 1464.5 | 1440.1 → 1449.5 | 1.010 [0.966, 1.033] |
+| Micro `string_eq_equal_length` | 1273.0 → 1270.4 | 1263.1 → 1260.1 | 0.998 [0.869, 1.011] |
+| Micro `string_eq_same_ref` | 1482.5 → 1454.7 | 1444.8 → 1444.3 | 0.987 [0.970, 1.029] |
+| Micro `struct_field_flat_rw` | 2176.9 → 2179.7 | 2149.5 → 2145.9 | 0.999 [0.981, 1.034] |
+| Micro `struct_field_rw` | 2665.3 → 2693.8 | 2629.1 → 2651.4 | 1.011 [0.890, 1.058] |
+| Micro `switch_dispatch` | 2523.1 → 2533.0 | 2506.2 → 2508.2 | 1.002 [0.969, 1.015] |
+| Micro `tail_recursion` | 35.8 → 35.5 | 35.7 → 35.4 | 0.992 [0.989, 1.252] |
+| Forms `byte_state` | 792.0 → 802.4 | 788.7 → 787.2 | 1.004 [0.966, 1.081] |
+| **Forms `capture_cell`** | 456.8 → 404.8 | 447.7 → 399.7 | **0.886 [0.845, 0.906]** |
+| Forms `concrete_generic` | 169.8 → 171.8 | 166.9 → 170.4 | 1.004 [0.987, 1.040] |
+| Forms `direct` | 64.3 → 64.3 | 64.2 → 64.2 | 0.998 [0.851, 1.016] |
+| Forms `field` | 169.3 → 169.2 | 166.2 → 167.4 | 1.009 [0.949, 1.047] |
+| Forms `helper` | 159.8 → 163.4 | 155.9 → 161.4 | 1.033 [1.005, 1.044] |
+| Forms `host_callback` | 185.0 → 183.4 | 181.2 → 181.0 | 0.998 [0.892, 1.051] |
+| Forms `interface` | 298.6 → 302.9 | 293.9 → 299.7 | 1.010 [0.985, 1.089] |
+| Forms `native` | 183.3 → 182.3 | 181.5 → 181.0 | 1.004 [0.887, 1.059] |
+| Forms `string_calls` | 397.6 → 402.1 | 388.3 → 390.8 | 1.011 [0.986, 1.043] |
+| Forms `string_constants` | 266.8 → 268.8 | 260.7 → 262.1 | 1.004 [0.984, 1.069] |
+| Original `entry` | 0.0857 → 0.0843 | 0.0851 → 0.0841 | 0.983 [0.906, 0.991] |
+| Original `arithmetic` | 390.0 → 386.7 | 386.7 → 385.4 | 0.992 [0.986, 1.000] |
+| Original `branches` | 945.3 → 946.5 | 937.1 → 939.1 | 1.002 [0.992, 1.018] |
+| Original `calls` | 326.4 → 333.5 | 319.2 → 325.7 | 1.018 [0.957, 1.053] |
+| Original `fibonacci` | 734.1 → 752.1 | 725.4 → 743.3 | 1.023 [0.984, 1.039] |
+
+`program_link` row medians (ms): micro 4.106 → 4.112, forms 4.121 → 4.134,
+original 4.138 → 4.058. These do not show a consistent link shift. In a
+separate seven-pair `--micro-ops --check --interpreter-only` run comparing the
+frozen micro baseline with the exact sampled forms candidate, median peak
+process working set was 51,728,384 → 51,687,424 bytes (−40 KiB). A sampled
+Windows working set includes setup and both engines; this does not establish a
+managed-memory saving. Prototype-specific trap-origin and Miri tests were not
+run after the throughput gate rejected the change. After withdrawal, the
+three runtime closure tests, the shared-Cell parking test, the structure
+check, workspace formatting and Clippy, and `git diff --check` passed.
+
 ## SY01 trivia-boundary experiments, Windows 2026-12-06
 
 Neither prototype replaced the eager `Lexical` boundary map. Lazy scanning removed

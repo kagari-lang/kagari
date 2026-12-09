@@ -16,7 +16,7 @@ import threading
 import time
 
 from benchmark_lua import machine
-from benchmark_results import FORMS, ORIGINAL
+from benchmark_results import FORMS, MICRO_CASES, ORIGINAL
 
 if os.name != "nt" or c.sizeof(c.c_void_p) != 8 or platform.machine().lower() not in {"amd64", "x86_64"}:
     raise SystemExit("This sampler requires 64-bit Python on x64 Windows.")
@@ -114,14 +114,14 @@ def symbol(handle, address):
             result["symbol"] = name
     return result
 
-def sample(workload, exe, output, source_forms):
+def sample(workload, exe, output, suite_flag):
     output = output / workload
     output.mkdir()
     lines = []
     with (output / "stderr.log").open("w") as error_log:
         arguments = [str(exe), "--interpreter-only", f"--profile={workload}"]
-        if source_forms:
-            arguments.append("--source-forms")
+        if suite_flag:
+            arguments.append(suite_flag)
         process = subprocess.Popen(arguments, stdout=subprocess.PIPE,
                                    stderr=error_log, text=True, bufsize=1)
         try:
@@ -221,8 +221,10 @@ def sample(workload, exe, output, source_forms):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("workloads", nargs="+", choices=sorted(set(ORIGINAL + FORMS)))
-    parser.add_argument("--source-forms", action="store_true", help="Sample the source-form matrix")
+    parser.add_argument("workloads", nargs="+", choices=sorted(set(ORIGINAL + FORMS + tuple(MICRO_CASES))))
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--source-forms", action="store_true", help="Sample the source-form matrix")
+    suites.add_argument("--micro-ops", action="store_true", help="Sample selected micro-operation cases")
     parser.add_argument("--executable", type=Path, help="Sample an existing release binary without rebuilding")
     parser.add_argument("--pdb", type=Path, help="Matching local PDB for --executable")
     args = parser.parse_args()
@@ -230,7 +232,13 @@ def main():
         parser.error("saved sampling requires both --executable and --pdb")
     if len(set(args.workloads)) != len(args.workloads):
         parser.error("select each workload once")
-    if any(name not in (FORMS if args.source_forms else ORIGINAL) for name in args.workloads):
+    if args.micro_ops:
+        cases, suite_flag = MICRO_CASES, "--micro-ops"
+    elif args.source_forms:
+        cases, suite_flag = FORMS, "--source-forms"
+    else:
+        cases, suite_flag = ORIGINAL, None
+    if any(name not in cases for name in args.workloads):
         parser.error("selected workload is not in this matrix")
     root = Path(__file__).resolve().parents[1]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -256,7 +264,8 @@ def main():
             "build_seconds": elapsed,
             "profile": "workspace release defaults; local PDB; sampling only, no throughput measurements",
             "source_executable": str(executable), "source_pdb": str(pdb),
-            "source_forms": args.source_forms, "workloads": args.workloads,
+            "source_forms": args.source_forms, "micro_ops": args.micro_ops,
+            "workloads": args.workloads,
             "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
             "cargo": subprocess.check_output(["cargo", "-V"], text=True),
             "machine": machine(),
@@ -282,7 +291,7 @@ def main():
     print(f"Output: {output}", flush=True)
     for workload in args.workloads:
         print(f"Sampling {workload}", flush=True)
-        sample(workload, binary / "kagari-lua-benchmark.exe", output, args.source_forms)
+        sample(workload, binary / "kagari-lua-benchmark.exe", output, suite_flag)
 
 
 if __name__ == "__main__":

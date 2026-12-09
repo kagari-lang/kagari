@@ -58,6 +58,10 @@ pub fn float64(value: f64, rhs: f64) -> f64 {
     (value - rhs) / rhs
 }
 
+pub fn float64_mul_add(value: f64, factor: f64, bias: f64) -> f64 {
+    (value * factor) + bias
+}
+
 pub fn ordered(value: f64, rhs: f64) -> bool {
     value >= rhs
 }

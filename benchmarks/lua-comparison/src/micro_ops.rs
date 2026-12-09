@@ -148,6 +148,15 @@ fn enum_score(n: i32) -> i32 {
 }
 
 pub(super) fn run(options: &Options) {
+    let cases = if let Some(name) = &options.profile {
+        let case = CASES
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("unknown micro case: {name}"));
+        slice::from_ref(case)
+    } else {
+        CASES
+    };
     for fixture in [CONTROL, DATA, DYNAMIC, VALUES] {
         emit_fixture(
             options.fixture_evidence,
@@ -163,7 +172,7 @@ pub(super) fn run(options: &Options) {
     let cancel = CancellationToken::default();
     let (sdk, engine) = benchmark_sdk();
     let host_engine = host_engine(&cancel);
-    let mut cases: Vec<_> = CASES.iter().collect();
+    let mut cases: Vec<_> = cases.iter().collect();
     if options.reverse {
         cases.reverse();
     }
@@ -218,6 +227,10 @@ fn run_case(
     }
     let mut runtime = program.runtime(limits);
     setup("runtime_init", name, n, start);
+    if options.profile.is_some() {
+        profile::run(name, reference(n), || run_entry(&mut runtime, cancel));
+        return;
+    }
     let lua = Lua::new();
     assert_eq!(lua.globals().get::<String>("_VERSION").unwrap(), "Lua 5.4");
     let exports: Table = lua

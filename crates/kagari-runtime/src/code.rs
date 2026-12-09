@@ -65,7 +65,11 @@ use super::{
     },
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{dispatch, dto::schema::DtoSchemas, numeric::remainder_multiplier},
+    vm::{
+        dispatch,
+        dto::schema::DtoSchemas,
+        numeric::{float_site, remainder_multiplier},
+    },
 };
 
 pub(super) mod aggregate;
@@ -1023,11 +1027,16 @@ impl PreparedFunc {
                     *last = CompactOp(host_fields.link(field, &mut link.linked.host)?);
                 }
                 Operands::Numeric { op, .. } => {
-                    let index = u32::try_from(numeric_sites.len())
-                        .expect("verified product bounds numeric sites by its word count");
-                    *last = CompactOp(index);
-                    numeric_sites
-                        .push(op.contract().expect("verified numeric contract").evaluation);
+                    let evaluation = op.contract().expect("verified numeric contract").evaluation;
+                    let site = if let Some(site) = float_site(evaluation) {
+                        site
+                    } else {
+                        let index = u32::try_from(numeric_sites.len())
+                            .expect("verified product bounds numeric sites by its word count");
+                        numeric_sites.push(evaluation);
+                        index
+                    };
+                    *last = CompactOp(site);
                 }
                 Operands::Abc { b, c, .. }
                     if instruction.opcode == Opcode::HashValue

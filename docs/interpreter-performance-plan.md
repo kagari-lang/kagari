@@ -847,8 +847,8 @@ closure and Cell access, Host-checked reference stores, and fresh allocation.
 The largest gaps are `Result`/`Option` propagation; fresh struct/enum allocation
 is faster than the matched Lua table operations. Do not treat those opposite
 results as contradictory GC evidence or use the micro data as a before/after
-IP13 speedup. No runtime changes or additional IP decisions are authorized by
-this measurement.
+IP13 speedup. No runtime changes or additional IP decisions were authorized by that
+measurement. The subsequent user-authorized follow-up is recorded below.
 
 **Diagnosis of the miss.** The four items as the checklist states them measured
 `calls` 0.90 and `fibonacci` 0.94. Instruction-pointer samples showed that the
@@ -931,5 +931,61 @@ per instruction.
 **Open before the next checkpoint.** Decisions D2 (IE06), D3 (IE05), D4
 (IE15/IE16) and D5 (IE13). Whether a frame PC should address dense records,
 which shortens that chain to an add and touches every word-PC consumer. The
-ownership of IE08-IE14, which need a register-machine body of 4.5 instructions
-per `fibonacci` call against today's ten.
+ownership of IE08–IE14. The original 4.5 instructions per `fibonacci` call
+was an isolated model that omitted required entry work; it is not a target for
+codegen alone.
+
+### IP13 follow-up — guarded roofline and single-mechanism experiments
+
+The user authorized IE08–IE11, verifier-preserving IE02, IE14, and diagnostic
+work on recursive `Fault` destruction, but not decisions D2–D5, raw bank
+access or changes to cancellation, Host, reload or observation contracts. The
+[structural and sampling table](performance-baseline.md#ip13-follow-up-matched-interpreter-roofline-windows-2026-12-09)
+classifies all 39 rows above 1.3× Lua. Static schedules without a measured
+floor or exact watch/poll proof are not implementation acceptance. The data
+supports investigating several owners rather than one generic dispatch fix.
+
+- **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
+  record growth, new unchecked access or integer/widening guard removal. The
+  [paired data](performance-baseline.md#ie10-experiment-1--link-selected-f64-add-and-multiply-retained)
+  records 0.718 median paired time (7/7 improvements), 45 passing execution
+  guard rows, separate linkage and process RSS, and distinct instructions in
+  Release assembly. All timings are on the i9 fixture baseline, not the earlier
+  i7 comparison. The remaining float loop is ~1.53× Lua.
+- **Rejected IE09 slice:** absorbing an adjacent sole-use i32 literal move
+  into existing immediate arithmetic cut 10,945 executed instructions on
+  Fibonacci but gave only 1.9% paired median benefit, below the predeclared
+  3% threshold. The [data](performance-baseline.md#ie09-experiment-2--absorb-adjacent-literal-move-rejected)
+  includes the original guards and link diagnostics; remaining guards and RSS
+  were not run after rejection. No prototype code remains. Release already
+  coalesces some locals; a literal to an outgoing window needs separate verifier
+  admission. The full 7/2 Fibonacci body is not a codegen-only promise.
+- **Rejected IE02 scalar Cell slice:** direct checked scalar Cell access gave
+  0.926 paired median time on the micro and 0.886 on forms (both 7/7 faster).
+  Host reference array writes regressed to 1.092 (7/7 slower), exceeding the
+  1.05 guard; the dispatch change was withdrawn. The [paired data and assembly
+  evidence](performance-baseline.md#ie02-experiment-3--checked-scalar-cell-dispatch-rejected)
+  separate the local gain from the guard failure; the cause of the latter is
+  not isolated. Do not extend that patch to aggregate or array arms.
+- **IE14:** a disposable scope probe confirmed the latch rejection on
+  `byte_state` and `switch_dispatch`. Counter reads alone are not the blocker;
+  `nested_loop` already has both fused tails. Do not merge distinct update and
+  condition watch scopes merely to select `ForLoop`.
+- **Not implemented:** other IE10 kernels can be evaluated with their current
+  guards; IE11 and any domain-check elision need a complete canonical-carrier
+  producer proof. Any next IE02 slice must re-establish a guard-safe target for
+  checked aggregate/array access, measuring Host and script-reference controls
+  separately. Recursive
+  `Fault` drop is confirmed in compiler remarks, but IP13's ordinary poll
+  path no longer materializes it. Do not add another error box without an
+  identified success-path use. IE13/IE15–IE17 and propagation/string redesign
+  remain follow-ups to first-batch data, not authorized contract changes.
+
+Local validation for the retained change: source-free numeric None/Release
+checks (including rounded multiply then add, NaN, signed zeros and existing
+fault origins), bytecode numeric verification, runtime control, closure,
+async/reload/debugger and public inspection witnesses, four local quality gates
+and the benchmark driver tests. No new unsafe access requiring Miri. This
+checkpoint does not complete the remaining schedules, isolated timing floors,
+sampling or optimization across all workloads; full-workspace tests and CI
+remain unrun.

@@ -11,14 +11,14 @@ use kagari_bytecode::word::Opcode::{
     ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
 };
 use kagari_bytecode::word::ResultSlot;
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{ids::FunctionRef, numeric_exec::payload::float_binary};
 use kagari_types::scalar::error::ScalarError;
 
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
     debug::DebugDispatch,
     futures::PendingAwait,
-    numeric::{i32_remainder, reduced_remainder, scalar_fault},
+    numeric::{F64_ADD_SITE, F64_MUL_SITE, i32_remainder, reduced_remainder, scalar_fault},
 };
 use crate::heap::GcSlot;
 
@@ -207,6 +207,20 @@ impl Execution<'_> {
                             Ok(remainder) => scalars!(instruction.a()) = remainder as u64,
                             Err(error) => return Err(self.remainder_fault(error, pc)),
                         }
+                    }
+                    Opcode::NumericBinary if instruction.extension().bits() == F64_ADD_SITE => {
+                        scalars!(instruction.a()) = float_binary::<0, false>(
+                            scalars!(instruction.b()),
+                            scalars!(instruction.c()),
+                        )
+                        .expect("f64 addition accepts any carrier bits");
+                    }
+                    Opcode::NumericBinary if instruction.extension().bits() == F64_MUL_SITE => {
+                        scalars!(instruction.a()) = float_binary::<2, false>(
+                            scalars!(instruction.b()),
+                            scalars!(instruction.c()),
+                        )
+                        .expect("f64 multiplication accepts any carrier bits");
                     }
                     Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary => {
                         self.numeric(CallFrame {

@@ -157,13 +157,16 @@ impl Options {
                     && !options.shared_generic_migration
                     && !options.execution_controls
                     && !options.diagnostics
-                    && options.profile.is_none()
                     && options.workload.is_none()),
             "micro ops requires a separate interpreter run"
         );
         assert!(
             options.micro_ops || options.micro_counts.is_none(),
             "--micro-counts requires --micro-ops"
+        );
+        assert!(
+            options.micro_counts.is_none() || options.profile.is_none(),
+            "--micro-counts cannot be combined with --profile"
         );
         assert!(
             !options.fixture_evidence
