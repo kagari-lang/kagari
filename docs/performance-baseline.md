@@ -433,6 +433,93 @@ same model. Time Profiler attributes 62.31% and 51.04% inclusively to
 evidence for the separate call-path work. No production edit or before/after
 timing pair is warranted for G4 on these targets.
 
+### G5 / IE10 slice 2 checked numeric kernels before editing
+
+On the retained G3 image, `--source-forms --profile=byte_state` reports
+155,013 instructions in 5,000 iterations. `kg inspect` on the authored
+`byte_state` body with the same standard profile and entry shows six
+`NumericBinary`, eight `NumericConvert`, four constant loads, two `CallNative`
+array reads, one `ArraySetScalar`, two checked scalar adds and the loop
+back edge per iteration. The numeric escapes read 20 and write 14 scalar
+slots per iteration. The four U32 binary sites account for eight reads and
+four writes. The two array calls use the prepared checked array read leaf
+and its Native handoff. The setup allocates one array, and the loop allocates
+no heap objects. The body and observer agree on the operation counts.
+
+Two sites already have exact U8 XOR and U8 shift-right checks. Four
+U32 sites still enter the generic integer evaluator (multiply, two adds
+and bitwise AND). In Release ARM64, `drive_from` calls `ScalarOperation::evaluate`
+at `0x100762dec`, via `numeric` inlined into the dispatch loop. The shared
+integer handler at `0x100a39600` decodes width/signedness dynamically,
+constructs complete-carrier bounds through `lsl`, conditionals and
+128-bit compare pairs, then branches to the 2,276-byte `integer_operation`
+body. The frame for `drive_from` is 736 bytes. Time Profiler attributes
+1,130/8,771 ms (12.88%) to the generic integer path including
+`integer_operation` and another 342 ms (3.90%) of leaf samples to
+`ScalarOperation::evaluate` across numeric escape sites. Conversion
+accounts for 703 ms (8.02%) and stays with G6. The Native effect path
+accounts for 19.61% inclusive and still fulfills the current poll/Host
+boundary contract.
+
+The floor for each selected binary site is two checked bank reads, the
+existing full-carrier validation, the fixed checked operator, and one
+write on success. Link-selected shared kernels can remove repeated width,
+operator and comparison selection in the loop. The estimate for
+`byte_state` is an 8–13% reduction, with four kernel substitutions per
+iteration. No wire instruction, integer overflow, operand-domain or shift
+reason, fault PC, watch span, cancellation or Host check is removed. The
+retained F64 add/mul path already implements the arithmetic in
+`float_f64_loop` (250,027 instructions per 50,003 iterations) as ordinary
+`fadd`/`fmul`. Its two float operations are guards for this slice.
+
+[PUC Lua 5.4.9's VM](https://www.lua.org/source/5.4/lvm.c.html) binds a
+specific arithmetic or bitwise operator to each opcode and uses shared
+operand-admission macros. Its runtime values are tagged and its integer
+arithmetic follows Lua's contracts. Kagari's verifier supplies an exact
+operator and domain before link, and execution still has to preserve
+complete-carrier validation and checked overflow. Keep existing IR/wire
+ops and use compact prepared selection with shared `kagari-exec` kernels.
+
+### G5 / IE10 slice 2 checked kernel trial withdrawn
+
+All 45 median guards pass. `forms_byte_state` has median 0.7235 and a
+0.7160–1.2680 range, with only 4/7 wins and overlapping process ranges.
+The pairs are 0.7160, 0.7235, 1.2677, 1.2680, 0.7177, 0.7224, 1.2618.
+The four forward-workload pairs put the baseline at 1,244–1,251 µs and
+the candidate at 896–901 µs. The three reverse-workload pairs put the
+baseline at 945–949 µs and the candidate at 1,198–1,201 µs. The control
+rows below show the same order-sensitive modes present on earlier trials.
+The mode effect cannot be attributed to the new numeric sites from these
+pairs. The result misses the primary consistency rule.
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `float_f64_loop` | 1.0006 | 0.9817–1.0327 |
+| `array_ref_rw_host` | 0.9852 | 0.9803–1.0285 |
+| `host_callback` | 0.5511 | 0.5448–1.6957 |
+| `native` | 0.5477 | 0.5444–1.6831 |
+| `string_calls` | 0.7931 | 0.7835–1.2259 |
+| `string_constants` | 0.7908 | 0.7851–1.4415 |
+
+`byte_state` kept all 155,013 instructions and the 29 micro opcode
+inventories also stayed identical. The candidate's U32 add, multiply and
+AND kernels (72, 80 and 52 bytes) validate high halves and execute `adds`,
+`mul` and `and` inline with their existing result and fault conditions.
+The saved candidate sample has no generic integer handler in this loop.
+It places 187/8,835 ms (2.12%) in the three typed kernels and 601 ms
+(6.80%) in the new prepared-site dispatch. `drive_from` shrank from
+11,200 to 11,072 bytes and retained the 736-byte frame. The 16-byte
+prepared enum, up from a 4-byte descriptor, now uses `ldr q0` and a
+`str q0` stack argument at `0x100762df0` before the outlined selector.
+The previous hot path passed the 4-byte descriptor in a register. That
+new stack transport independently fails the code-shape gate. The existing
+floating fast arms still emit `fadd`/`fmul`.
+
+Production code was withdrawn once the primary range was known. The
+already-running micro pairs finished with the unchanged candidate image.
+There is no retained-change test, numeric-matrix or workspace Clippy
+result for this trial.
+
 ## IP13 Compact dispatch and call protocol, Windows 2026-12-09
 
 The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)

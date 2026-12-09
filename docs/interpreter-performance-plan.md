@@ -1019,6 +1019,20 @@ are verified independently of the timing gate.
   appears in the profiled bodies. The closure targets spend their inclusive
   time in the call path, owned by G12. No runtime or compiler change and no
   timed candidate for this step.
+- **G5 / IE10 slice 2 predeclared.** Select shared checked kernels at link
+  for exact integer, shift, comparison and remaining F64 sites, preserving
+  the existing inline F64 add/mul path. [Measured attribution](performance-baseline.md#g5--ie10-slice-2-checked-numeric-kernels-before-editing)
+  selects `forms_byte_state` as the primary target (≤0.970 and 7/7 wins or
+  non-crossing ranges). All 45 guard medians including `float_f64_loop`
+  must be ≤1.050. Reject stack growth or new hot spills in `drive_from`.
+  If accepted, run `cargo test -p kagari-runtime --lib vm::tests::numeric`,
+  `cargo test -p kagari-exec --lib numeric`, the benchmark driver
+  `--numeric-matrix --check --runs 1` and all four local quality checks.
+- **G5 / IE10 slice 2 withdrawn.** The [paired and machine-code results](performance-baseline.md#g5--ie10-slice-2-checked-kernel-trial-withdrawn)
+  show 0.7235 with 4/7 wins and order-sensitive crossing ranges. The new
+  16-byte prepared-site argument also introduces a hot stack store despite
+  a stable frame. All 45 median guards pass. The candidate code was removed
+  at the failed primary gate.
 
 - **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
   record growth, new unchecked access or integer/widening guard removal. The
