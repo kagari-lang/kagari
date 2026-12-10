@@ -21,7 +21,7 @@ impl Iterator for Source {
 }
 
 pub fn make() -> Iterator<Item = (i32, i32)> {
-    val offset = [1];
+    val offset = Vec::from([1]);
     Source { values: [10, 20], position: 0u64 }.map(|item| item + offset[0]).zip(
         Source { values: [30, 40], position: 0u64 }.map(|item| item + offset[0])
     )

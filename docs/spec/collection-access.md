@@ -23,8 +23,8 @@ views, not the source of these declarations.
 These are ordinary installed trait contracts, usable as generic bounds or
 dynamic interface types. Native and script types implement them through ordinary
 trait checking. Their methods and declared parents determine available operations;
-there is no separate collection marker or Object upper bound. The bundled provider
-installs these declarations independently of optional native libraries.
+there is no separate collection marker or Object upper bound. The optional Std
+bundle installs the authored declarations and their checked providers.
 
 `[T]` is a builtin fixed-length array. `[1, 2]` and `[value; count]` construct
 arrays; their length is established at construction and is absent from the type.
@@ -50,31 +50,34 @@ impls. An interface does not select an allocator or implementation. Additional
 list/hash/tree/queue types use the same checked registration path without extending
 core value/type enums for each collection.
 
-Map and Set interfaces do not impose Eq/Hash or traversal order. Default HashMap
-requires `K: Eq + Hash`; HashSet requires `T: Eq + Hash`. These concrete types
+Map and Set interfaces do not impose Eq/Hash or traversal order. `HashMap`
+requires `K: Eq + Hash`; `HashSet` requires `T: Eq + Hash`. These concrete types
 promise neither insertion order nor sorted traversal. Equal map keys keep the
 last inserted value; sets discard equal duplicates. Stored key equality and hashes
-must remain stable, including changes through aliases. Optional LinkedHashMap/
-LinkedHashSet provide insertion order; TreeMap/TreeSet may require Ord. Their
-implementations and extension algorithms belong to library modules.
+must remain stable, including changes through aliases. Ordered hash and tree
+containers are not installed by Std.
 
-The hash providers own their algorithms over Runtime-accounted lanes; they
-preserve checked Kagari Eq/Hash semantics rather than infer key behavior from
-Rust types. Cursors are live: value overwrite preserves existing map cursors
-and is visible to subsequent reads. A Map cursor advances only after its checked
-entry result is constructed; a failed result allocation does not consume an
-entry. Inserting or removing an entry, clearing, or rehashing invalidates the next
-read. Duplicate set insertion and missed removal do not invalidate cursors.
+Std implements the hash tables over Runtime-accounted lanes, not Rust standard
+hash containers. Probing uses the selected Kagari `Hash` and `PartialEq`
+callbacks (equality tests candidates with the same stored hash). Same-table
+writes during a probe are rejected, not retried. An equal-key overwrite keeps the
+original key. Rebuilding the index uses stored hashes without invoking key
+callbacks.
+
+Hash cursors are live: value overwrite preserves existing map cursors and is
+visible to subsequent reads. A map cursor advances only after its checked
+`Option<(K, V)>` result is constructed; a failed result allocation does not
+consume an entry. Inserting or removing an entry, clearing, or rehashing
+invalidates existing cursors; the next read traps. Duplicate set insertion and
+missed removal do not invalidate cursors.
 
 ## Stored key protocols across reload
 
 HashMap and HashSet carry the key type and checked Hash/Eq selection
 relationships, not construction-time callback bodies. Lookup, insertion
-and removal select the current callback implementations through ordinary call routes.
-Host `ScriptMap`/`ScriptSet` handles use the same rule on each lookup as script
-operations, including when the handle or table predates publication. Existing
-signatures, key types and trait relationships remain frozen; Hash/Eq bodies and
-ordinary helpers may change under normal [publication checking](module-activation.md#compatible-declaration-changes).
+and removal select the current callback implementations through ordinary call
+routes, even when the table predates publication. Existing signatures, key types
+and trait relationships remain frozen; Hash/Eq bodies and ordinary helpers may change under normal [publication checking](module-activation.md#compatible-declaration-changes).
 
 Publication does not rehash or reindex existing tables and does not execute pinned
 old key protocols. Users own [key-stability obligations](value-semantics.md#hash-containers-and-user-obligations),
@@ -134,14 +137,16 @@ interface type still merge. Non-interface readonly adaptation remains separate.
 Underlying object identity survives interface wrapping and upcasting, but
 `===`/`!==` require statically known concrete object operands. Interface operands
 are rejected, as described in [value semantics](value-semantics.md#operators-and-defaults).
-Boxing grants no comparison capability. The six collection interfaces provide
-bounded Debug without PartialEq/Eq/Hash or hidden receiver comparison forwarding.
+Boxing grants no comparison capability. The six collection interfaces implement
+`Debug` with the constant `"<interface>"` and provide no `PartialEq`, `Eq`, `Hash`
+or hidden receiver comparison forwarding.
 Use the explicit content helpers below for cross-implementation comparison.
 
-Concrete native operations retain intrinsic fast paths. Generic calls select a
-concrete implementation during compilation; dynamic calls use the existing
-interface tables. Creating a view can allocate an interface wrapper, which retains
-its data object and execution version. Views do not copy collection storage.
+Concrete Native methods use checked bindings. Generic calls select a concrete
+implementation during compilation; dynamic calls use ordinary interface
+tables, which can target Native methods directly. Creating a view can allocate
+an interface wrapper, which retains its data object and execution version.
+Views do not copy collection storage.
 
 ## Shared interface surface
 
@@ -173,7 +178,35 @@ Out-of-bounds `get`/`remove` return None; invalid indexing, `set` and `insert` t
 List insert permits an index equal to the length. `pop` returns None when empty.
 Map remove returns the previous value or None; Set remove returns a boolean.
 Interface push/insert/set/clear return unit. Concrete Vec push/insert and
-concrete hash insert/clear return their receiver.
+concrete hash insert/clear return their receiver. Concrete Vec set/clear still
+return unit.
+
+## Concrete Std surface
+
+The [authored declarations](../../library/std/std/collections.kgr) define the
+signatures. In addition to the corresponding interface operations, the concrete
+types provide:
+
+| Type | Construction | Concrete cursor from `iter()` | Other inherent operations |
+| --- | --- | --- | --- |
+| `Vec<T>` | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `sort`, `sort_by_key`, `retain`, `dedup` |
+| `HashMap<K, V>` | `new` | `HashMapIter<K, V>` | — |
+| `HashSet<T>` | `new`, `from([T])` | `HashSetIter<T>` | — |
+
+All three implement `FromIterator`, `Iterable`, and conditional `PartialEq`
+and `Debug`. Concrete `Debug` renders contents when the element types (both
+key and value for a map) implement `Debug`. Each concrete cursor implements
+`Iterator` and `Iterable`; starting another traversal of a container creates an
+independent cursor, while iterating an existing cursor shares its progress.
+
+None of the three implements `Default`, content `Eq` or content `Hash`.
+`HashMap` has no array `from`; use `collect` on an iterator of pairs. Only Vec
+has `reserve`; none has `capacity`, `with_capacity`, `try_reserve` or `shrink_to_fit`.
+There is no `Vec::from_fn`, `Vec::reverse` or `Vec::distinct`, no generic list
+`dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,
+joining or grouping helpers on these interfaces. See the
+[Std follow-up inventory](../standard-library-inventory.md#6-array-vec-hashmap-and-hashset)
+for proposed additions, not current capabilities.
 
 ## Content protocols and helpers
 
@@ -181,41 +214,38 @@ These are the collection content contracts. Array and the concrete Std
 collections provide `PartialEq` under the listed bounds. Concrete collection
 `Eq` and `Hash` remain deferred; key membership still requires `Eq + Hash`.
 
-| Concrete type | PartialEq | Eq | Hash |
-| --- | --- | --- | --- |
-| Array `[T]` | T: PartialEq | — | — |
-| Vec<T> | T: PartialEq | T: Eq | T: Eq + Hash |
-| HashSet<T> | T: Eq + Hash | T: Eq + Hash | T: Eq + Hash |
-| HashMap<K,V> | K: Eq + Hash, V: PartialEq | K: Eq + Hash, V: Eq | K: Eq + Hash, V: Eq + Hash |
+| Concrete type | `PartialEq` bound |
+| --- | --- |
+| `[T]` | `T: PartialEq` |
+| `Vec<T>` | `T: PartialEq` |
+| `HashSet<T>` | `T: Eq + Hash` |
+| `HashMap<K, V>` | `K: Eq + Hash`, `V: PartialEq` |
 
 Unsatisfied content bounds are a static error; there is no identity fallback.
 Vec<f32> has content PartialEq without Eq/Hash. Arrays supply PartialEq only,
 comparing length and then corresponding elements in order through selected
-callbacks; sharing an object does not bypass those callbacks.
+callbacks; sharing an object does not bypass those callbacks. Vec likewise
+compares corresponding elements in order. Concrete sets and maps probe the
+right table under its checked membership relation; maps then compare matched
+values. These paths do not construct an iterator result per item.
 
 `std::collections::list_content_equal`, `set_content_equal` and
 `map_content_equal` accept two List<T>, Set<T> or Map<K,V> interfaces. Their bounds
 are respectively T: PartialEq; T: Eq; and K: Eq, V: PartialEq. They work across
 native and script implementations without selecting either receiver's object
-comparison policy. Lists compare in iteration order and stop at the first mismatch.
-Sets and maps compare independent of iteration order, matching each member/entry
-once using the selected element/key equality. Matching supports multiple candidates;
-a custom collection's lookup relation cannot replace the helper's selected equality.
+comparison policy. Unequal reported lengths return `false`. Lists compare in
+iteration order and stop at the first mismatch. Set and map helpers consume and
+check the right cursor first, then compare each left item against right-hand
+candidates in traversal order. They look for a one-to-one matching using the
+recorded comparisons, without replaying callbacks or substituting the receiver's
+lookup policy. An observed mismatch between `len()` and cursor length traps;
+a helper that already short-circuited does not read further to detect one.
 
 Callbacks and iterator reads preserve left-to-right execution and completed effects.
 Builtin structural edits invalidate existing cursors; the next affected read traps.
-A helper that already short-circuited does not perform another read to force a trap.
 Custom iterators retain their declared behavior. Working values are rooted and
 long operations poll cancellation. No implicit snapshot, freeze, rollback or
 coinductive cycle comparison is introduced; recursion retains call-depth limits.
-
-Content hashing returns i64 bits and uses wrapping u64 arithmetic. With
-`mix(h, x) = (h XOR x) * 1099511628211` and seed `14695981039346656037`, Vec folds
-mix over element hashes in order and finally mixes length. HashSet sums
-mix(seed, element_hash) and mixes cardinality. HashMap sums
-mix(mix(seed, key_hash), value_hash) and mixes cardinality. Set/map hashes are
-independent of traversal order. These algorithms belong to stdlib, separately
-from identity operators and internal hash-table storage.
 
 ## Foundation algorithms
 
@@ -232,8 +262,10 @@ interface method uses the same guarded in-place sort as the concrete method.
 to `List<T>` views. They copy in iteration order into independent storage,
 share the element values, sort the copy, and return a read-only `List<T>` view.
 `MutableListExt<T>` adds statically selected `sort` and `sort_by_key` to
-`MutableList<T>` views via the receiver's `sort_by`. Neither extension adds
-method-local generics or element ordering bounds to the dynamic interfaces.
+`MutableList<T>` views via the receiver's `sort_by`. Import the appropriate
+extension trait to call these methods on the corresponding view. `sort_by`
+is the only dynamic sorting slot; `sort_by_key<K>` is a concrete Vec method or
+a statically selected extension, not a dynamic `MutableList` method.
 
 Sorting is stable. Key selectors run during comparisons without an implicit
 cached-key prepass. In-place algorithms preserve container identity and do not
@@ -263,11 +295,6 @@ does not pull or transform an item. Each `next` calls the source interface once;
 `None` skips the transform, and a trap in the transform does not undo a successful
 pull. The retained cursor is an ordinary GC edge and aliases share its progress. Reentry and structural invalidation are policies of the concrete
 cursor, not extra checks imposed by MapIterator. See [native declarations](standard-declarations.md).
-
-APIs outside the plan's accepted rows, including windows/chunks, capacity APIs,
-set algebra, joining, grouping and additional constructors, remain deferred.
-They are not required methods of List, Map, Set or their mutable counterparts.
-There are no temporary implementations or aliases for predecessor names.
 
 ## Construction
 
@@ -305,48 +332,37 @@ the members of the visible type. Native entries are checked against concrete
 signatures; interface contracts and parent tables are verified/linked before
 execution. Rust bodies remain trusted implementations, not bytecode whose
 behavior is proven by declaration validation.
-Bytecode rejects forged receiver upgrades and raw storage writes through an
-interface. The current KBC/runtime ABI encodes native bridges and normalized collection
-operations; see [artifact versions](artifacts.md). Older products are rejected
-without compatibility decoding.
-
-The host ABI continues to describe native storage access independently of the
-script interface hierarchy. Native read-only host arrays/maps/sets retain their
-restricted capabilities; they cannot be converted to mutable collection views.
-Trusted hosts remain responsible for their declared effects and roots. GC,
-checked current-call selection, exact computation ownership and cleanup apply equally
-to native and script implementations.
-Storage factories, trace/drop hooks and scoped access form the generic native
-object boundary; they do not introduce a new JIT backend.
+Bytecode verifies interface access and checked Native calls independently of
+source analysis. The KBC/runtime ABI uses ordinary Native imports, exact type
+and interface evidence, and checked call targets, not concrete collection
+operations; see [artifact versions](artifacts.md).
 
 ## Validation
 
 Retained coverage exercises native and script implementations, generic and dynamic
 calls, mutable-to-read-only upcasts, live aliasing, indexed compound assignment,
 custom Eq/Hash keys, concrete identity and rejection of interface identity, malformed artifacts and generated
-navigation. The accepted sorting/lazy/object proof covers source and encoded
-artifacts, GC during callbacks, cleanup, reload and independent source-free loading.
+navigation. The collection tests exercise source and encoded artifacts, GC during callbacks,
+cleanup, reload and independent source-free loading. See the
+[roadmap](../implementation-roadmap.md#native-collections-final-acceptance)
+for acceptance status.
 The [performance report](../performance-baseline.md) records scoped measurements;
 coverage for retired algorithms does not imply that those APIs remain installed.
 
-
 ## Host storage boundary
 
-The remaining `CollectionAccess` descriptor belongs to the existing concrete
-Map/Set representation and checked Rust host admission. It is absent from ordinary
-trait declarations and is not a second authority for interface operations.
+Std containers are nominal Native objects. Read-only collection capability is
+expressed by ordinary interface types, not by a `CollectionAccess` descriptor
+or a separate concrete read-only Map/Set family. A read-only interface cannot
+recover writable access; another concrete alias can still mutate the receiver.
+External Host state and scoped Host handles remain subject to
+[Host interop](host-interop.md), not a collection-specific exception. Linking
+rejects lanes whose types are direct Host capabilities or tuples containing
+such capabilities. An admitted opaque reference can still hide a scoped or
+actively borrowed capability, so writing it goes through the runtime retention
+checks before publication. See [open-generic Native storage](../architecture/runtime.md#open-generic-native-storage)
+for checked lane ingress and roots.
 
-| Retained mechanism | Responsibility and validation |
-| --- | --- |
-| Ty/TypeId Map/Set descriptors and wire encoding | Preserve exact host/storage type identity, including nested invariant arguments. Native declaration adoption records readonly occurrences only after matching the installed signature. |
-| Outer readonly conversion and branch joins | Permit only mutable-to-readonly adaptation of the same concrete Map/Set family. Compiler moves retain the new static view without relabeling another alias. Generic implementation matching requires exact descriptors. |
-| Native Map/Set handles and direct Host handles | Validate declared access, ownership and scoped borrows before reads/writes; an ordinary interface cannot recover writable storage. |
-| Bytecode access-flow and callable verification | Reject forged readonly-to-writable flows and incompatible receiver witnesses independently of source checking. |
-| Stdlib concrete registrations | Declare exact readonly read/iteration/content implementations separately from writable implementations; both use the same library algorithms. |
-
-The [native collections migration](../native-collections-plan.md) owns replacing
-these concrete families with nominal storage. Host registration/borrow unification
-is separately queued. Neither migration should restore a trait access marker or
-change the interface, identity and content contracts above. Runtime module-store
-`check_collection_access` refers to garbage-collection safepoint borrowing, not to
-collection-interface authorization.
+The [single-entry Serde DTO witness](../../crates/kagari/tests/compact_composition/map_entry_dto.rs)
+uses an explicit record conversion and ordinary `Map`/`MutableMap` calls. It
+is not transparent serialization of a collection or a Serde sequence/map codec.

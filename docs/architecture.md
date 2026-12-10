@@ -1410,9 +1410,8 @@ an initializer. See [failure semantics](spec/failure-semantics.md#static-initial
 Joint GC traces installation/program bindings to cells, Ready values and pending
 recipes. Immutable descriptor provenance is not an executable root. Clearing a stored
 callback or releasing an installation permits otherwise unreachable code/state cycles
-to retire. Stored Map/Set lookup protocols retain their checked key relationships,
-while script operations and host ScriptMap/ScriptSet handles select current Hash/Eq
-callback bodies per lookup. Users own stable key semantics across updates; publication
+to retire. Stored `HashMap`/`HashSet` lookup protocols retain their checked key
+relationships and select current Hash/Eq callback bodies per lookup. Users own stable key semantics across updates; publication
 neither rehashes tables nor pins old protocol execution. Roots, reentry, cancellation
 and borrow safety remain enforced even when user key semantics are broken.
 Named callable/interface operations use current implementations; retained computation

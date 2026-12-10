@@ -34,8 +34,8 @@ failures. Full workspace and platform tests remain pending CI.
 Local acceptance exercised a zero-provider script collection and an independent
 frontend-free `Point` consumer (`scripts/check_features.py --core-only`). Full
 workspace tests and feature/backend/platform matrices remain pending CI. The
-bundled collection, map-alias and documentation-example cases now pass with the
-restored providers; see the [NC05 checkpoint](native-collections-plan.md#nc05-checkpoint-and-handoff).
+bundled collection, map-alias and documentation-example cases passed with the
+restored providers at `5a492b0c7`; see [collection status](#library-owned-native-collections).
 For current ownership and installation see the
 [declaration input contract](spec/standard-declarations.md#ownership-and-installation).
 
@@ -1087,51 +1087,69 @@ model that bounds sparse overhead without a second fallback engine; no grouping
 implementation is queued automatically. The measured model does not prove all
 future designs impossible.
 
-DC/NC inventories reflect the accepted storage owners without activating either.
-Their activation must still recheck current APIs and freeze their own relevant
-baseline. Downcast, collection-library migration, collector changes and call-lifecycle
-optimization remain separate scopes. Git history owns the completed OM ledger.
+Downcast, further collection-library work, collector changes and call-lifecycle
+optimization remain separate scopes. The [downcast plan](interface-downcast-plan.md)
+rechecks current storage APIs on activation. Git history owns the completed OM ledger.
 
 ## Library-owned native collections
 
-[`NC01`](native-collections-plan.md#nc01-checkpoint-and-handoff) implemented the
-public open-generic Native storage and checked invocation boundary on Compact.
-[`NC02`](native-collections-plan.md#nc02-checkpoint-and-handoff) restored Core
-iteration for arrays and bounded integer ranges, plus Std `Vec<T>`, `VecIter<T>`,
-sorting and compaction through that public boundary.
-[`NC03`](native-collections-plan.md#nc03-checkpoint-and-handoff) restored
-`HashMap`, `HashSet`, and their live cursors.
-[`NC04`](native-collections-plan.md#nc04-checkpoint-and-handoff) moved collection
-methods to direct Native bindings, restored list sorting through ordinary
-interfaces, and retired the legacy Runtime collection adapter.
-[`NC05`](native-collections-plan.md#nc05-checkpoint-and-handoff) restored the
-paused consumer coverage, froze the original benchmark and verified the external
-node-splitting provider. `NC06` final acceptance remains unstarted.
-The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
-owns restoration of withdrawn providers and their original source, artifact,
-and performance consumers. Do not replay collector integration, privileged
-storage or the removed extraction API. The lasting boundary belongs to the
-[Runtime map](architecture/runtime.md#open-generic-native-storage).
+NC01–NC05 implemented the [public Native lane boundary](architecture/runtime.md#open-generic-native-storage),
+Core array and bounded integer range iteration, and the
+[concrete Std collections and cursors](spec/collection-access.md). Std binds
+methods directly and uses ordinary interfaces and Script helpers rather than a
+privileged Runtime adapter. At `5a492b0c7`, consumers were reconnected to the
+restored APIs, the external provider exercised real node splits without private
+Runtime access, and the [original `arrays` and `maps` Lua comparison](performance-baseline.md#frozen-original-collection-baseline-windows-2026-12-10)
+was restored without replacing its workloads. The
+[historical enum workload](../crates/kagari/tests/compact_composition/enum_storage.rs)
+has a source-free Compact quota/GC witness at the original input size, not a
+rerun of v1 counters.
 
-Libraries own concrete storage and algorithms. Runtime supplies checked lane
-access, accounting, tracing, scoped operation protection, revisions, and
-current/retained call selection. The explicit single-entry Serde DTO witness
-uses checked structural conversion and ordinary Map methods, not direct
-container serialization. Builtin Array stays separate. The external B-tree is
-acceptance evidence for the public Native lane API, not a Std deliverable.
+### Native collections final acceptance
 
-The [enum workload](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
-now has an integrated Compact quota/GC regression at the historical input size.
-The Lua comparison's unchanged `arrays` and `maps` now run in the original
-suite. Neither result reruns the retired v1 counters. `NC06` owns the remaining
-async-park integration; the old Script iterator is not evidence for a parked
-concrete `Vec` cursor.
+**NC06: locally complete on top of `5a492b0c7`.** The
+[parked `Vec<String>` cursor](../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs)
+keeps its collection and element across quota-forced GC: alias replacement is
+visible on resume, while structural mutation makes the first resumed read trap.
+The [retained zipper](../crates/kagari-stdlib/src/tests/execution/library_collections/library_mapping.rs)
+keeps old closure bodies and their captured `Vec` across publication and GC,
+but its ordinary inner calls use the new implementation. The hash reload case
+still selects current key callbacks without rebuilding existing entries. The
+[Std Host fixture](../crates/kagari-stdlib/src/tests/execution/library_collections/host_containment.rs)
+reaches source-free linking and rejects a nested tuple Host lane with
+`UnsupportedLaneType`; a separate Runtime test rejects a scoped capability
+hidden behind an otherwise admitted reference at dynamic ingress.
 
-The separate [standard library inventory](standard-library-inventory.md) records
-current APIs, missing conveniences and requested IndexMap/IndexSet/BTreeMap/BTreeSet
-products, alongside pure extensions and host services. It is a scope checklist,
-not another execution ledger or authorization to enlarge PG/NC acceptance. Those
-products remain separate from the fixed-i32 external collection fixture.
+Local checks passed: 40 Std execution/documentation cases, three external
+provider cases, two SDK GC/DTO cases, independent frontend-free Std `.kbc`,
+bundled image/map `--check`, fixture format, structure, workspace formatting,
+workspace all-target Clippy and diff checks. On Windows, 28 Runtime cases passed
+with `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p
+kagari-runtime --lib --`, selecting `heap::storage::native`,
+`vm::native::generic::tests`, `vm::native::generic::lanes::tests` and
+`code::native::storage::tests`. Those cases check the same backing storage and
+Native scope mechanisms used by Std. The additional full Std artifact test
+under Miri timed out after eight minutes, after reaching test execution; it
+passed natively but is not Miri evidence. Full-workspace tests and exhaustive
+feature/backend/platform matrices remain CI scope. The completed plan is in Git
+history; performance work is separate.
+
+### Collection follow-ups
+
+The [Std expansion plan](stdlib-expansion-plan.md) owns new library features and
+keeps the deferred content protocols and list fixtures separate from acceptance.
+The [library inventory](standard-library-inventory.md) records requested
+IndexMap/IndexSet/BTreeMap/BTreeSet products; the external fixed-key B-tree is
+not one of them. Transparent collection serialization and Serde sequence/map
+codecs are not part of the [Host/Serde delivery](#host-api-and-update-execution).
+
+Primitive callback shortcuts and layout changes are not activated. Any future
+shortcut must prove the exact selected executable recipe, not just a
+`ProtocolAdapter` origin, preserve current-call, cancellation and user-key
+behavior, and show stable paired gains on the frozen workloads. Attribute
+callback reentry, result materialization and lane traffic before changing hash
+layout. Provider builder, paired-borrow and specialized key API conveniences
+need concrete provider use cases before widening the public boundary.
 
 ## Test execution cost
 
@@ -1624,7 +1642,9 @@ appeared in the rerun. The remaining failures are:
   reaching overlap validation; keep the verifier rule and repair the witness there.
 - Trait-member recovery (`kagari-syntax --test typed_fields`) and fuzz seed replay
   disagree on the recovery slot and token order. The parser owns both failures.
-- Stdlib: 23 collection-dependent cases remain with [concrete provider restoration](native-collections-plan.md#runtime-and-gc-handoff).
+- Stdlib: 23 collection-dependent cases were blocked at this checkpoint. The
+  later [collection restoration](#library-owned-native-collections) records the
+  provider and consumer scope.
   Of the six others, three are the reentry/roots/slice failures identified above.
   The two GC safepoint cases and wide-repeat conformance also fail in the archived
   `af720f54c` stdlib build, but at an earlier installed-trait check. Their current
@@ -1744,7 +1764,8 @@ an all-green suite or proof that the other failures are harmless. Representative
 
 - Collection-dependent scenarios fail before execution on `UnknownName { name: "Vec::from" }`,
   `Vec::new` or `UnknownTypeAnnotation { type_name: "Vec<i32>" }`; missing collection declarations
-  remain owned by [NC](native-collections-plan.md). Reproduce the interface-result case with
+  were the blocker at that checkpoint, before [provider restoration](#library-owned-native-collections).
+  The interface-result test can be selected with
   `cargo test -p kagari-stdlib --lib interface_method_results_use_existing_native_and_inherited_adapters`.
 - Enum admission still fails the expected foreign-layout rejection assertion in
   `enum_factories_preserve_nominal_identity_payloads_and_empty_unit_distinction`.
@@ -2136,7 +2157,7 @@ Remaining owners and recovery conditions:
 
 | Work | Owner and condition |
 | --- | --- |
-| Native collections final acceptance and remaining library expansion | [NC06](native-collections-plan.md) closes collection integration; [SL01–SL04](stdlib-expansion-plan.md) own String traversal/split and additional library APIs. No privileged providers or reduced replacement workloads. |
+| Library expansion and gated collection performance follow-up | [SL01–SL04](stdlib-expansion-plan.md) own String traversal/split and additional APIs; [collection follow-ups](#collection-follow-ups) keep performance experiments separate from completed acceptance. No privileged providers or reduced replacement workloads. |
 | Type/layout provenance retaining retired whole code | R13 in review.md; physical graph integration does not solve it. |
 | Managed/mutual/async/general tail replacement | Runtime execution follow-up here. Requires checked lowering/verification, safe argument/result/root handoff, current-target fallback, diagnostic/cancellation behavior and measured benefit. First scalar scope is complete; broader work is not activated. |
 | Native public-entry review, broader compiled operations and deoptimization/continuations | Existing deferred native API review, cranelift-expansion-plan.md and review.md native expansion gates. No new optimizing tier or native tail path is activated. |
@@ -2738,14 +2759,9 @@ Important ordering constraints and limits:
   Checked host initializers preserve their access contract; any future direct
   host/view destructuring requires an explicit scope decision and checked field
   projections rather than resolving/extracting patterns again in a backend.
-- [Native collections](native-collections-plan.md) remain a separate NC01-NC06
-  work breakdown from the host track, coordinated with the GC replacement for
-  opaque registration, the general payload protocol and collection integration.
-  NC01 reuses the implemented content protocols/helpers and ordinary interface
-  contracts while replacing concrete storage. Reconcile the shared
-  NativeStorage/access API contract before NC changes to it. Reuse implemented
-  host registration; do not require persistent borrowed returns for NC or expand
-  its scope into host facade or call-cost work.
+- [Library-owned Native collections](#library-owned-native-collections) use
+  ordinary interfaces and the installed Native lane API. They do not depend on
+  persistent borrowed returns, host facade expansion or call-cost work.
 - SA21's retained [Host interop contract](spec/host-interop.md) owns Opaque receiver
   loans, checked Host roots/paths and explicit host method/trait registration. The
   bounded root/typed-call cost follow-up remains queued at
@@ -2810,10 +2826,10 @@ that share those discovery groups (122 SDK and two HIR); the single Lua boundary
 test also pauses its passing scalar subworkloads. Runtime's test harness and
 production code are untouched. SDK/HIR/compiler retain 526/562/248 listed cases;
 all 16 independently repaired SDK regressions remain registered, allowing for
-rstest case renumbering. The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
-owns restoration of the original tests/imports and full coverage. Stdlib's own
-targets remain active: workspace verification still needs `--exclude kagari-stdlib`
-during this pause. Commented tests are absent, not reported as passing or ignored.
+rstest case renumbering. Stdlib's own targets remained active and the audit
+excluded them with `--exclude kagari-stdlib`. Commented tests were absent, not
+reported as passing or ignored. See the later
+[consumer restoration](#library-owned-native-collections) for current scope.
 
 The four affected consumer test targets build. Selected retained SDK, HIR UI and
 compiler pass regressions report 11/74/13 passing tests, respectively; this is not
@@ -2837,11 +2853,11 @@ Post-repair `cargo test -p kagari -p kagari-runtime --lib --no-fail-fast` report
 Runtime **656 passed, 0 failed, 2 ignored** and SDK **648 passed, 192 failed**,
 with no newly failing SDK names. Compiler's 13 pass-owner tests, all 20 Cranelift
 and all 10 web tests pass. Exact-name reruns of the original compiler/HIR/benchmark
-failures leave 14/65/1 failures respectively. These and 191 SDK failures are blocked
-by the existing NC01-NC06 provider scope; the remaining SDK fixed-array/resizable
-provider witness mismatch is recorded in the
-[native collections handoff](native-collections-plan.md#runtime-and-gc-handoff).
-Thus 272 failures remain outside the Runtime repair, not a green workspace claim.
+failures left 14/65/1 failures respectively. At that checkpoint, those and 191
+SDK failures were blocked by missing concrete providers, and one SDK witness
+conflated fixed arrays with resizable storage. That was 272 failures outside
+the Runtime repair, not a current workspace result; see the later
+[consumer restoration](#library-owned-native-collections).
 Tests remain enabled; no missing provider is replaced with a reduced workload.
 The directly affected SDK integration targets `artifact_features`, `async_execution`
 and `async_facade` pass all 45 tests, including decoded artifacts, actual Cranelift,
@@ -3083,12 +3099,13 @@ measurements refer to the previous standalone collector and keep that scope.
 The current collector's allocation, pressure and page reuse measurements use
 its own workload and denominators.
 
-The [collections plan](native-collections-plan.md) owns any restoration of
-concrete public collection providers and their integrated access, mutation, root
-and allocation recipes. Remaining collector characterization includes sparse
-and mixed pages, destructor tails and sustained pressure with equivalent roots.
-Any broader managed payload authoring needs explicit tracing, source protection,
-accounting and unwind evidence before becoming a safe public interface.
+[Open-generic Native lanes](architecture/runtime.md#open-generic-native-storage)
+are the safe path for collections. An arbitrary Rust payload holding traced
+edges remains deferred as a separate unsafe-provider contract, not an extension
+of `NativeData`. Its authoring review needs explicit tracing, source protection,
+accounting and unwind evidence. Remaining collector characterization includes
+sparse and mixed pages, destructor tails and sustained pressure with equivalent
+roots.
 
 ## Compact Runtime follow-ups
 

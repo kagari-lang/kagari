@@ -8,8 +8,10 @@ use kagari_sema::db::SemanticDb;
 use std::fmt::Debug;
 
 mod array_constructors;
+mod async_cursor;
 mod debug;
 mod hash_tables;
+mod host_containment;
 mod library_mapping;
 mod list_failures;
 

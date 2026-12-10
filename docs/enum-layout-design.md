@@ -947,10 +947,11 @@ StoredValues may not be safely extracted from its traced owner and treated as
 an independently rooted Rust value. Detached algorithms must keep it registered
 as protected work state or retain required temporary values before a collecting
 boundary. Any raw provider access retains the audited integration obligations of
-the [native collection plan](native-collections-plan.md#consolidated-native-api-surface);
-this proposal does not settle its queued unsafe-provider classification or
-activate the collector/collection ownership migration. Ordinary Native callers
-use retained handles and checked access rather than that raw provider boundary.
+the [open-generic Native boundary](architecture/runtime.md#open-generic-native-storage).
+This proposal does not settle the separate
+[unsafe-provider contract](implementation-roadmap.md#gc-library-redesign).
+Ordinary Native callers use retained handles and checked access rather than
+that raw provider boundary.
 
 ### HashMap insert/get walkthrough
 

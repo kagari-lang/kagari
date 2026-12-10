@@ -6,20 +6,11 @@ implementation authorization or release promise. IndexMap/IndexSet and
 BTreeMap/BTreeSet are requested expansion targets, not installed APIs.
 
 The [roadmap](implementation-roadmap.md) owns activation and sequencing. The
-[GC follow-up owner](implementation-roadmap.md#gc-library-redesign) and
-[native collections plan](native-collections-plan.md#sequencing-and-phases) retain
-their scope. The external BTreeMap<i32, T> fixture is not a production
-generic BTreeMap. This inventory neither enlarges PG/NC acceptance nor reopens
-cancellation-policy design.
-
-Detachment status, 2026-11-11: concrete Vec/hash/cursor providers and their
-dependent String traversal/split and List edit algorithms are withdrawn. Entries
-for these surfaces retain proposed signatures for NC reconstruction; older
-`Implemented` labels there do not imply current executable availability. The
-[chosen core/alloc/std split](review.md#core-alloc-and-std-library-boundary) assigns
-non-traversal String methods, scalar utilities, tasks and array protocols to core
-or alloc with Runtime bindings. The ownership notes below describe that boundary;
-see the review for validation status.
+[collection contract](spec/collection-access.md) describes the installed Std
+providers; the [Std expansion plan](stdlib-expansion-plan.md) owns queued String
+traversal/split and other additions. The external `BTreeMap<i32, T>` fixture is
+not a production generic BTreeMap. This inventory does not enlarge acceptance
+or reopen cancellation policy.
 
 ## How to read the signatures
 
@@ -538,6 +529,7 @@ trait MutableList<T>: List<T> {
     remove(self, index: u64) -> Option<T>
     clear(self) -> ()
     set(self, index: u64, value: T) -> ()
+    sort_by(self, compare: fn(T, T) -> Ordering) -> ()
 }
 trait Map<K, V>: Iterable<Item = (K, V)> {
     len(self) -> u64
@@ -634,32 +626,33 @@ Fixed-length array operations in [`core::array`](spec/builtins.md#namespaces-and
 ```
 
 Construction uses literal/repeat syntax; indexed assignment is language syntax.
-Array traversal awaits a library cursor; Array is not List/MutableList. It has no installed new/from/default/
-from_iter/get/set method surface and no Eq/Hash implementation.
+Core supplies array `Iterable`; arrays are not `List`/`MutableList`. They have
+no installed `new`/`from`/`default`/`from_iter`/`get`/`set` methods or `Eq`/`Hash`.
 
 ### Vec: growable sequence and stack
 
-**Deferred after detachment** — `crates/kagari-stdlib/src/foundation/vector.rs` (retired):
-implements MutableList, Iterable and the algorithms in section 10.
+**Implemented** in [Std collections](../library/std/std/collections.kgr):
+implements `MutableList`, `Iterable` and the concrete Vec algorithms in section 10.
 
 ```text
 Vec<T> {
     new() -> Vec<T>
     from(array: [T]) -> Vec<T>
-    default() -> Vec<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> Vec<T>
-    iter(self) -> CollectionCursor<T>
+    iter(self) -> VecIter<T>
+    reserve(self, additional: u64) -> ()
 
     push(self, value: T) -> Vec<T>
     insert(self, index: u64, value: T) -> Vec<T>
-    set(self, index: u64, value: T) -> Vec<T>
-    clear(self) -> Vec<T>
+    set(self, index: u64, value: T) -> ()
+    clear(self) -> ()
 }
 ```
 
-`from(array)` is inherent, not an implementation of From<[T]>. Default needs no
-`T: Default`. The four concrete mutators return the same receiver; the corresponding
-interface methods return unit. Read/removal methods have the signatures in section 5.
+`from(array)` is inherent, not an implementation of `From<[T]>`. Vec does not
+implement `Default`. Concrete `push` and `insert` return the same receiver;
+the corresponding interface methods return unit. Read/removal methods have
+the signatures in section 5.
 
 **Draft — gap**:
 
@@ -667,7 +660,6 @@ interface methods return unit. Read/removal methods have the signatures in secti
 Vec<T> {
     with_capacity(capacity: u64) -> Vec<T>
     capacity(self) -> u64
-    reserve(self, additional: u64) -> ()
     try_reserve(self, additional: u64) -> Result<(), ReserveError>
     shrink_to_fit(self) -> ()
     shrink_to(self, minimum_capacity: u64) -> ()
@@ -916,8 +908,7 @@ trait Iterator {
 }
 trait Iterable {
     type Item
-    type Iter: Iterator<Item = Self::Item>
-    iter(self) -> Self::Iter
+    iter(self) -> Iterator<Item = Self::Item>
 }
 trait FromIterator<T> {
     from_iter<I: Iterable<Item = T>>(source: I) -> Self

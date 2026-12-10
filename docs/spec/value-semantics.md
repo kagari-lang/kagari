@@ -344,15 +344,15 @@ failure behavior. `===` never invokes a user callback.
 
 ### Hash containers and user obligations
 
-Map keys and Set elements continue to require `Eq + Hash`, including in generic
-code. A Map's values do not need those bounds. Lookup hashes the key, then uses
-the key equality selected at construction to distinguish candidate keys. Those
-[stored protocols](collection-access.md#stored-key-protocols-across-reload) retain
-their checked selection relationships, but each callback call uses the current
-implementation, including through host ScriptMap/ScriptSet handles. Hash/Eq bodies
-and helpers may change; compatible publication does not prove stable key behavior,
-rehash tables or pin old callbacks. Explicit content comparison is a separate
-caller-selected protocol.
+`HashMap` keys and `HashSet` elements require `Eq + Hash`; map values do not.
+The `Map` and `Set` interfaces do not impose those bounds on other implementations.
+Hash lookup hashes the key, then uses the selected key equality to distinguish
+candidates. The [stored protocols](collection-access.md#stored-key-protocols-across-reload)
+retain their checked selection relationships, but each callback call uses the
+current implementation. Hash/Eq bodies and helpers may change; compatible
+publication does not prove stable key behavior, rehash tables or pin old
+callbacks. Explicit interface content comparison is a separate caller-selected
+protocol.
 
 Users implementing these protocols must ensure:
 

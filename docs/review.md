@@ -2311,11 +2311,11 @@ admission and hot-reloaded collection comparisons. The bundled image pairs pass
 `generate_standard_image --check`, and `scripts/check_features.py --core-only`
 passes for a standalone artifact consumer without the source frontend or stdlib.
 
-The sampled `kagari-stdlib` collection/standard tests still include 14 failures
-at source analysis: they reference concrete containers and operations absent
-from the pre-split library. Restoring them remains owned by the
-[native collections plan](native-collections-plan.md), not this split. The full
-workspace and feature/platform matrices were not run locally.
+At this checkpoint, 14 sampled `kagari-stdlib` collection/standard tests failed
+source analysis on missing concrete containers or operations. The later
+[collection restoration](implementation-roadmap.md#library-owned-native-collections)
+records the installed providers and remaining scope. The full workspace and
+feature/platform matrices were not run locally.
 
 The follow-up separates the authoring catalog from the checked provider batch:
 only Runtime may supply core/alloc owners, including when the incoming catalog is

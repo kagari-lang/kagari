@@ -114,17 +114,31 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     });
     actor.call(retain, (), &cancel).unwrap();
 
+    let offset = "Vec::from([1])";
+    let map_body = "item + offset[0]";
     let bias = "fn bias() -> i32 {\n    0\n}";
-    assert_eq!(SOURCE.matches("[1]").count(), 1);
+    assert_eq!(SOURCE.matches(offset).count(), 1);
+    assert_eq!(SOURCE.matches(map_body).count(), 2);
     assert_eq!(SOURCE.matches(bias).count(), 1);
     let updated_source = SOURCE
-        .replace("[1]", "[100]")
+        .replace(offset, "Vec::from([100])")
+        .replace(map_body, "item + offset[0] + 1000")
         .replace(bias, "fn bias() -> i32 {\n    100\n}");
     let replacement = verified_compact(NAME, &updated_source, &cancel);
     let update = shared
         .prepare_update(replacement.program().clone(), &cancel)
         .unwrap();
     shared.publish(update).unwrap();
+
+    // The saved zipper is the only owner of the old closures and captured Vec.
+    let ballast = actor.root_string(&"b".repeat(3 * 1024), &cancel).unwrap();
+    let pressure = "p".repeat(2 * 1024);
+    let Err(error) = actor.root_string(&pressure, &cancel) else {
+        panic!("both live Strings must not fit in the 4 KiB heap");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    drop(ballast);
+    drop(actor.root_string(&pressure, &cancel).unwrap());
 
     let pair = actor.call(pull, (), &cancel).unwrap();
     assert_eq!(
@@ -140,7 +154,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
         actor
             .decode_dto(&pair, Default::default(), &cancel)
             .unwrap(),
-        Some((210, 230))
+        Some((1210, 1230))
     );
 
     actor.call(release, (), &cancel).unwrap();

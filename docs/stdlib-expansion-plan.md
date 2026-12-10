@@ -1,13 +1,11 @@
 # Standard Library & Core `String` Expansion Plan (`SL01`–`SL04`)
 
-**Status:** Planned follow-up queue after
-[native-collections-plan.md](native-collections-plan.md) (`NC01`–`NC06`); not
-started. Do **not** let `SL01`–`SL04` design items expand `NC01`.
-**Prerequisite:** `NC01`–`NC06` must complete first so `Vec<T>`, `HashMap<K, V>`,
-`HashSet<T>`, and the public zero-privilege generic Native API (`NativeData`
-metadata + Runtime-owned `ScalarBuffer`/`EdgeBuffer` lanes, lane-bound
-`TypeToken` handles, atomic-`publish` lineage `storage_tag`s, and
-sweep-integrated exact buffer accounting) are in place.
+**Status:** Queued; not started. Activation follows
+[Native collections final acceptance](implementation-roadmap.md#native-collections-final-acceptance).
+**Implementation prerequisites:** The installed [Std collections](spec/collection-access.md#concrete-std-surface)
+and the [public open-generic Native boundary](architecture/runtime.md#open-generic-native-storage)
+are already in place. This queue neither expands collection acceptance nor
+requires deferred collection APIs.
 
 ---
 
@@ -23,9 +21,8 @@ All additions preserve Kagari's core architectural invariants:
    `.collect()` into `Vec` (or any custom `FromIterator`) without reversing the
    `core <- std` dependency direction.
 2. **Zero-privilege Stdlib:** Every Std container, math, JSON, path, and IO
-   provider uses the public `HostPackage` / `NativeCtx` / `EdgeBuffer` boundary
-   established in `NC01`, with **no** private `kagari-runtime` backdoors and
-   **no** direct raw GC slot access from JSON or library code.
+   provider uses the public registration and checked Native APIs, with **no**
+   private `kagari-runtime` backdoors or direct raw GC slot access.
 3. **Explicit host capability authorization (no implicit OS authority):**
    - Pure computation (`core`, `std::collections`, `std::math`, `std::random`
      with explicit seed, `std::json`, `std::path`) requires zero host system
@@ -62,7 +59,10 @@ All additions preserve Kagari's core architectural invariants:
 | **Safe slicing & inspection** | `get_slice(self, start: u64, end: u64) -> Option<String>`<br>`is_char_boundary(self, index: u64) -> bool`<br>`char_count(self) -> u64` | `get_slice` returns `None` instead of trapping on invalid bounds or mid-codepoint offsets; `char_count` counts Unicode scalar values distinct from byte `len()`. |
 | **Case & transforms** | `to_lowercase(self) -> String`, `to_uppercase(self) -> String`<br>`to_ascii_lowercase(self) -> String`, `to_ascii_uppercase(self) -> String`<br>`repeat(self, count: u64) -> String`<br>`replacen(self, from: String, to: String, count: u64) -> String` | Enforces `MAX_STRING_BYTES`, heap byte limit, and chunked cancellation polling; overflow on `len * count` traps cleanly. |
 | **Core lazy iterators (new contract; no duplicate legacy `split -> List<String>` wrapper)** | `chars(self) -> Chars` (`Iterator<Item = char>`)<br>`char_indices(self) -> CharIndices` (`Iterator<Item = (u64, char)>`)<br>`bytes(self) -> Bytes` (`Iterator<Item = u8>`)<br>`lines(self) -> Lines` (`Iterator<Item = String>`)<br>`split(self, sep: String) -> Split` (`Iterator<Item = String>`)<br>`split_whitespace(self) -> SplitWhitespace` (`Iterator<Item = String>`) | Explicitly specify `split` item sequences for leading/trailing/adjacent separators, empty string, and empty separator; migrate legacy `split` fixtures while preserving valid empty-field & Unicode-boundary assertions. All allocating cursors **advance position only after successfully publishing the current item** so cancellation or quota failure never swallows an item. |
-| **Construction & `StringBuilder`** | `String::from_char(ch: char) -> String`<br>`String::from_utf8(bytes: [u8]) -> Result<String, Utf8Error>`<br>`StringBuilder` (`new`, `with_capacity`, `push_str`, `push_char`, `len`, `is_empty`, `clear`, `to_string`) | `StringBuilder` requires a **compact accounted byte buffer** (not 1 `u64` per UTF-8 byte in `ScalarBuffer`); select/define the bounded byte storage path inside `SL01` (without expanding `NC01`) and test temporary peak bytes when materializing the final `String`. |
+| **Construction & `StringBuilder`** | `String::from_char(ch: char) -> String`<br>`String::from_utf8(bytes: [u8]) -> Result<String, Utf8Error>`<br>`StringBuilder` (`new`, `with_capacity`, `push_str`, `push_char`, `len`, `is_empty`, `clear`, `to_string`) | `StringBuilder` requires a **compact accounted byte buffer** (not 1 `u64` per UTF-8 byte in `ScalarBuffer`); select/define the bounded byte storage path inside `SL01` and test temporary peak bytes when materializing the final `String`. |
+
+Migrate the [legacy eager split fixture](../crates/kagari/tests/fixtures/language/string_methods/ordinary/split_is_eager_preserves_empty_fields_and_constructs_a_rooted_list.kgr)
+to the lazy API while preserving empty-field, Unicode and encounter-order assertions.
 
 **Bundled-image synchronization rule (`SL01`):**
 Because `installation/compact.rs` (`verify_foundation`) verifies exact equality
@@ -75,21 +75,29 @@ in `SL01`**, testing both core-only and Core+Std installation.
 
 ### 2.2 Containers (`library/std/std/collections.kgr`) — `SL02`
 
-**Authoritative `NC01`–`NC06` deliverable baseline:**
-[collection-access.md](spec/collection-access.md) and
-[native-collections-plan.md](native-collections-plan.md) are the single source
-of truth for what `Vec<T>`, `HashMap<K, V>`, and `HashSet<T>` ship in
-`NC02`–`NC05`. Any convenience methods deferred by `collection-access.md` (such
-as capacity extras, set-algebra operators, or `get_or_insert_with`) are added
-explicitly in `SL02` only after confirming the `NC05` baseline—not silently
-assumed delivered by `NC`.
+The [collection spec](spec/collection-access.md#concrete-std-surface) and
+[authored declarations](../library/std/std/collections.kgr) define the installed
+surface. Additional capacity methods, set algebra and `get_or_insert_with`
+need an explicit scope decision; they are not implied by the `SL02` deque.
+
+**Deferred Std collection work (not gates for `SL02`):**
+
+- Concrete container content `Eq`/`Hash`, distinct from key membership and
+  existing `PartialEq`. The [content fixture](../crates/kagari/tests/fixtures/language/collection_interfaces/ordinary/concrete_content_protocols_and_interface_helpers.kgr)
+  retains those expectations; Sema separately distinguishes `PartialEq`
+  recovery from known missing `Eq` and `Hash` implementations.
+- Legacy list algorithms: the [custom-list fixture](../crates/kagari/tests/fixtures/language/list_algorithms/ordinary/custom_container_reuses_native_defaults_with_linear_read_traversal.kgr)
+  needs generic `dedup`, `reverse` and `retain`; the
+  [concrete fixture](../crates/kagari/tests/fixtures/language/list_algorithms/ordinary/vec_algorithms_preserve_copies_aliases_and_order.kgr)
+  needs `Vec::reverse` and `Vec::distinct`. Keep those expectations separate
+  from the implemented static sorting extensions.
 
 **New container owned by `SL02`:**
 - **`VecDeque<T>` & `DequeIter<T>`:** `new`, `with_capacity`, `len`,
   `is_empty`, `push_front`, `push_back`, `pop_front`, `pop_back`, `front`,
   `back`, `get`, `clear`, `iter`, `FromIterator`, `Iterable`, `PartialEq`,
   `Eq`, `Debug`, `Default`.
-  - Built directly on `NC01` `NativeData` head/len metadata + Runtime-owned
+  - Built directly on `NativeData` head/len metadata + Runtime-owned
     `ScalarBuffer` / `EdgeBuffer` lanes.
   - **Mandatory contracts:** Reference `pop_front`/`pop_back` must clear the
     vacated `EdgeBuffer` slot so removed objects are not retained by GC;
@@ -241,7 +249,7 @@ or one checkpoint:
 
 | Phase | Scope | Primary Owners | Key Verification Gates |
 | :---: | :--- | :--- | :--- |
-| **SL01** | **Core `String` Expansion & `StringBuilder`** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, `crates/kagari-core-image`, `crates/kagari-stdlib` | Regenerate and verify **BOTH Core pair (`core.kbc`/`core.map`) AND Std pair (`standard.kbc`/`standard.map`)**; test core-only AND Core+Std installation; UTF-8 boundary, `char_indices`, `split` edge cases (empty/adjacent/leading/trailing/empty sep), cursor non-advancement on cancel/OOM, compact byte-buffered `StringBuilder` peak accounting, migrate legacy `split` fixtures from `NC05`, and `scripts/check_features.py --core-only --boundaries-only`. |
+| **SL01** | **Core `String` Expansion & `StringBuilder`** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, `crates/kagari-core-image`, `crates/kagari-stdlib` | Regenerate and verify **BOTH Core pair (`core.kbc`/`core.map`) AND Std pair (`standard.kbc`/`standard.map`)**; test core-only AND Core+Std installation; UTF-8 boundary, `char_indices`, `split` edge cases (empty/adjacent/leading/trailing/empty sep), cursor non-advancement on cancel/OOM, compact byte-buffered `StringBuilder` peak accounting, migrate the deferred eager `split` fixture, and `scripts/check_features.py --core-only --boundaries-only`. |
 | **SL02** | **`VecDeque<T>`, `std::math` & `std::random`** | `library/std/std/collections.kgr`, `library/std/std/math.kgr`, `library/std/std/random.kgr`, `crates/kagari-stdlib` | `VecDeque` wrap-around resize + popped ref-slot clearing (GC release proof) + Miri; `FloatMath` domain/special-value/accuracy tests; single-owner integer helpers; deterministic `Rng` golden sequence & unbiased range tests; library-level `shuffle`; regenerate `standard.kbc`/`standard.map`. |
 | **SL03** | **`std::json` (Bounded `JsonValue` + `ToJson`/`FromJson`)** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | Zero-privilege implementation (no raw GC slots or Runtime JSON hooks); `u64` precision (`Uint(u64)` or `NumberRange`, never silent `f64`), duplicate-key & output-order tests, shared-DAG (valid) vs. true-cycle (`JsonError::Cycle`), `NaN`/`Inf`, depth/byte limits, `Fault::Cancelled` precedence over `Result::Err`, and `ToJson`/`FromJson` round-trip tests. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |

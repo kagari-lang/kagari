@@ -11,14 +11,13 @@ a binding. Runtime obtains the core/alloc contracts from its
 [verified core image](standard-declarations.md#core-image-and-bindings); optional
 stdlib and application providers still require explicit installation.
 
-Vec/HashMap/HashSet and CollectionCursor providers, List algorithms needing
-detached edits, String split/traversal and builtin array/range iteration are
-withdrawn pending [NC reconstruction](../native-collections-plan.md). Their
-inventories below record retained semantic design, not callable implementations.
-The [collection contract](collection-access.md) defines the collection surface.
-Predecessor APIs outside these inventories, including enum combinators, extended
-iterator algorithms, collection snapshots and additional container classes,
-remain withdrawn; no compatibility aliases are installed.
+Core supplies builtin array and bounded integer range iteration. Optional Std
+installs `Vec`, `HashMap`, `HashSet` and their concrete cursors, as defined by
+[collection access](collection-access.md). There is no shared `CollectionCursor`
+class. String traversal/split, additional list algorithms, collection snapshots
+and additional container classes are not installed; see the
+[Std expansion plan](../stdlib-expansion-plan.md) for queued work. No predecessor
+compatibility aliases are installed.
 
 ## Namespaces and prelude
 
@@ -43,12 +42,12 @@ identities, including associated members, constructors, documentation and naviga
 | `core::default` | Default |
 | `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
 | `core::char` | CharTryFromError and character default/conversion implementations |
-| `core::array` | Fixed-length array `len`, `is_empty`, `Index<u64>` and conditional `PartialEq` |
+| `core::array` | Fixed-length array `len`, `is_empty`, `Index<u64>`, `Iterable` and conditional `PartialEq` |
 | `core::option`, `core::result` | Option and Result |
 | `core::future` | Cold single-drive Future |
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
 | `alloc::string` | String scalar declaration, `Default for String` and inherent methods |
-| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, HashMap, HashSet and their cursors |
 | `std::math` | `FloatMath` extension trait with implementations for `f32` and `f64` |
 | `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
@@ -454,8 +453,9 @@ call-target error.
 
 ### Explicit String traversal
 
-The following traversal contract is retained for collection restoration. These
-three methods and `split` are not part of the supplied `alloc::string` surface:
+The [Core String expansion](../stdlib-expansion-plan.md)
+owns this proposed traversal contract. These three methods and `split` are
+not currently part of `alloc::string`:
 
 | Method | Item | Meaning |
 | --- | --- | --- |
@@ -745,10 +745,11 @@ for builtin arrays and for `Range<T>` / `RangeInclusive<T>` over the signed and
 unsigned 8-, 16-, 32-, and 64-bit integers. Empty and reversed ranges yield no
 items. A closed range yields its upper endpoint once, including the type's
 maximum, without incrementing past it. Unbounded ranges are not iterable.
-String's [explicit traversal methods](#explicit-string-traversal) return cursors,
-rather than making String itself Iterable. The optional Std `Vec<T>` and its
-cursor also implement `Iterable`. The cursor's `iter()` retains its position;
-starting another traversal of the vector creates an independent cursor.
+String does not implement `Iterable`; its
+[explicit traversal methods](#explicit-string-traversal) are queued. Optional Std
+collections and their concrete cursors implement `Iterable`. A cursor's `iter()`
+retains its position; starting another traversal of the collection creates an
+independent cursor.
 
 Iter construction retains the source and reads each slot on demand, without
 copying all items. Contained objects retain their identity. Copying a cursor shares

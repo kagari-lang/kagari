@@ -5,6 +5,7 @@ use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source_database::SourceSnapshot};
 
@@ -14,15 +15,23 @@ pub(super) fn compile_compact(
     standard: bool,
     cancel: &CancellationToken,
 ) -> VerifiedCompactProgram {
-    let snapshot = SemanticDb::default().snapshot(source, cancel).unwrap();
-    let checked = snapshot.check_program(root, cancel).unwrap();
     let evidence = if standard {
         portable::evidence(cancel).unwrap()
     } else {
         &[]
     };
+    compile_compact_with_providers(source, root, evidence.iter(), cancel)
+}
+
+pub(super) fn compile_compact_with_providers<'a>(
+    source: SourceSnapshot,
+    root: FileId,
+    evidence: impl Iterator<Item = &'a ExecutableModule>,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let snapshot = SemanticDb::default().snapshot(source, cancel).unwrap();
+    let checked = snapshot.check_program(root, cancel).unwrap();
     let selected: Vec<_> = evidence
-        .iter()
         .filter(|record| checked.dependencies(&record.identity).is_some())
         .map(|record| (&record.identity, record))
         .collect();

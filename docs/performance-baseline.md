@@ -9,10 +9,11 @@ their recorded revisions, not a current workspace package.
 
 The subsequent TC00 test-ownership correction moved provider-dependent targets
 to kagari-stdlib. The historical `library_measurements` sorting workload and its
-v1 primitive/callback routes belong to their recorded revision. The
-[NC05 collection baseline](native-collections-plan.md#frozen-original-collection-baseline-windows-2026-12-10)
-records the restored `arrays` and `maps` against Lua on the current Compact
-provider, with unchanged sources, sizes and checksums. Runtime's
+v1 primitive/callback routes belong to `328797b10^`; the current Vec
+microbenchmark does not substitute for those samples. The
+[NC05 collection baseline](#frozen-original-collection-baseline-windows-2026-12-10)
+records the restored `arrays` and `maps` against Lua on Compact, with unchanged
+sources, sizes and checksums. Runtime's
 provider-independent workload is now `cargo test -p kagari-runtime
 --release --test core_calls core_only_script_and_native_calls -- --ignored
 --nocapture --test-threads=1`. The recorded measurements below remain specific
@@ -43,6 +44,97 @@ holds the preceding bytecode steps and arithmetic machine-code attribution.
 [BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the bytecode
 improvement before it. Earlier i7 measurements below remain revision-specific
 evidence.
+
+## Frozen original collection baseline, Windows 2026-12-10
+
+NC05 was measured on `5e6589fb3` with the restored harness and driver changes
+subsequently committed in `5a492b0c7`. This is a matched Compact-vs-Lua baseline,
+not a before/after comparison or a measurement of NC06. No Runtime/Std
+performance patch or primitive key fast path was included.
+
+Windows 11 build 26300, Intel Core i9-12900K (24 logical CPUs, 64 GiB),
+Rust/Cargo 1.100.0 MSVC, LLVM 23.1.5. Workspace Release (`opt-level=3`), default
+Cargo parallelism, warm build cache, Kagari source/native/Std features with JIT
+off, vendored PUC Lua 5.4.9 (`lua-src` 551.0.2). Seven sequential fresh
+processes, three warmups and eleven samples per engine per process, alternating
+route/workload order. No build or profiling overlapped timing. Build wall time
+(20.002 s) and preparation are outside the execution results. The separate
+`--check` run and all timing samples passed the independent Rust checksums.
+[Original workload](../benchmarks/lua-comparison/README.md) files, sizes and
+Rust references are unchanged. Times are medians of per-process medians in µs
+per invocation; ratios are medians and ranges of within-process pairs.
+
+| Original workload | Kagari µs | Lua µs | Kagari/Lua [range] |
+| --- | ---: | ---: | ---: |
+| `maps` (1,000; checksum 47,995) | 2,754.400 | 75.500 | 36.53× [34.16, 38.02] |
+| `arrays` (2,000; checksum 286,670) | 1,134.500 | 75.600 | 15.24× [14.14, 15.53] |
+| `fibonacci` | 743.300 | 297.900 | 2.50× [2.46, 2.52] |
+| `entry` | 0.086 | 0.037 | 2.30× [2.23, 2.40] |
+| `calls` | 325.200 | 214.100 | 1.52× [1.43, 1.53] |
+| `branches` | 928.400 | 667.500 | 1.39× [1.38, 1.41] |
+| `arithmetic` | 379.600 | 366.400 | 1.04× [1.02, 1.04] |
+
+Reproduce the protocol at `5a492b0c7`:
+
+```text
+uv run --locked scripts/benchmark_lua.py --check --interpreter-only
+uv run --locked scripts/benchmark_lua.py --interpreter-only --runs 7 --freeze-baseline target/nc05-unaccelerated/kagari-lua-benchmark.exe
+```
+
+The recorded frozen executable SHA-256 was
+`d02ff1d5b0182ca0246e7bbc5fcf0e6783f695b5e254522c3f1de6adc9be173f` and
+workload SHA-256 was
+`5157bff8e9f6278a38f6879dae0df9a828bc6b504cf2ecfe00cbc8006d3a5907`.
+The runner validates later paired comparisons against the frozen executable and
+report from the corresponding run; a rebuild need not reproduce the binary hash.
+
+`maps` performs 2,000 inserts/overwrites and 2,000 successful reads. The
+[probe](../crates/kagari-stdlib/src/collections/hash/table.rs#L101-L152)
+invokes checked Hash once per operation and equality at least 3,000 times across
+overwrites and reads. Reads [materialize `Some`](../crates/kagari-stdlib/src/collections/hash.rs#L212-L225)
+2,000 times. At 2,048 buckets and capacity for 1,536 rows the six lanes use
+45,056 B of backing (about 45 B per live entry): 4 B per bucket head plus 24 B
+per capacity row for two links, stored hash, `i32` key and `i32` value. This
+excludes headers, staged peak and boxed results. On a separate, untimed
+`--features diagnostics` build, one cold and one warmed call made 87/68 Rust
+allocator requests for 134,216/99,712 requested B for `maps`, and 34/25 for
+21,204/16,644 B for `arrays`. These are not GC object counts or RSS. The work
+counts identify costs, not their individual time shares. `arrays` grows a Vec;
+it does not measure builtin fixed arrays.
+
+### Earlier collection controls on the same Windows host
+
+The NC03 [hash microbenchmark](../crates/kagari/examples/hash_microbenchmark/main.rs)
+at `4a1b4c092` builds a fresh table and reads every key in reverse on reused
+actors (Release, `--no-default-features --features stdlib`, warm build cache,
+default Cargo parallelism, three warmups and 21 calls per case; no compilation,
+linking or actor creation in timing). For `u32 → u16`, 1,536 entries at 75%
+bucket load used 41,984 B of lane backing and took a median 2.702 ms; 8,192
+entries at 50% used 335,872 B and took 14.210 ms. Backing excludes referents,
+headers and resize staging. Custom keys counted 3,072 Hash / 6,144 equality calls
+and 16,384 / 32,768 respectively. A separate dev probe at 64 and 8,192 entries
+observed three scoped root slots for scalar/reference cases and six for custom
+keys, including transfer slots; that is neither a VM stack peak nor timing.
+
+NC04 compared `4a1b4c092` against the implementation in `5e6589fb3` with seven
+alternating fresh-process pairs under the same release settings. Median paired
+changes for Vec push/traverse were −7.49% (scalar) and −6.76% (reference); for
+primitive-key Map insert/get they were −4.71% (`u16` value) and −5.18%
+(reference value). Sorted Vec and custom-key Map ranges crossed zero. All
+checksums passed, and the custom Map callback counts were unchanged. These are
+end-to-end controls, not isolated effects of direct Native method dispatch.
+Build both revisions with `cargo build --locked --release -p kagari
+--no-default-features --features stdlib --example vec_microbenchmark --example
+hash_microbenchmark`, then alternate the binaries with `1024 21` for Vec and
+`1536 21` for Map (`8192 21` for the larger NC03-only workload).
+
+A separate rendering probe used a Vec of aliases to one empty struct whose
+`Debug` incremented a counter and returned the fixed 24-byte literal
+`abcdefghijklmnopqrstuvwx`. The timed checked call reset the counter and
+rendered `"{items:?}"`; Rust checked full output and callback count outside
+timing. At 1,024 and 2,048 elements, medians moved from 0.9724 to 0.2302 ms and
+3.2679 to 0.4612 ms respectively. This excludes collection construction but
+includes callback dispatch, GC and result allocation, not just scratch copying.
 
 ## IP13 G1–G13 interpreter experiments, macOS 2026-12-10
 

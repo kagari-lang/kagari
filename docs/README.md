@@ -155,8 +155,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
   remains pending CI. Associated constants, native-call const evaluation, a public
   RNG and full ray tracing are outside this delivery.
-- [Library-owned native collections](native-collections-plan.md): NC01-NC06 are
-  not started; reuse the implemented Iterable APIs while migrating storage.
+- [Library-owned native collections](implementation-roadmap.md#native-collections-final-acceptance):
+  Core iteration and Std providers are implemented; see the roadmap for local
+  acceptance status and the [Std expansion plan](stdlib-expansion-plan.md) for new APIs.
 - [Interface type tests and downcast](interface-downcast-plan.md): DC01-DC04 are
   not started; recover concrete values through checked identity and lifetime
   contracts without introducing Any.

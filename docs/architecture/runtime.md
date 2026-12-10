@@ -90,17 +90,25 @@ value token names an exact type only within the linked image; a lane accessor
 names one lane of one owner. A value may move between two lanes of the same
 exact type, but their accessors are not interchangeable.
 
-The heap owns the packed scalar or traced reference lanes alongside fixed,
-edge-free `NativeData` metadata. Growth checks the combined peak before
-allocation, stages all requested lanes without collecting, and replaces their
-backing blocks only after preparation succeeds. Capacity changes do not advance
+The heap owns exact-width packed scalar or pointer-width traced reference
+lanes alongside fixed, recursively edge-free `NativeData` metadata. Only the
+initialized reference prefix is traced; scalar lanes add no per-item trace
+work. Safe providers cannot extract GC edges, borrow arbitrary traced Rust
+payloads mutably or hide unaccounted backing storage in metadata. Same-lineage
+leased string literals can be stored without copying and outlive a retired
+body lease. Growth checks the combined peak before allocation, stages all
+requested lanes without collecting, and replaces their backing blocks only
+after preparation succeeds. Capacity changes do not advance
 logical revisions. Row append validates all fields and advances the revision
 with the commit. A provider can rebuild selected `u32` index lanes and append a
 checked row as one operation. Its staging loan exposes only the owner's checked
 scalar lanes; it can poll cancellation but cannot collect or invoke the VM.
 Runtime owns admission and the final commit, not the provider's indexing
-algorithm. Actor-local guards restrict reentrant access to the receiver; Host
-containment checks still apply to reference writes.
+algorithm. Staged failure leaves the prior backing and revision intact;
+backing capacity is charged while live and reclaimed on shrink or sweep.
+Actor-local guards reject aliased receiver access during exclusive edits and
+reject writes during shared probes. Checked reference ingress enforces exact
+types, Host containment (including nested handles) and scoped-loan rules.
 
 `GenericCtx` scopes register temporary edges in the heap's traced root stack.
 The scope releases its suffix, including on unwind. Selected callbacks can
@@ -116,8 +124,39 @@ charged while the final flat String is allocated; the provider cannot retain
 a heap text loan while entering the VM. Checked generic array reads root each
 reference before returning it to the caller's scope. Native `Option<(A, B)>`
 results use the linked tuple field types and bank positions; Runtime roots the
-tuple until the outer Option is ready. See the [external provider
-witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs).
+tuple until the outer Option is ready. The [generic provider witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs)
+uses the same lane and callback checks from source and stripped `.kbc`.
+
+### Library-owned collections
+
+[Std](../../crates/kagari-stdlib/src/collections.rs) uses the public Native
+boundary available to external providers. It owns the collection declarations,
+concrete storage algorithms and cursor policy. Runtime supplies no
+collection-specific opcode, heap kind or legacy shape adapter. Ordinary
+checked Native methods link directly for both inherent and interface calls;
+Script still owns actual adapters (such as `Ordering` to the Vec sort
+predicate) and interface content helpers. Core's fixed arrays and bounded
+integer ranges use authored iterators and do not depend on Std.
+
+Vec stores elements in one typed lane. Stable merge sort uses `O(n log n)`
+comparisons and moves, planning each merge in accounted index scratch before
+swapping elements. Linear compaction tracks original encounter positions in
+index scratch and commits each completed removal.
+Elements stay in the traced owner throughout, and callback arguments get
+scoped roots. Hash tables keep dense typed rows and scalar bucket heads, links
+and stored hashes. A probe roots the candidate before invoking the selected
+comparison and never holds a payload loan across the call. Rebuild uses stored
+hashes and stages index changes and the incoming row together. Long operations
+poll cancellation without collecting while they hold staged backing loans.
+Cursors retain the collection, index and logical revision, not a pointer into
+a backing allocation. See [collection semantics](../spec/collection-access.md)
+for the observable mutation and reload rules.
+
+The [external ordered provider](../../crates/kagari-runtime/tests/compact_facade/generic_publication.rs)
+exercises the public staging boundary with a scalar B-tree topology lane and a
+separate traced value lane, including node splits and rejection after staging.
+It is a source-free integration witness, not an installed Std B-tree or a
+performance model for one.
 
 ### Error reasons and diagnostic context
 

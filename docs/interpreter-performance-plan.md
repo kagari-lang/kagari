@@ -50,7 +50,7 @@ transport, and bounded collection check/commit ownership. It does not activate:
 - A new GC, universal eight-byte Value, enum unboxing or special Option semantics.
 - Per-session storage segmentation or abandoned-owner notification queues.
 - Further [object storage work](implementation-roadmap.md#object-storage-overhead),
-  [native collection migration](native-collections-plan.md) or
+  [collection-library follow-ups](implementation-roadmap.md#collection-follow-ups) or
   [host API follow-ups](implementation-roadmap.md#host-api-and-update-execution).
 - Unrelated compiler/language changes, including the roadmap's shared-generic Add
   lowering follow-up. The generic identity benchmark does not prove that feature.
