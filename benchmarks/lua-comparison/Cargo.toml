@@ -17,7 +17,7 @@ kagari-exec.workspace = true
 kagari-types.workspace = true
 kagari = { workspace = true, features = ["source", "jit", "stdlib"] }
 kagari-runtime.workspace = true
-mlua = { version = "=0.12.2", default-features = false, features = ["lua54", "vendored"] }
+mlua = { version = "=0.12.3", default-features = false, features = ["lua54", "vendored"] }
 
 [target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dependencies]
 kagari = { workspace = true, features = ["aot-build"] }
