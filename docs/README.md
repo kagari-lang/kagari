@@ -204,7 +204,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   [roadmap](implementation-roadmap.md#host-api-and-update-execution) records the
   narrowed update scope and pending validation, not a queued migration framework.
 - [Interactive debugger](debugger-design.md): synchronous waiting on the executing
-  host thread, followed by SDK control and IDE/DAP integration; not implemented.
+  host thread, Launch + TCP Attach DAP service, two-tier expression evaluation,
+  async tasks as threads and per-function JIT coexistence; not implemented.
+- [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
+  embeddable host console sharing `SnippetCompiler` with debugger Tier 2
+  evaluation; not implemented.
 
 ## Documentation lifecycle
 

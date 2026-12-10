@@ -497,11 +497,13 @@ default CLI environment; hosts orchestrate custom-service fixtures through share
 testing capabilities. Design is authorized; implementation is unstarted and
 separate from TT01-TT05. Test-mode check/lint options belong to that later work.
 
-`kg repl` remains a separate unimplemented mode. Explicit public-function selection
-and argument forwarding, standalone dependency/host declaration policy and
-file-versus-project discovery for the remaining execution modes
-need concrete mode contracts before implementation. Current private `main` handling
-remains the separate verified entry capability.
+`kg repl` remains a separate unimplemented mode, now specified in the
+[interactive REPL design](repl-design.md) (`R01`–`R02`, sharing
+`SnippetCompiler` with [debugger Tier 2 evaluation](debugger-design.md)).
+Explicit public-function selection and argument forwarding, standalone
+dependency/host declaration policy and file-versus-project discovery for the
+remaining execution modes need concrete mode contracts before implementation.
+Current private `main` handling remains the separate verified entry capability.
 
 A proposed REPL keeps analysis/runtime state and explicit GC-owned bindings/results:
 `val x = 10;` followed by `x + 2` displays `12`. Invalid syntax/types must not commit
