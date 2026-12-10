@@ -38,6 +38,7 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "future"),
             module!("std", "hash"),
             module!("std", "iter"),
+            module!("std", "json"),
             module!("std", "math"),
             module!("std", "math", "f32"),
             module!("std", "math", "f64"),
@@ -126,7 +127,7 @@ mod tests {
                 .iter()
                 .all(|(package, _)| package.id == STD_PACKAGE_ID)
         );
-        for path in ["math", "collections", "prelude", "io"] {
+        for path in ["math", "collections", "json", "prelude", "io"] {
             assert!(modules.iter().any(|(_, module)| module.path == [path]));
         }
     }

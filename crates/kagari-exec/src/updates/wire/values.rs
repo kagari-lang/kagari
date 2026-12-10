@@ -18,7 +18,7 @@ use crate::{
     source::{manifest::SourceManifest, wire::SourceManifestRecord},
     updates::{
         UnknownReason,
-        limits::{Budget, MAX_RECORDS, UpdateError},
+        limits::{Budget, MAX_NESTED, MAX_RECORDS, UpdateError},
     },
 };
 use crate::{declarations::wire::native::SignatureRecord, type_wire::WireType};
@@ -103,7 +103,38 @@ macro_rules! plain {
     )* };
 }
 
-plain!(u8, u32, u64, i64, String, FunctionRef, UnknownReason);
+plain!(u32, u64, i64, String, FunctionRef, UnknownReason);
+
+impl WireValue for Vec<u8> {
+    type Record = Self;
+
+    fn encode_value(
+        &self,
+        _: &DefinitionEncoding,
+        budget: &mut Budget<'_>,
+    ) -> Result<Self::Record, UpdateError> {
+        charge_opaque_bytes(self.len(), budget)?;
+        Ok(self.clone())
+    }
+
+    fn decode_value(
+        value: Self::Record,
+        _: &DefinitionDecoding,
+        budget: &mut Budget<'_>,
+    ) -> Result<Self, UpdateError> {
+        charge_opaque_bytes(value.len(), budget)?;
+        Ok(value)
+    }
+}
+
+fn charge_opaque_bytes(len: usize, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
+    if len > MAX_NESTED {
+        return Err(UpdateError::LimitExceeded);
+    }
+    // The enclosing operand is one record. Its opaque payload has no edges,
+    // and the fixed-width length prefix and payload both count against bytes.
+    budget.bytes(8 + len)
+}
 
 impl WireValue for DefinitionId {
     type Record = PortableDefinitionRef;
@@ -326,7 +357,7 @@ leaf!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::updates::limits::Limits;
+    use crate::updates::{CanonicalOperand, limits::Limits};
     use kagari_base::{
         cancellation::CancellationToken,
         identity::{DefinitionKind, ModuleIdentity, wire::PortableDefinitionTable},
@@ -366,6 +397,44 @@ mod tests {
         assert!(matches!(
             M::decode_value(record, &decoding, &mut exact),
             Err(UpdateError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn opaque_operand_charges_one_record_and_all_wire_bytes() {
+        let cancel = CancellationToken::default();
+        let encoding = PortableDefinitionTable::encode([]).unwrap();
+        let decoding = encoding.table.decode().unwrap();
+        let operand = CanonicalOperand::Bytes(vec![0x5a; MAX_NESTED]);
+        check_leaf_records(&operand, 1, &encoding);
+
+        let limits = Limits {
+            records: 1,
+            bytes: 4 + 8 + MAX_NESTED,
+            ..Limits::default()
+        };
+        let mut exact = Budget::new(limits, &cancel).unwrap();
+        let encoded = operand.encode_value(&encoding, &mut exact).unwrap();
+        assert_eq!(exact.bytes(1), Err(UpdateError::LimitExceeded));
+
+        let mut short = Budget::new(
+            Limits {
+                bytes: limits.bytes - 1,
+                ..limits
+            },
+            &cancel,
+        )
+        .unwrap();
+        assert!(matches!(
+            CanonicalOperand::decode_value(encoded, &decoding, &mut short),
+            Err(UpdateError::LimitExceeded)
+        ));
+
+        let oversized = CanonicalOperand::Bytes(vec![0; MAX_NESTED + 1]);
+        let mut budget = Budget::new(Limits::default(), &cancel).unwrap();
+        assert!(matches!(
+            oversized.encode_value(&encoding, &mut budget),
+            Err(UpdateError::LimitExceeded)
         ));
     }
 

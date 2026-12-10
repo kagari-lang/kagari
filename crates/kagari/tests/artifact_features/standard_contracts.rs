@@ -183,6 +183,20 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
 }
 
 #[test]
+fn source_free_json_round_trips_an_explicit_conversion() {
+    let cancel = CancellationToken::default();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(fixture(&cancel), &cancel).unwrap();
+    let run = program.bind::<(), bool>("required_json").unwrap();
+    assert!(
+        program
+            .runtime(Limits::default())
+            .call(run, (), &cancel)
+            .unwrap()
+    );
+}
+
+#[test]
 fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
     let cancel = CancellationToken::default();
     let engine = portable::installation(None, &cancel).unwrap().into_engine();

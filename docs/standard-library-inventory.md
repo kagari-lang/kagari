@@ -1183,15 +1183,14 @@ cryptographic RNG is not installed by this module.
 
 ## 13. Formats and optional packages
 
-**Draft — candidate** — illustrative module signatures only. JsonValue, JsonError
-and DecodeError are proposed data/error models, not aliases for runtime Value or
-host-side Serde. All listed modules are absent from the installed script library.
+**Implemented** — [`std::json`](spec/json.md): bounded `JsonValue` and
+`JsonError`, `parse`, `parse_with_limits`, `stringify`, `stringify_pretty`, and
+explicit `ToJson` / `FromJson` conversions. JSON values are ordinary script data,
+not Runtime reflection values or host-side Serde DTOs.
+
+**Draft — candidate** — these codec modules and `DecodeError` are not installed:
 
 ```text
-json {
-    parse(text: String) -> Result<JsonValue, JsonError>
-    stringify(value: JsonValue) -> Result<String, JsonError>
-}
 hex {
     encode<I: Iterable<Item = u8>>(bytes: I) -> String
     decode(text: String) -> Result<Vec<u8>, DecodeError>
@@ -1202,10 +1201,8 @@ base64 {
 }
 ```
 
-JSON needs a number model, duplicate-key/order policy, depth limits and cycle
-rejection before its types can be approved. Typed conversion requires an explicit
-serialization protocol, not unrestricted reflection over Rust host state. Codec
-alphabet/padding, strict versus lenient decoding and error offsets also need rules.
+Codec alphabet/padding, strict versus lenient decoding and error offsets need
+rules before these codecs are installed.
 
 Remaining families are intentionally a scope list rather than fabricated APIs:
 

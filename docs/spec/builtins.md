@@ -50,6 +50,7 @@ identities, including associated members, constructors, documentation and naviga
 | `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet and their cursors |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
+| [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
 | `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
 Corresponding `std::ops`, `std::cmp`, `std::hash`, `std::fmt`, `std::convert`,

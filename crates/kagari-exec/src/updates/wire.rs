@@ -204,7 +204,7 @@ variants!(BodyClassification => BodyClassificationWire {
 variants!(CanonicalOperand => CanonicalOperandWire {
     Local: u32, Block: u32, Unsigned: u64, Signed: i64,
         #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
-        Bytes: Vec<u8> => MAX_NESTED,
+        Bytes: Vec<u8>,
     Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32, Table: InterfaceTableApplication,
 });
 record!(NativeWitness => NativeWitnessRecord { importer: ModuleIdentity, import: NativeImport });

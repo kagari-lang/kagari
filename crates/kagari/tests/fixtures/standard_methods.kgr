@@ -12,6 +12,8 @@ use std::collections::{
     VecDeque
 };
 
+use std::json::{FromJson, JsonError, JsonErrorKind, JsonValue, ToJson, parse, stringify};
+
 use std::math::gcd;
 
 use std::num::TryFromIntError;
@@ -149,6 +151,55 @@ pub fn invalid_vec_swap() -> bool {
     val values = Vec::from([1]);
     values.swap(1u64, 1u64);
     true
+}
+
+struct Counter {
+    val count: u64
+}
+
+impl ToJson for Counter {
+    fn to_json(self) -> JsonValue {
+        val fields: HashMap<String, JsonValue> = HashMap::new();
+        fields.insert("count", JsonValue::Uint(self.count));
+        JsonValue::Object(fields)
+    }
+}
+
+impl FromJson for Counter {
+    fn from_json(value: JsonValue) -> Result<Self, JsonError> {
+        val Some(_) = value.as_object() else {
+            return Err(JsonError::new(JsonErrorKind::TypeMismatch));
+        };
+        val Some(count) = value.get("count") else {
+            return Err(JsonError::new(JsonErrorKind::MissingField));
+        };
+        val Some(count) = count.as_u64() else {
+            return Err(JsonError::new(JsonErrorKind::TypeMismatch));
+        };
+        Ok(Counter { count })
+    }
+}
+
+fn counter_round_trip<T: ToJson + FromJson>(value: T) -> Result<T, JsonError> {
+    T::from_json(parse(stringify(value.to_json())?)?)
+}
+
+pub fn required_json() -> bool {
+    val counter = Counter { count: 18446744073709551615u64 };
+    val Ok(copy) = counter_round_trip(counter) else {
+        return false;
+    };
+    val Err(missing) = Counter::from_json(JsonValue::Object(HashMap::new())) else {
+        return false;
+    };
+    val Err(wrong) = Counter::from_json(JsonValue::Null) else {
+        return false;
+    };
+    match (missing.kind, wrong.kind, missing.location, wrong.location) {
+        (JsonErrorKind::MissingField, JsonErrorKind::TypeMismatch, None, None) => copy.count ==
+            counter.count,
+        _ => false,
+    }
 }
 
 pub fn required_methods() -> i32 {

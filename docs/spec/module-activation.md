@@ -254,9 +254,11 @@ way that hides its required current-version selection from retained callers.
 
 Shared hard admission limits are 64 MiB of canonical records, 1,000,000 records/edges
 and fixed-point work visits, 65,536 body applications and 4,096 entries per nested
-list, with existing type depth/transform limits. Requests may tighten these bounds.
-Traversal observes cancellation and rejects overflow/exhaustion; it never truncates
-history or evidence to admit a publication. Retirement releases the summary; there
+list, with existing type depth/transform limits. An opaque byte operand has one
+record and no edges; its full encoded length counts against the byte budget and
+its payload remains subject to the nested length cap. Requests may tighten the
+admission bounds. Traversal observes cancellation and rejects overflow or
+exhaustion; it never truncates history or evidence to admit a publication. Retirement releases the summary; there
 is no claim of precise liveness pruning or an unlimited number of updates. The
 contract owner is [updates](../../crates/kagari-exec/src/updates.rs), shared by
 compiler, verifier and runtime rather than independently reimplemented solvers.

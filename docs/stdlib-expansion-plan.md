@@ -1,6 +1,6 @@
 # Standard Library & Core `String` Expansion Plan (`SL01`–`SL04`)
 
-**Status:** `SL01` and `SL02` implemented and locally verified. `SL03`–`SL04c`
+**Status:** `SL01`–`SL03` implemented and locally verified. `SL04a`–`SL04c`
 are queued; full workspace and platform CI are pending. The preceding
 [Native collections acceptance](implementation-roadmap.md#native-collections-final-acceptance)
 is independent.
@@ -133,66 +133,21 @@ Draws commit independently of swaps and no ambient entropy is installed.
 
 ---
 
-### 2.4 JSON (`library/std/std/json.kgr`) — `SL03` (Bounded DOM + Explicit Traits First)
+### 2.4 JSON — `SL03`
 
-**Design constraint (zero-privilege Stdlib):**
-Direct streaming typed JSON reading `CodeLease::aggregates` and raw GC slots is
-**explicitly excluded from v1**. Existing `SerdeDto` requires host-preinstalled
-exact schemas, and "all fields `pub`" does not establish complete construction
-authority for nested types, readonly fields, or publication timing. If a
-zero-DOM typed JSON path is ever justified by real workloads later, it must be
-designed separately around checked compiler/runtime contracts without exposing
-raw GC slots or JSON special cases in Runtime.
+**Implemented:** [bounded JSON and explicit conversion traits](spec/json.md).
+The [authored module](../library/std/std/json.kgr) uses ordinary `Vec`, `HashMap`,
+String cursors and `StringBuilder`. It retains exact `i64`/`u64` integers, rejects
+nonfinite values, distinguishes active-ancestor cycles from shared children,
+and bounds numeric conversions before the existing scalar Native calls. The
+serializer checks emitted bytes, including escaped text and repeated children.
 
-**First-version `SL03` scope (100% zero-privilege):**
-
-1. **Dynamic DOM (`JsonValue`):**
-   ```text
-   pub enum JsonValue {
-       Null,
-       Bool(bool),
-       Int(i64),
-       Uint(u64), // Or explicitly document Int(i64)-only + JsonError::NumberRange for > i64::MAX; NEVER silently degrade u64 to f64
-       Float(f64),
-       String(String),
-       Array(Vec<JsonValue>),
-       Object(HashMap<String, JsonValue>),
-   }
-   ```
-2. **Bounded Parse & Stringify API:**
-   - `parse(text: String) -> Result<JsonValue, JsonError>`
-   - `parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<JsonValue, JsonError>`
-   - `stringify(value: JsonValue) -> Result<String, JsonError>`
-   - `stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError>`
-   - Helpers: `is_null`, `as_bool`, `as_i64`, `as_u64`, `as_f64`, `as_str`,
-     `as_array`, `as_object`, `get(key)`, `get_index(i)`.
-3. **Explicit `SL03` Semantic Contracts (Specified Upfront):**
-   - **Duplicate keys:** Explicitly specify policy (e.g., last-wins vs. reject;
-     recommend deterministic last-wins in `parse`, optional strict mode if
-     needed).
-   - **Output key ordering:** Specify whether object key output order is
-     unspecified or deterministically sorted (do not rely on hash seed order in
-     tests).
-   - **Shared DAG vs. true cycle:** A shared `Vec`/`HashMap` referenced twice
-     as sibling branches in a JSON tree is a valid **DAG** (serialized twice,
-     subject to output byte limit), **not** a cycle; only an active-ancestor
-     back-edge during traversal returns `Err(JsonError::Cycle)`.
-   - **Resource limits & errors:** `JsonError` carries byte offset/line/column
-     and kind (`Syntax`, `NumberRange`, `NonFiniteNumber`, `DepthLimit`,
-     `SizeLimit`, `Cycle`). Engine cancellation propagates as Runtime
-     `Fault::Cancelled` (never promised as a catchable `JsonError::Cancelled`).
-4. **Explicit Conversion Traits (`ToJson` / `FromJson`):**
-   ```text
-   pub trait ToJson {
-       fn to_json(self) -> JsonValue;
-   }
-
-   pub trait FromJson {
-       fn from_json(value: JsonValue) -> Result<Self, JsonError>;
-   }
-   ```
-   Cleanly supports custom struct/enum JSON mapping in pure Kagari today and
-   remains compatible with future language-level `#[derive(...)]`.
+No Runtime JSON hooks, unsafe storage, Host capability or new native binding is
+needed. Direct typed streaming via raw GC slots and compiler-derived mappings
+are outside this phase. `SerdeDto` requires host-installed exact schemas; public
+fields alone do not grant construction authority for nested types, readonly
+fields or publication. Any future typed fast path needs a separate checked
+contract and workload evidence.
 
 ---
 
@@ -256,7 +211,7 @@ or one checkpoint:
 | :---: | :--- | :--- | :--- |
 | **SL01** | **Core `String` expansion and `StringBuilder` — locally complete** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, Core and Std image owners | Verified Core and Std pairs, independent source-free String execution, cursor failure and retry, and builder quota peaks. |
 | **SL02** | **Ring-lane `VecDeque<T>`, `Vec::swap`, integer powers, `std::math` and `std::random` — locally complete** | Runtime owns ring storage; Core owns integer powers; Std owns collections, math and random policies | See the focused acceptance evidence below. |
-| **SL03** | **`std::json` (Bounded `JsonValue` + `ToJson`/`FromJson`)** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | Zero-privilege implementation (no raw GC slots or Runtime JSON hooks); `u64` precision (`Uint(u64)` or `NumberRange`, never silent `f64`), duplicate-key & output-order tests, shared-DAG (valid) vs. true-cycle (`JsonError::Cycle`), `NaN`/`Inf`, depth/byte limits, `Fault::Cancelled` precedence over `Result::Err`, and `ToJson`/`FromJson` round-trip tests. |
+| **SL03** | **`std::json`: bounded DOM and explicit conversion traits — locally complete** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | See the focused acceptance evidence below. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |
 | **SL04b** | **Per-Capability `std::io` Streams** | `library/std/std/io.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` (`installation/compact.rs`, public `bind_host_text`) | Independent `stdout`/`stderr`/`stdin` installation units; enabling `stdout` does not grant `stdin`; missing-capability source vs. source-free parity. |
 | **SL04c** | **Host-Mounted Confined `std::fs` (Read-Only Wave 1 → Write Wave 2)** | `library/std/std/fs.kgr`, `crates/kagari-stdlib`, `crates/kagari-cli` | Handle-anchored confinement tests (`..`, absolute paths, symlinks), byte caps, partial-write & between-chunk cancellation behavior, default-deny verification across default `Engine`, CLI, and Wasm; regenerate `standard.kbc`/`standard.map`. |
@@ -283,6 +238,32 @@ or one checkpoint:
 - Artifact-only Wasm compilation, CLI source/artifact execution, Kagari fixture
   formatting and the four local quality gates passed. Browser execution, the
   full workspace matrix and performance measurements were not run.
+
+### SL03 local acceptance
+
+- Six selected Std execution tests passed, including strict syntax and locations,
+  integer/float round trips, Unicode escapes and decoded duplicates, deterministic
+  formatting, DAG/cycle discrimination, exact output limit and cancellation inside
+  a running parse. The standalone `check_features.py --standard-only` consumer
+  passed, including a handwritten `ToJson` / `FromJson` round trip at `u64::MAX`
+  exported by the default Release pipeline, with absent and mistyped value checks.
+- The combined Std client initially exhausted the 1,000,000-record budget during
+  optimized MIR evidence refresh. A bounded opaque `Bytes` operand went through
+  the generic vector codec, charging one record per byte on top of the byte
+  budget. The Exec wire codec now charges one operand record and its full wire
+  length, without changing the wire format or removing the per-payload length
+  cap. The same combined client passes after this change. Thirty Exec update,
+  six compiler update-record and nineteen bytecode evidence tests passed.
+- `generate_standard_image -- --check` matched both bundled pairs; only the Std
+  pair changed. Compared with `46e61f1dc`, `standard.kbc` grew from 975,831 to
+  1,973,489 bytes. `kg inspect --list-functions` reported 85 to 188 bodies and
+  1,993 to 7,568 Compact words. Artifact growth is not a measurement of startup
+  time, resident memory or JSON throughput.
+- Dependency boundary checks, artifact-only Wasm compilation, fixture formatting
+  and the four local quality gates passed. The CLI produced identical sorted JSON
+  containing `u64::MAX` and negative zero from source and from a `.kbc` after
+  deleting its source. No new unsafe or traced-storage code warranted Miri. Full
+  workspace and platform execution remain CI scope.
 
 ## 4. Local Quality Gate (Every Phase)
 
