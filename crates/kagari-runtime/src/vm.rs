@@ -30,7 +30,7 @@ pub(crate) mod watchdog;
 #[cfg(test)]
 mod tests;
 
-use std::{slice, sync::Arc};
+use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 #[cfg(test)]
@@ -625,8 +625,8 @@ impl CallFrame {
 #[cfg(test)]
 type InstructionObserver<'a> = dyn FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode) + 'a;
 
-enum RunOutcome {
-    Complete(Value),
+enum RunOutcome<T = Value> {
+    Complete(T),
     Waiting(PendingAwait),
     Yielded,
 }
@@ -827,7 +827,6 @@ impl<'a> Execution<'a> {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
             Returned::Ref(slot) => {
-                self.check_parkable(slice::from_ref(&slot), false)?;
                 let ty = self.body(frame).signature.result.clone();
                 // SAFETY: the return is live in the bank or leased by the
                 // active lineage. There is no safepoint before registration.

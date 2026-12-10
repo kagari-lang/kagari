@@ -62,6 +62,13 @@ evidence = "docs/architecture/hir.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
+declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericNativeFn, GenericParam, GenericResult}, }, vm::native::generic::{GenericCtx, GenericOutput, GenericValue, LaneId}, };"
+reason = "An external Compact provider registers one open storage schema and uses checked Native applications without accessing heap slots, bank coordinates, or type registries."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
 declaration = "pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};"
 reason = "The source-free Compact facade observation test uses canonical debugger targets, exact sites, steps and owned Watch results without exposing the scheduler or heap."
 evidence = "docs/architecture/runtime.md"

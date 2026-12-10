@@ -35,8 +35,26 @@ impl Execution<'_> {
         floor: usize,
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
-        mut debug: Option<DebugDispatch<'_, '_>>,
+        debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome, Fault> {
+        match self.drive_until_boundary(floor, fault_origin, budget, debug)? {
+            RunOutcome::Complete(returned) => {
+                let frame = *self.scratch.frames.last().expect("returning frame");
+                self.finish(frame, returned).map(RunOutcome::Complete)
+            }
+            RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
+            RunOutcome::Yielded => Ok(RunOutcome::Yielded),
+        }
+    }
+
+    /// Leaves a completing frame and its banks live for the caller's return handoff.
+    pub(super) fn drive_until_boundary(
+        &mut self,
+        floor: usize,
+        fault_origin: &mut FaultOrigin,
+        budget: &mut Option<usize>,
+        mut debug: Option<DebugDispatch<'_, '_>>,
+    ) -> Result<RunOutcome<Returned>, Fault> {
         'frame: loop {
             let frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;
@@ -425,7 +443,10 @@ impl Execution<'_> {
                             _ => unreachable!("verified return"),
                         };
                         if self.scratch.frames.len() == floor + 1 {
-                            return self.finish(current!(), returned).map(RunOutcome::Complete);
+                            if let Returned::Ref(slot) = returned {
+                                self.check_parkable(&[slot], false)?;
+                            }
+                            return Ok(RunOutcome::Complete(returned));
                         }
                         // The common return stays inside the active image and
                         // addresses a caller register: pop, restore the caller's

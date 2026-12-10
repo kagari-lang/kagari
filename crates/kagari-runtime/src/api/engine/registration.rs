@@ -31,9 +31,11 @@ use crate::{
         binding::{
             NativeBindings, NativeFn, NativeLinkFault, NativeLoanFn, ReferenceType,
             host::HostFn,
-            storage::{NativeStorageFault, valid_storage},
+            storage::{GenericLane, NativeStorageFault, valid_storage},
         },
         bundled::CompactProviders,
+        generic::GenericNativeFn,
+        payload::NativeData,
     },
     vm::dto::{derive::DtoDefinition, named::DtoSchema},
 };
@@ -272,6 +274,30 @@ impl<'a> HostPackage<'a> {
         self.native
             .bind_storage::<T>(declaration)
             .map_err(|source| storage_error(id, source))
+    }
+
+    /// Bind an authorized open-generic Native storage declaration. The one
+    /// registered lane schema determines the layout of every concrete application.
+    pub fn bind_generic_storage<T: NativeData>(
+        &mut self,
+        id: &DefinitionId,
+        lanes: &'static [GenericLane],
+    ) -> Result<(), InstallError> {
+        let declaration = self.storage.get(id).ok_or_else(|| undeclared(id))?;
+        self.native
+            .bind_generic_storage::<T>(declaration, lanes)
+            .map_err(|source| storage_error(id, source))
+    }
+
+    /// Bind a single checked Rust thunk for an authorized open-generic declaration.
+    pub fn bind_generic_native<N: GenericNativeFn>(
+        &mut self,
+        id: &DefinitionId,
+    ) -> Result<(), InstallError> {
+        let declaration = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
+        self.native
+            .bind_generic::<N>((*declaration).clone())
+            .map_err(|source| native_error(id, source))
     }
 
     /// Install a policy-free typed Rust thunk. The actual instantiated carrier

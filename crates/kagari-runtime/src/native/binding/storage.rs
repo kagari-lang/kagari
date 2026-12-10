@@ -1,4 +1,4 @@
-//! Installation-local identities for Rust payloads stored inline by `GcHeap`.
+//! Installation registrations and lineage-local identities for managed Native payloads.
 
 use std::{
     any::TypeId,
@@ -6,17 +6,42 @@ use std::{
     sync::Arc,
 };
 
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_exec::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
-    verify::type_definition_valid,
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{
+        DefinitionKind,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
+    },
 };
-use kagari_types::ty::{Ty, TyKind};
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
+        verify::type_definition_valid,
+    },
+    decode_limits::MAX_TABLE_RECORDS,
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use thiserror::Error;
 
-use crate::heap::storage::native::NativePayload;
+use crate::{
+    heap::storage::native::{NativePayload, lanes::LaneKind},
+    native::payload::NativeData,
+};
 
 use super::{NativeBindings, ReferenceType};
+
+/// One lane in an open-generic Native storage registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GenericLane {
+    /// Use the exact type of this zero-based declaration parameter.
+    TypeParam(usize),
+    /// Use a fixed scalar type, including `Unit` but not `Never` or `String`.
+    Scalar(BuiltinType),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -35,6 +60,23 @@ pub enum NativeStorageFault {
 
     #[error("Native payload tag capacity exhausted")]
     TagLimit,
+
+    #[error(
+        "generic Native storage requires a nonempty lane schema with valid parameter indices and scalar types"
+    )]
+    InvalidLaneSchema,
+
+    #[error("generic Native lanes cannot hold Never or direct or tuple-wrapped Host handles")]
+    UnsupportedLaneType,
+
+    #[error("generic Native storage requires concrete types with stable nominal identities")]
+    UnsupportedApplication,
+
+    #[error("image-local Native type token capacity exhausted")]
+    TypeTokenLimit,
+
+    #[error("generic Native storage linking cancelled")]
+    Cancelled,
 }
 
 #[derive(Debug)]
@@ -71,20 +113,66 @@ struct RegisteredDeclaration {
 #[derive(Debug)]
 enum Applications {
     Monomorphic(Registration),
-    Generic(HashMap<Ty, Registration>),
+    ClosedGeneric(HashMap<Ty, Registration>),
+    OpenGeneric {
+        payload: TypeId,
+        lanes: &'static [GenericLane],
+    },
 }
 
-/// Same immutable registrations in the installation and the image. The image
-/// exposes only types whose full declarations were authenticated at link time.
+/// Lane credentials prepared from an authenticated declaration and a checked application.
+#[derive(Debug)]
+pub(crate) struct PreparedStorage {
+    pub(crate) tag: u16,
+    pub(crate) payload: TypeId,
+    pub(crate) lanes: Box<[Ty]>,
+    pub(crate) kinds: Box<[LaneKind]>,
+    pub(crate) tokens: Box<[u32]>,
+}
+
+/// The image shares only authenticated registrations with the installation.
+/// Prepared entries are image-local; lineage tags survive unused generations.
 #[derive(Debug, Default)]
 pub(crate) struct ManagedStorage {
     declarations: HashMap<DefinitionId, Arc<RegisteredDeclaration>>,
+    prepared: HashMap<Ty, Arc<PreparedStorage>>,
+    type_tokens: HashMap<Ty, u32>,
+    lineage_tags: HashMap<Ty, u16>,
     next_tag: usize,
 }
 
 impl ManagedStorage {
+    pub(crate) fn stage(
+        installed: Option<&Self>,
+        previous: Option<&Self>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let closed_limit = installed.map_or(0, |installed| installed.next_tag);
+        let mut staged = Self {
+            next_tag: closed_limit,
+            ..Self::default()
+        };
+        if let Some(previous) = previous {
+            // Successors use the same immutable installation; closed tags were
+            // reserved even for declarations absent in the previous image.
+            staged.next_tag = previous.next_tag.max(closed_limit);
+            staged.lineage_tags.reserve(previous.lineage_tags.len());
+            for (ty, &tag) in &previous.lineage_tags {
+                cancel.check()?;
+                staged.lineage_tags.insert(ty.clone(), tag);
+            }
+        }
+        Ok(staged)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.declarations.is_empty()
+    }
+
+    pub(crate) fn has_open_generics(&self) -> bool {
+        self.declarations
+            .values()
+            .any(|declaration| matches!(declaration.applications, Applications::OpenGeneric { .. }))
     }
 
     pub(crate) fn contains(&self, id: &DefinitionId) -> bool {
@@ -111,6 +199,107 @@ impl ManagedStorage {
         Ok(())
     }
 
+    pub(crate) fn generic(&self, ty: &Ty) -> Option<&Arc<PreparedStorage>> {
+        self.prepared.get(ty)
+    }
+
+    /// Return the credential for an interned exact type in this image only.
+    pub(crate) fn type_token(&self, ty: &Ty) -> Option<u32> {
+        self.type_tokens.get(ty).copied()
+    }
+
+    pub(crate) fn prepare_type_token(
+        &mut self,
+        ty: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<(), NativeStorageFault> {
+        if !ty.is_concrete() || self.type_token(ty).is_some() {
+            return Ok(());
+        }
+        // Unsupported carriers may still occur in unrelated checked imports.
+        // Their presence must not prevent linking other adapters.
+        match lane_kind(ty, cancel) {
+            Ok(_) => self.intern_type(ty).map(|_| ()),
+            Err(NativeStorageFault::UnsupportedLaneType) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn intern_type(&mut self, ty: &Ty) -> Result<u32, NativeStorageFault> {
+        let next = self.type_tokens.len();
+        match self.type_tokens.entry(ty.clone()) {
+            Entry::Occupied(entry) => Ok(*entry.get()),
+            Entry::Vacant(entry) if next < MAX_TABLE_RECORDS => Ok(*entry.insert(next as u32)),
+            Entry::Vacant(_) => Err(NativeStorageFault::TypeTokenLimit),
+        }
+    }
+
+    pub(crate) fn prepare_generic(
+        &mut self,
+        ty: &Ty,
+        cancel: &CancellationToken,
+    ) -> Result<(), NativeStorageFault> {
+        let TyKind::NativeObject(nominal) = ty.kind() else {
+            return Ok(());
+        };
+        let Some(declaration) = self.declarations.get(&nominal.declaration) else {
+            return Ok(());
+        };
+        let Applications::OpenGeneric { payload, lanes } = declaration.applications else {
+            return Ok(());
+        };
+        if self.generic(ty).is_some() {
+            return Ok(());
+        }
+        if nominal.arguments.len() != declaration.definition.generic_params.len()
+            || !nominal.associated_types.is_empty()
+            || !ty.is_concrete()
+        {
+            return Err(NativeStorageFault::UnsupportedApplication);
+        }
+        // Concrete executable types name top-level nominals and trait-owned
+        // associated types. Reject impl-owned IDs rather than retaining a
+        // pair-specific normalization (or an unstable authored occurrence).
+        ty.visit_definition_ids(&mut stable_identity, cancel)
+            .map_err(|error| match error {
+                DefinitionReferenceError::Cancelled => NativeStorageFault::Cancelled,
+                _ => NativeStorageFault::UnsupportedApplication,
+            })?;
+        let mut types = Vec::with_capacity(lanes.len());
+        let mut kinds = Vec::with_capacity(lanes.len());
+        let mut tokens = Vec::with_capacity(lanes.len());
+        for lane in lanes {
+            cancel.check().map_err(|_| NativeStorageFault::Cancelled)?;
+            let element = match *lane {
+                GenericLane::TypeParam(index) => nominal.arguments[index].clone(),
+                GenericLane::Scalar(builtin) => Ty::builtin(builtin),
+            };
+            kinds.push(lane_kind(&element, cancel)?);
+            tokens.push(self.intern_type(&element)?);
+            types.push(element);
+        }
+        let tag = match self.lineage_tags.entry(ty.clone()) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let tag = u16::try_from(self.next_tag).map_err(|_| NativeStorageFault::TagLimit)?;
+                entry.insert(tag);
+                self.next_tag += 1;
+                tag
+            }
+        };
+        self.prepared.insert(
+            ty.clone(),
+            Arc::new(PreparedStorage {
+                tag,
+                payload,
+                lanes: types.into_boxed_slice(),
+                kinds: kinds.into_boxed_slice(),
+                tokens: tokens.into_boxed_slice(),
+            }),
+        );
+        Ok(())
+    }
+
     pub(crate) fn tag<T: NativePayload>(&self, ty: &Ty) -> Result<u16, NativeStorageFault> {
         let registration = self.application(ty).ok_or(NativeStorageFault::Missing)?;
         if registration.rust_type != TypeId::of::<T>() {
@@ -128,7 +317,8 @@ impl ManagedStorage {
             Applications::Monomorphic(registration) => (nominal.arguments.is_empty()
                 && nominal.associated_types.is_empty())
             .then_some(registration),
-            Applications::Generic(applications) => applications.get(ty),
+            Applications::ClosedGeneric(applications) => applications.get(ty),
+            Applications::OpenGeneric { .. } => None,
         }
     }
 
@@ -157,7 +347,7 @@ impl ManagedStorage {
                 if owner.definition != declaration.definition {
                     return Err(NativeStorageFault::Mismatch);
                 }
-                let Applications::Generic(applications) = &mut owner.applications else {
+                let Applications::ClosedGeneric(applications) = &mut owner.applications else {
                     return Err(NativeStorageFault::Duplicate);
                 };
                 if applications
@@ -177,7 +367,7 @@ impl ManagedStorage {
                 let applications = if declaration.definition.generic_params.is_empty() {
                     Applications::Monomorphic(registration)
                 } else {
-                    Applications::Generic([(ty, registration)].into())
+                    Applications::ClosedGeneric([(ty, registration)].into())
                 };
                 owner.insert(Arc::new(RegisteredDeclaration {
                     definition: declaration.definition.clone(),
@@ -191,6 +381,48 @@ impl ManagedStorage {
 }
 
 impl NativeBindings {
+    /// Register one payload metadata type and lane schema for an opaque generic
+    /// declaration. Concrete lane types and tags are selected during linking.
+    /// Returns a fault for invalid declarations, schemas or duplicate bindings.
+    pub fn bind_generic_storage<T: NativeData>(
+        &mut self,
+        declaration: &TypeDeclaration,
+        lanes: &'static [GenericLane],
+    ) -> Result<(), NativeStorageFault> {
+        let arity = declaration.definition.generic_params.len();
+        if arity == 0 || !valid_storage(declaration, &CancellationToken::default()) {
+            return Err(NativeStorageFault::InvalidContract);
+        }
+        if lanes.is_empty()
+            || lanes.iter().any(|lane| match *lane {
+                GenericLane::TypeParam(index) => index >= arity,
+                GenericLane::Scalar(builtin) => scalar_kind(builtin).is_none(),
+            })
+        {
+            return Err(NativeStorageFault::InvalidLaneSchema);
+        }
+        match self
+            .storage
+            .declarations
+            .entry(declaration.declaration.clone())
+        {
+            Entry::Occupied(owner) if owner.get().definition != declaration.definition => {
+                Err(NativeStorageFault::Mismatch)
+            }
+            Entry::Occupied(_) => Err(NativeStorageFault::Duplicate),
+            Entry::Vacant(owner) => {
+                owner.insert(Arc::new(RegisteredDeclaration {
+                    definition: declaration.definition.clone(),
+                    applications: Applications::OpenGeneric {
+                        payload: TypeId::of::<T>(),
+                        lanes,
+                    },
+                }));
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn bind_storage<T: NativePayload + ReferenceType>(
         &mut self,
         declaration: &TypeDeclaration,
@@ -200,6 +432,61 @@ impl NativeBindings {
 
     pub(crate) fn storage(&self) -> &ManagedStorage {
         &self.storage
+    }
+}
+
+fn stable_identity(id: &DefinitionId) -> Result<(), DefinitionReferenceError> {
+    let mut owner = id;
+    while let Some(parent) = owner.parent().filter(|parent| !parent.is_root()) {
+        owner = parent;
+    }
+    if owner.kind() == Some(DefinitionKind::Impl) {
+        return Err(DefinitionReferenceError::InvalidContract);
+    }
+    Ok(())
+}
+
+fn scalar_kind(builtin: BuiltinType) -> Option<LaneKind> {
+    Some(match builtin {
+        BuiltinType::Unit => LaneKind::Unit,
+        BuiltinType::Bool => LaneKind::Bool,
+        BuiltinType::Char => LaneKind::Char,
+        BuiltinType::I8 => LaneKind::I8,
+        BuiltinType::I16 => LaneKind::I16,
+        BuiltinType::I32 => LaneKind::I32,
+        BuiltinType::I64 => LaneKind::I64,
+        BuiltinType::U8 => LaneKind::U8,
+        BuiltinType::U16 => LaneKind::U16,
+        BuiltinType::U32 => LaneKind::U32,
+        BuiltinType::U64 => LaneKind::U64,
+        BuiltinType::F32 => LaneKind::F32,
+        BuiltinType::F64 => LaneKind::F64,
+        BuiltinType::Never | BuiltinType::String => return None,
+    })
+}
+
+fn lane_kind(ty: &Ty, cancel: &CancellationToken) -> Result<LaneKind, NativeStorageFault> {
+    match ty.kind() {
+        TyKind::Builtin(BuiltinType::String) => Ok(LaneKind::Ref),
+        TyKind::Builtin(builtin) => {
+            scalar_kind(*builtin).ok_or(NativeStorageFault::UnsupportedLaneType)
+        }
+        TyKind::Host(_) => Err(NativeStorageFault::UnsupportedLaneType),
+        TyKind::Tuple(items) => {
+            // Match the value-level Host storage rule. Other reference owners
+            // may still hide scoped capabilities; ingress must check parkability.
+            let mut pending: Vec<_> = items.iter().collect();
+            while let Some(value) = pending.pop() {
+                cancel.check().map_err(|_| NativeStorageFault::Cancelled)?;
+                match value.kind() {
+                    TyKind::Host(_) => return Err(NativeStorageFault::UnsupportedLaneType),
+                    TyKind::Tuple(items) => pending.extend(items),
+                    _ => {}
+                }
+            }
+            Ok(LaneKind::Ref)
+        }
+        _ => Ok(LaneKind::Ref),
     }
 }
 
@@ -215,4 +502,73 @@ fn opaque_storage(declaration: &TypeDeclaration) -> bool {
             == NativeStorageLayout::Opaque
         && ty.fields.is_empty()
         && ty.variants.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::identity::ModuleIdentity;
+    use kagari_types::ty::{GenericParam, NominalTy};
+
+    use super::{
+        BuiltinType, CancellationToken, DefinitionId, DefinitionKind, GenericLane, ManagedStorage,
+        NativeBindings, NativeStorageFault, NativeStorageLayout, Ty, TypeDeclaration, TypeDef,
+        TypeDefKind,
+    };
+
+    #[test]
+    fn last_tag_can_be_reused_but_the_allocator_never_wraps() {
+        let cancel = CancellationToken::default();
+        let id = DefinitionId::root(ModuleIdentity::root("storage-limit"))
+            .unwrap()
+            .child(DefinitionKind::NativeType, "Buffer", 0)
+            .unwrap();
+        let contract = TypeDeclaration {
+            declaration: id.clone(),
+            definition: TypeDef {
+                name: "Buffer".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![GenericParam {
+                    owner: id.clone().into(),
+                    position: 0,
+                }],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        };
+        let application = |builtin| {
+            Ty::native_object(NominalTy {
+                declaration: id.clone(),
+                arguments: vec![Ty::builtin(builtin)],
+                associated_types: Default::default(),
+            })
+        };
+        let mut bindings = NativeBindings::default();
+        bindings.storage.next_tag = usize::from(u16::MAX);
+        bindings
+            .bind_generic_storage::<()>(&contract, &[GenericLane::TypeParam(0)])
+            .unwrap();
+        let installed = bindings.storage();
+        let stage = |previous| {
+            let mut image = ManagedStorage::stage(Some(installed), previous, &cancel).unwrap();
+            image
+                .link_type(installed, id.clone(), &contract.definition)
+                .unwrap();
+            image
+        };
+        let mut a = stage(None);
+        let last = application(BuiltinType::I32);
+        a.prepare_generic(&last, &cancel).unwrap();
+        assert_eq!(a.generic(&last).unwrap().tag, u16::MAX);
+
+        let mut b = stage(Some(&a));
+        let overflow = application(BuiltinType::U64);
+        assert_eq!(
+            b.prepare_generic(&overflow, &cancel),
+            Err(NativeStorageFault::TagLimit)
+        );
+        assert!(b.generic(&overflow).is_none());
+        b.prepare_generic(&last, &cancel).unwrap();
+        assert_eq!(b.generic(&last).unwrap().tag, u16::MAX);
+    }
 }

@@ -1,8 +1,7 @@
 # Library-Owned Native Collections & Stdlib Restoration Plan (`NC01`–`NC06`)
 
-**Status:** Rebased onto post-`RE04` Compact runtime (`be1b772cb`) with safety,
-accounting, and reload contracts tightened for `NC01`. The
-[roadmap](implementation-roadmap.md) owns queue placement. After `NC06`,
+**Status:** `NC01` is implemented and locally verified. `NC02` is next and
+unstarted. The [roadmap](implementation-roadmap.md) owns queue placement. After `NC06`,
 Core `String` expansion, `VecDeque`, math/random, JSON, and IO/FS continue in
 [stdlib-expansion-plan.md](stdlib-expansion-plan.md) (`SL01`–`SL04`).
 
@@ -54,6 +53,18 @@ their algorithms must be implemented using **only the same public generic
 Native APIs available to external embedders**. Adding a collection requires
 zero collection-specific VM opcodes, zero special GC object kinds, and zero
 private `kagari-runtime` backdoors.
+- **Explicit retirement of legacy `Shape::List/Set/Map` backdoors:**
+  Existing `*_content_equal` and interface `Debug` bindings currently pass
+  `Shape::List/Set/Map` into private `LinkedAdapter::Collection` /
+  `LinkedAdapter::CollectionDebug` Runtime branches
+  ([kagari-stdlib/src/collections.rs:8-48](../crates/kagari-stdlib/src/collections.rs#L8-L48),
+  [code/native.rs:438-449](../crates/kagari-runtime/src/code/native.rs#L438-L449)).
+  They do not block `NC01`, but `NC04` owns migrating them onto public
+  interface/script implementations and deleting the private `Shape` Runtime
+  branches (or recording a narrow, justified reflection-only scope exception if
+  trait-object `Debug` requires one). `NC06` removes stale claims in
+  [collection-access.md](spec/collection-access.md) regarding Rust standard
+  hash backing and method-level generic `sort_by_key` on dynamic interfaces.
 
 ---
 
@@ -112,11 +123,15 @@ does not exclude hidden `Root`s or unmonitored Rust heap growth.
      heads/tails, masks, bucket counts—zero `Root`s, zero external Rust heap
      allocations), plus
   2. One or more **Runtime-owned homogeneous buffers (lanes)**:
-     - **Scalar lane (`ScalarBuffer`):** contiguous `u64` (or fixed-width
-       scalar) storage owned and capacity-managed by Runtime (zero GC scan,
-       zero Host-storage check);
-     - **Reference lane (`EdgeBuffer`):** contiguous `GcSlot` storage (8 bytes
-       per slot) owned and capacity-managed by Runtime, traced in one
+     - **Scalar lane (`ScalarBuffer`):** contiguous **exact-width packed**
+       scalar storage owned and capacity-managed by Runtime (`0 B` for `Unit`,
+       `1 B` for `u8`/`i8`/`bool`, `2 B` for `u16`/`i16`, `4 B` for
+       `u32`/`i32`/`f32`/`char`, `8 B` for `u64`/`i64`/`f64`), automatically
+       converting to/from canonical sign-/zero-extended `u64` VM carriers at
+       lane read/write boundaries (zero boxing, zero GC scan, zero Host-storage
+       check, matching Rust `Vec<u8>`/`Vec<i32>`/`Vec<i64>` density);
+     - **Reference lane (`EdgeBuffer`):** contiguous pointer-sized `GcSlot`
+       storage owned and capacity-managed by Runtime, traced in one
        contiguous `&[GcSlot]` slice handoff to the collector.
 - **Two-phase prepare / commit boundary (strictly separating GC from payload
   borrows):**
@@ -145,80 +160,169 @@ does not exclude hidden `Root`s or unmonitored Rust heap growth.
   edges inside arbitrary Rust structs remain a separate future **`unsafe`
   provider contract**, not a safe trait.
 
-### 2. Lane-Bound Type Credentials & Non-Escaping Temporary Root Scopes
+### 2. Public Open-Generic Call Admission, Lane-Bound Credentials & Temp-Root Handoff
 
 `SlotBank` (`Scalar` vs. `Ref`) only describes storage layout—it cannot
-distinguish `i32` from `bool` or `String` from `Node`. Internal
-`debug_assert`-only `EntryArguments::Selected`
+distinguish `i32` from `bool` or `String` from `Node`. Furthermore, existing
+public `bind_native::<N>`
+([registration.rs:279-289](../crates/kagari-runtime/src/api/engine/registration.rs#L279-L289),
+[binding.rs:502-554](../crates/kagari-runtime/src/native/binding.rs#L502-L554))
+only supports `Self::Exact` fixed concrete signatures, while open-generic
+applications currently route through hardcoded `Self::Array`, `Self::Task` and
+`Self::Reduction` internal branches. Internal `debug_assert`-only
+`EntryArguments::Selected`
 ([vm/native.rs:550](../crates/kagari-runtime/src/vm/native.rs#L550)) must not
 be exposed directly to public callers.
 
-- **Lane-bound exact credentials (not caller-asserted):** At link time, each
-  homogeneous lane (`ScalarBuffer` or `EdgeBuffer`) on a generic Native object
-  is bound to its exact linked type credential (`TypeToken(u32)` derived from
-  the concrete instantiated declaration). Reading from a lane stamps the
-  returned handle with **the lane's credential**, never the caller's requested
-  type—requiring zero per-element tags while statically preventing two
-  same-bank lanes (e.g., `HashMap<String, Node>` key vs. value lanes) from
-  being swapped. Ingress, callback invocation, and `Option<T>` / `T` return
-  verify the credential in `O(1)` integer equality.
-- **Non-escaping temporary root scopes (`O(1)` loop bound):** Temporary handles
-  read from an `EdgeBuffer` are tied to a lifetime-branded, non-escaping
-  sub-scope (`cx.with_temp_scope(|scope| ...)` where handles carry the inner
-  `'scope` lifetime so the Rust borrow checker prevents use after scope exit,
-  or equivalently a scope-ID + generation-checked handle—preferring `'scope`
-  branding for zero runtime check). Handles never touch `RootSlab`'s 3-mutex
-  external `Arc<Lease>`, and long loops inside one Native call maintain `O(1)`
-  peak temporary roots.
+- **Public open-generic invocation binding (`NC01` core gate):**
+  Add a public open-generic binding path on `Installer` / `NativeBindings`
+  accepting a declared parametric carrier schema (`TypeParam(i)`, exact
+  `Builtin`, and `Managed` with substituted arguments; direct or Core `Option`
+  results) without pre-registering concrete instantiations. The storage
+  declaration's single installed lane template determines each concrete
+  application's layout; constructors and edits consume that same layout.
+  The linker checks each verified `NativeImport` against the installed schema,
+  prepares exact `TypeToken`s and selected callback signatures, and builds a
+  `PreparedGenericCall` identically for source and standalone `.kbc` products. One single
+  external constructor and edit thunk must handle both scalar (`C<i32>`) and
+  reference (`C<String>`) instantiations.
+- **Distinct credential domains (`storage_tag`, `TypeToken`, `LaneId`) & scalar domain validation:**
+  Each identity proves exactly one thing and never blurs across domains:
+  - **`storage_tag` (lineage-stable `u16`):** identifies *which* concrete
+    storage application a heap object belongs to (e.g., `Vec<String>` vs.
+    `HashMap<String, String>`).
+  - **`TypeToken` (current-image-local credential):** proves the *exact
+    semantic type of a value*. Never store an image-local `TypeToken` inside a
+    cross-reload heap object for raw comparison across generations—on reload,
+    resolve each lane's current `TypeToken` from the active image via the
+    object's lineage-stable `storage_tag`.
+  - **`LaneId` (owner-local lane accessor identity):** proves *which lane slot
+    of an owner* an accessor addresses (e.g., `HashMap<String, String>`'s key
+    lane vs. value lane). A valid `String` **value** read from the key lane
+    *may* legally be written to the value lane (same `TypeToken`); what is
+    rejected is passing a key-lane **accessor credential** where a value-lane
+    accessor is required.
+  - **Exact scalar representation validation:** `Scalar` / `Ref` only denote
+    storage banks. Public ingress and return paths must validate exact scalar
+    domains (rejecting invalid `bool` bits such as `2u64`, invalid `char`
+    scalar values, or uncanonicalized narrow integers) instead of relying on
+    internal `debug_assert`-only `Selected` checks.
+- **Universal GC-traced temp-root scopes & zero-`RootSlab` callback return handoff:**
+  Existing `HandleScope<'a>` ([heap.rs:825-828](../crates/kagari-runtime/src/heap.rs#L825-L828))
+  exclusively borrows `&mut GcHeap` (blocking `&mut Execution` callbacks), and
+  `NativeCtx::root_argument` ([vm/native.rs:373-384](../crates/kagari-runtime/src/vm/native.rs#L373-L384))
+  or `Execution::finish` allocates external `RootSlab` roots. Meanwhile,
+  allocation sites such as `ArrayRepeat` call `poll_heap` directly without
+  going through `Execution::poll`, whereas `GcHeap::mark`
+  ([heap.rs:770](../crates/kagari-runtime/src/heap.rs#L770)) **universally
+  chains `&self.heap.scoped` on every collection cycle**. Therefore:
+  - `Execution` manages nested temporary-root scopes as checkpoints over the
+    GC-visible `heap.scoped` stack (`base = heap.scoped.len()`, RAII truncate on
+    exit/unwind—never holding `&mut GcHeap` across callbacks and never creating
+    `RootSlab` leases), guaranteeing **every** GC path (including `ArrayRepeat`,
+    strings, aggregates, futures, and Host helpers) traces every live temp root.
+  - Temporary handles carry a non-escaping `'scope` lifetime brand (or
+    scope-ID + generation check) so handles cannot outlive their sub-scope.
+  - **Explicit callback & return handoff:** (1) read/copy the edge into a
+    `heap.scoped` temp root slot while lane borrow is held, (2) end all
+    lane/payload borrows, (3) pre-reserve an **outer** `heap.scoped` result slot
+    before invoking the script callback so that a callback returning a reference
+    publishes its `GcSlot` directly into the caller's outer slot *before*
+    tearing down the inner frame (never allocating a `RootSlab` `Root`), and
+    (4) before removing an element or exiting an inner scope with a `T` or
+    `Option<T>` result, transfer the edge into the pre-reserved outer slot
+    prior to inner scope teardown.
 
-### 3. Lineage-Owned Open-Generic `storage_tag` Published Atomically with Image
+### 3. Cumulative Lineage-Owned `storage_tag` Committed Atomically in `publish`
 
 In [native/binding/storage.rs:99-170](../crates/kagari-runtime/src/native/binding/storage.rs#L99-L170),
 closed applications receive `u16` tags at installation time and images copy
 authenticated registrations without renumbering. For open generics (`Vec<i32>`
 and `Vec<String>` sharing one Rust payload `TypeId`), per-link tag renumbering
 would cause cross-reload type confusion on surviving `ObjHeader.layout_tag`
-values.
+values. Moreover, existing `Projection`
+([reload.rs:86-90, 187-230](../crates/kagari-runtime/src/code/reload.rs#L86-L90))
+is strictly pair-specific (`base → candidate`), and `DeclarationCorrespondence`
+assigns comparison-scoped `impl` numbers that are **not** cross-generation
+identities.
 
-- **Lineage ownership & atomic `publish`:**
-  - Candidate tags are staged from the same committed base snapshot using
-    `ReloadPlan`'s declaration correspondence to normalize nominal types, and
-    committed **atomically with the candidate image inside
-    `SharedProgram::publish`** (actor `adoption` is strictly read-only).
+- **Cumulative lineage registry & semantic key re-import:**
+  - The committed `SharedProgram` lineage snapshot retains a **cumulative
+    canonical storage-application registry** mapping cross-generation keys →
+    monotonic `u16` `storage_tag`s across all prior generations (carrying
+    forward `A`'s entry even while unused in `B`, analogous to
+    `DemandEnvelope`).
+  - Keys built exclusively from stable declaration identities (`DefinitionId`)
+    compare directly; whenever a key includes an identity that requires
+    `DeclarationCorrespondence`, the cumulative record stores sufficient
+    semantic evidence to **re-import both historical records and candidate
+    declarations into one shared comparison domain** before matching—never
+    storing a single pair-specific `Projection` number as a persistent
+    cross-generation key. The current supported applications use stable
+    authored nominal and trait-owned identities. An application containing an
+    impl-owned identity is rejected rather than keying it by an occurrence
+    number; add semantic re-import only if a concrete supported carrier requires it.
+  - Linking derives a candidate copy from the committed snapshot and commits
+    the updated registry **atomically with the candidate image inside
+    `SharedProgram::publish`**; actor `adopt()` is strictly read-only and never
+    backfills mappings.
   - Tags are allocated monotonically within the lineage with **no tag reuse in
-    v1** (no live-object tag reclamation required).
-  - A failed or stale candidate leaves the active lineage mapping completely
-    unmodified (verified by a same-base dual-candidate race witness where one
-    publishes and the stale candidate leaves zero mappings behind).
-  - `u16` tag exhaustion returns an explicit `NativeStorageFault::TagLimit`
-    error.
-- **Hot-path payoff:** Because tags are lineage-stable, runtime payload checks
-  safely reduce to a single `header.layout_tag == prepared_tag` integer check
-  plus `vtable.rust_type` verification.
+    v1**. A failed or stale candidate leaves the committed lineage registry
+    completely untouched. `u16` exhaustion returns `NativeStorageFault::TagLimit`.
+  - **Cross-generation witness (`A → B → C`):** create an object of `C<Foo>` in
+    `A`; publish `B` with no references to `C<Foo>` while the `A` object stays
+    live; publish `C` reintroducing `C<Foo>` and verify `C` accesses the
+    surviving `A` object under its original tag, while a distinct concrete
+    application `C<Bar>` is rejected at admission.
+- **Hot-path payoff:** Because tags are lineage-stable even across absent
+  intermediate generations, runtime payload checks safely reduce to
+  `header.layout_tag == prepared_tag` plus `vtable.rust_type` verification,
+  resolving current-image lane `TypeToken`s through the active image's table.
 
-### 4. Exact Pre-Allocation Buffer Accounting Integrated with `GcHeap::sweep`
+### 4. Exact Pre-Allocation Multi-Lane Accounting Integrated with `GcHeap::sweep`
 
-[GcHeap::sweep](../crates/kagari-runtime/src/heap.rs#L705) currently recomputes
-`self.live_bytes = small_bytes + individual_bytes`. Post-hoc accounting after
-an unchecked Rust `try_reserve` cannot enforce a hard limit because
-`try_reserve` may over-allocate beyond the requested delta.
+[GcHeap::sweep](../crates/kagari-runtime/src/heap.rs#L695-L714) recomputes
+`self.live_bytes = small_bytes + individual_bytes`. Rust's
+`Vec::try_reserve_exact` does **not** guarantee that actual allocated capacity
+equals the requested size, and growing multiple lanes sequentially (e.g.,
+`HashMap` `keys` + `values` + `hashes`) risks partial growth if lane 2 fails
+after lane 1 swapped, or losing staged-buffer accounting if a GC safepoint runs
+while staged buffers exist.
 
-- **Runtime-owned exact capacity accounting:**
-  - All variable-length storage (`ScalarBuffer` and `EdgeBuffer` lanes) is
-    allocated by the Runtime itself: during the **Prepare phase** (before any
-    payload borrow), the Runtime chooses the exact target capacity, charges
-    and checks `max_live_bytes` (including temporary peak when old + new
-    buffers coexist during reallocation, or sort/rehash scratch coexists with
-    the receiver), and allocates that exact capacity (e.g., `try_reserve_exact`
-    or exact-sized backing block)—never letting library code grow past quota.
-  - Failure rolls back the reservation with zero buffer growth and leaves all
-    prior contents intact and readable.
+- **Explicit `Layout` backing blocks & atomic multi-lane prepare/commit:**
+  - All variable-length lanes (`ScalarBuffer` and `EdgeBuffer`) use **explicit
+    `Layout`-sized Runtime backing blocks** (matching existing `Block`
+    allocation, never relying on `Vec::try_reserve_exact` as a hard bound).
+  - Every growing edit (single-lane or multi-lane) follows a strict four-step
+    protocol:
+    1. **Estimate peak (before GC):** compute exact combined `old_bytes +
+       new_bytes` peak across **all** lanes growing in this edit (plus any
+       coexisting sort/rehash scratch).
+    2. **Pre-allocation GC (no uncommitted bytes across safepoint):** if
+       `live_bytes + peak_delta > max_live_bytes` or `collection_due()`, run
+       `poll_heap` **before** allocating any new staging blocks, so uncommitted
+       staging capacity never crosses a `sweep()`.
+    3. **All-or-nothing fallible allocation & cancel-only staging (after GC):**
+       re-check the exact peak against `max_live_bytes`, then fallibly allocate
+       **all** new `Layout` staging blocks and copy/rehash entries into the
+       staging blocks using **cancellation-only chunk checks (`cancel.check()`,
+       never `poll_heap`!)** so staging stays interruptible without triggering
+       a mid-staging GC. If any allocation fails (e.g., lane 2 of 3) or is
+       cancelled, drop all staging blocks immediately:
+       - the receiver's contents, capacities, and cursor state remain
+         **completely unchanged**;
+       - the failed staging leaves **zero residual accounting** (whole-heap
+         `live_bytes` matches the **post-GC, pre-staging** baseline—allowing
+         step 2's GC to have legitimately reclaimed unrelated garbage).
+    4. **Atomic non-failing commit:** swap all lane pointers and capacities at
+       once, release old blocks, and update `live_bytes` to exact surviving
+       block sizes.
   - `clear()` resets logical length only and does **not** refund capacity;
-    capacity is refunded only when backing storage is actually shrunk or
+    capacity is refunded only when backing blocks are actually shrunk or
     reclaimed.
-  - `GcHeap::sweep` sums live Native owners' Runtime-owned buffer capacities
-    into `self.live_bytes` alongside `small_bytes + individual_bytes`, and
-    reclaims dead owners' capacities on retirement/finalization.
+  - `GcHeap::sweep` sums every live Native owner's exact Runtime-owned lane
+    block sizes into `self.live_bytes` alongside `small_bytes +
+    individual_bytes`, and reclaims dead owners' blocks on finalization.
   - Steady-state non-growing writes (`len < cap`) skip the Prepare-phase
     allocation/accounting path completely.
 
@@ -261,11 +365,13 @@ an unchecked Rust `try_reserve` cannot enforce a hard limit because
    - Both guards live in `NativePrefix` (single-threaded actor word, RAII
      release on normal return, error, cancellation, or unwind) and define exact
      cursor-invalidation timing.
-   - **Revision ownership honesty:** `NativePrefix` stores the runtime-owned
-     `revision: u64` counter. Where `mark_structural()` is triggered by library
-     edits (and automatically on `EdgeBuffer` structural length/capacity
-     changes), Runtime owns storage and monotonicity of the counter while
-     library tests verify every structural mutation bumps it.
+   - **Revision ownership honesty (logical mutation only, never backing-block relocation):**
+     `NativePrefix` stores the runtime-owned `revision: u64` counter and
+     enforces monotonicity, but **never** advances `revision` merely because a
+     backing block relocated or grew capacity (so pure `Vec::reserve` preserves
+     cursors). `revision` advances **only** on committed logical structural
+     mutations via explicit `mark_structural()` (e.g., `Vec` length/order
+     changes, `HashMap` insert/remove/rehash that changes traversal order).
 
 ---
 
@@ -296,6 +402,33 @@ Preserve [collection-access.md](spec/collection-access.md):
    migrate **stored hashes** without re-running user `Hash` callbacks; reject
    same-table writes during probing by default; require zero VM-specific
    collection paths.
+4. **Chunked cooperative cancellation & observable cursor invalidation (`NC02`/`NC03`):**
+   - **Cancellation polling:** `sort`, `compaction` (`retain`/`dedup`), and
+     `rehash` must **not** hide an entire `O(n)` / `O(n log n)` loop inside an
+     uninterruptible non-polling commit. Perform chunked **cancellation-only**
+     checks (`cancel.check()`, never `poll_heap` while holding staged backing
+     blocks!) during staging/rebuilding/comparison work, leaving only the final
+     pointer-swap handoff non-failing and non-polling.
+   - **Observable cursor invalidation (tested via next cursor read & container
+     contents, never raw `revision` numbers):**
+     - Ordinary non-structural element overwrite (`Vec::set(i, v)`): does
+       **not** invalidate existing `VecIter` cursors.
+     - Pure capacity growth without moving elements (`Vec::reserve`): does
+       **not** invalidate existing `VecIter` cursors (if length/order are
+       unchanged); structural length/order mutations (`push`, `pop`, `retain`,
+       `dedup`, `sort*`, `clear`) **do** invalidate `VecIter` cursors.
+     - `HashMap`/`HashSet`: any structural entry insertion, removal, `clear`,
+       or `rehash` **invalidates** existing cursors (overwriting an existing
+       key's value without rehash does not invalidate).
+     - **Mid-sort failure/cancellation:** if `sort*` fails or is cancelled
+       *after* moving one or more elements, existing cursors **are**
+       invalidated because element order has already changed.
+5. **External `BTreeMap<i32, T>` witness scope:**
+   The roadmap's external `BTreeMap<i32, T>` witness proves that a third-party
+   library can build an ordered container strictly **on top of `NC01`'s public
+   `NativeData` + Runtime-controlled lanes** (not by wrapping Rust's
+   `std::collections::BTreeMap`). Do not relax `NativeData` or bypass Runtime
+   accounting for this witness.
 
 ---
 
@@ -305,9 +438,9 @@ Track concrete, measurable structural and timing metrics per phase instead of
 inaccurate per-element approximations (note: a `HashMap<i64, i64>` has two
 8-byte payload lanes = 16 B before control bytes and load-factor overhead):
 
-- **Per-lane storage width** (e.g., 8 B/slot for scalar lane or `EdgeBuffer`
-  lane) AND **total bytes per live entry** at a stated load factor (e.g., 0.5 /
-  0.75);
+- **Per-lane storage width** (`0/1/2/4/8 B` per element for exact-width packed
+  `ScalarBuffer`; pointer width for `EdgeBuffer`) AND **total bytes per live
+  entry** at a stated load factor (e.g., 0.5 / 0.75);
 - **GC mark work on scalar vs. reference containers** (verifying zero
   per-element edge tracing for scalar-only containers);
 - **Peak temporary roots** inside long iteration/lookup loops (`O(1)` bound)
@@ -321,14 +454,60 @@ inaccurate per-element approximations (note: a `HashMap<i64, i64>` has two
 
 | Phase | Scope | Primary Owners | Exit Criteria & Focused Verification |
 | :---: | :--- | :--- | :--- |
-| **NC01** | **Minimal Sound Public Generic Native API** | `kagari-runtime` (`heap/storage/native.rs`, `heap.rs`, `native/binding/`, `code/native.rs`, `vm/native.rs`, `api/engine/registration.rs`), compiler/exec authoring check | `NativeData`-only metadata + Runtime-owned `ScalarBuffer`/`EdgeBuffer` lanes with two-phase prepare/commit (no GC under payload borrow; pre-reserved root slots for `pop`/cleanup), same-lineage leased literal acceptance without default copying, lane-bound `TypeToken` credentials + non-escaping `'scope` temp roots, monotonic lineage `u16` `storage_tag`s committed atomically in `publish` (read-only adoption), exact pre-allocation sweep-integrated accounting (`clear` keeps capacity; shrink/sweep refunds), `NativePrefix` exclusive vs. probe guards + `revision`, unified authoring/install/link `callable_requirements`. **Endpoint witness:** one external generic container using **only public APIs**, covering scalar + ref instantiations, two same-bank ref lanes proven non-interchangeable, non-escaping inner temp-root scope, a GC-triggering script callback, Host-storage rejection, leased literal `"Alice"` survival after old `CodeLease` drop + GC, OOM no-growth + cross-GC retention + explicit release/sweep quota recovery, `A → B → C` reload with added/removed/reordered generic applications + same-base dual-candidate stale-publish rejection, source vs. `.kbc` parity, and targeted Miri. *(Also run a minimal slice of the external `BTreeMap<i32, T>` witness early while the public API can still adjust.)* |
-| **NC02** | **`Vec<T>`, `VecIter<T>`, Sorting & Core `[T]`/`Range` `Iterable`** | `library/core/core/array.kgr`, `library/core/core/ops.kgr`, `library/core/core/iter.kgr`, `crates/kagari-core-image`, `library/std/std/collections.kgr`, `crates/kagari-stdlib` | Restore built-in `[T]` & bounded fixed-width integer `Range` / `RangeInclusive` `Iterable` in **Core** (orphan-rule compliant, with `core.kbc`/`core.map` verification; explicitly exclude startless `RangeTo`/`RangeToInclusive`/`RangeFull` per [ops.kgr:250-270](../library/core/core/ops.kgr#L250-L270), testing empty ranges, reversed ranges, and `RangeInclusive` terminating cleanly at integer `MAX` without `+1` overflow). Implement `Vec<T>` & `VecIter<T>` via `NC01` public APIs (`List`/`MutableList`/`Index`/`Iterable`/`FromIterator`/`PartialEq`/`Debug`), public exact-signature closure call for `sort_by`/`sort_by_key`, GC-visible scratch, `retain`/`dedup`, exclusive sort/compaction guard. **Verify `Vec` source-free end-to-end (`standard.kbc`/`standard.map`)**, sort stability (equal keys preserve order), comparator error/cancel mid-move multiset preservation (without undoing completed callback effects), alias `get`/`set` rejection during sort/retain, Miri, and `Vec` microbenchmark. |
-| **NC03** | **`HashMap<K, V>`, `HashSet<T>` & Cursors** | `library/std/std/collections.kgr`, `crates/kagari-stdlib` | Implement collision-tested `HashMap<K, V>`, `HashSet<T>`, and revision-checked cursors strictly on `NC01` `NativeData` + Runtime-controlled lanes (`Map`/`MutableMap`/`Set`/`MutableSet`/`Iterable`/`FromIterator`/`PartialEq`/`Debug`); migrate stored hashes on resize without extra user `Hash` callbacks; reject same-table writes during probing by default; evaluate exact admitted Core primitive key fast paths (`String`/integers/bool/char—never `f32`/`f64`) once call sites exist. **Verify `Map`/`Set` source-free end-to-end**, user-struct `Hash`/`PartialEq` guarded reentry (no silent replay), reload current-implementation selection without rehash, literal key survival, OOM rollback, and `HashMap` microbenchmark (reporting lane width, bytes/live entry at load factor, temp-root peak, reentry count). |
-| **NC04** | **Static `List` Extension Algorithms & Scoped Rust/Serde DTO Wrappers** | `library/std/std/collections.kgr`, `crates/kagari-stdlib` | **Do NOT add method-level generics (`sorted_by_key<K>`, `sort_by_key<K>`) onto `List<T>`/`MutableList<T>` traits** (which would violate dynamic-interface eligibility and break `val xs: List<i32> = vec`). Deliver generic algorithms via the static extension pattern (`IteratorExt::map` style) taking `List<T>`/`MutableList<T>` interface values and using ordinary dynamic `get`/`set`/iteration slots internally. Define exact v1 scope for library-owned Rust/Serde DTO adapters without assuming unsupported `serialize_map`/`deserialize_map` ([writer.rs:203](../crates/kagari-runtime/src/vm/dto/serde/writer.rs#L203), [reader.rs:179](../crates/kagari-runtime/src/vm/dto/serde/reader.rs#L179)). Verify DTO round-trip, cancellation, and tamper contracts. |
-| **NC05** | **Dependency-Sorted Consumer Restoration & Benchmarks** | `kagari-sema`, `kagari-compiler`, `kagari-analyzer`, `kagari-stdlib`, `kagari`, `benchmarks/lua-comparison` | Triage all 49 paused `NC01-NC06` blocks by actual dependency instead of mechanical bulk unpausing: restore NC-owned cases as-is; hand `SL01`-dependent cases (e.g., legacy `split -> List<String>` fixtures migrating to lazy `Split`) to `SL01` while preserving valid assertions (empty fields, Unicode boundaries). Complete external `BTreeMap<i32, T>` API witness (not a Std tree deliverable), original GC/collection workloads, active failing SDK/stdlib cases, `standard.kbc`/`standard.map` `--check`, and paired collection benchmarks against Lua 5.4.9. *(Single authoritative deliverable inventory for `Vec`/`HashMap`/`HashSet` stays in [collection-access.md](spec/collection-access.md) and this plan.)* |
-| **NC06** | **Final Acceptance, Miri & Docs Closure (No New Capabilities)** | `docs/`, `kagari-runtime`, `kagari-stdlib` | Final acceptance only—no new features. Strict-provenance Miri on `heap::storage::native`, `vm::native`, and collection payloads; reload + retained-closure + async-park + Host-containment integration tests; update [architecture/runtime.md](architecture/runtime.md), [spec/collection-access.md](spec/collection-access.md), and [implementation-roadmap.md](implementation-roadmap.md), then retire this plan per `AGENTS.md`. |
+| **NC01** | **Minimal Sound Public Generic Native API (Two-Slice Entry)** | `kagari-runtime` (`heap/storage/native.rs`, `heap.rs`, `native/binding/`, `code/native.rs`, `code/reload.rs`, `vm/native.rs`, `api/engine/registration.rs`), compiler/exec authoring check | **Slice 1 (vertical API probe — do not freeze public API before passing):** public open-generic invocation binding (parametric carrier schema with exact scalar domain validation), `NativeData`-only metadata + exact-width packed (`0/1/2/4/8 B`) `ScalarBuffer` & `EdgeBuffer` explicit-`Layout` lanes, `Execution`-managed `heap.scoped` temp-root scopes (universally traced by all 13 `poll_heap` paths) with outer-slot callback return handoff and zero `RootSlab` leases, distinct `storage_tag` / current-image `TypeToken` / `LaneId` credentials. **Slice 1 witness:** one external generic container (one constructor + one edit thunk, no pre-registered concrete parameter types) running scalar (`C<i32>`, `C<u8>`) + ref (`C<String>`) instances via standalone `.kbc` and source, rejecting wrong instantiations/invalid scalar domains/wrong `LaneId` accessor, removing an object from a lane so it survives **only** via temp root across a callback that performs a GC-triggering allocation (e.g., `ArrayRepeat`) and returns a fresh reference—asserting **zero new `RootSlab` leases**. **Slice 2 (full `NC01` closure before `NC02`):** same-lineage leased literal `"Alice"` survival after old `CodeLease` drop + GC; multi-lane grow with pre-GC peak estimate, cancel-only (`cancel.check()`) staging, and **injected 2nd-lane allocation failure** asserting receiver contents/capacities/cursors unchanged and `live_bytes` equal to post-GC/pre-staging baseline + cross-GC retention + shrink/sweep quota recovery; cumulative lineage `u16` `storage_tag` registry (storing re-importable semantic evidence, never pair-specific `Projection` numbers) committed atomically in `publish` with read-only `adopt`, verified by **absent-middle-generation `A → B → C` reload** + dual-candidate stale-publish rejection; `NativePrefix` exclusive vs. probe guards + logical-only `revision`; unified `callable_requirements`; minimal lane-backed external `BTreeMap<i32, T>` slice; and targeted Miri. |
+| **NC02** | **`Vec<T>`, `VecIter<T>`, Sorting & Core `[T]`/`Range` `Iterable`** | `library/core/core/array.kgr`, `library/core/core/ops.kgr`, `library/core/core/iter.kgr`, `crates/kagari-core-image`, `library/std/std/collections.kgr`, `crates/kagari-stdlib` | Restore built-in `[T]` & bounded fixed-width integer `Range` / `RangeInclusive` `Iterable` in **Core** (orphan-rule compliant, with `core.kbc`/`core.map` verification; explicitly exclude startless `RangeTo`/`RangeToInclusive`/`RangeFull` per [ops.kgr:250-270](../library/core/core/ops.kgr#L250-L270), testing empty ranges, reversed ranges, and `RangeInclusive` terminating cleanly at integer `MAX` without `+1` overflow). Implement `Vec<T>` & `VecIter<T>` via `NC01` public APIs (`List`/`MutableList`/`Index`/`Iterable`/`FromIterator`/`PartialEq`/`Debug`), public exact-signature closure call for `sort_by`/`sort_by_key`, GC-visible scratch, `retain`/`dedup`, exclusive sort/compaction guard, and chunked cancellation polling during `sort`/`compaction` staging. **Verify `Vec` source-free end-to-end (`standard.kbc`/`standard.map`)**, sort stability (equal keys preserve order), comparator error/cancel mid-move multiset preservation (invalidating existing cursors without undoing completed callback effects), observable cursor-invalidation rules (`set`/`reserve` keep cursors; structural edits/mid-sort failure invalidate on next read), alias `get`/`set` rejection during sort/retain, Miri, and `Vec` microbenchmark. |
+| **NC03** | **`HashMap<K, V>`, `HashSet<T>` & Cursors** | `library/std/std/collections.kgr`, `crates/kagari-stdlib` | Implement collision-tested `HashMap<K, V>`, `HashSet<T>`, and cursor invalidation strictly on `NC01` `NativeData` + explicit-`Layout` Runtime lanes (`Map`/`MutableMap`/`Set`/`MutableSet`/`Iterable`/`FromIterator`/`PartialEq`/`Debug`); migrate stored hashes on resize without extra user `Hash` callbacks; chunked cancellation polling during `rehash` staging; reject same-table writes during probing by default; evaluate exact admitted Core primitive key fast paths (`String`/integers/bool/char—never `f32`/`f64`) once call sites exist. **Verify `Map`/`Set` source-free end-to-end**, user-struct `Hash`/`PartialEq` guarded reentry (no silent replay), reload current-implementation selection without rehash, literal key survival, multi-lane OOM rollback, observable cursor invalidation on insert/remove/rehash vs. value overwrite, and `HashMap` microbenchmark (reporting lane width, bytes/live entry at load factor, temp-root peak, reentry count). |
+| **NC04** | **Static `List` Extension Algorithms, Legacy Backdoor Retirement & Scoped DTO Wrappers** | `library/std/std/collections.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` | **Do NOT add method-level generics (`sorted_by_key<K>`, `sort_by_key<K>`) onto `List<T>`/`MutableList<T>` traits** (which would violate dynamic-interface eligibility and break `val xs: List<i32> = vec`). Deliver generic algorithms via the static extension pattern (`IteratorExt::map` style) taking `List<T>`/`MutableList<T>` interface values and using ordinary dynamic `get`/`set`/iteration slots internally. **Retire legacy `Shape::List/Set/Map` Runtime backdoors:** migrate `*_content_equal` and interface `Debug` off `LinkedAdapter::Collection*` ([collections.rs:8-48](../crates/kagari-stdlib/src/collections.rs#L8-L48), [code/native.rs:438-449](../crates/kagari-runtime/src/code/native.rs#L438-L449)) onto public interface/script implementations (or explicitly document a narrow reflection-only scope exception if needed). Define exact v1 scope for library-owned Rust/Serde DTO adapters without assuming unsupported `serialize_map`/`deserialize_map` ([writer.rs:203](../crates/kagari-runtime/src/vm/dto/serde/writer.rs#L203), [reader.rs:179](../crates/kagari-runtime/src/vm/dto/serde/reader.rs#L179)). Verify DTO round-trip, cancellation, and tamper contracts. |
+| **NC05** | **Dependency-Sorted Consumer Restoration & Benchmarks** | `kagari-sema`, `kagari-compiler`, `kagari-analyzer`, `kagari-stdlib`, `kagari`, `benchmarks/lua-comparison` | Triage all 49 paused `NC01-NC06` blocks by actual dependency instead of mechanical bulk unpausing: restore NC-owned cases as-is; hand `SL01`-dependent cases (e.g., legacy `split -> List<String>` fixtures migrating to lazy `Split`) to `SL01` while preserving valid assertions (empty fields, Unicode boundaries). Complete lane-backed external `BTreeMap<i32, T>` API witness (not wrapping Rust `std::collections::BTreeMap` and not a Std deliverable), original GC/collection workloads, active failing SDK/stdlib cases, `standard.kbc`/`standard.map` `--check`, and paired collection benchmarks against Lua 5.4.9. *(Single authoritative deliverable inventory for `Vec`/`HashMap`/`HashSet` stays in [collection-access.md](spec/collection-access.md) and this plan.)* |
+| **NC06** | **Final Acceptance, Miri & Docs Closure (No New Capabilities)** | `docs/`, `kagari-runtime`, `kagari-stdlib` | Final acceptance only—no new features. Strict-provenance Miri on `heap::storage::native`, `vm::native`, and collection payloads; reload + retained-closure + async-park + Host-containment integration tests; update [architecture/runtime.md](architecture/runtime.md), [spec/collection-access.md](spec/collection-access.md) (removing stale Rust-std-hash and dynamic-interface `sort_by_key` wording), and [implementation-roadmap.md](implementation-roadmap.md), then retire this plan per `AGENTS.md`. |
 
 ---
+
+## NC01 checkpoint and handoff
+
+Both slices are implemented in the Compact Runtime. The public
+[`GenericNativeFn` / `GenericCtx` boundary](architecture/runtime.md#open-generic-native-storage)
+uses the existing authored callback evidence. The selected ordinary callback
+route is available to external providers; arbitrary user-closure invocation,
+GC-owned merge scratch, and rehash-specific staging remain with the algorithms
+that first need them (`NC02` / `NC03`). No production collection or artifact
+format change is part of `NC01`.
+
+- [`generic_native.rs`](../crates/kagari-runtime/tests/compact_facade/generic_native.rs)
+  drives one provider through source and stripped `.kbc` for signed, narrow,
+  and reference values. It checks wrong schemas, owner/lane/type rejection,
+  `Option` transfer, and a GC-triggering selected callback. A source-free VM
+  witness additionally asserts zero external root leases, temporary-root
+  cleanup, rejected noncanonical scalar carriers, and Host containment.
+- [`lanes.rs`](../crates/kagari-runtime/src/heap/storage/native/lanes.rs)
+  verifies exact width, quota and second-lane allocation rollback, shrink and
+  sweep recovery, guarded aliases, and atomic row append. A failed second
+  field changes neither the first lane nor its revision. Capacity replacement
+  does not advance the logical revision.
+- The [public ordered provider](../crates/kagari-runtime/tests/compact_facade/generic_publication.rs)
+  proves a fixed-`i32` ordered container can use only the public lanes. It is
+  a bounded ordered-storage witness, not the complete external B-tree fixture
+  (`NC05`). It rejects stale publication and preserves a literal across GC.
+  Previously executed imports must still satisfy retained demand, so this
+  witness cannot drop the actual import in its middle image. A separate
+  [verified storage witness](../crates/kagari-runtime/src/code/native/storage.rs)
+  uses an unused import to reach the real absent-middle state: `B` omits the
+  application, a weak lease observes `A`'s code drop, and `C` reconnects the
+  original tag and literal slot after collection. Retained-demand checks are
+  not relaxed.
+
+Local evidence: 72 focused Runtime unit tests, 10 Compact facade tests, the
+scoped-handle compile-fail doctest, and compiler Native callback wire parity
+passed. The 12 Native SDK artifact cases passed after regenerating the stale
+ignored fixture with `scripts/check_features.py --emit-mixed`. Strict-provenance
+Miri passed 13 in-memory lane, generic VM, and storage
+publication tests on Windows (`MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly
+miri test --locked -p kagari-runtime --lib -- lanes::tests vm::native::generic::tests
+code::native::storage::tests`). The broader source-compiling reentry tests run
+natively; Windows Miri isolation rejects their source database's current-directory
+lookup. All four local quality gates and `kg fmt --check` on the added fixtures
+passed. No timing claim is made before real `Vec` / `HashMap` call sites. Full
+workspace tests and exhaustive platform/backend coverage remain CI-only.
 
 ## Local Verification Gate (Per Phase)
 

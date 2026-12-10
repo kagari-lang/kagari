@@ -78,6 +78,33 @@ and are reached through validated capabilities. The collector can finalize
 Native-owned storage after it detaches the object's traceable state. See the
 [Runtime model](../spec/runtime.md#gc-heap).
 
+### Open-generic Native storage
+
+`HostPackage::bind_generic_storage` authorizes one lane template for an opaque
+Native declaration. `bind_generic_native` separately installs an exact carrier
+schema and one thunk for its concrete applications. Linking authenticates the
+installed declarations against verified Native imports and prepares the same
+layout and callbacks for source and source-free consumers. A storage tag names
+a concrete application for the life of its installation lineage. A prepared
+value token names an exact type only within the linked image; a lane accessor
+names one lane of one owner. A value may move between two lanes of the same
+exact type, but their accessors are not interchangeable.
+
+The heap owns the packed scalar or traced reference lanes alongside fixed,
+edge-free `NativeData` metadata. Growth checks the combined peak before
+allocation, stages all requested lanes without collecting, and replaces their
+backing blocks only after preparation succeeds. Capacity changes do not advance
+logical revisions. Row append validates all fields and advances the revision
+with the commit. Actor-local guards restrict reentrant access to the receiver;
+Host containment checks still apply to reference writes.
+
+`GenericCtx` scopes register temporary edges in the heap's traced root stack.
+The scope releases its suffix, including on unwind. Selected callbacks can
+collect after payload loans end, and reference results are transferred to a
+reserved caller root before the nested frame releases its roots. This handoff
+is not an external `RootSlab` lease. See the [external provider
+witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs).
+
 ### Error reasons and diagnostic context
 
 A trap carries the exact verified body and instruction origin when available.

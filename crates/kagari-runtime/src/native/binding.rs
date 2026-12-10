@@ -57,6 +57,7 @@ use self::{
 use super::{
     array::{ArrayOperation, PreparedArray},
     collection::{CollectionDebug, PreparedCollection},
+    generic::{GenericAdapter, GenericNativeFn, PreparedGenericCall},
     reduction::{PreparedReduction, Reduction},
     task::{PreparedTaskOperation, TaskOperation},
 };
@@ -215,6 +216,7 @@ type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + 
 pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
     Bound(Arc<BoundThunk>),
+    Generic(Arc<PreparedGenericCall>),
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
     Array(PreparedArray),
@@ -230,6 +232,7 @@ impl fmt::Debug for NativeInvoker {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
             Self::Bound(_) => "Bound",
+            Self::Generic(_) => "Generic",
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",
             Self::Array(_) => "Array",
@@ -252,6 +255,7 @@ impl NativeInvoker {
             Self::Plain(invoke) => invoke(cx, next),
             Self::HostHandles(adapter) => adapter.invoke(cx, next),
             Self::Bound(invoke) => invoke(cx, next),
+            Self::Generic(_) => unreachable!("generic invocation requires scoped materialization"),
             Self::Array(array) => cx.array_operation(*array, next),
             Self::StringLength => cx
                 .string_at(next[0])
@@ -443,6 +447,7 @@ enum Adapter {
         encoding: ResultEncoding,
         storage: Box<[StorageUse]>,
     },
+    Generic(GenericAdapter),
     Array(ArrayOperation),
     Collection(Shape),
     CollectionDebug(CollectionDebug),
@@ -517,6 +522,10 @@ impl Adapter {
             {
                 Some((invoker.clone(), *encoding))
             }
+            Self::Generic(adapter) if !has_host_policy => {
+                let (prepared, encoding) = adapter.prepare(import, storage)?;
+                Some((NativeInvoker::Generic(Arc::new(prepared)), encoding))
+            }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
                 Some((
                     NativeInvoker::Array(operation.prepare(
@@ -568,6 +577,9 @@ pub enum NativeLinkFault {
 
     #[error("native application uses an unsupported operation or carrier")]
     Unsupported,
+
+    #[error(transparent)]
+    Storage(#[from] NativeStorageFault),
 }
 
 impl NativeBindings {
@@ -595,6 +607,23 @@ impl NativeBindings {
                 storage: typed_storage::<N::Args, N::Output>().into_boxed_slice(),
             },
         )
+    }
+
+    pub(crate) fn bind_generic<N: GenericNativeFn>(
+        &mut self,
+        authorized: NativeDeclaration,
+    ) -> Result<(), NativeLinkFault> {
+        let adapter = GenericAdapter::new::<N>(&authorized)?;
+        self.insert(authorized, Adapter::Generic(adapter))
+    }
+
+    pub(crate) fn has_generic_calls(&self) -> bool {
+        self.providers.values().any(|provider| {
+            provider
+                .adapters
+                .iter()
+                .any(|adapter| matches!(adapter, Adapter::Generic(_)))
+        })
     }
 
     pub(crate) fn bind_loan<N: NativeLoanFn>(

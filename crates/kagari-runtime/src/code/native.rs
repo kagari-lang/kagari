@@ -169,20 +169,33 @@ impl AdmittedNatives {
     pub(super) fn link(
         program: &CompactProgram,
         bindings: Option<&NativeBindings>,
-        previous: Option<&NativeSlots>,
+        previous: Option<(&NativeSlots, &ManagedStorage)>,
         plan: &ReloadPlan,
         targets: &NativeTargets<'_>,
         interfaces: &mut InterfaceLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let storage = storage::link(program, bindings.map(NativeBindings::storage), cancel)?;
+        let storage = storage::link(
+            program,
+            bindings.map(NativeBindings::storage),
+            previous.map(|(_, storage)| storage),
+            bindings.is_some_and(NativeBindings::has_generic_calls),
+            cancel,
+        )?;
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
             pending.push(targets.prepare(bindings, &storage, import, interfaces, cancel)?);
         }
         reject_unavailable(&mut pending, cancel)?;
-        Self::relocate(program, pending, storage, previous, plan, cancel)
+        Self::relocate(
+            program,
+            pending,
+            storage,
+            previous.map(|(slots, _)| slots),
+            plan,
+            cancel,
+        )
     }
 
     fn relocate(

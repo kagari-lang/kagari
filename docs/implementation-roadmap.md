@@ -1095,20 +1095,18 @@ optimization remain separate scopes. Git history owns the completed OM ledger.
 
 ## Library-owned native collections
 
-[NC01-NC06](native-collections-plan.md) are queued and unstarted. Runtime/Host
-organization and kagari-gc integration are implemented; the
-[NC handoff](native-collections-plan.md#runtime-and-gc-handoff) owns restoration of
-withdrawn providers and their original source/artifact/performance consumers.
-Rebase the historical NC/PG pairing and inventory before activation. Do not replay
-collector or Runtime integration phases, privileged storage or the removed
-extraction API. Current contracts belong to the [Runtime map](architecture/runtime.md)
-and [GC provider design](gc-implementation-design.md).
+[`NC01`](native-collections-plan.md#nc01-checkpoint-and-handoff) implemented the
+public open-generic Native storage and checked invocation boundary on Compact.
+`NC02`–`NC06` remain unstarted. The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
+owns restoration of withdrawn providers and their original source, artifact,
+and performance consumers. Do not replay collector integration, privileged
+storage or the removed extraction API. The lasting boundary belongs to the
+[Runtime map](architecture/runtime.md#open-generic-native-storage).
 
-Libraries own concrete storage/algorithms. Runtime supplies checked dynamic access,
-accounting, GC, scoped operation protection, revisions and current/retained call
-selection. NC01 identifies concrete remaining constructor/edit/Host evidence gaps
-against that proven public boundary. Vec/HashMap/HashSet, base cursors, Rust/Serde
-adapters, source-free consumers and the public external BTreeMap<i32, T> fixture
+Libraries own concrete storage and algorithms. Runtime supplies checked lane
+access, accounting, tracing, scoped operation protection, revisions, and
+current/retained call selection. Vec/HashMap/HashSet, base cursors, Rust/Serde
+adapters, source-free consumers, and the full external `BTreeMap<i32, T>` fixture
 remain NC work. Builtin Array stays separate. Restore original inherited GC
 workloads/gates after provider admission works; passing standalone/call controls
 are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr)

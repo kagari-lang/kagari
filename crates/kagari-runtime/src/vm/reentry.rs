@@ -8,17 +8,25 @@ use stacker::remaining_stack;
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
-    code::{BodyIndex, CodeLease, NamedEntry},
+    code::{BodyIndex, ClosureTarget, CodeLease, NamedEntry},
     heap::{GcError, GcSlot, callables::Callable},
     native::binding::NativeFault,
 };
 
 use super::{
-    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Value,
+    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Returned, RunOutcome,
+    Value,
     statics::{abandoned_initializer, initializer_failure},
 };
 
 const MAX_REENTRY_DEPTH: u8 = 32;
+
+pub(super) enum ScopedReturn {
+    Unit,
+    Scalar(u64),
+    /// The reference is already in the caller's pre-reserved result slot.
+    Ref,
+}
 
 impl Execution<'_> {
     /// Reenter through an exported typed handle resolved against this
@@ -67,7 +75,12 @@ impl Execution<'_> {
                 body,
             },
         };
-        self.reenter_target(target, Some(receiver), EntryArguments::Ingress(arguments))
+        self.reenter_target(
+            target,
+            Some(receiver),
+            EntryArguments::Ingress(arguments),
+            Self::run_from,
+        )
     }
 
     pub(super) fn reenter_named(
@@ -75,8 +88,7 @@ impl Execution<'_> {
         slot: FunctionRef,
         arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
-        self.reenter_target(Callable::Named(slot), None, arguments)
+        self.reenter_selected(ClosureTarget::Named(slot), arguments, Self::run_from)
     }
 
     pub(super) fn reenter_exact(
@@ -84,9 +96,50 @@ impl Execution<'_> {
         body: BodyIndex,
         arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
-        let lease = self.image.code.clone();
-        self.reenter_target(Callable::Generated { lease, body }, None, arguments)
+        self.reenter_selected(ClosureTarget::Exact(body), arguments, Self::run_from)
+    }
+
+    /// Run a selected script callback, publishing a reference result into an
+    /// existing slot in the caller's temporary-root scope. Scalar, unit and
+    /// fault exits leave that slot unchanged.
+    pub(super) fn reenter_scoped(
+        &mut self,
+        target: ClosureTarget,
+        arguments: EntryArguments<'_>,
+        result_slot: usize,
+    ) -> Result<ScopedReturn, ExecutionError> {
+        assert!(
+            result_slot < self.heap.scoped_base(),
+            "reserved callback result slot"
+        );
+        self.reenter_selected(target, arguments, |execution, floor, origin| {
+            match execution.drive_until_boundary(floor, origin, &mut None, None)? {
+                RunOutcome::Complete(Returned::Ref(slot)) => {
+                    if slot.is_null() {
+                        return Err(GcError::InvalidSlot.into());
+                    }
+                    // SAFETY: the return bank is live, the active lineage leases
+                    // any literal, and nested scopes preserve the caller's prefix.
+                    unsafe { execution.heap.scoped_set(result_slot, slot) };
+                    Ok(ScopedReturn::Ref)
+                }
+                RunOutcome::Complete(Returned::Scalar(bits)) => Ok(ScopedReturn::Scalar(bits)),
+                RunOutcome::Complete(Returned::Unit) => Ok(ScopedReturn::Unit),
+                RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
+            }
+        })
+    }
+
+    /// Restore the temporary-root stack on normal return, failure, or unwind.
+    /// No heap borrow spans `run`. The caller must not use suffix indices or
+    /// rely on their roots after this scope ends.
+    pub(super) fn with_temp_roots<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let base = self.heap.scoped_base();
+        let scope = TempRoots {
+            execution: self,
+            base,
+        };
+        run(scope.execution)
     }
 
     pub(super) fn with_native_suffix<R>(
@@ -97,12 +150,30 @@ impl Execution<'_> {
         run(suffix.execution)
     }
 
-    fn reenter_target(
+    fn reenter_selected<R>(
+        &mut self,
+        target: ClosureTarget,
+        arguments: EntryArguments<'_>,
+        run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
+    ) -> Result<R, ExecutionError> {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        let target = match target {
+            ClosureTarget::Named(slot) => Callable::Named(slot),
+            ClosureTarget::Exact(body) => Callable::Generated {
+                lease: Arc::clone(&self.image.code),
+                body,
+            },
+        };
+        self.reenter_target(target, None, arguments, run)
+    }
+
+    fn reenter_target<R>(
         &mut self,
         target: Callable<Arc<CodeLease>>,
         receiver: Option<GcSlot>,
         arguments: EntryArguments<'_>,
-    ) -> Result<Value, ExecutionError> {
+        run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
+    ) -> Result<R, ExecutionError> {
         let mut suffix = Reentry::new(self)?;
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
@@ -122,7 +193,7 @@ impl Execution<'_> {
                 execution.enter_body(body, retained, receiver, arguments)
             }
         }
-        .and_then(|()| execution.run_from(suffix.frames, &mut origin));
+        .and_then(|()| run(execution, suffix.frames, &mut origin));
         result.map_err(|fault| {
             let location = (execution.scratch.frames.len() > suffix.frames)
                 .then(|| execution.location(origin))
@@ -162,6 +233,17 @@ fn terminal(mut fault: &Fault) -> bool {
                     | GcError::NativeFinalizerPanicked
             )
     )
+}
+
+struct TempRoots<'run, 'vm> {
+    execution: &'run mut Execution<'vm>,
+    base: usize,
+}
+
+impl Drop for TempRoots<'_, '_> {
+    fn drop(&mut self) {
+        self.execution.heap.scoped_truncate(self.base);
+    }
 }
 
 struct Reentry<'run, 'vm> {

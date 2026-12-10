@@ -11,7 +11,10 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_exec::{
+    declarations::executable::ExecutableModule, exec_types::named::NamedDeclaration,
+    updates::DemandEnvelope,
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 
@@ -19,6 +22,16 @@ pub(crate) fn compile_fixture(
     file: SourceFile,
     provider: Option<&ExecutableModule>,
     extra_core: &[&str],
+    cancel: &CancellationToken,
+) -> CompactProgram {
+    compile_fixture_with_demands(file, provider, extra_core, None, cancel)
+}
+
+pub(crate) fn compile_fixture_with_demands(
+    file: SourceFile,
+    provider: Option<&ExecutableModule>,
+    extra_core: &[&str],
+    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
     cancel: &CancellationToken,
 ) -> CompactProgram {
     let file = Arc::new(file);
@@ -55,7 +68,7 @@ pub(crate) fn compile_fixture(
         cancel,
     )
     .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), retained).unwrap();
     compact_emit::emit(&mir, cancel).unwrap()
 }
 

@@ -128,6 +128,8 @@ pub(super) struct GcHeap {
     pub(super) fail_mark_growth: bool,
     #[cfg(test)]
     pub(super) fail_object_allocation: bool,
+    #[cfg(test)]
+    pub(super) fail_lane_allocation_at: Option<usize>,
 }
 
 impl Default for GcHeap {
@@ -160,6 +162,8 @@ impl GcHeap {
             fail_mark_growth: false,
             #[cfg(test)]
             fail_object_allocation: false,
+            #[cfg(test)]
+            fail_lane_allocation_at: None,
         }
     }
 
@@ -611,8 +615,41 @@ impl GcHeap {
         self.static_roots[slot as usize] = value;
     }
 
+    /// Checkpoint for a nested temporary-root scope.
+    pub(super) fn scoped_base(&self) -> usize {
+        self.scoped.len()
+    }
+
+    /// Append empty, GC-visible slots without leasing a `RootSlab` entry.
+    pub(super) fn scoped_reserve(&mut self, count: usize) -> Result<usize, GcError> {
+        self.check_quarantine()?;
+        let base = self.scoped_base();
+        self.scoped
+            .try_reserve(count)
+            .map_err(|_| GcError::AllocationFailure)?;
+        self.scoped.resize(base + count, GcSlot::NULL);
+        Ok(base)
+    }
+
+    /// Read an entry from a still-active scope. A copy is not itself a root.
+    pub(super) fn scoped_slot(&self, index: usize) -> GcSlot {
+        self.scoped[index]
+    }
+
+    /// # Safety
+    /// `slot` must be null, originally live in this heap, or an immutable
+    /// literal leased for as long as this entry can be visited.
+    pub(super) unsafe fn scoped_set(&mut self, index: usize, slot: GcSlot) {
+        self.scoped[index] = slot;
+    }
+
+    pub(super) fn scoped_truncate(&mut self, base: usize) {
+        debug_assert!(base <= self.scoped_base());
+        self.scoped.truncate(base);
+    }
+
     pub(super) fn with_scope<R>(&mut self, run: impl FnOnce(&mut HandleScope<'_>) -> R) -> R {
-        let base = self.scoped.len();
+        let base = self.scoped_base();
         run(&mut HandleScope { heap: self, base })
     }
 
@@ -686,13 +723,14 @@ impl GcHeap {
         unsafe { marked.prune_weak() };
         // A destructor failure is reported after reclamation, not as an
         // aborted mark: weak entries are already pruned and Drop is irreversible.
-        cycle.heap.quarantined = cycle.heap.finalize_native(false);
-        cycle.heap.sweep();
+        let (panicked, native_bytes) = cycle.heap.finalize_native(false);
+        cycle.heap.quarantined = panicked;
+        cycle.heap.sweep(native_bytes);
         cycle.finished = true;
         cycle.heap.check_quarantine()
     }
 
-    fn sweep(&mut self) {
+    fn sweep(&mut self, native_bytes: usize) {
         let reserved_bytes = self.reserved_string.map_or(0, |(ptr, class)| {
             // SAFETY: the private string scope still owns this page slot.
             unsafe { ptr.keep_reserved_page_slot() };
@@ -708,8 +746,8 @@ impl GcHeap {
             }
             keep
         });
-        // Both sums cover a subset of the bytes checked during allocation.
-        self.live_bytes = small_bytes + individual_bytes;
+        // The three disjoint sums cover bytes already checked at allocation.
+        self.live_bytes = small_bytes + individual_bytes + native_bytes;
         self.update_threshold();
     }
 
@@ -832,8 +870,9 @@ impl HandleScope<'_> {
     /// Each non-null `slot` must refer to its original live object in this heap.
     unsafe fn keep(&mut self, slot: GcSlot) -> Result<(), GcError> {
         if !slot.is_null() {
-            self.reserve()?;
-            self.heap.scoped.push(slot);
+            let index = self.heap.scoped_reserve(1)?;
+            // SAFETY: the caller established liveness in this heap.
+            unsafe { self.heap.scoped_set(index, slot) };
         }
         Ok(())
     }
@@ -850,11 +889,19 @@ impl HandleScope<'_> {
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
-        self.reserve()?;
+        let index = self.heap.scoped_reserve(1)?;
         // SAFETY: the caller establishes the provenance of refs.
-        let slot = unsafe { self.heap.alloc(tag, refs, scalars)? };
-        self.heap.scoped.push(slot);
-        Ok(slot)
+        match unsafe { self.heap.alloc(tag, refs, scalars) } {
+            Ok(slot) => {
+                // SAFETY: the allocation is new and owned by this heap.
+                unsafe { self.heap.scoped_set(index, slot) };
+                Ok(slot)
+            }
+            Err(error) => {
+                self.heap.scoped_truncate(index);
+                Err(error)
+            }
+        }
     }
 
     #[cfg(test)]
@@ -883,17 +930,10 @@ impl HandleScope<'_> {
         // SAFETY: the scope's roots supplement, but do not validate, vm_roots.
         unsafe { self.heap.collect_with_weak(vm_roots, prune) }
     }
-
-    fn reserve(&mut self) -> Result<(), GcError> {
-        self.heap
-            .scoped
-            .try_reserve(1)
-            .map_err(|_| GcError::AllocationFailure)
-    }
 }
 
 impl Drop for HandleScope<'_> {
     fn drop(&mut self) {
-        self.heap.scoped.truncate(self.base);
+        self.heap.scoped_truncate(self.base);
     }
 }

@@ -1,4 +1,6 @@
 mod completion;
+mod generic_native;
+mod generic_publication;
 mod host;
 mod inspection;
 mod reload;

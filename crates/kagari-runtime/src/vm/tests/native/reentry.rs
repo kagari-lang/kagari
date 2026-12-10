@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{
+    cell::Cell,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+};
 
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
@@ -19,19 +23,21 @@ use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
     code::{
-        Bindings, StagedProgram,
+        Bindings, ClosureTarget, StagedProgram,
         tests::{add_body, emit, empty_product, i32_constant, verify},
     },
     heap::GcHeap,
     native::binding::NativeBindings,
     vm::{
-        CallFrame, Execution, Limits, Scratch, Value, Vm,
-        tests::{assert_idle, function, parameter},
+        CallFrame, EntryArguments, Execution, Fault, Limits, Scratch, Value, Vm,
+        reentry::ScopedReturn,
+        tests::{assert_idle, compile, function, parameter},
     },
 };
 
 use super::{Drive, drive_import, reentry_provider};
 
+const ARRAYS: &str = include_str!("../../../../tests/fixtures/compact-kernel-arrays.kgr");
 const PREFIX: &str = "outer";
 const OUT_REF: u32 = 4;
 const OUT_SCALAR: u32 = 2;
@@ -314,7 +320,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
             scratch.scalars.as_ptr().addr(),
         ];
         match (scratch.reentry_depth, op) {
-            (0, Opcode::CallNative) => {
+            (1, Opcode::CallNative) => {
                 let index = (frame.ref_base + OUT_REF) as usize;
                 let prefix = scratch.refs[index];
                 assert_eq!(
@@ -331,7 +337,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
                         .is_none()
                 );
             }
-            (1, Opcode::AddI32Imm) if !collected => {
+            (2, Opcode::AddI32Imm) if !collected => {
                 assert_eq!(scratch.scalars[frame.scalar_base as usize], i32::MAX as u64);
                 let (_, index, prefix, old_caps, old_addrs) = outer.unwrap();
                 assert!(caps.into_iter().zip(old_caps).all(|(now, old)| now > old));
@@ -347,7 +353,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
                 unsafe { heap.collect(&scratch.refs) }.unwrap();
                 collected = true;
             }
-            (0, Opcode::ReturnRef) if outer.is_some_and(|(body, ..)| body == frame.body) => {
+            (1, Opcode::ReturnRef) if outer.is_some_and(|(body, ..)| body == frame.body) => {
                 assert!(collected);
                 assert_eq!(scratch.scalars[frame.scalar_base as usize], 40);
                 assert!(scratch.refs[(frame.ref_base + OUT_REF) as usize].is_null());
@@ -357,7 +363,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         }
     };
     let mut scratch = Scratch::default();
-    let result = Execution {
+    let slot = Execution {
         tasks: None,
         image: &linked.image,
         scratch: &mut scratch,
@@ -368,19 +374,132 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         host: None,
         before_instruction: Some(&mut observe),
     }
-    .run(run, &[])
-    .unwrap();
+    .with_temp_roots(|execution| {
+        let result_slot = execution.heap.scoped_reserve(1).unwrap();
+        let result = execution
+            .reenter_scoped(
+                ClosureTarget::Named(run),
+                EntryArguments::Ingress(&[]),
+                result_slot,
+            )
+            .unwrap();
+        assert!(matches!(result, ScopedReturn::Ref));
+        let slot = execution.heap.scoped_slot(result_slot);
+        // SAFETY: the caller's result slot keeps the returned String live.
+        assert_eq!(
+            unsafe { execution.heap.string(slot) }.unwrap(),
+            "outer: 40+2=42"
+        );
+        slot // The initialized static independently keeps this slot live.
+    });
     assert!(resumed);
     assert_idle(&scratch);
     assert_eq!(scratch.reentry_depth, 0);
-    let Value::Ref(result) = result else {
-        panic!("expected the recovered initializer's String");
-    };
-    let slot = vm.heap.root_slot(result.root()).unwrap();
-    // SAFETY: `result` keeps this same-heap slot live.
-    assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), "outer: 40+2=42");
     let Value::Ref(cached) = vm.run(run, &[], &cancel).unwrap() else {
         panic!("expected the initialized static");
     };
     assert_eq!(vm.heap.root_slot(cached.root()).unwrap(), slot);
+}
+
+#[test]
+fn scoped_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
+    let cancel = CancellationToken::default();
+    let product = compile(ARRAYS);
+    let identities = ["make_numbers", "read_number"].map(|name| function(&product, name).1);
+    let linked = StagedProgram::link(product, &cancel).unwrap();
+    let [make, read] = identities.map(|identity| linked.function_ref(&identity).unwrap());
+    let target = ClosureTarget::Exact(linked.image.body_index(make).unwrap());
+    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    vm.adopt().unwrap();
+    let bytes = vm.heap.live_bytes();
+    vm.with_execution([0, 0], &cancel, |execution| {
+        execution.with_temp_roots(|execution| {
+            let result_slot = execution.heap.scoped_reserve(1).unwrap();
+            let result = execution
+                .reenter_scoped(target, EntryArguments::Ingress(&[]), result_slot)
+                .unwrap();
+            assert!(matches!(result, ScopedReturn::Ref));
+            assert_idle(execution.scratch);
+            let array = execution.heap.scoped_slot(result_slot);
+            assert!(!array.is_null());
+            // SAFETY: the temporary result is the only root of the fresh array;
+            // the weak witness has not been through a sweep since it was read.
+            unsafe {
+                execution.heap.collect_with_weak(&[], |marked| {
+                    assert!(marked.is_marked(array));
+                })
+            }
+            .unwrap();
+            let result = execution
+                .reenter_scoped(
+                    ClosureTarget::Named(read),
+                    EntryArguments::Selected {
+                        refs: &[array],
+                        scalars: &[1],
+                    },
+                    result_slot,
+                )
+                .unwrap();
+            assert!(matches!(result, ScopedReturn::Scalar(8)));
+            assert_eq!(execution.heap.scoped_slot(result_slot), array);
+        });
+        assert_idle(execution.scratch);
+    });
+    // SAFETY: no VM frames or scoped handles remain.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert_eq!(vm.heap.live_bytes(), bytes);
+}
+
+#[test]
+fn scoped_callback_cancel_and_unwind_leave_the_outer_slot_unpublished() {
+    let cancel = CancellationToken::default();
+    let product = compile(ARRAYS);
+    let make = function(&product, "make_numbers").1;
+    let linked = StagedProgram::link(product, &cancel).unwrap();
+    let target = ClosureTarget::Named(linked.function_ref(&make).unwrap());
+    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    vm.adopt().unwrap();
+    let panic_at_return = Cell::new(true);
+    let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, op| {
+        if op == Opcode::ReturnRef {
+            assert!(!panic_at_return.get(), "unwind at callback return");
+            cancel.cancel();
+        }
+    };
+    let mut scratch = Scratch::default();
+    let mut execution = Execution {
+        image: &linked.image,
+        scratch: &mut scratch,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &cancel,
+        host: None,
+        tasks: None,
+        before_instruction: Some(&mut observe),
+    };
+    let base = execution.heap.scoped_base();
+    execution.with_temp_roots(|execution| {
+        let result_slot = execution.heap.scoped_reserve(1).unwrap();
+        let args = EntryArguments::Ingress(&[]);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            execution.with_temp_roots(|execution| {
+                execution.heap.scoped_reserve(1).unwrap();
+                execution.reenter_scoped(target, args, result_slot)
+            })
+        }));
+        assert!(unwound.is_err());
+        assert_idle(execution.scratch);
+        assert_eq!(execution.scratch.reentry_depth, 0);
+        assert_eq!(execution.heap.scoped_base(), base + 1);
+        assert!(execution.heap.scoped_slot(result_slot).is_null());
+
+        panic_at_return.set(false);
+        let result = execution.reenter_scoped(target, args, result_slot);
+        assert!(matches!(result, Err(error) if matches!(error.fault, Fault::Cancelled) && error.location.is_some()));
+        assert_idle(execution.scratch);
+        assert_eq!(execution.scratch.reentry_depth, 0);
+        assert!(execution.heap.scoped_slot(result_slot).is_null());
+    });
+    assert_eq!(execution.heap.scoped_base(), base);
 }

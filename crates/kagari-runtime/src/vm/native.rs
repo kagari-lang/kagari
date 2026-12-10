@@ -3,6 +3,7 @@
 mod array_access;
 mod collection;
 pub(crate) mod enumeration;
+pub(crate) mod generic;
 pub(crate) mod host;
 #[cfg(test)]
 mod tests;
@@ -633,10 +634,24 @@ impl Execution<'_> {
             self.scratch.scalars[frame.scalar_base as usize + dst as usize] = output?;
             return Ok(());
         }
+        if let NativeInvoker::Generic(prepared) = &linked.invoker {
+            return self.with_temp_roots(|execution| {
+                let returned = execution.invoke_generic(linked, prepared, bases, Some(handoff))?;
+                execution.publish_native_return(frame, result, returned)
+            });
+        }
         let output = self.invoke_linked(linked, bases);
         handoff.restore(self.scratch);
-        let output = output?;
-        let returned = self.materialize_native_output(linked, &output)?;
+        let returned = self.materialize_native_output(linked, &output?)?;
+        self.publish_native_return(frame, result, returned)
+    }
+
+    fn publish_native_return(
+        &mut self,
+        frame: CallFrame,
+        result: ResultSlot,
+        returned: Returned,
+    ) -> Result<(), Fault> {
         match (result, returned) {
             (ResultSlot::Unit, Returned::Unit) => {}
             (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
@@ -697,6 +712,29 @@ impl Execution<'_> {
         slot: u32,
         arguments: EntryArguments<'_>,
     ) -> Result<Value, Fault> {
+        self.call_native_selected_with(slot, arguments, |execution, linked, returned| {
+            let slot = match returned {
+                Returned::Unit => return Ok(Value::Unit),
+                Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),
+                Returned::Ref(slot) => slot,
+            };
+            execution.check_parkable(slice::from_ref(&slot), false)?;
+            // SAFETY: the materialized result is still live. No collecting
+            // safepoint intervenes between materialization and this host root.
+            let root = unsafe { execution.heap.root(slot) }?;
+            Ok(Value::Ref(TypedRoot {
+                ty: linked.signature.result.clone(),
+                root,
+            }))
+        })
+    }
+
+    fn call_native_selected_with<R>(
+        &mut self,
+        slot: u32,
+        arguments: EntryArguments<'_>,
+        publish: impl FnOnce(&mut Self, &PreparedNativeCall, Returned) -> Result<R, Fault>,
+    ) -> Result<R, Fault> {
         self.poll()?;
         let image = self.image;
         let linked = image.native_call(slot);
@@ -715,20 +753,15 @@ impl Execution<'_> {
             scratch.refs.resize(refs, GcSlot::NULL);
             scratch.scalars.resize(scalars, 0);
             execution.write_arguments(&linked.signature.params, arguments, bases)?;
+            if let NativeInvoker::Generic(prepared) = &linked.invoker {
+                return execution.with_temp_roots(|execution| {
+                    let returned = execution.invoke_generic(linked, prepared, bases, None)?;
+                    publish(execution, linked, returned)
+                });
+            }
             let output = execution.invoke_linked(linked, bases)?;
-            let slot = match execution.materialize_native_output(linked, &output)? {
-                Returned::Unit => return Ok(Value::Unit),
-                Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),
-                Returned::Ref(slot) => slot,
-            };
-            execution.check_parkable(slice::from_ref(&slot), false)?;
-            // SAFETY: this is a just-allocated object or the provider's
-            // returned value, and no collecting safepoint intervenes before rooting.
-            let root = unsafe { execution.heap.root(slot) }?;
-            Ok(Value::Ref(TypedRoot {
-                ty: linked.signature.result.clone(),
-                root,
-            }))
+            let returned = execution.materialize_native_output(linked, &output)?;
+            publish(execution, linked, returned)
         })
     }
 

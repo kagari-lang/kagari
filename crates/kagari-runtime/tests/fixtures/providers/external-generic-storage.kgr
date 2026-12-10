@@ -1,0 +1,63 @@
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+native struct C<T>;
+
+native fn make<T>(value: T) -> C<T>;
+
+native fn transfer<T>(source: C<T>, destination: C<T>, wrong_type: bool) -> Option<T>;
+
+fn roundtrip<T>(value: T, fallback: T) -> T {
+    val source = make(value);
+    val destination = make(fallback);
+    val moved = transfer(source, destination, true);
+    match transfer(source, destination, true) {
+        Some(_) => fallback,
+        None => match moved {
+            Some(result) => result,
+            None => fallback,
+        },
+    }
+}
+
+fn main() -> String {
+    val signed = roundtrip(-123456789i32, 0i32);
+    val narrow = roundtrip(250u8, 0u8);
+    val text = roundtrip("lane 🦀", "missing");
+    "{signed}|{narrow}|{text}"
+}
+
+trait Refresh<T> {
+    fn step(self) -> T;
+}
+
+struct Worker {
+    val seed: i32
+}
+
+impl Refresh<String> for Worker {
+    fn step(self) -> String {
+        val scratch = [self.seed; 512];
+        val sample = scratch[511];
+        "fresh 🦀 {sample}"
+    }
+}
+
+native fn refresh<T, W: Refresh<T>>(owner: C<T>, worker: W) -> Option<T>;
+
+pub fn stage(seed: i32) -> C<String> {
+    make("stored {seed}")
+}
+
+pub fn collect(owner: C<String>, seed: i32) -> String {
+    val previous = match refresh(owner, Worker { seed }) {
+        Some(value) => value,
+        None => "missing previous",
+    };
+    val fresh = match transfer(owner, make("other"), true) {
+        Some(value) => value,
+        None => "missing fresh",
+    };
+    "{previous}|{fresh}"
+}

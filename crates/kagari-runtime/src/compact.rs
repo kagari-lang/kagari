@@ -35,6 +35,14 @@ pub use crate::{
     },
 };
 
+pub use crate::{
+    native::{
+        binding::storage::GenericLane,
+        generic::{GenericNativeFn, GenericParam, GenericResult},
+    },
+    vm::native::generic::{GenericCtx, GenericOutput, GenericValue, LaneId},
+};
+
 pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 
 pub use crate::{

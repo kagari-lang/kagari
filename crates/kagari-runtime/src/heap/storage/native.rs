@@ -16,6 +16,8 @@ use crate::{
 
 use super::{EdgeVisitor, GC_IMMORTAL, GC_LARGE, GcPtr, ObjHeader, ObjKind};
 
+pub(crate) mod lanes;
+
 /// A managed field owned by one installed payload. Safe construction creates
 /// only an empty field; a populated field neither exposes nor leases its slot.
 pub(crate) struct NativeEdge(GcSlot);
@@ -57,6 +59,7 @@ struct NativeVTable {
     rust_type: TypeId,
     trace: Option<ErasedTrace>,
     drop: Option<unsafe fn(GcPtr)>,
+    owned_bytes: Option<unsafe fn(GcPtr) -> usize>,
 }
 
 #[repr(C)]
@@ -84,6 +87,7 @@ impl<T: NativePayload> NativeObject<T> {
         } else {
             None
         },
+        owned_bytes: None,
     };
 
     unsafe fn trace(ptr: GcPtr, visit: &mut EdgeVisitor<'_>) -> Result<(), GcError> {
@@ -94,7 +98,9 @@ impl<T: NativePayload> NativeObject<T> {
         let edges = T::EDGES.expect("installed Native trace hook");
         (edges.trace)(payload, &mut |edge| visit(slice::from_ref(&edge.0)))
     }
+}
 
+impl<T> NativeObject<T> {
     unsafe fn destroy(ptr: GcPtr) {
         let object = ptr.0.cast::<Self>().as_ptr();
         // SAFETY: this hook owns the sole teardown of the initialized T in
@@ -180,6 +186,21 @@ impl GcHeap {
             })?;
         }
         let vtable = &NativeObject::<T>::VTABLE;
+        // SAFETY: this table describes T and its referenced fields start empty.
+        unsafe { self.install_native(tag, payload, vtable, vtable.trace.is_some()) }
+    }
+
+    /// # Safety
+    /// The table must describe `NativeObject<T>` and own teardown of `payload`
+    /// if necessary. The scan bit must cover all possible edges in the object,
+    /// and initial edges, if any, must be admitted for this heap.
+    unsafe fn install_native<T: Send + 'static>(
+        &mut self,
+        tag: u16,
+        payload: T,
+        vtable: &'static NativeVTable,
+        scan: bool,
+    ) -> Result<GcSlot, GcError> {
         if vtable.drop.is_some() {
             self.finalizers
                 .try_reserve(1)
@@ -198,7 +219,7 @@ impl GcHeap {
                             gc_color: if large { GC_LARGE } else { 0 },
                             kind: ObjKind::Native,
                             layout_tag: tag,
-                            aux: u32::from(vtable.trace.is_some()),
+                            aux: u32::from(scan),
                         },
                         vtable,
                     },
@@ -243,9 +264,22 @@ impl GcHeap {
         traced: bool,
     ) -> Result<NonNull<T>, GcError> {
         let slot = self.root_slot(owner)?;
+        // SAFETY: resolving the lease establishes a readable header.
+        unsafe { self.checked_native_slot(slot, tag, traced) }
+    }
+
+    /// # Safety
+    /// A non-null `slot` must designate its original live object in this heap
+    /// (or a leased literal, which will fail the Native-kind check).
+    unsafe fn checked_native_slot<T: 'static>(
+        &self,
+        slot: GcSlot,
+        tag: u16,
+        traced: bool,
+    ) -> Result<NonNull<T>, GcError> {
+        self.check_quarantine()?;
         let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
-        // SAFETY: resolving the lease establishes a readable header. Check
-        // kind before reading any bytes in the Native prefix beyond it.
+        // SAFETY: check kind before reading beyond the live header.
         let header = unsafe { &*ptr.0.as_ptr() };
         if !matches!(header.kind, ObjKind::Native) || header.layout_tag != tag {
             return Err(GcError::InvalidSlot);
@@ -261,16 +295,20 @@ impl GcHeap {
         Ok(unsafe { NonNull::new_unchecked(&raw mut (*object).payload) })
     }
 
-    pub(in crate::heap) fn finalize_native(&mut self, shutdown: bool) -> bool {
+    pub(in crate::heap) fn finalize_native(&mut self, shutdown: bool) -> (bool, usize) {
         // Partition in place: all dead payloads become untraceable before the
         // first Drop. Keep their slots occupied until the entire drain finishes.
         let mut live = 0;
+        let mut owned_bytes = 0;
         for index in 0..self.finalizers.len() {
             let ptr = self.finalizers[index];
             // SAFETY: registrations name initialized, exclusively owned slots
             // that have not been reclaimed. During shutdown ignore mark bits.
             unsafe {
                 if !shutdown && ptr.is_marked() {
+                    if let Some(bytes) = ptr.native_vtable().owned_bytes {
+                        owned_bytes += bytes(ptr);
+                    }
                     self.finalizers.swap(live, index);
                     live += 1;
                 } else {
@@ -284,7 +322,7 @@ impl GcHeap {
             // their backing storage until this method returns.
             panicked |= unsafe { ptr.finalize_retired_native() };
         }
-        panicked
+        (panicked, owned_bytes)
     }
 }
 

@@ -1,0 +1,491 @@
+//! Owner-bound lane credentials and non-collecting access to Native payloads.
+
+use std::slice;
+
+use crate::{
+    heap::{
+        GcError, GcSlot,
+        storage::native::lanes::{LaneError, LaneGuardMode, LaneKind, LaneValue, LaneViews},
+    },
+    native::{
+        binding::{
+            NativeFault,
+            storage::{NativeStorageFault, PreparedStorage},
+        },
+        payload::NativeData,
+    },
+};
+
+use super::{
+    GenericCtx, GenericValue, LaneId, PendingRoot, ValueData, check_payload, lane_fault,
+    poll_allocation,
+};
+
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    slot: GcSlot,
+    storage: &'a PreparedStorage,
+}
+
+impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
+    /// Resolve a zero-based lane in this exact managed owner.
+    pub fn lane(
+        &self,
+        owner: &GenericValue<'_>,
+        index: usize,
+    ) -> Result<LaneId<'scope>, NativeFault> {
+        let (root, resolved) = self.lane_owner(owner)?;
+        if index >= resolved.storage.lanes.len() {
+            return Err(GcError::InvalidIndex.into());
+        }
+        Ok(LaneId {
+            owner: root,
+            index,
+            scope: self.scope.id,
+            brand: Default::default(),
+        })
+    }
+
+    /// Verify a lane credential supplied to a provider helper against the
+    /// helper's expected owner and lane position, even if several lanes share a type.
+    pub fn check_lane(
+        &self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        index: usize,
+    ) -> Result<(), NativeFault> {
+        let (_, owner) = self.lane_owner(owner)?;
+        self.lane_index(owner, lane)?;
+        if lane.index != index {
+            return Err(wrong_lane());
+        }
+        Ok(())
+    }
+
+    /// Lend just the owner's fixed-size metadata to a non-reentrant closure.
+    pub fn read<T: NativeData, R>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        read: impl FnOnce(&T) -> R,
+    ) -> Result<R, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        self.read_lanes(owner, |data, _| Ok(read(data)))
+    }
+
+    /// Mutate only fixed-size, edge-free metadata. The closure cannot allocate
+    /// in the VM or reenter it. Logical revisions are explicitly marked.
+    pub fn edit<T: NativeData, R>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        edit: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        self.edit_lanes(owner, |data, _| Ok(edit(data)))
+    }
+
+    /// Number of initialized values in the lane.
+    pub fn len<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+    ) -> Result<usize, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        self.read_lanes::<T, _>(owner, |_, views| views.len(index))
+    }
+
+    /// Number of values the lane can hold without growing.
+    pub fn capacity<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+    ) -> Result<usize, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        self.read_lanes::<T, _>(owner, |_, views| views.capacity(index))
+    }
+
+    /// Current logical revision, independent of capacity changes.
+    pub fn revision<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+    ) -> Result<u64, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        self.read_lanes::<T, _>(owner, |_, views| Ok(views.revision()))
+    }
+
+    /// Advance the logical revision before a structural commit, after all
+    /// fallible preparation. Capacity changes never advance it implicitly.
+    pub fn mark_structural<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.mark_structural())
+    }
+
+    /// Copy an initialized element into this scope without changing the lane.
+    pub fn get<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        element: usize,
+    ) -> Result<GenericValue<'scope>, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        let data = self.take_lane_value::<T>(owner, index, LaneRead::Get(element))?;
+        Ok(self.mint(data.expect("lane get returns a value or fails")))
+    }
+
+    /// Remove the last element after rooting it in this scope. An empty lane
+    /// returns `None`. This operation does not release reserved capacity.
+    pub fn pop<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        Ok(self
+            .take_lane_value::<T>(owner, index, LaneRead::Pop)?
+            .map(|data| self.mint(data)))
+    }
+
+    /// Append a value of the lane's exact type. Capacity must already be available.
+    pub fn push<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        value: &GenericValue<'_>,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        let value = self.check_lane_input(owner, index, value)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.push(index, value))
+    }
+
+    /// Append one row to distinct lanes of the same owner and advance the
+    /// logical revision once. The row must be nonempty, and all selected lanes
+    /// must have the same length and enough capacity for one more element.
+    /// On failure, no lane or revision changes. This operation does not grow lanes.
+    pub fn push_row<T: NativeData, const N: usize>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        fields: [(LaneId<'_>, &GenericValue<'_>); N],
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let mut inputs = [(0, LaneValue::Unit); N];
+        for ((lane, value), input) in fields.into_iter().zip(&mut inputs) {
+            let index = self.lane_index(owner, lane)?;
+            *input = (index, self.check_lane_input(owner, index, value)?);
+        }
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.push_row(inputs))
+    }
+
+    /// Replace an initialized element with a value of the lane's exact type.
+    pub fn set<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        element: usize,
+        value: &GenericValue<'_>,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        let value = self.check_lane_input(owner, index, value)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.set(index, element, value))
+    }
+
+    /// Swap two initialized elements within one lane.
+    pub fn swap<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        a: usize,
+        b: usize,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.swap(index, a, b))
+    }
+
+    /// Drop values after the requested length, keeping the existing capacity.
+    pub fn truncate<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        len: usize,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.truncate(index, len))
+    }
+
+    /// Drop all lane values, keeping the existing capacity.
+    pub fn clear<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.clear(index))
+    }
+
+    /// Atomically set exact capacities for the listed lanes. Unlisted lanes are
+    /// unchanged. Rejects duplicate credentials and shrinking below the live length.
+    pub fn resize<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        targets: &[(LaneId<'_>, usize)],
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let mut capacities = Vec::new();
+        capacities
+            .try_reserve_exact(owner.storage.lanes.len())
+            .map_err(|_| GcError::AllocationFailure)?;
+        capacities.resize(owner.storage.lanes.len(), None);
+        for &(lane, capacity) in targets {
+            let index = self.lane_index(owner, lane)?;
+            if capacities[index].replace(capacity).is_some() {
+                return Err(wrong_lane());
+            }
+        }
+        let guard = self.scope.guard(owner.slot);
+        let tag = owner.storage.tag;
+        // SAFETY: the owner remains rooted in an active scope, including across GC.
+        let upcoming = unsafe {
+            self.execution
+                .heap
+                .lane_resize_bytes::<T>(owner.slot, tag, guard, &capacities)
+        }
+        .map_err(lane_fault)?;
+        poll_allocation(self.execution, upcoming)?;
+        // SAFETY: the same rooted owner and guard are live. Staging cannot collect.
+        unsafe {
+            self.execution.heap.resize_lanes::<T>(
+                owner.slot,
+                tag,
+                guard,
+                &capacities,
+                self.execution.cancel,
+            )
+        }
+        .map_err(lane_fault)
+    }
+
+    /// Exclude reentrant access to this owner. Only the closure and its child
+    /// scopes can access it. The guard releases on success, failure or unwind.
+    pub fn with_exclusive<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        run: impl for<'inner> FnOnce(
+            &mut GenericCtx<'inner, 'vm>,
+        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
+    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        self.with_lane_guard::<T>(owner, LaneGuardMode::Exclusive, run)
+    }
+
+    /// Permit reentrant reads of this owner but reject all writes while probing.
+    /// The guard releases on success, failure or unwind.
+    pub fn with_probe<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        run: impl for<'inner> FnOnce(
+            &mut GenericCtx<'inner, 'vm>,
+        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
+    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        self.with_lane_guard::<T>(owner, LaneGuardMode::Probe, run)
+    }
+
+    fn with_lane_guard<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        mode: LaneGuardMode,
+        run: impl for<'inner> FnOnce(
+            &mut GenericCtx<'inner, 'vm>,
+        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
+    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        // SAFETY: the enclosing root scope stays live until this local guard drops.
+        let guard = unsafe {
+            self.execution
+                .heap
+                .enter_lane_guard::<T>(owner.slot, owner.storage.tag, mode)
+        }
+        .map_err(lane_fault)?;
+        self.with_promoted_value(Some((owner.slot, &guard)), run)
+    }
+
+    fn lane_owner<'a>(
+        &self,
+        owner: &'a GenericValue<'_>,
+    ) -> Result<(usize, Owner<'a>), NativeFault> {
+        let LaneValue::Ref(index) = self.carrier(owner)? else {
+            return Err(NativeStorageFault::Mismatch.into());
+        };
+        let storage = owner
+            .data
+            .storage
+            .as_deref()
+            .ok_or(NativeStorageFault::Mismatch)?;
+        Ok((
+            index,
+            Owner {
+                slot: self.execution.heap.scoped_slot(index),
+                storage,
+            },
+        ))
+    }
+
+    fn owner<'a, T: NativeData>(
+        &self,
+        owner: &'a GenericValue<'_>,
+    ) -> Result<Owner<'a>, NativeFault> {
+        let (_, owner) = self.lane_owner(owner)?;
+        check_payload::<T>(owner.storage)?;
+        Ok(owner)
+    }
+
+    fn lane_index(&self, owner: Owner<'_>, lane: LaneId<'_>) -> Result<usize, NativeFault> {
+        if !self.scope.active(lane.scope)
+            || self.execution.heap.scoped_slot(lane.owner) != owner.slot
+            || lane.index >= owner.storage.lanes.len()
+        {
+            return Err(wrong_lane());
+        }
+        Ok(lane.index)
+    }
+
+    fn read_lanes<T: NativeData, R>(
+        &mut self,
+        owner: Owner<'_>,
+        read: impl FnOnce(&T, LaneViews<'_>) -> Result<R, LaneError>,
+    ) -> Result<R, NativeFault> {
+        let guard = self.scope.guard(owner.slot);
+        // SAFETY: scope checking proved the owner root is still live. The
+        // closure has no VM access, and any scoped slots it uses are reserved.
+        unsafe {
+            self.execution
+                .heap
+                .read_lane_native(owner.slot, owner.storage.tag, guard, read)
+        }
+        .and_then(|result| result)
+        .map_err(lane_fault)
+    }
+
+    fn edit_lanes<T: NativeData, R>(
+        &mut self,
+        owner: Owner<'_>,
+        edit: impl FnOnce(&mut T, LaneViews<'_>) -> Result<R, LaneError>,
+    ) -> Result<R, NativeFault> {
+        let guard = self.scope.guard(owner.slot);
+        // SAFETY: scope checking proved the owner root is still live. Input
+        // reference values have been checked and are rooted; no VM can reenter.
+        unsafe {
+            self.execution
+                .heap
+                .edit_lane_native(owner.slot, owner.storage.tag, guard, edit)
+        }
+        .and_then(|result| result)
+        .map_err(lane_fault)
+    }
+
+    fn check_lane_input(
+        &self,
+        owner: Owner<'_>,
+        index: usize,
+        value: &GenericValue<'_>,
+    ) -> Result<LaneValue, NativeFault> {
+        let carrier = self.checked(value, owner.storage.tokens[index])?;
+        if let LaneValue::Ref(index) = carrier {
+            let slot = self.execution.heap.scoped_slot(index);
+            let slots = slice::from_ref(&slot);
+            self.execution.reject_host_storage(slots)?;
+            self.execution.check_parkable(slots, false)?;
+        }
+        Ok(carrier)
+    }
+
+    fn take_lane_value<T: NativeData>(
+        &mut self,
+        owner: Owner<'_>,
+        index: usize,
+        read: LaneRead,
+    ) -> Result<Option<ValueData>, NativeFault> {
+        let guard = self.scope.guard(owner.slot);
+        let kind = owner.storage.kinds[index];
+        let mut root = PendingRoot::new(self.execution, kind == LaneKind::Ref)?;
+        let out = root.index;
+        let tag = owner.storage.tag;
+
+        // SAFETY: the owner is in an active root slot. The optional destination
+        // was reserved before borrowing and remains valid until this loan ends.
+        let carrier = unsafe {
+            match read {
+                LaneRead::Get(_) => root.execution.heap.read_lane_native::<T, _>(
+                    owner.slot,
+                    tag,
+                    guard,
+                    |_, views| read.extract(views, index, kind, out),
+                ),
+                LaneRead::Pop => root.execution.heap.edit_lane_native::<T, _>(
+                    owner.slot,
+                    tag,
+                    guard,
+                    |_, views| read.extract(views, index, kind, out),
+                ),
+            }
+        }
+        .and_then(|result| result)
+        .map_err(lane_fault)?;
+        let Some(carrier) = carrier else {
+            return Ok(None);
+        };
+        let storage = if let LaneValue::Ref(index_out) = carrier {
+            if root.execution.heap.scoped_slot(index_out).is_null() {
+                return Err(GcError::InvalidSlot.into());
+            }
+            root.keep();
+            root.execution
+                .image
+                .native_storage()
+                .generic(&owner.storage.lanes[index])
+                .cloned()
+        } else {
+            None
+        };
+        Ok(Some(ValueData {
+            carrier,
+            token: owner.storage.tokens[index],
+            storage,
+        }))
+    }
+}
+
+enum LaneRead {
+    Get(usize),
+    Pop,
+}
+
+impl LaneRead {
+    fn extract(
+        self,
+        mut views: LaneViews<'_>,
+        index: usize,
+        kind: LaneKind,
+        out: Option<usize>,
+    ) -> Result<Option<LaneValue>, LaneError> {
+        if views.kind(index)? != kind {
+            return Err(LaneError::InvalidValue);
+        }
+        match self {
+            Self::Get(element) => views.get(index, element, out).map(Some),
+            Self::Pop => views.pop(index, out),
+        }
+    }
+}
+
+fn wrong_lane() -> NativeFault {
+    NativeFault::Failed("generic Native lane belongs to a different owner, position or scope")
+}

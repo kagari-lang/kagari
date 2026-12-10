@@ -594,7 +594,7 @@ impl StagedProgram {
         let mut natives = AdmittedNatives::link(
             &program,
             native_bindings.as_deref(),
-            previous.map(|base| &base.reload.native_slots),
+            previous.map(|base| (&base.reload.native_slots, base.image.native_storage())),
             &plan,
             &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
             &mut interface_link,
