@@ -3,7 +3,7 @@
 **Status:** architecture rebased onto the Compact split-bank runtime on
 2026-12-10 and reconciled against crate dependency gates, outer execution
 eligibility, shared Runtime admission, successor preparation, panic/unwind
-containment, and AOT mount protocol requirements. `J01` and `J02` are implemented
+containment, and AOT mount protocol requirements. `J01`–`J03` are implemented
 and accepted locally on Windows x86_64; see the progress ledger for CI limits.
 This plan replaces the retired Oct 2026 `MIR + Value` draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
 owns queue placement and is synchronized with this scope; this document owns
@@ -463,7 +463,31 @@ git diff --check
       independent source-free `scripts/check_features.py --jit-only` consumer.
       The existing macOS ARM64 SDK smoke runs the scalar/CFG cases in CI; it
       was not run locally. Full workspace and platform acceptance remains CI.
-- [ ] `J03`: Scalar `CallDirect` / exact-lease `CallHelper`, shared overlapping dual-bank admission (tight pass + no partial frame on fail), reload-safe self-tail, same-handle `v1 JIT → v2 JIT → rejected update keeps v2 JIT`, full-stack `arithmetic`/`branches`/`calls`/`fibonacci`.
+- [x] `J03` implementation and Windows x86_64 local acceptance. Generated calls
+      stage canonical scalar arguments in the native frame and pass a Compact
+      word PC; Runtime resolves active `CallDirect` or exact-lease `CallHelper`
+      and owns both stack checks and frame commit. Verified self-tail reuse
+      restarts block zero with the parallel argument snapshot. Projection,
+      Cranelift, Runtime and SDK tests cover call-window rejection, leaf faults
+      through `JIT → interpreter → JIT`, denied reuse of an old self-tail site,
+      and an unchanged typed handle across publication and stale rejection.
+      Actual recursion on a 512 KiB thread hits the machine-stack limit and
+      leaves the actor reusable. All eight exit workloads assert exact values
+      and native-frame counts: `arithmetic`, `branches`, `calls`, `fibonacci`,
+      `helper`, `concrete_generic`, `tail_recursion`, and `call_multi_arg_scalar`.
+- [x] `J03` migration and local gates. `kg run --jit`, original Lua benchmark
+      and `architecture_baseline` use the unified SDK; the duplicate production
+      single-entry JIT compiler is removed. CLI toolchain tests passed with and
+      without `jit`; both original Release checksum modes passed (not timing
+      evidence). The source-free consumer observes two native frames in a
+      stripped artifact. Legacy scalar ABI and compiler-free Windows DLL
+      deployment passed independently. Sampled scheduler fairness and
+      `drive_ready` failure delivery, plus Web library tests with and without
+      source, passed. Structure, Rust/fixture formatting, workspace all-target
+      and JIT-feature Clippy, dependency boundaries and diff checks passed.
+- [ ] `J03` macOS ARM64 native smoke and full CI matrices remain unrun locally.
+      The pre-existing Windows SDK AOT unit-target issue noted under `J01` was
+      not addressed; the independent `check_aot.py` deployment passed.
 - [ ] `J04`: Internal `Interp → JIT` ref return boundary (skipping host-exit `check_parkable`), exact `callee_ref_base + ref_frame_slots` windows, real `Scratch.refs.len()` sync, provenance-safe `LoadString`/`LoadStringWide` from exact `CodeLease` literal table, `ArrayRepeat`/helper scalar marshaling, runtime helper reads and Result origin preservation, `byte_state`.
 - [ ] `J05`: JIT-to-Native staging, helper-owned `LoadStatic`/`StoreStatic`, closures/interfaces/Host fields, `v1` closure (`v1` literal + `v1` helper + `v2` trap) witness, reentry terminal-fault override, `catch_unwind` Host panic containment, per-actor/per-exact-body debugger eligibility.
 - [ ] `J06`: Multi-body Windows x86_64 AOT mount protocol (`/NOENTRY`/`/NODEFAULTLIB` probe + libcalls, valid-digest corrupted-callee negative test, observed dual-frame DLL execution), 47-workload 3-way benchmark runner, and macOS ARM64 + Windows x86_64 CI ABI acceptance.

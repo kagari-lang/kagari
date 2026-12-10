@@ -1,16 +1,17 @@
-//! O1 architecture baseline; run with the native backend and standard library.
-//! `cargo run -p kagari --example architecture_baseline --features stdlib`
+//! O1 architecture baseline; run with the JIT backend and standard library.
+//! `cargo run -p kagari --example architecture_baseline --features stdlib,jit`
 //! Timings include the counting allocator's atomic bookkeeping overhead.
 mod memory;
 
 use kagari::{
     Engine,
-    engine::source::{SourceSession, export},
-    program::native::link_entry,
+    engine::{
+        source::{SourceSession, export},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
 use kagari_mir::verify::verify_mir;
 use kagari_sema::db::SemanticDb;
@@ -128,7 +129,8 @@ fn main() {
         "decode_and_verify_bytecode",
         101,
     );
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let install_engine = || portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = install_engine();
     let mut products_to_link: Vec<_> = (0..102).map(|_| decode(&bytes, &cancel)).collect();
     sample(
         || {
@@ -150,25 +152,24 @@ fn main() {
         101,
     );
 
-    let backend = CraneliftBackend::for_host().unwrap();
+    let jit_engine = with_jit(install_engine()).unwrap().require_jit_entry();
     let mut products = Vec::with_capacity(22);
-    let mut products_to_compile: Vec<_> = (0..22).map(|_| decode(&bytes, &cancel)).collect();
+    // Linking consumes the verified inputs. Exclude their transient storage
+    // from the retained-program delta while still keeping decoding off the clock.
     let before_native = live_bytes();
+    let mut products_to_compile: Vec<_> = (0..22).map(|_| decode(&bytes, &cancel)).collect();
     sample(
         || {
             products.push(
-                link_entry(
-                    &engine,
-                    products_to_compile.pop().unwrap(),
-                    &backend,
-                    &cancel,
-                )
-                .unwrap(),
+                jit_engine
+                    .link(products_to_compile.pop().unwrap(), &cancel)
+                    .unwrap(),
             )
         },
         "compile_and_link_native_entry",
         21,
     );
+    drop(products_to_compile);
     let live = live_bytes() - before_native;
     println!(
         "native_programs={} retained_rust_heap_bytes={live} executable_mappings_excluded=true",
@@ -176,7 +177,10 @@ fn main() {
     );
     let native = products.pop().unwrap();
     drop(products);
-    for (label, program) in [("interpreter_entry", interpreted), ("native_entry", native)] {
+    for (label, program, expected_jit_entries) in [
+        ("interpreter_entry", interpreted, 0),
+        ("native_entry", native, 10_002),
+    ] {
         let mut actor = program.runtime(Default::default());
         let mut checksum = 0;
         sample(
@@ -190,6 +194,7 @@ fn main() {
             10_001,
         );
         assert_eq!(checksum, 42 * 10_002);
+        assert_eq!(actor.jit_entries(), expected_jit_entries);
     }
     for count in [1, 8, 32] {
         sharing(&engine, &bytes, count, true, &cancel);

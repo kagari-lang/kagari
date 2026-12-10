@@ -23,7 +23,11 @@ fn required_entry_runs_without_source_or_global_jit_coverage() {
     let entries = actor.jit_entries();
 
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
-    assert_eq!(actor.jit_entries(), entries + 1);
+    assert_eq!(
+        actor.jit_entries(),
+        entries + 2,
+        "main and answer must both be native"
+    );
     assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
-    assert_eq!(actor.jit_entries(), entries + 1);
+    assert_eq!(actor.jit_entries(), entries + 2);
 }

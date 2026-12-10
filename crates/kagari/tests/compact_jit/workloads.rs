@@ -1,0 +1,108 @@
+use super::release_lowering;
+use kagari::engine::{
+    source::{prepare, standard},
+    with_jit,
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_source::source::SourceFile;
+use kagari_stdlib::io;
+
+const ARITHMETIC: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/arithmetic.kgr");
+const BRANCHES: &str = include_str!("../../../../benchmarks/lua-comparison/workloads/branches.kgr");
+const CALLS: &str = include_str!("../../../../benchmarks/lua-comparison/workloads/calls.kgr");
+const FIBONACCI: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/fibonacci.kgr");
+const FORMS: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/source_forms.kgr");
+const CONTROL: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/control.kgr");
+
+#[test]
+fn benchmark_main_and_every_hot_call_enter_natively() {
+    let cancel = CancellationToken::default();
+    // Use the benchmark's Std source profile so its implicit imports are unchanged.
+    let (session, engine) = standard(io::bindings(|_, _| Ok(())), None, &cancel).unwrap();
+    let engine = with_jit(engine).unwrap().require_jit_entry();
+    let lowering = release_lowering(&cancel);
+
+    for (name, source, n, expected, entries) in [
+        ("arithmetic", ARITHMETIC, 200, 9327, 2),
+        ("branches", BRANCHES, 32, 1126, 2),
+        ("calls", CALLS, 128, 88_721, 130), // main + run + 128 mix calls
+        ("fibonacci", FIBONACCI, 8, 21, 68), // main + 67 fib calls (including base cases)
+    ] {
+        let source = source.replace("__N__", &n.to_string());
+        let checked = session
+            .compile_source(SourceFile::new("memory:///jit-benchmark.kgr", source))
+            .unwrap_or_else(|error| panic!("check {name}: {error}"));
+        let product =
+            prepare(&checked, &lowering).unwrap_or_else(|error| panic!("prepare {name}: {error}"));
+        let program = engine
+            .link(product, &cancel)
+            .unwrap_or_else(|error| panic!("link {name}: {error}"));
+        let mut actor = program.runtime(Default::default());
+        let result = actor
+            .run_entry(&cancel)
+            .unwrap_or_else(|error| panic!("run {name}: {error}"));
+
+        assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
+        assert_eq!(actor.jit_entries(), entries, "{name}");
+    }
+
+    // These suites expose public named functions rather than main. Keep their
+    // callees unchanged; omit source forms that require the bench-only provider.
+    let (_, forms) = FORMS.split_once("use core::ops::Add;").unwrap();
+    let (callees, _) = forms.split_once("\ntrait Step").unwrap();
+    let (_, forms) = forms.split_once("pub fn helper()").unwrap();
+    let (forms, _) = forms.split_once("\npub fn interface").unwrap();
+    let forms = format!("use core::ops::Add;{callees}\npub fn helper(){forms}");
+    let (checked_forms, control) = (
+        session
+            .compile_source(SourceFile::new("memory:///jit-call-forms.kgr", forms))
+            .unwrap(),
+        session
+            .compile_source(SourceFile::new(
+                "memory:///jit-control.kgr",
+                CONTROL.replace("__N__", "100"),
+            ))
+            .unwrap(),
+    );
+    let (mut state, mut sum) = (1, 0);
+    for _ in 0..5000 {
+        state = (state * 3 + 7) % 251;
+        sum += state;
+    }
+    let engine = with_jit(
+        standard(io::bindings(|_, _| Ok(())), None, &cancel)
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    for (product, cases) in [
+        (
+            prepare(&checked_forms, &lowering).unwrap(),
+            [("helper", sum, 5001), ("concrete_generic", sum, 5001)],
+        ),
+        (
+            prepare(&control, &lowering).unwrap(),
+            [
+                ("tail_recursion", 5050, 2),
+                ("call_multi_arg_scalar", 1300, 101),
+            ],
+        ),
+    ] {
+        let program = engine.link(product, &cancel).unwrap();
+        let mut actor = program.runtime(Default::default());
+        for (name, expected, entries) in cases {
+            let function = program.bind::<(), i32>(name).unwrap();
+            let before = actor.jit_entries();
+            assert_eq!(
+                actor.call(function, (), &cancel).unwrap(),
+                expected,
+                "{name}"
+            );
+            assert_eq!(actor.jit_entries() - before, entries, "{name}");
+        }
+    }
+}

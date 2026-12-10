@@ -781,7 +781,6 @@ dependencies = [
  "kagari",
  "kagari-base",
  "kagari-bytecode",
- "kagari-codegen-cranelift",
  "kagari-exec",
  "kagari-runtime",
  "kagari-source",

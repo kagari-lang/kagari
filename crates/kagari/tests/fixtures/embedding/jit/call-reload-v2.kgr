@@ -1,0 +1,24 @@
+fn callee(first: i32, second: i32, third: i32, fourth: i32) -> i32 {
+    first * 1000 + second * 100 + third * 10 - fourth
+}
+
+pub fn caller(first: i32, second: i32) -> i32 {
+    var value = first;
+    val packed = callee(
+        value,
+        second,
+        {
+            value += 1;
+            value
+        },
+        {
+            value += 1;
+            value
+        },
+    );
+    packed + value
+}
+
+fn main() -> i32 {
+    caller(7, 2)
+}

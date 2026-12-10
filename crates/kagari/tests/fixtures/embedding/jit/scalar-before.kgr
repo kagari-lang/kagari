@@ -23,6 +23,10 @@ pub fn interpreted_only(first: i32, second: i32, index: u64) -> i32 {
     values[index]
 }
 
+fn answer(value: i32) -> i32 {
+    value + 2
+}
+
 fn main() -> i32 {
-    42
+    answer(40)
 }

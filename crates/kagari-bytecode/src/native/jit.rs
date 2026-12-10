@@ -3,9 +3,9 @@
 use super::scalar::ProjectionError;
 use crate::{
     program::{ConstantOperand, SlotType, SwitchTable, TypedConstant},
-    verify::{ClosureEntry, VerifiedCompactProgram},
+    verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
     word::{
-        DecodedInstruction, Opcode, Operands,
+        DecodedInstruction, Opcode, Operands, ResultSlot,
         numeric::{NumericBinaryOp, NumericEvaluation, NumericOp},
     },
 };
@@ -25,13 +25,15 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-/// Project a synchronous scalar function without references, outgoing windows,
-/// or captures. Slots keep Compact bank order, with parameters first and in
-/// signature order. A `Never` result has no return in the verified body.
+/// Project a synchronous function with scalar locals and outgoing slots, and no
+/// references or captures. Locals keep Compact bank order, with parameters first
+/// and in signature order. A `Never` result has no return in the verified body.
 ///
 /// Only blocks reachable from entry are lowered. Unsupported instructions in
 /// dead code do not disqualify a body, but the ABI restrictions still apply to
 /// the whole function. Reachable unsupported instructions yield `Ok(None)`.
+/// Direct and helper calls only require a scalar boundary, not a projectable
+/// callee. Runtime resolves the call at its original PC from the caller's lease.
 ///
 /// Fault and poll PCs are Compact word starts. The consumer polls on return
 /// before reading the result. For `ForLoop`, it commits the checked step before
@@ -50,7 +52,6 @@ pub fn project(
     if function.is_async
         || !function.refs.is_empty()
         || function.max_out_refs != 0
-        || function.max_out_scalars != 0
         || closure.is_some_and(|entry| !entry.captures().is_empty())
         || (!function.signature.result.is_never()
             && scalar_type(&function.signature.result).is_none())
@@ -86,9 +87,12 @@ pub fn project(
     let code = program.instructions(id).ok_or_else(invalid)?;
     let entry_pc = closure.map_or(0, ClosureEntry::entry_pc);
     let projection = Projection {
+        program,
         code,
         constants,
         switches: &function.switches,
+        self_tail_calls: program.self_tail_calls(id).ok_or_else(invalid)?,
+        scalar_locals: function.scalars.len() as u32,
         id,
         cancel,
     };
@@ -99,6 +103,7 @@ pub fn project(
     Ok(Some(ScalarBody {
         slots,
         param_count: function.signature.params.len(),
+        outgoing_scalars: usize::from(function.max_out_scalars),
         blocks,
     }))
 }
@@ -132,9 +137,12 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
+    program: &'a VerifiedCompactProgram,
     code: &'a [DecodedInstruction],
     constants: &'a [TypedConstant],
     switches: &'a [SwitchTable],
+    self_tail_calls: &'a [SelfTailCall],
+    scalar_locals: u32,
     id: FunctionRef,
     cancel: &'a CancellationToken,
 }
@@ -212,8 +220,7 @@ impl Projection<'_> {
                 if let Some(terminator) = self.terminator(instruction, &mut starts)? {
                     break terminator;
                 }
-                let Some(projected) = project_instruction(instruction, self.constants, self.id)?
-                else {
+                let Some(projected) = self.instruction(instruction)? else {
                     return Ok(None);
                 };
                 instructions.push(projected);
@@ -342,6 +349,94 @@ impl Projection<'_> {
             _ => return Ok(None),
         }))
     }
+
+    fn instruction(
+        &self,
+        instruction: DecodedInstruction,
+    ) -> Result<Option<ScalarInstruction>, ProjectionError> {
+        let pc = instruction.start_pc;
+        Ok(Some(match (instruction.opcode, instruction.operands) {
+            (Opcode::Poll, Operands::None) => ScalarInstruction::Poll { pc },
+            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => ScalarInstruction::Constant {
+                dst,
+                bits: i64::from(imm) as u64,
+            },
+            (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
+                let bits = self
+                    .constants
+                    .get(index as usize)
+                    .and_then(constant_bits)
+                    .ok_or(ProjectionError::Function(self.id))?;
+                ScalarInstruction::Constant { dst: reg, bits }
+            }
+            (Opcode::MoveScalar, Operands::Ab { a, b }) => {
+                ScalarInstruction::Copy { dst: a, src: b }
+            }
+            (Opcode::MoveToOutScalar, Operands::Ab { a, b }) => ScalarInstruction::Stage {
+                outgoing: a - self.scalar_locals,
+                src: b,
+            },
+            (
+                Opcode::CallDirect | Opcode::CallHelper,
+                Operands::CallDirect {
+                    scalar_base,
+                    result,
+                    target,
+                    ..
+                },
+            ) => return self.call(instruction, scalar_base, result, target),
+            _ => return project_numeric(instruction, self.id),
+        }))
+    }
+
+    fn call(
+        &self,
+        instruction: DecodedInstruction,
+        scalar_base: u32,
+        result: ResultSlot,
+        target: u32,
+    ) -> Result<Option<ScalarInstruction>, ProjectionError> {
+        // The seal checked this concrete signature against the declaration or
+        // helper contract, and the encoded bases and result against that signature.
+        let signature = &self
+            .program
+            .function(FunctionRef::new(target as usize))
+            .ok_or(ProjectionError::Function(self.id))?
+            .signature;
+        if !signature.result.is_never() && scalar_type(&signature.result).is_none() {
+            return Ok(None);
+        }
+        for ty in &signature.params {
+            check(self.cancel)?;
+            if scalar_type(ty).is_none() {
+                return Ok(None);
+            }
+        }
+        let result = match result {
+            ResultSlot::Unit => None,
+            ResultSlot::Scalar(slot) => Some(slot),
+            ResultSlot::Ref(_) => return Ok(None),
+        };
+        let arg_count = signature.params.len();
+        let arg_base = if arg_count == 0 {
+            0
+        } else {
+            scalar_base - self.scalar_locals
+        };
+        let pc = instruction.start_pc;
+        let self_tail = instruction.opcode == Opcode::CallDirect
+            && self
+                .self_tail_calls
+                .binary_search_by_key(&pc, |site| site.call_pc)
+                .is_ok();
+        Ok(Some(ScalarInstruction::Call {
+            pc,
+            arg_base,
+            arg_count,
+            result,
+            self_tail,
+        }))
+    }
 }
 
 fn scalar_type(ty: &Ty) -> Option<ValueType> {
@@ -360,30 +455,6 @@ fn constant_bits(constant: &TypedConstant) -> Option<u64> {
         (ConstantOperand::Char(value), BuiltinType::Char) => Some(u64::from(u32::from(*value))),
         _ => constant.value.numeric_payload(constant.ty),
     }
-}
-
-fn project_instruction(
-    instruction: DecodedInstruction,
-    constants: &[TypedConstant],
-    id: FunctionRef,
-) -> Result<Option<ScalarInstruction>, ProjectionError> {
-    let pc = instruction.start_pc;
-    Ok(Some(match (instruction.opcode, instruction.operands) {
-        (Opcode::Poll, Operands::None) => ScalarInstruction::Poll { pc },
-        (Opcode::LoadImmI, Operands::Imm { dst, imm }) => ScalarInstruction::Constant {
-            dst,
-            bits: i64::from(imm) as u64,
-        },
-        (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
-            let bits = constants
-                .get(index as usize)
-                .and_then(constant_bits)
-                .ok_or(ProjectionError::Function(id))?;
-            ScalarInstruction::Constant { dst: reg, bits }
-        }
-        (Opcode::MoveScalar, Operands::Ab { a, b }) => ScalarInstruction::Copy { dst: a, src: b },
-        _ => return project_numeric(instruction, id),
-    }))
 }
 
 fn project_numeric(

@@ -1,79 +1,25 @@
+use super::{compile, instructions, opcode_pc};
 use kagari::{
     Program, Runtime,
-    engine::{
-        core_engine,
-        source::{SourceSession, prepare},
-        with_jit,
-    },
+    engine::{core_engine, with_jit},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    verify::VerifiedCompactProgram,
-    word::{DecodedInstruction, Opcode},
-};
-use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_exec::ids::FunctionRef;
-use kagari_mir::passes::{OptLevel, PassOptions};
+use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_runtime::{
     compact::{ExecutionError, Parameters, ValueType},
     error::RuntimeErrorKind,
 };
-use kagari_source::source::SourceFile;
+
 use std::fmt::Debug;
 
 const INTEGERS: &str = include_str!("../fixtures/embedding/jit/scalar-integers.kgr");
 const FLOATS: &str = include_str!("../fixtures/embedding/jit/scalar-floats.kgr");
 const CFG: &str = include_str!("../fixtures/embedding/jit/scalar-cfg.kgr");
-const ARITHMETIC: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/arithmetic.kgr");
-const BRANCHES: &str = include_str!("../../../../benchmarks/lua-comparison/workloads/branches.kgr");
 
 const OVERFLOW: &str = "integer overflow";
 const DIVISION_BY_ZERO: &str = "integer division by zero";
 const REMAINDER_BY_ZERO: &str = "integer remainder by zero";
 const SHIFT_OUT_OF_RANGE: &str = "integer shift out of range";
-
-fn compile(
-    uri: &str,
-    source: impl Into<String>,
-    cancel: &CancellationToken,
-) -> VerifiedCompactProgram {
-    let session = SourceSession::core(None, cancel).unwrap();
-    let checked = session
-        .compile_source(SourceFile::new(uri, source))
-        .unwrap();
-    let lowering = MirLoweringOptions {
-        optimization: PassOptions {
-            level: OptLevel::Release,
-            ..Default::default()
-        },
-        cancel: cancel.clone(),
-        ..Default::default()
-    };
-    prepare(&checked, &lowering).unwrap_or_else(|err| panic!("prepare {uri}: {err}"))
-}
-
-fn instructions<'a>(product: &'a VerifiedCompactProgram, name: &str) -> &'a [DecodedInstruction] {
-    let draft = product.program();
-    let root = &draft.modules[draft.root.index()].identity;
-    let index = draft
-        .functions
-        .iter()
-        .position(|body| {
-            let declaration = &body.identity.declaration;
-            declaration.module() == root && declaration.name() == Some(name)
-        })
-        .unwrap_or_else(|| panic!("missing fixture body {name}"));
-    product.instructions(FunctionRef::new(index)).unwrap()
-}
-
-fn opcode_pc(product: &VerifiedCompactProgram, name: &str, opcode: Opcode) -> usize {
-    instructions(product, name)
-        .iter()
-        .find(|op| op.opcode == opcode)
-        .unwrap_or_else(|| panic!("{name} did not lower to {opcode:?}"))
-        .start_pc
-}
 
 struct Backends {
     native: (Program, Runtime),
@@ -331,32 +277,4 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
         wide_step_pc,
         "a trapping step must report the ForLoop instruction, not its back edge"
     );
-}
-
-#[test]
-fn benchmark_hot_bodies_enter_natively_without_calling_main() {
-    for (uri, source, cases) in [
-        (
-            "memory:///jit-arithmetic.kgr",
-            ARITHMETIC,
-            [(0i32, 0i32), (50_000, 2_398_830)],
-        ),
-        (
-            "memory:///jit-branches.kgr",
-            BRANCHES,
-            [(2i32, 60i32), (30_000, 775_385)],
-        ),
-    ] {
-        // Expose only the existing hot body; main's __N__ substitution and call
-        // are deliberately outside the direct-entry J02 boundary.
-        let (run, _) = source.split_once("\nfn main()").unwrap();
-        assert!(run.starts_with("fn run("));
-        let source = format!("use core::cmp::PartialOrd;\n\npub {run}");
-        let cancel = CancellationToken::default();
-        let product = compile(uri, source, &cancel);
-        let mut backends = Backends::link(product, cancel);
-        for (n, expected) in cases {
-            backends.returns("run", (n,), expected);
-        }
-    }
 }

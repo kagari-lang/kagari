@@ -3,15 +3,12 @@
 mod tests;
 
 use crate::{
-    CraneliftBackend, entry, internal_error, jit,
+    CraneliftBackend, entry, internal_error,
     scalar::{LoweredValue, ScalarType, emit_binary, emit_unit},
 };
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{FuncId, Module};
-use kagari_codegen::{
-    compact::{CompactEntryBackend, CompactScalarSink},
-    diagnostic::BackendCompileError,
-};
+use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::{
         compact_native_call::overflow_status,
@@ -19,29 +16,9 @@ use kagari_exec::{
         representation::ValueType,
     },
     ids::FunctionRef,
-    native::{ExecutableFunctionArtifact, NativeCompilationProduct},
+    native::ExecutableFunctionArtifact,
     operations::BinaryOp,
 };
-
-// SAFETY: this uses the same scalar lowering and Compact ABI as AOT. Admission
-// precedes finalization, and the product owns its pages without the compiler.
-unsafe impl CompactEntryBackend for CraneliftBackend {
-    fn compile_projected_entry(
-        &self,
-        function: FunctionRef,
-        project: impl FnOnce(
-            &mut dyn CompactScalarSink,
-        ) -> Result<(usize, Option<u32>), BackendCompileError>,
-        admit: impl FnOnce(&ExecutableFunctionArtifact) -> Result<(), BackendCompileError>,
-    ) -> Result<NativeCompilationProduct, BackendCompileError> {
-        let (native, ()) = jit::compile(self.isa.clone(), |module| {
-            let (id, artifact) = lower(module, self, function, |sink| project(sink))?;
-            admit(&artifact)?;
-            Ok((id, artifact, ()))
-        })?;
-        Ok(native)
-    }
-}
 
 pub(super) fn lower<M: Module>(
     module: &mut M,
@@ -180,35 +157,6 @@ impl CompactScalarEmitter<'_, '_> {
             .ok_or_else(|| internal_error("unknown Compact scalar slot or exact type mismatch"))?;
         slot.value = Some(value);
         Ok(())
-    }
-}
-
-impl CompactScalarSink for CompactScalarEmitter<'_, '_> {
-    fn slot(&mut self, ty: ValueType) -> Result<(), BackendCompileError> {
-        self.slot(ty)
-    }
-
-    fn poll(&mut self, pc: usize) -> Result<(), BackendCompileError> {
-        self.poll(pc)
-    }
-
-    fn constant(&mut self, dst: u32, value: JitValue) -> Result<(), BackendCompileError> {
-        self.constant(dst, value)
-    }
-
-    fn copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
-        self.copy(dst, src)
-    }
-
-    fn binary_i32(
-        &mut self,
-        pc: usize,
-        op: BinaryOp,
-        dst: u32,
-        lhs: u32,
-        rhs: Result<u32, i32>,
-    ) -> Result<(), BackendCompileError> {
-        self.binary_i32(pc, op, dst, lhs, rhs)
     }
 }
 

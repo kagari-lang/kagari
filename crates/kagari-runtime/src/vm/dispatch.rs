@@ -47,7 +47,8 @@ impl Execution<'_> {
         }
     }
 
-    /// Leaves a completing frame and its banks live for the caller's return handoff.
+    /// Drives frames above `floor`, leaving the completing frame and its banks
+    /// live for the caller's return handoff.
     pub(super) fn drive_until_boundary(
         &mut self,
         floor: usize,
@@ -55,13 +56,21 @@ impl Execution<'_> {
         budget: &mut Option<usize>,
         mut debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome<Returned>, Fault> {
-        if debug.is_none()
-            && self.jit_entries.is_some()
-            && let Some(returned) = self.try_run_jit(floor, fault_origin)?
-        {
-            return Ok(RunOutcome::Complete(returned));
-        }
+        let jit_enabled = debug.is_none() && self.jit_enabled();
+        // Only the drive entry and fresh direct/helper calls attempt JIT.
+        // Reloading a frame after a transfer does not by itself make it fresh.
+        let mut enter_jit = jit_enabled;
         'frame: loop {
+            if enter_jit {
+                enter_jit = false;
+                if let Some(returned) = self.try_run_jit(fault_origin)? {
+                    if self.scratch.frames.len() == floor + 1 {
+                        return Ok(RunOutcome::Complete(returned));
+                    }
+                    let frame = *self.scratch.frames.last().expect("returning native frame");
+                    self.return_to_caller(frame, returned)?;
+                }
+            }
             let frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;
             let retained;
@@ -342,9 +351,9 @@ impl Execution<'_> {
                         let result = instruction.direct_result().expect("verified direct result");
                         // The common entry needs no handoff record: the caller
                         // runs the active image, the callee takes no lease and
-                        // fits the storage admitted before. Growth, faults
-                        // and every other case stay with `call`. Only options
-                        // appear here: a `Result` temporary carries drop glue.
+                        // fits the storage admitted before. Growth, faults, and
+                        // native preflight stay with `call`. Only options appear
+                        // here: a `Result` temporary carries drop glue.
                         let entered = 'direct: {
                             let caller = current!();
                             if caller.image != 0 {
@@ -353,6 +362,9 @@ impl Execution<'_> {
                             let Some(index) = self.image.body_index(slot) else {
                                 break 'direct None;
                             };
+                            if jit_enabled && image.code.jit_entry(index).is_some() {
+                                break 'direct None;
+                            }
                             let Some(callee) = image.code.body(index) else {
                                 break 'direct None;
                             };
@@ -401,21 +413,25 @@ impl Execution<'_> {
                         };
                         let entered = match entered {
                             Some(entered) => entered,
-                            None => self.call(
-                                CallFrame {
-                                    pc: pc as u32,
-                                    ..current!()
-                                },
-                                body,
-                                slot,
-                                bases,
-                                result,
-                            )?,
+                            None => {
+                                let entered = self.call(
+                                    CallFrame {
+                                        pc: pc as u32,
+                                        ..current!()
+                                    },
+                                    body,
+                                    slot,
+                                    bases,
+                                    result,
+                                )?;
+                                enter_jit = jit_enabled;
+                                entered
+                            }
                         };
                         if self.yield_after_transfer(budget) {
                             return Ok(RunOutcome::Yielded);
                         }
-                        if entered.image != 0 {
+                        if enter_jit || entered.image != 0 {
                             continue 'frame;
                         }
                         resume!(entered, entered.word_pc());
@@ -553,6 +569,7 @@ impl Execution<'_> {
                                 if self.yield_after_transfer(budget) {
                                     return Ok(RunOutcome::Yielded);
                                 }
+                                enter_jit = jit_enabled && op == Opcode::CallHelper;
                                 continue 'frame;
                             }
                             FrameEffect::Waiting(pending) => {

@@ -1,0 +1,180 @@
+use super::{compile, function_ref, opcode_pc, release_lowering};
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, prepare},
+    with_jit,
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
+use kagari_runtime::{compact::Limits, error::RuntimeErrorKind};
+use kagari_source::source::SourceFile;
+
+const MIXED: &str = include_str!("../fixtures/embedding/jit/mixed-calls.kgr");
+const RELOAD_V1: &str = include_str!("../fixtures/embedding/jit/call-reload-v1.kgr");
+const RELOAD_V2: &str = include_str!("../fixtures/embedding/jit/call-reload-v2.kgr");
+const TAIL: &str = include_str!("../../../kagari-compiler/tests/fixtures/compact-tail.kgr");
+
+#[test]
+fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///jit-mixed-calls.kgr", MIXED, &cancel);
+    let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
+    let leaf = product
+        .function(function_ref(&product, "leaf"))
+        .unwrap()
+        .identity
+        .clone();
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let middle = program.bind::<(i64, i64, u64, i64), i64>("middle").unwrap();
+    let caller = program
+        .bind::<(i64, i64, i64, bool), i64>("caller")
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        ..Limits::default()
+    });
+    let (first, second) = (6_000_000_001, -9_000_000_008);
+
+    // The array must stay in the interpreter; from this entry only leaf runs natively.
+    assert_eq!(
+        actor.call(middle, (first, second, 1, 3), &cancel).unwrap(),
+        2_999_999_999
+    );
+    assert_eq!(actor.jit_entries(), 1);
+
+    for (through_middle, expected) in [(false, 17_000_000_009), (true, 12_000_000_007)] {
+        let before = actor.jit_entries();
+        let error = actor
+            .call(caller, (first, second, 0, through_middle), &cancel)
+            .unwrap_err();
+        assert_eq!(
+            actor.jit_entries() - before,
+            2,
+            "through_middle={through_middle}"
+        );
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), "integer division by zero");
+        let location = error.location().expect("leaf trap must carry its word PC");
+        assert_eq!(location.function(), &leaf);
+        assert_eq!(location.word_pc(), divide_pc);
+
+        // With exactly three VM frames available, a stranded frame breaks the mixed route.
+        assert_eq!(
+            actor
+                .call(caller, (first, second, 3, through_middle), &cancel)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            actor.jit_entries() - before,
+            4,
+            "through_middle={through_middle}"
+        );
+    }
+}
+
+#[test]
+fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
+    const URI: &str = "memory:///jit-call-reload.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(URI, RELOAD_V1))
+        .unwrap();
+    let lowering = release_lowering(&cancel);
+    let product = prepare(&checked, &lowering).unwrap();
+    let draft = product.program().clone();
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .require_jit_entry()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let caller = program.bind::<(i32, i32), i32>("caller").unwrap();
+    let mut actor = program.runtime(Default::default());
+
+    assert_eq!(
+        actor.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(7298)
+    );
+    assert_eq!(
+        actor.jit_entries(),
+        3,
+        "main, caller, and callee must enter JIT"
+    );
+
+    // Every position matters: the outgoing values are (7, 2, 8, 9), not (9, 2, 9, 9).
+    assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7298);
+    assert_eq!(actor.jit_entries(), 5);
+
+    let stale = program.prepare_update(draft, &cancel).unwrap();
+    let replacement = session
+        .check_file_replacement(&checked, URI.into(), RELOAD_V2.into(), &cancel)
+        .unwrap();
+    let update = session
+        .prepare_update(&program, &replacement, &lowering)
+        .unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
+    assert_eq!(actor.jit_entries(), 7);
+
+    assert_eq!(
+        program.publish(stale).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
+    assert_eq!(actor.jit_entries(), 9);
+}
+
+#[test]
+fn certified_self_tail_call_reuses_one_native_frame() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///jit-self-tail.kgr", TAIL, &cancel);
+    let rotate = function_ref(&product, "rotate");
+    assert_eq!(product.self_tail_calls(rotate).unwrap().len(), 1);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let rotate = program.bind::<(i32, i32, i32), i32>("rotate").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 1,
+        ..Limits::default()
+    });
+
+    assert_eq!(actor.call(rotate, (101, 30, 7), &cancel).unwrap(), -23);
+    assert_eq!(actor.jit_entries(), 1);
+}
+
+#[test]
+fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///jit-machine-stack.kgr", MIXED, &cancel);
+    let function = function_ref(&product, "non_tail");
+    assert!(product.self_tail_calls(function).unwrap().is_empty());
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let recur = program.bind::<(i32,), i32>("non_tail").unwrap();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let mut actor = program.runtime(Limits {
+                frames: 100_000,
+                ..Limits::default()
+            });
+            let error = actor.call(recur, (100_000,), &cancel).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+            assert_eq!(error.to_string(), "Native/Rust stack admission exhausted");
+            assert!(actor.jit_entries() > 1);
+            assert_eq!(actor.call(recur, (3,), &cancel).unwrap(), 5);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

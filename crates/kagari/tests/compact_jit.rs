@@ -1,7 +1,12 @@
 #![cfg(all(feature = "source", feature = "jit", not(target_family = "wasm")))]
 
+#[path = "compact_jit/scalar_calls.rs"]
+mod scalar_calls;
 #[path = "compact_jit/scalar_cfg.rs"]
 mod scalar_cfg;
+#[cfg(feature = "stdlib")]
+#[path = "compact_jit/workloads.rs"]
+mod workloads;
 
 use kagari::engine::{
     core_engine,
@@ -9,7 +14,13 @@ use kagari::engine::{
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{
+    verify::VerifiedCompactProgram,
+    word::{DecodedInstruction, Opcode},
+};
+use kagari_compiler::source::lower::instances::MirLoweringOptions;
+use kagari_exec::ids::FunctionRef;
+use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_source::source::SourceFile;
 
@@ -17,6 +28,52 @@ const URI: &str = "memory:///jit-scalar.kgr";
 const BEFORE: &str = include_str!("fixtures/embedding/jit/scalar-before.kgr");
 const AFTER: &str = include_str!("fixtures/embedding/jit/scalar-after.kgr");
 const EFFECTFUL: &str = include_str!("fixtures/embedding/jit/effectful-entry.kgr");
+
+fn release_lowering(cancel: &CancellationToken) -> MirLoweringOptions {
+    MirLoweringOptions {
+        optimization: PassOptions {
+            level: OptLevel::Release,
+            ..Default::default()
+        },
+        cancel: cancel.clone(),
+        ..Default::default()
+    }
+}
+
+fn compile(uri: &str, source: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let session = SourceSession::core(None, cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(uri, source))
+        .unwrap_or_else(|error| panic!("check {uri}: {error}"));
+    prepare(&checked, &release_lowering(cancel))
+        .unwrap_or_else(|error| panic!("prepare {uri}: {error}"))
+}
+
+fn function_ref(product: &VerifiedCompactProgram, name: &str) -> FunctionRef {
+    let draft = product.program();
+    let root = &draft.modules[draft.root.index()].identity;
+    let index = draft
+        .functions
+        .iter()
+        .position(|body| {
+            let declaration = &body.identity.declaration;
+            declaration.module() == root && declaration.name() == Some(name)
+        })
+        .unwrap_or_else(|| panic!("missing fixture body {name}"));
+    FunctionRef::new(index)
+}
+
+fn instructions<'a>(product: &'a VerifiedCompactProgram, name: &str) -> &'a [DecodedInstruction] {
+    product.instructions(function_ref(product, name)).unwrap()
+}
+
+fn opcode_pc(product: &VerifiedCompactProgram, name: &str, opcode: Opcode) -> usize {
+    instructions(product, name)
+        .iter()
+        .find(|op| op.opcode == opcode)
+        .unwrap_or_else(|| panic!("{name} did not lower to {opcode:?}"))
+        .start_pc
+}
 
 #[test]
 fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {

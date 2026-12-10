@@ -6,13 +6,13 @@ use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{
-        native_call::{JIT_STATUS_CANCELLED, JIT_STATUS_OK},
+        native_call::{JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
         representation::ValueType::{Bool, F64, I32, I64, U64},
     },
     jit::{
-        JitEntryFn, JitVmCtx, PollSite, ScalarBlock, ScalarBody,
+        JIT_STATUS_TAIL, JitEntryFn, JitVmCtx, PollSite, ScalarBlock, ScalarBody,
         ScalarCondition::{LessI32, Truthy},
-        ScalarInstruction::{Constant, Copy, Numeric, Poll},
+        ScalarInstruction::{Call, Constant, Copy, Numeric, Poll, Stage},
         ScalarOperand::{Immediate, Slot},
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
         ScalarTrap,
@@ -29,16 +29,25 @@ struct PollTrace {
     stop_at: Option<usize>,
 }
 
+impl PollTrace {
+    fn record(&mut self, site: usize) -> i32 {
+        self.sites.push(site);
+        // Bound a loop that keeps polling after a regression in its carried state.
+        if self.stop_at == Some(site) || self.sites.len() > 16 {
+            JIT_STATUS_CANCELLED
+        } else {
+            JIT_STATUS_OK
+        }
+    }
+}
+
 unsafe extern "C" fn trace_poll(runtime: *mut c_void, site: usize) -> i32 {
     // SAFETY: `invoke` lends this call its exclusive trace state.
-    let trace = unsafe { &mut *runtime.cast::<PollTrace>() };
-    trace.sites.push(site);
-    // Bound a loop that keeps polling after a regression in its carried state.
-    if trace.stop_at == Some(site) || trace.sites.len() > 16 {
-        JIT_STATUS_CANCELLED
-    } else {
-        JIT_STATUS_OK
-    }
+    unsafe { &mut *runtime.cast::<PollTrace>() }.record(site)
+}
+
+unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _: *mut u64) -> i32 {
+    JIT_STATUS_ENGINE_FAULT
 }
 
 fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64, Vec<usize>) {
@@ -46,12 +55,87 @@ fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64,
         sites: Vec::new(),
         stop_at,
     };
-    let mut context = JitVmCtx::new(ptr::from_mut(&mut trace).cast(), trace_poll);
+    let context = JitVmCtx::new(
+        ptr::from_mut(&mut trace).cast(),
+        trace_poll,
+        unexpected_call,
+    );
+    let (status, out) = invoke_native(entry, args, context);
+    (status, out, trace.sites)
+}
+
+fn invoke_native(entry: JitEntryFn, args: &[u64], mut context: JitVmCtx) -> (i32, u64) {
     let mut out = UNWRITTEN;
     // SAFETY: test bodies have matching arguments, and their code owner and all
     // invocation storage live through the call. Their frames fit the test stack.
     let status = unsafe { entry(&mut context, args.as_ptr(), &mut out) };
-    (status, out, trace.sites)
+    (status, out)
+}
+
+enum CallReply {
+    Scalar(u64),
+    Tail,
+}
+
+struct CallTrace {
+    polls: PollTrace,
+    calls: Vec<(usize, [u64; 3])>,
+    reply: CallReply,
+}
+
+unsafe extern "C" fn trace_call_poll(runtime: *mut c_void, site: usize) -> i32 {
+    // SAFETY: `invoke_call` lends this poll its exclusive trace state.
+    unsafe { &mut *runtime.cast::<CallTrace>() }
+        .polls
+        .record(site)
+}
+
+unsafe extern "C" fn trace_call(
+    runtime: *mut c_void,
+    pc: usize,
+    args: *const u64,
+    out: *mut u64,
+) -> i32 {
+    // SAFETY: `invoke_call` lends this callback its exclusive trace state.
+    let trace = unsafe { &mut *runtime.cast::<CallTrace>() };
+    // SAFETY: the projected call sites used with this callback stage three words.
+    trace
+        .calls
+        .push((pc, unsafe { args.cast::<[u64; 3]>().read() }));
+    let status = trace.polls.record(instruction(pc));
+    if status != JIT_STATUS_OK {
+        return status;
+    }
+    match trace.reply {
+        CallReply::Scalar(bits) => {
+            // SAFETY: the call ABI provides a writable result word in the native frame.
+            unsafe { out.write(bits) };
+            JIT_STATUS_OK
+        }
+        CallReply::Tail => JIT_STATUS_TAIL,
+    }
+}
+
+fn invoke_call(
+    entry: JitEntryFn,
+    args: &[u64],
+    reply: CallReply,
+    stop_at: Option<usize>,
+) -> ((i32, u64), CallTrace) {
+    let mut trace = CallTrace {
+        polls: PollTrace {
+            sites: Vec::new(),
+            stop_at,
+        },
+        calls: Vec::new(),
+        reply,
+    };
+    let context = JitVmCtx::new(
+        ptr::from_mut(&mut trace).cast(),
+        trace_call_poll,
+        trace_call,
+    );
+    (invoke_native(entry, args, context), trace)
 }
 
 fn instruction(pc: usize) -> usize {
@@ -94,6 +178,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
             ScalarBody {
                 slots: vec![I64, I64],
                 param_count: 2,
+                outgoing_scalars: 0,
                 blocks: vec![ScalarBlock {
                     instructions: vec![
                         Poll { pc: 3 },
@@ -117,6 +202,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
             ScalarBody {
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
+                outgoing_scalars: 0,
                 blocks: vec![ScalarBlock {
                     instructions: vec![
                         Copy { dst: 2, src: 0 },
@@ -204,6 +290,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
             ScalarBody {
                 slots: vec![I64, I64],
                 param_count: 2,
+                outgoing_scalars: 0,
                 blocks: vec![
                     ScalarBlock {
                         instructions: vec![Poll { pc: 2 }],
@@ -228,6 +315,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
             ScalarBody {
                 slots: vec![I32],
                 param_count: 1,
+                outgoing_scalars: 0,
                 blocks: vec![
                     ScalarBlock {
                         instructions: vec![],
@@ -296,6 +384,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
         [ScalarBody {
             slots: vec![I32, Bool],
             param_count: 2,
+            outgoing_scalars: 0,
             blocks: vec![
                 ScalarBlock {
                     instructions: vec![],
@@ -374,6 +463,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
         [ScalarBody {
             slots: vec![U64],
             param_count: 1,
+            outgoing_scalars: 0,
             blocks: vec![
                 ScalarBlock {
                     instructions: vec![],
@@ -414,4 +504,174 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
         invoke(entry, &[1u64 << 32], Some(instruction(22))),
         (ScalarTrap::Trap.status(22).unwrap(), UNWRITTEN, vec![])
     );
+}
+
+#[test]
+fn compact_jit_calls_use_the_staged_window_and_publish_only_after_return_poll() {
+    let mut owner = host_module();
+    let call_pc = 37;
+    let return_pc = 41;
+    let [entry] = compile(
+        &mut owner,
+        [ScalarBody {
+            slots: vec![I32, F64, Bool],
+            param_count: 3,
+            outgoing_scalars: 4,
+            blocks: vec![ScalarBlock {
+                instructions: vec![
+                    // A base of zero would read this decoy instead of the first argument.
+                    Stage {
+                        outgoing: 0,
+                        src: 2,
+                    },
+                    Stage {
+                        outgoing: 1,
+                        src: 0,
+                    },
+                    Constant { dst: 0, bits: 19 },
+                    Stage {
+                        outgoing: 2,
+                        src: 1,
+                    },
+                    Stage {
+                        outgoing: 3,
+                        src: 2,
+                    },
+                    Call {
+                        pc: call_pc,
+                        arg_base: 1,
+                        arg_count: 3,
+                        result: Some(1),
+                        self_tail: false,
+                    },
+                ],
+                terminator: Return {
+                    pc: return_pc,
+                    value: Some(1),
+                },
+            }],
+        }],
+    );
+    let args = [(-17i64) as u64, 7.5f64.to_bits(), 1];
+    let result = (-0.0f64).to_bits();
+    let called = instruction(call_pc);
+    let returned = instruction(return_pc);
+
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), None);
+    assert_eq!(outcome, (JIT_STATUS_OK, result));
+    assert_eq!(trace.calls, [(call_pc, args)]);
+    assert_eq!(trace.polls.sites, [called, returned]);
+
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), Some(called));
+    assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!(trace.calls, [(call_pc, args)]);
+    assert_eq!(trace.polls.sites, [called]);
+
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), Some(returned));
+    assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!(trace.calls, [(call_pc, args)]);
+    assert_eq!(trace.polls.sites, [called, returned]);
+}
+
+#[test]
+fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_poll() {
+    let mut owner = host_module();
+    let call_pc = 47;
+    let fallback_pc = 50;
+    let base_pc = 53;
+    let [entry] = compile(
+        &mut owner,
+        [ScalarBody {
+            slots: vec![F64, F64, I32],
+            param_count: 3,
+            outgoing_scalars: 3,
+            blocks: vec![
+                ScalarBlock {
+                    instructions: vec![],
+                    terminator: Branch {
+                        condition: LessI32 {
+                            lhs: 2,
+                            rhs: Immediate(1),
+                        },
+                        yes: 2,
+                        no: 1,
+                    },
+                },
+                ScalarBlock {
+                    instructions: vec![
+                        Numeric {
+                            pc: 42,
+                            op: ScalarOperation::Integer {
+                                domain: IntegerType::I32,
+                                op: IntegerOp::CheckedAdd,
+                            },
+                            dst: 2,
+                            lhs: Slot(2),
+                            rhs: Some(Immediate(-1)),
+                        },
+                        Stage {
+                            outgoing: 0,
+                            src: 1,
+                        },
+                        Stage {
+                            outgoing: 1,
+                            src: 0,
+                        },
+                        Stage {
+                            outgoing: 2,
+                            src: 2,
+                        },
+                        Call {
+                            pc: call_pc,
+                            arg_base: 0,
+                            arg_count: 3,
+                            result: Some(0),
+                            self_tail: true,
+                        },
+                    ],
+                    terminator: Return {
+                        pc: fallback_pc,
+                        value: Some(0),
+                    },
+                },
+                ScalarBlock {
+                    instructions: vec![],
+                    terminator: Return {
+                        pc: base_pc,
+                        value: Some(0),
+                    },
+                },
+            ],
+        }],
+    );
+    let (a, b) = (6.25f64.to_bits(), (-0.0f64).to_bits());
+    let args = [a, b, 3];
+    let called = instruction(call_pc);
+
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Tail, None);
+    assert_eq!(outcome, (JIT_STATUS_OK, b));
+    assert_eq!(
+        trace.calls,
+        [
+            (call_pc, [b, a, 2]),
+            (call_pc, [a, b, 1]),
+            (call_pc, [b, a, 0])
+        ]
+    );
+    assert_eq!(
+        trace.polls.sites,
+        [called, called, called, instruction(base_pc)]
+    );
+
+    // If the runtime declines reuse, resume at the original call's fallthrough.
+    let result = 3.5f64.to_bits();
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), None);
+    assert_eq!(outcome, (JIT_STATUS_OK, result));
+    assert_eq!(trace.calls, [(call_pc, [b, a, 2])]);
+    assert_eq!(trace.polls.sites, [called, instruction(fallback_pc)]);
+
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Tail, Some(called));
+    assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!(trace.calls, [(call_pc, [b, a, 2])]);
+    assert_eq!(trace.polls.sites, [called]);
 }

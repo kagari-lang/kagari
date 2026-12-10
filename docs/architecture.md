@@ -1638,12 +1638,12 @@ and selected acceptance boundaries; the roadmap retains unrun CI/platform scope.
 
 ## Baseline Cranelift native execution
 
-`CompactEntryBackend` receives a projection of verified Compact scalar operations
-and exact word PCs. Cranelift emits an independent executable owner. Installation
-matches the entry and ABI to the linked verified body. Unsupported entries can
-select ordinary interpretation before entry. A generated body that has started
-reports its own trap or cancellation and is never restarted by a fallback engine.
-AOT validation applies the same entry and word-PC requirements before loading the
+`CompactJitCompiler` receives verified Compact scalar bodies with exact word
+PCs. Cranelift emits an immutable JIT image owned by the verified code lease.
+Runtime selects eligible bodies before entry, including at scalar call sites;
+unsupported callees can interpret. A generated body that has started reports its
+own trap or cancellation and is never restarted by a fallback engine. The
+separate AOT loader verifies its single-entry descriptor before loading the
 trusted platform image. See [backend](spec/codegen-backend.md) and [AOT](spec/aot.md).
 
 ## Contract and common responsibility cleanup

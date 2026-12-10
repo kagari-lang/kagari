@@ -18,8 +18,9 @@ resolution, filesystem boundaries, output defaults and execution commands.
 
 With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact
 code from source, and `kg run --jit <FILE.kbc>` independently verifies an existing
-Compact artifact. Both require successful native preparation of the normal entry
-before execution. An unsupported entry returns a preparation error. Without the
+Compact artifact. Both link through the SDK's Compact JIT and require the normal
+artifact entry to be JIT-compiled. An unsupported entry returns a preparation
+error before the script runs; other bodies may still be interpreted. Without the
 `jit` feature, `--jit` is a usage error. Use `kg run <FILE.kbc>` for ordinary
 artifact interpretation.
 

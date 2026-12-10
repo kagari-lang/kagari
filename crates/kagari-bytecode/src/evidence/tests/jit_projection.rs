@@ -3,31 +3,35 @@ use crate::{
     evidence::project_evidence,
     native::{jit::project, scalar::ProjectionError},
     program::{
-        ConstantOperand, ModuleRef, Origin, PcOrigin, SlotType, SwitchCase, SwitchTable,
-        TypedConstant,
+        CompactProgram, ConstantOperand, ModuleRef, Origin, PcOrigin, SlotType, SwitchCase,
+        SwitchTable, TypedConstant,
     },
     verify::VerifiedCompactProgram,
     word::{
-        Opcode, Operands, ResultSlot,
+        Opcode, Operands, ResultSlot, encode,
+        hashing::HashInput,
         numeric::{NumericBinaryOp, NumericOp},
     },
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
     abi::representation::ValueType,
-    exec_types::named::NamedContract,
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{ScalarCondition, ScalarInstruction, ScalarOperand, ScalarTerminator},
     numeric_exec::{
         NumericConversion,
         payload::operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
     },
+    updates::BodyClassification,
 };
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     integer::IntegerOp,
+    language::Protocol,
     scalar::{
-        BuiltinType::{Bool, Char, F32, F64, I16, I32, I64, Never, U8, U32, U64, Unit},
+        BuiltinType::{Bool, Char, F32, F64, I16, I32, I64, Never, String, U8, U32, U64, Unit},
         IntegerType,
     },
     ty::Ty,
@@ -116,7 +120,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     ] {
         emit(body, opcode, operands);
     }
-    // A reachable zero-argument call rules out scalar JIT even without outgoing slots.
+
     emit(
         &mut program.functions[1],
         Opcode::CallDirect,
@@ -207,11 +211,27 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             ScalarInstruction::Copy { dst: 3, src: 7 },
         ]
     ));
-    assert!(
-        project(&program, FunctionRef::new(1), &cancel)
-            .unwrap()
-            .is_none()
-    );
+    let caller = project(&program, FunctionRef::new(1), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(caller.outgoing_scalars, 0);
+    let [call] = caller.blocks.as_slice() else {
+        panic!("expected one call and return block");
+    };
+    assert!(matches!(
+        call.instructions.as_slice(),
+        [ScalarInstruction::Call {
+            pc: 0,
+            arg_base: 0,
+            arg_count: 0,
+            result: None,
+            self_tail: false,
+        }]
+    ));
+    assert!(matches!(
+        call.terminator,
+        ScalarTerminator::Return { pc: 2, value: None }
+    ));
     let unit = project(&program, FunctionRef::new(2), &cancel)
         .unwrap()
         .unwrap();
@@ -233,6 +253,266 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     assert!(matches!(
         project(&program, id, &cancel),
         Err(ProjectionError::Cancelled)
+    ));
+}
+
+#[test]
+fn jit_projection_calls_scalar_boundaries_of_interpreted_bodies() {
+    let cancel = CancellationToken::default();
+    let mut program = program();
+    add_hash_contract(&mut program);
+    add_body(&mut program, 0, "caller", I64);
+    add_body(&mut program, 0, "mixed", I32);
+    let mut helper = add_body(&mut program, 0, "hash_helper", I64);
+    program.modules[0]
+        .contract
+        .named_declarations
+        .pop()
+        .unwrap();
+    program.update_evidence.sources.pop().unwrap();
+    helper.declaration = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
+    helper.generated = Some(
+        GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+            protocol: Protocol::Hash,
+            receiver: Ty::builtin(I32),
+            interface: None,
+        })
+        .into(),
+    );
+
+    program.modules[0].constants.push(TypedConstant {
+        ty: String,
+        value: ConstantOperand::Str("interpreted".into()),
+    });
+    let mixed = &mut program.functions[1];
+    mixed.refs.push(SlotType::Value(Ty::builtin(String)));
+    mixed.scalars.push(SlotType::Value(Ty::builtin(I32)));
+    emit(
+        mixed,
+        Opcode::LoadString,
+        Operands::Index { reg: 0, index: 0 },
+    );
+    emit(mixed, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
+    emit(mixed, Opcode::ReturnScalar, Operands::A { a: 0 });
+
+    let hash = &mut program.functions[2];
+    hash.identity = helper.clone();
+    hash.signature.params.push(Ty::builtin(I32));
+    hash.scalars = [I32, I64].map(|ty| SlotType::Value(Ty::builtin(ty))).into();
+    let evidence = &mut program.update_evidence.bodies[2];
+    evidence.requirement.origin = helper.clone();
+    evidence.classification = BodyClassification::IntrinsicAdapter(helper);
+    evidence.signature = hash.signature.clone();
+    emit(
+        hash,
+        Opcode::HashValue,
+        Operands::Abc {
+            a: 1,
+            b: 0,
+            c: HashInput::Scalar(I32).encode().unwrap(),
+        },
+    );
+    emit(hash, Opcode::ReturnScalar, Operands::A { a: 1 });
+
+    let caller = &mut program.functions[0];
+    caller.scalars = vec![SlotType::Value(Ty::builtin(I32)); 257];
+    caller.scalars[1] = SlotType::Value(Ty::builtin(I64));
+    caller.max_out_scalars = 2;
+    emit(
+        caller,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 0,
+            result: ResultSlot::Scalar(0),
+            target: 1,
+        },
+    );
+    emit(
+        caller,
+        Opcode::MoveToOutScalar,
+        Operands::Ab { a: 258, b: 0 },
+    );
+    emit(
+        caller,
+        Opcode::CallHelper,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 258,
+            result: ResultSlot::Scalar(1),
+            target: 2,
+        },
+    );
+    emit(caller, Opcode::ReturnScalar, Operands::A { a: 1 });
+
+    project_evidence(&mut program, &cancel).unwrap();
+    let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(body.outgoing_scalars, 2);
+    let [block] = body.blocks.as_slice() else {
+        panic!("expected one straight-line block");
+    };
+    assert!(matches!(
+        block.instructions.as_slice(),
+        [
+            ScalarInstruction::Call {
+                pc: 0,
+                arg_base: 0,
+                arg_count: 0,
+                result: Some(0),
+                self_tail: false,
+            },
+            ScalarInstruction::Stage {
+                outgoing: 1,
+                src: 0
+            },
+            ScalarInstruction::Call {
+                pc: 4,
+                arg_base: 1,
+                arg_count: 1,
+                result: Some(1),
+                self_tail: false,
+            },
+        ]
+    ));
+    assert!(matches!(
+        block.terminator,
+        ScalarTerminator::Return {
+            pc: 7,
+            value: Some(1)
+        }
+    ));
+    for id in [1, 2] {
+        assert!(
+            project(&program, FunctionRef::new(id), &cancel)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
+    let cancel = CancellationToken::default();
+    let mut program = program();
+    add_body(&mut program, 0, "recur", I32);
+    let NamedContract::Function(declaration) =
+        &mut program.modules[0].contract.named_declarations[0].contract
+    else {
+        panic!("function fixture");
+    };
+    declaration.signature.params = [("done", Bool), ("value", I32)]
+        .map(|(name, ty)| Param {
+            name: name.into(),
+            ty: Ty::builtin(ty),
+            mutable: false,
+        })
+        .into();
+    let body = &mut program.functions[0];
+    body.signature.params = [Bool, I32].map(Ty::builtin).into();
+    program.update_evidence.bodies[0].signature = body.signature.clone();
+    body.scalars = [Bool, I32]
+        .map(|ty| SlotType::Value(Ty::builtin(ty)))
+        .into();
+    body.max_out_scalars = 2;
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 6,
+        },
+    );
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 1 });
+    emit(
+        body,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 2,
+            result: ResultSlot::Scalar(1),
+            target: 0,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
+
+    project_evidence(&mut program, &cancel).unwrap();
+    let id = FunctionRef::new(0);
+    let sealed = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    let body = project(&sealed, id, &cancel).unwrap().unwrap();
+    let [_, _, recursive] = body.blocks.as_slice() else {
+        panic!("expected entry, base case, and recursive block");
+    };
+    assert_eq!(
+        recursive.instructions,
+        [
+            ScalarInstruction::Stage {
+                outgoing: 0,
+                src: 0
+            },
+            ScalarInstruction::Stage {
+                outgoing: 1,
+                src: 1
+            },
+            ScalarInstruction::Call {
+                pc: 3,
+                arg_base: 0,
+                arg_count: 2,
+                result: Some(1),
+                self_tail: true,
+            },
+        ]
+    );
+    assert!(matches!(
+        recursive.terminator,
+        ScalarTerminator::Return {
+            pc: 5,
+            value: Some(1)
+        }
+    ));
+
+    // A branch into the same fallback return revokes tail eligibility even
+    // though the direct self-call and adjacent return remain byte-for-byte equal.
+    program.functions[0].words[0] = encode(
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 5,
+        },
+    )
+    .unwrap()
+    .as_words()[0];
+    project_evidence(&mut program, &cancel).unwrap();
+    let sealed = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let body = project(&sealed, id, &cancel).unwrap().unwrap();
+    let [_, ret, recursive] = body.blocks.as_slice() else {
+        panic!("expected entry, shared return, and recursive block");
+    };
+    assert!(matches!(
+        recursive.instructions.last(),
+        Some(ScalarInstruction::Call {
+            pc: 3,
+            self_tail: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        recursive.terminator,
+        ScalarTerminator::Jump {
+            target: 1,
+            poll: None
+        }
+    ));
+    assert!(matches!(
+        ret.terminator,
+        ScalarTerminator::Return {
+            pc: 5,
+            value: Some(1)
+        }
     ));
 }
 
@@ -406,18 +686,13 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
 }
 
 #[test]
-fn jit_projection_compacts_raw_branches_and_skips_a_dead_call() {
+fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
     let cancel = CancellationToken::default();
     let mut program = program();
+    add_hash_contract(&mut program);
     add_body(&mut program, 0, "loop", I32);
-    add_body(&mut program, 0, "callee", Unit);
-    emit(
-        &mut program.functions[1],
-        Opcode::ReturnUnit,
-        Operands::None,
-    );
     let body = &mut program.functions[0];
-    body.scalars = [I32, I32, Bool]
+    body.scalars = [I32, I32, Bool, I64]
         .map(|ty| SlotType::Value(Ty::builtin(ty)))
         .into();
     for (pc, opcode, operands) in [
@@ -426,14 +701,14 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_call() {
         (2, Opcode::JumpLong, Operands::Jump { offset: 4 }),
         (
             4,
-            Opcode::CallDirect,
-            Operands::CallDirect {
-                ref_base: 0,
-                scalar_base: 0,
-                result: ResultSlot::Unit,
-                target: 1,
+            Opcode::HashValue,
+            Operands::Abc {
+                a: 3,
+                b: 0,
+                c: HashInput::Scalar(I32).encode().unwrap(),
             },
         ),
+        (5, Opcode::Poll, Operands::None),
         (6, Opcode::LtI32, Operands::Abc { a: 2, b: 0, c: 1 }),
         (
             7,
@@ -567,6 +842,8 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     let cancel = CancellationToken::default();
     let mut program = program();
     add_body(&mut program, 0, "never_returns", Never);
+    add_body(&mut program, 0, "trap", Never);
+    emit(&mut program.functions[1], Opcode::Trap, Operands::None);
     program.modules[0].constants.push(TypedConstant {
         ty: I64,
         value: ConstantOperand::I64(7),
@@ -598,6 +875,16 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
         pc: 6,
         origin: Origin::Synthetic,
     });
+    emit(
+        body,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 0,
+            result: ResultSlot::Unit,
+            target: 1,
+        },
+    );
     emit(body, Opcode::Trap, Operands::None);
     project_evidence(&mut program, &cancel).unwrap();
     let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
@@ -629,7 +916,17 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
             exit: 2
         }
     ));
-    assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 7 }));
+    assert!(matches!(
+        exit.instructions.as_slice(),
+        [ScalarInstruction::Call {
+            pc: 7,
+            arg_base: 0,
+            arg_count: 0,
+            result: None,
+            self_tail: false,
+        }]
+    ));
+    assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 9 }));
 }
 
 #[test]
@@ -727,4 +1024,41 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
             }
         ));
     }
+}
+
+fn add_hash_contract(program: &mut CompactProgram) {
+    let protocol = Protocol::Hash;
+    let mut owner = module("hash");
+    owner.identity = protocol.module();
+    owner
+        .contract
+        .public_items
+        .push(PublicItem::Trait(TraitDef {
+            name: protocol.name().into(),
+            associated_consts: vec![],
+            associated_types: vec![],
+            supertraits: vec![],
+            generic_params: vec![],
+            bounds: vec![],
+            methods: vec![FnDecl {
+                signature: FnSignatureCore {
+                    name: "hash".into(),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    params: vec![Param {
+                        name: "self".into(),
+                        ty: Ty::self_type(protocol.definition()),
+                        mutable: false,
+                    }],
+                    return_type: Ty::builtin(I64),
+                },
+                implementation: CallableImplementation::Required,
+                host_policy: None,
+                method_policy: Default::default(),
+            }],
+            conversion_adapter: None,
+        }));
+    let dependency = ModuleRef::new(program.modules.len());
+    program.modules[0].dependencies.push(dependency);
+    program.modules.push(owner);
 }

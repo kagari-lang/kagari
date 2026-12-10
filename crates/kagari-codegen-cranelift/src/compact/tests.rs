@@ -1,6 +1,11 @@
 mod metadata;
 
-use crate::{CraneliftBackend, internal_error, tests::mir_with_options};
+use crate::{
+    CraneliftBackend,
+    compact::{CompactScalarEmitter, lower},
+    internal_error, jit,
+    tests::mir_with_options,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::{
@@ -13,10 +18,7 @@ use kagari_bytecode::{
     wire,
     word::{DecodedInstruction, Opcode, decode_at, encode},
 };
-use kagari_codegen::{
-    compact::{CompactEntryBackend, CompactScalarSink},
-    diagnostic::BackendCompileError,
-};
+use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level, source::lower::instances::MirLoweringOptions,
 };
@@ -154,13 +156,13 @@ unsafe extern "C" fn poll(context: *const c_void, pc: u64) -> i32 {
 fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
-    mut sink: &mut dyn CompactScalarSink,
+    sink: &mut CompactScalarEmitter<'_, '_>,
 ) -> Result<(usize, Option<u32>), BackendCompileError> {
     scalar::project(
         program,
         id,
         &CancellationToken::default(),
-        &mut sink,
+        sink,
         &ScalarSink {
             slot: |sink, ty| sink.slot(ty),
             poll: |sink, pc| sink.poll(pc),
@@ -214,18 +216,14 @@ fn compile(
     program: VerifiedCompactProgram,
     id: FunctionRef,
 ) -> Result<JitEntry, BackendCompileError> {
-    let mut owner = None;
-    let native = backend.compile_projected_entry(
-        id,
-        |sink| project(&program, id, sink),
-        |artifact| {
-            owner = Some(admit(&program, artifact)?);
-            Ok(())
-        },
-    )?;
+    let (native, owner) = jit::finalize_scalar_entry(backend.isa.clone(), |module| {
+        let (id, artifact) = lower(module, backend, id, |sink| project(&program, id, sink))?;
+        let owner = admit(&program, &artifact)?;
+        Ok((id, artifact, owner))
+    })?;
     Ok(JitEntry {
         program,
-        owner: owner.expect("compiler admitted the descriptor before finalization"),
+        owner,
         native,
     })
 }
@@ -561,25 +559,15 @@ fn compact_native_rejects_ineligible_bodies_before_descriptor_admission(
 ) {
     let (program, id) = round_trip(emit_source(source));
     let backend = CraneliftBackend::for_host().unwrap();
-    let mut admitted = false;
-    let error = backend
-        .compile_projected_entry(
-            id,
-            |sink| project(&program, id, sink),
-            |artifact| {
-                admitted = true;
-                admit(&program, artifact).map(|_| ())
-            },
-        )
-        .unwrap_err();
+    let error = jit::finalize_scalar_entry::<()>(backend.isa.clone(), |module| {
+        lower(module, &backend, id, |sink| project(&program, id, sink))?;
+        panic!("ineligible input reached native descriptor admission");
+    })
+    .unwrap_err();
     assert!(error.is_unsupported());
     assert!(
         error.diagnostics[0].message.contains(diagnostic),
         "{error:?}"
-    );
-    assert!(
-        !admitted,
-        "ineligible input reached native descriptor admission"
     );
 }
 

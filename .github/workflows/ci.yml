@@ -241,7 +241,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Compact SDK JIT ABI smoke tests
-        run: cargo test --locked --target aarch64-apple-darwin -p kagari --no-default-features --features source,jit --test compact_jit
+        run: cargo test --locked --target aarch64-apple-darwin -p kagari --no-default-features --features stdlib,jit --test compact_jit
 
   windows-aot:
     runs-on: windows-latest
@@ -270,7 +270,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Compact SDK JIT ABI smoke tests
-        run: cargo test --locked -p kagari --no-default-features --features source,jit --test compact_jit
+        run: cargo test --locked -p kagari --no-default-features --features stdlib,jit --test compact_jit
 
       - name: Test native deployment contracts
         run: cargo test --locked -p kagari --features aot-build --lib aot::compact::tests --no-fail-fast

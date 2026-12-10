@@ -306,6 +306,10 @@ impl CodeLease {
         self.bodies.get(index.0 as usize)
     }
 
+    pub(super) fn has_jit(&self) -> bool {
+        self.jit.is_some()
+    }
+
     pub(super) fn jit_entry(&self, index: BodyIndex) -> Option<&JitEntry> {
         self.jit.as_ref()?.entry(index.index() as usize)
     }

@@ -458,10 +458,13 @@ initialization for the first workload also includes Kagari's cold fixed foundati
 caches; later workloads in the same process can reuse them. These diagnostic
 startup rows are not a controlled cold-start comparison.
 
-The native route requires an installed Compact JIT entry. Unsupported bodies
-produce a `native_unsupported_probe` row and a backend diagnostic. The entry
-workload fits Cranelift's zero-argument, straight-line i32 scalar subset. The
-other original workloads require script calls or control flow outside that subset.
+The `kagari_jit` route links through the SDK with a required Compact JIT entry.
+An unsupported entry produces a `native_unsupported_probe` row and a diagnostic,
+not a JIT timing. For each timed JIT batch, the benchmark checksums the result
+and logs the actor's observed JIT frame entries to stderr outside the timer.
+The count must be at least the batch size; it does not count interpreted frames
+or establish that all callees ran natively. `--interpreter-only` skips JIT setup
+and execution.
 
 ### RE00 baseline and shared generic migration
 

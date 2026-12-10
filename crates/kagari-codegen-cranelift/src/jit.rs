@@ -1,19 +1,26 @@
 //! Per-product JIT finalization and ownership of executable pages.
 mod compact;
 
+#[cfg(test)]
 use crate::internal_error;
+#[cfg(test)]
 use cranelift_codegen::isa::TargetIsa;
-use cranelift_jit::{JITBuilder, JITModule};
+#[cfg(test)]
+use cranelift_jit::JITBuilder;
+use cranelift_jit::JITModule;
+#[cfg(test)]
 use cranelift_module::{FuncId, default_libcall_names};
+#[cfg(test)]
 use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_exec::abi::native::NativeCodeOwner;
+#[cfg(test)]
 use kagari_exec::{
-    abi::native::{ExecutableEntryPoint, NativeCodeOwner},
+    abi::native::ExecutableEntryPoint,
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
-use std::{
-    fmt,
-    sync::{Arc, Mutex},
-};
+#[cfg(test)]
+use std::sync::Arc;
+use std::{fmt, sync::Mutex};
 
 // JITModule is Send but contains non-Sync compiler bookkeeping. Only exclusive
 // compilation and final Drop access it through get_mut; finalized calls neither
@@ -39,7 +46,9 @@ impl Drop for CodeMemory {
     }
 }
 
-pub(super) fn compile<T>(
+// Exercise the AOT scalar ABI in memory without deploying a platform bundle.
+#[cfg(test)]
+pub(super) fn finalize_scalar_entry<T>(
     isa: Arc<dyn TargetIsa>,
     lower: impl FnOnce(
         &mut JITModule,

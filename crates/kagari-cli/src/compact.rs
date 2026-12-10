@@ -7,6 +7,8 @@ use crate::{
     CliError, disassembly::read_artifact, output_bindings, print_embedding_error,
     print_source_error, read_source, write_source_artifact,
 };
+#[cfg(feature = "jit")]
+use kagari::engine::with_jit;
 use kagari::{
     engine::source::{self, ArtifactOptions, CheckedModule, SourceSession},
     error::EmbeddingError,
@@ -18,8 +20,6 @@ use kagari_bytecode::{
 use kagari_runtime::compact::{Engine, Program};
 use kagari_stdlib::portable;
 use std::path::Path;
-#[cfg(feature = "jit")]
-use {kagari::program::native::link_entry, kagari_codegen_cranelift::CraneliftBackend};
 
 pub(crate) mod entry;
 
@@ -94,7 +94,7 @@ pub(crate) fn run_checked(
     let program = source::prepare(checked, &export_options(cancel).lowering)
         .map_err(|error| print_source_error(source, error))?;
     let engine = runtime_engine(cancel)?;
-    entry::run(&link(&engine, program, jit, cancel)?, false, cancel)
+    entry::run(&link(engine, program, jit, cancel)?, false, cancel)
 }
 
 pub(crate) fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
@@ -105,7 +105,7 @@ pub(crate) fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
         .map_err(|error| CliError::message(1, format!("cannot load Compact artifact: {error}")))?
         .into_parts();
     let engine = runtime_engine(&cancel)?;
-    entry::run(&link(&engine, program, jit, &cancel)?, false, &cancel)
+    entry::run(&link(engine, program, jit, &cancel)?, false, &cancel)
 }
 
 pub(crate) fn require_jit_feature(jit: bool) -> Result<(), CliError> {
@@ -119,7 +119,7 @@ pub(crate) fn require_jit_feature(jit: bool) -> Result<(), CliError> {
 }
 
 fn link(
-    engine: &Engine,
+    engine: Engine,
     program: VerifiedCompactProgram,
     jit: bool,
     cancel: &CancellationToken,
@@ -127,12 +127,15 @@ fn link(
     if jit {
         #[cfg(feature = "jit")]
         {
-            let backend = CraneliftBackend::for_host().map_err(|error| {
+            let engine = with_jit(engine).map_err(|error| {
                 CliError::message(1, format!("failed to initialize JIT: {error}"))
             })?;
-            return link_entry(engine, program, &backend, cancel).map_err(|error| {
-                CliError::message(1, format!("native preparation failed: {error}"))
-            });
+            return engine
+                .require_jit_entry()
+                .link(program, cancel)
+                .map_err(|error| {
+                    CliError::message(1, format!("native preparation failed: {error}"))
+                });
         }
         #[cfg(not(feature = "jit"))]
         require_jit_feature(jit)?;

@@ -7,11 +7,12 @@ use crate::{
     numeric_exec::payload::operation::ScalarOperation,
 };
 
-/// One projected, call-free body. Parameters occupy the prefix of the scalar bank.
+/// One projected scalar body. Parameters occupy the prefix of the local bank.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarBody {
     pub slots: Vec<ValueType>,
     pub param_count: usize,
+    pub outgoing_scalars: usize,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<ScalarBlock>,
 }
@@ -41,6 +42,20 @@ pub enum ScalarInstruction {
         dst: u32,
         lhs: ScalarOperand,
         rhs: Option<ScalarOperand>,
+    },
+    /// Stage one canonical scalar into the outgoing bank, relative to its start.
+    Stage {
+        outgoing: u32,
+        src: u32,
+    },
+    /// The original word PC selects the linked target and result slot. The only
+    /// alternative to an ordinary return is a verifier-certified self-tail restart.
+    Call {
+        pc: usize,
+        arg_base: u32,
+        arg_count: usize,
+        result: Option<u32>,
+        self_tail: bool,
     },
 }
 
@@ -164,12 +179,21 @@ impl ScalarTrap {
 
 const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
 
-/// An actor-local, synchronous invocation context. Neither pointer may escape.
+/// Outcome of a successful in-place self-tail call. It does not publish a result.
+pub const JIT_STATUS_TAIL: i32 = 7;
+
+/// The arguments and result point into the native caller's own stack storage.
+/// The helper reads the verified window at the call PC and writes the result only
+/// on success. It can reenter execution and grow Scratch, but must not unwind.
+pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
+
+/// An actor-local, synchronous invocation context. Its pointers may not escape.
 #[repr(C)]
 pub struct JitVmCtx {
     pub runtime: *mut c_void,
     /// Receives an encoded `PollSite` and returns the invocation status.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+    pub call: JitCallFn,
     pub rem_f32: extern "C" fn(f32, f32) -> f32,
     pub rem_f64: extern "C" fn(f64, f64) -> f64,
 }
@@ -178,10 +202,12 @@ impl JitVmCtx {
     pub fn new(
         runtime: *mut c_void,
         poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+        call: JitCallFn,
     ) -> Self {
         Self {
             runtime,
             poll,
+            call,
             rem_f32,
             rem_f64,
         }
@@ -199,7 +225,9 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
 }
 
 /// Arguments and result use Compact scalar bits, not Rust values or GC slots.
-/// Nonzero statuses must leave the result untouched. The entry may not unwind.
+/// The entry consumes its ingress prefix before invoking any runtime helper;
+/// a nested call can relocate that bank. Nonzero statuses leave the result
+/// untouched. The entry may not unwind.
 pub type JitEntryFn = unsafe extern "C" fn(*mut JitVmCtx, *const u64, *mut u64) -> i32;
 
 #[derive(Debug)]

@@ -152,11 +152,12 @@ consume the same verified executable and provider contracts.
 
 ## JIT control
 
-With optional native support, `program::native::link_entry` projects a verified
-entry through a trusted backend and links only accepted code. The host can use the
-interpreter by choosing ordinary `Engine::link` before entry. A generated entry
-owns its code lifetime and exact ABI until retirement. AOT publication and loading
-use the verified artifact, manifest and trusted platform object as one bundle.
+With the optional `jit` feature, use `engine::with_jit` before linking to enable
+[JIT preparation](jit.md). The same typed handles select current bodies after a
+successful update; unsupported bodies interpret unless the engine explicitly
+requires a JIT entry. Use an engine without JIT for interpreter-only execution.
+AOT publication and loading use the verified artifact, manifest and trusted
+platform library as a separate bundle.
 
 ## Debugger API
 

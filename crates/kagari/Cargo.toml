@@ -110,7 +110,7 @@ required-features = ["stdlib"]
 
 [[example]]
 name = "architecture_baseline"
-required-features = ["stdlib", "native"]
+required-features = ["stdlib", "jit"]
 
 [[example]]
 name = "foundation_baseline"

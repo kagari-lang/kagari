@@ -8,7 +8,10 @@ use crate::{
     heap::{GcSlot, InterfaceReceiver},
 };
 
-use super::{CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT};
+use super::{
+    CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT,
+    jit::check_native_call_stack,
+};
 
 /// Ownership transfer for both overlapping banks. The caller retains its locals;
 /// the outgoing area is consumed at admission and restored, cleared of refs,
@@ -49,19 +52,17 @@ impl Execution<'_> {
         let handoff = self.call_handoff(caller, bases);
         let lease = Arc::clone(self.frame_lease(caller));
         let body = lease.body(index).expect("verified exact helper target");
-        handoff
-            .reserve(
-                self.scratch,
-                ScriptCall {
-                    index,
-                    body,
-                    retained: (caller.image != 0).then(|| Arc::clone(&lease)),
-                    prefix: CallPrefix::None,
-                },
-                ReturnTo::Caller(result),
-                self.limits,
-            )?
-            .enter(self.scratch);
+        self.admit_script_call(
+            handoff,
+            ScriptCall {
+                index,
+                body,
+                retained: (caller.image != 0).then(|| Arc::clone(&lease)),
+                prefix: CallPrefix::None,
+            },
+            result,
+            false,
+        )?;
         Ok(())
     }
 
@@ -81,19 +82,42 @@ impl Execution<'_> {
             .body_index(slot)
             .expect("linked current dispatch");
         let body = self.image.code.body(index).expect("linked direct target");
-        Ok(CallHandoff::new(caller_body, caller, bases)
-            .reserve(
-                self.scratch,
-                ScriptCall {
-                    index,
-                    body,
-                    retained: None,
-                    prefix: CallPrefix::None,
-                },
-                ReturnTo::Caller(result),
-                self.limits,
-            )?
-            .enter(self.scratch))
+        self.admit_script_call(
+            CallHandoff::new(caller_body, caller, bases),
+            ScriptCall {
+                index,
+                body,
+                retained: None,
+                prefix: CallPrefix::None,
+            },
+            result,
+            false,
+        )
+    }
+
+    pub(super) fn admit_script_call(
+        &mut self,
+        handoff: CallHandoff,
+        target: ScriptCall<'_, '_>,
+        result: ResultSlot,
+        from_native: bool,
+    ) -> Result<CallFrame, Fault> {
+        let lease = target.retained.as_ref().unwrap_or(&self.image.code);
+        let stack_bytes = if self.jit_enabled() {
+            lease
+                .jit_entry(target.index)
+                .map(|entry| entry.stack_bytes())
+        } else {
+            None
+        };
+        let reserved =
+            handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
+        // A native caller also needs room for a nested Rust interpreter drive.
+        // Only spare capacity changed before either admission could fail.
+        if let Some(bytes) = stack_bytes.or(from_native.then_some(0)) {
+            check_native_call_stack(bytes)?;
+        }
+        Ok(reserved.enter(self.scratch))
     }
 
     /// Restart a certified scalar-only tail site in the active body.

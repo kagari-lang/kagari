@@ -1,3 +1,5 @@
+mod calls;
+
 use std::{
     cell::Cell,
     sync::{Arc, Mutex, Weak},
@@ -115,6 +117,7 @@ unsafe impl JitPreparation for ScalarShim {
         let expected = ScalarBody {
             slots: vec![ValueType::I32],
             param_count: 1,
+            outgoing_scalars: 0,
             blocks: vec![ScalarBlock {
                 instructions: vec![ScalarInstruction::Poll { pc: POLL_PC }],
                 terminator: ScalarTerminator::Return {

@@ -11,14 +11,13 @@ mod workloads;
 
 use std::{env, hint::black_box, path::PathBuf, time::Instant};
 
-use kagari::{
-    engine::source::{self, SourceSession},
-    program::native::{CompactJitError, link_entry},
+use kagari::engine::{
+    source::{self, SourceSession},
+    with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_runtime::compact::{Engine, Runtime};
+use kagari_runtime::compact::{Engine, LinkError, Runtime, jit::JitPreparationError};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
@@ -216,6 +215,22 @@ impl Record<'_> {
         );
         self.emit("execute", engine, self.workload.batch, elapsed, checksum);
     }
+
+    fn jit_execution(&self, expected: i32, runtime: &mut Runtime, cancel: &CancellationToken) {
+        let before = runtime.jit_entries();
+        self.execution("kagari_jit", expected, || run_entry(runtime, cancel));
+        let entries = runtime.jit_entries() - before;
+        let invocations = self.workload.batch;
+        let workload = self.workload.name;
+        let sample = self.sample;
+        assert!(
+            entries >= invocations as u64,
+            "{workload} sample {sample}: expected at least {invocations} JIT frame entries, got {entries}"
+        );
+        eprintln!(
+            "JIT {workload} sample {sample}: {entries} JIT frame entries over {invocations} invocations (other frames may be interpreted)"
+        );
+    }
 }
 
 struct ExecutionRoutes {
@@ -283,7 +298,11 @@ impl ExecutionRoutes {
                 let record = Record { workload, sample };
                 match engine {
                     "lua54" => record.execution(engine, expected, || self.lua()),
-                    "kagari_jit" => record.execution(engine, expected, || self.kagari(true)),
+                    "kagari_jit" => record.jit_execution(
+                        expected,
+                        self.native.as_mut().expect("prepared native entry"),
+                        &self.cancel,
+                    ),
                     _ => record.execution(engine, expected, || self.kagari(false)),
                 }
             }
@@ -327,20 +346,20 @@ fn run(workload: &Workload, options: &Options) {
     let native = if options.interpreter_only {
         None
     } else {
-        let backend = record.setup("native_backend_init", "kagari_jit", || {
-            CraneliftBackend::for_host().unwrap()
+        let jit_engine = record.setup("native_backend_init", "kagari_jit", || {
+            with_jit(engine).unwrap().require_jit_entry()
         });
         let verified = verify_artifact(&artifact, &cancel);
         let start = Instant::now();
-        let native = link_entry(&engine, verified, &backend, &cancel);
+        let native = jit_engine.link(verified, &cancel);
         let elapsed = start.elapsed().as_nanos();
         match native {
             Ok(program) => {
                 record.emit("native_prepare", "kagari_jit", 1, elapsed, 0);
                 Some(program.runtime(Default::default()))
             }
-            Err(CompactJitError::Compile(error)) if error.is_unsupported() => {
-                eprintln!("JIT unsupported {}: {:?}", workload.name, error.diagnostics);
+            Err(LinkError::Jit(error @ JitPreparationError::UnsupportedEntry)) => {
+                eprintln!("JIT unsupported {}: {error}", workload.name);
                 record.emit("native_unsupported_probe", "kagari_jit", 1, elapsed, 0);
                 None
             }

@@ -35,7 +35,7 @@ kagari-runtime.workspace = true
 [features]
 default = []
 aot = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift", "dep:kagari-exec", "kagari/aot-build"]
-jit = ["dep:kagari-codegen-cranelift", "kagari/native"]
+jit = ["kagari/jit"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

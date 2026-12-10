@@ -1,6 +1,8 @@
 //! Lower verified Compact scalar control flow to the host JIT entry ABI.
+mod call;
 mod numeric;
 
+use self::call::CallLowering;
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
@@ -60,6 +62,7 @@ pub(super) fn define(
         offset_of!(JitVmCtx, poll) as i32,
     );
     let poll_sig = builder.import_signature(poll_sig);
+    let calls = CallLowering::new(&mut builder, module, vmctx, body)?;
 
     let mut lower = BodyLowering {
         builder,
@@ -70,6 +73,7 @@ pub(super) fn define(
         runtime,
         poll,
         poll_sig,
+        calls,
         out,
         error,
     };
@@ -88,8 +92,9 @@ pub(super) fn define(
         .and_then(|code| code.buffer.frame_layout())
         .ok_or_else(|| internal_error("compiled Compact JIT frame layout unavailable"))?;
     // Cranelift 0.137's SP-to-FP offset includes spills, callee-save storage,
-    // and the outgoing helper argument area. With no tail calls or stack
-    // arguments, 128 more bytes cover x86-64/Arm64 linkage, incoming Win64
+    // explicit stack slots (including the scalar call area), and the outgoing
+    // ABI argument area. With no machine tail calls or stack arguments, 128
+    // more bytes cover x86-64/Arm64 linkage, incoming Win64
     // home space, alignment, and inline probe reach. Runtime budgets the Rust
     // helper's own frame(s) separately.
     const ABI_OVERHEAD: usize = 128;
@@ -106,6 +111,7 @@ struct BodyLowering<'a> {
     runtime: ir::Value,
     poll: ir::Value,
     poll_sig: ir::SigRef,
+    calls: CallLowering,
     out: ir::Value,
     error: ir::Block,
 }
@@ -130,7 +136,8 @@ impl BodyLowering<'_> {
             check_cancel(cancel)?;
             self.blocks.push(self.builder.create_block());
         }
-        // Back edges to body block 0 must not reload the ABI arguments.
+        // The ABI arguments may point into Scratch, which helpers can grow.
+        // Back edges and self-tail restarts bypass these ingress loads.
         let entry = self.block(0)?;
         self.builder.ins().jump(entry, &[]);
         for (index, block) in body.blocks.iter().enumerate() {
@@ -138,7 +145,7 @@ impl BodyLowering<'_> {
             self.builder.switch_to_block(self.blocks[index]);
             for instruction in &block.instructions {
                 check_cancel(cancel)?;
-                self.instruction(instruction)?;
+                self.instruction(instruction, cancel)?;
             }
             self.terminator(&block.terminator, cancel)?;
         }
@@ -170,7 +177,11 @@ impl BodyLowering<'_> {
         self.unpack_scalar(ty, bits)
     }
 
-    fn instruction(&mut self, instruction: &ScalarInstruction) -> Result<(), BackendCompileError> {
+    fn instruction(
+        &mut self,
+        instruction: &ScalarInstruction,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
         match *instruction {
             ScalarInstruction::Poll { pc } => self.poll(PollSite::Instruction(pc)),
             ScalarInstruction::Constant { dst, bits } => {
@@ -193,6 +204,14 @@ impl BodyLowering<'_> {
                 lhs,
                 rhs,
             } => self.numeric(pc, op, dst, lhs, rhs)?,
+            ScalarInstruction::Stage { outgoing, src } => self.stage(outgoing, src)?,
+            ScalarInstruction::Call {
+                pc,
+                arg_base,
+                arg_count,
+                result,
+                self_tail,
+            } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
         }
         Ok(())
     }
@@ -346,6 +365,10 @@ impl BodyLowering<'_> {
                 .ins()
                 .call_indirect(self.poll_sig, self.poll, &[self.runtime, site]);
         let status = self.builder.inst_results(call)[0];
+        self.check_status(status);
+    }
+
+    fn check_status(&mut self, status: ir::Value) {
         let failed =
             self.builder
                 .ins()

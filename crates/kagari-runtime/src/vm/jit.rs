@@ -1,4 +1,7 @@
-//! Enter a call-free native body after shared Compact frame admission.
+//! Enter native bodies after Compact admission. Helpers borrow execution only
+//! for the duration of each synchronous transition.
+mod call;
+
 use std::{
     any::Any,
     ffi::c_void,
@@ -7,10 +10,9 @@ use std::{
     sync::Arc,
 };
 
-use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
-    jit::{JitVmCtx, PollSite, ScalarTrap},
+    jit::{JIT_STATUS_TAIL, JitVmCtx, PollSite, ScalarTrap},
 };
 use kagari_types::{
     arithmetic::ArithmeticError,
@@ -20,17 +22,24 @@ use kagari_types::{
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 use stacker::remaining_stack as probe_remaining_stack;
 
-use crate::heap::{GcHeap, GcSlot};
+use super::{Execution, Fault, FaultOrigin, Returned, valid_scalar};
 
-use super::{Execution, Fault, FaultOrigin, Returned, poll_heap, valid_scalar};
-
-// The bounded generated frame does not include the Rust poll/GC call chain.
+// Leave room for the Rust helper/GC chain even when generated code fills its
+// entire measured frame. Each reentry probes the actual remaining thread stack.
 const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 impl Execution<'_> {
+    pub(super) fn jit_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.before_instruction.is_some() {
+            return false;
+        }
+        // JIT preparation is fixed for the lineage, including retained bodies.
+        self.jit_entries.is_some() && self.image.code.has_jit()
+    }
+
     pub(super) fn try_run_jit(
         &mut self,
-        floor: usize,
         fault_origin: &mut FaultOrigin,
     ) -> Result<Option<Returned>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
@@ -39,44 +48,41 @@ impl Execution<'_> {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
-        // Only run a freshly admitted boundary body. In-VM calls and
-        // resumed interpreter frames have no direct JIT transition yet.
-        if self.scratch.frames.len() != floor + 1 || frame.pc != body.entry_pc {
+        if frame.pc != body.entry_pc {
             return Ok(None);
         }
         check_stack(native.stack_bytes(), remaining_stack())?;
         let lease = Arc::clone(lease);
         let native = lease.jit_entry(frame.body).expect("selected native entry");
         let body = lease.body(frame.body).expect("selected native body");
-        let base = frame.scalar_base as usize;
-        let args = self.scratch.scalars[base..base + body.scalar_param_count].as_ptr();
-        let mut poll = PollState {
-            heap: self.heap,
-            roots: &self.scratch.refs,
-            cancel: self.cancel,
-            failure: None,
-        };
-        let mut context = JitVmCtx::new(ptr::from_mut(&mut poll).cast(), native_poll);
-        let mut result = 0;
+        // No slice borrow of either bank crosses the call. The entry loads its
+        // prefix before its first helper, after which Scratch may relocate.
+        let args = self
+            .scratch
+            .scalars
+            .as_ptr()
+            .wrapping_add(frame.scalar_base as usize);
         let entries = self
             .jit_entries
             .as_deref_mut()
             .expect("synchronous native activation");
         *entries = entries.saturating_add(1);
-        // SAFETY: this exact lease owns the admitted body and code. Its typed
-        // scalar prefix is readable and disjoint from the context, poll roots,
-        // and result. The backend never retains pointers or unwinds through it.
+        let mut state = Invocation {
+            execution: self,
+            stopped: None,
+        };
+        let mut context = JitVmCtx::new(ptr::from_mut(&mut state).cast(), native_poll, native_call);
+        let mut result = 0;
+        // SAFETY: the exact lease owns the code, the admitted scalar prefix
+        // remains readable up to the first helper and the result is disjoint.
+        // The entry never retains pointers or unwinds through the ABI.
         let status = unsafe { native.invoke(&mut context, args, &mut result) };
-        if let Some((site, failure)) = poll.failure {
-            match site {
-                PollSite::Instruction(pc) => self.advance(pc),
-                PollSite::ForLoopBackEdge(pc) => {
-                    self.advance(pc);
-                    *fault_origin = FaultOrigin::ForLoopBackEdge;
+        if let Some(stopped) = state.stopped {
+            return match stopped {
+                Stopped::Fault(fault, origin) => {
+                    *fault_origin = origin;
+                    Err(fault)
                 }
-            }
-            return match failure {
-                Stopped::Fault(fault) => Err(fault),
                 Stopped::Panic(payload) => resume_unwind(payload),
             };
         }
@@ -131,40 +137,89 @@ fn check_stack(frame: usize, remaining: Option<usize>) -> Result<(), Fault> {
     }
 }
 
-struct PollState<'a> {
-    heap: &'a mut GcHeap,
-    roots: &'a [GcSlot],
-    cancel: &'a CancellationToken,
-    failure: Option<(PollSite, Stopped)>,
+/// Reserve headroom for another synchronous drive as well as the generated
+/// callee and its helpers. No Rust frame is charged to the VM bank limit.
+pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
+    let frame = frame
+        .checked_add(POLL_STACK_MARGIN)
+        .ok_or(Fault::NativeStackOverflow)?;
+    check_stack(frame, remaining_stack())
+}
+
+struct Invocation<'run, 'vm> {
+    execution: &'run mut Execution<'vm>,
+    stopped: Option<Stopped>,
 }
 
 enum Stopped {
-    Fault(Fault),
+    Fault(Fault, FaultOrigin),
     Panic(Box<dyn Any + Send>),
+}
+
+impl Invocation<'_, '_> {
+    fn helper(
+        &mut self,
+        run: impl FnOnce(&mut Execution<'_>, &mut FaultOrigin) -> Result<i32, Fault>,
+    ) -> i32 {
+        if self.stopped.is_some() {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        let mut origin = FaultOrigin::Instruction;
+        self.stopped = Some(
+            match catch_unwind(AssertUnwindSafe(|| run(self.execution, &mut origin))) {
+                Ok(Ok(status)) => return status,
+                Ok(Err(fault)) => Stopped::Fault(fault, origin),
+                Err(payload) => Stopped::Panic(payload),
+            },
+        );
+        JIT_STATUS_ENGINE_FAULT
+    }
 }
 
 unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     let Some(site) = PollSite::decode(raw_site) else {
         return JIT_STATUS_INVALID_RUNTIME;
     };
-    // SAFETY: trusted generated code passes its own synchronous invocation
-    // context back without aliasing or retaining the pointer.
-    let poll = unsafe { &mut *runtime.cast::<PollState<'_>>() };
-    if poll.failure.is_some() {
-        return JIT_STATUS_ENGINE_FAULT;
-    }
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the admitted scalar body owns no new GC edges. All other
-        // live roots remain in the immutable banks and heap-owned root lists.
-        unsafe { poll_heap(poll.heap, poll.roots, poll.cancel, 0) }
-    }));
-    let failure = match outcome {
-        Ok(Ok(())) => return JIT_STATUS_OK,
-        Ok(Err(fault)) => Stopped::Fault(fault),
-        Err(payload) => Stopped::Panic(payload),
-    };
-    poll.failure = Some((site, failure));
-    JIT_STATUS_ENGINE_FAULT
+    // SAFETY: the trusted entry passes its own invocation pointer and calls
+    // one helper at a time. Nested entries have their own invocation state.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    state.helper(|execution, origin| {
+        if let Err(fault) = execution.poll() {
+            match site {
+                PollSite::Instruction(pc) => execution.advance(pc),
+                PollSite::ForLoopBackEdge(pc) => {
+                    execution.advance(pc);
+                    *origin = FaultOrigin::ForLoopBackEdge;
+                }
+            }
+            return Err(fault);
+        }
+        Ok(JIT_STATUS_OK)
+    })
+}
+
+unsafe extern "C" fn native_call(
+    runtime: *mut c_void,
+    pc: usize,
+    args: *const u64,
+    out: *mut u64,
+) -> i32 {
+    // SAFETY: as for `native_poll`. The caller retains its own native stack
+    // window and out pointer without exposing either to a nested call.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    state.helper(|execution, origin| {
+        // SAFETY: this PC identifies the verified caller's live scalar window.
+        match unsafe { execution.call_from_jit(pc, args, origin) }? {
+            None => Ok(JIT_STATUS_TAIL),
+            Some(Returned::Unit) => Ok(JIT_STATUS_OK),
+            Some(Returned::Scalar(bits)) => {
+                // SAFETY: successful scalar calls publish to this disjoint slot.
+                unsafe { out.write(bits) };
+                Ok(JIT_STATUS_OK)
+            }
+            Some(Returned::Ref(_)) => Err(Fault::InvalidEntry),
+        }
+    })
 }
 
 #[cfg(test)]

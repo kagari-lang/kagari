@@ -38,12 +38,6 @@ declaration = "pub use compact::AotBundle;"
 reason = "The AOT SDK facade publishes the single verified deployment bundle consumed by hosts and the CLI."
 evidence = "docs/spec/embedding-api.md"
 
-[[exceptions]]
-path = "crates/kagari/src/program/native.rs"
-rule = "reexport-whitelist"
-declaration = "pub use compact::{CompactJitError, link_entry};"
-reason = "The native extension exposes trusted backend integration for the same verifier seal used by the Runtime."
-evidence = "docs/spec/embedding-api.md"
 
 [[exceptions]]
 path = "crates/kagari-sema/src/db.rs"
