@@ -1,5 +1,13 @@
 pub fn other() -> i32 {
-    7
+    9
+}
+
+pub fn make() -> fn() -> i32 {
+    || 12
+}
+
+pub fn invoke(callback: fn() -> i32) -> i32 {
+    callback()
 }
 
 fn main() -> i32 {

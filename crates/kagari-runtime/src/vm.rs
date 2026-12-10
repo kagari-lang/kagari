@@ -1,7 +1,6 @@
 //! Execution on the verified compact product, without legacy fallback.
 
 pub(crate) mod aggregate;
-mod aot;
 mod arrays;
 pub(crate) mod async_failure;
 mod call;
@@ -35,7 +34,6 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 #[cfg(test)]
-#[cfg(test)]
 use kagari_bytecode::{program::Origin, word::Opcode};
 use kagari_bytecode::{program::SlotBank, word::ResultSlot};
 use kagari_exec::{
@@ -50,7 +48,7 @@ use thiserror::Error;
 use self::{
     async_failure::TaskFailure,
     futures::PendingAwait,
-    jit::ActorJit,
+    jit::ActorNative,
     publication::{SharedProgram, Subscription},
     result::capture_source,
     scratch::{Loan, Scratch},
@@ -58,6 +56,7 @@ use self::{
 };
 use super::{
     code::{BodyIndex, CodeLease, NamedEntry, PreparedFunc, ProgramImage},
+    compact::jit::BackendCounts,
     heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
@@ -156,11 +155,8 @@ pub(super) enum Fault {
     #[error("invalid compact entry or arguments")]
     InvalidEntry,
 
-    #[error("no AOT entry is mounted on the selected Compact image")]
-    AotUnavailable,
-
-    #[error("Compact AOT protocol error: {0}")]
-    AotProtocol(&'static str),
+    #[error("the required AOT entry cannot run on the interpreter-only scheduler")]
+    RequiredAotSchedulerEntry,
 
     #[error("invalid callable or closure signature")]
     InvalidCallable,
@@ -368,7 +364,8 @@ pub(super) struct Vm {
     dedicated: Option<Box<Scratch>>,
     host: Option<HostStore>,
     tasks: Option<Box<driver::TaskRuntime>>,
-    jit: ActorJit,
+    native: ActorNative,
+    observation: Option<BackendCounts>,
     limits: Limits,
 }
 
@@ -383,7 +380,8 @@ impl Vm {
             dedicated: None,
             host,
             tasks: None,
-            jit: ActorJit::default(),
+            native: ActorNative::default(),
+            observation: None,
             heap: GcHeap::with_limit(limits.max_heap_bytes),
             limits,
         }
@@ -398,7 +396,8 @@ impl Vm {
             dedicated: Some(Box::default()),
             host,
             tasks: None,
-            jit: ActorJit::default(),
+            native: ActorNative::default(),
+            observation: None,
             heap: GcHeap::with_limit(limits.max_heap_bytes),
             limits,
         }
@@ -517,7 +516,8 @@ impl Vm {
             cancel,
             host: self.host.as_mut().map(HostStore::access),
             tasks: self.tasks.as_deref_mut(),
-            jit: Some(&mut self.jit),
+            native: Some(&mut self.native),
+            observation: self.observation.as_mut(),
             #[cfg(test)]
             before_instruction: None,
         };
@@ -634,7 +634,8 @@ type InstructionObserver<'a> = dyn FnMut(&mut GcHeap, &mut Scratch, CallFrame, O
 enum RunOutcome<T = Value> {
     Complete(T),
     Waiting(PendingAwait),
-    Yielded,
+    // A transfer can yield after pushing its callee but before it runs.
+    Yielded { fresh_frame: bool },
 }
 
 struct Execution<'a> {
@@ -648,7 +649,8 @@ struct Execution<'a> {
     tasks: Option<&'a mut driver::TaskRuntime>,
     // Only synchronous activations can enter native code. Reentry carries
     // this capability; a new local transfer budget cannot grant it.
-    jit: Option<&'a mut ActorJit>,
+    native: Option<&'a mut ActorNative>,
+    observation: Option<&'a mut BackendCounts>,
     #[cfg(test)]
     before_instruction: Option<&'a mut InstructionObserver<'a>>,
 }
@@ -785,9 +787,11 @@ impl<'a> Execution<'a> {
     }
 
     fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        match self.drive_from(floor, fault_origin, &mut None, None)? {
+        match self.drive_from(floor, fault_origin, &mut None, None, true)? {
             RunOutcome::Complete(value) => Ok(value),
-            RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
+            RunOutcome::Waiting(_) | RunOutcome::Yielded { .. } => {
+                Err(Fault::SuspensionUnavailable)
+            }
         }
     }
 
@@ -797,7 +801,7 @@ impl<'a> Execution<'a> {
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
     ) -> Result<RunOutcome, Fault> {
-        self.drive_from(0, fault_origin, budget, None)
+        self.drive_from(0, fault_origin, budget, None, true)
     }
 
     fn in_static_initializer(&self) -> bool {

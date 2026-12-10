@@ -156,8 +156,10 @@ With the optional `jit` feature, use `engine::with_jit` before linking to enable
 [JIT preparation](jit.md). The same typed handles select current bodies after a
 successful update; unsupported bodies interpret unless the engine explicitly
 requires a JIT entry. Use an engine without JIT for interpreter-only execution.
-AOT publication and loading use the verified artifact, manifest and trusted
-platform library as a separate bundle.
+[AOT](aot.md) uses a separate bundle of the verified artifact, per-body manifest
+and trusted platform library. Mount with `AotPolicy::RequireEntry` for a required
+native normal entry, or `AotPolicy::AllowFallback` for a library exporting named
+functions or a program whose entry may interpret.
 
 ## Debugger API
 

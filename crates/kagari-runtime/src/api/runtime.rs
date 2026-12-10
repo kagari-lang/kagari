@@ -12,6 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use crate::host::HostError;
 use crate::{
     code::ProgramImage,
+    compact::jit::BackendCounts,
     heap::{page::PagePool, storage::StringBuilder},
     scalar::Scalar,
     task::Completion,
@@ -36,40 +37,43 @@ const STRING_COPY_BYTES: usize = 4096;
 /// callers get typed leases and never a borrow of the VM or generic heap access.
 pub struct Runtime {
     vm: Vm,
-    native_entry: bool,
     watchdog: Option<Watch>,
 }
 
 impl Runtime {
     pub(super) fn dedicated(image: Arc<ProgramImage>, limits: Limits, pages: PagePool) -> Self {
-        let vm = Vm::dedicated(image, limits);
-        let native_entry = vm.has_native_entry();
-        Self::with_pages(vm, pages, native_entry)
+        Self::with_pages(Vm::dedicated(image, limits), pages)
     }
 
-    pub(super) fn actor(
-        publication: Arc<Publication>,
-        limits: Limits,
-        pages: PagePool,
-        native_entry: bool,
-    ) -> Self {
-        Self::with_pages(Vm::actor(publication, limits), pages, native_entry)
+    pub(super) fn actor(publication: Arc<Publication>, limits: Limits, pages: PagePool) -> Self {
+        Self::with_pages(Vm::actor(publication, limits), pages)
     }
 
-    fn with_pages(mut vm: Vm, pages: PagePool, native_entry: bool) -> Self {
+    fn with_pages(mut vm: Vm, pages: PagePool) -> Self {
         // Install the pool before any roots or objects exist.
         vm.heap.use_page_pool(pages);
-        Self {
-            native_entry,
-            vm,
-            watchdog: None,
-        }
+        Self { vm, watchdog: None }
     }
 
     /// Number of Compact JIT entries started by this actor, including faulted
-    /// calls. Legacy single-entry native execution is not counted.
+    /// calls. AOT entries are not counted.
     pub fn jit_entries(&self) -> u64 {
         self.vm.jit_entries()
+    }
+
+    /// Number of Compact AOT entries started by this actor, including faulted calls.
+    pub fn aot_entries(&self) -> u64 {
+        self.vm.aot_entries()
+    }
+
+    /// Start or reset opt-in frame counting for untimed backend observation.
+    pub fn start_backend_observation(&mut self) {
+        self.vm.start_backend_observation();
+    }
+
+    /// End observation and return the frame counts, if it was enabled.
+    pub fn take_backend_observation(&mut self) -> Option<BackendCounts> {
+        self.vm.take_backend_observation()
     }
 
     /// Replace this actor's Compact JIT entry exclusions. An empty slice clears them.

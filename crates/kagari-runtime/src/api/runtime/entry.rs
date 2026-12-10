@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
 use kagari_bytecode::program::SlotBank;
-use kagari_exec::abi::native_call::{
-    JIT_VALUE_TAG_BOOL, JIT_VALUE_TAG_I32, JIT_VALUE_TAG_UNIT, JitValue,
-};
+
 use kagari_types::{
     language::binding::result_declaration,
     scalar::BuiltinType,
@@ -26,41 +24,18 @@ use crate::{
 use super::Runtime;
 
 impl Runtime {
-    /// Execute through the native ABI for the transitional AOT bridge.
-    pub(crate) fn run_native_entry_abi(
-        &mut self,
-        cancel: &CancellationToken,
-    ) -> Result<JitValue, ExecutionError> {
-        self.with_execution_cancel(cancel, Vm::run_aot)
-            .map(|(_, value)| value)
-    }
-
-    /// Run the verified zero-argument entry synchronously. A native-linked
-    /// entry uses its exact mount or fails; it never runs interpreted.
+    /// Run the verified zero-argument entry synchronously. A required AOT
+    /// entry never runs in the interpreter.
     /// A returned language value, including `Result::Err`, is not a VM fault.
     pub fn run_entry(&mut self, cancel: &CancellationToken) -> Result<EntryValue, ExecutionError> {
-        let (ty, value) = if self.native_entry {
-            let (ty, result) = self.with_execution_cancel(cancel, Vm::run_aot)?;
-            let value = match result.tag {
-                JIT_VALUE_TAG_UNIT => Value::Unit,
-                JIT_VALUE_TAG_BOOL | JIT_VALUE_TAG_I32 => Value::Scalar(result.payload as u64),
-                _ => unreachable!("validated native scalar result"),
-            };
-            (ty, value)
-        } else {
-            self.with_execution_cancel(cancel, Vm::run_entry)?
-        };
+        let (ty, value) = self.with_execution_cancel(cancel, Vm::run_entry)?;
         Ok(EntryValue { ty, value })
     }
 
     /// Admit an interpreted entry without executing it. Drive the actor with
     /// `drive_bounded` and inspect the task for completion, not actor idleness.
-    /// Native-linked entries must use `run_entry` instead.
+    /// Required AOT entries must use `run_entry` instead.
     pub fn start_entry(&mut self, cancel: &CancellationToken) -> Result<EntryTask, ExecutionError> {
-        if self.native_entry {
-            cancel.check().map_err(|_| Fault::Cancelled)?;
-            return Err(Fault::SuspensionUnavailable.into());
-        }
         let (handle, ty) = self.vm.start_entry(cancel)?;
         Ok(EntryTask {
             _cancel: handle.forward_cancellation(cancel),

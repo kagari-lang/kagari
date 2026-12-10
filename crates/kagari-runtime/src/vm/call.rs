@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use kagari_bytecode::word::ResultSlot;
-use kagari_exec::{ids::FunctionRef, jit::JitEntry};
+use kagari_exec::ids::FunctionRef;
 
 use crate::{
     code::{BodyIndex, CodeLease, PreparedFunc},
@@ -115,8 +115,8 @@ impl Execution<'_> {
         from_native: bool,
     ) -> Option<usize> {
         let stack_bytes = self
-            .select_jit_entry(lease, index)
-            .map(JitEntry::stack_bytes);
+            .select_native_entry(lease, index)
+            .map(|(_, entry)| entry.stack_bytes());
         // A native caller needs room for a nested Rust drive even for an interpreted target.
         stack_bytes.or(from_native.then_some(0))
     }

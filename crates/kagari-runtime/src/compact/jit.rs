@@ -6,6 +6,15 @@ use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{ids::FunctionRef, jit::JitImage};
 use thiserror::Error;
 
+/// Counts of script frames that began executing while observation was enabled.
+/// Resuming an existing frame does not count as another entry.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BackendCounts {
+    pub interpreted: u64,
+    pub jit: u64,
+    pub aot: u64,
+}
+
 /// Produces a native image independently of actor state and publication locks.
 ///
 /// # Safety

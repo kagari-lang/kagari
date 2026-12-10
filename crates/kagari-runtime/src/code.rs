@@ -37,7 +37,7 @@ use kagari_exec::{
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     ids::FunctionRef,
-    jit::{JitEntry, JitImage},
+    jit::JitImage,
     source::manifest::SourceDocumentAnchor,
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
@@ -47,7 +47,8 @@ use thiserror::Error;
 
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
-    aot::{LinkInput, MountedAot},
+    aot::AotAdmissionError,
+    compiled::{CodePreparation, CompiledCode},
     control::PreparedSwitch,
     demand::{PublicationDemands, RetainedDemands},
     hashing::HashPlan,
@@ -76,6 +77,7 @@ use super::{
 
 pub(super) mod aggregate;
 pub(crate) mod aot;
+pub(crate) mod compiled;
 mod control;
 mod demand;
 pub(super) mod hashing;
@@ -112,6 +114,9 @@ pub enum LinkError {
 
     #[error(transparent)]
     Jit(#[from] JitPreparationError),
+
+    #[error("cannot prepare a bytecode-only update for an AOT-required entry")]
+    RequiredAotUpdate,
 
     #[error("cannot establish compact declaration correspondence: {0}")]
     ReloadIdentity(DefinitionReferenceError),
@@ -285,8 +290,7 @@ pub(super) struct CodeLease {
     documents: Box<[SourceDocumentAnchor]>,
     pub(super) aggregates: AggregateContracts,
     pub(super) dto_schemas: DtoSchemas,
-    aot: Option<Box<MountedAot>>,
-    jit: Option<JitImage>,
+    pub(super) compiled: CompiledCode,
 }
 
 impl CodeLease {
@@ -304,14 +308,6 @@ impl CodeLease {
 
     pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         self.bodies.get(index.0 as usize)
-    }
-
-    pub(super) fn has_jit(&self) -> bool {
-        self.jit.is_some()
-    }
-
-    pub(super) fn jit_entry(&self, index: BodyIndex) -> Option<&JitEntry> {
-        self.jit.as_ref()?.entry(index.index() as usize)
     }
 
     pub(super) fn source_document(&self, file: u32) -> Option<&SourceDocumentAnchor> {
@@ -485,31 +481,69 @@ impl StagedProgram {
         bindings: Bindings,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        Self::link_input(product.into(), bindings, cancel)
-    }
-
-    pub(super) fn link_input(
-        input: LinkInput,
-        bindings: Bindings,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        Self::link_initial(input, bindings, &JitPreparationConfig::default(), cancel)
+        Self::link_initial(product, bindings, &JitPreparationConfig::default(), cancel)
     }
 
     pub(super) fn link_initial(
-        input: LinkInput,
+        product: VerifiedCompactProgram,
         bindings: Bindings,
         jit: &JitPreparationConfig,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         Self::link_against(
-            input,
+            product,
             None,
             HostInstallation::new(bindings.host),
             bindings.native,
-            jit,
+            CodePreparation::Jit(jit),
             cancel,
         )
+    }
+
+    pub(super) fn link_aot(
+        product: VerifiedCompactProgram,
+        image: JitImage,
+        require_entry: bool,
+        bindings: Bindings,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AotAdmissionError> {
+        poll(cancel)?;
+        let expected = product.program().functions.len();
+        let actual = image.body_count();
+        if actual != expected {
+            return Err(AotAdmissionError::BodyTableSize { expected, actual });
+        }
+        let linked = Self::link_against(
+            product,
+            None,
+            HostInstallation::new(bindings.host),
+            bindings.native,
+            CodePreparation::AotMount {
+                image,
+                require_entry,
+            },
+            cancel,
+        )?;
+        let image = &linked.image;
+        if require_entry
+            && image
+                .entry()
+                .and_then(|slot| image.body_index(slot))
+                .filter(|index| image.code.body(*index).is_some_and(|body| !body.is_async))
+                .and_then(|index| image.code.compiled.entry(index))
+                .is_none()
+        {
+            return Err(AotAdmissionError::WrongEntry);
+        }
+        Ok(linked)
+    }
+
+    pub(super) fn check_successor(&self, cancel: &CancellationToken) -> Result<(), LinkError> {
+        poll(cancel)?;
+        if self.image.code.compiled.requires_aot_entry() {
+            return Err(LinkError::RequiredAotUpdate);
+        }
+        Ok(())
     }
 
     pub(super) fn prepare_successor(
@@ -517,7 +551,7 @@ impl StagedProgram {
         cancel: &CancellationToken,
         prepare: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
     ) -> Result<Self, LinkError> {
-        poll(cancel)?;
+        self.check_successor(cancel)?;
         let draft = prepare(&self.image)?;
         let verified = VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
             VerifyError::Cancelled => LinkError::Cancelled,
@@ -535,26 +569,31 @@ impl StagedProgram {
         verified: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
+        self.check_successor(cancel)?;
+        let code = if self.image.code.compiled.is_aot() {
+            CodePreparation::AotFallbackSuccessor
+        } else {
+            CodePreparation::Jit(&self.reload.jit)
+        };
         Self::link_against(
-            verified.into(),
+            verified,
             Some(self),
             self.image.host.clone(),
             self.reload.native_bindings.clone(),
-            &self.reload.jit,
+            code,
             cancel,
         )
     }
 
     fn link_against(
-        input: LinkInput,
+        product: VerifiedCompactProgram,
         previous: Option<&Self>,
         host: HostInstallation,
         native_bindings: Option<Arc<NativeBindings>>,
-        jit_config: &JitPreparationConfig,
+        code: CodePreparation<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
-        let (product, aot) = input.into_parts();
         let program = product.program();
         let root = program.modules[program.root.index()].identity.clone();
         let dto_schemas = match &native_bindings {
@@ -591,13 +630,7 @@ impl StagedProgram {
         let wire_entry = entry
             .and_then(|slot| slots.stable_to_body[slot.index()])
             .map(|body| FunctionRef::new(body.index() as usize));
-        let jit =
-            jit_config
-                .prepare(&product, wire_entry, cancel)
-                .map_err(|error| match error {
-                    JitPreparationError::Cancelled => LinkError::Cancelled,
-                    error => LinkError::Jit(error),
-                })?;
+        let (compiled, jit) = code.prepare(&product, wire_entry, cancel)?;
         let VerifiedCompactParts {
             mut program,
             decoded,
@@ -710,8 +743,7 @@ impl StagedProgram {
                     documents,
                     aggregates,
                     dto_schemas,
-                    aot: aot.map(|pending| pending.mount(image_id)),
-                    jit,
+                    compiled,
                 }),
                 literals,
                 active_funcs,
@@ -731,7 +763,7 @@ impl StagedProgram {
                 interface_slots,
                 native_slots: natives.slots,
                 native_bindings,
-                jit: jit_config.clone(),
+                jit,
             }),
         })
     }

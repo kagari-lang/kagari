@@ -231,7 +231,7 @@ fn host_module() -> CodeMemory {
 fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [ScalarBody; N]) -> [JitEntryFn; N] {
     let module = owner.0.get_mut().unwrap().as_mut().unwrap();
     let cancel = CancellationToken::default();
-    let ids = bodies.map(|body| lower::define(module, &body, &cancel).unwrap().0);
+    let ids = bodies.map(|body| lower::define(module, None, &body, &cancel).unwrap().0);
     module.finalize_definitions().unwrap();
     array::from_fn(|i| {
         let code = module.get_finalized_function(ids[i]);
@@ -311,9 +311,19 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                             lhs: Slot(2),
                             rhs: Some(Slot(3)),
                         },
+                        Numeric {
+                            pc: 7,
+                            op: ScalarOperation::Float {
+                                domain: FloatType::F64,
+                                op: FloatOperation::Rem,
+                            },
+                            dst: 2,
+                            lhs: Slot(2),
+                            rhs: Some(Slot(3)),
+                        },
                     ],
                     terminator: Return {
-                        pc: 7,
+                        pc: 8,
                         value: Some(2),
                     },
                 }],
@@ -347,8 +357,75 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         )
     );
     assert_eq!(
-        invoke(float, &[6.5f64.to_bits(), 8.0f64.to_bits()], None),
-        (JIT_STATUS_OK, (-0.25f64).to_bits(), vec![instruction(7)])
+        invoke(float, &[4.5f64.to_bits(), 8.0f64.to_bits()], None),
+        (JIT_STATUS_OK, (-0.25f64).to_bits(), vec![instruction(8)])
+    );
+    assert_eq!(
+        invoke(float, &[5.0f64.to_bits(), 8.0f64.to_bits()], None),
+        (JIT_STATUS_OK, (-0.0f64).to_bits(), vec![instruction(8)])
+    );
+}
+
+#[test]
+fn compact_jit_checked_i32_immediates_keep_the_fault_pc_and_prior_polls() {
+    let operations = [
+        (4, IntegerOp::CheckedAdd, 1),
+        (7, IntegerOp::CheckedSub, 2),
+        (11, IntegerOp::CheckedMul, 3),
+    ];
+    let mut instructions = vec![Poll { pc: 0 }];
+    for (pc, op, immediate) in operations {
+        instructions.extend([
+            Numeric {
+                pc,
+                op: ScalarOperation::Integer {
+                    domain: IntegerType::I32,
+                    op,
+                },
+                dst: 0,
+                lhs: Slot(0),
+                rhs: Some(Immediate(immediate)),
+            },
+            Poll { pc },
+        ]);
+    }
+    let mut owner = host_module();
+    let [entry] = compile(
+        &mut owner,
+        [ScalarBody {
+            slots: vec![I32],
+            param_count: 1,
+            outgoing_scalars: 0,
+            blocks: vec![ScalarBlock {
+                instructions,
+                terminator: Return {
+                    pc: 12,
+                    value: Some(0),
+                },
+            }],
+        }],
+    );
+    assert_eq!(
+        invoke(entry, &[(-10i32) as u64], None),
+        (JIT_STATUS_OK, (-33i32) as u64, vec![0, 4, 7, 11, 12])
+    );
+    for (input, fault, visited) in [
+        (i32::MAX, 4, &[0][..]),
+        (i32::MIN, 7, &[0, 4]),
+        (i32::MAX / 3 + 2, 11, &[0, 4, 7]),
+    ] {
+        assert_eq!(
+            invoke(entry, &[input as u32 as u64], Some(fault)),
+            (
+                ScalarTrap::Overflow.status(fault).unwrap(),
+                UNWRITTEN,
+                visited.to_vec()
+            )
+        );
+    }
+    assert_eq!(
+        invoke(entry, &[i32::MIN as u32 as u64], Some(4)),
+        (JIT_STATUS_CANCELLED, UNWRITTEN, vec![0, 4])
     );
 }
 

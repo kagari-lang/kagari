@@ -118,9 +118,16 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         // No attempt is made to enter machine code or bypass its stack guard.
         assert!(matches!(
             execution
-                .drive_until_boundary(0, ReturnBoundary::Internal, &mut origin, &mut Some(1), None)
+                .drive_until_boundary(
+                    0,
+                    ReturnBoundary::Internal,
+                    &mut origin,
+                    &mut Some(1),
+                    None,
+                    true
+                )
                 .unwrap(),
-            RunOutcome::Yielded
+            RunOutcome::Yielded { .. }
         ));
         let [caller, callee] = execution.scratch.frames.as_slice() else {
             panic!("expected the suspended caller and admitted callee");

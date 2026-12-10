@@ -1643,8 +1643,9 @@ PCs. Cranelift emits an immutable JIT image owned by the verified code lease.
 Runtime selects eligible bodies before entry, including at scalar call sites;
 unsupported callees can interpret. A generated body that has started reports its
 own trap or cancellation and is never restarted by a fallback engine. The
-separate AOT loader verifies its single-entry descriptor before loading the
-trusted platform image. See [backend](spec/codegen-backend.md) and [AOT](spec/aot.md).
+AOT loader verifies every record of the sparse body table before opening the
+trusted DLL. Both backends enter through the same Runtime admission and call
+boundary. See [backend](spec/codegen-backend.md) and [AOT](spec/aot.md).
 
 ## Contract and common responsibility cleanup
 
@@ -1721,10 +1722,9 @@ only for an actual isolated signature when a consumer needs that structure.
 TypeDefKind describes declarations; TyKind would describe type-expression variants.
 This naming task does not introduce either new wrapper solely to imitate rustc.
 
-ABI keeps descriptive names such as NativeType, NativeHelperSignature, JitValue
-and ExecutableEntryPoint. Apply representation qualifiers where they distinguish
-actual contracts. Migrate direct consumers without forwarding aliases or broad
-re-exports. The table records the completed migration; no compatibility aliases are retained.
+ABI keeps the physical boundary explicit through names such as `ValueType`,
+`JitVmCtx` and `JitEntryFn`. Migrate direct consumers without forwarding aliases
+or broad re-exports.
 
 ### Language items and ordinary trait records
 
@@ -1822,30 +1822,21 @@ parallel model:
 | ABI data | Existing structures | Required content |
 | --- | --- | --- |
 | Lowered value representations | ValueType | Scalar slot representations and heap/host references; `Generic` marks declaration metadata, never an executable frame slot |
-| Machine helper signatures and links | NativeType, NativeHelperSignature, NativeHelperDeclaration, NativeLinkDescription, NativeHelperTable | Machine parameter/result kinds, portable helper requirements and invocation-time process bindings |
-| Native entry/result convention | JitCompiledFunction, NativeInvocationContext, JitValue, JIT status/value tags | Physical entry signature, `repr(C)` result fields, tags and status codes |
-| Target and executable entry descriptors | BackendId, BackendTarget, ExecutableEntryPoint; physical portions of ExecutableFunctionArtifact | Target triple, pointer width, features, ABI identifiers, entry symbol/address and emitted code offsets |
-| Executable memory lifetime | NativeCodeOwner, physical product portion of NativeCompilationProduct | An opaque owner retaining executable pages while installed code is reachable; no backend implementation or runtime state |
-| Physical safe points and roots | Physical portions of ExecutableSafepoint/ExecutableStackMap when supported | Native code offsets and real machine root locations understood by the runtime/backend |
+| Machine helper signatures | `HelperTable` | Invocation-time bindings to Runtime helpers at verified word PCs |
+| Native entry/result convention | `JitEntryFn`, `JitVmCtx`, native status codes | Shared physical entry ABI for JIT/AOT; scalar results cross the ABI and references remain Runtime-owned |
+| Target and executable entry descriptors | `BackendId`, `BackendTarget`, `JitEntry`, `NativeBody` | Target configuration and admitted per-body metadata; loaded addresses never enter the deployment manifest |
+| Executable memory lifetime | `JitImage`, `NativeCodeOwner` | An immutable body table and opaque owner retaining executable pages while code is reachable |
+| Safepoints and roots | Verified word PCs and Runtime banks | Helper sites retain exact trap and poll origins; the Runtime owns root windows across calls and allocation |
 
 `abi::representation` owns both the physical `ValueType` enum and the explicit
 `BuiltinType`/`Ty` lowering functions. A tagged generic representation does not
 itself carry binders, arguments or proofs; executable contracts check them before
 execution.
 
-The native artifact envelope keeps function identities, logical register/local maps
-and source/debug metadata outside its physical ABI product. Native invocation and
-helper descriptors do not recover semantic functions or consult linked proof
-catalogs. Actual memory ownership remains explicit.
-Current ExecutableStackMapLocation::Register/Local entries identify MIR semantic
-temporaries/locals, not unified bytecode slots or a proven native GC root protocol. Preserve their coverage at the
-logical owner; implement physical root publication only with the native feature
-that consumes it.
-
-The current native helper kinds are Pointer/I32/I64, and the current compiled entry
-is zero-argument with Unit/Bool/i32 results. This separation does not claim wider
-calls or GC support. Introduce byte sizes, alignment, field offsets or additional
-machine passing modes only when an implemented backend/helper needs them.
+The verified bytecode retains semantic identities, typed frame slots and
+source/debug metadata. Machine code receives scalar inputs and uses Runtime
+helpers for managed values. Native helpers do not introduce a second GC stack
+map or bind build-process addresses into a persisted image.
 
 The data moved out of ABI is equally explicit:
 

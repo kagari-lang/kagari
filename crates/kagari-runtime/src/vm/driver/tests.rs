@@ -351,7 +351,8 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
     let owner = vm.open_task_scope();
     let mut scratch = Scratch::default();
     let mut execution = Execution {
-        jit: None,
+        native: None,
+        observation: None,
         tasks: None,
         image: &vm.active,
         scratch: &mut scratch,
@@ -365,7 +366,7 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
     execution.enter(entry, &[]).unwrap();
     assert!(matches!(
         execution.drive_loop(&mut FaultOrigin::Instruction, &mut Some(1)),
-        Ok(RunOutcome::Yielded)
+        Ok(RunOutcome::Yielded { .. })
     ));
     let chain = ParkedChain::capture(&mut execution, None).unwrap();
     drop(execution);
@@ -377,7 +378,10 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
     let id = runtime.ready.pop().unwrap();
     let slot = runtime.tasks.get_mut(&id).unwrap();
 
-    slot.phase = Some(Phase::Runnable(chain));
+    slot.phase = Some(Phase::Runnable {
+        chain,
+        fresh_frame: false,
+    });
     slot.ticket.park(true);
     assert_eq!(
         vm.watch_parked(&task, 0, "count").unwrap().scalar::<i32>(),

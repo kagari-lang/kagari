@@ -43,6 +43,7 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
         debug: Option<DebugDispatch<'_, '_>>,
+        fresh_frame: bool,
     ) -> Result<RunOutcome, Fault> {
         match self.drive_until_boundary(
             floor,
@@ -50,13 +51,14 @@ impl Execution<'_> {
             fault_origin,
             budget,
             debug,
+            fresh_frame,
         )? {
             RunOutcome::Complete(returned) => {
                 let frame = *self.scratch.frames.last().expect("returning frame");
                 self.finish(frame, returned).map(RunOutcome::Complete)
             }
             RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
-            RunOutcome::Yielded => Ok(RunOutcome::Yielded),
+            RunOutcome::Yielded { fresh_frame } => Ok(RunOutcome::Yielded { fresh_frame }),
         }
     }
 
@@ -69,20 +71,22 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
         mut debug: Option<DebugDispatch<'_, '_>>,
+        mut fresh_frame: bool,
     ) -> Result<RunOutcome<Returned>, Fault> {
-        let jit_enabled = debug.is_none() && self.jit_enabled();
-        // Only the synchronous drive entry and fresh callee entries attempt JIT.
-        // Reloading a frame after a transfer does not by itself make it fresh.
-        let mut enter_jit = jit_enabled;
+        let native_enabled = debug.is_none() && self.native_enabled();
+        let observing = self.observation.is_some();
+        // Reloading a frame after a return or a slice does not make it fresh.
         'frame: loop {
-            if enter_jit {
-                enter_jit = false;
-                if let Some(returned) = self.try_run_jit(fault_origin)? {
+            if fresh_frame {
+                fresh_frame = false;
+                if native_enabled && let Some(returned) = self.try_run_native(fault_origin)? {
                     if self.scratch.frames.len() == floor + 1 {
                         return self.complete_boundary(returned, boundary);
                     }
                     let frame = *self.scratch.frames.last().expect("returning native frame");
                     self.return_to_caller(frame, returned)?;
+                } else if observing {
+                    self.observe_interpreted();
                 }
             }
             let frame = *self.scratch.frames.last().expect("active compact frame");
@@ -285,7 +289,7 @@ impl Execution<'_> {
                         pc = target(pc, instruction.relative_offset());
                         if self.yield_after_transfer(budget) {
                             self.advance(pc);
-                            return Ok(RunOutcome::Yielded);
+                            return Ok(RunOutcome::Yielded { fresh_frame: false });
                         }
                         continue;
                     }
@@ -334,7 +338,7 @@ impl Execution<'_> {
                             pc = target(pc, instruction.relative_offset());
                             if self.yield_after_transfer(budget) {
                                 self.advance(pc);
-                                return Ok(RunOutcome::Yielded);
+                                return Ok(RunOutcome::Yielded { fresh_frame: false });
                             }
                             continue;
                         }
@@ -357,7 +361,7 @@ impl Execution<'_> {
                                 self.restart_self_tail(current!(), body, slot, bases[1])
                         {
                             if self.yield_after_transfer(budget) {
-                                return Ok(RunOutcome::Yielded);
+                                return Ok(RunOutcome::Yielded { fresh_frame: false });
                             }
                             pc = entry;
                             continue;
@@ -376,7 +380,9 @@ impl Execution<'_> {
                             let Some(index) = self.image.body_index(slot) else {
                                 break 'direct None;
                             };
-                            if jit_enabled && self.select_jit_entry(&image.code, index).is_some() {
+                            if native_enabled
+                                && self.select_native_entry(&image.code, index).is_some()
+                            {
                                 break 'direct None;
                             }
                             let Some(callee) = image.code.body(index) else {
@@ -438,33 +444,39 @@ impl Execution<'_> {
                                     bases,
                                     result,
                                 )?;
-                                enter_jit = jit_enabled;
+                                fresh_frame = native_enabled || observing;
                                 entered
                             }
                         };
                         if self.yield_after_transfer(budget) {
-                            return Ok(RunOutcome::Yielded);
+                            return Ok(RunOutcome::Yielded { fresh_frame: true });
                         }
-                        if enter_jit || entered.image != 0 {
+                        if fresh_frame || entered.image != 0 {
                             continue 'frame;
+                        }
+                        if observing {
+                            self.observe_interpreted();
                         }
                         resume!(entered, entered.word_pc());
                     }
                     Opcode::CallClosure => {
                         self.advance(pc);
                         poll!({});
-                        let entered_in_loop = !jit_enabled
+                        let entered_in_loop = !native_enabled
                             && debug.is_none()
                             && self.try_call_active_closure(body, instruction);
                         if !entered_in_loop {
                             self.call_closure(body, instruction, false)?;
-                            enter_jit = jit_enabled;
+                            fresh_frame = native_enabled || observing;
                         }
                         if self.yield_after_transfer(budget) {
-                            return Ok(RunOutcome::Yielded);
+                            return Ok(RunOutcome::Yielded { fresh_frame: true });
                         }
                         if !entered_in_loop {
                             continue 'frame;
+                        }
+                        if observing {
+                            self.observe_interpreted();
                         }
                         let entered = current!();
                         resume!(entered, entered.word_pc());
@@ -578,15 +590,14 @@ impl Execution<'_> {
                         )? {
                             FrameEffect::Continue => {}
                             FrameEffect::EnteredInitializer => {
-                                enter_jit = jit_enabled;
+                                fresh_frame = native_enabled || observing;
                                 continue 'frame;
                             }
                             FrameEffect::EnteredFrame => {
                                 if self.yield_after_transfer(budget) {
-                                    return Ok(RunOutcome::Yielded);
+                                    return Ok(RunOutcome::Yielded { fresh_frame: true });
                                 }
-                                enter_jit = jit_enabled
-                                    && matches!(op, Opcode::CallHelper | Opcode::CallInterface);
+                                fresh_frame = native_enabled || observing;
                                 continue 'frame;
                             }
                             FrameEffect::Waiting(pending) => {

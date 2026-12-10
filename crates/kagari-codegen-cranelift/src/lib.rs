@@ -1,15 +1,12 @@
 //! Host-native compilation of checked executable facts. Execution belongs to the runtime.
-pub mod compact;
-mod entry;
 mod jit;
 mod object;
-mod scalar;
 
 #[cfg(test)]
 mod tests;
 
 use cranelift_codegen::{
-    isa::TargetIsa,
+    isa::{Builder as IsaBuilder, TargetIsa},
     settings::{self, Configurable, Flags},
 };
 use cranelift_native::builder_with_options;
@@ -64,7 +61,7 @@ impl CraneliftBackend {
                 message: "unexpected non-baseline x64 ISA defaults".into(),
             });
         }
-        let mut backend = Self::from_isa(isa)?;
+        let mut backend = Self::from_isa(with_inline_stack_probes(isa.as_ref())?)?;
         backend.configuration.options.push((
             "isa-settings".into(),
             backend.configuration.target.features.join(","),
@@ -135,6 +132,29 @@ fn host_isa(infer_native: bool) -> Result<Arc<dyn TargetIsa>, CraneliftBackendEr
         .map_err(|error| CraneliftBackendError {
             message: error.to_string(),
         })
+}
+
+fn with_inline_stack_probes(
+    isa: &dyn TargetIsa,
+) -> Result<Arc<dyn TargetIsa>, CraneliftBackendError> {
+    // Windows grows the stack through its guard page. Neither backend needs an
+    // external probe symbol; Runtime still admits the frame before entry.
+    let mut settings = settings::builder();
+    let error = |message| CraneliftBackendError { message };
+    for flag in isa.flags().iter() {
+        settings
+            .set(flag.name, &flag.value_string())
+            .map_err(|e| error(format!("copy Compact native setting: {e}")))?;
+    }
+    settings
+        .enable("enable_probestack")
+        .map_err(|e| error(format!("enable Compact native stack probes: {e}")))?;
+    settings
+        .set("probestack_strategy", "inline")
+        .map_err(|e| error(format!("set Compact native probe strategy: {e}")))?;
+    IsaBuilder::from_target_isa(isa)
+        .finish(Flags::new(settings))
+        .map_err(|e| error(format!("configure Compact native ISA: {e}")))
 }
 
 fn internal_error(message: impl Into<String>) -> BackendCompileError {

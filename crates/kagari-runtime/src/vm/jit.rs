@@ -26,7 +26,10 @@ use kagari_types::{
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 use stacker::remaining_stack as probe_remaining_stack;
 
-use crate::code::{BodyIndex, CodeLease};
+use crate::{
+    code::{BodyIndex, CodeLease, compiled::NativeTier},
+    compact::jit::BackendCounts,
+};
 
 use super::{Execution, Fault, FaultOrigin, Location, Returned, Vm, valid_scalar};
 
@@ -35,15 +38,28 @@ use super::{Execution, Fault, FaultOrigin, Location, Returned, Vm, valid_scalar}
 const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 #[derive(Default)]
-pub(super) struct ActorJit {
-    entries: u64,
+pub(super) struct ActorNative {
+    jit_entries: u64,
+    aot_entries: u64,
     // Sorted exact addresses, with no ownership of executable images.
     exclusions: Vec<(u64, u32)>,
 }
 
 impl Vm {
     pub(crate) fn jit_entries(&self) -> u64 {
-        self.jit.entries
+        self.native.jit_entries
+    }
+
+    pub(crate) fn aot_entries(&self) -> u64 {
+        self.native.aot_entries
+    }
+
+    pub(crate) fn start_backend_observation(&mut self) {
+        self.observation = Some(BackendCounts::default());
+    }
+
+    pub(crate) fn take_backend_observation(&mut self) -> Option<BackendCounts> {
+        self.observation.take()
     }
 
     pub(crate) fn set_jit_exclusions(&mut self, locations: &[&Location]) -> Result<(), Fault> {
@@ -58,36 +74,36 @@ impl Vm {
         );
         exclusions.sort_unstable();
         exclusions.dedup();
-        self.jit.exclusions = exclusions;
+        self.native.exclusions = exclusions;
         Ok(())
     }
 }
 
 impl Execution<'_> {
     #[inline]
-    fn jit_state(&self) -> Option<&ActorJit> {
+    fn native_state(&self) -> Option<&ActorNative> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
             return None;
         }
-        self.jit.as_deref()
+        self.native.as_deref()
     }
 
-    pub(super) fn jit_enabled(&self) -> bool {
-        // JIT preparation is fixed for the lineage, including retained bodies.
-        self.jit_state().is_some() && self.image.code.has_jit()
+    pub(super) fn native_enabled(&self) -> bool {
+        self.native_state().is_some() && self.image.code.compiled.dispatch_enabled()
     }
 
     #[inline]
-    pub(super) fn select_jit_entry<'code>(
+    pub(super) fn select_native_entry<'code>(
         &self,
         lease: &'code CodeLease,
         index: BodyIndex,
-    ) -> Option<&'code JitEntry> {
-        let jit = self.jit_state()?;
-        let entry = lease.jit_entry(index)?;
-        if !jit.exclusions.is_empty()
-            && jit
+    ) -> Option<(NativeTier, &'code JitEntry)> {
+        let state = self.native_state()?;
+        let entry = lease.compiled.entry(index)?;
+        if entry.0 == NativeTier::Jit
+            && !state.exclusions.is_empty()
+            && state
                 .exclusions
                 .binary_search(&(lease.image_id(), index.index()))
                 .is_ok()
@@ -97,23 +113,33 @@ impl Execution<'_> {
         Some(entry)
     }
 
-    pub(super) fn try_run_jit(
+    #[inline]
+    pub(super) fn observe_interpreted(&mut self) {
+        if let Some(counts) = self.observation.as_deref_mut() {
+            counts.interpreted = counts.interpreted.saturating_add(1);
+        }
+    }
+
+    pub(super) fn try_run_native(
         &mut self,
         fault_origin: &mut FaultOrigin,
     ) -> Result<Option<Returned>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
         let lease = self.frame_lease(frame);
-        let Some(native) = self.select_jit_entry(lease, frame.body) else {
+        let Some((tier, native)) = self.select_native_entry(lease, frame.body) else {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
-        if frame.pc != body.entry_pc {
+        if body.is_async || frame.pc != body.entry_pc {
             return Ok(None);
         }
         check_stack(native.stack_bytes(), remaining_stack())?;
         let lease = Arc::clone(lease);
         // Reborrow the selected entry from its local owner across helpers.
-        let native = lease.jit_entry(frame.body).expect("selected native entry");
+        let (_, native) = lease
+            .compiled
+            .entry(frame.body)
+            .expect("selected native entry");
         let body = lease.body(frame.body).expect("selected native body");
         // No slice borrow of either bank crosses the call. The entry loads its
         // prefix before its first helper, after which Scratch may relocate.
@@ -122,11 +148,22 @@ impl Execution<'_> {
             .scalars
             .as_ptr()
             .wrapping_add(frame.scalar_base as usize);
-        let jit = self
-            .jit
+        let state = self
+            .native
             .as_deref_mut()
             .expect("synchronous native activation");
-        jit.entries = jit.entries.saturating_add(1);
+        let total = match tier {
+            NativeTier::Jit => &mut state.jit_entries,
+            NativeTier::Aot => &mut state.aot_entries,
+        };
+        *total = total.saturating_add(1);
+        if let Some(counts) = self.observation.as_deref_mut() {
+            let count = match tier {
+                NativeTier::Jit => &mut counts.jit,
+                NativeTier::Aot => &mut counts.aot,
+            };
+            *count = count.saturating_add(1);
+        }
         let mut state = Invocation {
             execution: self,
             stopped: None,

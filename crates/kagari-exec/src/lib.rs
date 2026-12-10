@@ -13,7 +13,6 @@ pub mod host;
 pub mod ids;
 pub mod jit;
 pub mod layout;
-pub mod native;
 pub mod native_bundle;
 pub mod native_import;
 pub mod numeric_exec;

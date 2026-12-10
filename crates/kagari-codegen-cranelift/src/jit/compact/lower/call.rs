@@ -7,7 +7,7 @@ use cranelift_codegen::ir::{
     types,
 };
 use cranelift_frontend::FunctionBuilder;
-use cranelift_jit::JITModule;
+
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -29,7 +29,7 @@ pub(super) struct CallLowering {
 impl CallLowering {
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
-        module: &JITModule,
+        module: &impl Module,
         vmctx: ir::Value,
         body: &ScalarBody,
     ) -> Result<Self, BackendCompileError> {

@@ -90,7 +90,8 @@ fn run_observed(
 ) -> Result<Value, ExecutionError> {
     let mut scratch = Scratch::default();
     let value = Execution {
-        jit: None,
+        native: None,
+        observation: None,
         tasks: None,
         image: &image.image,
         scratch: &mut scratch,

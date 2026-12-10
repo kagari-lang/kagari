@@ -41,6 +41,12 @@ MICRO_CASES = {
     )
 } | {"tail_recursion": 1_000, "nested_loop": 3_127}
 MIGRATIONS = ("legacy", "fixed")
+NATIVE_SUITES = ("original", "forms", "micro")
+SCRIPT_ENGINES = ("kagari_vm", "kagari_jit", "kagari_aot")
+FRAME_PHASES = {name: f"execution_frames_{name}" for name in ("interpreted", "jit", "aot")}
+
+JIT_SETUP = ("native_backend_init", "native_prepare")
+AOT_SETUP = ("aot_emit", "aot_link", "aot_load", "program_link")
 CONTROLS = tuple(f"roots_{population}_{order}_{mode}"
                  for population, order in ((1, "tail"), (32, "tail"), (256, "forward"), (256, "random"))
                  for mode in ("complete", "cancel"))
@@ -82,6 +88,10 @@ def fixture_names(suite: str, migration: str | None = None) -> tuple[str, ...]:
 def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
     """Keep the finite timing schema explicit so an entirely absent row is detected."""
     require(metadata["interpreter_only"], "acceptance requires interpreter-only evidence")
+    return _timing_rows(metadata)
+
+
+def _timing_rows(metadata: dict, *, native: bool = False) -> dict[tuple[str, str, str], int]:
     samples = metadata["samples_per_process"]
     setup = metadata["setup_samples_per_workload"]
     require(type(samples) is int and samples > 0, "invalid execution sample count")
@@ -114,8 +124,13 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
         for name in names:
             for engine in ("kagari_vm", "lua54"):
                 result["execute", f"{prefix}_{name}", engine] = samples
-        for phase in ("source_to_artifact", "artifact_prepare", "runtime_init", "program_link"):
+        for phase in ("source_to_artifact", "artifact_prepare", "program_link"):
             result[phase, module, "kagari_vm"] = setup
+        if native:
+            for name in names:
+                result["runtime_init", f"{prefix}_{name}", "kagari_vm"] = setup
+        else:
+            result["runtime_init", module, "kagari_vm"] = setup
     elif metadata["suite"] == "micro":
         for name in MICRO_CASES:
             for engine in ("kagari_vm", "lua54"):
@@ -219,7 +234,7 @@ def process_summary(report: dict) -> list[dict]:
 
 
 def diagnostic_process_summary(rows: list[dict]) -> list[dict]:
-    """Summarize JIT and numeric diagnostics without admitting them as timing gates."""
+    """Summarize diagnostics without admitting them as timing gates."""
     grouped = defaultdict(list)
     for row in rows:
         grouped[row["run"], *row_key(row)].append(row)
@@ -245,6 +260,148 @@ def summarize(processes: list[dict]) -> list[dict]:
              median_ns=median(values), min_ns=min(values), max_ns=max(values))
         for (variant, phase, workload, engine), values in sorted(grouped.items())
     ]
+
+
+def native_status(engine: str, counts: dict, deployed: bool, context: str) -> str:
+    if engine == "kagari_vm":
+        require(counts["interpreted"] > 0 and counts["jit"] == counts["aot"] == 0,
+                f"invalid interpreter frame evidence: {context}")
+        return "interpreted"
+    native, other = ("jit", "aot") if engine == "kagari_jit" else ("aot", "jit")
+    require(counts[other] == 0, f"unexpected backend observed: {context}")
+    if not deployed:
+        require(not any(counts.values()), f"frames without a deployed image: {context}")
+    else:
+        require(any(counts.values()), f"no script frames observed: {context}")
+    if not counts[native]:
+        return "unsupported"
+    return "mixed" if counts["interpreted"] else "full-native"
+
+
+def validate_native_process(grouped: dict, schema: dict, images: dict, engines: tuple[str, ...],
+                            contracts: dict, run: int) -> tuple[dict, dict, dict]:
+    """Consume a process's timing and metric rows separately; metrics never become samples."""
+    timings, probes, code_bytes = {}, {}, {}
+
+    def take(key, count):
+        rows = grouped.pop(key, [])
+        require(sorted(row["sample"] for row in rows) == list(range(count)),
+                f"missing/duplicate samples: process {run} {key}")
+        return rows
+
+    def metric(phase, name, engine):
+        key = phase, name, engine
+        row, = take(key, 1)
+        require(row["batch"] == 1 and row["ns"] == 0 and row["checksum"] >= 0,
+                f"invalid observation: process {run} {key}")
+        return row["checksum"]
+
+    def timing(key, count):
+        phase, name, _ = key
+        rows = take(key, count)
+        for row in rows:
+            contract = row["size"], row["batch"], row["checksum"]
+            if phase == "execute":
+                require(contracts.setdefault(name, contract) == contract,
+                        f"changed execution size/batch/checksum: process {run} {key}")
+            else:
+                require(row["batch"] == 1 and row["checksum"] == 0, f"invalid setup contract: {key}")
+        timings[run, *key] = rows
+
+    for key, count in schema.items():
+        timing(key, count)
+
+    deployed_aot = {}
+    for image in dict.fromkeys(images.values()):
+        values = code_bytes[image] = {engine: metric("code_bytes", image, engine) for engine in engines}
+        require(values["kagari_vm"] == 0, f"interpreter image has native text: {image}")
+        for phase in JIT_SETUP:
+            timing((phase, image, "kagari_jit"), 1)
+        if "kagari_aot" in engines:
+            stages = tuple(phase for phase in AOT_SETUP if (phase, image, "kagari_aot") in grouped)
+            require(stages in ((), AOT_SETUP[:1], AOT_SETUP), f"incomplete AOT preparation: {image}")
+            deployed_aot[image] = stages == AOT_SETUP
+            require(deployed_aot[image] or values["kagari_aot"] == 0,
+                    f"AOT text without a deployed image: {image}")
+            for phase in stages:
+                timing((phase, image, "kagari_aot"), 1)
+
+    for name, image in images.items():
+        for engine in engines:
+            context = f"process {run} {name}/{engine}"
+            frames = {backend: metric(phase, name, engine) for backend, phase in FRAME_PHASES.items()}
+            deployed = engine != "kagari_aot" or deployed_aot[image]
+            status = native_status(engine, frames, deployed, context)
+            probes[name, engine] = dict(run=run, status=status, frames=frames, deployed=deployed)
+            if status == "unsupported":
+                require(metric("native_unsupported_probe", name, engine) == 0,
+                        f"invalid unsupported marker: {context}")
+            elif engine != "kagari_vm":
+                require(code_bytes[image][engine] > 0, f"native frames without compiled text: {context}")
+                timing(("execute", name, engine), schema["execute", name, "kagari_vm"])
+    require(not grouped, f"unexpected rows: process {run} {list(grouped)}")
+    return timings, probes, code_bytes
+
+
+def native_report(report: dict) -> dict:
+    """Validate and report native comparisons without admitting them as interpreter timing gates."""
+    metadata = report["metadata"]
+    require(metadata["suite"] in NATIVE_SUITES and not metadata["interpreter_only"]
+            and not metadata["paired"], "native evidence requires an ordinary matched suite")
+    runs = metadata["runs"]
+    require(type(runs) is int and runs > 0, "invalid process count")
+    validate_fixture_evidence(report, runs)
+    schema = _timing_rows(metadata, native=True)
+    workloads = [name for phase, name, engine in schema if (phase, engine) == ("execute", "kagari_vm")]
+    images = {name: "forms_module" if metadata["suite"] == "forms" else name for name in workloads}
+    engines = SCRIPT_ENGINES if metadata["aot"] else SCRIPT_ENGINES[:2]
+    grouped = [defaultdict(list) for _ in range(runs)]
+    sizes = {}
+    for row in report["raw"]:
+        for field in ("size", "batch", "sample", "ns", "checksum", "run", "pair"):
+            require(type(row[field]) is int, f"non-integer {field}")
+        run, name = row["run"], row["workload"]
+        require(0 <= run < runs and row["pair"] == run and row["variant"] == "candidate",
+                "native evidence has invalid process identity")
+        require(row["batch"] > 0 and row["ns"] >= 0 and row["size"] >= 0, "invalid timing/batch/size")
+        require(sizes.setdefault(name, row["size"]) == row["size"], f"changed workload size: {name}")
+        if metadata["suite"] == "micro":
+            require(row["size"] == MICRO_CASES.get(name) and row["batch"] == 1,
+                    "micro workload must cover one complete fixed-size entry")
+        grouped[run][row_key(row)].append(row)
+
+    timings, contracts = {}, {}
+    probes, image_bytes = defaultdict(list), defaultdict(lambda: defaultdict(list))
+    for run, group in enumerate(grouped):
+        measured, observed, compiled = validate_native_process(group, schema, images, engines, contracts, run)
+        timings.update(measured)
+        for key, probe in observed.items():
+            probes[key].append(probe)
+        for image, values in compiled.items():
+            for engine, value in values.items():
+                image_bytes[image][engine].append(value)
+
+    processes = _summarize_processes(timings)
+    summary = summarize(processes)
+    hot = {(row["workload"], row["engine"]): row["median_ns"]
+           for row in summary if row["phase"] == "execute"}
+    preparation = defaultdict(list)
+    for row in summary:
+        if row["phase"] != "execute" and row["engine"] in engines[1:]:
+            preparation[row["workload"]].append(row)
+    comparison = []
+    for name, image in images.items():
+        routes = {"lua54": {"hot_median_ns": hot[name, "lua54"]}}
+        for engine in engines:
+            evidence = probes[name, engine]
+            statuses = {probe["status"] for probe in evidence}
+            require(len(statuses) == 1, f"inconsistent backend status across processes: {name}/{engine}")
+            routes[engine] = dict(status=evidence[0]["status"], probes=evidence,
+                                  hot_median_ns=hot.get((name, engine)))
+        comparison.append(dict(workload=name, routes=routes, image=image))
+    return dict(processes=processes, summary=summary, native_comparison=comparison,
+                native_images=[dict(image=name, code_bytes=dict(image_bytes[name]), preparation=preparation[name])
+                               for name in image_bytes])
 
 
 def compare_lua_routes(processes: list[dict], counts: dict | None = None) -> list[dict]:

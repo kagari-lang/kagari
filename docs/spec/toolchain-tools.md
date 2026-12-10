@@ -26,9 +26,10 @@ artifact interpretation.
 
 On supported Windows hosts, `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a
 trusted native bundle from checked source. Use `kg run --aot <BUNDLE_DIR>` to
-load it explicitly. A successful AOT run reports the native route and value as
-`Some(Native): VALUE`. The [JIT](jit.md) and [AOT](aot.md) contracts describe
-preparation and deployment limits.
+load it explicitly. Both commands require native code for the normal entry;
+other bodies may interpret. The `Some(Native): VALUE` label describes the entry
+route, not the backend of every callee. The [JIT](jit.md) and [AOT](aot.md)
+contracts describe preparation and deployment limits.
 
 ## Editor declaration inputs
 

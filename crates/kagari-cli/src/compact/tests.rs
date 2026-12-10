@@ -322,8 +322,6 @@ fn file_and_project_analysis_use_the_selected_compact_task_contract() {
 #[test]
 #[ignore = "requires lld-link (or KAGARI_AOT_LINKER)"]
 fn aot_build_and_run_use_a_compact_bundle_without_source() {
-    use kagari_exec::native_bundle::BYTECODE_FILE;
-
     let dir = Directory::new();
     let source = dir.0.join("scalar.kgr");
     let bundle = dir.0.join("native");
@@ -336,7 +334,7 @@ fn aot_build_and_run_use_a_compact_bundle_without_source() {
         bundle.as_os_str(),
     ])
     .unwrap();
-    let bytes = fs::read(bundle.join(BYTECODE_FILE)).unwrap();
+    let bytes = fs::read(bundle.join("program.kbc")).unwrap();
     assert_eq!(&bytes[..4], b"KBCE");
     assert!(
         CompactArtifact::from_bytes(&bytes, &Default::default())

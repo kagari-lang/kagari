@@ -1,51 +1,73 @@
-//! Relocatable output using the same scalar lowering as JIT.
+//! Relocatable Compact output using the shared native entry ABI.
+
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+mod tests;
+
 use crate::{
-    CraneliftBackend,
-    compact::{self, CompactScalarEmitter},
-    internal_error,
+    CraneliftBackend, internal_error,
+    jit::compact::{check_cancel, lower},
 };
-use cranelift_module::{FuncId, default_libcall_names};
-use cranelift_object::{ObjectBuilder, ObjectModule};
-use kagari_codegen::{diagnostic::BackendCompileError, object::NativeObjectProduct};
-use kagari_exec::{ids::FunctionRef, native::ExecutableFunctionArtifact, native_bundle::TARGET};
+use cranelift_module::default_libcall_names;
+use cranelift_object::{ObjectBuilder, ObjectModule, ObjectProduct};
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::{
+    diagnostic::BackendCompileError,
+    object::{NativeObjectProduct, ObjectBody},
+};
+use kagari_exec::{
+    jit::ScalarBody,
+    native_bundle::{TARGET, symbol},
+};
 
 impl CraneliftBackend {
-    /// Emit baseline Windows x64 object code for one projected Compact scalar body.
-    /// Use `for_aot` and project the exact verified function into the receiver;
-    /// the callback returns the final return word PC and optional scalar slot.
-    /// The object contains a symbolic entry and no build-process helper addresses.
+    /// Emit a baseline Windows x64 relocatable object from verified projections.
+    /// Each present body defines the export for its exact Compact function index.
+    /// Use `for_aot`; all Runtime services are reached through the invocation context.
     pub fn emit_compact_object(
         &self,
-        function: FunctionRef,
-        project: impl FnOnce(
-            &mut CompactScalarEmitter<'_, '_>,
-        ) -> Result<(usize, Option<u32>), BackendCompileError>,
+        bodies: &[Option<ScalarBody>],
+        cancel: &CancellationToken,
     ) -> Result<NativeObjectProduct, BackendCompileError> {
+        let (object, bodies) = self.compile_object(bodies, cancel)?;
+        let bytes = object.emit().map_err(|e| internal_error(e.to_string()))?;
+        check_cancel(cancel)?;
+        Ok(NativeObjectProduct { bytes, bodies })
+    }
+
+    fn compile_object(
+        &self,
+        bodies: &[Option<ScalarBody>],
+        cancel: &CancellationToken,
+    ) -> Result<(ObjectProduct, Vec<Option<ObjectBody>>), BackendCompileError> {
+        check_cancel(cancel)?;
         let target = &self.configuration.target;
         if target.triple != TARGET || target.pointer_width != 64 || target.features != ["sse2"] {
             return Err(BackendCompileError::unsupported(
                 "Compact AOT requires for_aot baseline Windows x64 configuration",
             ));
         }
-        emit_object(self, |module| {
-            compact::lower(module, self, function, project)
-        })
+        let builder = ObjectBuilder::new(self.isa.clone(), "kagari", default_libcall_names())
+            .map_err(|e| internal_error(e.to_string()))?;
+        let mut module = ObjectModule::new(builder);
+        let mut entries = Vec::with_capacity(bodies.len());
+        for (index, body) in bodies.iter().enumerate() {
+            check_cancel(cancel)?;
+            let entry = if let Some(body) = body {
+                let index = u32::try_from(index)
+                    .map_err(|_| internal_error("Compact function index exceeds u32"))?;
+                let (_, metadata) = lower::define(&mut module, Some(&symbol(index)), body, cancel)?;
+                Some(metadata)
+            } else {
+                None
+            };
+            entries.push(entry);
+        }
+        check_cancel(cancel)?;
+        Ok((module.finish(), entries))
     }
-}
-
-fn emit_object(
-    backend: &CraneliftBackend,
-    lower: impl FnOnce(
-        &mut ObjectModule,
-    ) -> Result<(FuncId, ExecutableFunctionArtifact), BackendCompileError>,
-) -> Result<NativeObjectProduct, BackendCompileError> {
-    let builder = ObjectBuilder::new(backend.isa.clone(), "kagari", default_libcall_names())
-        .map_err(|error| internal_error(error.to_string()))?;
-    let mut module = ObjectModule::new(builder);
-    let (_, artifact) = lower(&mut module)?;
-    let bytes = module
-        .finish()
-        .emit()
-        .map_err(|error| internal_error(error.to_string()))?;
-    Ok(NativeObjectProduct { artifact, bytes })
 }

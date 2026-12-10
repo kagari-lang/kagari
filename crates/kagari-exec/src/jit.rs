@@ -1,4 +1,4 @@
-//! Verified projection and host ABI for synchronous Compact JIT entries.
+//! Verified projection and host ABI for synchronous Compact native entries.
 use std::{ffi::c_void, sync::Arc};
 
 use crate::{
@@ -154,8 +154,7 @@ impl PollSite {
     }
 }
 
-/// Negative JIT statuses preserve both the trap kind and its exact word PC.
-/// The legacy single-entry AOT status encoding is independent.
+/// Negative native statuses preserve both the trap kind and its exact word PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ScalarTrap {
@@ -272,16 +271,19 @@ pub type JitEntryFn = unsafe extern "C" fn(*mut JitVmCtx, *const u64, *mut u64) 
 pub struct JitEntry {
     function: JitEntryFn,
     stack_bytes: usize,
+    code_bytes: usize,
 }
 
 impl JitEntry {
     /// # Safety
     /// The function must implement the JIT ABI for its exact projected body,
     /// report its word PCs, and use at most `stack_bytes` before calling a helper.
-    pub unsafe fn new(function: JitEntryFn, stack_bytes: usize) -> Self {
+    /// `code_bytes` reports the emitted machine text for this body.
+    pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
         Self {
             function,
             stack_bytes,
+            code_bytes,
         }
     }
 
@@ -319,6 +321,20 @@ impl JitImage {
 
     pub fn body_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Number of function indices backed by machine code.
+    pub fn entry_count(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    /// Total emitted machine text, including prologues (not allocation size).
+    pub fn code_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.code_bytes)
+            .sum()
     }
 
     pub fn entry(&self, index: usize) -> Option<&JitEntry> {

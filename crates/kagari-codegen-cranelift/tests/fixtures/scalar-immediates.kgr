@@ -1,5 +1,0 @@
-fn main() -> i32 {
-    val sum = 1000 + 23;
-    val difference = sum - 7;
-    difference * -2
-}

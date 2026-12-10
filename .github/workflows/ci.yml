@@ -84,8 +84,8 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Check frontend benchmark tooling
-        run: uv run python -m unittest discover -s scripts/tests -p 'test_*benchmark.py'
+      - name: Check benchmark tooling
+        run: uv run python -m unittest discover -s scripts/tests -p 'test_*benchmark*.py'
 
       - name: Check HIR benchmark evidence
         run: uv run python scripts/benchmark_hir.py --check
@@ -221,9 +221,20 @@ jobs:
           path: target/editors/*.vsix
           if-no-files-found: error
 
-  macos-arm64-jit:
-    runs-on: macos-15
-    timeout-minutes: 15
+  compact-jit:
+    name: Compact JIT (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
 
     steps:
       - name: Checkout
@@ -232,16 +243,29 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify native ARM64 runner and Rust toolchain
-        run: |
-          test "$(uname -m)" = arm64
-          rustc -vV | grep -Fx 'host: aarch64-apple-darwin'
+      - name: Verify native Rust toolchain
+        shell: bash
+        run: rustc -vV | grep -Fx 'host: ${{ matrix.target }}'
+
+      - name: Install uv for the source-free consumer
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.9"
+          python-version: "3.12"
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: compact-jit
 
-      - name: Run Compact SDK JIT ABI smoke tests
-        run: cargo test --locked --target aarch64-apple-darwin -p kagari --no-default-features --features stdlib,jit --test compact_jit
+      - name: Run Compact machine-code ABI tests
+        run: cargo test --locked -p kagari-codegen-cranelift --lib jit::compact --no-fail-fast
+
+      - name: Run SDK differential and reload tests
+        run: cargo test --locked -p kagari --no-default-features --features stdlib,jit --test compact_jit --no-fail-fast
+
+      - name: Run source-free JIT consumer
+        run: uv run --locked python scripts/check_features.py --jit-only
 
   windows-aot:
     runs-on: windows-latest
@@ -269,11 +293,14 @@ jobs:
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Compact SDK JIT ABI smoke tests
-        run: cargo test --locked -p kagari --no-default-features --features stdlib,jit --test compact_jit
+      - name: Test AOT object emission and stack probing
+        run: cargo test --locked -p kagari-codegen-cranelift --lib object::tests --no-fail-fast
 
       - name: Test native deployment contracts
-        run: cargo test --locked -p kagari --features aot-build --lib aot::compact::tests --no-fail-fast
+        run: cargo test --locked -p kagari --features aot-build --lib aot --no-fail-fast
+
+      - name: Test AOT reload and retained execution
+        run: cargo test --locked -p kagari-runtime --lib vm::tests::jit::aot --no-fail-fast
 
       - name: Enable symbolic links for formatter contracts
         shell: pwsh
@@ -306,4 +333,8 @@ jobs:
         run: cargo test --locked -p kagari-cli --features aot,jit -- tests::parses tests::rejects_jit_for_aot_bundle
 
       - name: Prove independent compiler-free deployment
-        run: uv run python scripts/check_aot.py
+        run: uv run --locked python scripts/check_aot.py
+
+      - name: Check all 47 interpreter, JIT, AOT and Lua benchmark routes
+        timeout-minutes: 20
+        run: uv run --locked python scripts/benchmark_lua.py --all-native --check --runs 1

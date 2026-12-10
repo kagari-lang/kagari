@@ -132,8 +132,7 @@ fn source_and_artifact_accept_explicit_jit() {
     let output = project.run(&["run", "--jit", "scalar.kbc"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 
-    let overflow =
-        include_str!("../../kagari-codegen-cranelift/tests/fixtures/scalar-overflow.kgr");
+    let overflow = include_str!("fixtures/scalar-overflow.kgr");
     project.write("overflow.kgr", overflow);
     let built = project.run(&["build", "overflow.kgr"]);
     assert!(built.status.success(), "{built:?}");

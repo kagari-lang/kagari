@@ -7,12 +7,10 @@
 #[cfg(test)]
 extern crate self as kagari_runtime;
 
-mod aot;
 mod api;
 mod code;
 pub mod compact;
-#[doc(hidden)]
-pub mod compact_aot;
+
 pub mod error;
 mod heap;
 pub mod host;

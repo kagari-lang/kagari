@@ -150,7 +150,7 @@ unsafe impl JitPreparation for RetainedCallShim {
             .collect();
         // SAFETY: The verified code and projection match this entry. The inflated
         // test bound, when requested, only makes admission more conservative.
-        entries[index] = Some(unsafe { JitEntry::new(entry, stack_bytes) });
+        entries[index] = Some(unsafe { JitEntry::new(entry, stack_bytes, 0) });
         // SAFETY: Entries follow verified body order and the shims live in the test binary.
         Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
     }
@@ -328,7 +328,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         assert_eq!((tail.call_pc, tail.return_pc), (TAIL_PC, TAIL_RETURN_PC));
         let identity = old.function(caller).unwrap().identity.clone();
         let staged = StagedProgram::link_initial(
-            old.into(),
+            old,
             Bindings::default(),
             &JitPreparationConfig {
                 backend: Some(Arc::new(RetainedCallShim {

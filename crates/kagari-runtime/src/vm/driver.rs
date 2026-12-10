@@ -178,7 +178,10 @@ enum Phase {
     Cold(ColdFuture),
     Endpoint(Endpoint),
     Pair(PairPhase),
-    Runnable(ParkedChain),
+    Runnable {
+        chain: ParkedChain,
+        fresh_frame: bool,
+    },
     Waiting {
         chain: ParkedChain,
         wait: ParkedWait,
@@ -496,6 +499,10 @@ impl Vm {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<(TaskHandle, Ty), ExecutionError> {
+        if self.active.code.compiled.requires_aot_entry() {
+            cancel.check().map_err(|_| Fault::Cancelled)?;
+            return Err(Fault::RequiredAotSchedulerEntry.into());
+        }
         let function = self.select_entry(cancel)?;
         let entry = QueuedEntry {
             lease: self.active.code.clone(),
@@ -701,7 +708,7 @@ impl Vm {
             };
             match slice {
                 SliceOutcome::Parked(phase) => {
-                    let runnable = matches!(phase, Phase::Runnable(_));
+                    let runnable = matches!(phase, Phase::Runnable { .. });
                     let ticket = task.ticket.clone();
                     task.phase = Some(phase);
                     self.tasks
@@ -780,7 +787,8 @@ impl Task {
             statics: &mut vm.statics,
             host: vm.host.as_mut().map(|host| host.access()),
             tasks: dispatch.runtime.as_deref_mut(),
-            jit: None,
+            native: None,
+            observation: vm.observation.as_mut(),
             limits: vm.limits,
             cancel,
             #[cfg(test)]
@@ -799,6 +807,11 @@ impl Task {
         }
         // Stack edges have a running owner again. In particular, remove the
         // wait subscription before executing any further bytecode.
+        let fresh_frame = match phase {
+            Phase::Entry(_) | Phase::Cold(_) => true,
+            Phase::Runnable { fresh_frame, .. } => *fresh_frame,
+            _ => false,
+        };
         drop(dispatch.phase.take());
         let debug = match (&self.owner, observer) {
             (TaskOwner::Host { handle, .. }, Some(observer)) => Some(DebugDispatch {
@@ -807,7 +820,7 @@ impl Task {
             }),
             _ => None,
         };
-        let next = match execution.drive_from(0, &mut origin, budget, debug) {
+        let next = match execution.drive_from(0, &mut origin, budget, debug, fresh_frame) {
             Ok(RunOutcome::Complete(value)) => {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");
@@ -823,9 +836,8 @@ impl Task {
                 return SliceOutcome::Terminal(Ok(value));
             }
             Ok(RunOutcome::Waiting(pending)) => self.wait(&mut execution, pending),
-            Ok(RunOutcome::Yielded) => {
-                ParkedChain::capture(&mut execution, None).map(Phase::Runnable)
-            }
+            Ok(RunOutcome::Yielded { fresh_frame }) => ParkedChain::capture(&mut execution, None)
+                .map(|chain| Phase::Runnable { chain, fresh_frame }),
             Err(fault) => {
                 return SliceOutcome::Terminal(Err(execution_error(
                     &mut execution,
@@ -857,7 +869,7 @@ impl Task {
             Phase::Endpoint(_) | Phase::Pair(_) => {
                 unreachable!("frameless Future uses its control path")
             }
-            Phase::Runnable(chain) => {
+            Phase::Runnable { chain, .. } => {
                 chain.restore(execution)?;
                 execution.cancel.check().map_err(|_| Fault::Cancelled)
             }
@@ -1052,7 +1064,9 @@ impl Phase {
             }
             Self::Cold(future) => future.requirements(heap, current),
             Self::Endpoint(_) | Self::Pair(_) => unreachable!("no frame reservation"),
-            Self::Runnable(chain) | Self::Waiting { chain, .. } => Ok(chain.requirements(current)),
+            Self::Runnable { chain, .. } | Self::Waiting { chain, .. } => {
+                Ok(chain.requirements(current))
+            }
         }
     }
 
@@ -1084,7 +1098,7 @@ impl Phase {
         match self {
             Self::Entry(entry) => Some(Location::entry(&entry.lease, entry.body)),
             Self::Cold(_) | Self::Endpoint(_) | Self::Pair(_) => None,
-            Self::Runnable(chain) | Self::Waiting { chain, .. } => chain.location(0),
+            Self::Runnable { chain, .. } | Self::Waiting { chain, .. } => chain.location(0),
         }
     }
 }
@@ -1097,7 +1111,7 @@ fn parked_chain<'a>(
         matches!(&task.owner, TaskOwner::Host { handle: owner, .. } if owner.same_task(handle))
     })?;
     match task.phase.as_ref()? {
-        Phase::Runnable(chain) | Phase::Waiting { chain, .. } => Some(chain),
+        Phase::Runnable { chain, .. } | Phase::Waiting { chain, .. } => Some(chain),
         Phase::Entry(_) | Phase::Cold(_) | Phase::Endpoint(_) | Phase::Pair(_) => None,
     }
 }

@@ -1,4 +1,5 @@
 //! Matched Lua/Kagari execution with setup separated and every checksum verified.
+mod comparison;
 mod cost_breakdown;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
@@ -11,16 +12,14 @@ mod workloads;
 
 use std::{env, hint::black_box, path::PathBuf, time::Instant};
 
-use kagari::engine::{
-    source::{self, SourceSession},
-    with_jit,
-};
+use kagari::engine::source::{self, SourceSession};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_runtime::compact::{Engine, LinkError, Runtime, jit::JitPreparationError};
+use kagari_runtime::compact::{Engine, Runtime};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
+use comparison::{Case, Comparison, Entry, Report};
 use mlua::{Function, Lua};
 use workloads::{WORKLOADS, Workload};
 
@@ -29,6 +28,7 @@ struct Options {
     warmups: usize,
     reverse: bool,
     interpreter_only: bool,
+    aot: bool,
     profile: Option<String>,
     workload: Option<String>,
     numeric_matrix: bool,
@@ -49,6 +49,7 @@ impl Options {
             warmups: 3,
             reverse: false,
             interpreter_only: false,
+            aot: false,
             profile: None,
             workload: None,
             numeric_matrix: false,
@@ -69,12 +70,10 @@ impl Options {
                 }
                 "--reverse" => options.reverse = true,
                 "--interpreter-only" => options.interpreter_only = true,
+                "--aot" => options.aot = true,
                 "--numeric-matrix" => options.numeric_matrix = true,
                 "--source-forms" => options.source_forms = true,
-                "--micro-ops" => {
-                    options.micro_ops = true;
-                    options.interpreter_only = true;
-                }
+                "--micro-ops" => options.micro_ops = true,
                 _ if argument.starts_with("--micro-counts=") => {
                     options.micro_counts = Some(argument["--micro-counts=".len()..].into());
                 }
@@ -103,7 +102,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --micro-counts=DIR, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --aot, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --micro-counts=DIR, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }
@@ -157,7 +156,7 @@ impl Options {
                     && !options.execution_controls
                     && !options.diagnostics
                     && options.workload.is_none()),
-            "micro ops requires a separate interpreter run"
+            "micro ops requires a separate run"
         );
         assert!(
             options.micro_ops || options.micro_counts.is_none(),
@@ -175,7 +174,22 @@ impl Options {
                 || options.shared_generic_migration,
             "fixture evidence is available for source forms, cost breakdown, micro ops, and migration"
         );
+        assert!(
+            !options.aot || options.compare_native(),
+            "--aot requires an ordinary original, source forms, or micro ops run without --interpreter-only"
+        );
         options
+    }
+
+    fn compare_native(&self) -> bool {
+        !self.interpreter_only
+            && !self.diagnostics
+            && self.profile.is_none()
+            && self.micro_counts.is_none()
+            && !self.numeric_matrix
+            && !self.cost_breakdown
+            && !self.execution_controls
+            && !self.shared_generic_migration
     }
 }
 
@@ -215,39 +229,17 @@ impl Record<'_> {
         );
         self.emit("execute", engine, self.workload.batch, elapsed, checksum);
     }
-
-    fn jit_execution(&self, expected: i32, runtime: &mut Runtime, cancel: &CancellationToken) {
-        let before = runtime.jit_entries();
-        self.execution("kagari_jit", expected, || run_entry(runtime, cancel));
-        let entries = runtime.jit_entries() - before;
-        let invocations = self.workload.batch;
-        let workload = self.workload.name;
-        let sample = self.sample;
-        assert!(
-            entries >= invocations as u64,
-            "{workload} sample {sample}: expected at least {invocations} JIT frame entries, got {entries}"
-        );
-        eprintln!(
-            "JIT {workload} sample {sample}: {entries} JIT frame entries over {invocations} invocations (other frames may be interpreted)"
-        );
-    }
 }
 
 struct ExecutionRoutes {
     runtime: Runtime,
     cancel: CancellationToken,
     lua_entry: Function,
-    native: Option<Runtime>,
 }
 
 impl ExecutionRoutes {
-    fn kagari(&mut self, native: bool) -> i32 {
-        let runtime = if native {
-            self.native.as_mut().expect("prepared native entry")
-        } else {
-            &mut self.runtime
-        };
-        run_entry(runtime, &self.cancel)
+    fn kagari(&mut self) -> i32 {
+        run_entry(&mut self.runtime, &self.cancel)
     }
 
     fn lua(&self) -> i32 {
@@ -271,39 +263,26 @@ impl ExecutionRoutes {
             profile::count_entry(&mut self.runtime, expected);
             return;
         }
-        let mut engines = vec!["kagari_vm", "lua54"];
-        if self.native.is_some() {
-            engines.push("kagari_jit");
-        }
         for _ in 0..options.warmups {
-            for engine in &engines {
-                let result = match *engine {
-                    "lua54" => self.lua(),
-                    "kagari_jit" => self.kagari(true),
-                    _ => self.kagari(false),
-                };
-                assert_eq!(result, expected, "warmup {} {engine}", workload.name);
-            }
+            assert_eq!(
+                self.kagari(),
+                expected,
+                "warmup {} kagari_vm",
+                workload.name
+            );
+            assert_eq!(self.lua(), expected, "warmup {} lua54", workload.name);
         }
         for sample in 0..options.samples {
-            // Rotate engines each round; the driver selects the base order.
-            let offset = sample % engines.len();
-            for slot in 0..engines.len() {
-                let index = if options.reverse {
-                    engines.len() - 1 - slot
+            let mut engines = ["kagari_vm", "lua54"];
+            if (sample % 2 == 1) != options.reverse {
+                engines.reverse();
+            }
+            let record = Record { workload, sample };
+            for engine in engines {
+                if engine == "lua54" {
+                    record.execution(engine, expected, || self.lua());
                 } else {
-                    slot
-                };
-                let engine = engines[(index + offset) % engines.len()];
-                let record = Record { workload, sample };
-                match engine {
-                    "lua54" => record.execution(engine, expected, || self.lua()),
-                    "kagari_jit" => record.jit_execution(
-                        expected,
-                        self.native.as_mut().expect("prepared native entry"),
-                        &self.cancel,
-                    ),
-                    _ => record.execution(engine, expected, || self.kagari(false)),
+                    record.execution(engine, expected, || self.kagari());
                 }
             }
         }
@@ -329,7 +308,7 @@ fn run(workload: &Workload, options: &Options) {
     let program = record.setup("program_link", "kagari_vm", || {
         engine.link(verified, &cancel).expect("program link")
     });
-    let runtime = record.setup("runtime_init", "kagari_vm", || {
+    let mut runtime = record.setup("runtime_init", "kagari_vm", || {
         program.runtime(Default::default())
     });
     let lua = record.setup("engine_init", "lua54", Lua::new);
@@ -343,29 +322,30 @@ fn run(workload: &Workload, options: &Options) {
     let lua_entry = record.setup("module_init", "lua54", || {
         chunk.call::<Function>(()).expect("Lua module setup")
     });
-    let native = if options.interpreter_only {
-        None
-    } else {
-        let jit_engine = record.setup("native_backend_init", "kagari_jit", || {
-            with_jit(engine).unwrap().require_jit_entry()
+    if options.compare_native() {
+        let report = Report {
+            name: workload.name,
+            size: workload.size,
+        };
+        let case = Case {
+            report,
+            batch: workload.batch,
+            expected: (workload.reference)(workload.size),
+        };
+        Comparison::prepare(
+            &program,
+            engine,
+            &artifact,
+            report,
+            Default::default(),
+            &cancel,
+            options.aot,
+        )
+        .measure(options, case, Entry::Main, &mut runtime, || {
+            lua_entry.call::<i32>(()).expect("Lua execution")
         });
-        let verified = verify_artifact(&artifact, &cancel);
-        let start = Instant::now();
-        let native = jit_engine.link(verified, &cancel);
-        let elapsed = start.elapsed().as_nanos();
-        match native {
-            Ok(program) => {
-                record.emit("native_prepare", "kagari_jit", 1, elapsed, 0);
-                Some(program.runtime(Default::default()))
-            }
-            Err(LinkError::Jit(error @ JitPreparationError::UnsupportedEntry)) => {
-                eprintln!("JIT unsupported {}: {error}", workload.name);
-                record.emit("native_unsupported_probe", "kagari_jit", 1, elapsed, 0);
-                None
-            }
-            Err(error) => panic!("native preparation: {error}"),
-        }
-    };
+        return;
+    }
     if options.profile.is_some() && !options.diagnostics {
         profile::count_lua(&lua, &lua_entry, (workload.reference)(workload.size));
     }
@@ -373,7 +353,6 @@ fn run(workload: &Workload, options: &Options) {
         runtime,
         cancel,
         lua_entry,
-        native,
     }
     .measure(workload, options);
 }
@@ -472,6 +451,7 @@ mod tests {
             warmups: 0,
             reverse: false,
             interpreter_only: true,
+            aot: false,
             profile: None,
             workload: None,
             numeric_matrix: false,

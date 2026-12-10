@@ -104,7 +104,7 @@ fn fault_kind(mut fault: &Fault) -> RuntimeErrorKind {
         }
         #[cfg(feature = "serde")]
         Fault::DtoConversion(_) => RuntimeErrorKind::ModuleValidation,
-        Fault::AotUnavailable | Fault::SuspensionUnavailable => {
+        Fault::RequiredAotSchedulerEntry | Fault::SuspensionUnavailable => {
             RuntimeErrorKind::UnsupportedExecution
         }
         Fault::Host(HostFault::BorrowConflict) => RuntimeErrorKind::HostBorrowConflict,

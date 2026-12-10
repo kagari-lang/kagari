@@ -2,7 +2,11 @@
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics;
 
-use crate::{Options, benchmark_sdk, compile_artifact, profile, unused_output, verify_artifact};
+use crate::{
+    Options, benchmark_sdk,
+    comparison::{Case, Comparison, Entry, Report},
+    compile_artifact, profile, unused_output, verify_artifact,
+};
 use kagari::engine::source::{self, SourceSession};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -349,9 +353,26 @@ pub(super) fn run(options: &Options) {
     let start = Instant::now();
     let program = engine.link(verified, &cancel).unwrap();
     setup("program_link", module, N, start);
-    let start = Instant::now();
-    let mut runtime = program.runtime(Default::default());
-    setup("runtime_init", module, N, start);
+    let comparison = options.compare_native().then(|| {
+        Comparison::prepare(
+            &program,
+            engine,
+            &artifact,
+            Report {
+                name: module,
+                size: N,
+            },
+            Default::default(),
+            &cancel,
+            options.aot,
+        )
+    });
+    let mut paired_runtime = comparison.is_none().then(|| {
+        let start = Instant::now();
+        let runtime = program.runtime(Default::default());
+        setup("runtime_init", module, N, start);
+        runtime
+    });
     let lua = lua_with_native_step();
     let mut names = names.to_vec();
     if let Some(selected) = &options.profile {
@@ -372,8 +393,31 @@ pub(super) fn run(options: &Options) {
             continue;
         }
         let entry: Function = lua.load(lua_source(name)).eval().unwrap();
-        let function = program.bind::<(), i32>(export_name(name)).unwrap();
         let expected = reference(name);
+        if let Some(comparison) = &comparison {
+            let workload = format!("forms_{name}");
+            let start = Instant::now();
+            let mut runtime = program.runtime(Default::default());
+            setup("runtime_init", &workload, N, start);
+            let case = Case {
+                report: Report {
+                    name: &workload,
+                    size: N,
+                },
+                batch: 1,
+                expected,
+            };
+            comparison.measure(
+                options,
+                case,
+                Entry::Named(export_name(name)),
+                &mut runtime,
+                || entry.call::<i32>(()).unwrap(),
+            );
+            continue;
+        }
+        let runtime = paired_runtime.as_mut().expect("interpreter timing actor");
+        let function = program.bind::<(), i32>(export_name(name)).unwrap();
         let mut execute = |engine: &str| {
             if engine == "lua54" {
                 return entry.call::<i32>(()).unwrap();
@@ -390,7 +434,7 @@ pub(super) fn run(options: &Options) {
         if options.profile.is_some() {
             profile::count_lua(&lua, &entry, expected);
             profile::run(name, expected, || execute("kagari_vm"));
-            profile::count_entry(&mut runtime, expected);
+            profile::count_entry(runtime, expected);
             continue;
         }
         measure_pair(options, &format!("forms_{name}"), N, expected, execute);

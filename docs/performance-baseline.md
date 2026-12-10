@@ -636,7 +636,7 @@ be copied to `i32`, while `i8(-1)` cannot be copied to `u32` this way.
 | Statics, parked frames, and asynchronous completion | [Static initialization](../crates/kagari-runtime/src/vm/statics.rs) validates exact scalar output before publication. Reads and stores keep the declared type. [Parking](../crates/kagari-runtime/src/vm/parking.rs) saves and restores the associated frame banks. [Task completions](../crates/kagari-runtime/src/task.rs) and [script task publication](../crates/kagari-runtime/src/vm/driver/script.rs) validate scalar bits against the result type before the checked await copies them. |
 | Host ingress, typed API and declared field getters | [Entry argument admission](../crates/kagari-runtime/src/vm.rs) uses `valid_scalar` before writing raw bits. [Typed Rust scalars](../crates/kagari-runtime/src/scalar.rs) use sealed concrete encoders. [Host field binding](../crates/kagari-runtime/src/host/binding.rs) fixes the exact returned type and uses the same encoding before the runtime publishes the getter result. Argument/view/ownership checks remain at the existing boundaries. |
 | Native adapters and bundled builtins | [Typed Native output](../crates/kagari-runtime/src/native/binding.rs) uses `Scalar::encode`, including boxed Option and declared Host returns. [Bundled integer methods and checked casts/parsers](../crates/kagari-runtime/src/native/bundled/numeric.rs) use bounded or wrapped arithmetic and exact parse/convert contracts before writing scalar, Option, tuple or Result payloads. Generic bundled raw adapters are internal and their numeric callers use [sealed typed scalar encoding](../crates/kagari-runtime/src/native/bundled/scalars.rs), zero constants or the valid Char-to-U32 identity. [Prepared array and reduction operations](../crates/kagari-runtime/src/vm/native.rs) copy exact array elements, compute U64/Bool lengths and predicates, or use the checked typed accumulator. Native reentry with preselected bits comes from these typed bank or receiver payload paths, while raw ingress validates as above. |
-| Native code execution and reload | The [native scalar projection](../crates/kagari-bytecode/src/native/scalar.rs) supports Unit/Bool/I32 slots and cannot admit the narrow or 64-bit integer slots needed by these widened pairs. The [explicit AOT entry](../crates/kagari-runtime/src/vm/aot.rs) returns its checked result to the host without writing to an interpreter result lane. Current and retained images independently verify their exact executable contracts; reload, closure leases and park/resume do not retype a saved payload. |
+| Native code execution and reload | The [native scalar projection](../crates/kagari-bytecode/src/native/scalar.rs) supports Unit/Bool/I32 slots and cannot admit the narrow or 64-bit integer slots needed by these widened pairs. The historical single-entry AOT path returned its checked result to the host without writing to an interpreter result lane; [J06 AOT](spec/aot.md) now uses shared Compact ingress. Current and retained images independently verify their exact executable contracts; reload, closure leases and park/resume do not retype a saved payload. |
 
 `kg inspect` and the 155,013-instruction `--profile=byte_state` observation
 record 40,000 conversions over 5,000 iterations. The five bit-preserving
@@ -11643,3 +11643,117 @@ each of seven alternating fresh processes, the process-median estimates for
 1, 8 and 32 modules are 28.13/33.10/58.58 ms at the cumulative baseline,
 20.18/23.53/37.48 ms at RE03, and 19.38/22.60/35.83 ms at RE04. File I/O, rendering,
 Runtime provider linking and application execution are outside this estimate.
+
+## J06 Compact Interpreter, JIT and Windows AOT
+
+Measured on Windows 11 x64 (build 26300), Core i9-12900K, 24 logical CPUs,
+Rust/Cargo 1.100.0, Cranelift 0.137.1, `lld-link` 16.0.4 and vendored PUC Lua
+5.4.9 (`lua-src` 551.0.2). This is the J06 working tree over `63e641fbf`, not a
+before/after comparison with J05. The workspace Release profile (`opt-level=3`),
+default Cargo parallelism and a reusable workspace build cache were used. The
+runner enabled Kagari `source,jit,stdlib,aot-build` and `mlua` `lua54,vendored`.
+The separate runner build took 24.125 s and is excluded below.
+
+```text
+uv run --locked python scripts/benchmark_lua.py --all-native --check --runs 1
+uv run --locked python scripts/benchmark_lua.py --all-native --runs 7
+```
+
+The original, forms and micro suites each ran in seven independent processes
+with alternating order. Each route had three warmups and eleven timed samples
+per process with rotating route order. The table gives medians of process
+medians in µs per invocation, not per inner iteration. All four routes checked
+the same Rust reference checksum. Kagari routes for a workload use the same
+artifact bytes and installed providers. The eleven forms call named bindings
+in one linked image without synthesizing `main`.
+
+Backend coverage is from a separate untimed Runtime frame probe. The JIT and
+AOT probes agree: 46 full-native, one mixed, zero unsupported for each backend.
+Full-native refers only to **entered script frames**; it does not exclude
+Runtime helpers, GC or Rust Native providers. In `maps`, both routes entered
+3,002 native and 4,000 interpreter frames per probe. The interpreter control
+entered no native frames. JIT and AOT medians were within 10% on all 47 cases;
+this is not a per-process equivalence test.
+
+| Suite | Workload | Interpreter µs | JIT µs | AOT µs | Lua µs | JIT/AOT coverage |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| original | `entry` | 0.092 | 0.107 | 0.105 | 0.037 | Full-native |
+| original | `arithmetic` | 427.0 | 163.9 | 153.5 | 368.7 | Full-native |
+| original | `branches` | 1040.4 | 302.0 | 299.5 | 687.5 | Full-native |
+| original | `calls` | 349.4 | 992.4 | 987.0 | 204.0 | Full-native |
+| original | `fibonacci` | 795.4 | 2311.4 | 2271.3 | 284.6 | Full-native |
+| original | `arrays` | 1198.5 | 1624.7 | 1560.5 | 94.7 | Full-native |
+| original | `maps` | 2762.3 | 3178.1 | 3180.8 | 88.6 | Mixed |
+| forms | `forms_direct` | 69.4 | 21.8 | 21.8 | 57.4 | Full-native |
+| forms | `forms_helper` | 152.7 | 470.3 | 476.5 | 110.1 | Full-native |
+| forms | `forms_concrete_generic` | 181.4 | 478.9 | 473.5 | 108.7 | Full-native |
+| forms | `forms_interface` | 331.9 | 619.1 | 601.7 | 123.8 | Full-native |
+| forms | `forms_capture_cell` | 407.2 | 1076.4 | 1086.8 | 128.2 | Full-native |
+| forms | `forms_field` | 154.4 | 396.7 | 397.9 | 104.3 | Full-native |
+| forms | `forms_native` | 179.0 | 275.6 | 275.1 | 109.8 | Full-native |
+| forms | `forms_byte_state` | 751.5 | 801.1 | 805.9 | 136.5 | Full-native |
+| forms | `forms_host_callback` | 178.4 | 276.9 | 279.7 | 166.1 | Full-native |
+| forms | `forms_string_constants` | 262.3 | 432.4 | 443.1 | 80.2 | Full-native |
+| forms | `forms_string_calls` | 369.6 | 1092.2 | 1100.9 | 135.4 | Full-native |
+| micro | `switch_dispatch` | 2797.3 | 494.3 | 488.8 | 1049.6 | Full-native |
+| micro | `call_one_arg_scalar` | 1262.4 | 4835.7 | 4727.9 | 803.6 | Full-native |
+| micro | `call_multi_arg_scalar` | 2280.9 | 4705.5 | 4767.6 | 1038.4 | Full-native |
+| micro | `call_one_arg_ref` | 1556.4 | 6998.7 | 7016.0 | 926.8 | Full-native |
+| micro | `call_multi_arg_ref` | 2115.3 | 10747.3 | 10666.7 | 1175.8 | Full-native |
+| micro | `array_i32_rw` | 1634.1 | 2712.1 | 2660.5 | 660.3 | Full-native |
+| micro | `array_ref_rw` | 1854.7 | 3526.8 | 3623.7 | 651.5 | Full-native |
+| micro | `array_ref_rw_host` | 1994.8 | 3689.8 | 3782.6 | 656.7 | Full-native |
+| micro | `struct_field_flat_rw` | 1881.4 | 5267.0 | 5275.6 | 983.9 | Full-native |
+| micro | `struct_field_rw` | 2376.8 | 6630.6 | 6595.3 | 1016.3 | Full-native |
+| micro | `enum_match` | 4435.0 | 13320.8 | 13062.8 | 1530.8 | Full-native |
+| micro | `enum_construct_match` | 5735.3 | 15221.4 | 15295.9 | 6834.9 | Full-native |
+| micro | `option_chain` | 12661.0 | 44029.7 | 43951.7 | 2362.1 | Full-native |
+| micro | `result_chain` | 41695.8 | 78782.7 | 78536.5 | 2426.7 | Full-native |
+| micro | `interface_poly` | 4294.8 | 11250.4 | 11131.9 | 1288.9 | Full-native |
+| micro | `closure_stateless` | 2990.2 | 6784.7 | 6657.1 | 841.2 | Full-native |
+| micro | `closure_captured_read` | 3162.8 | 6906.6 | 6832.0 | 916.9 | Full-native |
+| micro | `closure_captured_cell` | 4154.7 | 10404.1 | 10362.5 | 1061.9 | Full-native |
+| micro | `string_eq_equal_length` | 1050.2 | 1719.3 | 1715.6 | 901.6 | Full-native |
+| micro | `string_eq_different_length` | 687.3 | 1260.5 | 1264.6 | 640.1 | Full-native |
+| micro | `string_eq_same_ref` | 932.8 | 1263.2 | 1267.6 | 746.1 | Full-native |
+| micro | `string_eq_equal_distinct` | 1272.4 | 1641.6 | 1633.0 | 993.1 | Full-native |
+| micro | `string_concat` | 7568.4 | 17114.5 | 17084.6 | 3414.0 | Full-native |
+| micro | `alloc_short_lived_struct` | 3326.1 | 10236.2 | 10250.9 | 5345.4 | Full-native |
+| micro | `alloc_struct_reuse_control` | 2279.1 | 8242.1 | 8167.0 | 1162.5 | Full-native |
+| micro | `alloc_short_lived_enum` | 4187.8 | 12370.8 | 12255.7 | 6297.1 | Full-native |
+| micro | `float_f64_loop` | 639.3 | 162.3 | 153.4 | 486.5 | Full-native |
+| micro | `tail_recursion` | 20.9 | 27.2 | 27.6 | 11.4 | Full-native |
+| micro | `nested_loop` | 522.1 | 166.9 | 166.9 | 259.3 | Full-native |
+
+The same six cases beat the Kagari interpreter under both native routes:
+`arithmetic`, `branches`, `forms_direct`, `switch_dispatch`, `float_f64_loop`
+and `nested_loop`. JIT is about 2.25× faster than Lua on `arithmetic` in this
+run; the Kagari interpreter is not. Native `calls` and `fibonacci` take about
+2.8–2.9× interpreter time, and the reference multi-argument call takes about
+5×. The contrast identifies short native calls, managed effects and allocation
+as measurement priorities; it does not isolate helper, frame-admission and GC
+costs or make performance parity a J06 acceptance condition.
+
+Preparation is separate from hot execution. The middle column is the median
+of the 37 per-image medians; the range spans those medians (not raw samples).
+`native_prepare` links the verified artifact and compiles JIT code;
+`aot_emit` produces the object, `aot_link` runs the external linker and
+publishes the bundle, `aot_load` verifies and opens it, and AOT `program_link`
+checks providers and mounts the image. These are not total cold-start timings.
+
+| Stage | Median ms | Per-image range ms |
+| --- | ---: | ---: |
+| JIT `native_prepare` | 12.286 | 8.442–17.587 |
+| AOT `aot_emit` | 12.270 | 8.916–18.656 |
+| AOT `aot_link` | 67.316 | 64.037–75.392 |
+| AOT `aot_load` | 34.846 | 22.916–37.123 |
+| AOT `program_link` | 5.951 | 4.569–6.368 |
+
+JIT and AOT reported equal emitted text for each corresponding image in this
+run: 9,595–28,386 bytes per image, with 10,177 bytes for the shared forms
+image. Interpreter images had no native text. These totals include compiled
+bodies not exercised by a particular entry; they are not DLL sizes, reserved
+executable memory or RSS. The harness emits raw frame counts, checksums,
+per-image preparation/text and environment metadata alongside the Markdown
+report under ignored `target/lua-comparison/`. Platform coverage beyond this
+Windows run is CI work.

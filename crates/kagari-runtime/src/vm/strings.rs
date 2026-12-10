@@ -336,7 +336,8 @@ mod tests {
         assert!(!vm.heap.collection_due());
         vm.heap.fail_mark_growth = true;
         let mut execution = Execution {
-            jit: None,
+            native: None,
+            observation: None,
             tasks: None,
             image: &image.image,
             scratch: &mut scratch,

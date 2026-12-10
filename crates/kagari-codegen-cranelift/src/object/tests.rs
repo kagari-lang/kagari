@@ -1,0 +1,128 @@
+use crate::CraneliftBackend;
+use cranelift_codegen::settings::ProbestackStrategy;
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::compact::CompactJitCompiler;
+use kagari_exec::{
+    abi::representation::ValueType::F64,
+    jit::{
+        ScalarBlock, ScalarBody,
+        ScalarInstruction::{Call, Numeric, Stage},
+        ScalarOperand::Slot,
+        ScalarTerminator::Return,
+    },
+    numeric_exec::payload::operation::{FloatOperation, FloatType, ScalarOperation},
+};
+
+#[test]
+fn compact_object_defines_sparse_exports_and_measures_native_text() {
+    let backend = CraneliftBackend::for_aot().unwrap();
+    let target = backend.configuration().target;
+    assert_eq!(target.triple, "x86_64-pc-windows-msvc");
+    assert_eq!(target.features, ["sse2"]);
+    assert!(backend.isa.flags().enable_probestack());
+    assert_eq!(
+        backend.isa.flags().probestack_strategy(),
+        ProbestackStrategy::Inline
+    );
+
+    let bodies = [
+        Some(ScalarBody {
+            slots: vec![F64, F64],
+            param_count: 2,
+            outgoing_scalars: 1024,
+            blocks: vec![ScalarBlock {
+                instructions: vec![
+                    Numeric {
+                        pc: 5,
+                        op: ScalarOperation::Float {
+                            domain: FloatType::F64,
+                            op: FloatOperation::Rem,
+                        },
+                        dst: 0,
+                        lhs: Slot(0),
+                        rhs: Some(Slot(1)),
+                    },
+                    // Escaping the high end of the stage area requires a real large frame.
+                    Stage {
+                        outgoing: 1023,
+                        src: 0,
+                    },
+                    Call {
+                        pc: 9,
+                        arg_base: 1023,
+                        arg_count: 1,
+                        result: None,
+                        self_tail: false,
+                    },
+                ],
+                terminator: Return {
+                    pc: 10,
+                    value: None,
+                },
+            }],
+        }),
+        None,
+        Some(ScalarBody {
+            slots: Vec::new(),
+            param_count: 0,
+            outgoing_scalars: 0,
+            blocks: vec![ScalarBlock {
+                instructions: Vec::new(),
+                terminator: Return { pc: 0, value: None },
+            }],
+        }),
+    ];
+    let cancel = CancellationToken::default();
+    let (object, metadata) = backend.compile_object(&bodies, &cancel).unwrap();
+    let [Some(large), None, Some(small)] = metadata.as_slice() else {
+        panic!("expected exact projected body order");
+    };
+    assert!(large.stack_bytes >= 8192);
+    assert!(small.stack_bytes < 4096);
+    assert!(large.code_bytes > small.code_bytes && small.code_bytes > 0);
+    for (name, body) in [(b"kagari_compact_0", large), (b"kagari_compact_2", small)] {
+        let symbol = object.object.symbol(object.object.symbol_id(name).unwrap());
+        assert!(!symbol.is_undefined() && !symbol.is_local());
+        assert_eq!(symbol.size, u64::from(body.code_bytes));
+    }
+    assert!(object.object.symbol_id(b"kagari_compact_1").is_none());
+    assert!(object.emit().unwrap().starts_with(&[0x64, 0x86])); // IMAGE_FILE_MACHINE_AMD64
+
+    // Compile with the same baseline ISA but anonymous JIT entries. The whole
+    // image sums body text, not page allocation or COFF headers and section padding.
+    let jit = backend.compile_jit(&bodies, &cancel).unwrap();
+    assert_eq!(jit.body_count(), 3);
+    assert_eq!(jit.entry_count(), 2);
+    assert!(jit.entry(1).is_none());
+    assert_eq!(
+        jit.entry(0).unwrap().stack_bytes(),
+        large.stack_bytes as usize
+    );
+    assert_eq!(
+        jit.entry(2).unwrap().stack_bytes(),
+        small.stack_bytes as usize
+    );
+    assert_eq!(
+        jit.code_bytes(),
+        (large.code_bytes + small.code_bytes) as usize
+    );
+}
+
+#[test]
+fn compact_object_rejects_cancellation_and_host_tuned_configuration() {
+    let cancel = CancellationToken::default();
+    let host = CraneliftBackend::for_host().unwrap();
+    assert!(
+        host.emit_compact_object(&[], &cancel)
+            .unwrap_err()
+            .is_unsupported()
+    );
+
+    let baseline = CraneliftBackend::for_aot().unwrap();
+    cancel.cancel();
+    let error = baseline.emit_compact_object(&[], &cancel).unwrap_err();
+    assert_eq!(
+        error.diagnostics[0].message,
+        "Compact native compilation cancelled"
+    );
+}

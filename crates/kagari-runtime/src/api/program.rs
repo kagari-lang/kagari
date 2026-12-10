@@ -46,7 +46,6 @@ pub struct Program {
 pub struct SharedProgram {
     publication: Arc<Publication>,
     pages: PagePool,
-    native_entry: bool,
 }
 
 /// A prepared successor authorized for one exact base, not a new installation.
@@ -135,10 +134,14 @@ impl Program {
         Runtime::dedicated(self.linked.image.clone(), limits, self.pages.clone())
     }
 
+    /// Size in bytes of compiled body text for this image, excluding allocation overhead.
+    pub fn native_code_bytes(&self) -> usize {
+        self.linked.image.code.compiled.code_bytes()
+    }
+
     /// Open the lineage for publication. Existing dedicated actors stay on their image.
     pub fn into_shared(self) -> SharedProgram {
         SharedProgram {
-            native_entry: self.linked.image.code.mounted_aot().is_some(),
             publication: Arc::new(Publication::new(self.linked)),
             pages: self.pages,
         }
@@ -219,12 +222,7 @@ impl Program {
 impl SharedProgram {
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
     pub fn runtime(&self, limits: Limits) -> Runtime {
-        Runtime::actor(
-            self.publication.clone(),
-            limits,
-            self.pages.clone(),
-            self.native_entry,
-        )
+        Runtime::actor(self.publication.clone(), limits, self.pages.clone())
     }
 
     /// Inspect a declaration in the current committed publication, not an actor's epoch.
@@ -323,7 +321,7 @@ impl SharedProgram {
         build: impl FnOnce(&DemandEnvelope, &[NamedDeclaration]) -> Result<VerifiedCompactProgram, E>,
     ) -> Result<Update, E> {
         let base = self.publication.committed();
-        cancel.check().map_err(|_| LinkError::Cancelled)?;
+        base.check_successor(cancel)?;
         let (demands, headers) = base.retained_requirements();
         let verified = build(demands, headers)?;
         Ok(Update(base.prepare_verified_successor(verified, cancel)?))
@@ -331,7 +329,7 @@ impl SharedProgram {
 
     /// Publish only against the exact base used to prepare the update. A stale
     /// or foreign update is rejected without changing the current publication.
-    /// Publishing bytecode does not mount native code for the successor.
+    /// A fallback AOT successor published from bytecode has no native image of its own.
     pub fn publish(&self, update: Update) -> Result<(), ExecutionError> {
         self.publication.publish(update.0).map_err(Into::into)
     }

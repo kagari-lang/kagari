@@ -1,4 +1,3 @@
-use crate::abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,43 +34,6 @@ impl BackendTarget {
             features: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExecutableEntryPoint {
-    Unresolved,
-    Symbol(String),
-    Native { symbol: String, address: usize },
-}
-
-/// Physical emitted code metadata; semantic function identities live in contract.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeArtifact {
-    pub runtime_abi_version: String,
-    pub runtime_helper_abi_version: String,
-    pub backend: BackendId,
-    pub target: BackendTarget,
-    pub entry: ExecutableEntryPoint,
-    pub traps: Vec<ExecutableTrap>,
-}
-
-impl NativeArtifact {
-    pub fn new(backend: BackendId, target: BackendTarget) -> Self {
-        Self {
-            runtime_abi_version: KAGARI_RUNTIME_ABI_VERSION.into(),
-            runtime_helper_abi_version: KAGARI_RUNTIME_HELPER_ABI_VERSION.into(),
-            backend,
-            target,
-            entry: ExecutableEntryPoint::Unresolved,
-            traps: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutableTrap {
-    pub instruction_offset: usize,
-    pub reason: String,
 }
 
 /// Keeps executable pages alive for every installed immutable execution version.

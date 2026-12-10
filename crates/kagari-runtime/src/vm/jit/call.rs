@@ -206,9 +206,10 @@ impl Execution<'_> {
             origin,
             &mut None,
             None,
+            true,
         )? {
             RunOutcome::Complete(returned) => returned,
-            RunOutcome::Waiting(_) | RunOutcome::Yielded => {
+            RunOutcome::Waiting(_) | RunOutcome::Yielded { .. } => {
                 return Err(Fault::SuspensionUnavailable);
             }
         };

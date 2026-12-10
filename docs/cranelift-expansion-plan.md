@@ -138,7 +138,7 @@ semantics contract** with the interpreter:
 | **1. Host entry** (`Runtime::call`, `run_entry`) | Active adopted image on this actor (`self.adopt()` before entry); sets `allow_jit = true` when unobserved | Poll at entry; shared Runtime admission (`reserve_chain` covering both banks, frames, retained leases, committed `Limits.bytes`) **plus** explicit machine-stack safety bound | `Return*` polls **before** reading/publishing result; host exit runs `check_parkable` and creates public `Value::Ref` root only when crossing out to Rust host | Frame records `(lease_id, body_index, word_pc)`; failure/cancel pops entry suffix, releases roots, preserves exact `Location` & `FaultOrigin` |
 | **2. Ordinary script call** (`CallDirect`) | Active adopted image's current target for `stable_slot` (even when caller is a retained older `CodeLease`!); inherits `allow_jit` | **Caller polls at call PC first**, then invokes shared Runtime admission (exact overlapping dual-bank ends + frame & lease counts, even for scalar leaf functions) + machine-stack bound before committing callee frame | `Return*` polls **before** reading/publishing result; returns via **internal call-return mode** directly into caller's protected destination (NO host-exit `check_parkable`, NO public `RootSlab` root—scalars via `(status, i64)`, references via protected slots!) | Frame records `(target_lease_id, body_index, word_pc)`; caller frame keeps call PC; admission failure commits zero partial frame; fault pops callee suffix |
 | **3. Exact-lease helper call** (`CallHelper`) | **Caller's own exact `CodeLease`** (never active installation's `dispatch`!); inherits `allow_jit` | Same poll-then-admit order via shared Runtime admission; resolves helper `BodyIndex` in caller's `CodeLease::jit` (or interpreter on that exact `CodeLease`) | Same internal call-return mode (no host-exit escape check) | Frame records `(caller_lease_id, helper_body_index, word_pc)` so a retained `v1` body calling its `v1` helper executes `v1` |
-| **4. Synchronous Host/Native reentry** | **Preserves outer adopted image** (never adopts mid-call); **inherits outer `allow_jit`** (so scheduler-slice reentry stays on interpreter!) | Checks outer remaining limits + machine-stack headroom; opens isolated nested frame suffix without touching outer frames, roots, or Host loans | Returns cleanly across reentry boundary; outer caller reloads any cached `Scratch.refs` pointer on return | **Three rules:** (a) *Cleanup:* clean only nested suffix & inner roots/borrows; (b) *Terminal faults:* `Cancelled`, `StackOverflow`, `AllocationFailure`, etc. override a Native provider returning `Ok(...)` (outer result slot unpublished); (c) *Panics:* `catch_unwind` inside every `extern "C"` helper → return panic status → `resume_unwind` only after returning to Rust (matching [vm/aot.rs:172-198](../crates/kagari-runtime/src/vm/aot.rs#L172-L198)) |
+| **4. Synchronous Host/Native reentry** | **Preserves outer adopted image** (never adopts mid-call); **inherits outer `allow_jit`** (so scheduler-slice reentry stays on interpreter!) | Checks outer remaining limits + machine-stack headroom; opens isolated nested frame suffix without touching outer frames, roots, or Host loans | Returns cleanly across reentry boundary; outer caller reloads any cached `Scratch.refs` pointer on return | **Three rules:** (a) *Cleanup:* clean only nested suffix & inner roots/borrows; (b) *Terminal faults:* `Cancelled`, `StackOverflow`, `AllocationFailure`, etc. override a Native provider returning `Ok(...)` (outer result slot unpublished); (c) *Panics:* `catch_unwind` inside every `extern "C"` helper → return panic status → `resume_unwind` only after returning to Rust (see [`Invocation::helper`](../crates/kagari-runtime/src/vm/jit.rs#L274-L290)) |
 
 ## 4. Core Data Structures, Execution Eligibility & Reload Compilation
 
@@ -195,10 +195,10 @@ later phases add actual call and effect helpers:
   Inline single-byte `poll_flag` and generated-code inline admission remain
   explicit post-`J03` measured optimizations, not `J01` prerequisites.
 - **Panic containment:** every `extern "C"` helper wraps potentially panicking
-  Host/GC/Native calls in `catch_unwind` (matching
-  [vm/aot.rs:172-198](../crates/kagari-runtime/src/vm/aot.rs#L172-L198)), records
-  the panic payload on the boundary state, returns a dedicated panic status
-  code, and calls `resume_unwind` only after control returns to Rust.
+  Host/GC/Native calls in `catch_unwind`. The shared Runtime
+  [`Invocation::helper`](../crates/kagari-runtime/src/vm/jit.rs#L274-L290) stores
+  the panic payload on the invocation and returns a failure status. Runtime
+  calls `resume_unwind` only after control returns to Rust.
 
 ## 5. Phased Implementation Plan (`J01`–`J06`)
 
@@ -556,4 +556,31 @@ git diff --check
       heap/Native route speedups or attribute the arithmetic delta to an
       isolated optimization. Wider performance work remains separate from
       `J06`'s correctness and measurement cutover.
-- [ ] `J06`: Multi-body Windows x86_64 AOT mount protocol (`/NOENTRY`/`/NODEFAULTLIB` probe + libcalls, valid-digest corrupted-callee negative test, observed dual-frame DLL execution), 47-workload 3-way benchmark runner, and macOS ARM64 + Windows x86_64 CI ABI acceptance.
+- [x] `J06` replaces the single-entry mount and retired result/status-tag ABI.
+      Windows x64 SSE2 AOT emits a sparse body table through `ObjectModule`
+      using the JIT translator and Runtime ingress. The independent verifier
+      checks exact body owner, entry PC and eligibility before the DLL opens.
+      SDK tests pass valid-digest callee corruption against an inert image to
+      distinguish metadata rejection from OS loading, and check failed and
+      cancelled publication cleanup. Runtime tests cover required-entry policy,
+      bytecode fallback on update, exact retained closure execution and old
+      image-owner release, and scheduler frame observation across slices.
+- [x] `J06` Windows deployment and benchmark acceptance. `check_aot.py` passed
+      with `lld-link` 16.0.4: the compiler-free process returned `42` with two
+      observed AOT frames and zero interpreter/JIT frames, using the wide-call
+      and floating-remainder witness. The CLI rejected the implicit directory
+      route, and overflow matched the interpreter's word PC and source span.
+      The Release checksum and seven-process timing runs passed for all 47
+      matched workloads; each native route was 46 full-native and one mixed.
+      [Measured coverage, preparation and throughput](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot)
+      are recorded separately. No J05 speedup or cold-start parity is claimed.
+- [x] `J06` Windows focused projection, object, Runtime, SDK and CLI tests,
+      three dependency-graph checks, the standalone JIT consumer, fixture
+      formatting, benchmark tooling, and all four local quality gates passed.
+      Strict-provenance Miri passed the rooted-reference and dual-bank reentry
+      witnesses on the Rust side; it did not execute generated machine code.
+- [ ] Remote CI: Linux x64, macOS ARM64 and Windows x64 JIT ABI/differential
+      and source-free consumer jobs are configured. Windows also runs AOT
+      object/bundle/reload and independent deployment checks plus the 47-route
+      checksum run. Remote execution and the workspace-wide test matrix have
+      not been validated locally.

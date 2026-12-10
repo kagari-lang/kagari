@@ -1,3 +1,4 @@
+mod aot;
 mod calls;
 
 use std::{
@@ -46,7 +47,7 @@ use crate::{
         Bindings, LinkError, StagedProgram,
         tests::{add_body, emit, empty_product, verify, wire_draft},
     },
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script},
     vm::{Argument, Fault, Limits, Value, Vm, driver::DriveStatus, native::NativeCtx},
 };
@@ -148,7 +149,7 @@ unsafe impl JitPreparation for ScalarShim {
         // body and its two poll PCs. This shim uses no dynamic stack storage;
         // the declared stack bound also covers the test-only token cancellation.
         entries[self.target.index()] =
-            Some(unsafe { JitEntry::new(scalar_identity, self.stack_bytes) });
+            Some(unsafe { JitEntry::new(scalar_identity, self.stack_bytes, 0) });
         // SAFETY: The table uses verified function order and the Rust shim is
         // linked into the test binary for the lifetime of the image.
         let image = unsafe { JitImage::new(entries, owner) };
@@ -206,7 +207,7 @@ fn link(
         backend: Some(Arc::new(ScalarShim::new(target, stack_bytes))),
         require_entry: false,
     };
-    StagedProgram::link_initial(verify(draft).into(), bindings, &jit, cancel).unwrap()
+    StagedProgram::link_initial(verify(draft), bindings, &jit, cancel).unwrap()
 }
 
 fn update_fixture(value: i32) -> (CompactProgram, FunctionRef) {
@@ -382,11 +383,21 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     assert_eq!(actor_a.jit_entries(), 1);
 
     actor_a.set_jit_exclusions(&[old]).unwrap();
+    actor_a.start_backend_observation();
     assert_eq!(
         actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(37)
     );
     assert_eq!(actor_a.jit_entries(), 1, "actor A interprets the leaf");
+    assert_eq!(
+        actor_a.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 2,
+            jit: 0,
+            aot: 0
+        })
+    );
+    actor_b.start_backend_observation();
     assert_eq!(
         actor_b.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(37)
@@ -395,6 +406,14 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
         actor_b.jit_entries(),
         1,
         "actor B still enters the same leaf"
+    );
+    assert_eq!(
+        actor_b.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 1,
+            jit: 1,
+            aot: 0
+        })
     );
 
     actor_a.set_jit_exclusions(&[]).unwrap();
@@ -447,7 +466,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     );
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
-    assert!(staged.image.code.jit_entry(body).is_some());
+    assert!(staged.image.code.compiled.entry(body).is_some());
     let abi_before = ABI_CALLS.with(Cell::get);
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),
@@ -559,7 +578,7 @@ unsafe impl JitPreparation for ForLoopFaultShim {
         // SAFETY: The shim reads the projected two-argument prefix and uses the
         // checked poll and loop PCs. It has no dynamic stack storage.
         entries[self.target.index()] =
-            Some(unsafe { JitEntry::new(first_loop_fault, SHIM_STACK_BYTES) });
+            Some(unsafe { JitEntry::new(first_loop_fault, SHIM_STACK_BYTES, 0) });
         // SAFETY: The table is in verified function order and the shim is static.
         Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
     }
@@ -629,7 +648,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         require_entry: false,
     };
     let staged = StagedProgram::link_initial(
-        product.into(),
+        product,
         Bindings::default(),
         &jit,
         &CancellationToken::default(),
@@ -826,6 +845,7 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
     let abi_before = ABI_CALLS.with(Cell::get);
 
     // main itself has no JIT entry; its only result is the provider's callback.
+    vm.start_backend_observation();
     assert!(matches!(
         vm.run_entry(&cancel).unwrap(),
         (_, Value::Scalar(37))
@@ -834,6 +854,15 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
     assert_vm_idle(&vm, scoped_base);
 
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 1,
+            jit: 1,
+            aot: 0
+        })
+    );
+    vm.start_backend_observation();
     let (task, _) = vm.start_entry(&cancel).unwrap();
     assert!(task.outcome().is_none());
     assert_eq!(vm.drive_bounded(16).unwrap(), DriveStatus::Idle);
@@ -843,5 +872,13 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
     ));
     assert_eq!(vm.jit_entries(), 1);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 2,
+            jit: 0,
+            aot: 0
+        })
+    );
     assert_vm_idle(&vm, scoped_base);
 }

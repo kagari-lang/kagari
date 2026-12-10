@@ -74,7 +74,8 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         }
     };
     let mut execution = Execution {
-        jit: None,
+        native: None,
+        observation: None,
         tasks: None,
         image: &image.image,
         scratch,

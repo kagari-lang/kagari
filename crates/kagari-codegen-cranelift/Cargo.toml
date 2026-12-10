@@ -16,12 +16,3 @@ cranelift-jit.workspace = true
 cranelift-module.workspace = true
 cranelift-native.workspace = true
 cranelift-object.workspace = true
-
-[dev-dependencies]
-rstest.workspace = true
-kagari-sema.workspace = true
-kagari-source.workspace = true
-kagari-bytecode.workspace = true
-kagari-compiler = { workspace = true, features = ["source"] }
-kagari-mir.workspace = true
-kagari-runtime.workspace = true

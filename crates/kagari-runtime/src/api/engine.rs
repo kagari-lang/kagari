@@ -6,14 +6,11 @@ mod tests;
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{program::ModuleRef, verify::VerifiedCompactProgram};
-use kagari_exec::native::NativeCompilationProduct;
+use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_exec::jit::JitImage;
 
 use crate::{
-    code::{
-        Bindings, LinkError, StagedProgram,
-        aot::{AotAdmissionError, LinkInput},
-    },
+    code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError},
     compact::jit::{JitPreparation, JitPreparationConfig},
     heap::page::PagePool,
 };
@@ -66,27 +63,34 @@ impl Engine {
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<StagedProgram, LinkError> {
-        StagedProgram::link_initial(product.into(), self.linker.installed(), &self.jit, cancel)
+        StagedProgram::link_initial(product, self.linker.installed(), &self.jit, cancel)
     }
 
-    /// Link an exact verified image and its native artifact entry against this
-    /// engine's installed providers. Its entry must execute natively.
+    /// Link a verified product with its exact AOT image and installed providers.
+    /// JIT preparation is not used for this lineage. If `require_entry` is set,
+    /// the normal entry must be compiled and cannot be scheduled or replaced by
+    /// a bytecode-only update. Other bodies may run in the interpreter.
     ///
     /// # Safety
-    /// The caller must trust the native code and its dependencies and establish
-    /// that the code implements this exact product's entry and Compact ABI
-    /// without unwinding. The supplied code owner must keep the entry and its
-    /// dependencies live and immutable. Metadata checks do not authenticate code.
-    pub unsafe fn link_native_entry(
+    /// The caller must validate the image against this exact product, and trust
+    /// every populated entry and its dependencies to implement the Compact
+    /// machine ABI and verified body semantics, including safepoints, stack
+    /// bounds, and no unwind. The image owner must keep them live and immutable.
+    /// Runtime checks table size and required entry presence, not code provenance.
+    pub unsafe fn link_aot(
         &self,
         product: VerifiedCompactProgram,
-        owner: ModuleRef,
-        native: NativeCompilationProduct,
+        image: JitImage,
+        require_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<Program, AotAdmissionError> {
-        // SAFETY: the caller attests to the exact product and native ABI.
-        let input = unsafe { LinkInput::trusted_aot(product, owner, native, cancel) }?;
-        let linked = input.link_native_entry(self.linker.installed(), cancel)?;
+        let linked = StagedProgram::link_aot(
+            product,
+            image,
+            require_entry,
+            self.linker.installed(),
+            cancel,
+        )?;
         Ok(Program::new(linked, self.pages.clone()))
     }
 }

@@ -26,15 +26,12 @@ thiserror.workspace = true
 kagari-base.workspace = true
 kagari = { workspace = true, features = ["stdlib"] }
 kagari-bytecode.workspace = true
-kagari-codegen = { workspace = true, optional = true }
-kagari-exec = { workspace = true, optional = true }
-kagari-codegen-cranelift = { workspace = true, optional = true }
 kagari-syntax.workspace = true
 kagari-runtime.workspace = true
 
 [features]
 default = []
-aot = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift", "dep:kagari-exec", "kagari/aot-build"]
+aot = ["kagari/aot-build"]
 jit = ["kagari/jit"]
 
 [target.'cfg(windows)'.dependencies]

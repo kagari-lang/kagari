@@ -412,7 +412,8 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let mut original = Scratch::default();
     let mut fresh = Scratch::default();
     let mut execution = Execution {
-        jit: None,
+        native: None,
+        observation: None,
         tasks: None,
         image: &vm.active,
         scratch: &mut original,
@@ -427,7 +428,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let mut origin = FaultOrigin::Instruction;
     assert!(matches!(
         execution.drive_loop(&mut origin, &mut Some(1)),
-        Ok(RunOutcome::Yielded)
+        Ok(RunOutcome::Yielded { .. })
     ));
     let &[caller, callee] = execution.scratch.frames.as_slice() else {
         panic!("expected to park at the narrow callee's entry");

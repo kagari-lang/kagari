@@ -1,4 +1,0 @@
-fn main() -> i32 {
-    val limit = 2147483646 + 1;
-    limit + 1
-}

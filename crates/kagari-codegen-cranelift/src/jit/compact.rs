@@ -1,15 +1,12 @@
-//! J01 image compilation for checked Compact scalar bodies.
-mod lower;
+//! In-process image compilation for verified Compact bodies.
+pub(crate) mod lower;
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests;
 
 use super::CodeMemory;
-use crate::{CraneliftBackend, internal_error};
-use cranelift_codegen::{
-    isa::{Builder as IsaBuilder, TargetIsa},
-    settings::{self, Configurable, Flags},
-};
+use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
+use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
@@ -45,7 +42,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             check_cancel(cancel)?;
             let entry = body
                 .as_ref()
-                .map(|body| lower::define(module, body, cancel))
+                .map(|body| lower::define(module, None, body, cancel))
                 .transpose()?;
             entries.push(entry);
         }
@@ -57,13 +54,17 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let entries = entries
             .into_iter()
             .map(|entry| {
-                let (id, stack_bytes) = entry?;
+                let (id, body) = entry?;
                 let pointer = module.get_finalized_function(id);
                 // SAFETY: `define` gives every finalized entry the JitEntryFn
                 // signature and measures a bound for that exact machine frame.
                 Some(unsafe {
                     let function = mem::transmute::<*const u8, JitEntryFn>(pointer);
-                    JitEntry::new(function, stack_bytes)
+                    JitEntry::new(
+                        function,
+                        body.stack_bytes as usize,
+                        body.code_bytes as usize,
+                    )
                 })
             })
             .collect();
@@ -84,28 +85,11 @@ fn compact_isa(isa: &Arc<dyn TargetIsa>) -> Result<Arc<dyn TargetIsa>, BackendCo
         return Ok(isa.clone());
     }
 
-    // Windows grows the stack through its guard page. Enable inline probing for
-    // this image only; neither an out-of-line probe nor a probe as admission is
-    // part of the Compact JIT ABI.
-    let mut settings = settings::builder();
-    for flag in isa.flags().iter() {
-        settings
-            .set(flag.name, &flag.value_string())
-            .map_err(|e| internal_error(format!("copy Compact JIT setting: {e}")))?;
-    }
-    settings
-        .enable("enable_probestack")
-        .map_err(|e| internal_error(format!("enable Compact JIT stack probes: {e}")))?;
-    settings
-        .set("probestack_strategy", "inline")
-        .map_err(|e| internal_error(format!("set Compact JIT probe strategy: {e}")))?;
-    IsaBuilder::from_target_isa(isa.as_ref())
-        .finish(Flags::new(settings))
-        .map_err(|e| internal_error(format!("configure Compact JIT ISA: {e}")))
+    with_inline_stack_probes(isa.as_ref()).map_err(|e| internal_error(e.to_string()))
 }
 
-fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
+pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
     cancel
         .check()
-        .map_err(|_| internal_error("Compact JIT compilation cancelled"))
+        .map_err(|_| internal_error("Compact native compilation cancelled"))
 }

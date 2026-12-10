@@ -1,4 +1,4 @@
-//! Lower verified Compact scalar control flow to the host JIT entry ABI.
+//! Lower verified Compact bodies to the shared native entry ABI.
 mod call;
 mod effect;
 mod numeric;
@@ -6,12 +6,14 @@ mod numeric;
 use self::{call::CallLowering, effect::EffectLowering};
 use super::check_cancel;
 use crate::internal_error;
-use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::{
+    RelocTarget,
+    ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types},
+};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use cranelift_jit::JITModule;
-use cranelift_module::{FuncId, Module};
+use cranelift_module::{FuncId, Linkage, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
@@ -21,11 +23,12 @@ use kagari_exec::{
 };
 use std::mem::{offset_of, size_of};
 
-pub(super) fn define(
-    module: &mut JITModule,
+pub(crate) fn define(
+    module: &mut impl Module,
+    symbol: Option<&str>,
     body: &ScalarBody,
     cancel: &CancellationToken,
-) -> Result<(FuncId, usize), BackendCompileError> {
+) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
@@ -83,24 +86,54 @@ pub(super) fn define(
     lower.builder.finalize(target);
 
     check_cancel(cancel)?;
-    let id = module
-        .declare_anonymous_function(&context.func.signature)
-        .map_err(|e| internal_error(format!("declare Compact JIT body: {e}")))?;
+    let signature = &context.func.signature;
+    let id = match symbol {
+        Some(name) => module.declare_function(name, Linkage::Export, signature),
+        None => module.declare_anonymous_function(signature),
+    }
+    .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?;
     module
         .define_function(id, &mut context)
-        .map_err(|e| internal_error(format!("define Compact JIT body: {e}")))?;
-    let layout = context
+        .map_err(|e| internal_error(format!("define Compact native body: {e}")))?;
+    let code = context
         .compiled_code()
-        .and_then(|code| code.buffer.frame_layout())
-        .ok_or_else(|| internal_error("compiled Compact JIT frame layout unavailable"))?;
+        .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
+    // All AOT helper calls go through the context. Do not publish code needing
+    // external symbols, including libcalls introduced by machine lowering.
+    if symbol.is_some()
+        && let Some(reloc) = code
+            .buffer
+            .relocs()
+            .iter()
+            .find(|reloc| matches!(reloc.target, RelocTarget::ExternalName(_)))
+    {
+        let target = reloc.target.display(Some(&context.func.params));
+        return Err(internal_error(format!(
+            "unexpected Compact AOT relocation: {target}"
+        )));
+    }
+    let layout = code
+        .buffer
+        .frame_layout()
+        .ok_or_else(|| internal_error("compiled Compact native frame layout unavailable"))?;
     // Cranelift 0.137's SP-to-FP offset includes spills, callee-save storage,
     // explicit stack slots, and the outgoing ABI argument area. With no machine
     // tail calls or stack arguments, 128 more bytes cover x86-64/Arm64 linkage,
     // incoming Win64 home space, alignment, and inline probe reach. Runtime
     // budgets the Rust helper's own frame(s) separately.
-    const ABI_OVERHEAD: usize = 128;
-    let stack_bytes = layout.frame_to_fp_offset as usize + ABI_OVERHEAD;
-    Ok((id, stack_bytes))
+    const ABI_OVERHEAD: u32 = 128;
+    let stack_bytes = layout
+        .frame_to_fp_offset
+        .checked_add(ABI_OVERHEAD)
+        .ok_or_else(|| internal_error("Compact native stack bound overflow"))?;
+    let code_bytes = code.code_info().total_size;
+    Ok((
+        id,
+        ObjectBody {
+            stack_bytes,
+            code_bytes,
+        },
+    ))
 }
 
 struct BodyLowering<'a> {

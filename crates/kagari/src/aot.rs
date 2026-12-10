@@ -14,6 +14,15 @@ use std::{
 
 pub(crate) const BUILD_CONTRACT: &str = env!("KAGARI_NATIVE_BUILD_CONTRACT");
 
+/// Which entry must be present in the mounted image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AotPolicy {
+    /// Require DLL code for the normal entry. Other script bodies may interpret.
+    RequireEntry,
+    /// Allow interpretation of bodies missing DLL code, including the normal entry.
+    AllowFallback,
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("AOT: {0}")]
 pub struct AotError(pub String);
@@ -67,4 +76,37 @@ unsafe fn load_library(path: &Path) -> Result<Library, AotError> {
 #[cfg(not(windows))]
 unsafe fn load_library(_: &Path) -> Result<Library, AotError> {
     Err(AotError("unsupported AOT platform".into()))
+}
+
+#[cfg(all(test, feature = "source"))]
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+#[cfg(all(test, feature = "source"))]
+pub(crate) struct TestDirectory(pub PathBuf);
+
+#[cfg(all(test, feature = "source"))]
+impl TestDirectory {
+    pub(crate) fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&target).unwrap();
+        let path = target.join(format!(
+            "compact-aot-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }

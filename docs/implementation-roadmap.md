@@ -352,22 +352,17 @@ Restore account-level Actions access, trigger checks on the latest PR revision,
 and merge only after they pass; local results do not replace that acceptance.
 This maintenance does not activate deferred native expansion phases.
 
-[Scalar AOT deployment](spec/aot.md) is implemented for x86_64 Windows MSVC.
-JIT and object emission share lowering and invocation context. Build hosts emit
-an immutable bytecode/DLL/manifest bundle; compiler-free hosts load and install it
-through existing runtime version and lifetime checks. Wider native coverage and
-the call-stack decision remain deferred independently.
-
-Focused local deployment, ABI, JIT preparation, VM and CLI checks passed, including
-an independent loader process with no source/MIR/compiler/Cranelift dependencies.
-The Windows AOT CI job and exhaustive workspace/feature/platform matrix remain
-pending CI execution; focused local checks are not complete CI acceptance.
+[Multi-body AOT deployment](spec/aot.md) uses the shared Compact JIT lowering and
+Runtime ingress on x86_64 Windows MSVC. Build hosts emit an immutable
+bytecode/DLL/manifest bundle. A separate compiler-free host proved both caller
+and callee execute from the DLL. The Windows deployment job and JIT platform
+matrix still require remote CI execution.
 
 Linux AOT, cross-compilation, LLVM and wider native language coverage remain queued.
 Before registry publication of an AOT-enabled Rust SDK, replace its conservative
 workspace-source build fingerprint inputs with an explicit packaged build contract;
 deployed host binaries already need no source checkout. Publication and that
-packaging change are not activated by scalar deployment support.
+packaging change are not activated by Windows deployment support.
 
 ## Cranelift synchronous execution
 
@@ -387,8 +382,8 @@ scalar control flow, reload-aware calls, rooted reference operations, and
 closures, interfaces and installed Native/Host effects through Runtime.
 `kg run --jit` uses the same SDK path. The
 [JIT plan ledger](cranelift-expansion-plan.md#8-progress-ledger) records local
-acceptance, performance limits and pending CI. Multi-body Windows AOT and the
-complete comparison harness remain `J06` work.
+acceptance and pending CI. `J06` replaces the separate single-entry ABI with
+multi-body Windows AOT and adds the [47-workload comparison](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot).
 
 JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
 eligibility (`allow_jit`) is tracked separately from local transfer `budget`

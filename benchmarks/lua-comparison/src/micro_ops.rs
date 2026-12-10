@@ -18,7 +18,9 @@ use kagari_stdlib::portable;
 use mlua::{Function, Lua, Table};
 
 use crate::{
-    Options, benchmark_sdk, compile_artifact,
+    Options, benchmark_sdk,
+    comparison::{Case as ComparisonCase, Comparison, Entry, Report},
+    compile_artifact,
     forms::{emit_fixture, measure_pair, setup, warm_pair},
     profile, run_entry, unused_output, verify_artifact,
 };
@@ -171,18 +173,22 @@ pub(super) fn run(options: &Options) {
     }
     let cancel = CancellationToken::default();
     let (sdk, engine) = benchmark_sdk();
-    let host_engine = host_engine(&cancel);
+    let mut standard = Some(engine);
+    let mut with_host = Some(host_engine(&cancel));
     let mut cases: Vec<_> = cases.iter().collect();
     if options.reverse {
         cases.reverse();
     }
     for case in cases {
-        let engine = if case.has_host_registry() {
-            &host_engine
+        // Configuring JIT consumes the case's engine after all routes use its
+        // exact installation. Paired and diagnostic cases keep reusing theirs.
+        let (slot, install): (_, fn(&CancellationToken) -> Engine) = if case.has_host_registry() {
+            (&mut with_host, host_engine)
         } else {
-            &engine
+            (&mut standard, standard_engine)
         };
-        run_case(case, options, &sdk, engine, &cancel);
+        let engine = slot.take().unwrap_or_else(|| install(&cancel));
+        *slot = run_case(case, options, &sdk, engine, &cancel);
     }
 }
 
@@ -190,9 +196,9 @@ fn run_case(
     case: &Case,
     options: &Options,
     sdk: &SourceSession,
-    engine: &Engine,
+    engine: Engine,
     cancel: &CancellationToken,
-) {
+) -> Option<Engine> {
     let Case {
         name,
         fixture,
@@ -229,7 +235,7 @@ fn run_case(
     setup("runtime_init", name, n, start);
     if options.profile.is_some() {
         profile::run(name, reference(n), || run_entry(&mut runtime, cancel));
-        return;
+        return Some(engine);
     }
     let lua = Lua::new();
     assert_eq!(lua.globals().get::<String>("_VERSION").unwrap(), "Lua 5.4");
@@ -246,7 +252,28 @@ fn run_case(
         println!("PROFILE_WORKLOAD,{name}");
         profile::count_lua(&lua, &entry, expected);
         profile::count_entry(&mut runtime, expected);
-        return;
+        return Some(engine);
+    }
+    if options.compare_native() {
+        let report = Report { name, size: n };
+        let case = ComparisonCase {
+            report,
+            batch: 1,
+            expected,
+        };
+        Comparison::prepare(
+            &program,
+            engine,
+            &artifact,
+            report,
+            limits,
+            cancel,
+            options.aot,
+        )
+        .measure(options, case, Entry::Main, &mut runtime, || {
+            entry.call::<i32>(()).expect("micro ops Lua execution")
+        });
+        return None;
     }
     let mut execute = |route: &str| match route {
         "lua54" => entry.call::<i32>(()).expect("micro ops Lua execution"),
@@ -254,6 +281,13 @@ fn run_case(
     };
     warm_pair(options, name, expected, &mut execute);
     measure_pair(options, name, n, expected, execute);
+    Some(engine)
+}
+
+fn standard_engine(cancel: &CancellationToken) -> Engine {
+    portable::installation(Some(unused_output()), cancel)
+        .expect("standard benchmark providers")
+        .into_engine()
 }
 
 fn host_engine(cancel: &CancellationToken) -> Engine {

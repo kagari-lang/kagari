@@ -1,4 +1,4 @@
-use crate::vm::FaultOrigin;
+use crate::{compact::jit::BackendCounts, vm::FaultOrigin};
 use std::sync::Arc;
 
 use super::{
@@ -25,8 +25,16 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     };
     let mut vm = Vm::dedicated(image.image.clone(), limits);
     let args = [101, 30, 7].map(Argument::Scalar);
+    vm.start_backend_observation();
     assert!(
         matches!(vm.run(rotate, &args, &cancel).unwrap(), Value::Scalar(bits) if bits as i64 == -23)
+    );
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 1,
+            ..BackendCounts::default()
+        })
     );
 
     let args = [4, i32::MAX as u64, -1_i64 as u64].map(Argument::Scalar);
@@ -87,7 +95,8 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
             }
         };
         let result = Execution {
-            jit: None,
+            native: None,
+            observation: None,
             tasks: None,
             image: &image.image,
             scratch: &mut scratch,
@@ -136,7 +145,8 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     for frames in [1, 2] {
         let mut scratch = Scratch::default();
         let mut execution = Execution {
-            jit: None,
+            native: None,
+            observation: None,
             tasks: None,
             image: &old.image,
             scratch: &mut scratch,

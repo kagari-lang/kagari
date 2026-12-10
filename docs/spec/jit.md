@@ -13,12 +13,13 @@ including those that suspend, stay in the interpreter. A native caller can
 enter an interpreted body, which can in turn call native code.
 `require_jit_entry` rejects a missing or unsupported normal artifact entry at
 link or update, not unrelated bodies. `kg run --jit` uses this engine
-configuration; scalar Windows AOT remains a separate single-entry path. See
-[backend contract](codegen-backend.md).
+configuration. [Windows AOT](aot.md) shares the same projection, lowering and
+Runtime ingress; it supplies a precompiled image instead of compiling at link.
+See the [backend contract](codegen-backend.md).
 
 ## Runtime ABI and safepoints
 
-JIT reuses interpreter ingress, logical frame admission and the entry poll. It
+JIT and AOT reuse interpreter ingress, logical frame admission and the entry poll. Generated code
 keeps explicit polls, polls on Compact back edges, and polls at return before
 publishing results. In a fused `ForLoop`, a checked step commits before the
 branch test; only a taken back edge polls. Step overflow and back-edge poll
@@ -42,7 +43,7 @@ back in Rust. Cold static access uses the exact initializer recipe, then
 retries the parked access without replaying prior effects.
 
 Scheduler slices, including synchronous callbacks invoked from a slice, always
-interpret. A synchronous callback outside a slice can enter an eligible JIT body.
+interpret. A synchronous callback outside a slice can enter an eligible JIT or AOT body.
 An admitted native body never suspends or restarts in the interpreter after failure.
 `Runtime::set_jit_exclusions` replaces one actor's entry exclusions using exact
 image/body locations. It neither pins code nor affects a replacement image or

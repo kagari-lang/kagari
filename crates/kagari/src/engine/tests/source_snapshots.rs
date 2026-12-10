@@ -18,15 +18,18 @@ use kagari_exec::declarations::{
 };
 use kagari_sema::typeck::const_budget::ConstLimits;
 use kagari_source::package::{PackageEnvironment, PackageScope};
+#[cfg(feature = "stdlib")]
+use kagari_source::source_database::SourceSnapshot;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source::SourceFile,
-    source_database::{CapturedSource, SourceDatabase, SourceLayer, SourceSnapshot},
+    source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 #[cfg(feature = "stdlib")]
 use kagari_std_source::{LIBRARY, add_standard, output_modules, packaged_modules};
 use kagari_syntax::parser::ParseLimits;
 use kagari_types::ty::Ty;
+#[cfg(feature = "stdlib")]
 use std::sync::Arc;
 
 fn core_session() -> SourceSession {
