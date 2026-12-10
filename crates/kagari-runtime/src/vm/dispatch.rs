@@ -22,11 +22,18 @@ use super::{
 };
 use crate::heap::GcSlot;
 
-enum FrameEffect {
+pub(super) enum FrameEffect {
     Continue,
     EnteredInitializer,
     EnteredFrame,
     Waiting(PendingAwait),
+}
+
+/// Whether the result crosses an escape boundary or stays in the VM banks.
+#[derive(Clone, Copy)]
+pub(super) enum ReturnBoundary {
+    External,
+    Internal,
 }
 
 impl Execution<'_> {
@@ -37,7 +44,13 @@ impl Execution<'_> {
         budget: &mut Option<usize>,
         debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome, Fault> {
-        match self.drive_until_boundary(floor, fault_origin, budget, debug)? {
+        match self.drive_until_boundary(
+            floor,
+            ReturnBoundary::External,
+            fault_origin,
+            budget,
+            debug,
+        )? {
             RunOutcome::Complete(returned) => {
                 let frame = *self.scratch.frames.last().expect("returning frame");
                 self.finish(frame, returned).map(RunOutcome::Complete)
@@ -52,6 +65,7 @@ impl Execution<'_> {
     pub(super) fn drive_until_boundary(
         &mut self,
         floor: usize,
+        boundary: ReturnBoundary,
         fault_origin: &mut FaultOrigin,
         budget: &mut Option<usize>,
         mut debug: Option<DebugDispatch<'_, '_>>,
@@ -65,7 +79,7 @@ impl Execution<'_> {
                 enter_jit = false;
                 if let Some(returned) = self.try_run_jit(fault_origin)? {
                     if self.scratch.frames.len() == floor + 1 {
-                        return Ok(RunOutcome::Complete(returned));
+                        return self.complete_boundary(returned, boundary);
                     }
                     let frame = *self.scratch.frames.last().expect("returning native frame");
                     self.return_to_caller(frame, returned)?;
@@ -465,10 +479,7 @@ impl Execution<'_> {
                             _ => unreachable!("verified return"),
                         };
                         if self.scratch.frames.len() == floor + 1 {
-                            if let Returned::Ref(slot) = returned {
-                                self.check_parkable(&[slot], false)?;
-                            }
-                            return Ok(RunOutcome::Complete(returned));
+                            return self.complete_boundary(returned, boundary);
                         }
                         // The common return stays inside the active image and
                         // addresses a caller register: pop, restore the caller's
@@ -581,6 +592,17 @@ impl Execution<'_> {
                 pc = instruction.next_pc(pc);
             }
         }
+    }
+
+    fn complete_boundary(
+        &self,
+        returned: Returned,
+        boundary: ReturnBoundary,
+    ) -> Result<RunOutcome<Returned>, Fault> {
+        if let (ReturnBoundary::External, Returned::Ref(slot)) = (boundary, returned) {
+            self.check_parkable(&[slot], false)?;
+        }
+        Ok(RunOutcome::Complete(returned))
     }
 
     #[cold]

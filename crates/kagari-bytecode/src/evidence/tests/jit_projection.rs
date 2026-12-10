@@ -257,7 +257,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
 }
 
 #[test]
-fn jit_projection_calls_scalar_boundaries_of_interpreted_bodies() {
+fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
     let cancel = CancellationToken::default();
     let mut program = program();
     add_hash_contract(&mut program);
@@ -282,17 +282,29 @@ fn jit_projection_calls_scalar_boundaries_of_interpreted_bodies() {
 
     program.modules[0].constants.push(TypedConstant {
         ty: String,
-        value: ConstantOperand::Str("interpreted".into()),
+        value: ConstantOperand::Str("managed".into()),
     });
     let mixed = &mut program.functions[1];
     mixed.refs.push(SlotType::Value(Ty::builtin(String)));
-    mixed.scalars.push(SlotType::Value(Ty::builtin(I32)));
+    mixed.scalars = [I32, I64].map(|ty| SlotType::Value(Ty::builtin(ty))).into();
+    mixed.max_out_scalars = 1;
     emit(
         mixed,
         Opcode::LoadString,
         Operands::Index { reg: 0, index: 0 },
     );
     emit(mixed, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
+    emit(mixed, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    emit(
+        mixed,
+        Opcode::CallHelper,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 2,
+            result: ResultSlot::Scalar(1),
+            target: 2,
+        },
+    );
     emit(mixed, Opcode::ReturnScalar, Operands::A { a: 0 });
 
     let hash = &mut program.functions[2];
@@ -384,13 +396,152 @@ fn jit_projection_calls_scalar_boundaries_of_interpreted_bodies() {
             value: Some(1)
         }
     ));
-    for id in [1, 2] {
-        assert!(
-            project(&program, FunctionRef::new(id), &cancel)
-                .unwrap()
-                .is_none()
-        );
+    let mixed = project(&program, FunctionRef::new(1), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mixed.blocks[0].instructions,
+        [
+            effect(0, [None, None], None),
+            ScalarInstruction::Constant { dst: 0, bits: 7 },
+            effect(2, [Some(0), None], None),
+            ScalarInstruction::CallWithBanks {
+                pc: 3,
+                scalar_result: Some(1)
+            },
+        ]
+    );
+    // HashValue still needs the interpreter; neither call requires a JIT callee.
+    assert!(
+        project(&program, FunctionRef::new(2), &cancel)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn jit_projection_marshals_only_scalar_locals_and_returns_refs_by_pc() {
+    let cancel = CancellationToken::default();
+    let mut program = program();
+    add_body(&mut program, 0, "managed", String);
+    let params = [String, I32, String, U64];
+    let NamedContract::Function(declaration) =
+        &mut program.modules[0].contract.named_declarations[0].contract
+    else {
+        panic!("function fixture");
+    };
+    declaration.signature.params = ["text", "value", "other", "count"]
+        .into_iter()
+        .zip(params)
+        .map(|(name, ty)| Param {
+            name: name.into(),
+            ty: Ty::builtin(ty),
+            mutable: false,
+        })
+        .collect();
+    let function = &mut program.functions[0];
+    function.signature.params = params.map(Ty::builtin).into();
+    program.update_evidence.bodies[0].signature = function.signature.clone();
+    function.refs = [
+        Ty::builtin(String),
+        Ty::builtin(String),
+        Ty::array(Box::new(Ty::builtin(I32))),
+        Ty::array(Box::new(Ty::builtin(String))),
+        Ty::builtin(String),
+    ]
+    .map(SlotType::Value)
+    .into();
+    function.scalars = [I32, U64, Bool, I32]
+        .map(|ty| SlotType::Value(Ty::builtin(ty)))
+        .into();
+    function.max_out_refs = 2;
+    function.max_out_scalars = 2;
+    let abc = |a, b, c| Operands::Abc { a, b, c };
+    for (opcode, operands) in [
+        (Opcode::LoadImmI, Operands::Imm { dst: 3, imm: 0 }),
+        (Opcode::MoveRef, Operands::Ab { a: 4, b: 0 }),
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 4, b: 0 }),
+        (
+            Opcode::MakeArrayScalar,
+            Operands::MakeArray {
+                dst: 2,
+                base: 4,
+                count: 1,
+            },
+        ),
+        (Opcode::ArraySetScalar, abc(2, 3, 0)),
+        (Opcode::ArrayGetScalar, abc(2, 3, 0)),
+        (Opcode::ArrayRepeatScalar, abc(2, 0, 1)),
+        (Opcode::ArrayRepeatRef, abc(3, 4, 1)),
+        (Opcode::ArraySetRef, abc(3, 3, 1)),
+        (Opcode::ArrayGetRef, abc(3, 3, 4)),
+        (Opcode::StringEq, abc(2, 4, 0)),
+        (
+            Opcode::JumpIfTrue,
+            Operands::Branch {
+                condition: 2,
+                offset: 8,
+            },
+        ),
+        (Opcode::MoveToOutRef, Operands::Ab { a: 5, b: 4 }),
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 4, b: 0 }),
+        (Opcode::MoveToOutRef, Operands::Ab { a: 6, b: 1 }),
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 5, b: 1 }),
+        (
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                ref_base: 5,
+                scalar_base: 4,
+                result: ResultSlot::Ref(4),
+                target: 0,
+            },
+        ),
+        (Opcode::ReturnRef, Operands::A { a: 4 }),
+        (Opcode::ReturnRef, Operands::A { a: 0 }),
+    ] {
+        emit(function, opcode, operands);
     }
+    project_evidence(&mut program, &cancel).unwrap();
+    let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let body = project(&program, FunctionRef::new(0), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(body.param_count, 2);
+    assert_eq!(body.outgoing_scalars, 2);
+    let [entry, base, recursive] = body.blocks.as_slice() else {
+        panic!("expected entry, base case, and recursive block");
+    };
+    assert_eq!(
+        entry.instructions,
+        [
+            ScalarInstruction::Constant { dst: 3, bits: 0 },
+            effect(1, [None, None], None),
+            effect(2, [Some(0), None], None),
+            effect(3, [None, None], None),
+            effect(5, [Some(3), Some(0)], None),
+            effect(6, [Some(3), None], Some(0)),
+            effect(7, [Some(0), Some(1)], None),
+            effect(8, [Some(1), None], None),
+            effect(9, [Some(3), None], None),
+            effect(10, [Some(3), None], None),
+            effect(11, [None, None], Some(2)),
+        ]
+    );
+    assert_eq!(
+        recursive.instructions,
+        [
+            effect(13, [None, None], None),
+            effect(14, [Some(0), None], None),
+            effect(15, [None, None], None),
+            effect(16, [Some(1), None], None),
+            ScalarInstruction::CallWithBanks {
+                pc: 17,
+                scalar_result: None
+            },
+        ]
+    );
+    assert_eq!(recursive.terminator, ScalarTerminator::ReturnRef { pc: 19 });
+    assert_eq!(base.terminator, ScalarTerminator::ReturnRef { pc: 20 });
 }
 
 #[test]
@@ -1024,6 +1175,10 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
             }
         ));
     }
+}
+
+fn effect(pc: usize, inputs: [Option<u32>; 2], output: Option<u32>) -> ScalarInstruction {
+    ScalarInstruction::Effect { pc, inputs, output }
 }
 
 fn add_hash_contract(program: &mut CompactProgram) {

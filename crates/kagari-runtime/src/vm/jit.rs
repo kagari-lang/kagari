@@ -1,6 +1,7 @@
 //! Enter native bodies after Compact admission. Helpers borrow execution only
 //! for the duration of each synchronous transition.
 mod call;
+mod effect;
 
 use std::{
     any::Any,
@@ -10,6 +11,9 @@ use std::{
     sync::Arc,
 };
 
+use kagari_bytecode::{program::SlotBank, word::Opcode};
+#[cfg(test)]
+use kagari_exec::jit::EffectScalars;
 use kagari_exec::{
     abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
     jit::{JIT_STATUS_TAIL, JitVmCtx, PollSite, ScalarTrap},
@@ -71,7 +75,12 @@ impl Execution<'_> {
             execution: self,
             stopped: None,
         };
-        let mut context = JitVmCtx::new(ptr::from_mut(&mut state).cast(), native_poll, native_call);
+        let mut context = JitVmCtx::new(
+            ptr::from_mut(&mut state).cast(),
+            native_poll,
+            native_call,
+            effect::native_effect,
+        );
         let mut result = 0;
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
         // remains readable up to the first helper and the result is disjoint.
@@ -91,7 +100,19 @@ impl Execution<'_> {
             return Err(scalar_trap(trap));
         }
         let ty = &body.signature.result;
-        if status != JIT_STATUS_OK || !valid_scalar(ty, result) {
+        if status != JIT_STATUS_OK {
+            return Err(Fault::InvalidEntry);
+        }
+        if SlotBank::for_value(ty) == SlotBank::Ref {
+            let completed = self.scratch.frames.last().expect("returning native frame");
+            let instruction = body.instruction(completed.word_pc());
+            if instruction.opcode != Opcode::ReturnRef {
+                return Err(Fault::InvalidEntry);
+            }
+            let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
+            return Ok(Some(Returned::Ref(slot)));
+        }
+        if !valid_scalar(ty, result) {
             return Err(Fault::InvalidEntry);
         }
         Ok(Some(
@@ -211,15 +232,31 @@ unsafe extern "C" fn native_call(
         // SAFETY: this PC identifies the verified caller's live scalar window.
         match unsafe { execution.call_from_jit(pc, args, origin) }? {
             None => Ok(JIT_STATUS_TAIL),
-            Some(Returned::Unit) => Ok(JIT_STATUS_OK),
+            Some(Returned::Unit | Returned::Ref(_)) => Ok(JIT_STATUS_OK),
             Some(Returned::Scalar(bits)) => {
                 // SAFETY: successful scalar calls publish to this disjoint slot.
                 unsafe { out.write(bits) };
                 Ok(JIT_STATUS_OK)
             }
-            Some(Returned::Ref(_)) => Err(Fault::InvalidEntry),
         }
     })
+}
+
+/// # Safety
+/// The active test frame, word PC, and packet must satisfy the verified JIT
+/// effect contract, including the live reference bank and scalar carriers.
+#[cfg(test)]
+pub(super) unsafe fn invoke_effect_for_test(
+    execution: &mut Execution<'_>,
+    pc: usize,
+    packet: &mut EffectScalars,
+) -> i32 {
+    let mut state = Invocation {
+        execution,
+        stopped: None,
+    };
+    // SAFETY: verified test sites and all invocation data are live and disjoint.
+    unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc, packet) }
 }
 
 #[cfg(test)]

@@ -1,0 +1,31 @@
+static var SHIFT: i32 = 3;
+
+pub fn make(seed: i32) -> [i32] {
+    [seed]
+}
+
+pub fn read(values: [i32]) -> i32 {
+    values[0]
+}
+
+fn leaf(values: [i32], spare: [i32], divisor: i32, bump: i32) -> [i32] {
+    values[0] = bump;
+    spare[0] += 100 / divisor;
+    values
+}
+
+fn middle(values: [i32], spare: [i32], divisor: i32) -> [i32] {
+    val result = leaf(values, spare, divisor, SHIFT);
+    spare[0] += SHIFT;
+    result
+}
+
+pub fn caller(values: [i32], spare: [i32], divisor: i32, mixed: bool) -> [i32] {
+    val result = if mixed {
+        middle(values, spare, divisor)
+    } else {
+        leaf(values, spare, divisor, 7)
+    };
+    result[0] += spare[0];
+    result
+}

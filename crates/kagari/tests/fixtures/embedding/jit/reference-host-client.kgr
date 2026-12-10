@@ -1,0 +1,42 @@
+use host_probe::Player;
+
+static var MARKER: i32 = 3;
+
+fn leaf(player: Player) -> Player {
+    player
+}
+
+fn middle(player: Player) -> Player {
+    if MARKER == 3 {
+        leaf(player)
+    } else {
+        player
+    }
+}
+
+fn observe(player: Player) -> i32 {
+    player.hp
+}
+
+pub fn scoped(player: Player) -> i32 {
+    val returned = middle(player);
+    observe(returned)
+}
+
+pub fn escape(player: Player) -> Player {
+    middle(player)
+}
+
+struct Holder {
+    val value: Player
+}
+
+pub fn store_array(player: Player) -> i32 {
+    val players = [player];
+    observe(players[0])
+}
+
+pub fn store_struct(player: Player) -> i32 {
+    val holder = Holder { value: player };
+    observe(holder.value)
+}

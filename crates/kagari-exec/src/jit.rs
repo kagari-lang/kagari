@@ -1,4 +1,4 @@
-//! Verified scalar projection and host ABI for synchronous Compact JIT entries.
+//! Verified projection and host ABI for synchronous Compact JIT entries.
 use std::{ffi::c_void, sync::Arc};
 
 use crate::{
@@ -7,7 +7,8 @@ use crate::{
     numeric_exec::payload::operation::ScalarOperation,
 };
 
-/// One projected scalar body. Parameters occupy the prefix of the local bank.
+/// One projected synchronous body. Only scalar locals are represented here;
+/// the scalar parameter prefix excludes references owned by Runtime.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarBody {
     pub slots: Vec<ValueType>,
@@ -57,6 +58,18 @@ pub enum ScalarInstruction {
         result: Option<u32>,
         self_tail: bool,
     },
+    /// Both outgoing banks are already staged in Runtime-owned slots.
+    CallWithBanks {
+        pc: usize,
+        scalar_result: Option<u32>,
+    },
+    /// Run a verified operation against Runtime-owned roots. Marshal only the
+    /// scalar locals that the operation reads or writes.
+    Effect {
+        pc: usize,
+        inputs: [Option<u32>; 2],
+        output: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +112,10 @@ pub enum ScalarTerminator {
     Return {
         pc: usize,
         value: Option<u32>,
+    },
+    /// The verified return slot remains in the rooted Runtime bank.
+    ReturnRef {
+        pc: usize,
     },
     Trap {
         pc: usize,
@@ -182,10 +199,25 @@ const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
 /// Outcome of a successful in-place self-tail call. It does not publish a result.
 pub const JIT_STATUS_TAIL: i32 = 7;
 
-/// The arguments and result point into the native caller's own stack storage.
-/// The helper reads the verified window at the call PC and writes the result only
-/// on success. It can reenter execution and grow Scratch, but must not unwind.
+/// The arguments and scalar result point into the native caller's own stack
+/// storage. A null argument pointer means both banks were staged in Runtime.
+/// The helper reads the verified window at the call PC and writes the scalar
+/// result only on success. It can grow Scratch, but must not unwind.
 pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
+
+/// A native-stack packet; indices are relative to the current scalar bank.
+/// `ABSENT_SCALAR` denotes a missing slot. `result` is written only on success.
+#[repr(C)]
+pub struct EffectScalars {
+    pub inputs: [u32; 2],
+    pub output: u32,
+    pub values: [u64; 2],
+    pub result: u64,
+}
+
+pub const ABSENT_SCALAR: u32 = u32::MAX;
+
+pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize, *mut EffectScalars) -> i32;
 
 /// An actor-local, synchronous invocation context. Its pointers may not escape.
 #[repr(C)]
@@ -194,6 +226,7 @@ pub struct JitVmCtx {
     /// Receives an encoded `PollSite` and returns the invocation status.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
     pub call: JitCallFn,
+    pub effect: JitEffectFn,
     pub rem_f32: extern "C" fn(f32, f32) -> f32,
     pub rem_f64: extern "C" fn(f64, f64) -> f64,
 }
@@ -203,11 +236,13 @@ impl JitVmCtx {
         runtime: *mut c_void,
         poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
         call: JitCallFn,
+        effect: JitEffectFn,
     ) -> Self {
         Self {
             runtime,
             poll,
             call,
+            effect,
             rem_f32,
             rem_f64,
         }
@@ -224,7 +259,8 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
     lhs % rhs
 }
 
-/// Arguments and result use Compact scalar bits, not Rust values or GC slots.
+/// Arguments and result pointers carry Compact scalar bits only. Reference
+/// arguments and results stay in Runtime-owned slots.
 /// The entry consumes its ingress prefix before invoking any runtime helper;
 /// a nested call can relocate that bank. Nonzero statuses leave the result
 /// untouched. The entry may not unwind.

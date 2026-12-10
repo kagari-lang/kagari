@@ -138,8 +138,8 @@ jobs:
       - name: Check traced Native mutation and synchronous reentry
         run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- traced_native_edit_roots native_reentry_rebases
 
-      - name: Check Host scopes and parked execution roots
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests
+      - name: Check Host scopes, parked execution and JIT root handoff
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests vm::tests::jit_roots
 
   editor-tooling:
     runs-on: ubuntu-latest

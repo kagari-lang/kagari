@@ -142,7 +142,6 @@ unsafe impl JitPreparation for RetainedCallShim {
         if body.param_count != 1
             || body.slots != [ValueType::I32, ValueType::I32, ValueType::Bool]
             || body.outgoing_scalars != if retained { 2 } else { 0 }
-            || (retained && project(FunctionRef::new(EXACT_HELPER))?.is_some())
         {
             return Err(invalid());
         }
@@ -298,7 +297,8 @@ fn add_exact_helper(draft: &mut CompactProgram) {
     let record = &mut draft.update_evidence.bodies[helper];
     record.requirement.origin = body.identity.clone();
     record.classification = BodyClassification::IntrinsicAdapter(body.identity.clone());
-    // The boundary is scalar, but the body owns an interpreter-only reference bank.
+    // The shim leaves this helper interpreted; its reference bank also
+    // contributes to the tight logical admission limit.
     body.refs
         .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
     body.scalars.push(SlotType::Value(flag));

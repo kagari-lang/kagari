@@ -1,0 +1,394 @@
+use super::{compile, function_ref, opcode_pc, release_lowering};
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, prepare},
+    with_jit,
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::word::Opcode;
+use kagari_exec::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    executable::ExecutableModule,
+    host::{
+        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+    },
+};
+use kagari_runtime::{
+    compact::{
+        ArrayRoot, CompactProviders, ErrorSource, HostDeclaration, HostFieldBinding, HostPackage,
+        HostRoot, IndexedRoot, Limits,
+    },
+    error::RuntimeErrorKind,
+};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use std::{slice, sync::Arc};
+
+const MIXED: &str = include_str!("../fixtures/embedding/jit/reference-mixed.kgr");
+const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/reference-host-provider.kgr");
+const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host-client.kgr");
+const RESULT_ORIGIN: &str = include_str!("../fixtures/embedding/jit/reference-result-origin.kgr");
+const CONTROL: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/control.kgr");
+const DATA: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/data.kgr");
+const VALUES: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/values.kgr");
+const MICRO_N: u64 = 259; // Wrap the 256-slot array and exercise both propagation branches.
+
+fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a str {
+    assert!(site.uri().ends_with(file), "wrong source: {}", site.uri());
+    let span = site.span();
+    &text[span.start as usize..span.end as usize]
+}
+
+#[test]
+fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    // Static access stays interpreted through J04. In particular an array no
+    // longer witnesses fallback once the reference and heap helpers are native.
+    opcode_pc(&product, "middle", Opcode::LoadStaticScalar);
+    let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
+    let leaf = product
+        .function(function_ref(&product, "leaf"))
+        .unwrap()
+        .identity
+        .clone();
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let caller = program
+        .bind::<(ArrayRoot<i32>, ArrayRoot<i32>, i32, bool), ArrayRoot<i32>>("caller")
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        ..Limits::default()
+    });
+
+    for (mixed, bump, expected, spare_after) in [(false, 7, 52, 45), (true, 3, 51, 48)] {
+        let values = actor.call(make, (10,), &cancel).unwrap();
+        let spare = actor.call(make, (20,), &cancel).unwrap();
+        let before = actor.jit_entries();
+        let Err(error) = actor.call(caller, (&values, &spare, 0, mixed), &cancel) else {
+            panic!("expected a leaf division trap (mixed={mixed})");
+        };
+        assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), "integer division by zero");
+        let location = error.location().unwrap();
+        assert_eq!(location.function(), &leaf);
+        assert_eq!(location.word_pc(), divide_pc);
+        assert_eq!(
+            source_expression(location.source().unwrap(), "reference-mixed.kgr", MIXED),
+            "100 / divisor"
+        );
+        assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), bump);
+        assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 20);
+
+        // The same actor must fit the retry into three frames. The returned
+        // root must alias the original input, not just contain the same value.
+        let before = actor.jit_entries();
+        let returned = actor
+            .call(caller, (&values, &spare, 4, mixed), &cancel)
+            .unwrap();
+        assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
+        assert_eq!(actor.call(read, (&returned,), &cancel).unwrap(), expected);
+        assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), spare_after);
+        let returned = IndexedRoot::from(returned);
+        actor
+            .reflect_set_index::<i32>(&returned, 0, 91, &cancel)
+            .unwrap();
+        assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), 91);
+    }
+}
+
+struct Player;
+
+impl HostDeclaration for Player {
+    fn declaration() -> DefinitionId {
+        DefinitionId::root(ModuleIdentity::root("host_probe"))
+            .unwrap()
+            .child(DefinitionKind::HostType, "Player", 0)
+            .unwrap()
+    }
+}
+
+#[test]
+fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
+    let cancel = CancellationToken::default();
+    let declaration = Player::declaration();
+    let owner = declaration.module().clone();
+    let client = ModuleIdentity::root("reference-host-client");
+    let packages = PackageEnvironment::new(
+        [
+            (owner.package().clone(), PackageScope::default()),
+            (
+                client.package().clone(),
+                PackageScope {
+                    dependency_aliases: [("host_probe".into(), owner.package().clone())].into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let field =
+        HostFieldRef::new(declaration.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
+    let contract = ExecutableModule {
+        identity: owner.clone(),
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: vec![TypeDeclaration {
+            declaration: declaration.clone(),
+            definition: TypeDef {
+                name: "Player".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![FieldDef {
+                    name: "hp".into(),
+                    ty: Ty::builtin(BuiltinType::I32),
+                    visibility: Visibility::Public,
+                    mutable: false,
+                    host_policy: Some(HostFieldPolicy { readable: true }),
+                }],
+                variants: vec![],
+            },
+        }],
+        host_fields: vec![field.clone()],
+    };
+    let provider = SourceFile::new_in_module(
+        "memory:///reference-host-provider.kgr",
+        HOST_PROVIDER,
+        owner,
+    )
+    .unwrap();
+    let session = SourceSession::core(None, &cancel)
+        .unwrap()
+        .with_providers(
+            SourceSnapshot::single_file(Arc::new(provider)).with_packages(packages.clone()),
+            vec![contract.clone()],
+            &cancel,
+        )
+        .unwrap();
+    let client =
+        SourceFile::new_in_module("memory:///reference-host-client.kgr", HOST_CLIENT, client)
+            .unwrap();
+    let entry = client.id();
+    let checked = session
+        .compile_snapshot(
+            SourceSnapshot::single_file(Arc::new(client)).with_packages(packages),
+            entry,
+            &cancel,
+        )
+        .unwrap();
+    let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
+    opcode_pc(&product, "middle", Opcode::LoadStaticScalar);
+    opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
+    let stores = [
+        ("store_array", Opcode::MakeArrayRef, "[player]"),
+        (
+            "store_struct",
+            Opcode::MakeStruct,
+            "Holder { value: player }",
+        ),
+    ]
+    .map(|(name, opcode, expression)| (name, opcode_pc(&product, name, opcode), expression));
+    let (engine, schema) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&contract),
+        &cancel,
+        |package| {
+            let schema = package.bind_type::<i32>(&declaration)?;
+            package.bind_field(&field, HostFieldBinding::new(|hp: &i32| Ok(*hp)))?;
+            Ok(schema)
+        },
+    )
+    .unwrap();
+    let engine = with_jit(engine).unwrap();
+    let program = engine.link(product, &cancel).unwrap();
+    let scoped = program
+        .bind_scoped::<i32, (), i32>("scoped", &schema)
+        .unwrap();
+    let escape = program
+        .bind_scoped::<i32, (), HostRoot<Player>>("escape", &schema)
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        ..Limits::default()
+    });
+
+    // Both calls to middle are internal returns into native code; only escape
+    // actually returns the scoped capability to the host boundary.
+    let mut hp = 17;
+    assert_eq!(actor.scope_host(&scoped, &mut hp, (), &cancel).unwrap(), 17);
+    assert_eq!(actor.jit_entries(), 2, "only scoped and leaf enter JIT");
+    let Err(error) = actor.scope_host(&escape, &mut hp, (), &cancel) else {
+        panic!("a scoped Host loan escaped through a native result");
+    };
+    assert_eq!(actor.jit_entries(), 4, "only escape and leaf enter JIT");
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert_eq!(
+        error.to_string(),
+        "scoped Host capability cannot be retained"
+    );
+
+    let mut next = 53;
+    assert_eq!(
+        actor.scope_host(&scoped, &mut next, (), &cancel).unwrap(),
+        53
+    );
+    assert_eq!(actor.jit_entries(), 6);
+
+    // Each probe would return a scalar if the allocation succeeded: rejecting
+    // a scoped result at the Rust boundary cannot mask a missed storage check.
+    for (name, pc, expression) in stores {
+        let store = program.bind_scoped::<i32, (), i32>(name, &schema).unwrap();
+        let before = actor.jit_entries();
+        let error = actor.scope_host(&store, &mut hp, (), &cancel).unwrap_err();
+        assert_eq!(actor.jit_entries() - before, 1, "{name}");
+        assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
+        assert_eq!(
+            error.to_string(),
+            "direct Host capabilities cannot enter ordinary script storage"
+        );
+        let location = error.location().unwrap();
+        assert_eq!(location.function().declaration.name(), Some(name));
+        assert_eq!(location.word_pc(), pc);
+        assert_eq!(
+            source_expression(
+                location.source().unwrap(),
+                "reference-host-client.kgr",
+                HOST_CLIENT,
+            ),
+            expression
+        );
+    }
+
+    // array_ref_rw_host is the unchanged managed-reference workload with an
+    // installed Host registry, not a workload that stores Host handles.
+    let product = compile(
+        "memory:///jit-ref-data.kgr",
+        &DATA.replace("__N__", &MICRO_N.to_string()),
+        &cancel,
+    );
+    opcode_pc(&product, "array_ref_rw", Opcode::ArraySetRef);
+    let program = engine.link(product, &cancel).unwrap();
+    let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.register_host::<Player, _>(&schema, 0_i32).unwrap();
+    assert_eq!(actor.call(array_ref_rw, (), &cancel).unwrap(), 8);
+    assert_eq!(actor.jit_entries(), 1, "array_ref_rw_host");
+}
+
+#[test]
+fn native_result_propagation_keeps_the_original_constructor_location() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///reference-result-origin.kgr",
+        RESULT_ORIGIN,
+        &cancel,
+    );
+    let origin_pc = opcode_pc(&product, "produce", Opcode::MakeResultErr);
+    let produce = product
+        .function(function_ref(&product, "produce"))
+        .unwrap()
+        .identity
+        .clone();
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .require_jit_entry()
+        .link(product, &cancel)
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let result = actor.run_entry(&cancel).unwrap();
+    assert_eq!(
+        actor.jit_entries(),
+        4,
+        "main, produce, branch, from_residual"
+    );
+    let failure = actor.entry_failure(&result).unwrap().expect("outer Err");
+    assert_eq!(failure.payload.scalar::<i32>(), Some(7));
+    let trace = failure.trace.expect("constructor trace");
+    let frame = trace.frames().first().expect("constructor frame");
+    assert_eq!(frame.function(), &produce);
+    assert_eq!(frame.word_pc(), origin_pc);
+    assert_eq!(
+        source_expression(
+            frame.source().unwrap(),
+            "reference-result-origin.kgr",
+            RESULT_ORIGIN
+        ),
+        "Err(7)"
+    );
+}
+
+#[test]
+fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
+    // Each iteration calls step, source, and branch; odd iterations also call from_residual.
+    const CHAIN_ENTRIES: u64 = 1 + 3 * MICRO_N + MICRO_N / 2;
+    type Case = (&'static str, i32, u64);
+    let suites: [(&str, &str, &[Case]); 3] = [
+        (
+            "memory:///jit-ref-data.kgr",
+            DATA,
+            &[
+                ("array_i32_rw", 8, 1),
+                ("array_ref_rw", 8, 1),
+                ("struct_field_flat_rw", 393, 1),
+                ("struct_field_rw", 393, 1),
+                ("enum_match", 647, 1 + MICRO_N),
+                ("option_chain", 390, CHAIN_ENTRIES),
+                ("result_chain", -513, CHAIN_ENTRIES),
+            ],
+        ),
+        (
+            "memory:///jit-ref-values.kgr",
+            VALUES,
+            &[
+                ("string_eq_same_ref", 259, 2),
+                ("string_eq_different_length", -259, 2),
+                ("string_eq_equal_length", -259, 2),
+            ],
+        ),
+        (
+            "memory:///jit-ref-control.kgr",
+            CONTROL,
+            &[("call_multi_arg_ref", 3367, 1 + MICRO_N)],
+        ),
+    ];
+    let cancel = CancellationToken::default();
+    let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
+    for (uri, source, cases) in suites {
+        let product = compile(uri, &source.replace("__N__", &MICRO_N.to_string()), &cancel);
+        let program = engine.link(product, &cancel).unwrap();
+        let mut actor = program.runtime(Limits {
+            max_heap_bytes: 32 * 1024,
+            ..Limits::default()
+        });
+        for &(name, expected, entries) in cases {
+            let function = program.bind::<(), i32>(name).unwrap();
+            let before = actor.jit_entries();
+            let result = actor
+                .call(function, (), &cancel)
+                .unwrap_or_else(|error| panic!("run {name}: {error}"));
+            assert_eq!(result, expected, "{name}");
+            assert_eq!(actor.jit_entries() - before, entries, "{name}");
+        }
+    }
+}

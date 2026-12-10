@@ -16,7 +16,7 @@ use crate::{
 
 impl Execution<'_> {
     #[inline(never)]
-    pub(super) fn dispatch_effect(
+    pub(in crate::vm) fn dispatch_effect(
         &mut self,
         frame: CallFrame,
         epoch: u64,

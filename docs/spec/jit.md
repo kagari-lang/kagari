@@ -5,15 +5,16 @@ Cranelift preparation. `Engine::link` accepts an independently verified Compact
 artifact; `--no-default-features --features jit` needs neither source analysis nor
 MIR. Use the same typed handles and actor methods as for interpretation.
 
-Supported bodies are synchronous with scalar parameters, results and local
-slots. The SDK JIT handles branches, switches, loops, scalar arithmetic,
-conversions, and direct and exact-helper script calls with scalar arguments and
-results. Native bodies do not perform managed operations or suspend. A scalar
-call can enter an interpreted body that uses managed locals, and that body can
-call back into eligible JIT code. An engine configured with `require_jit_entry`
-rejects a missing or unsupported normal artifact entry at link or update, not
-unrelated bodies. `kg run --jit` uses this engine configuration. Scalar
-Windows AOT remains a separate single-entry path. See [backend contract](codegen-backend.md).
+Supported synchronous bodies can use scalar and reference arguments, locals
+and results. JIT handles scalar operations and control flow, direct and
+exact-helper calls, string literals and comparison, arrays, aggregate and cell
+operations, and Result error origins. Unsupported operations, including Native
+calls, Host field access and suspension, stay in the interpreter. A native
+caller can enter an interpreted body, which can in turn call native code.
+`require_jit_entry` rejects a missing or unsupported normal artifact entry at
+link or update, not unrelated bodies. `kg run --jit` uses this engine
+configuration; scalar Windows AOT remains a separate single-entry path. See
+[backend contract](codegen-backend.md).
 
 ## Runtime ABI and safepoints
 
@@ -22,14 +23,20 @@ keeps explicit polls, polls on Compact back edges, and polls at return before
 publishing results. In a fused `ForLoop`, a checked step commits before the
 branch test; only a taken back edge polls. Step overflow and back-edge poll
 failure retain distinct source origins at the same logical word PC. Numeric
-traps retain the interpreter's fault kind and word PC. A native caller passes
-its call-site word PC and a native-frame snapshot of outgoing scalar arguments.
-Runtime resolves the target and checks the shared logical call windows before
-committing a child frame. Each native entry also checks the thread's remaining
-machine-stack headroom, independently of the VM stack limit. On success the
-caller banks are restored before the result is delivered; a failure retains
-the originating frame and word PC. Runtime helpers do not propagate Rust
-unwinding through generated code.
+traps retain the interpreter's fault kind and word PC. At scalar-only sites a
+native caller passes the call-site word PC and a native-stack scalar snapshot.
+For calls in bodies with reference slots or outgoing reference windows, Runtime
+stages both banks in its rooted frame storage. Runtime resolves the target and
+checks the shared logical call windows before committing a child frame. Each
+native entry also checks thread stack headroom independently of VM limits.
+
+References never travel through the scalar ABI. An internal reference return
+writes to the caller's protected slot before clearing the callee's bank. Only an
+external return applies the Host escape check. Heap operations reuse Runtime's
+existing helpers with the same roots, Host checks and fault origins; only their
+scalar inputs and outputs cross the native helper boundary. A failure retains
+the originating frame and word PC. Rust panics do not unwind through generated
+code.
 
 Scheduler slices, including synchronous callbacks invoked from a slice, always
 interpret. A synchronous callback outside a slice can enter an eligible JIT body.
@@ -43,7 +50,8 @@ update preparation APIs compile the exact candidate off the publication lock:
 compile failure or observed cancellation produces no update, and a stale update
 cannot replace the active image. Ordinary typed handles and `CallDirect` select
 the actor's current adopted publication; `CallHelper` selects from the exact
-caller lease. A certified self-tail site reuses its frame only if the resolved
+caller lease. String literal reads also use the exact executing lease. A
+certified scalar self-tail site reuses its frame only if the resolved
 call satisfies Runtime's tail-reuse rules, including exact lease and body
 identity. Otherwise it uses ordinary call admission. See
 [activation](module-activation.md#live-installations-and-call-selection) and

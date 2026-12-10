@@ -7,14 +7,15 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{
         native_call::{JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-        representation::ValueType::{Bool, F64, I32, I64, U64},
+        representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        JIT_STATUS_TAIL, JitEntryFn, JitVmCtx, PollSite, ScalarBlock, ScalarBody,
+        ABSENT_SCALAR, EffectScalars, JIT_STATUS_TAIL, JitEntryFn, JitVmCtx, PollSite, ScalarBlock,
+        ScalarBody,
         ScalarCondition::{LessI32, Truthy},
-        ScalarInstruction::{Call, Constant, Copy, Numeric, Poll, Stage},
+        ScalarInstruction::{Call, CallWithBanks, Constant, Copy, Effect, Numeric, Poll, Stage},
         ScalarOperand::{Immediate, Slot},
-        ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
+        ScalarTerminator::{Branch, ForLoop, Jump, Return, ReturnRef, Switch, Trap},
         ScalarTrap,
     },
     numeric_exec::payload::operation::{FloatOperation, FloatType, ScalarOperation},
@@ -50,6 +51,14 @@ unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _:
     JIT_STATUS_ENGINE_FAULT
 }
 
+unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize, _: *mut EffectScalars) -> i32 {
+    JIT_STATUS_ENGINE_FAULT
+}
+
+unsafe extern "C" fn unexpected_poll(_: *mut c_void, _: usize) -> i32 {
+    JIT_STATUS_ENGINE_FAULT
+}
+
 fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64, Vec<usize>) {
     let mut trace = PollTrace {
         sites: Vec::new(),
@@ -59,6 +68,7 @@ fn invoke(entry: JitEntryFn, args: &[u64], stop_at: Option<usize>) -> (i32, u64,
         ptr::from_mut(&mut trace).cast(),
         trace_poll,
         unexpected_call,
+        unexpected_effect,
     );
     let (status, out) = invoke_native(entry, args, context);
     (status, out, trace.sites)
@@ -83,8 +93,25 @@ struct CallTrace {
     reply: CallReply,
 }
 
+impl CallTrace {
+    unsafe fn respond(&mut self, pc: usize, out: *mut u64) -> i32 {
+        let status = self.polls.record(instruction(pc));
+        if status != JIT_STATUS_OK {
+            return status;
+        }
+        match self.reply {
+            CallReply::Scalar(bits) => {
+                // SAFETY: the call ABI provides a writable result word in the native frame.
+                unsafe { out.write(bits) };
+                JIT_STATUS_OK
+            }
+            CallReply::Tail => JIT_STATUS_TAIL,
+        }
+    }
+}
+
 unsafe extern "C" fn trace_call_poll(runtime: *mut c_void, site: usize) -> i32 {
-    // SAFETY: `invoke_call` lends this poll its exclusive trace state.
+    // SAFETY: each call test lends this poll its exclusive trace state.
     unsafe { &mut *runtime.cast::<CallTrace>() }
         .polls
         .record(site)
@@ -102,18 +129,8 @@ unsafe extern "C" fn trace_call(
     trace
         .calls
         .push((pc, unsafe { args.cast::<[u64; 3]>().read() }));
-    let status = trace.polls.record(instruction(pc));
-    if status != JIT_STATUS_OK {
-        return status;
-    }
-    match trace.reply {
-        CallReply::Scalar(bits) => {
-            // SAFETY: the call ABI provides a writable result word in the native frame.
-            unsafe { out.write(bits) };
-            JIT_STATUS_OK
-        }
-        CallReply::Tail => JIT_STATUS_TAIL,
-    }
+    // SAFETY: forward the writable result word supplied by the call ABI.
+    unsafe { trace.respond(pc, out) }
 }
 
 fn invoke_call(
@@ -134,8 +151,62 @@ fn invoke_call(
         ptr::from_mut(&mut trace).cast(),
         trace_call_poll,
         trace_call,
+        unexpected_effect,
     );
     (invoke_native(entry, args, context), trace)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct EffectVisit {
+    pc: usize,
+    inputs: [u32; 2],
+    output: u32,
+    values: [u64; 2],
+    result: u64,
+}
+
+struct EffectTrace {
+    visits: Vec<EffectVisit>,
+    stop_at: Option<usize>,
+    reply: u64,
+}
+
+unsafe extern "C" fn trace_effect(
+    runtime: *mut c_void,
+    pc: usize,
+    packet: *mut EffectScalars,
+) -> i32 {
+    // SAFETY: the test supplies exclusive trace state; the JIT ABI supplies
+    // an initialized, exclusive packet in the native frame.
+    let (trace, packet) = unsafe { (&mut *runtime.cast::<EffectTrace>(), &mut *packet) };
+    trace.visits.push(EffectVisit {
+        pc,
+        inputs: packet.inputs,
+        output: packet.output,
+        values: packet.values,
+        result: packet.result,
+    });
+    if trace.stop_at == Some(pc) {
+        return JIT_STATUS_CANCELLED;
+    }
+    if packet.output != ABSENT_SCALAR {
+        packet.result = trace.reply;
+    }
+    JIT_STATUS_OK
+}
+
+unsafe extern "C" fn trace_banked_call(
+    runtime: *mut c_void,
+    pc: usize,
+    args: *const u64,
+    out: *mut u64,
+) -> i32 {
+    if !args.is_null() {
+        return JIT_STATUS_ENGINE_FAULT;
+    }
+    // SAFETY: the banked call test supplies exclusive trace state; the call ABI
+    // supplies the writable result word.
+    unsafe { (&mut *runtime.cast::<CallTrace>()).respond(pc, out) }
 }
 
 fn instruction(pc: usize) -> usize {
@@ -571,6 +642,136 @@ fn compact_jit_calls_use_the_staged_window_and_publish_only_after_return_poll() 
     assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
     assert_eq!(trace.calls, [(call_pc, args)]);
     assert_eq!(trace.polls.sites, [called, returned]);
+}
+
+#[test]
+fn compact_jit_effect_packets_marshal_typed_bits_and_gate_reference_return() {
+    let mut owner = host_module();
+    let [entry] = compile(
+        &mut owner,
+        [ScalarBody {
+            slots: vec![I32, F32],
+            param_count: 2,
+            outgoing_scalars: 0,
+            blocks: vec![ScalarBlock {
+                instructions: vec![
+                    Effect {
+                        pc: 10,
+                        inputs: [Some(0), Some(1)],
+                        output: Some(1),
+                    },
+                    Effect {
+                        pc: 20,
+                        inputs: [None, Some(1)],
+                        output: None,
+                    },
+                ],
+                terminator: ReturnRef { pc: 30 },
+            }],
+        }],
+    );
+    let args = [(-17i64) as u64, u64::from((-1.5f32).to_bits())];
+    let result = u64::from((-0.0f32).to_bits());
+    let expected = [
+        EffectVisit {
+            pc: 10,
+            inputs: [0, 1],
+            output: 1,
+            values: args,
+            result: 0,
+        },
+        EffectVisit {
+            pc: 20,
+            inputs: [ABSENT_SCALAR, 1],
+            output: ABSENT_SCALAR,
+            values: [0, result],
+            result: 0,
+        },
+        EffectVisit {
+            pc: 30,
+            inputs: [ABSENT_SCALAR; 2],
+            output: ABSENT_SCALAR,
+            values: [0; 2],
+            result: 0,
+        },
+    ];
+    let run = |stop_at| {
+        let mut trace = EffectTrace {
+            visits: Vec::new(),
+            stop_at,
+            reply: result,
+        };
+        let context = JitVmCtx::new(
+            ptr::from_mut(&mut trace).cast(),
+            unexpected_poll,
+            unexpected_call,
+            trace_effect,
+        );
+        (invoke_native(entry, &args, context), trace.visits)
+    };
+    let (outcome, visits) = run(None);
+    assert_eq!(outcome, (JIT_STATUS_OK, UNWRITTEN));
+    assert_eq!(visits, expected);
+
+    let (outcome, visits) = run(Some(10));
+    assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!(visits, expected[..1]);
+
+    let (outcome, visits) = run(Some(30));
+    assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!(visits, expected);
+}
+
+#[test]
+fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
+    let mut owner = host_module();
+    let [entry] = compile(
+        &mut owner,
+        [ScalarBody {
+            slots: vec![F64],
+            param_count: 0,
+            outgoing_scalars: 0,
+            blocks: vec![ScalarBlock {
+                instructions: vec![CallWithBanks {
+                    pc: 12,
+                    scalar_result: Some(0),
+                }],
+                terminator: Return {
+                    pc: 15,
+                    value: Some(0),
+                },
+            }],
+        }],
+    );
+    let run = |reply| {
+        let mut trace = CallTrace {
+            polls: PollTrace {
+                sites: Vec::new(),
+                stop_at: None,
+            },
+            calls: Vec::new(),
+            reply,
+        };
+        let context = JitVmCtx::new(
+            ptr::from_mut(&mut trace).cast(),
+            trace_call_poll,
+            trace_banked_call,
+            unexpected_effect,
+        );
+        (invoke_native(entry, &[], context), trace.polls.sites)
+    };
+    let result = (-0.0f64).to_bits();
+    assert_eq!(
+        run(CallReply::Scalar(result)),
+        (
+            (JIT_STATUS_OK, result),
+            vec![instruction(12), instruction(15)]
+        )
+    );
+    assert_eq!(
+        run(CallReply::Tail),
+        ((JIT_STATUS_TAIL, UNWRITTEN), vec![instruction(12)])
+    );
 }
 
 #[test]

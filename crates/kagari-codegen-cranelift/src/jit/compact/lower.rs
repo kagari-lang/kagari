@@ -1,8 +1,9 @@
 //! Lower verified Compact scalar control flow to the host JIT entry ABI.
 mod call;
+mod effect;
 mod numeric;
 
-use self::call::CallLowering;
+use self::{call::CallLowering, effect::EffectLowering};
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
@@ -74,6 +75,7 @@ pub(super) fn define(
         poll,
         poll_sig,
         calls,
+        effects: None,
         out,
         error,
     };
@@ -92,11 +94,10 @@ pub(super) fn define(
         .and_then(|code| code.buffer.frame_layout())
         .ok_or_else(|| internal_error("compiled Compact JIT frame layout unavailable"))?;
     // Cranelift 0.137's SP-to-FP offset includes spills, callee-save storage,
-    // explicit stack slots (including the scalar call area), and the outgoing
-    // ABI argument area. With no machine tail calls or stack arguments, 128
-    // more bytes cover x86-64/Arm64 linkage, incoming Win64
-    // home space, alignment, and inline probe reach. Runtime budgets the Rust
-    // helper's own frame(s) separately.
+    // explicit stack slots, and the outgoing ABI argument area. With no machine
+    // tail calls or stack arguments, 128 more bytes cover x86-64/Arm64 linkage,
+    // incoming Win64 home space, alignment, and inline probe reach. Runtime
+    // budgets the Rust helper's own frame(s) separately.
     const ABI_OVERHEAD: usize = 128;
     let stack_bytes = layout.frame_to_fp_offset as usize + ABI_OVERHEAD;
     Ok((id, stack_bytes))
@@ -112,6 +113,7 @@ struct BodyLowering<'a> {
     poll: ir::Value,
     poll_sig: ir::SigRef,
     calls: CallLowering,
+    effects: Option<EffectLowering>,
     out: ir::Value,
     error: ir::Block,
 }
@@ -212,6 +214,10 @@ impl BodyLowering<'_> {
                 result,
                 self_tail,
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
+            ScalarInstruction::CallWithBanks { pc, scalar_result } => {
+                self.call_with_banks(pc, scalar_result)?;
+            }
+            ScalarInstruction::Effect { pc, inputs, output } => self.effect(pc, inputs, output)?,
         }
         Ok(())
     }
@@ -251,6 +257,11 @@ impl BodyLowering<'_> {
                 self.for_loop(pc, index, limit, step, back, exit)?;
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
+            ScalarTerminator::ReturnRef { pc } => {
+                // Runtime polls and records the terminal PC while the result stays rooted.
+                self.effect(pc, [None; 2], None)?;
+                self.return_ok();
+            }
             ScalarTerminator::Trap { pc } => {
                 let status = self.trap_status(ScalarTrap::Trap, pc)?;
                 self.builder.ins().jump(self.error, &[status.into()]);
@@ -393,12 +404,31 @@ impl BodyLowering<'_> {
                 .ins()
                 .store(MemFlagsData::trusted(), bits, self.out, 0);
         }
+        self.return_ok();
+        Ok(())
+    }
+
+    fn return_ok(&mut self) {
         let ok = self
             .builder
             .ins()
             .iconst(types::I32, i64::from(JIT_STATUS_OK));
         self.builder.ins().return_(&[ok]);
-        Ok(())
+    }
+
+    fn load_scalar_result(
+        &mut self,
+        dst: u32,
+        stack: ir::StackSlot,
+        offset: i32,
+    ) -> Result<(), BackendCompileError> {
+        let (ty, _) = self.slot(dst)?;
+        let bits = self
+            .builder
+            .ins()
+            .stack_load(self.pointer, types::I64, stack, offset);
+        let value = self.unpack_scalar(ty, bits)?;
+        self.write(dst, ty, value)
     }
 
     fn block(&self, index: usize) -> Result<ir::Block, BackendCompileError> {

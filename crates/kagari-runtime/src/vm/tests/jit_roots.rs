@@ -1,0 +1,215 @@
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    native::jit::project,
+    program::{CompactProgram, ConstantOperand, SlotType, TypedConstant},
+    word::{Opcode, Operands, ResultSlot},
+};
+use kagari_exec::{
+    abi::native_call::JIT_STATUS_OK,
+    ids::FunctionRef,
+    jit::{ABSENT_SCALAR, EffectScalars},
+};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::{
+    code::{
+        StagedProgram,
+        tests::{add_body, emit, empty_product, verify},
+    },
+    heap::{GcHeap, GcSlot},
+    vm::{
+        Argument, FaultOrigin, Limits, Returned, RunOutcome, Vm,
+        dispatch::ReturnBoundary,
+        jit::invoke_effect_for_test,
+        tests::{assert_idle, interpolation::root_string, parameter},
+    },
+};
+
+const CALLER: usize = 0;
+const REPEAT: usize = 1;
+const COUNT: u64 = 3;
+
+fn fixture() -> CompactProgram {
+    let mut program = empty_product("jit-root-window");
+    program.modules[0].constants.push(TypedConstant {
+        ty: BuiltinType::String,
+        value: ConstantOperand::Str("overwritten".into()),
+    });
+    let string = Ty::builtin(BuiltinType::String);
+    let array = Ty::array(Box::new(string.clone()));
+    let count_ty = Ty::builtin(BuiltinType::U64);
+    let caller = add_body(&mut program, "caller", array.clone());
+    let repeat = add_body(&mut program, "repeat", array.clone());
+    for body in [caller, repeat] {
+        parameter(&mut program, body, "value", &string);
+        parameter(&mut program, body, "count", &count_ty);
+        program.functions[body]
+            .refs
+            .push(SlotType::Value(array.clone()));
+    }
+    let caller = &mut program.functions[caller];
+    caller.max_out_refs = 2;
+    caller.max_out_scalars = 2;
+    emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 0 });
+    emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    // Leave the dynamic string rooted only in the nonfirst outgoing slot.
+    emit(
+        caller,
+        Opcode::LoadString,
+        Operands::Index { reg: 0, index: 0 },
+    );
+    emit(
+        caller,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 3,
+            scalar_base: 2,
+            result: ResultSlot::Ref(1),
+            target: REPEAT as u32,
+        },
+    );
+    emit(caller, Opcode::ReturnRef, Operands::A { a: 1 });
+
+    let repeat = &mut program.functions[repeat];
+    repeat.scalars.push(SlotType::Value(count_ty));
+    emit(
+        repeat,
+        Opcode::ArrayRepeatRef,
+        Operands::Abc { a: 1, b: 0, c: 0 },
+    );
+    emit(repeat, Opcode::ReturnRef, Operands::A { a: 1 });
+    program
+}
+
+fn make_collection_due(heap: &mut GcHeap) {
+    heap.collect_after_next_allocation();
+    // Larger than the small repeat result, so reclamation is visible even
+    // when the helper also allocates in the same step.
+    heap.alloc_leaf(0, &[0; 1024]).unwrap();
+    assert!(heap.collection_due());
+}
+
+#[test]
+fn jit_root_windows_survive_effect_and_internal_reference_return() {
+    let cancel = CancellationToken::default();
+    let verified = verify(fixture());
+    let [caller_ref, repeat_ref] = [CALLER, REPEAT].map(FunctionRef::new);
+    for body in [caller_ref, repeat_ref] {
+        assert!(project(&verified, body, &cancel).unwrap().is_some());
+    }
+    let staged = StagedProgram::link(verified, &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    let baseline = vm.heap.live_bytes();
+    let input = root_string(&mut vm, "dynamic 🦀");
+    let input_slot = vm.heap.root_slot(&input.root).unwrap();
+    vm.with_execution([4, 3], &cancel, |execution| {
+        let mut origin = FaultOrigin::Instruction;
+        let null = GcSlot::NULL;
+        execution
+            .enter(
+                caller_ref,
+                &[Argument::Ref(&input), Argument::Scalar(COUNT)],
+            )
+            .unwrap();
+        drop(input);
+
+        // Stop at the real call transfer with both staged arguments admitted.
+        // No attempt is made to enter machine code or bypass its stack guard.
+        assert!(matches!(
+            execution
+                .drive_until_boundary(0, ReturnBoundary::Internal, &mut origin, &mut Some(1), None)
+                .unwrap(),
+            RunOutcome::Yielded
+        ));
+        let [caller, callee] = execution.scratch.frames.as_slice() else {
+            panic!("expected the suspended caller and admitted callee");
+        };
+        let (caller, callee) = (*caller, *callee);
+        let callee_return = execution
+            .body(callee)
+            .instruction(callee.word_pc())
+            .next_pc(callee.word_pc());
+        let caller_body = execution.body(caller);
+        let return_pc = caller_body
+            .instruction(caller.word_pc())
+            .next_pc(caller.word_pc());
+        let replacement = caller_body.literal_slot(0);
+        assert_eq!((callee.ref_base, callee.scalar_base), (3, 2));
+        assert_eq!(
+            execution.scratch.refs,
+            [replacement, null, null, input_slot, null]
+        );
+        assert_eq!(execution.scratch.scalars.len(), 4);
+        assert_eq!(execution.scratch.scalars[2], COUNT);
+
+        // Model the scalar local residing in CLIF, not in Scratch. The input
+        // String has no external root and lives in the extended callee window.
+        execution.scratch.scalars[2] = 0;
+        let mut packet = EffectScalars {
+            inputs: [0, ABSENT_SCALAR],
+            output: ABSENT_SCALAR,
+            values: [COUNT, 0],
+            result: 0,
+        };
+        make_collection_due(execution.heap);
+        let before_effect = execution.heap.live_bytes();
+        // SAFETY: the admitted RepeatRef site reads the protected value and
+        // the packet supplies its canonical u64 count in scalar local zero.
+        let status = unsafe { invoke_effect_for_test(execution, callee.word_pc(), &mut packet) };
+        assert_eq!(status, JIT_STATUS_OK);
+        let retained_bytes = execution.heap.live_bytes();
+        assert!(
+            retained_bytes < before_effect,
+            "effect did not reclaim garbage"
+        );
+        let array = execution.scratch.refs[4];
+        assert!(!array.is_null());
+
+        packet.inputs = [ABSENT_SCALAR; 2];
+        make_collection_due(execution.heap);
+        // SAFETY: the verified ReturnRef needs no scalar input; the live frame
+        // owns the result in its ref bank through the collection.
+        let status = unsafe { invoke_effect_for_test(execution, callee_return, &mut packet) };
+        assert_eq!(status, JIT_STATUS_OK);
+        assert_eq!(execution.scratch.refs[4], array);
+        assert_eq!(
+            execution.heap.live_bytes(),
+            retained_bytes,
+            "return poll did not reclaim garbage"
+        );
+        let completed = *execution.scratch.frames.last().unwrap();
+        assert_eq!(completed.word_pc(), callee_return);
+        let resumed = execution
+            .return_to_caller(completed, Returned::Ref(array))
+            .unwrap();
+        assert_eq!(resumed.word_pc(), return_pc);
+        assert_eq!(execution.scratch.frames.as_slice(), [resumed]);
+        assert_eq!(execution.scratch.refs, [replacement, array, null, null]);
+        assert_eq!(execution.scratch.scalars.len(), 3);
+        assert_eq!(execution.scratch.scalars[0], COUNT);
+
+        make_collection_due(execution.heap);
+        execution.poll().unwrap();
+        assert_eq!(
+            execution.heap.live_bytes(),
+            retained_bytes,
+            "caller poll lost the return or retained garbage"
+        );
+        // SAFETY: the restored caller roots the array, whose elements trace
+        // the original same-heap string; neither borrow crosses a safepoint.
+        let elements = unsafe { execution.heap.refs(array) }.unwrap();
+        assert_eq!(elements, [input_slot; COUNT as usize]);
+        assert_eq!(
+            unsafe { execution.heap.string(elements[0]) }.unwrap(),
+            "dynamic 🦀"
+        );
+    });
+    let scratch = vm.dedicated.as_deref().unwrap();
+    assert_idle(scratch);
+    assert_eq!(scratch.reentry_depth, 0);
+    assert_eq!(vm.heap.scoped_base(), scoped_base);
+    // SAFETY: there are no active frames or unregistered live roots.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert_eq!(vm.heap.live_bytes(), baseline);
+}

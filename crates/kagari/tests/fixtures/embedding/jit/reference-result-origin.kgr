@@ -1,0 +1,9 @@
+use core::result::{Result, Ok, Err};
+
+fn produce() -> Result<i32, i32> {
+    Err(7)
+}
+
+fn main() -> Result<i32, i32> {
+    Ok(produce()?)
+}

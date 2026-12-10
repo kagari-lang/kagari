@@ -3,7 +3,7 @@
 **Status:** architecture rebased onto the Compact split-bank runtime on
 2026-12-10 and reconciled against crate dependency gates, outer execution
 eligibility, shared Runtime admission, successor preparation, panic/unwind
-containment, and AOT mount protocol requirements. `J01`–`J03` are implemented
+containment, and AOT mount protocol requirements. `J01`–`J04` are implemented
 and accepted locally on Windows x86_64; see the progress ledger for CI limits.
 This plan replaces the retired Oct 2026 `MIR + Value` draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
 owns queue placement and is synchronized with this scope; this document owns
@@ -309,8 +309,7 @@ or scalar layout model is needed.
 ### J04 — Internal Reference Return, Rooted Ref Windows, Literals, `Result` Origins & Heap Helpers
 
 - Add an explicit **internal return boundary** in the interpreter
-  ([dispatch.rs:445-449](../crates/kagari-runtime/src/vm/dispatch.rs#L445-L449)
-  currently runs `check_parkable` at `floor + 1`!): skip host-exit
+  ([dispatch.rs](../crates/kagari-runtime/src/vm/dispatch.rs)): skip host-exit
   `check_parkable` when returning from `Interp → JIT` while keeping the
   returned `GcSlot` continuously rooted in a protected slot (never passing
   references in `(status, i64)`).
@@ -329,12 +328,14 @@ or scalar layout model is needed.
   the need).
 - Validate forced GC at every helper safepoint, alias mutation, Host-storage
   rejection, and strict-provenance Miri on runtime root/helper boundaries.
-- **Exit:** `byte_state`, `struct_field_*`, `array_i32_rw`, `array_ref_rw`,
+- **Exit:** `struct_field_*`, `array_i32_rw`, `array_ref_rw`,
   `array_ref_rw_host`, `enum_match`, `string_eq_same_ref`,
   `string_eq_different_length`, `string_eq_equal_length`, `option_chain`,
   `result_chain` (verifying original `Err` `Location` preservation, not just
   checksum!), `call_multi_arg_ref`, and **scoped Host reference return across
-  `JIT → Interp → JIT`** pass with asserted JIT execution.
+  `JIT → Interp → JIT`** pass with asserted JIT execution. The unchanged
+  `byte_state` benchmark emits two `CallNative` array reads in its hot loop;
+  move its native execution gate to `J05` rather than special-case those imports.
 
 ### J05 — Closures, Interfaces, Native Marshaling, Statics, Panic & Host Reentry
 
@@ -352,7 +353,7 @@ or scalar layout model is needed.
 - Expose per-actor, per-exact-body `(lease_id, body_index)` native eligibility
   hooks (without mutating shared images and without making `J05` depend on the
   full interactive debugger `D04` or mid-frame JIT inspection).
-- **Exit:** `string_constants`, `string_calls`, `string_concat`,
+- **Exit:** `byte_state`, `string_constants`, `string_calls`, `string_concat`,
   `string_eq_equal_distinct`, `closure_*`, `capture_cell`, `interface`,
   `interface_poly`, `native`, `host_callback` pass with asserted JIT execution;
   **retained `v1` closure reads `v1` literal + calls `v1` `CallHelper` + calls
@@ -488,6 +489,36 @@ git diff --check
 - [ ] `J03` macOS ARM64 native smoke and full CI matrices remain unrun locally.
       The pre-existing Windows SDK AOT unit-target issue noted under `J01` was
       not addressed; the independent `check_aot.py` deployment passed.
-- [ ] `J04`: Internal `Interp → JIT` ref return boundary (skipping host-exit `check_parkable`), exact `callee_ref_base + ref_frame_slots` windows, real `Scratch.refs.len()` sync, provenance-safe `LoadString`/`LoadStringWide` from exact `CodeLease` literal table, `ArrayRepeat`/helper scalar marshaling, runtime helper reads and Result origin preservation, `byte_state`.
+- [x] `J04` Windows x86_64 local acceptance. Reference-bearing bodies keep
+      both outgoing banks in Runtime; heap effects use exact word PCs and a
+      native-stack packet of up to two scalar inputs and one scalar output.
+      No heap pointer or borrowed bank crosses the ABI. The shared call
+      handoff restores overlapping windows and copies a reference into the
+      caller's live destination before dropping the callee bank. The escape
+      check is applied to external returns from either backend, not internal
+      calls. Literals resolve against the executing lease. Tests verify forced
+      GC with a nonfirst ref argument, scalar repeat count marshaling, alias
+      mutation, leaf trap PCs and reuse, scoped Host returns and storage
+      rejection, and original `Err` constructor location. The Win64 Miri
+      witness invokes the real Rust helper thunk, not machine code. All
+      in-scope micro workloads assert exact results and JIT entries; an
+      independent source-free consumer observes a native array-returning call.
+      Projection, backend, Runtime and SDK JIT tests, sampled Host/Result,
+      scheduler and CLI regressions, dependency boundaries, compiler-free
+      Windows AOT deployment, and local quality gates passed. `byte_state`
+      remains a `J05` gate.
+- [x] `J04` scalar guard versus `1485130e1`. Release (workspace defaults),
+      Rust 1.100.0/MSVC, i9-12900K, Windows 11; reused build cache, default Cargo
+      parallelism. Run the original runner directly with JIT enabled on each
+      retained executable in seven alternating process pairs, reversing route
+      order on odd pairs. Each route has three warmups and 11 samples; compute
+      ratios from paired process medians, excluding preparation. Candidate /
+      baseline medians [min, max]: `entry` 1.018 [0.998, 1.073], `arithmetic`
+      0.997 [0.980, 1.004], `branches` 0.989 [0.977, 1.001], `calls` 1.002
+      [0.953, 1.023], `fibonacci` 0.988 [0.960, 1.024]. All checksums passed.
+      The existing short-call deficit is not addressed here. Preparation is
+      noisy and separate; no speedup claim for the scalar guard or managed
+      code. Source-free Windows validated locally; macOS ARM64 and the full
+      platform/feature matrix remain CI.
 - [ ] `J05`: JIT-to-Native staging, helper-owned `LoadStatic`/`StoreStatic`, closures/interfaces/Host fields, `v1` closure (`v1` literal + `v1` helper + `v2` trap) witness, reentry terminal-fault override, `catch_unwind` Host panic containment, per-actor/per-exact-body debugger eligibility.
 - [ ] `J06`: Multi-body Windows x86_64 AOT mount protocol (`/NOENTRY`/`/NODEFAULTLIB` probe + libcalls, valid-digest corrupted-callee negative test, observed dual-frame DLL execution), 47-workload 3-way benchmark runner, and macOS ARM64 + Windows x86_64 CI ABI acceptance.

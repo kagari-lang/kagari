@@ -1,10 +1,12 @@
+static var INDEX_BIAS: u64 = 0;
+
 fn leaf(dividend: i64, divisor: i64) -> i64 {
     dividend / divisor
 }
 
 pub fn middle(first: i64, second: i64, index: u64, divisor: i64) -> i64 {
     val values = [first, second];
-    leaf(values[index], divisor) + first
+    leaf(values[index + INDEX_BIAS], divisor) + first
 }
 
 pub fn caller(first: i64, second: i64, divisor: i64, through_middle: bool) -> i64 {

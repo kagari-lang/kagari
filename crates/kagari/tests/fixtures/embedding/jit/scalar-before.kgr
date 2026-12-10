@@ -18,15 +18,17 @@ pub fn unit_identity(unit: ()) ->() {
     unit
 }
 
+static var INDEX_BIAS: u64 = 0;
+
 pub fn interpreted_only(first: i32, second: i32, index: u64) -> i32 {
     val values = [first, second];
-    values[index]
+    values[index + INDEX_BIAS]
 }
 
-fn answer(value: i32) -> i32 {
-    value + 2
+fn answer(value: i32) -> [i32] {
+    [value + 2]
 }
 
 fn main() -> i32 {
-    answer(40)
+    answer(40)[0i32]
 }

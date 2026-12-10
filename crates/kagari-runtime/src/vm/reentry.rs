@@ -18,6 +18,7 @@ use super::{
     Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Returned, RunOutcome,
     Value,
     closures::resolve_closure,
+    dispatch::ReturnBoundary,
     statics::{abandoned_initializer, initializer_failure},
 };
 
@@ -146,7 +147,7 @@ impl Execution<'_> {
         result_slot: Option<usize>,
     ) -> Result<ScopedReturn, Fault> {
         debug_assert!(result_slot.is_none_or(|dst| dst < self.heap.scoped_base()));
-        match self.drive_until_boundary(floor, origin, &mut None, None)? {
+        match self.drive_until_boundary(floor, ReturnBoundary::External, origin, &mut None, None)? {
             RunOutcome::Complete(Returned::Ref(slot)) => {
                 let dst = result_slot.ok_or(Fault::InvalidCallable)?;
                 if slot.is_null() {

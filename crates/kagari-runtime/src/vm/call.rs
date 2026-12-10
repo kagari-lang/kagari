@@ -169,16 +169,19 @@ impl Execution<'_> {
         if let ReturnTo::Static(slot) = destination {
             self.finish_static(slot, returned)?;
         }
+        let caller = self.scratch.frames[self.scratch.frames.len() - 2];
+        if let (ReturnTo::Caller(ResultSlot::Ref(slot)), Returned::Ref(value)) =
+            (destination, returned)
+        {
+            // Caller locals precede the overlapping argument window. Publish
+            // the reference before retiring the callee's root bank or lease.
+            self.scratch.refs[caller.ref_base as usize + slot as usize] = value;
+        }
         self.scratch.frames.pop();
         if frame.image != 0 {
             debug_assert_eq!(frame.image as usize, self.scratch.images.len());
             self.scratch.images.pop();
         }
-        let caller = *self
-            .scratch
-            .frames
-            .last()
-            .expect("surviving compact caller");
         self.call_handoff(caller, [0, 0]).restore(self.scratch);
         let ReturnTo::Caller(result) = destination else {
             // Retry only the static instruction, with caller locals intact.
@@ -189,9 +192,7 @@ impl Execution<'_> {
             (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
                 self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits
             }
-            (Returned::Ref(value), ResultSlot::Ref(slot)) => {
-                self.scratch.refs[caller.ref_base as usize + slot as usize] = value
-            }
+            (Returned::Ref(_), ResultSlot::Ref(_)) => {}
             _ => unreachable!("verified return bank"),
         }
         let pc = caller.word_pc();

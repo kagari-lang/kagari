@@ -1,4 +1,4 @@
-//! Synchronous scalar handoff from a suspended native caller.
+//! Synchronous handoff from a suspended native caller.
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::word::{Opcode, ResultSlot};
@@ -9,6 +9,7 @@ use crate::{
     vm::{
         Execution, Fault, FaultOrigin, Returned, RunOutcome,
         call::{CallHandoff, CallPrefix, ScriptCall},
+        dispatch::ReturnBoundary,
     },
 };
 
@@ -19,7 +20,8 @@ impl Execution<'_> {
     ///
     /// # Safety
     /// The top frame is an entered native caller, `pc` its projected call site,
-    /// and `args` points to its readable, canonical outgoing scalar snapshot.
+    /// and `args` is null for outgoing banks already staged in Scratch, or
+    /// points to a readable canonical snapshot for a scalar-only call.
     pub(super) unsafe fn call_from_jit(
         &mut self,
         pc: usize,
@@ -35,9 +37,7 @@ impl Execution<'_> {
             .expect("admitted native caller body");
         let instruction = caller_body.instruction(pc);
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
-        if matches!(result, ResultSlot::Ref(_)) {
-            return Err(Fault::InvalidEntry);
-        }
+
         let target = instruction.extension().function_target();
         let (index, lease, retained) = match instruction.opcode {
             Opcode::CallDirect => {
@@ -53,12 +53,13 @@ impl Execution<'_> {
             _ => return Err(Fault::InvalidEntry),
         };
         let callee = lease.body(index).ok_or(Fault::InvalidEntry)?;
-        if callee.ref_param_count != 0 {
+        if !args.is_null() && (callee.ref_param_count != 0 || matches!(result, ResultSlot::Ref(_)))
+        {
             return Err(Fault::InvalidEntry);
         }
         let bases = [instruction.a(), instruction.b()];
         let handoff = CallHandoff::new(caller_body, caller, bases);
-        if callee.scalar_param_count != 0 {
+        if !args.is_null() && callee.scalar_param_count != 0 {
             let start = handoff.argument_bases()[1];
             let dest = self
                 .scratch
@@ -70,7 +71,8 @@ impl Execution<'_> {
             // disjoint from Scratch, and only read during this copy.
             dest.copy_from_slice(unsafe { slice::from_raw_parts(args, dest.len()) });
         }
-        if instruction.opcode == Opcode::CallDirect
+        if !args.is_null()
+            && instruction.opcode == Opcode::CallDirect
             && instruction.is_self_tail()
             && self
                 .restart_self_tail(
@@ -95,9 +97,14 @@ impl Execution<'_> {
             result,
             true,
         )?;
-        let returned = match self.drive_until_boundary(floor, origin, &mut None, None)? {
-            RunOutcome::Complete(returned @ (Returned::Unit | Returned::Scalar(_))) => returned,
-            RunOutcome::Complete(Returned::Ref(_)) => return Err(Fault::InvalidEntry),
+        let returned = match self.drive_until_boundary(
+            floor,
+            ReturnBoundary::Internal,
+            origin,
+            &mut None,
+            None,
+        )? {
+            RunOutcome::Complete(returned) => returned,
             RunOutcome::Waiting(_) | RunOutcome::Yielded => {
                 return Err(Fault::SuspensionUnavailable);
             }

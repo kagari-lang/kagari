@@ -5,7 +5,7 @@ use kagari_bytecode::artifact::CompactArtifact;
 use std::{env, fs};
 
 #[test]
-fn required_entry_runs_without_source_or_global_jit_coverage() {
+fn required_entry_returns_a_managed_array_internally_without_source() {
     let cancel = CancellationToken::default();
     let path = env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
     let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
@@ -26,7 +26,7 @@ fn required_entry_runs_without_source_or_global_jit_coverage() {
     assert_eq!(
         actor.jit_entries(),
         entries + 2,
-        "main and answer must both be native"
+        "main and its array-returning callee must both be native"
     );
     assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
     assert_eq!(actor.jit_entries(), entries + 2);

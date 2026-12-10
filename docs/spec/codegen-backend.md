@@ -11,8 +11,9 @@ Runtime owns live admission, bindings and execution.
 
 ## Verified handoff
 
-The SDK `jit` feature projects reachable scalar blocks with typed operations
-and branch destinations from verified bodies in function index order.
+The SDK `jit` feature projects reachable blocks with typed scalar operations,
+branch destinations and Runtime helper sites from verified bodies in function
+index order.
 `CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
 unsupported indices empty. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
@@ -40,11 +41,12 @@ manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 
 ## Current Cranelift subset
 
-The SDK JIT handles eligible synchronous scalar bodies with Compact control
-flow, including multiple returns, back edges and switch tables. It preserves
+The SDK JIT handles eligible synchronous bodies with Compact control flow,
+including multiple returns, back edges and switch tables. It preserves
 width-exact checked arithmetic, shifts and conversions. Floating remainder uses
-an ABI leaf helper. Scalar direct and exact-helper calls re-enter Runtime for
-callee selection and admission; certified self-tail calls may reuse their
-frame. Generated bodies do not perform reference operations or suspend. The
-separate single-entry AOT path still requires zero arguments. The interpreter
-remains the semantic reference for all verified programs.
+an ABI leaf helper. Direct and exact-helper calls re-enter Runtime for target
+selection and admission; certified scalar self-tail calls may reuse their frame.
+Generated code delegates heap operations to Runtime by verified word PC; it
+neither embeds GC pointers nor reads heap layouts. The interpreter remains the
+semantic reference. The separate single-entry AOT path still requires zero
+arguments.

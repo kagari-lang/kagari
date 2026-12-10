@@ -1,5 +1,7 @@
 #![cfg(all(feature = "source", feature = "jit", not(target_family = "wasm")))]
 
+#[path = "compact_jit/reference_calls.rs"]
+mod reference_calls;
 #[path = "compact_jit/scalar_calls.rs"]
 mod scalar_calls;
 #[path = "compact_jit/scalar_cfg.rs"]

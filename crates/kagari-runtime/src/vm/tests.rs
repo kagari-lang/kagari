@@ -9,6 +9,7 @@ mod interfaces;
 mod interpolation;
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 mod jit;
+mod jit_roots;
 mod mutations;
 mod native;
 mod never;

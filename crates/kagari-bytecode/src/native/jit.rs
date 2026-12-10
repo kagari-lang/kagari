@@ -1,8 +1,8 @@
-//! Project sealed Compact bodies into the synchronous scalar JIT contract.
+//! Project sealed Compact bodies into the synchronous JIT contract.
 
 use super::scalar::ProjectionError;
 use crate::{
-    program::{ConstantOperand, SlotType, SwitchTable, TypedConstant},
+    program::{ConstantOperand, SlotBank, SlotType, SwitchTable, TypedConstant},
     verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
@@ -25,15 +25,15 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-/// Project a synchronous function with scalar locals and outgoing slots, and no
-/// references or captures. Locals keep Compact bank order, with parameters first
-/// and in signature order. A `Never` result has no return in the verified body.
+/// Project a synchronous function with no closure captures. The scalar bank
+/// keeps Compact order, with scalar parameters first in signature order.
+/// References stay in Runtime, which also owns outgoing staging for bodies
+/// with reference locals or an outgoing reference window.
 ///
-/// Only blocks reachable from entry are lowered. Unsupported instructions in
-/// dead code do not disqualify a body, but the ABI restrictions still apply to
-/// the whole function. Reachable unsupported instructions yield `Ok(None)`.
-/// Direct and helper calls only require a scalar boundary, not a projectable
-/// callee. Runtime resolves the call at its original PC from the caller's lease.
+/// Only blocks reachable from entry are lowered. Reachable unsupported
+/// instructions yield `Ok(None)`; dead code does not disqualify a body.
+/// Direct and exact helper calls do not require a projectable callee. Runtime
+/// resolves the call at its original PC from the caller's lease.
 ///
 /// Fault and poll PCs are Compact word starts. The consumer polls on return
 /// before reading the result. For `ForLoop`, it commits the checked step before
@@ -49,21 +49,15 @@ pub fn project(
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
     let closure = program.closure_entry(id);
-    if function.is_async
-        || !function.refs.is_empty()
-        || function.max_out_refs != 0
-        || closure.is_some_and(|entry| !entry.captures().is_empty())
-        || (!function.signature.result.is_never()
-            && scalar_type(&function.signature.result).is_none())
-    {
+    if function.is_async || closure.is_some_and(|entry| !entry.captures().is_empty()) {
         return Ok(None);
     }
-    // The seal proves the exact parameter prefix in each bank. Restricting every
-    // parameter to a materialized scalar makes that prefix the entire input ABI.
+    // The seal proves each bank's prefix and allocates no slot for Never.
+    let mut param_count = 0;
     for ty in &function.signature.params {
         check(cancel)?;
-        if scalar_type(ty).is_none() {
-            return Ok(None);
+        if !ty.is_never() && SlotBank::for_value(ty) == SlotBank::Scalar {
+            param_count += 1;
         }
     }
     let mut slots = Vec::with_capacity(function.scalars.len());
@@ -93,6 +87,7 @@ pub fn project(
         switches: &function.switches,
         self_tail_calls: program.self_tail_calls(id).ok_or_else(invalid)?,
         scalar_locals: function.scalars.len() as u32,
+        managed_staging: !function.refs.is_empty() || function.max_out_refs != 0,
         id,
         cancel,
     };
@@ -102,7 +97,7 @@ pub fn project(
     check(cancel)?;
     Ok(Some(ScalarBody {
         slots,
-        param_count: function.signature.params.len(),
+        param_count,
         outgoing_scalars: usize::from(function.max_out_scalars),
         blocks,
     }))
@@ -143,6 +138,7 @@ struct Projection<'a> {
     switches: &'a [SwitchTable],
     self_tail_calls: &'a [SelfTailCall],
     scalar_locals: u32,
+    managed_staging: bool,
     id: FunctionRef,
     cancel: &'a CancellationToken,
 }
@@ -344,6 +340,7 @@ impl Projection<'_> {
             (Opcode::ReturnScalar, Operands::A { a }) => {
                 ScalarTerminator::Return { pc, value: Some(a) }
             }
+            (Opcode::ReturnRef, Operands::A { .. }) => ScalarTerminator::ReturnRef { pc },
             (Opcode::ReturnUnit, Operands::None) => ScalarTerminator::Return { pc, value: None },
             (Opcode::Trap, Operands::None) => ScalarTerminator::Trap { pc },
             _ => return Ok(None),
@@ -372,10 +369,12 @@ impl Projection<'_> {
             (Opcode::MoveScalar, Operands::Ab { a, b }) => {
                 ScalarInstruction::Copy { dst: a, src: b }
             }
-            (Opcode::MoveToOutScalar, Operands::Ab { a, b }) => ScalarInstruction::Stage {
-                outgoing: a - self.scalar_locals,
-                src: b,
-            },
+            (Opcode::MoveToOutScalar, Operands::Ab { a, b }) if !self.managed_staging => {
+                ScalarInstruction::Stage {
+                    outgoing: a - self.scalar_locals,
+                    src: b,
+                }
+            }
             (
                 Opcode::CallDirect | Opcode::CallHelper,
                 Operands::CallDirect {
@@ -385,7 +384,13 @@ impl Projection<'_> {
                     ..
                 },
             ) => return self.call(instruction, scalar_base, result, target),
-            _ => return project_numeric(instruction, self.id),
+            _ => {
+                if let Some(effect) = project_effect(instruction) {
+                    effect
+                } else {
+                    return project_numeric(instruction, self.id);
+                }
+            }
         }))
     }
 
@@ -396,6 +401,18 @@ impl Projection<'_> {
         result: ResultSlot,
         target: u32,
     ) -> Result<Option<ScalarInstruction>, ProjectionError> {
+        let pc = instruction.start_pc;
+        if self.managed_staging {
+            // Runtime consumes both windows at this PC, with any ref result
+            // remaining in the caller's rooted bank. Self-tail is scalar-only.
+            return Ok(Some(ScalarInstruction::CallWithBanks {
+                pc,
+                scalar_result: match result {
+                    ResultSlot::Scalar(slot) => Some(slot),
+                    ResultSlot::Ref(_) | ResultSlot::Unit => None,
+                },
+            }));
+        }
         // The seal checked this concrete signature against the declaration or
         // helper contract, and the encoded bases and result against that signature.
         let signature = &self
@@ -423,7 +440,6 @@ impl Projection<'_> {
         } else {
             scalar_base - self.scalar_locals
         };
-        let pc = instruction.start_pc;
         let self_tail = instruction.opcode == Opcode::CallDirect
             && self
                 .self_tail_calls
@@ -455,6 +471,66 @@ fn constant_bits(constant: &TypedConstant) -> Option<u64> {
         (ConstantOperand::Char(value), BuiltinType::Char) => Some(u64::from(u32::from(*value))),
         _ => constant.value.numeric_payload(constant.ty),
     }
+}
+
+fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> {
+    // Pack only scalar locals, in wire order. Constructors with window operands
+    // consume Runtime's already-staged slots rather than marshalling their bases.
+    let (inputs, output) = match (instruction.opcode, instruction.operands) {
+        (
+            Opcode::MoveToOutScalar | Opcode::MakeCellScalar | Opcode::WriteCellScalar,
+            Operands::Ab { b: src, .. },
+        )
+        | (Opcode::SetStructFieldScalar, Operands::StructFieldWrite { src, .. })
+        | (Opcode::ArrayRepeatRef, Operands::Abc { c: src, .. })
+        | (Opcode::ArrayGetRef | Opcode::ArraySetRef, Operands::Abc { b: src, .. }) => {
+            ([Some(src), None], None)
+        }
+        (Opcode::ArrayRepeatScalar | Opcode::ArraySetScalar, Operands::Abc { b, c, .. }) => {
+            ([Some(b), Some(c)], None)
+        }
+        (Opcode::ArrayGetScalar, Operands::Abc { b, c, .. }) => ([Some(b), None], Some(c)),
+        (Opcode::ReadCellScalar, Operands::Ab { b: dst, .. })
+        | (Opcode::GetTupleFieldScalar, Operands::TupleField { dst, .. })
+        | (
+            Opcode::GetStructFieldScalar
+            | Opcode::GetEnumPayloadScalar
+            | Opcode::EnumTag
+            | Opcode::TestEnumVariant,
+            Operands::AggregateRead { dst, .. },
+        )
+        | (
+            Opcode::StringEq | Opcode::StringNotEq | Opcode::IdentityEq | Opcode::IdentityNotEq,
+            Operands::Abc { a: dst, .. },
+        ) => ([None, None], Some(dst)),
+        (
+            Opcode::MoveToOutRef
+            | Opcode::MoveRef
+            | Opcode::MakeCellRef
+            | Opcode::ReadCellRef
+            | Opcode::WriteCellRef,
+            Operands::Ab { .. },
+        )
+        | (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { .. })
+        | (Opcode::MakeArrayScalar | Opcode::MakeArrayRef, Operands::MakeArray { .. })
+        | (
+            Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr,
+            Operands::Construct { .. },
+        )
+        | (Opcode::MakeTuple, Operands::MakeTuple { .. })
+        | (Opcode::GetTupleFieldRef, Operands::TupleField { .. })
+        | (Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef, Operands::AggregateRead { .. })
+        | (Opcode::SetStructFieldRef, Operands::StructFieldWrite { .. })
+        | (Opcode::MakeErrResidual | Opcode::ForwardErrOrigin, Operands::ResultOrigin { .. }) => {
+            ([None, None], None)
+        }
+        _ => return None,
+    };
+    Some(ScalarInstruction::Effect {
+        pc: instruction.start_pc,
+        inputs,
+        output,
+    })
 }
 
 fn project_numeric(

@@ -1,4 +1,4 @@
-//! Compact scalar call ABI and verified self-tail restart.
+//! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
 use super::BodyLowering;
 use crate::{internal_error, jit::compact::check_cancel};
@@ -23,6 +23,7 @@ pub(super) struct CallLowering {
     outgoing_scalars: usize,
     result_offset: i32,
     stack: Option<ir::StackSlot>,
+    banked_result: Option<ir::StackSlot>,
 }
 
 impl CallLowering {
@@ -55,6 +56,7 @@ impl CallLowering {
             outgoing_scalars: body.outgoing_scalars,
             result_offset: result_offset as i32,
             stack: None,
+            banked_result: None,
         })
     }
 
@@ -110,35 +112,55 @@ impl BodyLowering<'_> {
             self.builder
                 .ins()
                 .stack_addr(self.pointer, stack, (arg_base * SCALAR_BYTES) as i32);
+        let result_offset = self.calls.result_offset;
         let out = self
             .builder
             .ins()
-            .stack_addr(self.pointer, stack, self.calls.result_offset);
+            .stack_addr(self.pointer, stack, result_offset);
+        let status = self.invoke_call(pc, args, out);
+        if self_tail {
+            self.restart_if_tail(status, args, cancel)?;
+        }
+        self.check_status(status);
+        if let Some(dst) = result {
+            self.load_scalar_result(dst, stack, result_offset)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn call_with_banks(
+        &mut self,
+        pc: usize,
+        result: Option<u32>,
+    ) -> Result<(), BackendCompileError> {
+        let stack = *self.calls.banked_result.get_or_insert_with(|| {
+            self.builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                SCALAR_BYTES as u32,
+                SCALAR_BYTES.trailing_zeros() as u8,
+            ))
+        });
+        // Null selects Runtime's staged banks, never the scalar self-tail route.
+        let args = self.builder.ins().iconst(self.pointer, 0);
+        let out = self.builder.ins().stack_addr(self.pointer, stack, 0);
+        let status = self.invoke_call(pc, args, out);
+        self.check_status(status);
+        if let Some(dst) = result {
+            self.load_scalar_result(dst, stack, 0)?;
+        }
+        Ok(())
+    }
+
+    fn invoke_call(&mut self, pc: usize, args: ir::Value, out: ir::Value) -> ir::Value {
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
-        // The callback owns call safepoints and can grow Scratch. Both of its
+        // The callback owns call safepoints and can grow Scratch. Non-null
         // scalar pointers address this native frame, not the ABI ingress window.
         let call = self.builder.ins().call_indirect(
             self.calls.signature,
             self.calls.function,
             &[self.runtime, pc, args, out],
         );
-        let status = self.builder.inst_results(call)[0];
-        if self_tail {
-            self.restart_if_tail(status, args, cancel)?;
-        }
-        self.check_status(status);
-        if let Some(dst) = result {
-            let (ty, _) = self.slot(dst)?;
-            let bits = self.builder.ins().stack_load(
-                self.pointer,
-                types::I64,
-                stack,
-                self.calls.result_offset,
-            );
-            let value = self.unpack_scalar(ty, bits)?;
-            self.write(dst, ty, value)?;
-        }
-        Ok(())
+        self.builder.inst_results(call)[0]
     }
 
     fn restart_if_tail(
