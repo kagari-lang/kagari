@@ -1,6 +1,6 @@
 //! Prepare constructor capabilities beside the existing bound method environment.
-use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_base::span::Span;
+use crate::source::lower::{BoxingProofs, MirLoweringError, instances::InstancePlanner};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
     call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
@@ -8,7 +8,10 @@ use kagari_exec::{
     exec_types::InterfaceTableApplication,
     native_import::callables::NativeCallableApplication,
 };
-use kagari_sema::aggregates::implementations::ImplementationSearchLimits;
+use kagari_sema::{
+    aggregates::implementations::ImplementationSearchLimits,
+    types::{NominalTyExt, TyExt, TypeSubstitution},
+};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::cmp::Ordering;
 
@@ -18,6 +21,82 @@ pub(in crate::source::lower) struct BoundEvidence {
 }
 
 impl InstancePlanner<'_> {
+    pub(in crate::source::lower) fn prepare_boxing_proofs(
+        &mut self,
+        application: &InterfaceTableApplication,
+    ) -> Result<(), MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("owner boxing application");
+        if application.key.module() != self.owner_identity() {
+            return Err(invalid());
+        }
+        let declaration = application.key.authored().ok_or_else(invalid)?;
+        let contract = self
+            .catalog
+            .implementation_signature(declaration)
+            .ok_or_else(invalid)?;
+        if contract.generic_params.len() != application.arguments.len() {
+            return Err(invalid());
+        }
+        let substitution: TypeSubstitution = contract
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(application.arguments.iter().cloned())
+            .collect();
+        let receiver = contract.for_type.substitute(&substitution);
+        let interface = contract.trait_type.substitute(&substitution);
+        let Some(required) = self.construction_requirement(&receiver, &interface)? else {
+            return Err(invalid());
+        };
+        let mut proofs = Vec::new();
+        let span = Span::default();
+        if !contract.bounds.is_empty() {
+            let selection =
+                self.declared_construction(declaration, &application.arguments, span)?;
+            proofs.push(ConstructionWitness {
+                requirement: required.clone(),
+                selection,
+            });
+        }
+        for parent in self
+            .dynamic_ancestry(&required.interface, &required.receiver)?
+            .into_iter()
+            .skip(1)
+        {
+            self.check()?;
+            let parent = self.bind_construction(
+                ConstructionRequirement {
+                    receiver: required.receiver.clone(),
+                    interface: parent,
+                },
+                span,
+            )?;
+            let ConstructionSelection::Declared { implementation, .. } = &parent.selection else {
+                return Err(invalid());
+            };
+            if implementation.key.module() != self.owner_identity() {
+                return Err(invalid());
+            }
+            if let Some(id) = implementation.key.authored()
+                && !self
+                    .catalog
+                    .implementation_signature(id)
+                    .ok_or_else(invalid)?
+                    .bounds
+                    .is_empty()
+            {
+                proofs.push(parent);
+            }
+        }
+        if !proofs.is_empty() {
+            self.boxing_proofs.push(BoxingProofs {
+                application: application.clone(),
+                witnesses: proofs,
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn construction_requirement(
         &self,
         receiver: &Ty,
@@ -155,16 +234,7 @@ impl InstancePlanner<'_> {
             .map_err(|_| invalid())?;
 
         let selection = if let Some((declaration, arguments)) = selected {
-            let evidence = self.implementation_evidence(&declaration, &arguments, span)?;
-            self.record_interface(&declaration, &arguments, span)?;
-            ConstructionSelection::Declared {
-                implementation: InterfaceTableApplication {
-                    key: declaration.into(),
-                    arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
-                },
-                operations: evidence.operations,
-                constructions: evidence.constructions,
-            }
+            self.declared_construction(&declaration, &arguments, span)?
         } else if self.catalog.intrinsic_implementation(
             &interface,
             &receiver,
@@ -186,6 +256,24 @@ impl InstancePlanner<'_> {
         Ok(ConstructionWitness {
             requirement: required,
             selection,
+        })
+    }
+
+    fn declared_construction(
+        &mut self,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+        span: Span,
+    ) -> Result<ConstructionSelection, MirLoweringError> {
+        let evidence = self.implementation_evidence(declaration, arguments, span)?;
+        self.record_interface(declaration, arguments, span)?;
+        Ok(ConstructionSelection::Declared {
+            implementation: InterfaceTableApplication {
+                key: declaration.clone().into(),
+                arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
+            },
+            operations: evidence.operations,
+            constructions: evidence.constructions,
         })
     }
 }

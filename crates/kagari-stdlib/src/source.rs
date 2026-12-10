@@ -30,7 +30,7 @@ pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)>
 
 /// Open-generic storage inventory shared by offline generation and source-free installation.
 pub fn storage() -> Vec<StorageBinding> {
-    vec![collections::storage()]
+    collections::storage()
 }
 
 /// Attach Rust adapters to the canonical authored inventory.

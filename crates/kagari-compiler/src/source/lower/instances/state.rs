@@ -1,7 +1,8 @@
 //! Owned planner inventories survive processing contexts and candidate snapshots.
 
-use crate::source::lower::instances::{
-    Instance, InstanceKey, InterfaceBridgeRequest, lexical_sites::LexicalSites,
+use crate::source::lower::{
+    BoxingProofs,
+    instances::{Instance, InstanceKey, InterfaceBridgeRequest, lexical_sites::LexicalSites},
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
@@ -22,6 +23,7 @@ pub(in crate::source::lower) struct InstanceState {
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
     pub interface_instances: Vec<InterfaceTableApplication>,
+    pub boxing_proofs: Vec<BoxingProofs>,
     pub keys: HashMap<InstanceKey, InstanceId>,
 
     pub(super) lexical_sites: LexicalSites,

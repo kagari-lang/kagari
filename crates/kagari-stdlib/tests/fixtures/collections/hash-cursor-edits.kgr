@@ -1,0 +1,43 @@
+use std::collections::{HashMap, HashSet, Map, MutableMap, MutableSet, Set};
+
+static var MAP_CURSOR: Option<Iterator<Item = (i32, i32)>> = None;
+
+static var SET_CURSOR: Option<Iterator<Item = i32>> = None;
+
+pub fn edit_map(edit: i32) -> bool {
+    val map: HashMap<i32, i32> = HashMap::new();
+    map.insert(1, 10);
+    val write: MutableMap<i32, i32> = map;
+    val read: Map<i32, i32> = write;
+    MAP_CURSOR = Some(read.iter());
+    if edit == 0 {
+        write.insert(2, 20);
+        return read.len() == 2 && read.get(1) == Some(10) && read.get(2) == Some(20);
+    }
+    if edit == 1 {
+        return write.remove(1) == Some(10) && read.len() == 0 && read.get(1) == None;
+    }
+    write.clear();
+    read.len() == 0 && read.get(1) == None
+}
+
+pub fn remove_set() -> bool {
+    val set: HashSet<i32> = HashSet::new();
+    set.insert(1).insert(2);
+    val write: MutableSet<i32> = set;
+    val read: Set<i32> = write;
+    SET_CURSOR = Some(read.iter());
+    write.remove(1) && read.len() == 1 && !read.contains(1) && read.contains(2)
+}
+
+pub fn read_map_cursor() {
+    if val Some(cursor) = MAP_CURSOR {
+        cursor.next();
+    }
+}
+
+pub fn read_set_cursor() {
+    if val Some(cursor) = SET_CURSOR {
+        cursor.next();
+    }
+}

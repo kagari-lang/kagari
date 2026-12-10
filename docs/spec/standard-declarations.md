@@ -27,12 +27,10 @@ operations, array protocols and task APIs. Their Script bodies compile through
 the ordinary pipeline. `alloc::string` owns `String`, its `Default` impl and
 inherent methods such as `trim`. Array literals construct builtin fixed-length
 arrays independently of library declarations. `library/std` supplies only
-`kagari-std`: checked facades, collection interfaces, `std::math::FloatMath`, the
-prelude and separately selected `std::io`.
-Concrete Vec/HashMap/HashSet providers are not currently supplied by the bundle;
-their restoration belongs to the separate NC collection work. References below
-to collection algorithms/storage describe retained interfaces and execution
-constraints, not an available default concrete collection provider.
+`kagari-std`: checked facades, collection interfaces and their concrete
+`Vec`/`HashMap`/`HashSet` providers, `std::math::FloatMath`, the prelude and
+separately selected `std::io`. The concrete collections use the same public
+Native storage APIs as external library providers.
 HIR checks the canonical source declarations against the compiler's language-role requirements. Installation remains independent of syntax/HIR.
 Each declaration has one canonical core/alloc/std owner; checked `std` re-exports
 retain its definition identity. Native modules carry public alias targets.
@@ -46,10 +44,10 @@ definition identities and native symbol uniqueness are independent of spelling.
 The [namespace and prelude inventory](builtins.md#namespaces-and-prelude) defines
 public paths and default name visibility.
 
-Map/Set interfaces do not prescribe storage or traversal order. They do not imply
-an installed HashMap/HashSet implementation. NC concrete collection restoration
-is deferred; LinkedHashMap/LinkedHashSet and other additional containers are not
-part of the current bundle either.
+Map/Set interfaces do not prescribe storage or traversal order, and a custom
+implementation does not need either bundled hash provider.
+LinkedHashMap/LinkedHashSet and other additional containers are not part of the
+current bundle.
 
 Runtime starts with its built-in core/alloc bindings and no optional providers.
 Core/alloc Native calls need no caller-installed stdlib. A source-enabled engine

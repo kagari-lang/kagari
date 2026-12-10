@@ -1,6 +1,9 @@
 //! Candidate-scoped historical demands and routing into the ordinary module planner.
 
-use crate::source::{admission::CheckedCompilation, lower::MirLoweringError};
+use crate::source::{
+    admission::CheckedCompilation,
+    lower::{LoweringRequests, MirLoweringError},
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -137,6 +140,9 @@ pub(super) struct RequestQueue {
 #[derive(Default)]
 struct ModuleRequests {
     requests: DemandRequests,
+    boxes: Vec<InterfaceTableApplication>,
+    seen_boxes: HashSet<InterfaceTableApplication>,
+    delivered_boxes: usize,
     native_witnesses: HashSet<NativeWitness>,
     delivered: RequestCursor,
 }
@@ -183,16 +189,11 @@ impl RequestQueue {
         }
     }
 
-    #[cfg(test)]
-    pub fn module(&self, owner: &ModuleIdentity) -> Option<&DemandRequests> {
-        self.modules.get(owner).map(|module| &module.requests)
-    }
-
     /// Deliver only newly appended requests; retain the inventory for deduplication.
     pub fn take_pending(
         &mut self,
         owner: &ModuleIdentity,
-    ) -> Result<DemandRequests, MirLoweringError> {
+    ) -> Result<LoweringRequests, MirLoweringError> {
         let module = self.module_mut(owner)?;
         let requests = &module.requests;
         let cursor = &mut module.delivered;
@@ -203,13 +204,19 @@ impl RequestQueue {
             layouts: requests.layouts[cursor.layouts..].to_vec(),
         };
         *cursor = RequestCursor::at(requests);
-        Ok(delta)
+        let boxes = module.boxes[module.delivered_boxes..].to_vec();
+        module.delivered_boxes = module.boxes.len();
+        Ok(LoweringRequests {
+            products: delta,
+            boxes,
+        })
     }
 
     pub fn has_pending(&self) -> bool {
-        self.modules
-            .values()
-            .any(|module| module.delivered.has_pending(&module.requests))
+        self.modules.values().any(|module| {
+            module.delivered.has_pending(&module.requests)
+                || module.delivered_boxes < module.boxes.len()
+        })
     }
 
     fn module_mut(
@@ -243,6 +250,18 @@ impl RequestQueue {
     ) -> Result<bool, MirLoweringError> {
         let requests = &mut self.module_mut(instance.key.module())?.requests;
         Ok(insert(&mut requests.constructions, instance))
+    }
+
+    pub fn boxing(
+        &mut self,
+        instance: InterfaceTableApplication,
+    ) -> Result<bool, MirLoweringError> {
+        let module = self.module_mut(instance.key.module())?;
+        if !module.seen_boxes.insert(instance.clone()) {
+            return Ok(false);
+        }
+        module.boxes.push(instance);
+        Ok(true)
     }
 
     pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {

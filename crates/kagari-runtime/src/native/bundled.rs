@@ -22,7 +22,7 @@ use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCa
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, TraitDef},
-    language::operation::NativeCallableRequirement,
+    language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -139,6 +139,24 @@ pub fn partial_eq_requirements(
             arguments: vec![],
         })
         .collect())
+}
+
+/// Describe a call to the canonical Core `Hash::hash` member.
+pub fn hash_requirement(
+    catalog: &RequirementCatalog,
+    receiver: Ty,
+) -> NativeResult<NativeCallableRequirement> {
+    let hash = catalog.trait_reference(&Protocol::Hash.definition())?;
+    Ok(NativeCallableRequirement {
+        receiver,
+        interface: NominalTy {
+            declaration: hash.id(),
+            arguments: vec![],
+            associated_types: Default::default(),
+        },
+        member: hash.method("hash")?,
+        arguments: vec![],
+    })
 }
 
 /// Adapter selectors for the offline Core image generator. Does not install bindings.

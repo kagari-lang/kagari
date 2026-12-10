@@ -95,8 +95,12 @@ edge-free `NativeData` metadata. Growth checks the combined peak before
 allocation, stages all requested lanes without collecting, and replaces their
 backing blocks only after preparation succeeds. Capacity changes do not advance
 logical revisions. Row append validates all fields and advances the revision
-with the commit. Actor-local guards restrict reentrant access to the receiver;
-Host containment checks still apply to reference writes.
+with the commit. A provider can rebuild selected `u32` index lanes and append a
+checked row as one operation. Its staging loan exposes only the owner's checked
+scalar lanes; it can poll cancellation but cannot collect or invoke the VM.
+Runtime owns admission and the final commit, not the provider's indexing
+algorithm. Actor-local guards restrict reentrant access to the receiver; Host
+containment checks still apply to reference writes.
 
 `GenericCtx` scopes register temporary edges in the heap's traced root stack.
 The scope releases its suffix, including on unwind. Selected callbacks can

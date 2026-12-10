@@ -12,6 +12,8 @@ use core::cmp::{Eq, Less, Ord, Ordering, PartialEq};
 
 use core::fmt::Debug;
 
+use core::hash::Hash;
+
 use core::iter::{FromIterator, Iterable, Iterator};
 
 use core::ops::Index;
@@ -625,5 +627,363 @@ impl<T> Debug for Vec<T> where T: Debug {
             return "{text}]";
         }
         "[]"
+    }
+}
+
+/// A shared hash table with no traversal-order guarantee.
+pub native struct HashMap<K, V> where K: Eq + Hash;
+
+/// A shared set with no traversal-order guarantee.
+pub native struct HashSet<T> where T: Eq + Hash;
+
+/// A live cursor over a map. Structural edits invalidate the next read.
+pub struct HashMapIter<K, V> where K: Eq + Hash {
+    val values: HashMap<K, V>,
+    var index: u64,
+    val revision: u64
+}
+
+/// A live cursor over a set. Structural edits invalidate the next read.
+pub struct HashSetIter<T> where T: Eq + Hash {
+    val values: HashSet<T>,
+    var index: u64,
+    val revision: u64
+}
+
+native fn map_new<K, V>() -> HashMap<K, V> where K: Eq + Hash;
+
+native fn map_len<K, V>(values: HashMap<K, V>) -> u64 where K: Eq + Hash;
+
+native fn map_get<K, V>(values: HashMap<K, V>, key: K) -> Option<V> where K: Eq + Hash;
+
+native fn map_contains<K, V>(values: HashMap<K, V>, key: K) -> bool where K: Eq + Hash;
+
+native fn map_insert<K, V>(values: HashMap<K, V>, key: K, value: V) where K: Eq + Hash;
+
+native fn map_remove<K, V>(values: HashMap<K, V>, key: K) -> Option<V> where K: Eq + Hash;
+
+native fn map_clear<K, V>(values: HashMap<K, V>) where K: Eq + Hash;
+
+native fn map_revision<K, V>(values: HashMap<K, V>) -> u64 where K: Eq + Hash;
+
+native fn map_key_at<K, V>(values: HashMap<K, V>, index: u64, revision: u64) -> Option<K> where K: Eq + Hash;
+
+native fn map_value_at<K, V>(values: HashMap<K, V>, index: u64, revision: u64) -> V where K: Eq + Hash;
+
+native fn set_new<T>() -> HashSet<T> where T: Eq + Hash;
+
+native fn set_len<T>(values: HashSet<T>) -> u64 where T: Eq + Hash;
+
+native fn set_contains<T>(values: HashSet<T>, key: T) -> bool where T: Eq + Hash;
+
+native fn set_insert<T>(values: HashSet<T>, key: T) where T: Eq + Hash;
+
+native fn set_remove<T>(values: HashSet<T>, key: T) -> bool where T: Eq + Hash;
+
+native fn set_clear<T>(values: HashSet<T>) where T: Eq + Hash;
+
+native fn set_revision<T>(values: HashSet<T>) -> u64 where T: Eq + Hash;
+
+native fn set_at<T>(values: HashSet<T>, index: u64, revision: u64) -> Option<T> where T: Eq + Hash;
+
+impl<K, V> HashMap<K, V> where K: Eq + Hash {
+    /// Constructs an empty map.
+    pub fn new() -> Self {
+        map_new::<K, V>()
+    }
+
+    /// Returns the number of entries.
+    pub fn len(self) -> u64 {
+        map_len(self)
+    }
+
+    /// Returns whether the map contains no entries.
+    pub fn is_empty(self) -> bool {
+        map_len(self) == 0u64
+    }
+
+    /// Returns the value associated with `key`, if present.
+    pub fn get(self, key: K) -> Option<V> {
+        map_get(self, key)
+    }
+
+    /// Tests membership using the key's hash and equality protocols.
+    pub fn contains_key(self, key: K) -> bool {
+        map_contains(self, key)
+    }
+
+    /// Inserts or replaces a value and returns this map. An equal stored key is retained.
+    pub fn insert(self, key: K, value: V) -> Self {
+        map_insert(self, key, value);
+        self
+    }
+
+    /// Removes an entry and returns its value, if present.
+    pub fn remove(self, key: K) -> Option<V> {
+        map_remove(self, key)
+    }
+
+    /// Removes all entries, retains the backing capacity, and returns this map.
+    pub fn clear(self) -> Self {
+        map_clear(self);
+        self
+    }
+
+    /// Starts a new live cursor without taking a snapshot.
+    pub fn iter(self) -> HashMapIter<K, V> {
+        map_iter(self)
+    }
+}
+
+impl<T> HashSet<T> where T: Eq + Hash {
+    /// Constructs an empty set.
+    pub fn new() -> Self {
+        set_new::<T>()
+    }
+
+    /// Copies array elements into independent set storage, discarding equal duplicates.
+    pub fn from(source: [T]) -> Self {
+        Self::from_iter(source)
+    }
+
+    /// Returns the number of entries.
+    pub fn len(self) -> u64 {
+        set_len(self)
+    }
+
+    /// Returns whether the set contains no entries.
+    pub fn is_empty(self) -> bool {
+        set_len(self) == 0u64
+    }
+
+    /// Tests membership using the element's hash and equality protocols.
+    pub fn contains(self, value: T) -> bool {
+        set_contains(self, value)
+    }
+
+    /// Inserts an element if absent and returns this set. An equal stored element is retained.
+    pub fn insert(self, value: T) -> Self {
+        set_insert(self, value);
+        self
+    }
+
+    /// Removes an element and reports whether it was present.
+    pub fn remove(self, value: T) -> bool {
+        set_remove(self, value)
+    }
+
+    /// Removes all entries, retains the backing capacity, and returns this set.
+    pub fn clear(self) -> Self {
+        set_clear(self);
+        self
+    }
+
+    /// Starts a new live cursor without taking a snapshot.
+    pub fn iter(self) -> HashSetIter<T> {
+        set_iter(self)
+    }
+}
+
+fn map_iter<K, V>(values: HashMap<K, V>) -> HashMapIter<K, V> where K: Eq + Hash {
+    HashMapIter<K, V> { values, index: 0u64, revision: map_revision(values) }
+}
+
+fn set_iter<T>(values: HashSet<T>) -> HashSetIter<T> where T: Eq + Hash {
+    HashSetIter<T> { values, index: 0u64, revision: set_revision(values) }
+}
+
+impl<K, V> Iterator for HashMapIter<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn next(self) -> Option<(K, V)> {
+        val index = self.index;
+        val key = map_key_at(self.values, index, self.revision)?;
+        val value = map_value_at(self.values, index, self.revision);
+        self.index += 1u64;
+        Some((key, value))
+    }
+}
+
+impl<T> Iterator for HashSetIter<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val item = set_at(self.values, self.index, self.revision);
+        if val Some(_) = item {
+            self.index += 1u64;
+        }
+        item
+    }
+}
+
+impl<K, V> Iterable for HashMapIter<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn iter(self) -> Iterator<Item = (K, V)> {
+        self
+    }
+}
+
+impl<T> Iterable for HashSetIter<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
+impl<K, V> Iterable for HashMap<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn iter(self) -> Iterator<Item = (K, V)> {
+        map_iter(self)
+    }
+}
+
+impl<T> Iterable for HashSet<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        set_iter(self)
+    }
+}
+
+impl<K, V> Map<K, V> for HashMap<K, V> where K: Eq + Hash {
+    fn len(self) -> u64 {
+        map_len(self)
+    }
+
+    fn is_empty(self) -> bool {
+        map_len(self) == 0u64
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        map_get(self, key)
+    }
+
+    fn contains_key(self, key: K) -> bool {
+        map_contains(self, key)
+    }
+}
+
+impl<K, V> MutableMap<K, V> for HashMap<K, V> where K: Eq + Hash {
+    fn insert(self, key: K, value: V) {
+        map_insert(self, key, value);
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        map_remove(self, key)
+    }
+
+    fn clear(self) {
+        map_clear(self);
+    }
+}
+
+impl<T> Set<T> for HashSet<T> where T: Eq + Hash {
+    fn len(self) -> u64 {
+        set_len(self)
+    }
+
+    fn is_empty(self) -> bool {
+        set_len(self) == 0u64
+    }
+
+    fn contains(self, value: T) -> bool {
+        set_contains(self, value)
+    }
+}
+
+impl<T> MutableSet<T> for HashSet<T> where T: Eq + Hash {
+    fn insert(self, value: T) {
+        set_insert(self, value);
+    }
+
+    fn remove(self, value: T) -> bool {
+        set_remove(self, value)
+    }
+
+    fn clear(self) {
+        set_clear(self);
+    }
+}
+
+impl<K, V> FromIterator<(K, V)> for HashMap<K, V> where K: Eq + Hash {
+    fn from_iter<M: Iterable<Item = (K, V)>>(source: M) -> Self {
+        val values = map_new::<K, V>();
+        for (key, value) in source {
+            map_insert(values, key, value);
+        }
+        values
+    }
+}
+
+impl<T> FromIterator<T> for HashSet<T> where T: Eq + Hash {
+    fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
+        val values = set_new::<T>();
+        for item in source {
+            set_insert(values, item);
+        }
+        values
+    }
+}
+
+impl<K, V> PartialEq for HashMap<K, V> where K: Eq + Hash, V: PartialEq {
+    fn eq(self, other: Self) -> bool {
+        if map_len(self) != map_len(other) {
+            return false;
+        }
+        for (key, value) in map_iter(self) {
+            if val Some(candidate) = map_get(other, key) {
+                if value != candidate {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl<T> PartialEq for HashSet<T> where T: Eq + Hash {
+    fn eq(self, other: Self) -> bool {
+        if set_len(self) != set_len(other) {
+            return false;
+        }
+        for item in set_iter(self) {
+            if !set_contains(other, item) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl<K, V> Debug for HashMap<K, V> where K: Eq + Hash + Debug, V: Debug {
+    fn debug(self) -> String {
+        val entries = map_iter(self);
+        if val Some((key, value)) = entries.next() {
+            var text = "{key:?}: {value:?}";
+            while val Some((key, value)) = entries.next() {
+                text = "{text}, {key:?}: {value:?}";
+            }
+            return "HashMap({text})";
+        }
+        "HashMap()"
+    }
+}
+
+impl<T> Debug for HashSet<T> where T: Eq + Hash + Debug {
+    fn debug(self) -> String {
+        val entries = set_iter(self);
+        if val Some(first) = entries.next() {
+            var text = "{first:?}";
+            while val Some(item) = entries.next() {
+                text = "{text}, {item:?}";
+            }
+            return "HashSet({text})";
+        }
+        "HashSet()"
     }
 }

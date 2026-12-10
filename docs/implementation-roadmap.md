@@ -1099,8 +1099,10 @@ optimization remain separate scopes. Git history owns the completed OM ledger.
 public open-generic Native storage and checked invocation boundary on Compact.
 [`NC02`](native-collections-plan.md#nc02-checkpoint-and-handoff) restored Core
 iteration for arrays and bounded integer ranges, plus Std `Vec<T>`, `VecIter<T>`,
-sorting and compaction through that public boundary. `NC03`–`NC06` remain
-unstarted. The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
+sorting and compaction through that public boundary.
+[`NC03`](native-collections-plan.md#nc03-checkpoint-and-handoff) restored
+`HashMap`, `HashSet`, and their live cursors. `NC04`–`NC06` remain unstarted.
+The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
 owns restoration of withdrawn providers and their original source, artifact,
 and performance consumers. Do not replay collector integration, privileged
 storage or the removed extraction API. The lasting boundary belongs to the
@@ -1108,9 +1110,9 @@ storage or the removed extraction API. The lasting boundary belongs to the
 
 Libraries own concrete storage and algorithms. Runtime supplies checked lane
 access, accounting, tracing, scoped operation protection, revisions, and
-current/retained call selection. HashMap/HashSet and their cursors, interface
-extensions, Rust/Serde adapters, remaining source-free consumers, and the full
-external `BTreeMap<i32, T>` fixture remain NC work. Builtin Array stays separate.
+current/retained call selection. Interface extensions, Rust/Serde adapters,
+remaining source-free consumers, and the full external `BTreeMap<i32, T>`
+fixture remain NC work. Builtin Array stays separate.
 Restore original inherited GC
 workloads/gates after provider admission works; passing standalone/call controls
 are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr)
@@ -1118,9 +1120,9 @@ now uses a Script `Iterable` with a generation check; it does not cover a concre
 `Vec` cursor. Full standard-library reconstruction remains unstarted.
 
 The original [enum-layout measurement fixture](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
-and the Lua comparison's historical `arrays` and `maps` workloads still depend
-on concrete `Vec` or `HashMap` providers. Restore the original executable
-workloads when those providers are available. The
+and the Lua comparison's historical `arrays` and `maps` workloads remain
+paused. Restore the original executable workloads in `NC05` now that the
+concrete providers are available. The
 [enum layout model](../crates/kagari/examples/enum_layout_baseline/main.rs)
 measures layout and copy costs separately.
 

@@ -7,6 +7,7 @@ use kagari_runtime::compact::{Limits, Program, Scalar};
 use kagari_sema::db::SemanticDb;
 use std::fmt::Debug;
 
+mod hash_tables;
 mod library_mapping;
 mod list_failures;
 

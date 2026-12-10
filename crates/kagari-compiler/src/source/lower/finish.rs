@@ -56,6 +56,7 @@ impl ModuleLowering<'_> {
             host::collect(inputs, &self.instances.host_types, &mir, &available.cancel)?;
         Ok(FinishedModule {
             module: mir,
+            boxing_proofs: self.instances.boxing_proofs,
             classifications: self.classifications,
             source_bodies: self.source_bodies,
         })

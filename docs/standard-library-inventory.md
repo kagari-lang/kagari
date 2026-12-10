@@ -690,8 +690,8 @@ shares that object; resize_with invokes a generator for each new element.
 
 ### HashMap and HashSet: unordered membership
 
-**Deferred after detachment** — `crates/kagari-stdlib/src/foundation/hash.rs` (retired).
-Other methods come from MutableMap/MutableSet and Iterable:
+**Implemented** in [Std collections](../library/std/std/collections.kgr).
+Other methods include the shared read, membership, removal and iteration surface:
 
 ```text
 HashMap<K: Eq + Hash, V> {
@@ -699,7 +699,7 @@ HashMap<K: Eq + Hash, V> {
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> HashMap<K, V>
     insert(self, key: K, value: V) -> HashMap<K, V>
     clear(self) -> HashMap<K, V>
-    iter(self) -> CollectionCursor<(K, V)>
+    iter(self) -> HashMapIter<K, V>
 }
 HashSet<T: Eq + Hash> {
     new() -> HashSet<T>
@@ -707,7 +707,7 @@ HashSet<T: Eq + Hash> {
     from_iter<I: Iterable<Item = T>>(source: I) -> HashSet<T>
     insert(self, value: T) -> HashSet<T>
     clear(self) -> HashSet<T>
-    iter(self) -> CollectionCursor<T>
+    iter(self) -> HashSetIter<T>
 }
 ```
 
@@ -741,8 +741,8 @@ HashSet<T: Eq + Hash> {
 ```
 
 Capacity is a concrete-storage capability, not a universal Map/Set requirement.
-Existing concrete Vec/HashMap/HashSet content PartialEq/Eq/Hash implementations are
-conditional; membership bounds do not alone grant every content protocol.
+Concrete Vec/HashMap/HashSet content `PartialEq` is conditional. Content `Eq`
+and `Hash` are deferred; membership bounds do not grant them.
 
 ## 7. IndexMap and IndexSet
 

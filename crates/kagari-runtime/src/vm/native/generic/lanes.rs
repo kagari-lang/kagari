@@ -5,9 +5,13 @@ use std::slice;
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
+    compact::LaneRebuild,
     heap::{
         GcError, GcSlot,
-        storage::native::lanes::{LaneError, LaneGuardMode, LaneKind, LaneValue, LaneViews},
+        storage::native::lanes::{
+            LaneError, LaneGuardMode, LaneKind, LaneValue, LaneViews,
+            resize::{ResizeTarget, ResizeTargets},
+        },
     },
     native::{
         binding::{
@@ -176,11 +180,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         fields: [(LaneId<'_>, &GenericValue<'_>); N],
     ) -> Result<(), NativeFault> {
         let owner = self.owner::<T>(owner)?;
-        let mut inputs = [(0, LaneValue::Unit); N];
-        for ((lane, value), input) in fields.into_iter().zip(&mut inputs) {
-            let index = self.lane_index(owner, lane)?;
-            *input = (index, self.check_lane_input(owner, index, value)?);
-        }
+        let inputs = self.check_row_inputs(owner, fields)?;
         self.edit_lanes::<T, _>(owner, |_, mut views| views.push_row(inputs))
     }
 
@@ -317,6 +317,96 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         .map_err(lane_fault)
     }
 
+    /// Atomically replace the requested capacities, rebuild selected `u32`
+    /// lanes, and append one row. Rebuilt lanes start zeroed, with length
+    /// equal to the target capacity, even for an unchanged capacity. Other
+    /// lanes preserve their initialized values.
+    ///
+    /// Row lanes must be distinct, have a common length, and cannot be
+    /// rebuilt. The closure runs after peak admission, without VM access.
+    /// A fault or cancellation discards staged edits. Success advances the
+    /// logical revision once.
+    pub fn resize_rebuild_u32_and_push_row<T: NativeData, const N: usize>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        targets: &[(LaneId<'_>, usize)],
+        rebuilt: &[LaneId<'_>],
+        fields: [(LaneId<'_>, &GenericValue<'_>); N],
+        rebuild: impl FnOnce(&mut LaneRebuild<'_>) -> Result<(), NativeFault>,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let plan = self.rebuild_plan(owner, targets, rebuilt)?;
+        let inputs = self.check_row_inputs(owner, fields)?;
+        self.edit_lanes::<T, _>(owner, |_, views| {
+            views.check_row_after_resize(inputs, &plan)
+        })?;
+        self.run_rebuild::<T>(owner, &plan, rebuild)?;
+        // Only capacities of row lanes could have changed; those were checked
+        // against the plan. No reentry or root change can invalidate the inputs.
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.push_row(inputs))
+    }
+
+    fn rebuild_plan(
+        &self,
+        owner: Owner<'_>,
+        targets: &[(LaneId<'_>, usize)],
+        rebuilt: &[LaneId<'_>],
+    ) -> Result<Vec<ResizeTarget>, NativeFault> {
+        let mut plan = Vec::new();
+        plan.try_reserve_exact(owner.storage.lanes.len())
+            .map_err(|_| GcError::AllocationFailure)?;
+        plan.resize(owner.storage.lanes.len(), ResizeTarget::Keep);
+        for &(lane, capacity) in targets {
+            let index = self.lane_index(owner, lane)?;
+            if !matches!(plan[index], ResizeTarget::Keep) {
+                return Err(wrong_lane());
+            }
+            plan[index] = ResizeTarget::Preserve(capacity);
+        }
+        for &lane in rebuilt {
+            let index = self.lane_index(owner, lane)?;
+            let ResizeTarget::Preserve(capacity) = plan[index] else {
+                return Err(wrong_lane());
+            };
+            if owner.storage.kinds[index] != LaneKind::U32 {
+                return Err(lane_fault(LaneError::InvalidValue));
+            }
+            plan[index] = ResizeTarget::RebuildU32(capacity);
+        }
+        Ok(plan)
+    }
+
+    fn run_rebuild<T: NativeData>(
+        &mut self,
+        owner: Owner<'_>,
+        plan: &[ResizeTarget],
+        rebuild: impl FnOnce(&mut LaneRebuild<'_>) -> Result<(), NativeFault>,
+    ) -> Result<(), NativeFault> {
+        let targets = ResizeTargets::Rebuild(plan);
+        let guard = self.scope.guard(owner.slot);
+        let tag = owner.storage.tag;
+        // SAFETY: the owner remains rooted and the estimate does not retain a loan.
+        let upcoming = unsafe {
+            self.execution
+                .heap
+                .lane_target_bytes::<T>(owner.slot, tag, guard, targets)
+        }
+        .map_err(lane_fault)?;
+        poll_allocation(self.execution, upcoming)?;
+        // SAFETY: the same rooted owner and guard are live. The closure can
+        // access only the checked scalar loan, not the active execution.
+        unsafe {
+            self.execution.heap.resize_lane_targets::<T, _>(
+                owner.slot,
+                tag,
+                guard,
+                targets,
+                self.execution.cancel,
+                |lanes| rebuild(&mut LaneRebuild(lanes)),
+            )
+        }
+    }
+
     /// Exclude reentrant access to this owner. Only the closure and its child
     /// scopes can access it. The guard releases on success, failure or unwind.
     pub fn with_exclusive<T: NativeData>(
@@ -450,6 +540,19 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         Ok(carrier)
     }
 
+    fn check_row_inputs<const N: usize>(
+        &self,
+        owner: Owner<'_>,
+        fields: [(LaneId<'_>, &GenericValue<'_>); N],
+    ) -> Result<[(usize, LaneValue); N], NativeFault> {
+        let mut inputs = [(0, LaneValue::Unit); N];
+        for ((lane, value), input) in fields.into_iter().zip(&mut inputs) {
+            let index = self.lane_index(owner, lane)?;
+            *input = (index, self.check_lane_input(owner, index, value)?);
+        }
+        Ok(inputs)
+    }
+
     fn take_lane_value<T: NativeData>(
         &mut self,
         owner: Owner<'_>,
@@ -504,6 +607,39 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             token: owner.storage.tokens[index],
             storage,
         }))
+    }
+}
+
+impl LaneRebuild<'_> {
+    /// Read an initialized `u32` from the original lane at this owner position.
+    pub fn old_u32(&self, lane: usize, index: usize) -> Result<u32, NativeFault> {
+        Ok(self.0.old_scalar(LaneKind::U32, lane, index)? as u32)
+    }
+
+    /// Read an initialized `i64` from the original lane at this owner position.
+    pub fn old_i64(&self, lane: usize, index: usize) -> Result<i64, NativeFault> {
+        Ok(self.0.old_scalar(LaneKind::I64, lane, index)? as i64)
+    }
+
+    /// Read a staged `u32` from an approved rebuilt lane at this owner position.
+    pub fn staged_u32(&self, lane: usize, index: usize) -> Result<u32, NativeFault> {
+        Ok(self.0.staged_u32(lane, index)?)
+    }
+
+    /// Write a staged `u32` in an approved rebuilt lane at this owner position.
+    pub fn set_u32(&mut self, lane: usize, index: usize, value: u32) -> Result<(), NativeFault> {
+        Ok(self.0.set_u32(lane, index, value)?)
+    }
+
+    /// Check cancellation without collecting or reentering the VM.
+    pub fn check_cancel(&self) -> Result<(), NativeFault> {
+        Ok(self.0.check_cancel()?)
+    }
+}
+
+impl From<LaneError> for NativeFault {
+    fn from(error: LaneError) -> Self {
+        lane_fault(error)
     }
 }
 

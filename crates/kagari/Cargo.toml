@@ -119,6 +119,10 @@ name = "vec_microbenchmark"
 required-features = ["stdlib"]
 
 [[example]]
+name = "hash_microbenchmark"
+required-features = ["stdlib"]
+
+[[example]]
 name = "host_interfaces"
 required-features = ["stdlib"]
 

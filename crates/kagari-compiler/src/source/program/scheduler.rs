@@ -3,7 +3,7 @@
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{
-        FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs,
+        BoxingProofs, FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs,
         ModuleLoweringUsage, instances::MirLoweringOptions,
     },
     program::{
@@ -38,6 +38,7 @@ pub(super) struct ScheduledModule<'a> {
 
 pub(super) struct FrozenProgram {
     pub modules: Vec<MirModule>,
+    pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
 }
@@ -186,6 +187,7 @@ impl<'a> Scheduler<'a> {
         let mut available = self.options.clone();
         let mut frozen = FrozenProgram {
             modules: Vec::new(),
+            boxing_proofs: Vec::new(),
             classifications: Vec::new(),
             source_bodies: Vec::new(),
         };
@@ -193,6 +195,7 @@ impl<'a> Scheduler<'a> {
             let identity = source.source().module_identity();
             let FinishedModule {
                 module,
+                boxing_proofs,
                 classifications,
                 source_bodies,
             } = retained
@@ -200,6 +203,7 @@ impl<'a> Scheduler<'a> {
                 .finish(&self.inputs, &available)
                 .map_err(|error| lowering_error(identity, error, self.options))?;
             frozen.modules.push(module);
+            frozen.boxing_proofs.extend(boxing_proofs);
             frozen.classifications.extend(classifications);
             frozen.source_bodies.extend(source_bodies);
             debit(&mut available, retained.usage, identity, self.options)?;

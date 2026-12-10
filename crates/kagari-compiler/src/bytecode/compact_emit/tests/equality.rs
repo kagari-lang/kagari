@@ -41,7 +41,7 @@ fn ordinary_structural_equality_roundtrips_compact() {
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("cmp" | "option" | "ops" | "default")
+                            Some("cmp" | "default" | "iter" | "ops" | "option")
                         ))
                 .then(|| module.clone())
             },

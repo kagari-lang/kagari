@@ -20,6 +20,7 @@ use kagari_mir::program::{ProgramError, VerifiedMirProgram};
 #[cfg(test)]
 use std::time::Instant;
 
+mod boxing_evidence;
 mod candidate;
 mod demand_planning;
 mod discovery;

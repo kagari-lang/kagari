@@ -1,4 +1,4 @@
-use std::collections::MutableList;
+use std::collections::{HashMap, HashSet, Map, MutableList, MutableMap, MutableSet, Set};
 
 use std::num::TryFromIntError;
 
@@ -25,6 +25,38 @@ pub fn required_vec() -> i32 {
     } else {
         0
     }
+}
+
+pub fn required_hash_collections() -> i32 {
+    val table: HashMap<i32, i32> = HashMap::new();
+    val writable_map: MutableMap<i32, i32> = table;
+    val map: Map<i32, i32> = writable_map;
+    writable_map.insert(2, 10);
+    writable_map.insert(3, 7);
+    writable_map.insert(2, 11);
+    if map.len() != 2 || map.get(2) != Some(11) {
+        return 0;
+    }
+    val entries: Iterable<Item = (i32, i32)> = map;
+    var map_total = 0;
+    for (key, value) in entries {
+        map_total += key * value;
+    }
+    val members: HashSet<i32> = HashSet::new();
+    val writable_set: MutableSet<i32> = members;
+    val set: Set<i32> = writable_set;
+    writable_set.insert(4);
+    writable_set.insert(9);
+    writable_set.insert(4);
+    if set.len() != 2 || !set.contains(9) || set.contains(7) {
+        return 0;
+    }
+    val cursor = set.iter();
+    var set_total = 0;
+    while val Some(value) = cursor.next() {
+        set_total += value;
+    }
+    map_total * 100 + set_total
 }
 
 pub fn required_methods() -> i32 {

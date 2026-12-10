@@ -15,11 +15,12 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
+    call_contracts::construction::evidence::ConstructionWitness,
     declarations::NativeDeclaration,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    updates::{BodyClassification, limits::UpdateError},
+    updates::{BodyClassification, DemandRequests, limits::UpdateError},
 };
 use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
@@ -249,6 +250,7 @@ pub(crate) struct ModuleLoweringProducts<'a> {
     pub bridge_functions: &'a [MirFunction],
     pub native_targets: &'a [NativeImport],
     pub interface_instances: &'a [InterfaceTableApplication],
+    pub boxing_proofs: &'a [BoxingProofs],
     pub structures: &'a [StructLayout],
     pub enumerations: &'a [EnumLayout],
     pub abi: &'a ModuleContract,
@@ -267,9 +269,29 @@ pub fn module_contract(
     Ok(contract)
 }
 
+/// Checked boxing demands are distinct from proof-only table applications.
+#[derive(Default)]
+pub(crate) struct LoweringRequests {
+    pub products: DemandRequests,
+    pub boxes: Vec<InterfaceTableApplication>,
+}
+
+impl LoweringRequests {
+    pub fn is_empty(&self) -> bool {
+        self.products.is_empty() && self.boxes.is_empty()
+    }
+}
+
+/// Owner-selected witnesses for a boxed application and its exact dynamic ancestors.
+pub(crate) struct BoxingProofs {
+    pub application: InterfaceTableApplication,
+    pub witnesses: Vec<ConstructionWitness>,
+}
+
 /// Closed unoptimized products awaiting linked candidate assembly and verification.
 pub(crate) struct FinishedModule {
     pub module: MirModule,
+    pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
 }

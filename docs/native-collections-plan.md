@@ -1,7 +1,7 @@
 # Library-Owned Native Collections & Stdlib Restoration Plan (`NC01`–`NC06`)
 
-**Status:** `NC01` and `NC02` are implemented and locally verified. `NC03` is
-next and unstarted. The [roadmap](implementation-roadmap.md) owns queue placement.
+**Status:** `NC01`–`NC03` are implemented and locally verified. `NC04` is next
+and unstarted. The [roadmap](implementation-roadmap.md) owns queue placement.
 After `NC06`,
 Core `String` expansion, `VecDeque`, math/random, JSON, and IO/FS continue in
 [stdlib-expansion-plan.md](stdlib-expansion-plan.md) (`SL01`–`SL04`).
@@ -571,6 +571,93 @@ historical Lua comparison workloads or results is part of `NC02`.
 interface extension algorithms and retirement of legacy comparison/Debug
 adapters; `NC05` owns the remaining consumer restoration and historical
 collection benchmarks.
+
+## NC03 checkpoint and handoff
+
+Std implements `HashMap<K, V>` and `HashSet<T>` with dense typed entry lanes and
+insertion-ordered circular bucket chains. Dense rows may move on removal;
+repairing the links preserves the order in which equal-hash keys are compared.
+A mutable operation checks write access before its first callback, probes under
+the shared guard, and commits after the guard releases. One candidate scope
+roots the query and stored key for each comparison. Equal-key overwrite preserves
+the original key and cursor revision; lookup uses the current selected methods.
+
+`GenericCtx::resize_rebuild_u32_and_push_row` checks row ingress and revision
+before staging, admits the combined allocation peak, and lends a non-collecting
+scalar rebuild view. Std rebuilds links from stored hashes and includes the
+incoming row; Runtime publishes the rebuilt lanes and the row together. Hashing
+and equality never run during a rebuild. `clear` retains lane capacity and drops
+the initialized prefixes; the first following insertion rebuilds the empty index
+at the retained capacity and still requires peak space for replacement index
+blocks. No persistent scratch or collection-specific Runtime opcode was added.
+
+Actual interface boxes exposed two gaps in Compiler demand closure: a bounded
+parent needed its own construction witness, and evidence selected in a consumer
+was not necessarily visible from the table owner. The scheduler now routes actual
+boxing demands to the owner. It materializes the exact bounded-parent proofs and
+owner-local callback helpers there; a static-only selection does not request a
+box. The verifier still rejects a missing parent witness. The Std image/map pair
+was regenerated; the Core pair and ABI identifiers are unchanged.
+
+The checked `Hash`/`PartialEq` route also handles primitive keys; there is no
+unchecked primitive fast path. The measurements below are end-to-end, so they do
+not attribute the remaining primitive cost to reentry or justify a second route.
+Concrete container content `Eq`/`Hash` (distinct from key bounds) remains
+out of scope; keep dependent fixtures classified in `NC05`. `NC04` owns legacy
+interface comparison/Debug bridge retirement and DTO adapter scope. `NC05` owns
+historical loads and equivalent Lua comparisons.
+
+Local evidence includes collision order after swap-removal and rehash, current
+callback selection after reload and literal key survival under collection, a
+live cursor after a rejected 49th insert, and the same cursor invalidated after
+successful growth. Runtime tests separately inject a second allocation failure
+and cancellation after staged writes, asserting original capacities, entries
+and post-GC byte accounting. The independent `--standard-only` consumer loads
+stripped bytecode and checks both mutable/read-only interface families. Targeted
+strict-provenance Miri covers the staged backing moves and scoped access.
+Locally: 32 Std tests, 25 compiler tests, 32 Runtime unit tests, two external
+provider facade tests, three frontend-free Std checks, and ten Miri tests
+passed, along with the image, fixture format, and four quality gates. The
+focused compiler fixtures now include `core::iter`, required by `core::ops`
+since `NC02`; without it they failed during import checking before the intended
+assertions. The full workspace test matrix remains CI scope.
+
+### Hash microbenchmark
+
+[`hash_microbenchmark`](../crates/kagari/examples/hash_microbenchmark/main.rs):
+Windows x64, i9-12900K (16 cores / 24 threads), 64 GiB, Rust 1.100.0 MSVC,
+workspace Release, `stdlib` without default features, warm Cargo cache, default
+parallelism. Two sizes in fresh sequential processes, three warmups and 21 timed
+calls per case on reused actors. Each sample builds a new table and gets every
+key in reverse order, including allocation, GC, checksums, and custom callback
+counters. Compilation, linking and actor creation are outside timing. Affinity
+and clocks were not controlled. The final Release build took 23.91 s; no build
+or test overlapped the timed calls.
+
+| Entries / bucket load | Key → value | Median ms (min–max) | Exact lane backing / B per live entry |
+| --- | --- | ---: | ---: |
+| 1,536 / 75% | `u32 → u16` | 2.702 (2.574–3.795) | 41,984 B / 27⅓ |
+| 1,536 / 75% | `u32 → Entry` | 2.837 (2.756–3.266) | 51,200 B / 33⅓ |
+| 1,536 / 75% | custom `Key → u16` | 4.451 (4.345–4.744) | 48,128 B / 31⅓ |
+| 8,192 / 50% | `u32 → u16` | 14.210 (13.920–15.757) | 335,872 B / 41 |
+| 8,192 / 50% | `u32 → Entry` | 15.275 (14.771–16.602) | 409,600 B / 50 |
+| 8,192 / 50% | custom `Key → u16` | 24.484 (23.622–26.763) | 385,024 B / 47 |
+
+Backing uses a 4 B bucket head plus 4 B each for next/previous row, 8 B for
+stored hash, and 4/8 B key and 2/8 B value lanes. Capacities are 2,048 buckets /
+1,536 rows and 16,384 buckets / 12,288 rows. The totals follow exact layouts
+and exclude directories, object headers, referents and resize staging. All
+checksums passed (`605426460` and `421631146`). The custom cases counted actual
+script bodies per sample: 3,072 Hash / 6,144 PartialEq and 16,384 / 32,768.
+A separate dev build instrumented the high-water mark after `GcHeap::scoped_reserve`:
+at both 64 and 8,192 entries the scalar/reference cases peaked at three scoped
+slots and the custom case at six, including empty transfer slots. This is not a
+VM stack peak or timing sample. The instrumentation was removed. Existing
+Runtime tests cover scoped transfer without external `RootSlab` leases.
+
+Reproduce ordinary timing with `cargo run --locked --release -p kagari
+--no-default-features --features stdlib --example hash_microbenchmark -- 1536 21`
+and `8192 21`. These are current-only controls, not Lua ratios.
 
 ## Local Verification Gate (Per Phase)
 

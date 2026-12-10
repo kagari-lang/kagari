@@ -3,7 +3,7 @@
 use crate::source::{
     lower::instances::MirLoweringOptions,
     program::{
-        SourceProgramError,
+        SourceProgramError, boxing_evidence,
         scheduler::FrozenProgram,
         trait_requirements,
         update_records::{self, SourceInputs},
@@ -38,6 +38,7 @@ pub(super) fn build(
     crate::source::work_metrics::candidate();
     let FrozenProgram {
         mut modules,
+        boxing_proofs,
         classifications,
         source_bodies,
     } = frozen;
@@ -70,6 +71,12 @@ pub(super) fn build(
         stage: "capture preoptimization evidence",
         error,
     })?;
+    let boxing_error = |error| SourceProgramError::Update {
+        stage: "preserve checked boxing proofs",
+        error,
+    };
+    let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
+    boxing_evidence::attach(&mut evidence, &boxing_proofs, &mut budget).map_err(boxing_error)?;
     evidence.source_manifest = inputs.source_manifest.cloned();
     optimize_program(
         MirProgram {

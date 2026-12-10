@@ -1,10 +1,9 @@
 # Collection Interfaces and Storage
 
-The optional standard library provides `Vec<T>` and `VecIter<T>` over the
-Runtime's public open-generic Native storage API. `HashMap` and `HashSet` remain
-restoration targets in the [NC plan](../native-collections-plan.md). A Script
-collection can implement the authored `Iterable`, `Iterator` and `FromIterator`
-traits without Std.
+The optional standard library provides `Vec<T>`, `HashMap<K, V>`, `HashSet<T>`
+and their cursors over Runtime's public open-generic Native storage API. A
+script collection can implement the authored `Iterable`, `Iterator` and
+`FromIterator` traits without Std.
 
 This defines the collection access and construction contract. Value, identity
 and failure rules are defined in [value semantics](value-semantics.md).
@@ -42,10 +41,9 @@ between Array and either Vec or List. A new collection has independent storage
 and shares referenced element objects. Vec preserves order and duplicates; HashSet applies
 its checked Eq/Hash implementations and has unspecified traversal order.
 
-Core does not install these classes. Std currently installs `Vec<T>`, not
-`HashMap` or `HashSet`. Interfaces provide no implicit constructors, and there
-is no map/set literal syntax. `Vec::from_fn` and further callback conveniences
-remain library work.
+Core does not install these classes. Interfaces provide no implicit
+constructors, and there is no map/set literal syntax. `Vec::from_fn` and further
+callback conveniences remain library work.
 
 Concrete additional classes register native storage independently of their trait
 impls. An interface does not select an allocator or implementation. Additional
@@ -60,14 +58,17 @@ must remain stable, including changes through aliases. Optional LinkedHashMap/
 LinkedHashSet provide insertion order; TreeMap/TreeSet may require Ord. Their
 implementations and extension algorithms belong to library modules.
 
-The planned hash providers own their algorithms over Runtime-accounted lanes;
-they preserve checked Kagari Eq/Hash semantics rather than infer key behavior
-from Rust types.
+The hash providers own their algorithms over Runtime-accounted lanes; they
+preserve checked Kagari Eq/Hash semantics rather than infer key behavior from
+Rust types. Cursors are live: value overwrite preserves existing map cursors
+and is visible to subsequent reads. Inserting or removing an entry, clearing,
+or rehashing invalidates the next read. Duplicate set insertion and missed
+removal do not invalidate cursors.
 
 ## Stored key protocols across reload
 
-HashMap and HashSet retain their checked builtin/custom key mode and Hash/Eq
-selection relationships, not construction-time callback bodies. Lookup, insertion
+HashMap and HashSet carry the key type and checked Hash/Eq selection
+relationships, not construction-time callback bodies. Lookup, insertion
 and removal select the current callback implementations through ordinary call routes.
 Host `ScriptMap`/`ScriptSet` handles use the same rule on each lookup as script
 operations, including when the handle or table predates publication. Existing
@@ -170,14 +171,14 @@ sizes are subject to [machine and resource boundaries](runtime.md#machine-and-re
 Out-of-bounds `get`/`remove` return None; invalid indexing, `set` and `insert` trap.
 List insert permits an index equal to the length. `pop` returns None when empty.
 Map remove returns the previous value or None; Set remove returns a boolean.
-Interface push/insert/set/clear return unit. Existing native fluent push/insert
-methods continue returning their concrete receiver.
+Interface push/insert/set/clear return unit. Concrete Vec push/insert and
+concrete hash insert/clear return their receiver.
 
 ## Content protocols and helpers
 
-These are the collection content contracts. The currently installed operations
-are array `PartialEq` and `Vec<T>: PartialEq` when its elements implement it.
-The table also records the deferred `Vec` Eq/Hash and concrete map/set contracts.
+These are the collection content contracts. Array and the concrete Std
+collections provide `PartialEq` under the listed bounds. Concrete collection
+`Eq` and `Hash` remain deferred; key membership still requires `Eq + Hash`.
 
 | Concrete type | PartialEq | Eq | Hash |
 | --- | --- | --- | --- |

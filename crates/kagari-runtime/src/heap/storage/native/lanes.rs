@@ -19,6 +19,7 @@ use crate::{
 
 use super::{EdgeVisitor, GcPtr, NativeObject, NativeVTable};
 
+pub(crate) mod resize;
 mod structural;
 
 /// Physical lane descriptor. The caller checks the semantic type of a `Ref`
@@ -255,35 +256,6 @@ impl Lane {
         }
         Ok(())
     }
-
-    fn stage(&mut self, layout: Layout, cancel: &CancellationToken) -> Result<(), LaneError> {
-        if layout.size() == 0 {
-            return Ok(());
-        }
-        let next = Block::new(layout)?;
-        if self.len != 0 {
-            let old = self.block.as_ref().expect("nonempty lane has storage");
-            let width = self.kind.width();
-            let chunk_len = 4096 / width;
-            for start in (0..self.len).step_by(chunk_len) {
-                check_cancel(cancel)?;
-                let count = chunk_len.min(self.len - start);
-                // SAFETY: both blocks hold at least len elements, but only the
-                // source prefix is initialized. These allocations are disjoint.
-                unsafe {
-                    let src = old.base().add(start * width);
-                    let dst = next.base().add(start * width);
-                    if self.kind == LaneKind::Ref {
-                        ptr::copy_nonoverlapping(src.cast::<GcSlot>(), dst.cast::<GcSlot>(), count);
-                    } else {
-                        ptr::copy_nonoverlapping(src, dst, count * width);
-                    }
-                }
-            }
-        }
-        self.staged = Some(next);
-        Ok(())
-    }
 }
 
 /// The immutable-count directory is also exactly laid out and heap-accounted.
@@ -342,88 +314,6 @@ impl Drop for Lanes {
         // SAFETY: each descriptor owns its blocks; tear it down before the
         // directory allocation is released. Neither touches referenced objects.
         unsafe { ptr::drop_in_place(self.entries_mut()) };
-    }
-}
-
-struct Resize {
-    additional: usize,
-    replaced: usize,
-    changed: bool,
-}
-
-impl Resize {
-    fn estimate(lanes: &[Lane], capacities: &[Option<usize>]) -> Result<Self, GcError> {
-        if capacities.len() != lanes.len() {
-            return Err(GcError::InvalidIndex);
-        }
-        let mut resize = Self {
-            additional: 0,
-            replaced: 0,
-            changed: false,
-        };
-        for (lane, &target) in lanes.iter().zip(capacities) {
-            let Some(capacity) = target else { continue };
-            if capacity < lane.len {
-                return Err(GcError::InvalidIndex);
-            }
-            if capacity != lane.capacity {
-                let bytes = lane.kind.layout(capacity)?.size();
-                resize.additional = resize
-                    .additional
-                    .checked_add(bytes)
-                    .ok_or(GcError::LayoutOverflow)?;
-                resize.replaced += lane.bytes();
-                resize.changed = true;
-            }
-        }
-        Ok(resize)
-    }
-}
-
-struct Staging<'a>(&'a mut [Lane]);
-
-impl Staging<'_> {
-    fn prepare(
-        &mut self,
-        capacities: &[Option<usize>],
-        cancel: &CancellationToken,
-        #[cfg(test)] fail_at: Option<usize>,
-    ) -> Result<(), LaneError> {
-        #[cfg(test)]
-        let mut allocations = 0;
-        for (lane, &target) in self.0.iter_mut().zip(capacities) {
-            let Some(capacity) = target.filter(|&capacity| capacity != lane.capacity) else {
-                continue;
-            };
-            check_cancel(cancel)?;
-            let layout = lane.kind.layout(capacity)?;
-            #[cfg(test)]
-            if layout.size() != 0 {
-                allocations += 1;
-                if fail_at == Some(allocations) {
-                    return Err(GcError::AllocationFailure.into());
-                }
-            }
-            lane.stage(layout, cancel)?;
-        }
-        check_cancel(cancel)
-    }
-
-    fn commit(&mut self, capacities: &[Option<usize>]) {
-        for (lane, &target) in self.0.iter_mut().zip(capacities) {
-            if let Some(capacity) = target.filter(|&capacity| capacity != lane.capacity) {
-                lane.block = lane.staged.take();
-                lane.capacity = capacity;
-            }
-        }
-    }
-}
-
-impl Drop for Staging<'_> {
-    fn drop(&mut self) {
-        for lane in &mut *self.0 {
-            lane.staged = None;
-        }
     }
 }
 
@@ -627,7 +517,24 @@ impl LaneViews<'_> {
         &mut self,
         fields: [(usize, LaneValue); N],
     ) -> Result<(), LaneError> {
+        let (entries, next) = self.prepare_row(fields, |_, lane| Ok(lane.capacity))?;
         let LaneAccess::Write(lanes, revision) = &mut self.access else {
+            return Err(LaneError::AccessConflict);
+        };
+        for ((index, _), entry) in fields.into_iter().zip(entries) {
+            // SAFETY: every index and entry was checked, and each lane is distinct.
+            unsafe { lanes[index].push_prepared(entry) };
+        }
+        **revision = next;
+        Ok(())
+    }
+
+    fn prepare_row<const N: usize>(
+        &self,
+        fields: [(usize, LaneValue); N],
+        capacity: impl Fn(usize, &Lane) -> Result<usize, LaneError>,
+    ) -> Result<([LaneEntry; N], u64), LaneError> {
+        let LaneAccess::Write(lanes, revision) = &self.access else {
             return Err(LaneError::AccessConflict);
         };
         let &(first, _) = fields.first().ok_or(GcError::InvalidIndex)?;
@@ -635,18 +542,16 @@ impl LaneViews<'_> {
         let mut entries = [LaneEntry::Unit; N];
         for (i, &(index, value)) in fields.iter().enumerate() {
             let lane = lanes.get(index).ok_or(GcError::InvalidIndex)?;
-            if lane.len != row || fields[..i].iter().any(|&(previous, _)| previous == index) {
+            if lane.len != row
+                || fields[..i].iter().any(|&(previous, _)| previous == index)
+                || row >= capacity(index, lane)?
+            {
                 return Err(GcError::InvalidIndex.into());
             }
-            entries[i] = lane.prepare_push(value, self.scoped)?;
+            entries[i] = lane.prepare(value, self.scoped)?;
         }
         let next = revision.checked_add(1).ok_or(LaneError::RevisionOverflow)?;
-        for ((index, _), entry) in fields.into_iter().zip(entries) {
-            // SAFETY: every index and entry was checked, and each lane is distinct.
-            unsafe { lanes[index].push_prepared(entry) };
-        }
-        **revision = next;
-        Ok(())
+        Ok((entries, next))
     }
 
     pub(crate) fn pop(
@@ -761,65 +666,6 @@ impl GcHeap {
             };
             Ok(run(&mut (*payload).data, views))
         }
-    }
-
-    /// Additional bytes at the peak, not the net change. Existing blocks are
-    /// already included in `live_bytes`. Each target is an exact capacity;
-    /// `None` keeps the lane unchanged. Shrinks may not discard live entries.
-    ///
-    /// # Safety
-    /// The owner must meet the same requirements as `read_lane_native`.
-    pub(crate) unsafe fn lane_resize_bytes<T: NativeData>(
-        &self,
-        owner: GcSlot,
-        tag: u16,
-        guard: Option<&LaneGuard>,
-        capacities: &[Option<usize>],
-    ) -> Result<usize, LaneError> {
-        // SAFETY: the caller establishes ownership and liveness.
-        let payload = unsafe {
-            self.checked_native_slot::<LanePayload<T>>(owner, tag, true)?
-                .as_ref()
-        };
-        check_access(&payload.guard, guard, true)?;
-        Ok(Resize::estimate(payload.lanes.entries(), capacities)?.additional)
-    }
-
-    /// Recheck the estimate and atomically replace the requested capacities.
-    /// The caller must run any needed GC before this call; staging can only
-    /// check cancellation and cannot call out or collect.
-    ///
-    /// # Safety
-    /// The owner must meet the same requirements as `read_lane_native`.
-    pub(crate) unsafe fn resize_lanes<T: NativeData>(
-        &mut self,
-        owner: GcSlot,
-        tag: u16,
-        guard: Option<&LaneGuard>,
-        capacities: &[Option<usize>],
-        cancel: &CancellationToken,
-    ) -> Result<(), LaneError> {
-        // SAFETY: the caller establishes ownership and liveness. Project only
-        // the lanes exclusively; never retag the guard word with a mutable loan.
-        let payload =
-            unsafe { self.checked_native_slot::<LanePayload<T>>(owner, tag, true)? }.as_ptr();
-        unsafe { check_access(&(*payload).guard, guard, true)? };
-        let lanes = unsafe { (*payload).lanes.entries_mut() };
-        let estimate = Resize::estimate(lanes, capacities)?;
-        if !estimate.changed {
-            return Ok(());
-        }
-        let peak = self.admit_bytes(estimate.additional)?;
-        let mut staged = Staging(lanes);
-        staged.prepare(
-            capacities,
-            cancel,
-            #[cfg(test)]
-            self.fail_lane_allocation_at.take(),
-        )?;
-        staged.commit(capacities);
-        self.live_bytes = peak - estimate.replaced;
-        Ok(())
     }
 
     /// # Safety

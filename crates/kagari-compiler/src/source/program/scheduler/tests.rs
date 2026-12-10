@@ -180,7 +180,7 @@ fn concrete_tuple_bridge() -> CheckedProgram {
     // Compile the real Hash and Eq declarations without unrelated foundation modules.
     let snapshot = sources.snapshot();
     let mut assembly = snapshot.assembly();
-    let modules = ["cmp", "default", "hash", "ops", "option"];
+    let modules = ["cmp", "default", "hash", "iter", "ops", "option"];
     assembly.add_files(
         packaged_modules()
             .iter()

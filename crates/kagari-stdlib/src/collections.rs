@@ -1,5 +1,6 @@
 //! Bind the authored collection storage, comparison, and Debug contracts.
 
+mod hash;
 mod vec;
 
 use kagari_runtime::{
@@ -15,12 +16,14 @@ const COMPARISONS: [(&str, Shape, usize); 3] = [
     ("map", Shape::Map, 2),
 ];
 
-pub(crate) fn storage() -> StorageBinding {
-    vec::storage()
+pub(crate) fn storage() -> Vec<StorageBinding> {
+    let [map, set] = hash::storage();
+    vec![vec::storage(), map, set]
 }
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
     vec::source_bindings(bindings);
+    hash::source_bindings(bindings);
     for (family, shape, arity) in COMPARISONS {
         bindings.push(
             Binding::function(

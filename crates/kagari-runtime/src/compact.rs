@@ -1,5 +1,7 @@
 //! Source-free embedding and execution for verified Compact products.
 
+use crate::heap::storage::native::lanes::resize::RebuildLanes;
+
 pub use crate::{
     api::{
         engine::{
@@ -42,6 +44,10 @@ pub use crate::{
     },
     vm::native::generic::{GenericCtx, GenericOutput, GenericValue, LaneId},
 };
+
+/// Temporary access to one managed owner's original and staged scalar lanes.
+/// This loan cannot allocate in the VM, collect, or call back into Kagari.
+pub struct LaneRebuild<'a>(pub(crate) RebuildLanes<'a>);
 
 pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 

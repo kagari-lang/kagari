@@ -173,9 +173,8 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     let inputs = ModuleLoweringInputs::new(&input, &cancel).unwrap();
     assert!(queue.apply(batch, &cancel).unwrap());
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
-    state
-        .process(queue.module(owner).unwrap(), &inputs, &options)
-        .unwrap();
+    let delta = queue.take_pending(owner).unwrap();
+    state.process(&delta, &inputs, &options).unwrap();
     let result = state.finish(&inputs, &options).unwrap();
     assert!(
         result
@@ -217,7 +216,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     assert!(
         ModuleLowering::initialize(module, &inputs, &limited)
             .and_then(|mut state| {
-                state.process(queue.module(owner).unwrap(), &inputs, &limited)?;
+                state.process(&delta, &inputs, &limited)?;
                 state.finish(&inputs, &limited)
             })
             .is_err()
@@ -293,7 +292,11 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
     let options = MirLoweringOptions::default();
     let inputs = ModuleLoweringInputs::new(&input, &options.cancel).unwrap();
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
-    state.process(&requests, &inputs, &options).unwrap();
+    let delta = LoweringRequests {
+        products: requests,
+        boxes: vec![],
+    };
+    state.process(&delta, &inputs, &options).unwrap();
     let lowered = state.finish(&inputs, &options).unwrap();
     let methods = lowered
         .module

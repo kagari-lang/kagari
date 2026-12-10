@@ -193,6 +193,41 @@ fn release_keeps_the_historical_construction_demand_without_a_construction_instr
 }
 
 #[test]
+fn bounded_parent_table_requires_its_own_exact_witness() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../../../../tests/fixtures/compact-bounded-parent.kgr");
+    let mir = mir_with_level(source, OptLevel::Release);
+    let program = emit(&mir, &cancel).unwrap();
+    let bytes = wire::encode(&program, &cancel).unwrap();
+    let mut decoded = wire::decode(&bytes, &cancel).unwrap();
+    VerifiedCompactProgram::new(decoded.clone(), &cancel).unwrap();
+
+    let mut removed = 0;
+    for body in &mut decoded.update_evidence.bodies {
+        body.requirement.calls.retain(|call| {
+            if let CallRequirement::Construction(witness) = call
+                && witness.requirement.interface.declaration.name() == Some("Parent")
+            {
+                assert!(
+                    matches!(&witness.selection, ConstructionSelection::Declared {
+                    constructions, ..
+                } if constructions.iter().any(|bound|
+                    bound.requirement.interface.declaration.name() == Some("KeyProof")))
+                );
+                removed += 1;
+                return false;
+            }
+            true
+        });
+    }
+    assert_eq!(removed, 1);
+    assert_eq!(
+        VerifiedCompactProgram::new(decoded, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("compact interface construction witness"),
+    );
+}
+
+#[test]
 fn interface_admission_rejects_wrong_witness_and_call_evidence() {
     let cancel = CancellationToken::default();
     let mir = mir_with_level(INTERFACES, OptLevel::None);

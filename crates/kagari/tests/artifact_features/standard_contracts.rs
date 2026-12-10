@@ -42,6 +42,18 @@ fn source_free_native_bindings_execute_and_release_scopes() {
 }
 
 #[test]
+fn source_free_hash_collections_dispatch_through_dynamic_views() {
+    let cancel = CancellationToken::default();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(fixture(&cancel), &cancel).unwrap();
+    let collections = program
+        .bind::<(), i32>("required_hash_collections")
+        .unwrap();
+    let mut actor = program.runtime(Limits::default());
+    assert_eq!(actor.call(collections, (), &cancel).unwrap(), 4313);
+}
+
+#[test]
 fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
     let cancel = CancellationToken::default();
     let engine = portable::installation(None, &cancel).unwrap().into_engine();

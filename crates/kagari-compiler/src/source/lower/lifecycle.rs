@@ -3,13 +3,13 @@
 use crate::source::{
     admission::CheckedModule,
     lower::{
-        MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringProducts,
-        ModuleLoweringUsage, abi, function,
+        LoweringRequests, MirLoweringError, ModuleLowering, ModuleLoweringInputs,
+        ModuleLoweringProducts, ModuleLoweringUsage, abi, function,
         instances::{InstanceBody, InstancePlanner, MirLoweringOptions},
         statics,
     },
 };
-use kagari_exec::{exec_types::named::FunctionOrigin, updates::DemandRequests};
+use kagari_exec::exec_types::named::FunctionOrigin;
 use kagari_hir::hir::item::{Item, function::FunctionKind};
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -57,7 +57,7 @@ impl<'a> ModuleLowering<'a> {
     /// A failure during processing invalidates this state for further use.
     pub fn process(
         &mut self,
-        requests: &DemandRequests,
+        requests: &LoweringRequests,
         inputs: &ModuleLoweringInputs<'_>,
         available: &MirLoweringOptions,
     ) -> Result<ModuleLoweringUsage, MirLoweringError> {
@@ -100,10 +100,13 @@ impl<'a> ModuleLowering<'a> {
     fn process_pending(
         &mut self,
         module: &CheckedModule<'_>,
-        requests: &DemandRequests,
+        requests: &LoweringRequests,
         planner: &mut InstancePlanner<'_>,
     ) -> Result<(), MirLoweringError> {
-        planner.request_products(requests)?;
+        planner.request_products(&requests.products)?;
+        for request in &requests.boxes {
+            planner.prepare_boxing_proofs(request)?;
+        }
         loop {
             self.drain_bodies(planner)?;
             self.layouts
@@ -288,6 +291,7 @@ impl<'a> ModuleLowering<'a> {
             bridge_functions: &self.bridges.functions,
             native_targets: &self.instances.native_targets,
             interface_instances: &self.instances.interface_instances,
+            boxing_proofs: &self.instances.boxing_proofs,
             structures: &self.layouts.structures,
             enumerations: &self.layouts.enumerations,
             abi: &self.abi,

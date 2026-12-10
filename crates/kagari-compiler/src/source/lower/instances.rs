@@ -1,7 +1,7 @@
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{
-        MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
+        BoxingProofs, MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
         instances::{lexical_sites::LexicalSites, state::InstanceState},
         scope_module_catalog,
     },
@@ -206,6 +206,7 @@ pub(super) struct InstancePlanner<'a> {
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
     pub interface_instances: Vec<InterfaceTableApplication>,
+    pub(super) boxing_proofs: Vec<BoxingProofs>,
     keys: HashMap<InstanceKey, InstanceId>,
 
     lexical_sites: LexicalSites,
@@ -296,6 +297,7 @@ impl<'a> InstancePlanner<'a> {
             host_types: state.host_types,
             interface_bridges: state.interface_bridges,
             interface_instances: state.interface_instances,
+            boxing_proofs: state.boxing_proofs,
             native_targets: state.native_targets,
             keys: state.keys,
 
@@ -317,6 +319,7 @@ impl<'a> InstancePlanner<'a> {
             host_types: self.host_types,
             interface_bridges: self.interface_bridges,
             interface_instances: self.interface_instances,
+            boxing_proofs: self.boxing_proofs,
             native_targets: self.native_targets,
             keys: self.keys,
 

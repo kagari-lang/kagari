@@ -1,0 +1,13 @@
+use std::collections::{HashSet, Map, MutableMap, MutableSet, Set};
+
+fn write_through_map(values: MutableMap<i32, i32>) {
+    val read: Map<i32, i32> = values;
+    read.insert(1, 42);
+}
+
+fn write_through_set(values: MutableSet<i32>) {
+    val read: Set<i32> = values;
+    read.remove(1);
+}
+
+fn invalid_key_type(_values: HashSet<f64>) {}

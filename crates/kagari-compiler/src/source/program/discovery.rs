@@ -4,7 +4,7 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
-        SourceProgramError,
+        SourceProgramError, boxing_evidence,
         interface_requests::ForeignInterfaces,
         scheduler::{ScheduledModule, lowering_error},
         update_requests::RequestQueue,
@@ -13,10 +13,12 @@ use crate::source::{
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
     call_contracts::construction::{
-        ConstructionBody, ConstructionMethod, closed_constructions, native_construction,
+        ConstructionBody, ConstructionMethod, closed_constructions,
+        evidence::ConstructionSelection, native_construction,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
+    updates::limits::Budget,
 };
 
 use kagari_mir::program::construction::{
@@ -33,6 +35,7 @@ struct ProductCursor {
     bridges: usize,
     natives: usize,
     interfaces: usize,
+    boxing_proofs: usize,
 }
 
 // Match whole-program collection precedence even when an earlier module's
@@ -83,6 +86,11 @@ impl Discovery {
         self.cursors
             .resize_with(states.len(), ProductCursor::default);
         let error = |error| lowering_error(root, error, options);
+        let boxing_error = |error| SourceProgramError::Update {
+            stage: "discover nested boxing demands",
+            error,
+        };
+        let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
         // Register the whole new output batch before routing uses. Otherwise a
         // generated adapter in a later module could be mistaken for a source root.
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
@@ -213,11 +221,31 @@ impl Discovery {
                     foreign.request(caller, instance, requests)?;
                 }
             }
+            // A parent's own bounds can select additional boxes not mentioned in
+            // the child's body or its bound evidence. Close those demands as well.
+            for proof in &products.boxing_proofs[cursor.boxing_proofs..] {
+                let mut apps = Vec::new();
+                for witness in &proof.witnesses {
+                    budget.visit().map_err(boxing_error)?;
+                    if let ConstructionSelection::Declared { constructions, .. } =
+                        &witness.selection
+                    {
+                        boxing_evidence::collect_apps(constructions, &mut apps, &mut budget)
+                            .map_err(boxing_error)?;
+                    }
+                }
+                for app in apps {
+                    if app.key.authored().is_some() {
+                        requests.boxing(app.clone()).map_err(error)?;
+                    }
+                }
+            }
             self.cursors[index] = ProductCursor {
                 functions: products.functions.len(),
                 bridges: products.bridge_functions.len(),
                 natives: products.native_targets.len(),
                 interfaces: products.interface_instances.len(),
+                boxing_proofs: products.boxing_proofs.len(),
             };
         }
         Ok(())
@@ -281,7 +309,7 @@ impl Discovery {
                 .map_err(|_| error(TypeTransformError::Cancelled))?;
             if !self.interfaces.contains(&instance) {
                 let added = requests
-                    .construction(instance)
+                    .construction(instance.clone())
                     .map_err(|cause| lowering_error(root, cause, options))?;
                 if !added {
                     return Err(lowering_error(
@@ -291,6 +319,11 @@ impl Discovery {
                     ));
                 }
                 changed = true;
+            }
+            if instance.key.authored().is_some() {
+                changed |= requests
+                    .boxing(instance)
+                    .map_err(|cause| lowering_error(root, cause, options))?;
             }
         }
         Ok((!changed).then_some(methods))
