@@ -1,5 +1,8 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
+#[cfg(test)]
+mod tests;
+
 use super::scalar::ProjectionError;
 use crate::{
     program::{ConstantOperand, SlotBank, SlotType, SwitchTable, TypedConstant},
@@ -20,13 +23,14 @@ use kagari_exec::{
     numeric_exec::payload::operation::ScalarOperation,
 };
 use kagari_types::{
+    callable::Signature,
     integer::IntegerOp,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
-/// Project a synchronous function with no closure captures. The scalar bank
-/// keeps Compact order, with scalar parameters first in signature order.
+/// Project a synchronous body. The scalar ingress prefix keeps Compact order:
+/// captures first, then materialized scalar parameters in signature order.
 /// References stay in Runtime, which also owns outgoing staging for bodies
 /// with reference locals or an outgoing reference window.
 ///
@@ -49,11 +53,11 @@ pub fn project(
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
     let closure = program.closure_entry(id);
-    if function.is_async || closure.is_some_and(|entry| !entry.captures().is_empty()) {
+    if function.is_async {
         return Ok(None);
     }
     // The seal proves each bank's prefix and allocates no slot for Never.
-    let mut param_count = 0;
+    let mut param_count = closure.map_or(0, |entry| entry.capture_counts().1);
     for ty in &function.signature.params {
         check(cancel)?;
         if !ty.is_never() && SlotBank::for_value(ty) == SlotBank::Scalar {
@@ -375,6 +379,16 @@ impl Projection<'_> {
                     src: b,
                 }
             }
+            (Opcode::CallDirect | Opcode::CallHelper, Operands::CallDirect { result, .. })
+            | (Opcode::CallNative, Operands::CallNative { result, .. })
+                if self.managed_staging =>
+            {
+                banked_call(pc, result)
+            }
+            (Opcode::CallClosure, Operands::CallClosure { result, .. })
+            | (Opcode::CallInterface, Operands::CallInterface { result, .. }) => {
+                banked_call(pc, result)
+            }
             (
                 Opcode::CallDirect | Opcode::CallHelper,
                 Operands::CallDirect {
@@ -383,7 +397,30 @@ impl Projection<'_> {
                     target,
                     ..
                 },
-            ) => return self.call(instruction, scalar_base, result, target),
+            ) => {
+                let signature = &self
+                    .program
+                    .function(FunctionRef::new(target as usize))
+                    .ok_or(ProjectionError::Function(self.id))?
+                    .signature;
+                return self.scalar_call(instruction, scalar_base, result, signature);
+            }
+            (
+                Opcode::CallNative,
+                Operands::CallNative {
+                    scalar_base,
+                    result,
+                    import,
+                    ..
+                },
+            ) => {
+                let signature = &self
+                    .program
+                    .native_import(self.id, import)
+                    .ok_or(ProjectionError::Function(self.id))?
+                    .signature;
+                return self.scalar_call(instruction, scalar_base, result, signature);
+            }
             _ => {
                 if let Some(effect) = project_effect(instruction) {
                     effect
@@ -394,32 +431,15 @@ impl Projection<'_> {
         }))
     }
 
-    fn call(
+    fn scalar_call(
         &self,
         instruction: DecodedInstruction,
         scalar_base: u32,
         result: ResultSlot,
-        target: u32,
+        signature: &Signature,
     ) -> Result<Option<ScalarInstruction>, ProjectionError> {
+        // The seal checked the bases and result against this concrete signature.
         let pc = instruction.start_pc;
-        if self.managed_staging {
-            // Runtime consumes both windows at this PC, with any ref result
-            // remaining in the caller's rooted bank. Self-tail is scalar-only.
-            return Ok(Some(ScalarInstruction::CallWithBanks {
-                pc,
-                scalar_result: match result {
-                    ResultSlot::Scalar(slot) => Some(slot),
-                    ResultSlot::Ref(_) | ResultSlot::Unit => None,
-                },
-            }));
-        }
-        // The seal checked this concrete signature against the declaration or
-        // helper contract, and the encoded bases and result against that signature.
-        let signature = &self
-            .program
-            .function(FunctionRef::new(target as usize))
-            .ok_or(ProjectionError::Function(self.id))?
-            .signature;
         if !signature.result.is_never() && scalar_type(&signature.result).is_none() {
             return Ok(None);
         }
@@ -455,6 +475,17 @@ impl Projection<'_> {
     }
 }
 
+fn banked_call(pc: usize, result: ResultSlot) -> ScalarInstruction {
+    // Runtime consumes both windows at this PC and keeps ref results rooted.
+    ScalarInstruction::CallWithBanks {
+        pc,
+        scalar_result: match result {
+            ResultSlot::Scalar(slot) => Some(slot),
+            ResultSlot::Ref(_) | ResultSlot::Unit => None,
+        },
+    }
+}
+
 fn scalar_type(ty: &Ty) -> Option<ValueType> {
     // The ABI describes carriers; each Numeric operation keeps its exact domain.
     match ty.kind() {
@@ -482,6 +513,16 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
             Operands::Ab { b: src, .. },
         )
         | (Opcode::SetStructFieldScalar, Operands::StructFieldWrite { src, .. })
+        | (Opcode::HostSetFieldScalar, Operands::Field { value: src, .. })
+        | (Opcode::StoreStaticScalar, Operands::Index { reg: src, .. })
+        | (
+            Opcode::MakeInterface,
+            Operands::MakeInterface {
+                receiver: src,
+                bank: SlotBank::Scalar,
+                ..
+            },
+        )
         | (Opcode::ArrayRepeatRef, Operands::Abc { c: src, .. })
         | (Opcode::ArrayGetRef | Opcode::ArraySetRef, Operands::Abc { b: src, .. }) => {
             ([Some(src), None], None)
@@ -491,6 +532,8 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
         }
         (Opcode::ArrayGetScalar, Operands::Abc { b, c, .. }) => ([Some(b), None], Some(c)),
         (Opcode::ReadCellScalar, Operands::Ab { b: dst, .. })
+        | (Opcode::HostGetFieldScalar, Operands::Field { value: dst, .. })
+        | (Opcode::LoadStaticScalar, Operands::Index { reg: dst, .. })
         | (Opcode::GetTupleFieldScalar, Operands::TupleField { dst, .. })
         | (
             Opcode::GetStructFieldScalar
@@ -508,10 +551,29 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
             | Opcode::MoveRef
             | Opcode::MakeCellRef
             | Opcode::ReadCellRef
-            | Opcode::WriteCellRef,
+            | Opcode::WriteCellRef
+            | Opcode::UpcastInterface
+            | Opcode::DisplayString,
             Operands::Ab { .. },
         )
-        | (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { .. })
+        | (
+            Opcode::LoadString
+            | Opcode::LoadStringWide
+            | Opcode::LoadStaticRef
+            | Opcode::StoreStaticRef,
+            Operands::Index { .. },
+        )
+        | (Opcode::HostGetFieldRef | Opcode::HostSetFieldRef, Operands::Field { .. })
+        | (Opcode::MakeClosure, Operands::MakeClosure { .. })
+        | (
+            Opcode::MakeInterface,
+            Operands::MakeInterface {
+                bank: SlotBank::Ref,
+                ..
+            },
+        )
+        | (Opcode::StrConcatN, Operands::StrConcatN { .. })
+        | (Opcode::StringPartsJoin, Operands::Abc { .. })
         | (Opcode::MakeArrayScalar | Opcode::MakeArrayRef, Operands::MakeArray { .. })
         | (
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr,

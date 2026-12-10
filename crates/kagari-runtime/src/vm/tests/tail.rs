@@ -87,7 +87,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
             }
         };
         let result = Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &image.image,
             scratch: &mut scratch,
@@ -136,7 +136,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     for frames in [1, 2] {
         let mut scratch = Scratch::default();
         let mut execution = Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &old.image,
             scratch: &mut scratch,

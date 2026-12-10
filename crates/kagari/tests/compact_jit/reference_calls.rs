@@ -53,9 +53,7 @@ fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a s
 fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
-    // Static access stays interpreted through J04. In particular an array no
-    // longer witnesses fallback once the reference and heap helpers are native.
-    opcode_pc(&product, "middle", Opcode::LoadStaticScalar);
+    opcode_pc(&product, "middle", Opcode::MakeRange);
     let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
     let leaf = product
         .function(function_ref(&product, "leaf"))
@@ -198,7 +196,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         )
         .unwrap();
     let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
-    opcode_pc(&product, "middle", Opcode::LoadStaticScalar);
+    opcode_pc(&product, "middle", Opcode::MakeRange);
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
     let stores = [
         ("store_array", Opcode::MakeArrayRef, "[player]"),
@@ -233,15 +231,24 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         ..Limits::default()
     });
 
-    // Both calls to middle are internal returns into native code; only escape
+    // Both calls to interpreted middle return into native code; only escape
     // actually returns the scoped capability to the host boundary.
     let mut hp = 17;
     assert_eq!(actor.scope_host(&scoped, &mut hp, (), &cancel).unwrap(), 17);
-    assert_eq!(actor.jit_entries(), 2, "only scoped and leaf enter JIT");
+    assert_eq!(
+        actor.jit_entries(),
+        3,
+        "scoped, leaf, and observe enter JIT"
+    );
+    let before = actor.jit_entries();
     let Err(error) = actor.scope_host(&escape, &mut hp, (), &cancel) else {
         panic!("a scoped Host loan escaped through a native result");
     };
-    assert_eq!(actor.jit_entries(), 4, "only escape and leaf enter JIT");
+    assert_eq!(
+        actor.jit_entries() - before,
+        2,
+        "only escape and leaf enter JIT"
+    );
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert_eq!(
         error.to_string(),
@@ -249,11 +256,12 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     );
 
     let mut next = 53;
+    let before = actor.jit_entries();
     assert_eq!(
         actor.scope_host(&scoped, &mut next, (), &cancel).unwrap(),
         53
     );
-    assert_eq!(actor.jit_entries(), 6);
+    assert_eq!(actor.jit_entries() - before, 3);
 
     // Each probe would return a scalar if the allocation succeeded: rejecting
     // a scoped result at the Rust boundary cannot mask a missed storage check.

@@ -1,0 +1,5 @@
+pub host struct Driver;
+
+pub native fn drive(driver: Driver, mode: i32, seed: i32) -> i32;
+
+pub native fn cancel_here() -> i32;

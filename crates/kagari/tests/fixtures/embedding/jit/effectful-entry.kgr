@@ -1,3 +1,5 @@
+use core::ops::{Bound, RangeBounds};
+
 static var CALLS: i32 = 0;
 
 pub fn calls() -> i32 {
@@ -6,5 +8,8 @@ pub fn calls() -> i32 {
 
 fn main() -> i32 {
     CALLS += 1;
-    CALLS
+    match (CALLS..).start_bound() {
+        Bound::Included(count) => count,
+        _ => 0,
+    }
 }

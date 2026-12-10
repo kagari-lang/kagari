@@ -420,7 +420,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     };
     let mut scratch = Scratch::default();
     let mut execution = Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image: &linked.image,
         scratch: &mut scratch,
@@ -712,7 +712,7 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
     };
     let mut scratch = Scratch::default();
     let result = Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image: &linked.image,
         scratch: &mut scratch,

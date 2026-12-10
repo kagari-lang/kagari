@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use kagari_bytecode::word::ResultSlot;
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{ids::FunctionRef, jit::JitEntry};
 
 use crate::{
     code::{BodyIndex, CodeLease, PreparedFunc},
@@ -102,22 +102,37 @@ impl Execution<'_> {
         result: ResultSlot,
         from_native: bool,
     ) -> Result<CallFrame, Fault> {
-        let lease = target.retained.as_ref().unwrap_or(&self.image.code);
-        let stack_bytes = if self.jit_enabled() {
-            lease
-                .jit_entry(target.index)
-                .map(|entry| entry.stack_bytes())
-        } else {
-            None
-        };
         let reserved =
             handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
-        // A native caller also needs room for a nested Rust interpreter drive.
-        // Only spare capacity changed before either admission could fail.
-        if let Some(bytes) = stack_bytes.or(from_native.then_some(0)) {
+        self.check_reserved_call_stack(&reserved, from_native)?;
+        Ok(reserved.enter(self.scratch))
+    }
+
+    pub(super) fn script_stack_requirement(
+        &self,
+        lease: &CodeLease,
+        index: BodyIndex,
+        from_native: bool,
+    ) -> Option<usize> {
+        let stack_bytes = self
+            .select_jit_entry(lease, index)
+            .map(JitEntry::stack_bytes);
+        // A native caller needs room for a nested Rust drive even for an interpreted target.
+        stack_bytes.or(from_native.then_some(0))
+    }
+
+    /// Check without collecting or committing any part of the reserved call.
+    pub(super) fn check_reserved_call_stack(
+        &self,
+        reserved: &ReservedCall<'_>,
+        from_native: bool,
+    ) -> Result<(), Fault> {
+        let lease = reserved.retained.as_deref().unwrap_or(&self.image.code);
+        if let Some(bytes) = self.script_stack_requirement(lease, reserved.frame.body, from_native)
+        {
             check_native_call_stack(bytes)?;
         }
-        Ok(reserved.enter(self.scratch))
+        Ok(())
     }
 
     /// Restart a certified scalar-only tail site in the active body.

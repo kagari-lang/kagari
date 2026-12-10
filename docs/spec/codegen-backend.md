@@ -44,9 +44,11 @@ manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 The SDK JIT handles eligible synchronous bodies with Compact control flow,
 including multiple returns, back edges and switch tables. It preserves
 width-exact checked arithmetic, shifts and conversions. Floating remainder uses
-an ABI leaf helper. Direct and exact-helper calls re-enter Runtime for target
-selection and admission; certified scalar self-tail calls may reuse their frame.
-Generated code delegates heap operations to Runtime by verified word PC; it
-neither embeds GC pointers nor reads heap layouts. The interpreter remains the
+an ABI leaf helper. Script, closure, interface and Native call sites re-enter
+Runtime for target selection and admission; certified scalar self-tail calls
+may reuse their frame. An admitted generated closure receives the verified
+scalar capture prefix followed by scalar user arguments. Generated code
+delegates managed operations, Host fields and static access to Runtime by
+verified word PC; it neither embeds GC pointers nor reads heap layouts. The interpreter remains the
 semantic reference. The separate single-entry AOT path still requires zero
 arguments.

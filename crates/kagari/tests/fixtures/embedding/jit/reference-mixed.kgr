@@ -1,4 +1,4 @@
-static var SHIFT: i32 = 3;
+use core::ops::{Bound, RangeBounds};
 
 pub fn make(seed: i32) -> [i32] {
     [seed]
@@ -15,8 +15,12 @@ fn leaf(values: [i32], spare: [i32], divisor: i32, bump: i32) -> [i32] {
 }
 
 fn middle(values: [i32], spare: [i32], divisor: i32) -> [i32] {
-    val result = leaf(values, spare, divisor, SHIFT);
-    spare[0] += SHIFT;
+    val shift = match (3..).start_bound() {
+        Bound::Included(start) => start,
+        _ => 0,
+    };
+    val result = leaf(values, spare, divisor, shift);
+    spare[0] += shift;
     result
 }
 

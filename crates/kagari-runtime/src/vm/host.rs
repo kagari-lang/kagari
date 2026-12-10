@@ -113,7 +113,7 @@ impl Vm {
                     cancel,
                     host: Some(access),
                     tasks: self.tasks.as_deref_mut(),
-                    jit_entries: Some(&mut self.jit_entries),
+                    jit: Some(&mut self.jit),
                     #[cfg(test)]
                     before_instruction: None,
                 }

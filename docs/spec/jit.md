@@ -7,10 +7,10 @@ MIR. Use the same typed handles and actor methods as for interpretation.
 
 Supported synchronous bodies can use scalar and reference arguments, locals
 and results. JIT handles scalar operations and control flow, direct and
-exact-helper calls, string literals and comparison, arrays, aggregate and cell
-operations, and Result error origins. Unsupported operations, including Native
-calls, Host field access and suspension, stay in the interpreter. A native
-caller can enter an interpreted body, which can in turn call native code.
+exact-helper calls, closures, interface dispatch, installed Native calls and
+Host fields, statics, and supported managed operations. Unsupported bodies,
+including those that suspend, stay in the interpreter. A native caller can
+enter an interpreted body, which can in turn call native code.
 `require_jit_entry` rejects a missing or unsupported normal artifact entry at
 link or update, not unrelated bodies. `kg run --jit` uses this engine
 configuration; scalar Windows AOT remains a separate single-entry path. See
@@ -35,12 +35,19 @@ writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. Heap operations reuse Runtime's
 existing helpers with the same roots, Host checks and fault origins; only their
 scalar inputs and outputs cross the native helper boundary. A failure retains
-the originating frame and word PC. Rust panics do not unwind through generated
-code.
+the originating frame and word PC. Native providers use the interpreter's
+binding and reentry checks; a terminal nested fault wins over a provider's
+return value. A Rust provider panic resumes unwinding only after control is
+back in Rust. Cold static access uses the exact initializer recipe, then
+retries the parked access without replaying prior effects.
 
 Scheduler slices, including synchronous callbacks invoked from a slice, always
 interpret. A synchronous callback outside a slice can enter an eligible JIT body.
 An admitted native body never suspends or restarts in the interpreter after failure.
+`Runtime::set_jit_exclusions` replaces one actor's entry exclusions using exact
+image/body locations. It neither pins code nor affects a replacement image or
+another actor. It does not change the link-time `require_jit_entry` policy or
+provide mid-frame debugger inspection.
 
 ## Code lifetime and reload
 
@@ -50,7 +57,9 @@ update preparation APIs compile the exact candidate off the publication lock:
 compile failure or observed cancellation produces no update, and a stale update
 cannot replace the active image. Ordinary typed handles and `CallDirect` select
 the actor's current adopted publication; `CallHelper` selects from the exact
-caller lease. String literal reads also use the exact executing lease. A
+caller lease. Generated closures retain their creation lease and captures;
+named callable values select the current body. String literal reads use the
+exact executing lease. A
 certified scalar self-tail site reuses its frame only if the resolved
 call satisfies Runtime's tail-reuse rules, including exact lease and body
 identity. Otherwise it uses ordinary call admission. See

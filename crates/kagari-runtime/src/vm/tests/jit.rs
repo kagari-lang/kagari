@@ -334,6 +334,96 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
     }
 }
 
+fn jit_exclusion_fixture(value: i32) -> (CompactProgram, FunctionRef) {
+    let (mut draft, target) = scalar_fixture();
+    let int = Ty::builtin(BuiltinType::I32);
+    let entry = add_body(&mut draft, "main", int.clone());
+    let body = &mut draft.functions[entry];
+    draft.exports.entry = Some(body.identity.declaration.clone());
+    body.scalars.push(SlotType::Value(int));
+    body.max_out_scalars = 1;
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: value });
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 });
+    emit(
+        body,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 1,
+            result: ResultSlot::Scalar(0),
+            target: target.index() as u32,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    (wire_draft(draft), target)
+}
+
+#[test]
+fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
+    let cancel = CancellationToken::default();
+    let (base, target) = jit_exclusion_fixture(37);
+    let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
+    let program = Engine::default()
+        .with_jit(backend.clone())
+        .link(VerifiedCompactProgram::new(base, &cancel).unwrap(), &cancel)
+        .unwrap()
+        .into_shared();
+    let old_owner = backend.last_owner();
+    let mut actor_a = program.runtime(Limits::default());
+    let mut actor_b = program.runtime(Limits::default());
+    let interrupted = CancellationToken::default();
+    CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));
+    let Err(error) = actor_a.run_entry(&interrupted) else {
+        panic!("the JIT shim must cancel at the leaf return");
+    };
+    assert!(matches!(error.fault, Fault::Cancelled));
+    let old = error.location().unwrap();
+    assert_eq!(old.pc, RETURN_PC);
+    assert_eq!(actor_a.jit_entries(), 1);
+
+    actor_a.set_jit_exclusions(&[old]).unwrap();
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(actor_a.jit_entries(), 1, "actor A interprets the leaf");
+    assert_eq!(
+        actor_b.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(
+        actor_b.jit_entries(),
+        1,
+        "actor B still enters the same leaf"
+    );
+
+    actor_a.set_jit_exclusions(&[]).unwrap();
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(actor_a.jit_entries(), 2, "clearing restores JIT entry");
+    actor_a.set_jit_exclusions(&[old]).unwrap();
+
+    let (replacement, _) = jit_exclusion_fixture(73);
+    let update = program.prepare_update(replacement, &cancel).unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(73)
+    );
+    assert_eq!(
+        actor_a.jit_entries(),
+        3,
+        "v2 has the same body index but a different image"
+    );
+    drop(actor_b);
+    assert!(
+        old_owner.upgrade().is_none(),
+        "the exclusion must not pin v1 code"
+    );
+}
+
 fn assert_vm_idle(vm: &Vm, scoped_base: usize) {
     let scratch = vm.dedicated.as_deref().unwrap();
     assert_idle(scratch);
@@ -370,7 +460,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
         panic!("JIT must share logical frame admission");
     };
     assert!(matches!(error.fault, Fault::StackOverflow));
-    assert_eq!(no_frames.jit_entries, 0);
+    assert_eq!(no_frames.jit_entries(), 0);
     assert_vm_idle(&no_frames, 0);
 
     let mut vm = Vm::dedicated(staged.image, Limits::default());
@@ -381,7 +471,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     assert!(matches!(error.fault, Fault::NativeStackOverflow));
     let location = error.location.unwrap();
     assert_eq!((location.body, location.pc), (body, POLL_PC));
-    assert_eq!(vm.jit_entries, 0);
+    assert_eq!(vm.jit_entries(), 0);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before);
     assert_vm_idle(&vm, scoped_base);
 }
@@ -416,7 +506,7 @@ fn cancellation_at_jit_return_scalar_reports_its_word_pc_and_leaves_no_result() 
     assert_eq!(location.image_id, image_id);
     assert_eq!(location.function.as_ref(), &identity);
     assert_eq!((location.body, location.pc), (body, RETURN_PC));
-    assert_eq!(vm.jit_entries, 1);
+    assert_eq!(vm.jit_entries(), 1);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
     assert_vm_idle(&vm, scoped_base);
 
@@ -740,7 +830,7 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
         vm.run_entry(&cancel).unwrap(),
         (_, Value::Scalar(37))
     ));
-    assert_eq!(vm.jit_entries, 1);
+    assert_eq!(vm.jit_entries(), 1);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
     assert_vm_idle(&vm, scoped_base);
 
@@ -751,7 +841,7 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
         task.outcome().unwrap().as_ref(),
         Ok(Value::Scalar(37))
     ));
-    assert_eq!(vm.jit_entries, 1);
+    assert_eq!(vm.jit_entries(), 1);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
     assert_vm_idle(&vm, scoped_base);
 }

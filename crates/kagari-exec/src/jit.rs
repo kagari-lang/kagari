@@ -8,10 +8,12 @@ use crate::{
 };
 
 /// One projected synchronous body. Only scalar locals are represented here;
-/// the scalar parameter prefix excludes references owned by Runtime.
+/// the scalar ingress prefix contains captures followed by parameters, excluding
+/// references owned by Runtime.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarBody {
     pub slots: Vec<ValueType>,
+    /// Number of initialized scalar ingress slots (including closure captures).
     pub param_count: usize,
     pub outgoing_scalars: usize,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.

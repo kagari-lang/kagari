@@ -531,7 +531,7 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     let mut scratch = Scratch::default();
     assert!(matches!(
         Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &staged.image,
             scratch: &mut scratch,

@@ -1,0 +1,712 @@
+use super::{compile, instructions, opcode_pc, release_lowering};
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, prepare},
+    with_jit,
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::{
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        executable::ExecutableModule,
+        host::{
+            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+            HostTypeOwnership, HostTypePolicy,
+        },
+    },
+    ids::FunctionRef,
+    native_import::binding_id,
+};
+use kagari_runtime::{
+    compact::{
+        CompactProviders, ErrorSource, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot,
+        Limits, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter, StringRoot, TypedFunc,
+        UniqueHost,
+    },
+    error::RuntimeErrorKind,
+};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+#[cfg(feature = "stdlib")]
+use kagari_stdlib::{io, portable};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    ty::Ty,
+};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind, panic_any},
+    ptr, slice,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/j05-host-client.kgr");
+const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/j05-host-provider.kgr");
+const CLOSURE_V1: &str = include_str!("../fixtures/embedding/jit/j05-closure-v1.kgr");
+const CLOSURE_V2: &str = include_str!("../fixtures/embedding/jit/j05-closure-v2.kgr");
+const STATICS: &str = include_str!("../fixtures/embedding/jit/j05-statics.kgr");
+const DYNAMIC: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/dynamic.kgr");
+const VALUES: &str =
+    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/values.kgr");
+
+fn native_declaration(
+    owner: &ModuleIdentity,
+    name: &str,
+    args: &[(&str, Ty)],
+    host_policy: Option<HostCallPolicy>,
+) -> NativeDeclaration {
+    let declaration = binding_id(owner, name).unwrap();
+    NativeDeclaration {
+        declaration: declaration.clone(),
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: name.into(),
+                params: args
+                    .iter()
+                    .map(|(name, ty)| Param {
+                        name: (*name).into(),
+                        ty: ty.clone(),
+                        mutable: false,
+                    })
+                    .collect(),
+                generic_params: vec![],
+                bounds: vec![],
+                return_type: i32::ty(),
+            },
+            implementation: CallableImplementation::Native(declaration),
+            host_policy,
+            method_policy: Default::default(),
+        },
+        callable_requirements: vec![],
+        concrete_result: None,
+    }
+}
+
+fn compile_with_provider(
+    session: SourceSession,
+    provider: (&ExecutableModule, &str),
+    client: (&str, &str),
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let (contract, provider) = provider;
+    let (uri, text) = client;
+    let file = SourceFile::new(uri, text);
+    let entry = file.id();
+    let owner = &contract.identity;
+    let packages = PackageEnvironment::new(
+        [
+            (owner.package().clone(), PackageScope::default()),
+            (
+                file.module_identity().package().clone(),
+                PackageScope {
+                    dependency_aliases: [(
+                        owner.package().as_str().into(),
+                        owner.package().clone(),
+                    )]
+                    .into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let provider =
+        SourceFile::new_in_module("memory:///jit-provider.kgr", provider, owner.clone()).unwrap();
+    let session = session
+        .with_providers(
+            SourceSnapshot::single_file(Arc::new(provider)).with_packages(packages.clone()),
+            vec![contract.clone()],
+            cancel,
+        )
+        .unwrap();
+    let checked = session
+        .compile_snapshot(
+            SourceSnapshot::single_file(Arc::new(file)).with_packages(packages),
+            entry,
+            cancel,
+        )
+        .unwrap_or_else(|error| panic!("check {uri}: {error:?}"));
+    prepare(&checked, &release_lowering(cancel))
+        .unwrap_or_else(|error| panic!("prepare {uri}: {error}"))
+}
+
+struct Driver;
+
+impl HostDeclaration for Driver {
+    fn declaration() -> DefinitionId {
+        DefinitionId::root(ModuleIdentity::root("effect_probe"))
+            .unwrap()
+            .child(DefinitionKind::HostType, "Driver", 0)
+            .unwrap()
+    }
+}
+
+struct DriverState {
+    producer: TypedFunc<(i32,), i32>,
+    swallowed: Arc<AtomicBool>,
+    attempts: i32,
+}
+
+struct Drive;
+
+#[derive(Debug, PartialEq)]
+struct ProviderPanic(i32);
+
+impl HostFn for Drive {
+    type Args = (UniqueHost<Driver, DriverState>, i32, i32);
+    type Output = i32;
+
+    const REENTRANT: bool = true;
+
+    fn call<'call>(
+        ctx: &mut HostCtx<'_, 'call, '_>,
+        (driver, mode, seed): (NativeRef<'call, UniqueHost<Driver, DriverState>>, i32, i32),
+    ) -> Result<i32, NativeFault> {
+        let (producer, swallowed, attempts) = ctx.write(&driver, |state| {
+            state.attempts += 1;
+            (state.producer, state.swallowed.clone(), state.attempts)
+        })?;
+        let result = ctx.reenter(producer, (seed,));
+        match mode {
+            1 => {
+                let Err(NativeFault::Execution(error)) = result else {
+                    panic!("nested producer did not return an execution error: {result:?}");
+                };
+                assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+                swallowed.store(true, Ordering::Relaxed);
+                Ok(999)
+            }
+            2 => panic_any(ProviderPanic(result?)),
+            _ => Ok(result? + attempts),
+        }
+    }
+}
+
+struct CancelHere;
+
+impl NativeFn for CancelHere {
+    type Args = ();
+    type Output = i32;
+
+    fn call(ctx: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
+        // Cancel from inside the producer, after its JIT frame has been entered.
+        ctx.cancel().cancel();
+        Ok(5)
+    }
+}
+
+fn host_contract() -> ExecutableModule {
+    let declaration = Driver::declaration();
+    let owner = declaration.module();
+    ExecutableModule {
+        identity: owner.clone(),
+        native_declarations: vec![
+            native_declaration(
+                owner,
+                "drive",
+                &[
+                    ("driver", HostRoot::<Driver>::ty()),
+                    ("mode", i32::ty()),
+                    ("seed", i32::ty()),
+                ],
+                Some(HostCallPolicy {
+                    passing: vec![
+                        HostPassingStyle::UniqueBorrow,
+                        HostPassingStyle::Owned,
+                        HostPassingStyle::Owned,
+                    ],
+                    effects: HostFunctionEffects {
+                        may_trap: true,
+                        may_allocate: true,
+                        may_call_host_services: true,
+                        may_mutate_host_state: true,
+                        ..Default::default()
+                    },
+                }),
+            ),
+            native_declaration(owner, "cancel_here", &[], None),
+        ],
+        host_schemas: vec![TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: "Driver".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        native_storage: vec![],
+        host_fields: vec![],
+    }
+}
+
+#[test]
+fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
+    let cancel = CancellationToken::default();
+    let contract = host_contract();
+    let product = compile_with_provider(
+        SourceSession::core(None, &cancel).unwrap(),
+        (&contract, HOST_PROVIDER),
+        ("memory:///j05-host-client.kgr", HOST_CLIENT),
+        &cancel,
+    );
+    opcode_pc(&product, "run", Opcode::CallNative);
+    opcode_pc(&product, "produce", Opcode::CallNative);
+    let (engine, schema) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&contract),
+        &cancel,
+        |package| {
+            let schema = package.bind_type::<DriverState>(&Driver::declaration())?;
+            package.bind_host_native::<Drive>(&contract.native_declarations[0].declaration)?;
+            package.bind_native::<CancelHere>(&contract.native_declarations[1].declaration)?;
+            Ok(schema)
+        },
+    )
+    .unwrap();
+    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let run = program
+        .bind::<(HostRoot<Driver>, i32, i32), i32>("run")
+        .unwrap();
+    let committed = program.bind::<(), i32>("committed").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 2,
+        ..Default::default()
+    });
+    let swallowed = Arc::new(AtomicBool::new(false));
+    let registration = actor
+        .register_host::<Driver, _>(
+            &schema,
+            DriverState {
+                producer: program.bind("produce").unwrap(),
+                swallowed: swallowed.clone(),
+                attempts: 0,
+            },
+        )
+        .unwrap();
+    let root = actor.root_host(&registration).unwrap();
+
+    // Warm the marker alone so each effectful call has exactly two script frames.
+    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 0);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(run, (&root, 0, 10), &cancel).unwrap(), 32);
+    assert_eq!(actor.jit_entries() - before, 2, "run and producer");
+
+    let before = actor.jit_entries();
+    let attempt = CancellationToken::default();
+    let error = actor.call(run, (&root, 1, -2), &attempt).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    assert!(
+        swallowed.load(Ordering::Relaxed),
+        "provider never reached its Ok(999) path"
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        2,
+        "cancelled producer entered JIT"
+    );
+    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 22);
+
+    let before = actor.jit_entries();
+    let panic = catch_unwind(AssertUnwindSafe(|| actor.call(run, (&root, 2, 7), &cancel)))
+        .expect_err("provider panic did not resume to the Rust caller");
+    assert_eq!(
+        panic.downcast_ref::<ProviderPanic>(),
+        Some(&ProviderPanic(15))
+    );
+    assert_eq!(actor.jit_entries() - before, 2);
+    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 22);
+
+    // A fresh call must fit the frame limit and reacquire the same unique loan.
+    // The pre-fault mutations of the Rust payload are not rolled back.
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(run, (&root, 0, 3), &cancel).unwrap(), 14);
+    assert_eq!(actor.jit_entries() - before, 2);
+    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 11);
+}
+
+fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {
+    assert_eq!(site.uri(), uri);
+    let span = site.span();
+    &text[span.start as usize..span.end as usize]
+}
+
+#[test]
+fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body() {
+    const URI: &str = "memory:///j05-closure.kgr";
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let lowering = release_lowering(&cancel);
+    let checked = session
+        .compile_source(SourceFile::new(URI, CLOSURE_V1))
+        .unwrap();
+    let product = prepare(&checked, &lowering).unwrap();
+    let closure = instructions(&product, "save")
+        .iter()
+        .find_map(|op| match op.operands {
+            Operands::MakeClosure { target, .. } => Some(FunctionRef::new(target as usize)),
+            _ => None,
+        })
+        .expect("save did not construct a generated closure");
+    let closure_ops = product.instructions(closure).unwrap();
+    assert!(
+        closure_ops
+            .iter()
+            .any(|op| matches!(op.opcode, Opcode::LoadString | Opcode::LoadStringWide))
+    );
+    let exact_call = closure_ops
+        .iter()
+        .find(|op| op.opcode == Opcode::CallHelper)
+        .unwrap();
+    let Operands::CallDirect { target, .. } = exact_call.operands else {
+        panic!("expected direct helper operands");
+    };
+    let helper = product
+        .function(FunctionRef::new(target as usize))
+        .unwrap()
+        .identity
+        .clone();
+    let closure_id = product.function(closure).unwrap().identity.clone();
+    let helper_pc = exact_call.start_pc;
+    assert!(closure_ops.iter().any(|op| op.opcode == Opcode::CallDirect));
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .require_jit_entry()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let save = program.bind::<(i32,), ()>("save").unwrap();
+    let invoke = program.bind::<(i32,), StringRoot>("invoke").unwrap();
+    let current = program.bind::<(i32,), i32>("current").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 4,
+        ..Default::default()
+    });
+    // Initialize TRACE before the four-frame helper route stores the Err.
+    let initial = actor.run_entry(&cancel).unwrap();
+    assert!(actor.entry_failure(&initial).unwrap().is_none());
+    actor.call(save, (17,), &cancel).unwrap();
+    let first = actor.call(invoke, (1,), &cancel).unwrap();
+    assert_eq!(actor.string(&first).unwrap(), "retained-v1");
+    let v1_trap = actor.call(current, (0,), &cancel).unwrap_err();
+    let v1 = v1_trap.location().unwrap();
+
+    let replacement = session
+        .check_file_replacement(&checked, URI.into(), CLOSURE_V2.into(), &cancel)
+        .unwrap();
+    let successor = prepare(&replacement, &lowering).unwrap();
+    assert!(
+        !successor
+            .program()
+            .functions
+            .iter()
+            .any(|body| body.identity == helper)
+    );
+    let current_pc = opcode_pc(&successor, "current", Opcode::NumericBinary);
+    let invoke_pc = opcode_pc(&successor, "invoke", Opcode::CallClosure);
+    let update = session
+        .prepare_update(&program, &replacement, &lowering)
+        .unwrap();
+    program.publish(update).unwrap();
+
+    let before = actor.jit_entries();
+    let Err(error) = actor.call(invoke, (0,), &cancel) else {
+        panic!("the retained closure did not reach the current trap");
+    };
+    // HashValue in the closed helper is intentionally interpreted; its ordinary
+    // hash method and the final ordinary call may still use generated code.
+    assert_eq!(
+        actor.jit_entries() - before,
+        4,
+        "invoke, retained closure, hash method, current"
+    );
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer division by zero");
+    let v2 = error.location().unwrap();
+    assert_eq!(v2.function(), v1.function());
+    assert_ne!(v2.image_id(), v1.image_id());
+    assert_eq!(v2.epoch(), v1.epoch() + 1);
+    assert_eq!(v2.word_pc(), current_pc);
+    assert_eq!(
+        source_expression(v2.source().unwrap(), URI, CLOSURE_V2),
+        "91 / divisor"
+    );
+
+    // The constructor ran *before* the trap. Its actual stack records the
+    // interpreted exact v1 helper, even though that helper is absent from v2.
+    let marker = actor.run_entry(&cancel).unwrap();
+    let failure = actor
+        .entry_failure(&marker)
+        .unwrap()
+        .expect("hash method did not run");
+    assert_eq!(failure.payload.scalar::<i32>(), Some(117));
+    let trace = failure.trace.unwrap();
+    let [hash_frame, helper_frame, closure_frame, invoke_frame] = trace.frames() else {
+        panic!("expected hash, helper, closure and invoke frames");
+    };
+    assert_eq!(hash_frame.image_id(), v2.image_id());
+    assert_eq!(
+        source_expression(hash_frame.source().unwrap(), URI, CLOSURE_V2),
+        "Err(self.value + 100)"
+    );
+    assert_eq!(helper_frame.function(), &helper);
+    assert_eq!(helper_frame.image_id(), v1.image_id());
+    assert_eq!(closure_frame.function(), &closure_id);
+    assert_eq!(closure_frame.image_id(), v1.image_id());
+    assert_eq!(closure_frame.word_pc(), helper_pc);
+    assert_eq!(invoke_frame.image_id(), v2.image_id());
+    assert_eq!(invoke_frame.function().declaration.name(), Some("invoke"));
+    assert_eq!(invoke_frame.word_pc(), invoke_pc);
+
+    let retained = actor.call(invoke, (1,), &cancel).unwrap();
+    assert!(ptr::eq(
+        actor.string(&first).unwrap(),
+        actor.string(&retained).unwrap()
+    ));
+    actor.call(save, (29,), &cancel).unwrap();
+    let fresh = actor.call(invoke, (1,), &cancel).unwrap();
+    assert_eq!(actor.string(&fresh).unwrap(), "fresh-v2");
+}
+
+#[test]
+fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky() {
+    const URI: &str = "memory:///j05-statics.kgr";
+    let cancel = CancellationToken::default();
+    let product = compile(URI, STATICS, &cancel);
+    opcode_pc(&product, "read_number", Opcode::LoadStaticScalar);
+    // Source assignment touches the static before commit. The fixture has
+    // already computed its replacement before this cold load.
+    assert!(
+        opcode_pc(&product, "store_items", Opcode::LoadStaticRef)
+            < opcode_pc(&product, "store_items", Opcode::StoreStaticRef)
+    );
+    opcode_pc(&product, "read_items", Opcode::LoadStaticRef);
+    opcode_pc(&product, "churn", Opcode::ArrayRepeatScalar);
+    let poisoned_pc = opcode_pc(&product, "read_broken", Opcode::LoadStaticScalar);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let number = program.bind::<(), i32>("read_number").unwrap();
+    let store = program.bind::<(), ()>("store_items").unwrap();
+    let items = program.bind::<(), i32>("read_items").unwrap();
+    let broken = program.bind::<(), i32>("read_broken").unwrap();
+    let order = program.bind::<(), i32>("order").unwrap();
+    let churn = program.bind::<(i32,), i32>("churn").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    assert_eq!(
+        actor.call(order, (), &cancel).unwrap(),
+        0,
+        "initializers stay cold"
+    );
+
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(number, (), &cancel).unwrap(), 1);
+    assert_eq!(actor.jit_entries() - before, 3, "reader, initializer, note");
+    let before = actor.jit_entries();
+    actor.call(store, (), &cancel).unwrap();
+    assert_eq!(
+        actor.jit_entries() - before,
+        6,
+        "store, RHS note, initializer, make_items, its note and churn"
+    );
+    assert_eq!(
+        actor.call(order, (), &cancel).unwrap(),
+        123,
+        "RHS ran once before initialization"
+    );
+
+    // Each churn loop allocates far more than the heap limit. During the
+    // initializer the pending RHS is a frame root; here only the static roots it.
+    assert_eq!(actor.call(churn, (7,), &cancel).unwrap(), 1792);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(number, (), &cancel).unwrap(), 1);
+    assert_eq!(actor.call(items, (), &cancel).unwrap(), 12);
+    assert_eq!(
+        actor.jit_entries() - before,
+        2,
+        "warm reads did not rerun recipes"
+    );
+    assert_eq!(actor.call(order, (), &cancel).unwrap(), 123);
+
+    let before = actor.jit_entries();
+    let first = actor.call(broken, (), &cancel).unwrap_err();
+    assert_eq!(
+        actor.jit_entries() - before,
+        4,
+        "reader, initializer, fail and note"
+    );
+    assert_eq!(first.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        source_expression(first.location().unwrap().source().unwrap(), URI, STATICS),
+        "100 / (tag % 2)"
+    );
+    let before = actor.jit_entries();
+    let retry = actor.call(broken, (), &cancel).unwrap_err();
+    assert_eq!(
+        actor.jit_entries() - before,
+        1,
+        "poisoned load never reentered the initializer"
+    );
+    assert_eq!(retry.kind(), RuntimeErrorKind::EngineFault);
+    assert!(
+        retry
+            .to_string()
+            .contains("failed initialization: integer division by zero"),
+        "{retry}"
+    );
+    assert_eq!(retry.location().unwrap().word_pc(), poisoned_pc);
+    assert_eq!(actor.call(order, (), &cancel).unwrap(), 1234);
+    assert_eq!(actor.call(items, (), &cancel).unwrap(), 12);
+}
+
+#[test]
+fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
+    let cancel = CancellationToken::default();
+    let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
+    for (uri, text, cases) in [
+        (
+            "memory:///j05-dynamic.kgr",
+            DYNAMIC,
+            &[
+                ("interface_poly", 61, 32),
+                ("closure_stateless", 31, 32),
+                ("closure_captured_read", 31, 32),
+                ("closure_captured_cell", 31, 32),
+            ][..],
+        ),
+        (
+            "memory:///j05-values.kgr",
+            VALUES,
+            &[
+                ("string_eq_equal_distinct", 31, 2),
+                ("string_concat", 2532, 1),
+            ][..],
+        ),
+    ] {
+        // The benchmark gets comparison traits from the Std prelude.
+        let source = format!(
+            "use core::cmp::PartialOrd;\n{}",
+            text.replace("__N__", "31")
+        );
+        let product = compile(uri, &source, &cancel);
+        let program = engine.link(product, &cancel).unwrap();
+        let mut actor = program.runtime(Default::default());
+        for &(name, value, entries) in cases {
+            let function = program.bind::<(), i32>(name).unwrap();
+            let before = actor.jit_entries();
+            assert_eq!(actor.call(function, (), &cancel).unwrap(), value, "{name}");
+            assert_eq!(actor.jit_entries() - before, entries, "{name}");
+        }
+    }
+}
+
+#[cfg(feature = "stdlib")]
+#[test]
+fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
+    const FORMS: &str =
+        include_str!("../../../../benchmarks/lua-comparison/workloads/source_forms.kgr");
+    const NUMERIC: &str =
+        include_str!("../../../../benchmarks/lua-comparison/workloads/source_forms_numeric.kgr");
+    const N: usize = 5000;
+
+    struct NativeStep;
+
+    impl NativeFn for NativeStep {
+        type Args = (i32,);
+        type Output = i32;
+
+        fn call(_: &mut NativeCtx<'_, '_>, (state,): (i32,)) -> Result<i32, NativeFault> {
+            state
+                .checked_mul(3)
+                .and_then(|value| value.checked_add(7))
+                .map(|value| value % 251)
+                .ok_or(NativeFault::Failed("checked scalar recurrence"))
+        }
+    }
+
+    let cancel = CancellationToken::default();
+    let owner = ModuleIdentity::new("bench", ["numeric"]).unwrap();
+    let contract = ExecutableModule {
+        native_declarations: vec![native_declaration(
+            &owner,
+            "native_step",
+            &[("state", i32::ty())],
+            None,
+        )],
+        identity: owner,
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let product = compile_with_provider(
+        SourceSession::standard(None, &cancel).unwrap(),
+        (&contract, NUMERIC),
+        ("memory:///j05-source-forms.kgr", FORMS),
+        &cancel,
+    );
+    opcode_pc(&product, "native_call", Opcode::CallNative);
+    opcode_pc(&product, "byte_state", Opcode::CallNative);
+    let (engine, ()) = HostPackage::install_with_providers(
+        portable::installation(Some(io::bindings(|_, _| Ok(()))), &cancel).unwrap(),
+        slice::from_ref(&contract),
+        &cancel,
+        |package| package.bind_native::<NativeStep>(&contract.native_declarations[0].declaration),
+    )
+    .unwrap();
+    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let mut actor = program.runtime(Default::default());
+
+    let (mut state, mut byte, mut sum, mut byte_sum) = (1, 1_u8, 0, 0);
+    let mut memory = [0_u8; 256];
+    for i in 0..N {
+        state = (state * 3 + 7) % 251;
+        sum += state;
+        byte = byte.wrapping_mul(13).wrapping_add(17) ^ (byte >> 3);
+        let slot = &mut memory[i % 256];
+        *slot = slot.wrapping_add(byte);
+        byte_sum += i32::from(*slot);
+    }
+    // host_callback in this fixture calls the same NativeStep as native_call;
+    // genuine Host reentry is exercised separately through HostCtx above.
+    for (name, expected, entries) in [
+        ("native_call", sum, 1),
+        ("byte_state", byte_sum, 1),
+        ("interface", sum, 5001),
+        ("capture_cell", sum, 5001),
+        ("string_constants", 325_000, 1),
+        ("string_calls", 325_000, 5001),
+    ] {
+        let function = program.bind::<(), i32>(name).unwrap();
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor.call(function, (), &cancel).unwrap(),
+            expected,
+            "{name}"
+        );
+        assert_eq!(actor.jit_entries() - before, entries, "{name}");
+    }
+}

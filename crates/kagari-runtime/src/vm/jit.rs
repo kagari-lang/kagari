@@ -16,7 +16,7 @@ use kagari_bytecode::{program::SlotBank, word::Opcode};
 use kagari_exec::jit::EffectScalars;
 use kagari_exec::{
     abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
-    jit::{JIT_STATUS_TAIL, JitVmCtx, PollSite, ScalarTrap},
+    jit::{JIT_STATUS_TAIL, JitEntry, JitVmCtx, PollSite, ScalarTrap},
 };
 use kagari_types::{
     arithmetic::ArithmeticError,
@@ -26,20 +26,75 @@ use kagari_types::{
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 use stacker::remaining_stack as probe_remaining_stack;
 
-use super::{Execution, Fault, FaultOrigin, Returned, valid_scalar};
+use crate::code::{BodyIndex, CodeLease};
+
+use super::{Execution, Fault, FaultOrigin, Location, Returned, Vm, valid_scalar};
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
 // entire measured frame. Each reentry probes the actual remaining thread stack.
 const POLL_STACK_MARGIN: usize = 128 * 1024;
 
+#[derive(Default)]
+pub(super) struct ActorJit {
+    entries: u64,
+    // Sorted exact addresses, with no ownership of executable images.
+    exclusions: Vec<(u64, u32)>,
+}
+
+impl Vm {
+    pub(crate) fn jit_entries(&self) -> u64 {
+        self.jit.entries
+    }
+
+    pub(crate) fn set_jit_exclusions(&mut self, locations: &[&Location]) -> Result<(), Fault> {
+        let mut exclusions = Vec::new();
+        exclusions
+            .try_reserve_exact(locations.len())
+            .map_err(|_| Fault::AllocationFailure)?;
+        exclusions.extend(
+            locations
+                .iter()
+                .map(|site| (site.image_id, site.body.index())),
+        );
+        exclusions.sort_unstable();
+        exclusions.dedup();
+        self.jit.exclusions = exclusions;
+        Ok(())
+    }
+}
+
 impl Execution<'_> {
-    pub(super) fn jit_enabled(&self) -> bool {
+    #[inline]
+    fn jit_state(&self) -> Option<&ActorJit> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
-            return false;
+            return None;
         }
+        self.jit.as_deref()
+    }
+
+    pub(super) fn jit_enabled(&self) -> bool {
         // JIT preparation is fixed for the lineage, including retained bodies.
-        self.jit_entries.is_some() && self.image.code.has_jit()
+        self.jit_state().is_some() && self.image.code.has_jit()
+    }
+
+    #[inline]
+    pub(super) fn select_jit_entry<'code>(
+        &self,
+        lease: &'code CodeLease,
+        index: BodyIndex,
+    ) -> Option<&'code JitEntry> {
+        let jit = self.jit_state()?;
+        let entry = lease.jit_entry(index)?;
+        if !jit.exclusions.is_empty()
+            && jit
+                .exclusions
+                .binary_search(&(lease.image_id(), index.index()))
+                .is_ok()
+        {
+            return None;
+        }
+        Some(entry)
     }
 
     pub(super) fn try_run_jit(
@@ -48,7 +103,7 @@ impl Execution<'_> {
     ) -> Result<Option<Returned>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
         let lease = self.frame_lease(frame);
-        let Some(native) = lease.jit_entry(frame.body) else {
+        let Some(native) = self.select_jit_entry(lease, frame.body) else {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
@@ -57,6 +112,7 @@ impl Execution<'_> {
         }
         check_stack(native.stack_bytes(), remaining_stack())?;
         let lease = Arc::clone(lease);
+        // Reborrow the selected entry from its local owner across helpers.
         let native = lease.jit_entry(frame.body).expect("selected native entry");
         let body = lease.body(frame.body).expect("selected native body");
         // No slice borrow of either bank crosses the call. The entry loads its
@@ -66,11 +122,11 @@ impl Execution<'_> {
             .scalars
             .as_ptr()
             .wrapping_add(frame.scalar_base as usize);
-        let entries = self
-            .jit_entries
+        let jit = self
+            .jit
             .as_deref_mut()
             .expect("synchronous native activation");
-        *entries = entries.saturating_add(1);
+        jit.entries = jit.entries.saturating_add(1);
         let mut state = Invocation {
             execution: self,
             stopped: None,

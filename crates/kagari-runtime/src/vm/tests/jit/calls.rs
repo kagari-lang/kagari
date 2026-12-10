@@ -413,7 +413,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
                 );
             }
         });
-        assert_eq!(vm.jit_entries, if fault_pc.is_none() { 2 } else { 1 });
+        assert_eq!(vm.jit_entries(), if fault_pc.is_none() { 2 } else { 1 });
         assert_vm_idle(&vm, scoped_base);
         assert!(
             retired.upgrade().is_none(),

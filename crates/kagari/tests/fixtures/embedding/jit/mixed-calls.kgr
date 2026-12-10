@@ -1,4 +1,4 @@
-static var INDEX_BIAS: u64 = 0;
+use core::ops::{Bound, RangeBounds};
 
 fn leaf(dividend: i64, divisor: i64) -> i64 {
     dividend / divisor
@@ -6,7 +6,11 @@ fn leaf(dividend: i64, divisor: i64) -> i64 {
 
 pub fn middle(first: i64, second: i64, index: u64, divisor: i64) -> i64 {
     val values = [first, second];
-    leaf(values[index + INDEX_BIAS], divisor) + first
+    val selected = match (index..).start_bound() {
+        Bound::Included(start) => start,
+        _ => 0u64,
+    };
+    leaf(values[selected], divisor) + first
 }
 
 pub fn caller(first: i64, second: i64, divisor: i64, through_middle: bool) -> i64 {

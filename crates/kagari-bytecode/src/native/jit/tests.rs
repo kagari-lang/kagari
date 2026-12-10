@@ -1,0 +1,511 @@
+use super::{project, project_effect};
+use crate::{
+    evidence::project_evidence,
+    program::{
+        CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin, SlotBank,
+        SlotType,
+    },
+    verify::VerifiedCompactProgram,
+    word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
+    exec_types::{
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
+        named::{NamedContract, NamedDeclaration},
+    },
+    ids::FunctionRef,
+    jit::{ScalarInstruction, ScalarTerminator},
+    native_import::NativeImport,
+    updates::{
+        BodyClassification, BodyRecord, BodyRequirement, CanonicalInstruction, SourceRecord,
+        UpdateEvidence,
+    },
+};
+use kagari_types::{
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType::{I32, I64, String},
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
+
+#[test]
+fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() {
+    let i32_ty = Ty::builtin(I32);
+    let mut fixture = Fixture::new();
+    fixture.native(0, "root_native", vec![], i32_ty.clone());
+    fixture.native(1, "step", vec![i32_ty.clone()], i32_ty.clone());
+    let mut body = fixture.script(1, "recur", vec![i32_ty.clone()], i32_ty.clone());
+    body.scalars = vec![SlotType::Value(i32_ty)];
+    body.max_out_scalars = 2;
+    body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    body.emit(
+        Opcode::CallNative,
+        Operands::CallNative {
+            ref_base: 0,
+            scalar_base: 2,
+            result: ResultSlot::Scalar(0),
+            import: 0,
+        },
+    );
+    body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 });
+    body.emit(
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 1,
+            result: ResultSlot::Scalar(0),
+            target: 0,
+        },
+    );
+    body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
+    fixture.body(body, vec![]);
+
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let body = project(&sealed, FunctionRef::new(0), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(body.outgoing_scalars, 2);
+    assert_eq!(
+        body.blocks[0].instructions,
+        [
+            ScalarInstruction::Stage {
+                outgoing: 1,
+                src: 0
+            },
+            ScalarInstruction::Call {
+                pc: 1,
+                arg_base: 1,
+                arg_count: 1,
+                result: Some(0),
+                self_tail: false
+            },
+            ScalarInstruction::Stage {
+                outgoing: 0,
+                src: 0
+            },
+            ScalarInstruction::Call {
+                pc: 4,
+                arg_base: 0,
+                arg_count: 1,
+                result: Some(0),
+                self_tail: true
+            },
+        ]
+    );
+    assert_eq!(
+        body.blocks[0].terminator,
+        ScalarTerminator::Return {
+            pc: 6,
+            value: Some(0)
+        }
+    );
+}
+
+#[test]
+fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
+    let [text, capture, arg] = [String, I32, I64].map(Ty::builtin);
+    let mut fixture = Fixture::new();
+    fixture.native(1, "step", vec![capture.clone()], capture.clone());
+    let mut creator = fixture.script(
+        1,
+        "creator",
+        vec![text.clone(), capture.clone(), arg.clone()],
+        arg.clone(),
+    );
+    let owner = creator.identity.clone();
+    let captures = vec![text.clone(), capture.clone()];
+    let signature = Signature {
+        params: vec![arg.clone()],
+        result: arg.clone(),
+    };
+    let callable = Ty::new(TyKind::Function {
+        params: signature.params.clone(),
+        result: Box::new(arg.clone()),
+    });
+    creator.refs = [text.clone(), callable].map(SlotType::Value).into();
+    creator.scalars = [capture.clone(), arg.clone()].map(SlotType::Value).into();
+    creator.max_out_refs = 1;
+    creator.max_out_scalars = 1;
+    for (opcode, operands) in [
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 }),
+        (
+            Opcode::CallNative,
+            Operands::CallNative {
+                ref_base: 0,
+                scalar_base: 2,
+                result: ResultSlot::Scalar(0),
+                import: 0,
+            },
+        ),
+        (Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 }),
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 }),
+        (
+            Opcode::MakeClosure,
+            Operands::MakeClosure {
+                ref_base: 2,
+                scalar_base: 2,
+                dst: 1,
+                target: 1,
+            },
+        ),
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 1 }),
+        (
+            Opcode::CallClosure,
+            Operands::CallClosure {
+                receiver: 1,
+                ref_base: 0,
+                scalar_base: 2,
+                result: ResultSlot::Scalar(1),
+            },
+        ),
+        (Opcode::ReturnScalar, Operands::A { a: 1 }),
+    ] {
+        creator.emit(opcode, operands);
+    }
+    fixture.body(creator, vec![]);
+
+    let mut closure = CompactFunction {
+        identity: ConcreteFunctionIdentity {
+            declaration: DefinitionId::root(owner.declaration.module().clone()).unwrap(),
+            generated: Some(
+                GeneratedEntry::Closure {
+                    owner: owner.into(),
+                    site: 0,
+                    kind: ClosureKind::Sync,
+                }
+                .into(),
+            ),
+            arguments: vec![],
+        },
+        signature,
+        refs: vec![SlotType::Value(text)],
+        scalars: [capture, arg].map(SlotType::Value).into(),
+        max_out_refs: 0,
+        max_out_scalars: 0,
+        is_async: false,
+        words: vec![],
+        switches: vec![],
+        interface_calls: vec![],
+        debug: Default::default(),
+    };
+    closure.emit(Opcode::CaptureRef, Operands::A { a: 0 });
+    closure.emit(Opcode::CaptureScalar, Operands::A { a: 0 });
+    closure.emit(Opcode::Poll, Operands::None);
+    closure.emit(Opcode::ReturnScalar, Operands::A { a: 1 });
+    fixture.body(closure, captures);
+
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let creator = project(&sealed, FunctionRef::new(0), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        creator.blocks[0].instructions,
+        [
+            effect(0, Some(0), None),
+            ScalarInstruction::CallWithBanks {
+                pc: 1,
+                scalar_result: Some(0)
+            },
+            effect(3, None, None),
+            effect(4, Some(0), None),
+            effect(5, None, None),
+            effect(7, Some(1), None),
+            ScalarInstruction::CallWithBanks {
+                pc: 8,
+                scalar_result: Some(1)
+            },
+        ]
+    );
+    let closure = project(&sealed, FunctionRef::new(1), &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(closure.param_count, 2);
+    assert_eq!(closure.slots, [ValueType::I32, ValueType::I64]);
+    assert_eq!(
+        closure.blocks[0].instructions,
+        [ScalarInstruction::Poll { pc: 2 }]
+    );
+    assert_eq!(
+        closure.blocks[0].terminator,
+        ScalarTerminator::Return {
+            pc: 3,
+            value: Some(1)
+        }
+    );
+}
+
+#[test]
+fn jit_projection_effect_packets_use_locals_not_receivers_metadata_or_windows() {
+    let field = Operands::Field {
+        receiver: 2,
+        value: 3,
+        field: 4,
+    };
+    let indexed = Operands::Index { reg: 5, index: 6 };
+    let interface = |bank| Operands::MakeInterface {
+        dst: 1,
+        receiver: 2,
+        bank,
+        table: 3,
+    };
+    let test_cases = [
+        (Opcode::HostSetFieldScalar, field, Some(3), None),
+        (Opcode::HostGetFieldScalar, field, None, Some(3)),
+        (Opcode::HostSetFieldRef, field, None, None),
+        (Opcode::HostGetFieldRef, field, None, None),
+        (Opcode::StoreStaticScalar, indexed, Some(5), None),
+        (Opcode::LoadStaticScalar, indexed, None, Some(5)),
+        (Opcode::StoreStaticRef, indexed, None, None),
+        (Opcode::LoadStaticRef, indexed, None, None),
+        (
+            Opcode::MakeInterface,
+            interface(SlotBank::Scalar),
+            Some(2),
+            None,
+        ),
+        (Opcode::MakeInterface, interface(SlotBank::Ref), None, None),
+        (
+            Opcode::UpcastInterface,
+            Operands::Ab { a: 1, b: 2 },
+            None,
+            None,
+        ),
+        (
+            Opcode::StrConcatN,
+            Operands::StrConcatN {
+                dst: 1,
+                base: 41,
+                array: 2,
+                count: 3,
+            },
+            None,
+            None,
+        ),
+        (
+            Opcode::StringPartsJoin,
+            Operands::Abc { a: 1, b: 2, c: 3 },
+            None,
+            None,
+        ),
+    ];
+    for (opcode, operands, input, output) in test_cases {
+        let instruction = DecodedInstruction {
+            start_pc: 19,
+            next_pc: 20,
+            opcode,
+            operands,
+        };
+        assert_eq!(
+            project_effect(instruction),
+            Some(effect(19, input, output)),
+            "{opcode:?}"
+        );
+    }
+}
+
+fn effect(pc: usize, input: Option<u32>, output: Option<u32>) -> ScalarInstruction {
+    ScalarInstruction::Effect {
+        pc,
+        inputs: [input, None],
+        output,
+    }
+}
+
+struct Fixture(CompactProgram);
+
+impl Fixture {
+    fn new() -> Self {
+        let mut modules = ["root", "owner"].map(|name| CompactModule {
+            identity: ModuleIdentity::single_file(name),
+            dependencies: vec![],
+            contract: Default::default(),
+            external_types: vec![],
+            structures: vec![],
+            enumerations: vec![],
+            constants: vec![],
+            statics: vec![],
+            vtables: vec![],
+            native_imports: vec![],
+            host_fields: vec![],
+        });
+        modules[0].dependencies.push(ModuleRef::new(1));
+        Self(CompactProgram {
+            root: ModuleRef::new(0),
+            modules: modules.into(),
+            functions: vec![],
+            exports: Default::default(),
+            source_manifest: None,
+            update_evidence: UpdateEvidence {
+                source_manifest: None,
+                sources: vec![],
+                bodies: vec![],
+                initializers: vec![],
+                targets: vec![],
+                selections: vec![],
+            },
+        })
+    }
+
+    fn declare(
+        &mut self,
+        module: usize,
+        name: &str,
+        signature: &Signature,
+        native: bool,
+    ) -> ConcreteFunctionIdentity {
+        let module = &mut self.0.modules[module];
+        let declaration = DefinitionId::root(module.identity.clone())
+            .unwrap()
+            .child(DefinitionKind::Function, name, 0)
+            .unwrap();
+        let function = FnDecl {
+            signature: FnSignatureCore {
+                name: name.into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: signature
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ty)| Param {
+                        name: format!("arg{index}"),
+                        ty: ty.clone(),
+                        mutable: false,
+                    })
+                    .collect(),
+                return_type: signature.result.clone(),
+            },
+            implementation: if native {
+                CallableImplementation::Native(declaration.clone())
+            } else {
+                CallableImplementation::Script
+            },
+            host_policy: None,
+            method_policy: Default::default(),
+        };
+        module.contract.named_declarations.push(NamedDeclaration {
+            declaration: declaration.clone(),
+            visibility: Visibility::Private,
+            ambiguous_local_body: None,
+            contract: NamedContract::Function(function.clone()),
+        });
+        let instance = ConcreteFunctionIdentity {
+            declaration: declaration.clone(),
+            arguments: vec![],
+            generated: None,
+        };
+        if native {
+            module.contract.native_declarations.push(NativeDeclaration {
+                declaration: declaration.clone(),
+                function,
+                callable_requirements: vec![],
+                concrete_result: None,
+            });
+            module.native_imports.push(NativeImport {
+                instance: instance.clone(),
+                binding: declaration.clone(),
+                signature: signature.clone(),
+                receiver_access: None,
+                result_adapter: None,
+                requirements: vec![],
+                callables: vec![],
+            });
+        }
+        self.0.update_evidence.sources.push(SourceRecord {
+            declaration,
+            tokens: vec![],
+            inputs: vec![],
+            calls: vec![],
+            bodies: vec![],
+        });
+        instance
+    }
+
+    fn native(&mut self, module: usize, name: &str, params: Vec<Ty>, result: Ty) {
+        self.declare(module, name, &Signature { params, result }, true);
+    }
+
+    fn script(
+        &mut self,
+        module: usize,
+        name: &str,
+        params: Vec<Ty>,
+        result: Ty,
+    ) -> CompactFunction {
+        let signature = Signature { params, result };
+        CompactFunction {
+            identity: self.declare(module, name, &signature, false),
+            signature,
+            refs: vec![],
+            scalars: vec![],
+            max_out_refs: 0,
+            max_out_scalars: 0,
+            is_async: false,
+            words: vec![],
+            switches: vec![],
+            interface_calls: vec![],
+            debug: Default::default(),
+        }
+    }
+
+    fn body(&mut self, body: CompactFunction, captures: Vec<Ty>) {
+        let evidence = &mut self.0.update_evidence;
+        let origin = &body.identity;
+        let owner = origin.enclosing().unwrap_or(origin);
+        evidence
+            .sources
+            .iter_mut()
+            .find(|source| source.declaration == owner.declaration)
+            .unwrap()
+            .bodies
+            .push(origin.clone());
+        let mut signature = body.signature.clone();
+        signature.params.splice(..0, captures.iter().cloned());
+        evidence.bodies.push(BodyRecord {
+            requirement: BodyRequirement {
+                origin: origin.clone(),
+                calls: vec![],
+            },
+            classification: origin.enclosing().map_or_else(
+                || BodyClassification::Named(origin.declaration.clone()),
+                |owner| BodyClassification::Closure(owner.clone()),
+            ),
+            signature,
+            captures,
+            format: 19,
+            instructions: vec![CanonicalInstruction {
+                opcode: 91,
+                operands: vec![],
+            }],
+            actual_format: 0,
+            actual_instructions: vec![],
+        });
+        self.0.functions.push(body);
+    }
+
+    fn seal(mut self, cancel: &CancellationToken) -> VerifiedCompactProgram {
+        project_evidence(&mut self.0, cancel).unwrap();
+        VerifiedCompactProgram::new(self.0, cancel).unwrap()
+    }
+}
+
+impl CompactFunction {
+    fn emit(&mut self, opcode: Opcode, operands: Operands) {
+        let pc = self.words.len() as u32;
+        self.words
+            .extend_from_slice(encode(opcode, operands).unwrap().as_words());
+        self.debug.origins.push(PcOrigin {
+            pc,
+            origin: Origin::Synthetic,
+        });
+    }
+}

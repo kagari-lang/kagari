@@ -71,7 +71,7 @@ impl Execution<'_> {
         mut debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome<Returned>, Fault> {
         let jit_enabled = debug.is_none() && self.jit_enabled();
-        // Only the drive entry and fresh direct/helper calls attempt JIT.
+        // Only the synchronous drive entry and fresh callee entries attempt JIT.
         // Reloading a frame after a transfer does not by itself make it fresh.
         let mut enter_jit = jit_enabled;
         'frame: loop {
@@ -376,7 +376,7 @@ impl Execution<'_> {
                             let Some(index) = self.image.body_index(slot) else {
                                 break 'direct None;
                             };
-                            if jit_enabled && image.code.jit_entry(index).is_some() {
+                            if jit_enabled && self.select_jit_entry(&image.code, index).is_some() {
                                 break 'direct None;
                             }
                             let Some(callee) = image.code.body(index) else {
@@ -453,10 +453,12 @@ impl Execution<'_> {
                     Opcode::CallClosure => {
                         self.advance(pc);
                         poll!({});
-                        let entered_in_loop =
-                            debug.is_none() && self.try_call_active_closure(body, instruction);
+                        let entered_in_loop = !jit_enabled
+                            && debug.is_none()
+                            && self.try_call_active_closure(body, instruction);
                         if !entered_in_loop {
-                            self.call_closure(body, instruction)?;
+                            self.call_closure(body, instruction, false)?;
+                            enter_jit = jit_enabled;
                         }
                         if self.yield_after_transfer(budget) {
                             return Ok(RunOutcome::Yielded);
@@ -575,12 +577,16 @@ impl Execution<'_> {
                             body,
                         )? {
                             FrameEffect::Continue => {}
-                            FrameEffect::EnteredInitializer => continue 'frame,
+                            FrameEffect::EnteredInitializer => {
+                                enter_jit = jit_enabled;
+                                continue 'frame;
+                            }
                             FrameEffect::EnteredFrame => {
                                 if self.yield_after_transfer(budget) {
                                     return Ok(RunOutcome::Yielded);
                                 }
-                                enter_jit = jit_enabled && op == Opcode::CallHelper;
+                                enter_jit = jit_enabled
+                                    && matches!(op, Opcode::CallHelper | Opcode::CallInterface);
                                 continue 'frame;
                             }
                             FrameEffect::Waiting(pending) => {

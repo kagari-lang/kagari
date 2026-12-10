@@ -438,7 +438,7 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
                 };
                 let mut scratch = Scratch::default();
                 let mut execution = Execution {
-                    jit_entries: None,
+                    jit: None,
                     tasks: None,
                     image: &vm.active,
                     scratch: &mut scratch,
@@ -677,7 +677,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
     {
         let mut scratch = Scratch::default();
         let execution = Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &vm.active,
             scratch: &mut scratch,
@@ -812,7 +812,7 @@ fn probe_storage_operand(
         }
     };
     let result = Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image: &vm.active,
         scratch: &mut scratch,

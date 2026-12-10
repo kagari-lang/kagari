@@ -130,11 +130,12 @@ impl Execution<'_> {
         op: Opcode,
         slot: u32,
         reg: u32,
+        from_native: bool,
     ) -> Result<bool, Fault> {
         let cell = &mut self.statics.cells[slot as usize];
         match cell {
             Cell::Cold(_) => {
-                self.admit_static(frame, slot)?;
+                self.admit_static(frame, slot, from_native)?;
                 return Ok(false);
             }
             Cell::Initializing => {
@@ -181,7 +182,12 @@ impl Execution<'_> {
         Ok(true)
     }
 
-    fn admit_static(&mut self, caller: CallFrame, slot: u32) -> Result<(), Fault> {
+    fn admit_static(
+        &mut self,
+        caller: CallFrame,
+        slot: u32,
+        from_native: bool,
+    ) -> Result<(), Fault> {
         self.poll()?;
         let Cell::Cold(recipe) = &self.statics.cells[slot as usize] else {
             unreachable!("cold recipe")
@@ -203,6 +209,7 @@ impl Execution<'_> {
             self.limits,
         )?;
         self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_reserved_call_stack(&call, from_native)?;
         self.statics.cells[slot as usize] = Cell::Initializing;
         call.enter(self.scratch);
         Ok(())

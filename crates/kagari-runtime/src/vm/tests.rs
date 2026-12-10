@@ -480,7 +480,7 @@ fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
         }
     };
     let mut execution = Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image: &image.image,
         scratch,
@@ -522,7 +522,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         }
     };
     let mut execution = Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image: &image.image,
         scratch: &mut scratch,
@@ -652,7 +652,7 @@ fn cancellation_stops_at_entry_call_back_edge_poll_and_callee_return() {
             }
         };
         let mut execution = Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &image.image,
             scratch: &mut scratch,

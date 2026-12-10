@@ -18,7 +18,7 @@ const TAIL: &str = include_str!("../../../kagari-compiler/tests/fixtures/compact
 fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-mixed-calls.kgr", MIXED, &cancel);
-    opcode_pc(&product, "middle", Opcode::LoadStaticScalar);
+    opcode_pc(&product, "middle", Opcode::MakeRange);
     let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
     let leaf = product
         .function(function_ref(&product, "leaf"))
@@ -39,7 +39,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     });
     let (first, second) = (6_000_000_001, -9_000_000_008);
 
-    // Static access keeps middle in the interpreter; only leaf runs natively.
+    // Range construction keeps middle in the interpreter; only leaf runs natively.
     assert_eq!(
         actor.call(middle, (first, second, 1, 3), &cancel).unwrap(),
         2_999_999_999

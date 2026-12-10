@@ -16,7 +16,7 @@ use crate::{
     scalar::Scalar,
     task::Completion,
     vm::{
-        ExecutionError, Fault, Limits, TypedRoot, Value, Vm,
+        ExecutionError, Fault, Limits, Location, TypedRoot, Value, Vm,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
         dto::types::{DtoDecode, DtoEncode, DtoLimits, DtoReference},
         poll_heap,
@@ -69,7 +69,18 @@ impl Runtime {
     /// Number of Compact JIT entries started by this actor, including faulted
     /// calls. Legacy single-entry native execution is not counted.
     pub fn jit_entries(&self) -> u64 {
-        self.vm.jit_entries
+        self.vm.jit_entries()
+    }
+
+    /// Replace this actor's Compact JIT entry exclusions. An empty slice clears them.
+    ///
+    /// Each location identifies an exact image and body; its instruction offset
+    /// is ignored. The rule also applies to retained bodies in that image, but
+    /// does not carry over to a replacement image or keep old code alive.
+    /// Excluded entries run in the interpreter. If allocation fails, the previous
+    /// exclusions remain in effect.
+    pub fn set_jit_exclusions(&mut self, locations: &[&Location]) -> Result<(), ExecutionError> {
+        self.vm.set_jit_exclusions(locations).map_err(Into::into)
     }
 
     /// Arm the next script call or drive. The host schedules `expire` on its

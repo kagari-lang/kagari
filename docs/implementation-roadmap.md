@@ -382,12 +382,13 @@ initial link and both update entrypoints (`prepare_update` /
 `prepare_update_with`), `Scratch.refs` GC root windows, scalar/control-flow/
 aggregate/closure/interface/Native/Host coverage, panic containment, and `J06`
 multi-body Windows x86_64 `ObjectModule` AOT mount-protocol cutover.
-`J01`–`J04` provide opt-in synchronous JIT behind existing SDK handles:
-scalar control flow, reload-aware script calls, and rooted reference and heap
-operations through Runtime. `kg run --jit` uses the same SDK path. The
+`J01`–`J05` provide opt-in synchronous JIT behind existing SDK handles:
+scalar control flow, reload-aware calls, rooted reference operations, and
+closures, interfaces and installed Native/Host effects through Runtime.
+`kg run --jit` uses the same SDK path. The
 [JIT plan ledger](cranelift-expansion-plan.md#8-progress-ledger) records local
-acceptance and pending CI. Native/Host effect expansion and multi-body Windows
-AOT remain `J05` and `J06` work.
+acceptance, performance limits and pending CI. Multi-body Windows AOT and the
+complete comparison harness remain `J06` work.
 
 JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
 eligibility (`allow_jit`) is tracked separately from local transfer `budget`

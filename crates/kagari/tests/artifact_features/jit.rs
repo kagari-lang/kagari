@@ -5,7 +5,7 @@ use kagari_bytecode::artifact::CompactArtifact;
 use std::{env, fs};
 
 #[test]
-fn required_entry_returns_a_managed_array_internally_without_source() {
+fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
     let cancel = CancellationToken::default();
     let path = env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
     let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
@@ -26,8 +26,13 @@ fn required_entry_returns_a_managed_array_internally_without_source() {
     assert_eq!(
         actor.jit_entries(),
         entries + 2,
-        "main and its array-returning callee must both be native"
+        "main and its array-returning callee must both enter JIT"
     );
+    let before_fallback = actor.jit_entries();
     assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
-    assert_eq!(actor.jit_entries(), entries + 2);
+    assert_eq!(
+        actor.jit_entries(),
+        before_fallback,
+        "the range-based lookup must stay interpreted even with a required native entry"
+    );
 }

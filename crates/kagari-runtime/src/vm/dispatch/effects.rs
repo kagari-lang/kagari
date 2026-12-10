@@ -109,7 +109,7 @@ impl Execution<'_> {
             | Opcode::LoadStaticRef
             | Opcode::StoreStaticScalar
             | Opcode::StoreStaticRef => {
-                if !self.access_static(frame, op, instruction.index(), instruction.a())? {
+                if !self.access_static(frame, op, instruction.index(), instruction.a(), false)? {
                     return Ok(FrameEffect::EnteredInitializer);
                 }
             }
@@ -169,6 +169,7 @@ impl Execution<'_> {
                     ext.interface_contract(),
                     [instruction.b(), instruction.c()],
                     ext.interface_result().expect("verified interface result"),
+                    false,
                 )? {
                     return Ok(FrameEffect::EnteredFrame);
                 }

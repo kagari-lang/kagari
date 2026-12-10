@@ -169,7 +169,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
         let dst = repeat.a();
         let mut scratch = Scratch::default();
         let mut execution = Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &image,
             scratch: &mut scratch,
@@ -228,7 +228,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
         };
         let mut scratch = Scratch::default();
         let mut execution = Execution {
-            jit_entries: None,
+            jit: None,
             tasks: None,
             image: &image,
             scratch: &mut scratch,

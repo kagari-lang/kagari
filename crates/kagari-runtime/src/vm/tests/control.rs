@@ -77,7 +77,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
     };
     let mut scratch = Scratch::default();
     let Err(error) = (Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image: &image.image,
         scratch: &mut scratch,
@@ -281,7 +281,7 @@ fn observe_fault(
         }
     };
     let mut execution = Execution {
-        jit_entries: None,
+        jit: None,
         tasks: None,
         image,
         scratch: &mut scratch,

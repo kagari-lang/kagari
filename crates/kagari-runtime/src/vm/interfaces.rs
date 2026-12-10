@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, ReturnTo,
+    CallFrame, Execution, Fault,
     call::{CallPrefix, ScriptCall},
     poll_heap,
 };
@@ -121,6 +121,7 @@ impl Execution<'_> {
         contract: u32,
         bases: [u32; 2],
         result: ResultSlot,
+        from_native: bool,
     ) -> Result<InterfaceDispatch, Fault> {
         let caller_body = self.body(caller);
         let source = caller_body.interface_view(receiver);
@@ -157,19 +158,17 @@ impl Execution<'_> {
             }
         };
         let body = image.code.body(index).expect("linked interface target");
-        handoff
-            .reserve(
-                self.scratch,
-                ScriptCall {
-                    index,
-                    body,
-                    retained: None,
-                    prefix: CallPrefix::Interface(receiver),
-                },
-                ReturnTo::Caller(result),
-                self.limits,
-            )?
-            .enter(self.scratch);
+        self.admit_script_call(
+            handoff,
+            ScriptCall {
+                index,
+                body,
+                retained: None,
+                prefix: CallPrefix::Interface(receiver),
+            },
+            result,
+            from_native,
+        )?;
         Ok(InterfaceDispatch::EnteredScript)
     }
 }

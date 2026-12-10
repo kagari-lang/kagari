@@ -61,6 +61,7 @@ impl Execution<'_> {
         Ok(())
     }
 
+    /// Fast admission for interpreter-only activations, without a machine stack check.
     #[inline(never)]
     pub(super) fn try_call_active_closure(
         &mut self,
@@ -106,6 +107,7 @@ impl Execution<'_> {
         &mut self,
         caller_body: &PreparedFunc,
         instruction: &PreparedInstruction,
+        from_native: bool,
     ) -> Result<(), Fault> {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
@@ -120,14 +122,15 @@ impl Execution<'_> {
             .extension()
             .closure_result()
             .expect("verified closure result");
-        CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
+        let call = CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .reserve(
                 self.scratch,
                 plan.script(),
                 ReturnTo::Caller(result),
                 self.limits,
-            )?
-            .enter(self.scratch);
+            )?;
+        self.check_reserved_call_stack(&call, from_native)?;
+        call.enter(self.scratch);
         Ok(())
     }
 

@@ -1,5 +1,8 @@
 #![cfg(all(feature = "source", feature = "jit", not(target_family = "wasm")))]
 
+#[cfg(feature = "stdlib")]
+#[path = "compact_jit/effect_calls.rs"]
+mod effect_calls;
 #[path = "compact_jit/reference_calls.rs"]
 mod reference_calls;
 #[path = "compact_jit/scalar_calls.rs"]
@@ -23,7 +26,10 @@ use kagari_bytecode::{
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::ids::FunctionRef;
 use kagari_mir::passes::{OptLevel, PassOptions};
-use kagari_runtime::error::RuntimeErrorKind;
+use kagari_runtime::{
+    compact::{LinkError, jit::JitPreparationError},
+    error::RuntimeErrorKind,
+};
 use kagari_source::source::SourceFile;
 
 const URI: &str = "memory:///jit-scalar.kgr";
@@ -86,6 +92,7 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
         .unwrap();
     let lowering = Default::default();
     let original = prepare(&checked, &lowering).unwrap();
+    opcode_pc(&original, "interpreted_only", Opcode::MakeRange);
     let draft = original.program().clone();
     let reference = core_engine(&cancel)
         .unwrap()
@@ -162,6 +169,7 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
         .compile_source(SourceFile::new(URI, EFFECTFUL))
         .unwrap();
     let product = prepare(&checked, &Default::default()).unwrap();
+    opcode_pc(&product, "main", Opcode::MakeRange);
     let required = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
     let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
 
@@ -173,11 +181,16 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
     assert_eq!(actor.call(calls, (), &cancel).unwrap(), 0);
     let entries = actor.jit_entries();
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1));
-    assert_eq!(actor.jit_entries(), entries);
+    assert_eq!(actor.jit_entries(), entries, "main stays interpreted");
     assert_eq!(actor.call(calls, (), &cancel).unwrap(), 1);
-
-    assert!(
-        engine.require_jit_entry().link(required, &cancel).is_err(),
-        "link admitted an effectful interpreter-only entry as required JIT"
+    assert_eq!(
+        actor.jit_entries(),
+        entries + 1,
+        "the warm getter enters JIT"
     );
+
+    assert!(matches!(
+        engine.require_jit_entry().link(required, &cancel),
+        Err(LinkError::Jit(JitPreparationError::UnsupportedEntry))
+    ));
 }

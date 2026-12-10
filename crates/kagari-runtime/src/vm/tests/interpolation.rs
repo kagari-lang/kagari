@@ -142,7 +142,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
                 }
             };
             let mut execution = Execution {
-                jit_entries: None,
+                jit: None,
                 tasks: None,
                 image: &image,
                 scratch: &mut scratch,
@@ -242,7 +242,7 @@ fn formatter_poll_and_limit_precede_the_join() {
                 }
             };
             let result = Execution {
-                jit_entries: None,
+                jit: None,
                 tasks: None,
                 image: &image,
                 scratch: &mut scratch,

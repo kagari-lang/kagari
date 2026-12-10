@@ -8,7 +8,7 @@ use kagari_exec::{
     jit::{ABSENT_SCALAR, EffectScalars},
 };
 
-use crate::vm::{Execution, Fault, dispatch::FrameEffect, jit::Invocation};
+use crate::vm::{Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation};
 
 pub(super) unsafe extern "C" fn native_effect(
     runtime: *mut c_void,
@@ -19,14 +19,19 @@ pub(super) unsafe extern "C" fn native_effect(
     // in its native frame. Neither pointer escapes or aliases Scratch.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     let packet = unsafe { &mut *packet };
-    state.helper(|execution, _| {
-        execution.run_jit_effect(pc, packet)?;
+    state.helper(|execution, origin| {
+        execution.run_jit_effect(pc, packet, origin)?;
         Ok(JIT_STATUS_OK)
     })
 }
 
 impl Execution<'_> {
-    fn run_jit_effect(&mut self, pc: usize, packet: &mut EffectScalars) -> Result<(), Fault> {
+    fn run_jit_effect(
+        &mut self,
+        pc: usize,
+        packet: &mut EffectScalars,
+        origin: &mut FaultOrigin,
+    ) -> Result<(), Fault> {
         self.advance(pc);
         let frame = *self.scratch.frames.last().expect("native effect frame");
         let lease = self.frame_lease(frame).clone();
@@ -59,9 +64,24 @@ impl Execution<'_> {
                 let s = |slot: u32| scalar_base + slot as usize;
                 self.scratch.scalars[s(instruction.a())] = self.scratch.scalars[s(instruction.b())];
             }
+            op @ (Opcode::LoadStaticScalar
+            | Opcode::LoadStaticRef
+            | Opcode::StoreStaticScalar
+            | Opcode::StoreStaticRef) => {
+                let floor = self.scratch.frames.len();
+                let (slot, reg) = (instruction.index(), instruction.a());
+                if !self.access_static(frame, op, slot, reg, true)? {
+                    self.finish_jit_child(floor, origin)?;
+                    // The initializer committed its cell, not the parked access.
+                    // Do not replay generated code or rematerialize store inputs.
+                    if !self.access_static(frame, op, slot, reg, true)? {
+                        return Err(Fault::InvalidEntry);
+                    }
+                }
+            }
             _ => {
-                // The projection admits only synchronous, non-reentrant heap
-                // effects here, not calls, static initialization or suspension.
+                // Projected effects complete in this frame. Calls and the
+                // retryable static access use their own continuation paths.
                 if !matches!(
                     self.dispatch_effect(frame, lease.epoch(), body)?,
                     FrameEffect::Continue

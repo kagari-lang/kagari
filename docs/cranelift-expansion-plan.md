@@ -3,7 +3,7 @@
 **Status:** architecture rebased onto the Compact split-bank runtime on
 2026-12-10 and reconciled against crate dependency gates, outer execution
 eligibility, shared Runtime admission, successor preparation, panic/unwind
-containment, and AOT mount protocol requirements. `J01`–`J04` are implemented
+containment, and AOT mount protocol requirements. `J01`–`J05` are implemented
 and accepted locally on Windows x86_64; see the progress ledger for CI limits.
 This plan replaces the retired Oct 2026 `MIR + Value` draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
 owns queue placement and is synchronized with this scope; this document owns
@@ -345,14 +345,15 @@ or scalar layout model is needed.
   `StoreStatic` (preserving `Cell::ReadyRef`'s heap static-root bank
   [vm/statics.rs:35](../crates/kagari-runtime/src/vm/statics.rs#L35)).
 - Wire `MakeClosure`, `CallClosure`, `MakeInterface`, `UpcastInterface`,
-  `CallInterface`, `HostGetField*`/`HostSetField*`, and reflection through
-  shared runtime helpers.
+  `CallInterface`, and `HostGetField*`/`HostSetField*` through shared runtime
+  helpers. Existing reflective Host entry uses the same checked boundaries;
+  this phase does not add script reflection.
 - Enforce panic containment (`catch_unwind` → status → Rust `resume_unwind`,
   allowing host catch-and-reuse of the actor) and terminal reentry fault
   precedence.
-- Expose per-actor, per-exact-body `(lease_id, body_index)` native eligibility
-  hooks (without mutating shared images and without making `J05` depend on the
-  full interactive debugger `D04` or mid-frame JIT inspection).
+- Expose actor-local entry exclusions keyed by exact `(image_id, body_index)`.
+  This neither mutates shared images nor requires the interactive debugger
+  `D04` or mid-frame JIT inspection.
 - **Exit:** `byte_state`, `string_constants`, `string_calls`, `string_concat`,
   `string_eq_equal_distinct`, `closure_*`, `capture_cell`, `interface`,
   `interface_poly`, `native`, `host_callback` pass with asserted JIT execution;
@@ -520,5 +521,39 @@ git diff --check
       noisy and separate; no speedup claim for the scalar guard or managed
       code. Source-free Windows validated locally; macOS ARM64 and the full
       platform/feature matrix remain CI.
-- [ ] `J05`: JIT-to-Native staging, helper-owned `LoadStatic`/`StoreStatic`, closures/interfaces/Host fields, `v1` closure (`v1` literal + `v1` helper + `v2` trap) witness, reentry terminal-fault override, `catch_unwind` Host panic containment, per-actor/per-exact-body debugger eligibility.
+- [x] `J05` Windows x86_64 local acceptance. Scalar Native calls copy just the
+      admitted outgoing snapshot, without changing scalar self-tail staging.
+      Closure ingress loads the verified scalar capture prefix and user
+      parameters; references remain in the Runtime banks. Dynamic script calls
+      use shared stack admission, and a cold static commits its initializer
+      before retrying only the original access. Tests exercise cold and warm
+      statics, GC, sticky poison, exact v1 literal identity and helper
+      selection (the HashValue helper interprets), a failing v2 ordinary call,
+      cancellation swallowed by a Host provider, and panic cleanup with actor
+      and loan reuse. `set_jit_exclusions` affects only the named actor and
+      exact image/body; it does not retain images or introduce deoptimization.
+      The named workloads, including unchanged `byte_state` and
+      `string_concat`, assert measured JIT frame entries and checksums.
+- [x] `J05` local gates. Focused projection, Cranelift, Runtime and SDK tests,
+      sampled interpreter/CLI regressions, source-free JIT and compiler-free
+      Windows DLL deployment, dependency boundaries, and local quality
+      gates passed. Strict-provenance Miri passed the JIT root-helper and
+      dual-bank Native reentry witnesses. The additional source-driven
+      scoped callback unwind test passed normally but did not complete under
+      Windows Miri: isolation rejects `GetCurrentDirectoryW`, and a retry
+      without isolation timed out. Native code, macOS ARM64 and the full
+      feature/platform matrix are not validated by local Miri.
+- [x] `J05` scalar guard versus `564a643bb`, same Release machine and seven
+      alternating process-pair method as `J04`; all checksums passed. The
+      first integrated binary had `calls` +6.5% and `fibonacci` +5.9%. Moving
+      dynamic dispatch out of the direct script path left JIT execution ratios
+      (candidate/baseline median [min, max]) `entry` 0.991 [0.969, 1.098],
+      `arithmetic` 0.877 [0.875, 0.892], `branches` 0.995 [0.965, 1.028],
+      `calls` 1.034 [0.989, 1.623], and `fibonacci` 1.043 [0.991, 1.089].
+      The largest `calls` outlier also affected interpretation. Residual
+      short-call and eager preparation costs are not solved: verified link
+      plus JIT preparation was about 1.31–1.43× on these cases. Do not infer
+      heap/Native route speedups or attribute the arithmetic delta to an
+      isolated optimization. Wider performance work remains separate from
+      `J06`'s correctness and measurement cutover.
 - [ ] `J06`: Multi-body Windows x86_64 AOT mount protocol (`/NOENTRY`/`/NODEFAULTLIB` probe + libcalls, valid-digest corrupted-callee negative test, observed dual-frame DLL execution), 47-workload 3-way benchmark runner, and macOS ARM64 + Windows x86_64 CI ABI acceptance.
