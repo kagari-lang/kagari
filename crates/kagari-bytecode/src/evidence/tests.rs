@@ -1,3 +1,4 @@
+mod jit_projection;
 mod native;
 
 use super::project_evidence;

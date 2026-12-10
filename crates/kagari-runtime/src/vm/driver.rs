@@ -780,6 +780,7 @@ impl Task {
             statics: &mut vm.statics,
             host: vm.host.as_mut().map(|host| host.access()),
             tasks: dispatch.runtime.as_deref_mut(),
+            jit_entries: None,
             limits: vm.limits,
             cancel,
             #[cfg(test)]

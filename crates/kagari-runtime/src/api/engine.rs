@@ -14,6 +14,7 @@ use crate::{
         Bindings, LinkError, StagedProgram,
         aot::{AotAdmissionError, LinkInput},
     },
+    compact::jit::{JitPreparation, JitPreparationConfig},
     heap::page::PagePool,
 };
 
@@ -25,6 +26,7 @@ use super::program::Program;
 pub struct Engine {
     linker: ModuleLinker,
     pages: PagePool,
+    jit: JitPreparationConfig,
 }
 
 impl Engine {
@@ -32,7 +34,21 @@ impl Engine {
         Self {
             linker: ModuleLinker { bindings },
             pages: PagePool::default(),
+            jit: JitPreparationConfig::default(),
         }
+    }
+
+    /// Prepare supported synchronous bodies when linking or staging updates.
+    pub fn with_jit(mut self, backend: Arc<dyn JitPreparation>) -> Self {
+        self.jit.backend = Some(backend);
+        self
+    }
+
+    /// Require native code for the normal artifact entry at link and update.
+    /// Other bodies need not have a native entry.
+    pub fn require_jit_entry(mut self) -> Self {
+        self.jit.require_entry = true;
+        self
     }
 
     /// Link verified code against this engine's installed providers.
@@ -41,8 +57,16 @@ impl Engine {
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Program, LinkError> {
-        let linked = self.linker.link(product, cancel)?;
+        let linked = self.link_verified(product, cancel)?;
         Ok(Program::new(linked, self.pages.clone()))
+    }
+
+    fn link_verified(
+        &self,
+        product: VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<StagedProgram, LinkError> {
+        StagedProgram::link_initial(product.into(), self.linker.installed(), &self.jit, cancel)
     }
 
     /// Link an exact verified image and its native artifact entry against this
@@ -76,14 +100,6 @@ struct ModuleLinker {
 }
 
 impl ModuleLinker {
-    fn link(
-        &self,
-        product: VerifiedCompactProgram,
-        cancel: &CancellationToken,
-    ) -> Result<StagedProgram, LinkError> {
-        StagedProgram::link_with_bindings(product, self.installed(), cancel)
-    }
-
     fn installed(&self) -> Bindings {
         Bindings {
             host: self.bindings.host.as_ref().map(Arc::clone),

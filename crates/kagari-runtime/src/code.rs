@@ -37,6 +37,7 @@ use kagari_exec::{
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     ids::FunctionRef,
+    jit::{JitEntry, JitImage},
     source::manifest::SourceDocumentAnchor,
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
@@ -59,6 +60,7 @@ use self::{
     statics::{StaticReloadEvidence, StaticSlots},
 };
 use super::{
+    compact::jit::{JitPreparationConfig, JitPreparationError},
     heap::{
         GcError, GcSlot,
         strings::{Literal, StringLiteralPool},
@@ -107,6 +109,9 @@ pub enum LinkError {
 
     #[error("compact candidate verification failed: {0}")]
     CandidateVerification(VerifyError),
+
+    #[error(transparent)]
+    Jit(#[from] JitPreparationError),
 
     #[error("cannot establish compact declaration correspondence: {0}")]
     ReloadIdentity(DefinitionReferenceError),
@@ -281,6 +286,7 @@ pub(super) struct CodeLease {
     pub(super) aggregates: AggregateContracts,
     pub(super) dto_schemas: DtoSchemas,
     aot: Option<Box<MountedAot>>,
+    jit: Option<JitImage>,
 }
 
 impl CodeLease {
@@ -298,6 +304,10 @@ impl CodeLease {
 
     pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         self.bodies.get(index.0 as usize)
+    }
+
+    pub(super) fn jit_entry(&self, index: BodyIndex) -> Option<&JitEntry> {
+        self.jit.as_ref()?.entry(index.index() as usize)
     }
 
     pub(super) fn source_document(&self, file: u32) -> Option<&SourceDocumentAnchor> {
@@ -427,6 +437,7 @@ pub(super) struct LineageReloadState {
     interface_slots: InterfaceSlots,
     native_slots: NativeSlots,
     native_bindings: Option<Arc<NativeBindings>>,
+    jit: JitPreparationConfig,
 }
 
 /// An independently linked installation or a candidate against one exact base.
@@ -464,7 +475,7 @@ impl StagedProgram {
         Self::link_with_bindings(product, Bindings::default(), cancel)
     }
 
-    /// Link against the immutable adapter installation for this lineage.
+    #[cfg(test)]
     pub(super) fn link_with_bindings(
         product: VerifiedCompactProgram,
         bindings: Bindings,
@@ -478,11 +489,21 @@ impl StagedProgram {
         bindings: Bindings,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
+        Self::link_initial(input, bindings, &JitPreparationConfig::default(), cancel)
+    }
+
+    pub(super) fn link_initial(
+        input: LinkInput,
+        bindings: Bindings,
+        jit: &JitPreparationConfig,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
         Self::link_against(
             input,
             None,
             HostInstallation::new(bindings.host),
             bindings.native,
+            jit,
             cancel,
         )
     }
@@ -515,6 +536,7 @@ impl StagedProgram {
             Some(self),
             self.image.host.clone(),
             self.reload.native_bindings.clone(),
+            &self.reload.jit,
             cancel,
         )
     }
@@ -524,20 +546,12 @@ impl StagedProgram {
         previous: Option<&Self>,
         host: HostInstallation,
         native_bindings: Option<Arc<NativeBindings>>,
+        jit_config: &JitPreparationConfig,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
         let (product, aot) = input.into_parts();
-        let VerifiedCompactParts {
-            mut program,
-            decoded,
-            owners,
-            vtable_abis,
-            closures,
-            park_liveness,
-            self_tail_calls,
-            ..
-        } = product.into_parts();
+        let program = product.program();
         let root = program.modules[program.root.index()].identity.clone();
         let dto_schemas = match &native_bindings {
             Some(bindings) => bindings.dtos.admit(&program.modules, cancel)?,
@@ -554,16 +568,44 @@ impl StagedProgram {
                 .ok_or(LinkError::IdentityExhausted)?,
             None => 0,
         };
-        let facts = ReloadFacts::capture(&program, cancel)?;
-        let plan = ReloadPlan::new(previous, &facts, &program, cancel)?;
+        let facts = ReloadFacts::capture(program, cancel)?;
+        let plan = ReloadPlan::new(previous, &facts, program, cancel)?;
         if let Some(base) = previous {
             plan.check(&base.reload.facts, &facts, &root, cancel)?;
         }
         let publication =
             PublicationDemands::project(&program.update_evidence, &plan.candidate, cancel)?;
-        let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
         let reload = previous.map(|_| &plan);
-        let slots = SlotPlan::new(&program, previous, reload, cancel)?;
+        let slots = SlotPlan::new(program, previous, reload, cancel)?;
+        let entry = program.exports.entry.as_ref().map(|declaration| {
+            slots.by_identity[&ConcreteFunctionIdentity {
+                declaration: declaration.clone(),
+                arguments: Vec::new(),
+                generated: None,
+            }]
+        });
+        let wire_entry = entry
+            .and_then(|slot| slots.stable_to_body[slot.index()])
+            .map(|body| FunctionRef::new(body.index() as usize));
+        let jit =
+            jit_config
+                .prepare(&product, wire_entry, cancel)
+                .map_err(|error| match error {
+                    JitPreparationError::Cancelled => LinkError::Cancelled,
+                    error => LinkError::Jit(error),
+                })?;
+        let VerifiedCompactParts {
+            mut program,
+            decoded,
+            owners,
+            vtable_abis,
+            closures,
+            park_liveness,
+            self_tail_calls,
+            ..
+        } = product.into_parts();
+        let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
+
         let (static_slots, statics) = StaticSlots::link(&program, previous, reload, cancel)?;
         if let Some(base) = previous {
             static_evidence.check_reload(&base.reload.static_evidence, &plan, cancel)?;
@@ -641,13 +683,7 @@ impl StagedProgram {
             )?);
         }
         let interface_slots = interface_link.finish();
-        let entry = program.exports.entry.map(|declaration| {
-            slots.by_identity[&ConcreteFunctionIdentity {
-                declaration,
-                arguments: Vec::new(),
-                generated: None,
-            }]
-        });
+
         let documents = program
             .source_manifest
             .map_or_else(Box::default, |manifest| {
@@ -671,6 +707,7 @@ impl StagedProgram {
                     aggregates,
                     dto_schemas,
                     aot: aot.map(|pending| pending.mount(image_id)),
+                    jit,
                 }),
                 literals,
                 active_funcs,
@@ -690,6 +727,7 @@ impl StagedProgram {
                 interface_slots,
                 native_slots: natives.slots,
                 native_bindings,
+                jit: jit_config.clone(),
             }),
         })
     }

@@ -1,5 +1,7 @@
-//! Independent descriptor admission for the straight-line Compact scalar ABI.
+//! Native body projections and independent descriptor admission for Compact.
+
 pub mod bundle;
+pub mod jit;
 pub mod scalar;
 
 use crate::{

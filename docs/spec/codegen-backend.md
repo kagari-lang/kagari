@@ -2,20 +2,24 @@
 
 ## Ownership
 
-`kagari-bytecode` verifies the Compact product and projects an explicitly selected
-entry to a scalar sink. `kagari-codegen` owns that compilation interface and its
-failures. `kagari-codegen-cranelift` owns CLIF generation, machine code and its
-immutable executable lifetime. `kagari-exec::abi` owns native calling conventions,
-versions and shared invocation structures. Runtime owns live admission, bindings
-and execution.
+`kagari-bytecode` verifies Compact products and projects eligible bodies to
+source-independent scalar facts. `kagari-codegen` owns the backend interfaces and
+failure types; `kagari-codegen-cranelift` owns CLIF generation, machine code and
+executable memory. `kagari-exec::jit` owns the in-process projection, image and
+entry ABI; `kagari-exec::abi` also owns the legacy single-entry native ABI.
+Runtime owns live admission, bindings and execution.
 
 ## Verified handoff
 
-`CompactEntryBackend::compile_projected_entry` accepts a function reference and a
-verified projection of typed slots, scalar operations, polls and return. PCs are
-Compact word offsets. Native products carry enough metadata to independently
-admit the exact function, ABI, safepoints and trap locations. A backend checks its
-supported operation subset before entering application code.
+The SDK `jit` feature projects verified parameterized scalar bodies in function
+index order. `CompactJitCompiler` compiles them into one immutable `JitImage`,
+leaving unsupported indices empty. PCs are Compact word offsets. The trusted
+compiler reports a machine-stack bound for each entry. Runtime checks that the
+image has the expected body count and stores it with the exact verified code lease.
+
+The legacy `CompactEntryBackend::compile_projected_entry` path takes a selected
+zero-argument entry. Its native product contains metadata separately admitted
+against the exact function, ABI, safepoints and trap locations.
 
 ## Compilation interface and trust
 
@@ -28,17 +32,16 @@ verified entry before invocation.
 
 ## Preparation, installation and execution
 
-`program::native::link_entry` selects the native path explicitly. Unsupported
-entries can run in the interpreter if the host selects ordinary linking before
-entry. An entered body never reexecutes through another backend. An AOT deployment
-pairs the exact artifact, manifest and trusted object/dynamic library. Link and
-publication checks prevent a native product for an old or different body from
-being installed as an entry in a new one. See [JIT](jit.md) and [AOT](aot.md).
+`engine::with_jit` adds eager JIT preparation to normal SDK linking and both
+update preparation APIs. The old `program::native::link_entry` still selects the
+single-entry native path explicitly. An entered body never restarts through
+another backend. AOT deployment pairs the exact artifact, manifest and trusted
+object/dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 
 ## Current Cranelift subset
 
-The implemented scalar path handles admitted straight-line zero-argument entry
-bodies with supported scalar carriers, operations, checked status results and
-polls. General reference, call, async, GC and control-flow codegen requires
-independent implementation and acceptance. The interpreter remains the semantic
-owner for all verified programs.
+The SDK JIT handles eligible call-free, straight-line synchronous bodies with
+scalar parameters and results. It reuses interpreter admission and the Runtime
+poll; it does not generate reference operations, general control flow, calls or
+suspension. The single-entry path still requires zero arguments. The interpreter
+remains the semantic reference for all verified programs.

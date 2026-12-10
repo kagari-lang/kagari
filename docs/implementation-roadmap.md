@@ -371,65 +371,48 @@ packaging change are not activated by scalar deployment support.
 
 ## Cranelift synchronous execution
 
-[The Cranelift expansion plan](cranelift-expansion-plan.md) owns J01-J06:
-general native ABI, scalar/control-flow coverage, verified calls, rooted objects,
-closures/interfaces and installed host/library operations. The execution plan is
-recorded; implementation and the call-stack decision are deferred until the
-interpreter is stable. Current behavior remains the narrow
-scalar baseline in [JIT](spec/jit.md).
+[The Cranelift expansion plan](cranelift-expansion-plan.md) owns `J01`–`J06`,
+rebased onto the Compact split-bank runtime: verified Compact bodies projected
+through `kagari-exec` to Cranelift CLIF under a dedicated source-free `jit` SDK
+feature (preserving strict `kagari-runtime` / `kagari-codegen*` / `aot-load`
+crate boundaries), native stack + shadow-frame execution behind stable public
+handles (`Engine` / `LinkedProgram` / `Actor` / `TypedFunction`), shared
+Runtime admission/poll reuse in `J01`, `CodeLease::JitImage` compiled on
+initial link and both update entrypoints (`prepare_update` /
+`prepare_update_with`), `Scratch.refs` GC root windows, scalar/control-flow/
+aggregate/closure/interface/Native/Host coverage, panic containment, and `J06`
+multi-body Windows x86_64 `ObjectModule` AOT mount-protocol cutover.
+`J01` is active and adds an opt-in synchronous scalar path behind existing
+SDK handles. The [JIT plan ledger](cranelift-expansion-plan.md#8-progress-ledger)
+tracks acceptance. `J02`–`J06` remain queued; the CLI and Windows AOT keep their
+existing single-entry native path through their respective cutovers.
 
-Native acceptance requires actual compiled script bodies and separately identified
-runtime helpers/mixed callees, with source-free artifacts, GC/reentry, cancellation
-and pinned reload evidence. Async suspension, native debugging, automatic hotness,
-LLVM, AOT and machine-code persistence are outside J01-J06; the separate
-[AOT contract](spec/aot.md) describes the implemented scalar deployment route. NC remains an independent
-migration; reuse implemented host registration contracts without expanding scope.
+JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
+eligibility (`allow_jit`) is tracked separately from local transfer `budget`
+and inherited by synchronous reentry: unobserved top-level `Runtime::call` /
+`run_entry` (and reentry entered from them) enable JIT, while all
+scheduler-sliced tasks (`drive_ready` and `drive_bounded`, including
+`kagari-web`, and reentry entered from them) stay on the interpreter in v1.
+Native acceptance requires observed per-frame native execution, separately
+identified runtime helpers/mixed callees, source-free `.kbc` inputs,
+GC/reentry/panic containment, cancellation, and pinned `v1 → v2` reload
+evidence across macOS ARM64 (CI-gated) and Windows x86_64 (plus standalone
+compiler-free Windows AOT deployment acceptance and 47-workload 3-way
+comparisons in `J06`). Async state-machine compilation, Tiered/hotness
+compilation, non-Windows AOT dynamic loaders, LLVM, and speculative
+deoptimization remain outside `J01`–`J06`. NC remains an independent migration.
 
 ### Deferred native execution API boundary review
 
-User direction, recorded 2026-10-25: hosts execute scripts through stable public
-handles. Interpreter, runtime JIT and loaded AOT code are execution choices owned
-by the implementation. Hosts must not need to prepare, retain, replace or pass
-version-specific machine-code entries to keep ordinary calls working after a
-compatible hot update. Execution-strategy configuration and trusted deployment
-artifact loading remain distinct from managing individual callable code products.
-
-The current [SDK preparation](../crates/kagari/src/program/native.rs) exposes
-`NativeCompiler::prepare` and `NativeCode::install`, while [SDK execution](../crates/kagari/src/runtime.rs)
-accepts an explicit `PreparedNativeEntry` through `execute_prepared`.
-[AOT installation](../crates/kagari/src/aot.rs) also returns that product-specific
-entry. The runtime selects a current function but rejects an explicitly supplied
-older product. That check protects exact code/function correspondence; exposing
-its cache/version management to ordinary SDK callers is the boundary problem.
-Recent CI test repairs establish that existing rejection behavior, not acceptance
-of the desired public API. Do not remove the low-level correspondence check merely
-to make an old product callable as a new implementation.
-
-Required outcome: retained InstalledProgram/Module/function/member bindings continue to
-select the current implementation after compatible publication, without rebinding
-or caller cache maintenance. Select and retain the matching internal code product
-after normal declaration/application admission. Preserve runtime/installation
-ownership, frozen ABI/type contracts, arguments/results, host loans, cancellation,
-roots and cleanup. Already admitted frames, actual closures and Futures retain
-their selected computation bodies; their ordinary inner calls still use current
-implementations. Old code remains alive for its actual owners, without granting
-new ordinary calls permission to execute a superseded body.
-
-Before implementation, reconcile the JIT/AOT public API, compiler/product ownership,
-version-aware lookup and publication/reclamation paths across ordinary, typed,
-method/interface and callback calls. Review explicit preparation sets and the
-no-runtime-compilation assumptions in the [Cranelift plan](cranelift-expansion-plan.md)
-against this user requirement. JIT scheduling, backend configuration and the
-concrete replacement API remain undecided. Reconcile the older retained-native-
-handle wording in [JIT lifetime documentation](spec/jit.md#code-lifetime-and-reload)
-with [ordinary call selection](spec/module-activation.md#live-installations-and-call-selection).
-
-Acceptance must exercise the same public handle before and after successful and
-rejected updates, with actual JIT/AOT selection where supported, and preserve
-source-free loading and old-computation/code-owner cleanup. Interpreter fallback
-alone is not native acceptance. This issue is recorded only: no implementation,
-JIT scheduling, backend coverage expansion or J01-J06 activation is authorized by
-this checkpoint; the user explicitly deferred changes for this turn.
+Pending acceptance under [cranelift-expansion-plan.md](cranelift-expansion-plan.md)
+(`J01`–`J06`, which is the sole owner of JIT/AOT architecture, `Engine`
+configuration, the CLI and legacy SDK JIT cutover in `J03`, and the old AOT
+mount cutover in `J06`): hosts execute scripts through stable public handles
+(`Engine`, `LinkedProgram`, `Actor`, `TypedFunction`) without managing
+version-specific machine-code products across compatible hot updates. Acceptance
+exercises the same public handle before and after successful and rejected
+updates with observed native execution (not silent interpreter fallback) and
+preserves source-free loading and retained-generation cleanup.
 
 ## Toolchain distribution and modes
 

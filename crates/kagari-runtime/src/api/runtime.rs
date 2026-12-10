@@ -66,6 +66,12 @@ impl Runtime {
         }
     }
 
+    /// Number of Compact JIT entries started by this actor, including faulted
+    /// calls. Legacy single-entry native execution is not counted.
+    pub fn jit_entries(&self) -> u64 {
+        self.vm.jit_entries
+    }
+
     /// Arm the next script call or drive. The host schedules `expire` on its
     /// own timer/worker. This replaces any unused arm; no request survives the
     /// activation, even when it yields or finds no runnable work.

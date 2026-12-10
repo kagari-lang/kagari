@@ -221,6 +221,28 @@ jobs:
           path: target/editors/*.vsix
           if-no-files-found: error
 
+  macos-arm64-jit:
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify native ARM64 runner and Rust toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustc -vV | grep -Fx 'host: aarch64-apple-darwin'
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Compact SDK JIT ABI smoke tests
+        run: cargo test --locked --target aarch64-apple-darwin -p kagari --no-default-features --features source,jit --test compact_jit
+
   windows-aot:
     runs-on: windows-latest
 
@@ -246,6 +268,9 @@ jobs:
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Run Compact SDK JIT ABI smoke tests
+        run: cargo test --locked -p kagari --no-default-features --features source,jit --test compact_jit
 
       - name: Test native deployment contracts
         run: cargo test --locked -p kagari --features aot-build --lib aot::compact::tests --no-fail-fast

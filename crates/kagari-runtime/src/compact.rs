@@ -1,5 +1,7 @@
 //! Source-free embedding and execution for verified Compact products.
 
+pub mod jit;
+
 use crate::heap::storage::native::lanes::resize::RebuildLanes;
 
 pub use crate::{

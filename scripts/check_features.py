@@ -3,8 +3,9 @@
 Run with `uv run python scripts/check_features.py`. Generated manifests and logs
 live under target/; Cargo uses the repository's normal target directory and O1.
 Use --core-only for the Core-only Point comparison, --numeric-only for the
-numeric workload, or --standard-only for Std method and installed-binding
-contracts. The full CI invocation also runs these source-free checks once.
+numeric workload, --standard-only for Std method and installed-binding
+contracts, or --jit-only for source-free Cranelift execution. The full CI
+invocation also runs these source-free checks once.
 Use --boundaries-only to check dependency graphs without compiling anything.
 """
 from __future__ import annotations
@@ -130,6 +131,27 @@ def check_semantic_feature_boundaries(output: Path) -> None:
     print(f"{len(cases)} semantic feature and test dependency graphs pass", flush=True)
 
 
+def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: set[str]) -> None:
+    shared = {"kagari-runtime", "kagari-core-image", "kagari-bytecode", "kagari-exec"}
+    backend = {"kagari-codegen", "kagari-codegen-cranelift"}
+    cases = (
+        ("interpreted", (), set(), compiling | {"libloading"}),
+        ("aot-load-only", ("--features", "aot-load"), {"libloading"}, compiling),
+        ("source-free-jit", ("--features", "jit"), backend | {"cranelift-jit"}, (compiling - backend) | {"libloading"}),
+    )
+    for label, features, required, forbidden in cases:
+        packages = read_workspace_graph(
+            output, f"sdk-{label}", "kagari", edges="normal,build",
+            features=("--no-default-features", *features), all_targets=True, offline=False,
+        )
+        missing = (shared | required) - packages
+        unexpected = packages & (source | forbidden | {"kagari-stdlib", "kagari-format", "kagari-lint"})
+        if label != "source-free-jit":
+            unexpected |= {name for name in packages if name.startswith("cranelift-")}
+        assert not missing and not unexpected, (label, missing, unexpected)
+    print("Interpreted, AOT-loader-only and source-free JIT normal/build graphs pass", flush=True)
+
+
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
     check_shared_layer_boundaries(output)
     check_semantic_feature_boundaries(output)
@@ -139,6 +161,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         "kagari-syntax", "kagari-package", "kagari-analyzer", "kagari-syntax-fuzz",
     }
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
+    check_sdk_execution_boundaries(output, source, compiling)
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image"}
     constraints = {
         "mir": source | execution | {"kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"},
@@ -155,7 +178,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     constraints["stdlib"] = source | compiling | {"kagari"}
     constraints["stdlib"].update(tools)
     for crate, forbidden in constraints.items():
-        packages = read_workspace_graph(output, f"{crate}-production", f"kagari-{crate}")
+        packages = read_workspace_graph(output, f"{crate}-production", f"kagari-{crate}", edges="normal,build")
         assert not packages & forbidden, (crate, packages & forbidden)
 
     host = next(line.removeprefix("host: ") for line in subprocess.check_output(
@@ -196,7 +219,9 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         '[workspace]', '[package]', 'name = "kagari-feature-consumer"',
         'version = "0.0.0"', 'edition = "2024"', '[features]', 'default = []',
     ]
-    minimal = mode in {"numeric", "core", "conversions", "standard", "native-enums"}
+    minimal = mode in {"numeric", "core", "conversions", "standard", "native-enums", "jit"}
+    if mode == "jit":
+        lines += ['jit = ["kagari/jit"]']
     if mode == "conversions":
         lines += ['stdlib = ["kagari/stdlib", "dep:kagari-source"]']
     if mode == "native-enums":
@@ -209,9 +234,9 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         ]
     lines.append('[dependencies]')
     dependencies = ["kagari", "kagari-base", "kagari-bytecode"]
-    if mode != "core":
+    if mode not in {"core", "jit"}:
         dependencies.append("kagari-runtime")
-    if mode not in {"core", "native-enums"}:
+    if mode not in {"core", "native-enums", "jit"}:
         dependencies.append("kagari-stdlib")
     if mode in {"conversions", "native-enums"}:
         dependencies += ["kagari-exec", "kagari-types", "kagari-source"]
@@ -244,6 +269,8 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         targets = {"standard_contracts": "artifact_features/standard_contracts.rs"}
     elif mode == "native-enums":
         targets = {"native_enums": "artifact_features/native_enums.rs"}
+    elif mode == "jit":
+        targets = {"jit_artifact": "artifact_features/jit.rs"}
     elif mode == "async":
         targets = {
             "async_execution": "async_execution.rs",
@@ -283,7 +310,7 @@ def run(mode: str) -> None:
     if mode == "emit-mixed":
         emit_mixed_fixture()
         return
-    output = OUTPUT / mode if mode in {"core", "numeric", "conversions", "standard", "native-enums", "async"} else OUTPUT
+    output = OUTPUT / mode if mode in {"core", "numeric", "conversions", "standard", "native-enums", "async", "jit"} else OUTPUT
     output.mkdir(parents=True, exist_ok=True)
     if mode in {"boundaries", "matrix", "async"}:
         check_crate_boundaries(output)
@@ -311,6 +338,10 @@ def run(mode: str) -> None:
         test_env["KAGARI_NATIVE_ENUM_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/feature_providers/enum-client.kgr",
             "native_enums.kbc", provider_flag="--native-enums"))
+    elif mode == "jit":
+        test_env["KAGARI_JIT_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/embedding/jit/scalar-before.kgr",
+            "jit_scalar.kbc", provider_flag="--core-only"))
     if mode in {"mixed", "matrix"}:
         emit_mixed_fixture()
     if mode in {"conversions", "matrix"}:
@@ -335,10 +366,10 @@ def run(mode: str) -> None:
             "native_async.kbc", provider_flag="--native-async"))
     focused = mode != "matrix"
     dev_graph = {"core", "conversions", "mixed", "standard", "native-enums"}
-    edges = "normal,build,dev" if mode in dev_graph else "normal,build" if mode == "numeric" else "normal"
+    edges = "normal,build,dev" if mode in dev_graph else "normal,build" if mode in {"numeric", "jit"} else "normal"
     feature_sets = ["", "source", "native", "source,native"]
     if focused:
-        feature_sets = ["", "source"] if mode == "mixed" else [""]
+        feature_sets = {"mixed": ["", "source"], "jit": ["jit"]}.get(mode, [""])
     for features in feature_sets:
         label = features.replace(",", "-") or "artifact-only"
         args = ["--manifest-path", str(manifest), "--no-default-features"]
@@ -354,7 +385,7 @@ def run(mode: str) -> None:
         (output / f"{label}-graph.log").write_text(graph)
         packages = {line.split()[0] for line in graph.splitlines() if line}
         forbidden = {"kagari-format", "kagari-lint", "kagari-std-source"}
-        if mode in {"core", "native-enums"}:
+        if mode in {"core", "native-enums", "jit"}:
             forbidden |= {"kagari-stdlib", "kagari-analyzer"}
             assert {"kagari", "kagari-runtime", "kagari-core-image", "kagari-bytecode"} <= packages, label
         if "source" not in features:
@@ -363,6 +394,9 @@ def run(mode: str) -> None:
             forbidden |= {"kagari-compiler", "kagari-mir", "kagari-codegen", "kagari-codegen-cranelift"}
         if features == "source":
             forbidden |= {"kagari-codegen", "kagari-codegen-cranelift"}
+        if mode == "jit":
+            forbidden |= {"kagari-compiler", "kagari-mir", "libloading"}
+            assert {"kagari-codegen", "kagari-codegen-cranelift", "cranelift-jit"} <= packages, label
         assert not packages & forbidden, (label, packages & forbidden)
         if "source" in features:
             assert {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package"} <= packages, label
@@ -382,6 +416,8 @@ def run(mode: str) -> None:
         elif mode == "native-enums":
             log_label += "-native-enums"
             selected = ["--test", "native_enums"]
+        elif mode == "jit":
+            selected = ["--test", "jit_artifact"]
         elif mode == "mixed":
             log_label += "-mixed"
             selected = ["--test", "artifact_features"]
@@ -411,6 +447,7 @@ def run(mode: str) -> None:
         run("core")
         run("standard")
         run("native-enums")
+        run("jit")
 
 
 if __name__ == "__main__":
@@ -430,6 +467,8 @@ if __name__ == "__main__":
                       help="verify Std method execution and installed bindings in the frontend-free consumer")
     mode.add_argument("--native-enums-only", dest="mode", action="store_const", const="native-enums",
                       help="verify nested Native enum returns and rejection in the frontend-free consumer")
+    mode.add_argument("--jit-only", dest="mode", action="store_const", const="jit",
+                      help="emit a stripped artifact and prove source-free Cranelift execution")
     mode.add_argument("--emit-mixed", dest="mode", action="store_const", const="emit-mixed",
                       help="emit the mixed-provider feature fixture before workspace tests")
     mode.add_argument("--mixed-only", dest="mode", action="store_const", const="mixed",

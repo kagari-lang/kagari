@@ -14,6 +14,7 @@ mod futures;
 mod hashing;
 mod host;
 mod interfaces;
+mod jit;
 pub(crate) mod native;
 pub(super) mod numeric;
 mod parking;
@@ -366,6 +367,7 @@ pub(super) struct Vm {
     dedicated: Option<Box<Scratch>>,
     host: Option<HostStore>,
     tasks: Option<Box<driver::TaskRuntime>>,
+    pub(super) jit_entries: u64,
     limits: Limits,
 }
 
@@ -380,6 +382,7 @@ impl Vm {
             dedicated: None,
             host,
             tasks: None,
+            jit_entries: 0,
             heap: GcHeap::with_limit(limits.max_heap_bytes),
             limits,
         }
@@ -394,6 +397,7 @@ impl Vm {
             dedicated: Some(Box::default()),
             host,
             tasks: None,
+            jit_entries: 0,
             heap: GcHeap::with_limit(limits.max_heap_bytes),
             limits,
         }
@@ -512,6 +516,7 @@ impl Vm {
             cancel,
             host: self.host.as_mut().map(HostStore::access),
             tasks: self.tasks.as_deref_mut(),
+            jit_entries: Some(&mut self.jit_entries),
             #[cfg(test)]
             before_instruction: None,
         };
@@ -640,6 +645,9 @@ struct Execution<'a> {
     cancel: &'a CancellationToken,
     host: Option<HostAccess<'a>>,
     tasks: Option<&'a mut driver::TaskRuntime>,
+    // Only synchronous activations can enter native code. Reentry carries
+    // this capability; a new local transfer budget cannot grant it.
+    jit_entries: Option<&'a mut u64>,
     #[cfg(test)]
     before_instruction: Option<&'a mut InstructionObserver<'a>>,
 }

@@ -2,11 +2,13 @@
 //!
 //! Disable default features for artifact-only loading and interpreter execution.
 //! `source` adds analysis and artifact emission. `native` adds trusted backend
-//! integration for verified Compact products. Defaults enable both. Concrete
-//! native backends are supplied by the host and are not production dependencies.
-//! Browser products use the interpreter and do not support dynamic-library AOT loading.
+//! integration for verified Compact products. Defaults enable both. The optional
+//! `jit` feature adds Cranelift execution of eligible Compact bodies without source
+//! support. Browser products use the interpreter and do not support JIT or AOT loading.
 #[cfg(all(target_family = "wasm", feature = "aot-load"))]
 compile_error!("Kagari AOT dynamic-library loading/building is unsupported on WASM targets");
+#[cfg(all(target_family = "wasm", feature = "jit"))]
+compile_error!("Kagari JIT execution is unsupported on WASM targets");
 
 #[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
 pub mod aot;

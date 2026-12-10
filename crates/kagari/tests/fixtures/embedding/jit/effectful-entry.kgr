@@ -1,0 +1,10 @@
+static var CALLS: i32 = 0;
+
+pub fn calls() -> i32 {
+    CALLS
+}
+
+fn main() -> i32 {
+    CALLS += 1;
+    CALLS
+}

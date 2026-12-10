@@ -364,6 +364,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
     };
     let mut scratch = Scratch::default();
     let slot = Execution {
+        jit_entries: None,
         tasks: None,
         image: &linked.image,
         scratch: &mut scratch,
@@ -468,6 +469,7 @@ fn scoped_callback_cancel_and_unwind_leave_the_outer_slot_unpublished() {
     };
     let mut scratch = Scratch::default();
     let mut execution = Execution {
+        jit_entries: None,
         image: &linked.image,
         scratch: &mut scratch,
         heap: &mut vm.heap,

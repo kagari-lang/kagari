@@ -351,6 +351,7 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
     let owner = vm.open_task_scope();
     let mut scratch = Scratch::default();
     let mut execution = Execution {
+        jit_entries: None,
         tasks: None,
         image: &vm.active,
         scratch: &mut scratch,

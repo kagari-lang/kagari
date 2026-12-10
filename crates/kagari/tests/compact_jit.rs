@@ -1,0 +1,121 @@
+#![cfg(all(feature = "source", feature = "jit", not(target_family = "wasm")))]
+
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, prepare},
+    with_jit,
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_runtime::error::RuntimeErrorKind;
+use kagari_source::source::SourceFile;
+
+const URI: &str = "memory:///jit-scalar.kgr";
+const BEFORE: &str = include_str!("fixtures/embedding/jit/scalar-before.kgr");
+const AFTER: &str = include_str!("fixtures/embedding/jit/scalar-after.kgr");
+const EFFECTFUL: &str = include_str!("fixtures/embedding/jit/effectful-entry.kgr");
+
+#[test]
+fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(URI, BEFORE))
+        .unwrap();
+    let lowering = Default::default();
+    let original = prepare(&checked, &lowering).unwrap();
+    let draft = original.program().clone();
+    let reference = core_engine(&cancel)
+        .unwrap()
+        .link(
+            VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap(),
+            &cancel,
+        )
+        .unwrap();
+    let mut interpreter = reference.runtime(Default::default());
+    let interpreted_step = reference.bind::<(i32, i32), i32>("step").unwrap();
+
+    let engine = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .require_jit_entry();
+    let program = engine.link(original, &cancel).unwrap().into_shared();
+    let step = program.bind::<(i32, i32), i32>("step").unwrap();
+    let mut actor = program.runtime(Default::default());
+    let entries = actor.jit_entries();
+
+    assert_eq!(actor.call(step, (-10, 3), &cancel).unwrap(), -7);
+    assert_eq!(actor.jit_entries(), entries + 1);
+
+    let inputs = (i32::MAX, 1);
+    let native = actor.call(step, inputs, &cancel).unwrap_err();
+    let interpreted = interpreter
+        .call(interpreted_step, inputs, &cancel)
+        .unwrap_err();
+    assert_eq!(actor.jit_entries(), entries + 2);
+    assert_eq!(interpreter.jit_entries(), 0);
+    assert_eq!(native.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(native.kind(), interpreted.kind());
+    let native = native.location().unwrap();
+    let interpreted = interpreted.location().unwrap();
+    assert_eq!(native.function(), interpreted.function());
+    assert_eq!(native.word_pc(), interpreted.word_pc());
+
+    let replacement = session
+        .check_file_replacement(&checked, URI.into(), AFTER.into(), &cancel)
+        .unwrap();
+    let update = session
+        .prepare_update(&program, &replacement, &lowering)
+        .unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(actor.call(step, (-10, 3), &cancel).unwrap(), -13);
+    assert_eq!(actor.jit_entries(), entries + 3);
+
+    let update = program.prepare_update(draft, &cancel).unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(actor.call(step, (-10, 3), &cancel).unwrap(), -7);
+    assert_eq!(actor.jit_entries(), entries + 4);
+
+    let wide = program.bind::<(i64, i64), i64>("wide_add").unwrap();
+    let flag = program.bind::<(bool,), bool>("bool_identity").unwrap();
+    let unit = program.bind::<((),), ()>("unit_identity").unwrap();
+    let mixed = program
+        .bind::<(bool, i64, f64, ()), f64>("other_scalars")
+        .unwrap();
+    assert_eq!(
+        actor.call(wide, (i64::MIN, 1), &cancel).unwrap(),
+        i64::MIN + 1
+    );
+    assert!(actor.call(flag, (true,), &cancel).unwrap());
+    actor.call(unit, ((),), &cancel).unwrap();
+    let float = actor.call(mixed, (true, 3, -0.0, ()), &cancel).unwrap();
+    assert_eq!(float.to_bits(), (-0.0f64).to_bits());
+    assert_eq!(actor.jit_entries(), entries + 8);
+}
+
+#[test]
+fn unsupported_required_jit_entry_is_rejected_during_link() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(URI, EFFECTFUL))
+        .unwrap();
+    let product = prepare(&checked, &Default::default()).unwrap();
+    let required = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
+    let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
+
+    // The same verified executable and JIT engine can run these effects when
+    // interpreter fallback is allowed. Requiring the entry must fail at link.
+    let program = engine.link(product, &cancel).unwrap();
+    let calls = program.bind::<(), i32>("calls").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call(calls, (), &cancel).unwrap(), 0);
+    let entries = actor.jit_entries();
+    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1));
+    assert_eq!(actor.jit_entries(), entries);
+    assert_eq!(actor.call(calls, (), &cancel).unwrap(), 1);
+
+    assert!(
+        engine.require_jit_entry().link(required, &cancel).is_err(),
+        "link admitted an effectful interpreter-only entry as required JIT"
+    );
+}

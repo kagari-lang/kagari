@@ -11,6 +11,7 @@ pub mod exec_types;
 pub mod exports;
 pub mod host;
 pub mod ids;
+pub mod jit;
 pub mod layout;
 pub mod native;
 pub mod native_bundle;

@@ -1,0 +1,77 @@
+//! Source-free preparation boundary for an opt-in trusted JIT backend.
+use std::{fmt, sync::Arc};
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_exec::{ids::FunctionRef, jit::JitImage};
+use thiserror::Error;
+
+/// Produces a native image independently of actor state and publication locks.
+///
+/// # Safety
+/// Each populated entry must implement the JIT ABI and semantics of the exact
+/// verified body at its index, including safepoints, stack bounds and no unwind.
+/// Unsupported bodies must have no entry. Preparation must not execute script.
+pub unsafe trait JitPreparation: Send + Sync {
+    fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError>;
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum JitPreparationError {
+    #[error("Compact JIT preparation cancelled")]
+    Cancelled,
+    #[error("Compact JIT compilation failed: {0}")]
+    Compile(String),
+    #[error("the requested artifact entry is not supported by the Compact JIT")]
+    UnsupportedEntry,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct JitPreparationConfig {
+    pub(crate) backend: Option<Arc<dyn JitPreparation>>,
+    pub(crate) require_entry: bool,
+}
+
+impl fmt::Debug for JitPreparationConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JitPreparationConfig")
+            .field("enabled", &self.backend.is_some())
+            .field("require_entry", &self.require_entry)
+            .finish()
+    }
+}
+
+impl JitPreparationConfig {
+    pub(crate) fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        wire_entry: Option<FunctionRef>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<JitImage>, JitPreparationError> {
+        let image = if let Some(backend) = &self.backend {
+            let result = backend.prepare(product, cancel);
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            let image = result?;
+            if image.body_count() != product.program().functions.len() {
+                return Err(JitPreparationError::Compile(
+                    "invalid native body table length".into(),
+                ));
+            }
+            Some(image)
+        } else {
+            None
+        };
+        if self.require_entry
+            && wire_entry
+                .and_then(|wire| image.as_ref()?.entry(wire.index()))
+                .is_none()
+        {
+            return Err(JitPreparationError::UnsupportedEntry);
+        }
+        Ok(image)
+    }
+}

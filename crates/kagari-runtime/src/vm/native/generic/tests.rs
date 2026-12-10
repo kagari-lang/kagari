@@ -907,6 +907,7 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
         let handle = access.admit_scoped(&scoped, schema.ty()).unwrap();
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            jit_entries: None,
             image: &vm.active, scratch: &mut scratch, heap: &mut vm.heap,
             statics: &mut vm.statics, limits: vm.limits, cancel: &cancel,
             host: Some(access), tasks: None, before_instruction: None,

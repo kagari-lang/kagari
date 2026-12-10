@@ -55,6 +55,12 @@ impl Execution<'_> {
         budget: &mut Option<usize>,
         mut debug: Option<DebugDispatch<'_, '_>>,
     ) -> Result<RunOutcome<Returned>, Fault> {
+        if debug.is_none()
+            && self.jit_entries.is_some()
+            && let Some(returned) = self.try_run_jit(floor)?
+        {
+            return Ok(RunOutcome::Complete(returned));
+        }
         'frame: loop {
             let frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;

@@ -1,4 +1,6 @@
 //! Engine configuration and sealed registration state.
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+mod jit;
 #[cfg(feature = "source")]
 pub mod packages;
 
@@ -13,7 +15,11 @@ pub mod source_bindings;
 mod source_providers;
 use crate::error::EmbeddingError;
 use kagari_base::cancellation::CancellationToken;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari_codegen_cranelift::{CraneliftBackend, CraneliftBackendError};
 use kagari_runtime::compact::{CompactProviders, Engine};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use std::sync::Arc;
 
 /// Install the trusted embedded Core and Alloc providers without source support.
 pub fn core_engine(cancel: &CancellationToken) -> Result<Engine, EmbeddingError> {
@@ -26,6 +32,16 @@ pub fn core_engine(cancel: &CancellationToken) -> Result<Engine, EmbeddingError>
                 EmbeddingError::Registration { error }
             }
         })
+}
+
+/// Configure synchronous execution to use Cranelift for eligible Compact bodies.
+/// Ineligible bodies still use the interpreter unless the normal artifact entry
+/// is explicitly required with [`Engine::require_jit_entry`]. Returns an error if
+/// Cranelift cannot initialize a backend for this host.
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+pub fn with_jit(engine: Engine) -> Result<Engine, CraneliftBackendError> {
+    let backend = CraneliftBackend::for_host()?;
+    Ok(engine.with_jit(Arc::new(jit::CraneliftPreparation(backend))))
 }
 
 #[cfg(all(test, feature = "source"))]

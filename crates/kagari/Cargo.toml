@@ -12,8 +12,10 @@ aot-build = ["native", "aot-load"]
 serde = ["kagari-runtime/serde"]
 stdlib = ["source", "dep:kagari-stdlib", "dep:kagari-std-source", "kagari-stdlib/authored-source"]
 native = ["dep:kagari-codegen", "dep:kagari-compiler", "dep:kagari-mir"]
+jit = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+kagari-codegen-cranelift = { workspace = true, optional = true }
 libloading = { version = "0.9", optional = true }
 
 [dependencies]

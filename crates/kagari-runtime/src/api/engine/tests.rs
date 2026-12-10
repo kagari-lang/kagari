@@ -234,8 +234,7 @@ fn installed_host_natives_transfer_durable_handles_but_cannot_return_a_scoped_lo
     let (engine, player) = install(&provider, &field, &cancel);
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let linked = engine
-        .linker
-        .link(stripped(draft, &cancel), &cancel)
+        .link_verified(stripped(draft, &cancel), &cancel)
         .unwrap();
     let update = linked.bind_export("update").unwrap();
     let check = linked.bind_export("check").unwrap();
@@ -303,8 +302,7 @@ fn installed_native_host_loans_admit_before_callback_and_release_without_rollbac
     let (engine, player) = install(&provider, &field, &cancel);
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let linked = engine
-        .linker
-        .link(stripped(draft, &cancel), &cancel)
+        .link_verified(stripped(draft, &cancel), &cancel)
         .unwrap();
     let adjust = linked.bind_export("adjust").unwrap();
     let check = linked.bind_export("check").unwrap();

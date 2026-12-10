@@ -1,4 +1,6 @@
 //! Per-product JIT finalization and ownership of executable pages.
+mod compact;
+
 use crate::internal_error;
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};

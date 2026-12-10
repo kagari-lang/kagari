@@ -1,0 +1,27 @@
+//! Standalone consumer: link a stripped artifact using the SDK's `jit` feature alone.
+use kagari::engine::{core_engine, with_jit};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::CompactArtifact;
+use std::{env, fs};
+
+#[test]
+fn required_entry_runs_without_source_or_global_jit_coverage() {
+    let cancel = CancellationToken::default();
+    let path = env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
+    let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
+    let (product, source) = artifact.into_parts();
+    assert!(source.is_none());
+
+    let engine = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .require_jit_entry();
+    let program = engine.link(product, &cancel).unwrap();
+    let fallback = program.bind::<(i16,), i16>("interpreted_only").unwrap();
+    let mut actor = program.runtime(Default::default());
+    let entries = actor.jit_entries();
+
+    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(actor.jit_entries(), entries + 1);
+    assert_eq!(actor.call(fallback, (-7,), &cancel).unwrap(), -7);
+    assert_eq!(actor.jit_entries(), entries + 1);
+}

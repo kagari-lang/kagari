@@ -1,0 +1,27 @@
+pub fn step(value: i32, adjustment: i32) -> i32 {
+    value + adjustment
+}
+
+pub fn other_scalars(flag: bool, wide: i64, fraction: f64, unit: ()) -> f64 {
+    fraction + fraction
+}
+
+pub fn bool_identity(flag: bool) -> bool {
+    flag
+}
+
+pub fn wide_add(left: i64, right: i64) -> i64 {
+    left + right
+}
+
+pub fn unit_identity(unit: ()) ->() {
+    unit
+}
+
+pub fn interpreted_only(value: i16) -> i16 {
+    value
+}
+
+fn main() -> i32 {
+    42
+}
