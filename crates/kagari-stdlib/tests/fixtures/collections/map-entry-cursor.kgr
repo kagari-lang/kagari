@@ -1,0 +1,24 @@
+use std::collections::{HashMap, HashMapIter};
+
+static var CURSOR: Option<HashMapIter<i32, String>> = None;
+
+pub fn start() {
+    val map: HashMap<i32, String> = HashMap::new();
+    map.insert(-7, "old").insert(19, "second");
+    CURSOR = Some(map.iter());
+    map.insert(-7, "current");
+}
+
+pub fn read() -> Option<(i32, String)> {
+    CURSOR?.next()
+}
+
+pub fn plain_pair() ->(i32, String) {
+    (-7, "current")
+}
+
+pub fn ref_key() -> Option<(String, u8)> {
+    val map: HashMap<String, u8> = HashMap::new();
+    map.insert("key", 231u8);
+    map.iter().next()
+}

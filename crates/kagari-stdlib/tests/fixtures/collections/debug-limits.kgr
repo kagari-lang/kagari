@@ -1,0 +1,38 @@
+use core::fmt::Debug;
+
+use std::io::print;
+
+struct Item {}
+
+static var TEXT: String = "";
+
+static var CALLS: i32 = 0;
+
+static var STOP_AT: i32 = 0;
+
+impl Debug for Item {
+    fn debug(self) -> String {
+        CALLS += 1;
+        if CALLS == STOP_AT {
+            print("cancel debug");
+        }
+        TEXT
+    }
+}
+
+pub fn render(count: u64, stop_at: i32, text: String) -> String {
+    val items: Vec<Item> = Vec::new();
+    items.reserve(count);
+    val item = Item {};
+    for _ in 0u64..count {
+        items.push(item);
+    }
+    TEXT = text;
+    STOP_AT = stop_at;
+    CALLS = 0;
+    "{items:?}"
+}
+
+pub fn calls() -> i32 {
+    CALLS
+}

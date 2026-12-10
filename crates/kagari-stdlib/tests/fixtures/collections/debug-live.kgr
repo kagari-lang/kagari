@@ -1,0 +1,108 @@
+use core::fmt::Debug;
+
+use std::collections::HashMap;
+
+use std::hash::Hash;
+
+struct Key {
+    val number: i32
+}
+
+struct Label {
+    val number: i32
+}
+
+static var ROWS: HashMap<Key, Label> = HashMap::new();
+
+static var ITEMS: Vec<Item> = Vec::new();
+
+static var MODE: i32 = 0;
+
+static var TRACE: i32 = 0;
+
+static var WORK: i32 = 0;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.number as i64
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl Eq for Key {}
+
+impl Debug for Key {
+    fn debug(self) -> String {
+        TRACE = TRACE * 10 + self.number;
+        if self.number == 1 {
+            if MODE == 1 {
+                ROWS.insert(Key { number: 1 }, Label { number: 8 });
+                ROWS.insert(Key { number: 2 }, Label { number: 7 });
+            } else {
+                ROWS.clear();
+            }
+            // These arrays force GC with the old value only in the read scope
+            // and the already-rendered first row in the builder.
+            for n in 1..=32 {
+                val scratch = [n; 256];
+                WORK += scratch[n];
+            }
+        }
+        val number = self.number;
+        "key:{number}"
+    }
+}
+
+impl Debug for Label {
+    fn debug(self) -> String {
+        TRACE = TRACE * 10 + self.number;
+        val number = self.number;
+        "value:{number}"
+    }
+}
+
+struct Item {
+    val number: i32
+}
+
+impl Debug for Item {
+    fn debug(self) -> String {
+        TRACE = TRACE * 10 + self.number;
+        if self.number == 1 {
+            ITEMS.set(1, Item { number: 3 });
+        } else if MODE == 2 {
+            ITEMS.push(Item { number: 9 });
+        }
+        val number = self.number;
+        "{number}"
+    }
+}
+
+pub fn map(mode: i32) -> String {
+    ROWS.insert(Key { number: 5 }, Label { number: 6 });
+    ROWS.insert(Key { number: 1 }, Label { number: 3 });
+    ROWS.insert(Key { number: 2 }, Label { number: 4 });
+    MODE = mode;
+    "{ROWS:?}"
+}
+
+pub fn vec(mode: i32) -> String {
+    ITEMS.push(Item { number: 1 }).push(Item { number: 2 });
+    MODE = mode;
+    "{ITEMS:?}"
+}
+
+pub fn nested() -> String {
+    val empty: Vec<String> = Vec::new();
+    val values = Vec::from([Vec::from(["中\n"]), empty]);
+    "{values:?}"
+}
+
+pub fn effects() ->(i32, i32, u64, u64) {
+    (TRACE, WORK, ROWS.len(), ITEMS.len())
+}

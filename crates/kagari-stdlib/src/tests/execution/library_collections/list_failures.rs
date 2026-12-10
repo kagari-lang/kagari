@@ -29,6 +29,45 @@ fn assert_invalidated(error: ExecutionError) {
 }
 
 #[test]
+fn vec_nc04a_equality_checks_revisions_only_on_the_next_read() {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(
+        "vec-equality-reentry.kgr",
+        include_str!("../../../../tests/fixtures/collections/vec-equality-reentry.kgr"),
+        &cancel,
+    );
+    let attempt = program.bind::<(i32,), bool>("attempt").unwrap();
+    let effects = program.bind::<(), DtoRoot<(i32, u64)>>("effects").unwrap();
+    for (mode, expected) in [(0, (1426, 0)), (1, (1425, 0)), (2, (1425, 0)), (3, (11, 2))] {
+        let mut actor = program.runtime(Default::default());
+        let result = actor.call(attempt, (mode,), &cancel);
+        match mode {
+            // A mismatch returns without reading the edited right vector again.
+            0 | 3 => assert!(!result.unwrap()),
+            // The last item compared equal, so the final right read checks its revision.
+            1 => assert_invalidated(result.unwrap_err()),
+            _ => {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
+                assert_eq!(error.to_string(), "integer division by zero");
+                assert_eq!(
+                    error.location().unwrap().function().declaration.name(),
+                    Some("fail_eq")
+                );
+            }
+        }
+        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&snapshot, Default::default(), &cancel)
+                .unwrap(),
+            expected,
+            "mode {mode}"
+        );
+    }
+}
+
+#[test]
 fn vec_nc02_exclusive_edit_rejects_aliases_and_cursor_reads() {
     let cancel = CancellationToken::default();
     let program = linked_compact(

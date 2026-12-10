@@ -135,6 +135,56 @@ pub trait MutableList<T>: List<T> {
     /// fn append(values: std::collections::MutableList<i32>) { values.push(3); }
     /// ```
     fn set(self, index: u64, value: T);
+
+    /// Sorts this sequence in place, preserving the order of elements that compare equal.
+    fn sort_by(self, compare: fn(T, T) -> Ordering);
+}
+
+/// Statically dispatched sorting helpers for `List` views.
+pub trait ListExt<T> {
+    /// Copies the sequence in iteration order, then stably sorts the copy by element order.
+    fn sorted(self) -> List<T> where T: Ord {
+        self.sorted_by(|left, right| left.cmp(right))
+    }
+
+    /// Stably sorts an independent copy; element objects remain shared.
+    fn sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T>;
+
+    /// Copies and stably sorts by keys computed during comparisons, without caching.
+    fn sorted_by_key<K: Ord>(self, key: fn(T) -> K) -> List<T> {
+        self.sorted_by(|left, right| key(left).cmp(key(right)))
+    }
+}
+
+impl<T> ListExt<T> for List<T> {
+    fn sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T> {
+        val copy: Vec<T> = Vec::new();
+        val cursor = self.iter();
+        while val Some(item) = cursor.next() {
+            copy.push(item);
+        }
+        copy.sort_by(compare);
+        copy
+    }
+}
+
+/// Statically dispatched sorting helpers for `MutableList` views.
+pub trait MutableListExt<T> {
+    /// Stably sorts this sequence in place by element order.
+    fn sort(self) where T: Ord;
+
+    /// Sorts in place by keys computed during comparisons, without caching.
+    fn sort_by_key<K: Ord>(self, key: fn(T) -> K);
+}
+
+impl<T> MutableListExt<T> for MutableList<T> {
+    fn sort(self) where T: Ord {
+        self.sort_by(|left, right| left.cmp(right));
+    }
+
+    fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
+        self.sort_by(|left, right| key(left).cmp(key(right)));
+    }
 }
 
 /// A readonly key/value interface. Lookup returns `None` for a missing key. Readonly views share storage with other aliases.
@@ -317,38 +367,220 @@ pub trait MutableSet<T>: Set<T> {
 }
 
 impl<T> Debug for List<T> {
-    native fn debug(self) -> String;
+    fn debug(self) -> String {
+        "<interface>"
+    }
 }
 
 impl<T> Debug for MutableList<T> {
-    native fn debug(self) -> String;
+    fn debug(self) -> String {
+        "<interface>"
+    }
 }
 
 impl<T> Debug for Set<T> {
-    native fn debug(self) -> String;
+    fn debug(self) -> String {
+        "<interface>"
+    }
 }
 
 impl<T> Debug for MutableSet<T> {
-    native fn debug(self) -> String;
+    fn debug(self) -> String {
+        "<interface>"
+    }
 }
 
 impl<K, V> Debug for Map<K, V> {
-    native fn debug(self) -> String;
+    fn debug(self) -> String {
+        "<interface>"
+    }
 }
 
 impl<K, V> Debug for MutableMap<K, V> {
-    native fn debug(self) -> String;
+    fn debug(self) -> String {
+        "<interface>"
+    }
 }
 
 /// Compare list contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
-pub native fn list_content_equal<T>(left: List<T>, right: List<T>) -> bool where T: PartialEq;
+pub fn list_content_equal<T>(left: List<T>, right: List<T>) -> bool where T: PartialEq {
+    val count = left.len();
+    if count != right.len() {
+        return false;
+    }
+    val left_items = left.iter();
+    val right_items = right.iter();
+    var index = 0u64;
+    while index < count {
+        val a = comparison_item(left_items);
+        val b = comparison_item(right_items);
+        if !(a == b) {
+            return false;
+        }
+        index += 1u64;
+    }
+    comparison_end(left_items);
+    comparison_end(right_items);
+    true
+}
 
 /// Compare set contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
-pub native fn set_content_equal<T>(left: Set<T>, right: Set<T>) -> bool where T: Eq;
+pub fn set_content_equal<T>(left: Set<T>, right: Set<T>) -> bool where T: Eq {
+    val count = left.len();
+    if count != right.len() {
+        return false;
+    }
+    val left_items = left.iter();
+    val right_items = right.iter();
+    unordered_content_equal(left_items, right_items, count, |a, b| a == b)
+}
 
 /// Compare map contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
-pub native fn map_content_equal<K, V>(left: Map<K, V>, right: Map<K, V>) -> bool where K: Eq,
-V: PartialEq;
+pub fn map_content_equal<K, V>(left: Map<K, V>, right: Map<K, V>) -> bool where K: Eq, V: PartialEq {
+    val count = left.len();
+    if count != right.len() {
+        return false;
+    }
+    val left_items = left.iter();
+    val right_items = right.iter();
+    unordered_content_equal(
+        left_items,
+        right_items,
+        count,
+        |a, b| {
+            val (a_key, a_value) = a;
+            val (b_key, b_value) = b;
+            a_key == b_key && a_value == b_value
+        }
+    )
+}
+
+native fn inconsistent_collection_length() -> !;
+
+fn comparison_item<T>(cursor: Iterator<Item = T>) -> T {
+    match cursor.next() {
+        Some(item) => item,
+        None => inconsistent_collection_length(),
+    }
+}
+
+fn comparison_end<T>(cursor: Iterator<Item = T>) {
+    if val Some(_) = cursor.next() {
+        inconsistent_collection_length();
+    }
+}
+
+fn unordered_content_equal<T>(
+    left: Iterator<Item = T>, right: Iterator<Item = T>, count: u64, same: fn(T, T) -> bool
+) -> bool {
+    // Check the entire right cursor before advancing the left one or invoking equality.
+    if count == 0u64 {
+        comparison_end(right);
+        comparison_end(left);
+        return true;
+    }
+    val right_items: Vec<T> = Vec::new();
+    var index = 0u64;
+    while index < count {
+        right_items.push(comparison_item(right));
+        index += 1u64;
+    }
+    comparison_end(right);
+    val candidates: Vec<Vec<u64>> = Vec::new();
+    var row = 0u64;
+    while row < count {
+        val item = comparison_item(left);
+        val edges: Vec<u64> = Vec::new();
+        var column = 0u64;
+        while column < count {
+            if same(item, right_items[column]) {
+                edges.push(column);
+            }
+            column += 1u64;
+        }
+        if edges.is_empty() {
+            return false;
+        }
+        candidates.push(edges);
+        row += 1u64;
+    }
+    comparison_end(left);
+    perfect_matching(candidates)
+}
+
+fn matching_state<T>(count: u64, initial: T) -> Vec<T> {
+    val state: Vec<T> = Vec::new();
+    var index = 0u64;
+    while index < count {
+        state.push(initial);
+        index += 1u64;
+    }
+    state
+}
+
+fn perfect_matching(candidates: Vec<Vec<u64>>) -> bool {
+    val count = candidates.len();
+    // All real indices are less than count; count denotes an empty slot.
+    val owners = matching_state(count, count);
+    val matches = matching_state(count, count);
+    var start = 0u64;
+    while start < count {
+        if !augment_matching(candidates, owners, matches, start, count) {
+            return false;
+        }
+        start += 1u64;
+    }
+    true
+}
+
+fn augment_matching(
+    candidates: Vec<Vec<u64>>, owners: Vec<u64>, matches: Vec<u64>, start: u64, count: u64
+) -> bool {
+    val parents = matching_state(count, count);
+    val visited = matching_state(count, false);
+    val queue: Vec<u64> = Vec::new();
+    queue.push(start);
+    visited.set(start, true);
+    var head = 0u64;
+    // Search the recorded edges only, so reassigning a match never repeats a callback.
+    while head < queue.len() {
+        val left = queue[head];
+        head += 1u64;
+        val edges = candidates[left];
+        val len = edges.len();
+        var edge = 0u64;
+        while edge < len {
+            val right = edges[edge];
+            edge += 1u64;
+            if parents[right] == count {
+                parents.set(right, left);
+                val owner = owners[right];
+                if owner == count {
+                    apply_matching_path(owners, matches, parents, right, count);
+                    return true;
+                }
+                if !visited[owner] {
+                    visited.set(owner, true);
+                    queue.push(owner);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn apply_matching_path(
+    owners: Vec<u64>, matches: Vec<u64>, parents: Vec<u64>, free: u64, count: u64
+) {
+    var right = free;
+    while right != count {
+        val left = parents[right];
+        val previous = matches[left];
+        matches.set(left, right);
+        owners.set(right, left);
+        right = previous;
+    }
+}
 
 /// A shared, growable sequence. Constructing from an array copies its structure,
 /// not the objects referenced by its elements.
@@ -362,108 +594,50 @@ pub struct VecIter<T> {
     val revision: u64
 }
 
-native fn vec_new<T>() -> Vec<T>;
-
-native fn vec_len<T>(values: Vec<T>) -> u64;
-
-native fn vec_get<T>(values: Vec<T>, index: u64) -> Option<T>;
-
-native fn vec_index<T>(values: Vec<T>, index: u64) -> T;
-
-native fn vec_push<T>(values: Vec<T>, value: T);
-
-native fn vec_pop<T>(values: Vec<T>) -> Option<T>;
-
-native fn vec_set<T>(values: Vec<T>, index: u64, value: T);
-
-native fn vec_insert<T>(values: Vec<T>, index: u64, value: T);
-
-native fn vec_remove<T>(values: Vec<T>, index: u64) -> Option<T>;
-
-native fn vec_clear<T>(values: Vec<T>);
-
-native fn vec_reserve<T>(values: Vec<T>, additional: u64);
-
 native fn vec_revision<T>(values: Vec<T>) -> u64;
 
 native fn vec_at_revision<T>(values: Vec<T>, index: u64, revision: u64) -> Option<T>;
 
-native fn vec_sort_less<T>(values: Vec<T>, less: fn(T, T) -> bool);
-
-native fn vec_retain<T>(values: Vec<T>, keep: fn(T) -> bool);
+native fn vec_sort<T>(values: Vec<T>, less: fn(T, T) -> bool);
 
 native fn vec_dedup_by<T>(values: Vec<T>, same: fn(T, T) -> bool);
 
 impl<T> Vec<T> {
     /// Constructs an empty vector.
-    pub fn new() -> Self {
-        vec_new::<T>()
-    }
+    pub native fn new() -> Self;
 
     /// Copies the array's elements in order into independent vector storage.
-    pub fn from(source: [T]) -> Self {
-        val values = vec_new::<T>();
-        val len = source.len();
-        vec_reserve(values, len);
-        var index = 0u64;
-        while index < len {
-            vec_push(values, source[index]);
-            index += 1u64;
-        }
-        values
-    }
+    pub native fn from(source: [T]) -> Self;
 
     /// Returns the number of elements.
-    pub fn len(self) -> u64 {
-        vec_len(self)
-    }
+    pub native fn len(self) -> u64;
 
     /// Returns whether the vector contains no elements.
-    pub fn is_empty(self) -> bool {
-        vec_len(self) == 0u64
-    }
+    pub native fn is_empty(self) -> bool;
 
     /// Returns the element at `index`, or `None` if it is absent.
-    pub fn get(self, index: u64) -> Option<T> {
-        vec_get(self, index)
-    }
+    pub native fn get(self, index: u64) -> Option<T>;
 
     /// Appends one element and returns the same vector.
-    pub fn push(self, value: T) -> Self {
-        vec_push(self, value);
-        self
-    }
+    pub native fn push(self, value: T) -> Self;
 
     /// Removes the last element, or returns `None` when empty.
-    pub fn pop(self) -> Option<T> {
-        vec_pop(self)
-    }
+    pub native fn pop(self) -> Option<T>;
 
     /// Replaces an existing element without invalidating cursors.
-    pub fn set(self, index: u64, value: T) {
-        vec_set(self, index, value);
-    }
+    pub native fn set(self, index: u64, value: T);
 
     /// Inserts at `index`, or appends at the length. Returns the same vector.
-    pub fn insert(self, index: u64, value: T) -> Self {
-        vec_insert(self, index, value);
-        self
-    }
+    pub native fn insert(self, index: u64, value: T) -> Self;
 
     /// Removes the element at `index`, or returns `None` if it is absent.
-    pub fn remove(self, index: u64) -> Option<T> {
-        vec_remove(self, index)
-    }
+    pub native fn remove(self, index: u64) -> Option<T>;
 
     /// Removes every element without releasing the reserved capacity.
-    pub fn clear(self) {
-        vec_clear(self);
-    }
+    pub native fn clear(self);
 
     /// Reserves capacity for `additional` elements beyond the current length.
-    pub fn reserve(self, additional: u64) {
-        vec_reserve(self, additional);
-    }
+    pub native fn reserve(self, additional: u64);
 
     /// Starts a new cursor at the first element, without taking a snapshot.
     pub fn iter(self) -> VecIter<T> {
@@ -472,23 +646,21 @@ impl<T> Vec<T> {
 
     /// Sorts in place by the element order, stably.
     pub fn sort(self) where T: Ord {
-        vec_sort_less(self, |left, right| is_less(left.cmp(right)));
+        vec_sort(self, |left, right| is_less(left.cmp(right)));
     }
 
     /// Sorts in place with `compare`, preserving the order of equal elements.
     pub fn sort_by(self, compare: fn(T, T) -> Ordering) {
-        vec_sort_less(self, |left, right| is_less(compare(left, right)));
+        vec_sort(self, |left, right| is_less(compare(left, right)));
     }
 
     /// Sorts in place by keys computed during each comparison, without caching.
     pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        vec_sort_less(self, |left, right| is_less(key(left).cmp(key(right))));
+        vec_sort(self, |left, right| is_less(key(left).cmp(key(right))));
     }
 
     /// Keeps the elements accepted by `keep`, in their original order.
-    pub fn retain(self, keep: fn(T) -> bool) {
-        vec_retain(self, keep);
-    }
+    pub native fn retain(self, keep: fn(T) -> bool);
 
     /// Keeps the first element of each run of adjacent equal elements.
     pub fn dedup(self) where T: Eq {
@@ -538,96 +710,51 @@ impl<T> Iterable for Vec<T> {
 impl<T> Index<u64> for Vec<T> {
     type Output = T;
 
-    fn index(self, key: u64) -> T {
-        vec_index(self, key)
-    }
+    native fn index(self, key: u64) -> T;
 }
 
 impl<T> List<T> for Vec<T> {
-    fn len(self) -> u64 {
-        vec_len(self)
-    }
+    native fn len(self) -> u64;
 
-    fn is_empty(self) -> bool {
-        vec_len(self) == 0u64
-    }
+    native fn is_empty(self) -> bool;
 
-    fn get(self, index: u64) -> Option<T> {
-        vec_get(self, index)
-    }
+    native fn get(self, index: u64) -> Option<T>;
 }
 
 impl<T> MutableList<T> for Vec<T> {
-    fn push(self, value: T) {
-        vec_push(self, value);
-    }
+    native fn push(self, value: T);
 
-    fn pop(self) -> Option<T> {
-        vec_pop(self)
-    }
+    native fn pop(self) -> Option<T>;
 
-    fn insert(self, index: u64, value: T) {
-        vec_insert(self, index, value);
-    }
+    native fn insert(self, index: u64, value: T);
 
-    fn remove(self, index: u64) -> Option<T> {
-        vec_remove(self, index)
-    }
+    native fn remove(self, index: u64) -> Option<T>;
 
-    fn clear(self) {
-        vec_clear(self);
-    }
+    native fn clear(self);
 
-    fn set(self, index: u64, value: T) {
-        vec_set(self, index, value);
+    native fn set(self, index: u64, value: T);
+
+    fn sort_by(self, compare: fn(T, T) -> Ordering) {
+        vec_sort(self, |left, right| is_less(compare(left, right)));
     }
 }
 
 impl<T> FromIterator<T> for Vec<T> {
     fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
-        val values = vec_new::<T>();
+        val values: Vec<T> = Vec::new();
         for item in source {
-            vec_push(values, item);
+            values.push(item);
         }
         values
     }
 }
 
 impl<T> PartialEq for Vec<T> where T: PartialEq {
-    fn eq(self, other: Self) -> bool {
-        if vec_len(self) != vec_len(other) {
-            return false;
-        }
-        val left = vec_iter(self);
-        val right = vec_iter(other);
-        while val Some(a) = left.next() {
-            if val Some(b) = right.next() {
-                if a != b {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
-        if val None = right.next() {
-            return true;
-        }
-        false
-    }
+    native fn eq(self, other: Self) -> bool;
 }
 
 impl<T> Debug for Vec<T> where T: Debug {
-    fn debug(self) -> String {
-        val items = vec_iter(self);
-        if val Some(first) = items.next() {
-            var text = "[{first:?}";
-            while val Some(item) = items.next() {
-                text = "{text}, {item:?}";
-            }
-            return "{text}]";
-        }
-        "[]"
-    }
+    native fn debug(self) -> String;
 }
 
 /// A shared hash table with no traversal-order guarantee.
@@ -650,37 +777,9 @@ pub struct HashSetIter<T> where T: Eq + Hash {
     val revision: u64
 }
 
-native fn map_new<K, V>() -> HashMap<K, V> where K: Eq + Hash;
-
-native fn map_len<K, V>(values: HashMap<K, V>) -> u64 where K: Eq + Hash;
-
-native fn map_get<K, V>(values: HashMap<K, V>, key: K) -> Option<V> where K: Eq + Hash;
-
-native fn map_contains<K, V>(values: HashMap<K, V>, key: K) -> bool where K: Eq + Hash;
-
-native fn map_insert<K, V>(values: HashMap<K, V>, key: K, value: V) where K: Eq + Hash;
-
-native fn map_remove<K, V>(values: HashMap<K, V>, key: K) -> Option<V> where K: Eq + Hash;
-
-native fn map_clear<K, V>(values: HashMap<K, V>) where K: Eq + Hash;
-
 native fn map_revision<K, V>(values: HashMap<K, V>) -> u64 where K: Eq + Hash;
 
-native fn map_key_at<K, V>(values: HashMap<K, V>, index: u64, revision: u64) -> Option<K> where K: Eq + Hash;
-
-native fn map_value_at<K, V>(values: HashMap<K, V>, index: u64, revision: u64) -> V where K: Eq + Hash;
-
-native fn set_new<T>() -> HashSet<T> where T: Eq + Hash;
-
-native fn set_len<T>(values: HashSet<T>) -> u64 where T: Eq + Hash;
-
-native fn set_contains<T>(values: HashSet<T>, key: T) -> bool where T: Eq + Hash;
-
-native fn set_insert<T>(values: HashSet<T>, key: T) where T: Eq + Hash;
-
-native fn set_remove<T>(values: HashSet<T>, key: T) -> bool where T: Eq + Hash;
-
-native fn set_clear<T>(values: HashSet<T>) where T: Eq + Hash;
+native fn map_entry_at<K, V>(values: HashMap<K, V>, index: u64, revision: u64) -> Option<(K, V)> where K: Eq + Hash;
 
 native fn set_revision<T>(values: HashSet<T>) -> u64 where T: Eq + Hash;
 
@@ -688,46 +787,28 @@ native fn set_at<T>(values: HashSet<T>, index: u64, revision: u64) -> Option<T> 
 
 impl<K, V> HashMap<K, V> where K: Eq + Hash {
     /// Constructs an empty map.
-    pub fn new() -> Self {
-        map_new::<K, V>()
-    }
+    pub native fn new() -> Self;
 
     /// Returns the number of entries.
-    pub fn len(self) -> u64 {
-        map_len(self)
-    }
+    pub native fn len(self) -> u64;
 
     /// Returns whether the map contains no entries.
-    pub fn is_empty(self) -> bool {
-        map_len(self) == 0u64
-    }
+    pub native fn is_empty(self) -> bool;
 
     /// Returns the value associated with `key`, if present.
-    pub fn get(self, key: K) -> Option<V> {
-        map_get(self, key)
-    }
+    pub native fn get(self, key: K) -> Option<V>;
 
     /// Tests membership using the key's hash and equality protocols.
-    pub fn contains_key(self, key: K) -> bool {
-        map_contains(self, key)
-    }
+    pub native fn contains_key(self, key: K) -> bool;
 
     /// Inserts or replaces a value and returns this map. An equal stored key is retained.
-    pub fn insert(self, key: K, value: V) -> Self {
-        map_insert(self, key, value);
-        self
-    }
+    pub native fn insert(self, key: K, value: V) -> Self;
 
     /// Removes an entry and returns its value, if present.
-    pub fn remove(self, key: K) -> Option<V> {
-        map_remove(self, key)
-    }
+    pub native fn remove(self, key: K) -> Option<V>;
 
     /// Removes all entries, retains the backing capacity, and returns this map.
-    pub fn clear(self) -> Self {
-        map_clear(self);
-        self
-    }
+    pub native fn clear(self) -> Self;
 
     /// Starts a new live cursor without taking a snapshot.
     pub fn iter(self) -> HashMapIter<K, V> {
@@ -737,46 +818,28 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
 
 impl<T> HashSet<T> where T: Eq + Hash {
     /// Constructs an empty set.
-    pub fn new() -> Self {
-        set_new::<T>()
-    }
+    pub native fn new() -> Self;
 
     /// Copies array elements into independent set storage, discarding equal duplicates.
-    pub fn from(source: [T]) -> Self {
-        Self::from_iter(source)
-    }
+    pub native fn from(source: [T]) -> Self;
 
     /// Returns the number of entries.
-    pub fn len(self) -> u64 {
-        set_len(self)
-    }
+    pub native fn len(self) -> u64;
 
     /// Returns whether the set contains no entries.
-    pub fn is_empty(self) -> bool {
-        set_len(self) == 0u64
-    }
+    pub native fn is_empty(self) -> bool;
 
     /// Tests membership using the element's hash and equality protocols.
-    pub fn contains(self, value: T) -> bool {
-        set_contains(self, value)
-    }
+    pub native fn contains(self, value: T) -> bool;
 
     /// Inserts an element if absent and returns this set. An equal stored element is retained.
-    pub fn insert(self, value: T) -> Self {
-        set_insert(self, value);
-        self
-    }
+    pub native fn insert(self, value: T) -> Self;
 
     /// Removes an element and reports whether it was present.
-    pub fn remove(self, value: T) -> bool {
-        set_remove(self, value)
-    }
+    pub native fn remove(self, value: T) -> bool;
 
     /// Removes all entries, retains the backing capacity, and returns this set.
-    pub fn clear(self) -> Self {
-        set_clear(self);
-        self
-    }
+    pub native fn clear(self) -> Self;
 
     /// Starts a new live cursor without taking a snapshot.
     pub fn iter(self) -> HashSetIter<T> {
@@ -796,11 +859,11 @@ impl<K, V> Iterator for HashMapIter<K, V> where K: Eq + Hash {
     type Item = (K, V);
 
     fn next(self) -> Option<(K, V)> {
-        val index = self.index;
-        val key = map_key_at(self.values, index, self.revision)?;
-        val value = map_value_at(self.values, index, self.revision);
-        self.index += 1u64;
-        Some((key, value))
+        val item = map_entry_at(self.values, self.index, self.revision);
+        if val Some(_) = item {
+            self.index += 1u64;
+        }
+        item
     }
 }
 
@@ -849,70 +912,44 @@ impl<T> Iterable for HashSet<T> where T: Eq + Hash {
 }
 
 impl<K, V> Map<K, V> for HashMap<K, V> where K: Eq + Hash {
-    fn len(self) -> u64 {
-        map_len(self)
-    }
+    native fn len(self) -> u64;
 
-    fn is_empty(self) -> bool {
-        map_len(self) == 0u64
-    }
+    native fn is_empty(self) -> bool;
 
-    fn get(self, key: K) -> Option<V> {
-        map_get(self, key)
-    }
+    native fn get(self, key: K) -> Option<V>;
 
-    fn contains_key(self, key: K) -> bool {
-        map_contains(self, key)
-    }
+    native fn contains_key(self, key: K) -> bool;
 }
 
 impl<K, V> MutableMap<K, V> for HashMap<K, V> where K: Eq + Hash {
-    fn insert(self, key: K, value: V) {
-        map_insert(self, key, value);
-    }
+    native fn insert(self, key: K, value: V);
 
-    fn remove(self, key: K) -> Option<V> {
-        map_remove(self, key)
-    }
+    native fn remove(self, key: K) -> Option<V>;
 
-    fn clear(self) {
-        map_clear(self);
-    }
+    native fn clear(self);
 }
 
 impl<T> Set<T> for HashSet<T> where T: Eq + Hash {
-    fn len(self) -> u64 {
-        set_len(self)
-    }
+    native fn len(self) -> u64;
 
-    fn is_empty(self) -> bool {
-        set_len(self) == 0u64
-    }
+    native fn is_empty(self) -> bool;
 
-    fn contains(self, value: T) -> bool {
-        set_contains(self, value)
-    }
+    native fn contains(self, value: T) -> bool;
 }
 
 impl<T> MutableSet<T> for HashSet<T> where T: Eq + Hash {
-    fn insert(self, value: T) {
-        set_insert(self, value);
-    }
+    native fn insert(self, value: T);
 
-    fn remove(self, value: T) -> bool {
-        set_remove(self, value)
-    }
+    native fn remove(self, value: T) -> bool;
 
-    fn clear(self) {
-        set_clear(self);
-    }
+    native fn clear(self);
 }
 
 impl<K, V> FromIterator<(K, V)> for HashMap<K, V> where K: Eq + Hash {
     fn from_iter<M: Iterable<Item = (K, V)>>(source: M) -> Self {
-        val values = map_new::<K, V>();
+        val values: HashMap<K, V> = HashMap::new();
         for (key, value) in source {
-            map_insert(values, key, value);
+            values.insert(key, value);
         }
         values
     }
@@ -920,70 +957,26 @@ impl<K, V> FromIterator<(K, V)> for HashMap<K, V> where K: Eq + Hash {
 
 impl<T> FromIterator<T> for HashSet<T> where T: Eq + Hash {
     fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
-        val values = set_new::<T>();
+        val values: HashSet<T> = HashSet::new();
         for item in source {
-            set_insert(values, item);
+            values.insert(item);
         }
         values
     }
 }
 
 impl<K, V> PartialEq for HashMap<K, V> where K: Eq + Hash, V: PartialEq {
-    fn eq(self, other: Self) -> bool {
-        if map_len(self) != map_len(other) {
-            return false;
-        }
-        for (key, value) in map_iter(self) {
-            if val Some(candidate) = map_get(other, key) {
-                if value != candidate {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
-        true
-    }
+    native fn eq(self, other: Self) -> bool;
 }
 
 impl<T> PartialEq for HashSet<T> where T: Eq + Hash {
-    fn eq(self, other: Self) -> bool {
-        if set_len(self) != set_len(other) {
-            return false;
-        }
-        for item in set_iter(self) {
-            if !set_contains(other, item) {
-                return false;
-            }
-        }
-        true
-    }
+    native fn eq(self, other: Self) -> bool;
 }
 
 impl<K, V> Debug for HashMap<K, V> where K: Eq + Hash + Debug, V: Debug {
-    fn debug(self) -> String {
-        val entries = map_iter(self);
-        if val Some((key, value)) = entries.next() {
-            var text = "{key:?}: {value:?}";
-            while val Some((key, value)) = entries.next() {
-                text = "{text}, {key:?}: {value:?}";
-            }
-            return "HashMap({text})";
-        }
-        "HashMap()"
-    }
+    native fn debug(self) -> String;
 }
 
 impl<T> Debug for HashSet<T> where T: Eq + Hash + Debug {
-    fn debug(self) -> String {
-        val entries = set_iter(self);
-        if val Some(first) = entries.next() {
-            var text = "{first:?}";
-            while val Some(item) = entries.next() {
-                text = "{text}, {item:?}";
-            }
-            return "HashSet({text})";
-        }
-        "HashSet()"
-    }
+    native fn debug(self) -> String;
 }

@@ -1,20 +1,51 @@
-//! Bind the authored collection storage, comparison, and Debug contracts.
+//! Bind the authored collection storage operations and length-contract trap.
 
 mod hash;
 mod vec;
 
+use std::convert::Infallible;
+
 use kagari_runtime::{
-    error::RuntimeError,
+    compact::{GenericNativeFn, GenericParam, GenericResult, NativeCtx, NativeFault, NativeFn},
     native::bundled::{
-        Binding, CompactBinding, StorageBinding, collections::Shape, partial_eq_requirements,
+        Binding, CompactBinding, NativeResult, RequirementCatalog, StorageBinding,
+        debug_requirement,
     },
 };
+use kagari_types::{
+    declaration::FnSignatureCore, language::operation::NativeCallableRequirement,
+    scalar::BuiltinType,
+};
 
-const COMPARISONS: [(&str, Shape, usize); 3] = [
-    ("list", Shape::List, 1),
-    ("set", Shape::Set, 1),
-    ("map", Shape::Map, 2),
-];
+const UNIT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
+const STRING: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::String));
+
+fn debug_requirements(
+    signature: &FnSignatureCore,
+    catalog: &RequirementCatalog,
+) -> NativeResult<Vec<NativeCallableRequirement>> {
+    signature
+        .generic_params
+        .iter()
+        .map(|param| debug_requirement(catalog, param.as_type()))
+        .collect()
+}
+
+fn function<N: GenericNativeFn>(name: &str) -> Binding {
+    Binding::function(name, CompactBinding::generic::<N>())
+}
+
+fn method<N: GenericNativeFn>(header: &str, name: &str) -> Binding {
+    Binding::method(header, name, CompactBinding::generic::<N>())
+}
+
+const fn mutation_result(owner: GenericParam, fluent: bool) -> GenericResult {
+    if fluent {
+        GenericResult::Value(owner)
+    } else {
+        UNIT
+    }
+}
 
 pub(crate) fn storage() -> Vec<StorageBinding> {
     let [map, set] = hash::storage();
@@ -24,37 +55,21 @@ pub(crate) fn storage() -> Vec<StorageBinding> {
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
     vec::source_bindings(bindings);
     hash::source_bindings(bindings);
-    for (family, shape, arity) in COMPARISONS {
-        bindings.push(
-            Binding::function(
-                format!("{family}_content_equal"),
-                CompactBinding::collection_equality(shape),
-            )
-            .with_requirements(move |signature, catalog| {
-                let parameters = &signature.generic_params;
-                if parameters.len() != arity {
-                    return Err(RuntimeError::metadata_conflict(
-                        "collection comparison parameters",
-                    ));
-                }
-                // The callbacks consume the key/element comparison first, then the map value.
-                let receivers = parameters
-                    .iter()
-                    .map(|parameter| parameter.as_type())
-                    .collect();
-                partial_eq_requirements(catalog, receivers)
-            }),
-        );
-    }
-    for (_, shape, arity) in COMPARISONS {
-        let parameters = if arity == 2 { "K, V" } else { "T" };
-        for mutable in [false, true] {
-            let name = shape.interface_name(mutable);
-            bindings.push(Binding::method(
-                format!("impl<{parameters}> Debug for {name}<{parameters}>"),
-                "debug",
-                CompactBinding::collection_debug(shape, mutable),
-            ));
-        }
+    bindings.push(Binding::function(
+        "inconsistent_collection_length",
+        CompactBinding::typed::<InconsistentCollectionLength>(),
+    ));
+}
+
+struct InconsistentCollectionLength;
+
+impl NativeFn for InconsistentCollectionLength {
+    type Args = ();
+    type Output = Infallible;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<Infallible, NativeFault> {
+        Err(NativeFault::Failed(
+            "collection iteration differs from its declared length",
+        ))
     }
 }

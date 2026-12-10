@@ -1,4 +1,5 @@
 mod list_witness {
+    use core::cmp::{Less, Ordering};
     use std::collections::{List, MutableList};
     use std::ops::Index;
     // Fixed-capacity storage isolates the collection interfaces from optional providers.
@@ -126,6 +127,35 @@ mod list_witness {
                 self.items.len()
             };
             self.items[slot] = value;
+        }
+
+        fn sort_by(self, compare: fn(T, T) -> Ordering) {
+            var index = 1u64;
+            var generation = self.generation;
+            var moved = false;
+            while index < self.length {
+                var slot = index;
+                while slot > 0u64 {
+                    val order = compare(self.items[slot], self.items[slot - 1u64]);
+                    if self.generation != generation {
+                        val fail = structurally_modified_iterator::<T>();
+                    }
+                    if val Less = order {
+                        if !moved {
+                            generation += 1u64;
+                            self.generation = generation;
+                            moved = true;
+                        }
+                        val right = self.items[slot];
+                        self.items[slot] = self.items[slot - 1u64];
+                        self.items[slot - 1u64] = right;
+                        slot -= 1u64;
+                    } else {
+                        break;
+                    }
+                }
+                index += 1u64;
+            }
         }
     }
 }

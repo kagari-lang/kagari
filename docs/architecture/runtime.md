@@ -109,9 +109,14 @@ reserved caller root before the nested frame releases its roots. This handoff
 is not an external `RootSlab` lease. A checked function value uses the same
 scoped handoff: a named function selects the active implementation, while a
 closure retains its selected body and capture layout. No payload loan spans
-callback execution. Generic providers may also reserve exact-layout,
-non-traced index scratch charged to the actor across collection and released
-on scope exit. See the [external provider
+callback execution. Generic providers may reserve exact-layout, non-traced
+index or UTF-8 scratch charged to the actor across collection and released on
+scope exit. String scratch admits both allocations during growth and remains
+charged while the final flat String is allocated; the provider cannot retain
+a heap text loan while entering the VM. Checked generic array reads root each
+reference before returning it to the caller's scope. Native `Option<(A, B)>`
+results use the linked tuple field types and bank positions; Runtime roots the
+tuple until the outer Option is ready. See the [external provider
 witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs).
 
 ### Error reasons and diagnostic context

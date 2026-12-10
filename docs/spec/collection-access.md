@@ -61,9 +61,10 @@ implementations and extension algorithms belong to library modules.
 The hash providers own their algorithms over Runtime-accounted lanes; they
 preserve checked Kagari Eq/Hash semantics rather than infer key behavior from
 Rust types. Cursors are live: value overwrite preserves existing map cursors
-and is visible to subsequent reads. Inserting or removing an entry, clearing,
-or rehashing invalidates the next read. Duplicate set insertion and missed
-removal do not invalidate cursors.
+and is visible to subsequent reads. A Map cursor advances only after its checked
+entry result is constructed; a failed result allocation does not consume an
+entry. Inserting or removing an entry, clearing, or rehashing invalidates the next
+read. Duplicate set insertion and missed removal do not invalidate cursors.
 
 ## Stored key protocols across reload
 
@@ -147,7 +148,7 @@ its data object and execution version. Views do not copy collection storage.
 | Interface | Members, in addition to its parents |
 | --- | --- |
 | `List<T>` | `len`, `is_empty`, `get`; inherits `Index<u64, Output=T>` and `Iterable<Item=T>` |
-| `MutableList<T>` | `push`, `pop`, `insert`, `remove`, `clear`, `set` |
+| `MutableList<T>` | `push`, `pop`, `insert`, `remove`, `clear`, `set`, `sort_by` |
 | `Map<K,V>` | `len`, `is_empty`, `contains_key`, `get`; inherits `Iterable<Item=(K,V)>` |
 | `MutableMap<K,V>` | `insert`, `remove`, `clear` |
 | `Set<T>` | `len`, `is_empty`, `contains`; inherits `Iterable<Item=T>` |
@@ -221,9 +222,18 @@ from identity operators and internal hash-table storage.
 Concrete `Vec<T>` provides `sort`, `sort_by`, `sort_by_key`, `retain`, and
 `dedup`. `sort` needs `T: Ord`, `sort_by` takes a comparator returning
 `Ordering`, `sort_by_key` takes a key selector with `K: Ord`, and `dedup` keeps
-the first element of each adjacent run under `T: Eq`. These are not dynamic
-`List` / `MutableList` methods. Generic interface algorithms are deferred to
-static extensions; they do not add method-local generics to dynamic interfaces.
+the first element of each adjacent run under `T: Eq`.
+
+`MutableList<T>` requires the non-generic `sort_by(self, compare: fn(T, T) ->
+Ordering)` method. Each implementation owns its reorder and failure behavior;
+there is no default that emulates a swap with two `set` calls. For Vec the
+interface method uses the same guarded in-place sort as the concrete method.
+`ListExt<T>` adds statically selected `sorted`, `sorted_by`, and `sorted_by_key`
+to `List<T>` views. They copy in iteration order into independent storage,
+share the element values, sort the copy, and return a read-only `List<T>` view.
+`MutableListExt<T>` adds statically selected `sort` and `sort_by_key` to
+`MutableList<T>` views via the receiver's `sort_by`. Neither extension adds
+method-local generics or element ordering bounds to the dynamic interfaces.
 
 Sorting is stable. Key selectors run during comparisons without an implicit
 cached-key prepass. In-place algorithms preserve container identity and do not

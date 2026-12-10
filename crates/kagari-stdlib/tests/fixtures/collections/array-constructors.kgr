@@ -1,0 +1,128 @@
+use std::collections::HashSet;
+
+use std::hash::Hash;
+
+use std::io::print;
+
+struct Key {
+    val id: i32,
+    val payload: i32,
+}
+
+static var SOURCE: [Key] = [];
+
+static var LIVE: bool = false;
+
+static var TRACE: i32 = 0;
+
+static var WORK: i32 = 0;
+
+static var CALLS: i32 = 0;
+
+static var STOP_AT: i32 = 0;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        CALLS += 1;
+        if CALLS == STOP_AT {
+            print("cancel set from array");
+        }
+        if LIVE {
+            TRACE = TRACE * 10 + self.id;
+            if CALLS == 1 {
+                SOURCE[0] = Key { id: 9, payload: 90 };
+                SOURCE[1] = Key { id: 3, payload: 31 };
+                // The current key is no longer in the source. Collect before it is inserted.
+                for n in 1..=32 {
+                    val scratch = [n; 256];
+                    WORK += scratch[n];
+                }
+            }
+        }
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Key {}
+
+pub fn routes() -> bool {
+    val input = [5, -3, 5];
+    val numbers = Vec::from(input);
+    val set = HashSet::from(input);
+    input[0] = 9;
+    val words = ["first", "second"];
+    val copied = Vec::from(words);
+    words[1] = "replacement";
+    val empty: Vec<String> = Vec::from([]);
+    val units = Vec::from([(), ()]);
+    numbers.len() == 3u64 && numbers[0] == 5 && numbers[1] == -3 && numbers[2] == 5 &&
+        set.len() == 2u64 &&
+        set.contains(5) &&
+        set.contains(-3) &&
+        !set.contains(9) &&
+        copied.len() == 2u64 &&
+        copied[0] == "first" &&
+        copied[1] == "second" &&
+        empty.is_empty() &&
+        units.len() == 2u64
+}
+
+pub fn live() ->(i32, i32, i32, i32, i32) {
+    SOURCE = [
+        Key { id: 1, payload: 10 },
+        Key { id: 2, payload: 20 },
+        Key { id: 3, payload: 30 },
+        Key { id: 4, payload: 40 }
+    ];
+    LIVE = true;
+    TRACE = 0;
+    WORK = 0;
+    CALLS = 0;
+    val set = HashSet::from(SOURCE);
+    LIVE = false;
+    var order = 0;
+    for key in set {
+        order = order * 100 + key.payload;
+    }
+    (order, TRACE, WORK, SOURCE[0].id, CALLS)
+}
+
+pub fn build_set(count: u64, distinct: bool) -> u64 {
+    val source = [7u64; count];
+    if distinct {
+        for i in 0u64..count {
+            source[i] = i;
+        }
+    }
+    HashSet::from(source).len()
+}
+
+pub fn build_vec(count: u64) -> u64 {
+    Vec::from([7u64; count]).len()
+}
+
+pub fn build_keys(stop_at: i32) -> u64 {
+    CALLS = 0;
+    STOP_AT = stop_at;
+    val source = [
+        Key { id: 1, payload: 10 },
+        Key { id: 2, payload: 20 },
+        Key { id: 3, payload: 30 },
+        Key { id: 4, payload: 40 },
+        Key { id: 5, payload: 50 },
+        Key { id: 6, payload: 60 },
+        Key { id: 7, payload: 70 },
+        Key { id: 2, payload: 21 },
+    ];
+    HashSet::from(source).len()
+}
+
+pub fn calls() -> i32 {
+    CALLS
+}

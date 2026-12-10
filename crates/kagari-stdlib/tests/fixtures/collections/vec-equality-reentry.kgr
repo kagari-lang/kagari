@@ -1,0 +1,46 @@
+struct Item {
+    val tag: i32
+}
+
+static var RIGHT: Vec<Item> = Vec::new();
+
+static var MODE: i32 = 0;
+
+static var TRACE: i32 = 0;
+
+impl PartialEq for Item {
+    fn eq(self, other: Self) -> bool {
+        TRACE = TRACE * 100 + self.tag * 10 + other.tag;
+        if self.tag == 2 {
+            RIGHT.clear();
+            if MODE == 2 {
+                return fail_eq(self.tag - 2);
+            }
+        }
+        self.tag + 3 == other.tag
+    }
+}
+
+fn fail_eq(divisor: i32) -> bool {
+    1 / divisor == 0
+}
+
+pub fn attempt(mode: i32) -> bool {
+    MODE = mode;
+    val left = Vec::from([Item { tag: 1 }, Item { tag: 2 }]);
+    val last = if mode == 0 {
+        6
+    } else {
+        5
+    };
+    RIGHT = if mode == 3 {
+        left
+    } else {
+        Vec::from([Item { tag: 4 }, Item { tag: last }])
+    };
+    left == RIGHT
+}
+
+pub fn effects() ->(i32, u64) {
+    (TRACE, RIGHT.len())
+}

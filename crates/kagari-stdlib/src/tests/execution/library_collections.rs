@@ -7,6 +7,8 @@ use kagari_runtime::compact::{Limits, Program, Scalar};
 use kagari_sema::db::SemanticDb;
 use std::fmt::Debug;
 
+mod array_constructors;
+mod debug;
 mod hash_tables;
 mod library_mapping;
 mod list_failures;
@@ -66,10 +68,13 @@ fn vec_nc02_stable_equal_keys_keep_input_order() {
 }
 
 #[test]
-fn vec_nc02_sort_updates_inferred_alias() {
+fn list_sort_updates_vec_and_custom_aliases() {
     run_compact(
         "sort-aliases.kgr",
-        include_str!("../../../tests/fixtures/collections/sort-aliases.kgr"),
+        concat!(
+            include_str!("../../../tests/fixtures/collections/sort-aliases.kgr"),
+            include_str!("../../../tests/fixtures/native/authored-list-witness.kgr"),
+        ),
         true,
     );
 }

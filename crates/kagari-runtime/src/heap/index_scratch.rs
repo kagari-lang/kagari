@@ -74,9 +74,7 @@ impl GcHeap {
         if bytes == 0 {
             return Ok(IndexScratch(None));
         }
-        self.live_bytes = self.admit_bytes(bytes)?;
-        self.scoped_scratch_bytes += bytes;
-        let mut pending = PendingCharge { heap: self, bytes };
+        let pending = self.charge_scoped_scratch(bytes)?;
         let block = allocate(layout.0)?;
         let cells = block.base().cast::<Cell<usize>>();
         assert!(block.size() == bytes && cells.is_aligned());
@@ -90,7 +88,7 @@ impl GcHeap {
             unsafe { cells.add(start).write_bytes(0, count) };
         }
         check_cancel()?;
-        pending.bytes = 0;
+        pending.keep();
         Ok(IndexScratch(Some(block)))
     }
 
@@ -98,26 +96,6 @@ impl GcHeap {
         let bytes = scratch.0.as_ref().map_or(0, Block::size);
         drop(scratch);
         self.refund_scoped_scratch(bytes);
-    }
-
-    fn refund_scoped_scratch(&mut self, bytes: usize) {
-        self.scoped_scratch_bytes -= bytes;
-        self.live_bytes -= bytes;
-        if bytes != 0 {
-            // A sweep inside a large scratch scope may have raised the threshold.
-            self.next_threshold = self.next_threshold.min(self.paced_threshold());
-        }
-    }
-}
-
-struct PendingCharge<'a> {
-    heap: &'a mut GcHeap,
-    bytes: usize,
-}
-
-impl Drop for PendingCharge<'_> {
-    fn drop(&mut self) {
-        self.heap.refund_scoped_scratch(self.bytes);
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::{
     any::TypeId,
-    cell::Cell,
+    cell::{Cell, RefCell},
     iter::successors,
     marker::PhantomData,
     slice,
@@ -24,6 +24,7 @@ use crate::{
     heap::{
         GcError, GcSlot, InterfaceReceiver,
         storage::native::lanes::{LaneError, LaneGuard, LaneValue},
+        string_scratch::StringScratch,
     },
     native::{
         binding::{
@@ -31,16 +32,18 @@ use crate::{
             PreparedRefResult,
             storage::{NativeStorageFault, PreparedStorage},
         },
-        generic::{PreparedGenericCall, PreparedValue},
+        generic::{PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedValue},
         payload::NativeData,
     },
     scalar::Scalar,
     vm::{Execution, Fault, Returned, call::CallHandoff, poll_heap, valid_scalar},
 };
 
+mod arrays;
 mod callbacks;
 mod lanes;
 mod scratch;
+mod strings;
 
 #[cfg(test)]
 mod tests;
@@ -63,11 +66,14 @@ struct ValueData {
     storage: Option<Arc<PreparedStorage>>,
 }
 
-/// The checked result of a generic Native provider. `Option` selects the
-/// linked Core Option layout; `Value` returns a direct value (including Unit).
+/// The checked result of a generic Native provider.
 pub enum GenericOutput<'scope> {
+    /// A direct value (including Unit).
     Value(GenericValue<'scope>),
+    /// A value wrapped in the linked Core Option layout.
     Option(Option<GenericValue<'scope>>),
+    /// An ordered pair wrapped in the linked Core Option layout.
+    OptionPair(Option<[GenericValue<'scope>; 2]>),
 }
 
 /// An accessor for one specific lane of one rooted managed owner.
@@ -95,6 +101,7 @@ struct Scope<'scope> {
     parent: Option<&'scope Scope<'scope>>,
     guard: Option<(GcSlot, &'scope LaneGuard)>,
     indices: Option<&'scope [Cell<usize>]>,
+    string: Option<&'scope RefCell<StringScratch>>,
 }
 
 impl<'scope> Scope<'scope> {
@@ -111,6 +118,7 @@ impl<'scope> Scope<'scope> {
             parent,
             guard,
             indices: None,
+            string: None,
         })
     }
 
@@ -196,6 +204,14 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             .native_storage()
             .type_token(&Ty::builtin(T::TYPE))
             .ok_or_else(type_mismatch)
+    }
+
+    /// Borrow a value from this scope or an active ancestor under this scope's
+    /// brand, without adding a root. Useful for passing ancestor and local
+    /// values together to a checked callback.
+    pub fn reborrow(&self, value: &GenericValue<'_>) -> Result<GenericValue<'scope>, NativeFault> {
+        self.carrier(value)?;
+        Ok(self.mint(value.data.clone()))
     }
 
     /// Run with a fresh root suffix. Ancestor values may be used, but newly
@@ -299,7 +315,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     /// application (or its `Some` payload). `T` must be its registered payload.
     pub fn alloc<T: NativeData>(&mut self, data: T) -> Result<GenericValue<'scope>, NativeFault> {
         self.execution.check_reentry_failure()?;
-        let expected = &self.prepared.result;
+        let expected = self.prepared.result.single().ok_or(type_mismatch())?;
         let storage = expected
             .storage
             .as_ref()
@@ -376,7 +392,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         value: GenericOutput<'scope>,
     ) -> Result<Returned, Fault> {
         let direct = |this: &Self, value: &GenericValue<'_>| -> Result<Returned, NativeFault> {
-            Ok(match this.checked_value(value, &this.prepared.result)? {
+            let expected = this.prepared.result.single().ok_or(type_mismatch())?;
+            Ok(match this.checked_value(value, expected)? {
                 LaneValue::Unit => Returned::Unit,
                 LaneValue::Scalar(bits) => Returned::Scalar(bits),
                 LaneValue::Ref(index) => Returned::Ref(this.execution.heap.scoped_slot(index)),
@@ -404,11 +421,25 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                         slot
                     }
                     (PreparedRefResult::Option(layout), GenericOutput::Option(value)) => {
+                        if self.prepared.result.single().is_none() {
+                            return Err(type_mismatch().into());
+                        }
                         let payload = value
                             .as_ref()
                             .map(|value| direct(self, value))
                             .transpose()?;
                         materialize_option(self.execution, layout, payload)?
+                    }
+                    (PreparedRefResult::Option(layout), GenericOutput::OptionPair(values)) => {
+                        let PreparedGenericResult::OptionPair(pair) = &self.prepared.result else {
+                            return Err(type_mismatch().into());
+                        };
+                        let slot = self.materialize_pair_option(layout, pair, values)?;
+                        self.execution
+                            .cancel
+                            .check()
+                            .map_err(|_| Fault::Cancelled)?;
+                        slot
                     }
                     _ => return Err(type_mismatch().into()),
                 };
@@ -432,6 +463,40 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .check_parkable(slice::from_ref(&slot), false)?;
         }
         Ok(result)
+    }
+
+    fn materialize_pair_option(
+        &mut self,
+        layout: NativeOptionLayout,
+        pair: &PreparedPair,
+        values: Option<[GenericValue<'scope>; 2]>,
+    ) -> Result<GcSlot, Fault> {
+        let Some(values) = values else {
+            return materialize_option(self.execution, layout, None);
+        };
+        let mut refs = [GcSlot::NULL; 2];
+        let mut scalars = [0; 2];
+        for ((value, expected), (bank, offset)) in
+            values.iter().zip(&pair.fields).zip(pair.positions)
+        {
+            match (bank, self.checked_value(value, expected)?) {
+                (SlotBank::Ref, LaneValue::Ref(index)) => {
+                    refs[offset] = self.execution.heap.scoped_slot(index);
+                }
+                (SlotBank::Scalar, LaneValue::Scalar(bits)) => scalars[offset] = bits,
+                (SlotBank::Scalar, LaneValue::Unit) => scalars[offset] = 0,
+                _ => return Err(type_mismatch().into()),
+            }
+        }
+        let [r, s] = pair.counts;
+        let mut root = PendingRoot::new(self.execution, true)?;
+        let upcoming = root.execution.heap.upcoming_tail_bytes(r, s)?;
+        poll_allocation(root.execution, upcoming)?;
+        // SAFETY: every reference came from a validated, active scoped root.
+        // The tuple is rooted before the Option allocation can poll or collect.
+        let tuple = unsafe { root.execution.heap.alloc_tuple(&refs[..r], &scalars[..s]) }?;
+        root.set(tuple);
+        materialize_option(root.execution, layout, Some(Returned::Ref(tuple)))
     }
 }
 

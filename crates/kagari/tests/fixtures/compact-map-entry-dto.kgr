@@ -1,0 +1,30 @@
+use alloc::string::String;
+
+use core::option::{Option, None, Some};
+
+use std::collections::{HashMap, Map, MutableMap};
+
+pub struct MapEntry {
+    pub var key: i32,
+    pub var value: String
+}
+
+static val ENTRIES: HashMap<i32, String> = HashMap::new();
+
+pub fn write_entry(entry: MapEntry) {
+    val entries: MutableMap<i32, String> = ENTRIES;
+    entries.insert(entry.key, entry.value);
+}
+
+pub fn read_entry(key: i32) -> Option<MapEntry> {
+    val entries: Map<i32, String> = ENTRIES;
+    match entries.get(key) {
+        Some(value) => Some(MapEntry { key, value }),
+        None => None
+    }
+}
+
+pub fn entry_count() -> u64 {
+    val entries: Map<i32, String> = ENTRIES;
+    entries.len()
+}

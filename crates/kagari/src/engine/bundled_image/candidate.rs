@@ -9,7 +9,10 @@ use super::{
     generate_compact, map, seal_image_providers,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::artifact::{CompactArtifact, provider};
+use kagari_bytecode::{
+    artifact::{CompactArtifact, provider},
+    program::SlotBank,
+};
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_runtime::{
@@ -26,7 +29,11 @@ use kagari_runtime::{
 use kagari_sema::db::SemanticDb;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{io, portable::compact_installation};
-use kagari_types::{language::binding::future_declaration, ty::TyKind};
+use kagari_types::{
+    language::binding::future_declaration,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -237,33 +244,7 @@ fn compact_installation_rejects_wrong_pair_and_unmatched_selector() {
         assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
         assert!(error.to_string().contains(expected), "{error}");
     }
-    // Both selectors still point at real, distinct `debug` declarations. Their
-    // identical result and reference bank must not hide the swapped receivers.
-    let list = "impl<T> Debug for List<T>";
-    let mutable = "impl<T> Debug for MutableList<T>";
-    let swapped = standard
-        .map
-        .lines()
-        .map(|line| {
-            if line.contains(list) {
-                line.replace(list, mutable)
-            } else {
-                line.replace(mutable, list)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_ne!(swapped, standard.map);
-    let error = compact_installation(pair(core), (&standard.bytes, &swapped), None, &cancel)
-        .err()
-        .expect("swapped collection Debug selectors must not authorize");
-    assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
-    assert!(
-        error
-            .to_string()
-            .contains("typed adapter signature does not match"),
-        "{error}"
-    );
+    reject_swapped_collection_receivers(core, &core_artifact, standard, &cancel);
 
     let invalid_output = standard.map.replace("\tprintln\t0\n", "\tprintln\t1\n");
     assert_ne!(invalid_output, standard.map);
@@ -282,6 +263,98 @@ fn compact_installation_rejects_wrong_pair_and_unmatched_selector() {
             .contains("missing or repeated omitted Native target"),
         "{error}"
     );
+}
+
+fn reject_swapped_collection_receivers(
+    core: &CompactImage,
+    core_artifact: &CompactArtifact,
+    standard: &CompactImage,
+    cancel: &CancellationToken,
+) {
+    let prefixes = [
+        "method\tkagari-std\tcollections\timpl<T> Vec<T>\tlen\t",
+        "method\tkagari-std\tcollections\timpl<T> HashSet<T> where T: Eq + Hash\tlen\t",
+    ];
+    let targets = prefixes.map(|prefix| {
+        standard
+            .map
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap()
+    });
+    assert_ne!(targets[0], targets[1]);
+    let swapped = standard
+        .map
+        .lines()
+        .map(|line| {
+            for (index, prefix) in prefixes.iter().enumerate() {
+                if line.strip_prefix(prefix) == Some(targets[index]) {
+                    return format!("{prefix}{}", targets[1 - index]);
+                }
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let standard_artifact = CompactArtifact::from_bytes(&standard.bytes, cancel).unwrap();
+    let foundation = provider::project(core_artifact.program(), core_owners(), cancel).unwrap();
+    let std_evidence =
+        provider::project(standard_artifact.program(), standard_owners(), cancel).unwrap();
+    let root = Arc::new(SourceFile::new(
+        "memory://compact-swapped-receivers.kgr",
+        "pub fn lengths(left: std::collections::Vec<i32>, right: std::collections::HashSet<i32>) -> u64 {\n\
+             left.len() + right.len()\n\
+         }\n",
+    ));
+    let sources = standard_sources(&core_sources(cancel).unwrap(), cancel).unwrap();
+    let checked =
+        check_standard_program(&mut SemanticDb::default(), sources, &root, cancel).unwrap();
+    let app = compile(&checked, &foundation, &std_evidence, cancel).unwrap();
+    let program = app.program().program();
+    let imports = &program.modules[program.root.index()].native_imports;
+    let [left, right] = imports.as_slice() else {
+        panic!("expected only the probe's two direct Native len calls, got {imports:?}")
+    };
+    assert_ne!(left.signature.params, right.signature.params);
+    let declarations = [left, right].map(|import| {
+        let [receiver] = import.signature.params.as_slice() else {
+            panic!("expected a single len receiver")
+        };
+        assert_eq!(SlotBank::for_value(receiver), SlotBank::Ref);
+        assert_eq!(import.signature.result, Ty::builtin(BuiltinType::U64));
+        let declaration = &import.instance.declaration;
+        let segments = declaration.segments();
+        let [owner, method] = segments.as_slice() else {
+            panic!("expected an inherent Native member")
+        };
+        assert_eq!(method.name, "len");
+        let target = format!("{}\t{}", owner.occurrence, method.occurrence);
+        assert!(targets.contains(&target.as_str()));
+        (declaration, target)
+    });
+    let [(left_decl, left_target), (right_decl, right_target)] = declarations;
+    assert_ne!(left_target, right_target);
+    let install = |map| {
+        compact_installation(pair(core), (&standard.bytes, map), None, cancel)
+            .unwrap()
+            .into_engine()
+    };
+    let bytes = app.to_bytes(cancel).unwrap();
+    let load = || {
+        CompactArtifact::from_bytes(&bytes, cancel)
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    install(&standard.map).link(load(), cancel).unwrap();
+    // Both altered selectors name real declarations. Open-generic adapters check
+    // the exact receiver when linking a concrete call, not just its carrier bank.
+    assert!(matches!(
+        install(&swapped).link(load(), cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
+            if [left_decl, right_decl].contains(&&declaration)
+    ));
 }
 
 const PROBE_STORAGE: NativeTarget = NativeTarget::new("kagari-std", &["generic_probe"], "Cell");

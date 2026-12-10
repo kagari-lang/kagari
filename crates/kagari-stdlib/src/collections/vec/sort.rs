@@ -9,7 +9,8 @@ use kagari_runtime::{
 };
 use kagari_types::scalar::BuiltinType;
 
-use super::{ITEM, UNIT, VEC, binding, owner};
+use super::{ITEM, VEC, VEC_IMPL, owner};
+use crate::collections::{UNIT, function, method};
 const BOOL: GenericParam = GenericParam::Builtin(BuiltinType::Bool);
 const UNARY: GenericParam = GenericParam::Function {
     params: &[ITEM],
@@ -23,15 +24,15 @@ const POLL_CHUNK: usize = 256;
 
 pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
     bindings.extend([
-        binding::<SortLess>("vec_sort_less"),
-        binding::<Retain>("vec_retain"),
-        binding::<DedupBy>("vec_dedup_by"),
+        function::<Sort>("vec_sort"),
+        method::<Retain>(VEC_IMPL, "retain"),
+        function::<DedupBy>("vec_dedup_by"),
     ]);
 }
 
-struct SortLess;
+struct Sort;
 
-impl GenericNativeFn for SortLess {
+impl GenericNativeFn for Sort {
     const PARAMETERS: &'static [GenericParam] = &[VEC, BINARY];
     const RESULT: GenericResult = UNIT;
 

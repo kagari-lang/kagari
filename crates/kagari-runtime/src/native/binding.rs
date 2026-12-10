@@ -33,11 +33,11 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    code::{ClosureTarget, aggregate::NativeOptionLayout, interfaces::ViewId},
+    code::{ClosureTarget, aggregate::NativeOptionLayout},
     heap::{GcError, roots::Root},
     host::HostError,
     host::HostHandle,
-    native::{bundled::collections::Shape, managed::ManagedType},
+    native::managed::ManagedType,
     scalar::Scalar,
     vm::{
         ExecutionError, Fault, TypedRoot,
@@ -56,7 +56,6 @@ use self::{
 };
 use super::{
     array::{ArrayOperation, PreparedArray},
-    collection::{CollectionDebug, PreparedCollection},
     generic::{GenericAdapter, GenericNativeFn, PreparedGenericCall},
     reduction::{PreparedReduction, Reduction},
     task::{PreparedTaskOperation, TaskOperation},
@@ -221,8 +220,6 @@ pub(crate) enum NativeInvoker {
     HostHandles(HostAdapter),
     Array(PreparedArray),
     StringLength,
-    Collection(PreparedCollection),
-    CollectionDebug(ViewId),
     Reduction(PreparedReduction),
     Task(PreparedTaskOperation),
 }
@@ -237,8 +234,6 @@ impl fmt::Debug for NativeInvoker {
             Self::HostHandles(_) => "HostHandles",
             Self::Array(_) => "Array",
             Self::StringLength => "StringLength",
-            Self::Collection(_) => "Collection",
-            Self::CollectionDebug(_) => "CollectionDebug",
             Self::Reduction(_) => "Reduction",
             Self::Task(_) => "Task",
         })
@@ -260,8 +255,6 @@ impl NativeInvoker {
             Self::StringLength => cx
                 .string_at(next[0])
                 .map(|text| Output::encode(text.len() as u64)),
-            Self::Collection(collection) => cx.collection_equality(*collection, next[0]),
-            Self::CollectionDebug(view) => cx.collection_debug(*view, next[0]),
             Self::Reduction(reduction) => cx.reduce(*reduction, next),
             Self::Task(operation) => cx.task_operation(operation, next[0]),
             Self::HostText(sink) => {
@@ -449,16 +442,8 @@ enum Adapter {
     },
     Generic(GenericAdapter),
     Array(ArrayOperation),
-    Collection(Shape),
-    CollectionDebug(CollectionDebug),
     Reduction(Reduction),
     Task(TaskOperation),
-}
-
-pub(crate) enum LinkedAdapter<'a> {
-    Ready(NativeInvoker, ResultEncoding),
-    Collection(Shape),
-    CollectionDebug(&'a NominalTy),
 }
 
 impl Adapter {
@@ -480,31 +465,18 @@ impl Adapter {
         }
     }
 
-    fn prepare<'a>(
+    fn prepare(
         &self,
-        import: &'a NativeImport,
+        import: &NativeImport,
         has_host_policy: bool,
         storage: &ManagedStorage,
         option_layout: &impl Fn(&Ty) -> Result<NativeOptionLayout, NativeLinkFault>,
-    ) -> Option<LinkedAdapter<'a>> {
-        if let Self::Collection(shape) = self {
-            return (!has_host_policy
-                && import.receiver_access.is_none()
-                && import.result_adapter.is_none())
-            .then_some(LinkedAdapter::Collection(*shape));
-        }
-        if let Self::CollectionDebug(preview) = self {
-            return if !has_host_policy {
-                preview.prepare(import).map(LinkedAdapter::CollectionDebug)
-            } else {
-                None
-            };
-        }
+    ) -> Option<(NativeInvoker, ResultEncoding)> {
         let provider_result = import
             .result_adapter
             .as_ref()
             .map_or(&import.signature.result, |adapter| &adapter.receiver);
-        let (invoker, encoding) = match self {
+        match self {
             Self::Exact {
                 signature,
                 receiver_access,
@@ -559,8 +531,7 @@ impl Adapter {
                 ))
             }
             _ => None,
-        }?;
-        Some(LinkedAdapter::Ready(invoker, encoding))
+        }
     }
 }
 
@@ -750,25 +721,6 @@ impl NativeBindings {
         )
     }
 
-    pub(crate) fn bind_collection(
-        &mut self,
-        authorized: NativeDeclaration,
-        shape: Shape,
-    ) -> Result<(), NativeLinkFault> {
-        self.insert(authorized, Adapter::Collection(shape))
-    }
-
-    pub(crate) fn bind_collection_debug(
-        &mut self,
-        authorized: NativeDeclaration,
-        preview: CollectionDebug,
-    ) -> Result<(), NativeLinkFault> {
-        if !preview.authorizes(&authorized) {
-            return Err(NativeLinkFault::Mismatch);
-        }
-        self.insert(authorized, Adapter::CollectionDebug(preview))
-    }
-
     pub(crate) fn bind_reduction(
         &mut self,
         authorized: NativeDeclaration,
@@ -819,13 +771,13 @@ impl NativeBindings {
         Ok(())
     }
 
-    pub(crate) fn link<'a>(
+    pub(crate) fn link(
         bindings: Option<&Self>,
-        import: &'a NativeImport,
+        import: &NativeImport,
         authored: &NativeDeclaration,
         storage: &ManagedStorage,
         option_layout: impl Fn(&Ty) -> Result<NativeOptionLayout, NativeLinkFault>,
-    ) -> Result<LinkedAdapter<'a>, NativeLinkFault> {
+    ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider = bindings
             .and_then(|bindings| bindings.providers.get(&authored.declaration))
             .ok_or(NativeLinkFault::Missing)?;

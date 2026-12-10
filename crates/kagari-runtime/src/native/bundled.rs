@@ -1,5 +1,5 @@
 //! Adapter inventory and verified image installation for bundled providers.
-pub mod collections;
+
 mod core;
 mod image;
 pub mod installation;
@@ -36,7 +36,6 @@ use crate::{
             BoundThunk, NativeBindings, NativeFault, NativeFn, NativeLinkFault, ResultEncoding,
             storage::{GenericLane, NativeStorageFault},
         },
-        collection::CollectionDebug,
         generic::GenericNativeFn,
         managed::NativeTarget,
         payload::NativeData,
@@ -48,7 +47,6 @@ use crate::{
 use crate::{error::RuntimeError, host::HostError};
 
 use self::{
-    collections::Shape,
     core::{bindings as core_adapters, identity::trait_id},
     image::{check_cancel, conflict},
     installation::compact,
@@ -139,6 +137,24 @@ pub fn partial_eq_requirements(
             arguments: vec![],
         })
         .collect())
+}
+
+/// Describe a call to the canonical Core `Debug::debug` member.
+pub fn debug_requirement(
+    catalog: &RequirementCatalog,
+    receiver: Ty,
+) -> NativeResult<NativeCallableRequirement> {
+    let debug = catalog.trait_reference(&Protocol::Debug.definition())?;
+    Ok(NativeCallableRequirement {
+        receiver,
+        interface: NominalTy {
+            declaration: debug.id(),
+            arguments: vec![],
+            associated_types: Default::default(),
+        },
+        member: debug.method("debug")?,
+        arguments: vec![],
+    })
 }
 
 /// Describe a call to the canonical Core `Hash::hash` member.
@@ -247,8 +263,6 @@ enum Installer {
     },
     HostText(Arc<TextSink>),
     Array(ArrayOperation),
-    Collection(Shape),
-    CollectionDebug(CollectionDebug),
     Reduction(Reduction),
     Task,
 }
@@ -284,18 +298,6 @@ impl CompactBinding {
         Self(Installer::Array(ArrayOperation::Equal))
     }
 
-    pub fn collection_equality(shape: Shape) -> Self {
-        Self(Installer::Collection(shape))
-    }
-
-    /// The non-executing preview of an exact Std collection interface box.
-    pub fn collection_debug(shape: Shape, mutable: bool) -> Self {
-        Self(Installer::CollectionDebug(CollectionDebug {
-            shape,
-            mutable,
-        }))
-    }
-
     pub(crate) fn reduction(item: BuiltinType, product: bool) -> Self {
         Self(Installer::Reduction(Reduction { item, product }))
     }
@@ -308,7 +310,8 @@ impl CompactBinding {
         Self(Installer::Task)
     }
 
-    fn typed<N: NativeFn>() -> Self {
+    /// Prepare a typed thunk for a bundled selector using ordinary Native carriers.
+    pub fn typed<N: NativeFn>() -> Self {
         Self(Installer::Exact(NativeBindings::bind::<N>))
     }
 }
@@ -406,10 +409,6 @@ impl CompactProviders {
                 encoding,
             } => self.0.bind_owned(declaration, signature, invoke, encoding),
             Installer::Array(operation) => self.0.bind_array(declaration, operation),
-            Installer::Collection(shape) => self.0.bind_collection(declaration, shape),
-            Installer::CollectionDebug(preview) => {
-                self.0.bind_collection_debug(declaration, preview)
-            }
             Installer::Reduction(reduction) => self.0.bind_reduction(declaration, reduction),
             Installer::Task => return self.install_task(declaration),
             Installer::HostText(sink) => self

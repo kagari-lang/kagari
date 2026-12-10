@@ -1940,8 +1940,8 @@ no general object equality/hash fallback or interface unwrapping for identity.
 
 `core::array` owns conditional Array PartialEq. Stdlib owns concrete collection
 content protocols and explicit [cross-implementation helpers](spec/collection-access.md#content-protocols-and-helpers).
-The six collection interfaces provide bounded Debug without PartialEq forwarding.
-`Interface::debug_preview` delegates to bounded formatting. Array equality uses
+The six collection interfaces implement `Debug` as a constant Script preview,
+without invoking hidden receiver methods or forwarding `PartialEq`. Array equality uses
 checked element callbacks with roots, cancellation and ordered short circuiting.
 
 Interface snapshots retain their concrete data, ordinary callable bindings,

@@ -1,4 +1,6 @@
-use std::collections::{HashMap, HashSet, Map, MutableList, MutableMap, MutableSet, Set};
+use std::collections::{
+    HashMap, HashSet, List, ListExt, Map, MutableList, MutableListExt, MutableMap, MutableSet, Set
+};
 
 use std::num::TryFromIntError;
 
@@ -9,8 +11,15 @@ fn main() -> i32 {
 }
 
 pub fn required_vec() -> i32 {
-    val values = Vec::from([4, 18]);
+    val values: Vec<i32> = Vec::new();
+    val alias: Vec<i32> = values.push(4);
     val writable: MutableList<i32> = values;
+    val pushed: () = writable.push(18);
+    val readonly: List<i32> = writable;
+    if alias !== values || alias.get(1) != Some(18) || readonly.get(0) != Some(4) ||
+        readonly.get(2) != None {
+        return 0;
+    }
     writable.insert(1, 19);
     val cursor = values.iter();
     values.reserve(16);
@@ -27,14 +36,26 @@ pub fn required_vec() -> i32 {
     }
 }
 
+pub fn required_list_sorting() -> bool {
+    val values = Vec::from([4, 20, 18]);
+    val writable: MutableList<i32> = values;
+    val readonly: List<i32> = writable;
+    val sorted = readonly.sorted_by_key(|item| item);
+    if sorted[0] != 4 || sorted[1] != 18 || sorted[2] != 20 || values[1] != 20 {
+        return false;
+    }
+    writable.sort_by_key(|item| -item);
+    values[0] == 20 && values[1] == 18 && values[2] == 4 && sorted[0] == 4
+}
+
 pub fn required_hash_collections() -> i32 {
     val table: HashMap<i32, i32> = HashMap::new();
+    val map_alias: HashMap<i32, i32> = table.insert(2, 10);
     val writable_map: MutableMap<i32, i32> = table;
     val map: Map<i32, i32> = writable_map;
-    writable_map.insert(2, 10);
     writable_map.insert(3, 7);
     writable_map.insert(2, 11);
-    if map.len() != 2 || map.get(2) != Some(11) {
+    if map.len() != 2 || map.get(2) != Some(11) || map_alias.get(3) != Some(7) {
         return 0;
     }
     val entries: Iterable<Item = (i32, i32)> = map;
@@ -43,18 +64,23 @@ pub fn required_hash_collections() -> i32 {
         map_total += key * value;
     }
     val members: HashSet<i32> = HashSet::new();
+    val set_alias: HashSet<i32> = members.insert(4);
     val writable_set: MutableSet<i32> = members;
     val set: Set<i32> = writable_set;
-    writable_set.insert(4);
     writable_set.insert(9);
     writable_set.insert(4);
-    if set.len() != 2 || !set.contains(9) || set.contains(7) {
+    if set.len() != 2 || !set.contains(9) || set.contains(7) || !set_alias.contains(9) {
         return 0;
     }
     val cursor = set.iter();
     var set_total = 0;
     while val Some(value) = cursor.next() {
         set_total += value;
+    }
+    val cleared_map: HashMap<i32, i32> = map_alias.clear();
+    val cleared_set: HashSet<i32> = set_alias.clear();
+    if cleared_map !== table || cleared_set !== members || !map.is_empty() || !set.is_empty() {
+        return 0;
     }
     map_total * 100 + set_total
 }

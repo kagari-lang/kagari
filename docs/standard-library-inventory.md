@@ -967,23 +967,20 @@ not make an extra read merely to detect invalidation.
 
 ### Sorting, filtering and content comparison
 
-**Deferred after detachment** — `crates/kagari-stdlib/src/foundation/lists.rs` (retired):
+**Implemented** in [Std collections](../library/std/std/collections.kgr):
 
 ```text
-List<T> {
+ListExt<T> for List<T> {
     sorted(self) -> List<T> where T: Ord
     sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T>
     sorted_by_key<K: Ord>(self, key: fn(T) -> K) -> List<T>
-    reversed(self) -> List<T>
-    distinct(self) -> List<T> where T: Eq
 }
 MutableList<T> {
-    sort(self) -> () where T: Ord
     sort_by(self, compare: fn(T, T) -> Ordering) -> ()
+}
+MutableListExt<T> for MutableList<T> {
+    sort(self) -> () where T: Ord
     sort_by_key<K: Ord>(self, key: fn(T) -> K) -> ()
-    reverse(self) -> ()
-    retain(self, predicate: fn(T) -> bool) -> ()
-    dedup(self) -> () where T: Eq
 }
 list_content_equal<T: PartialEq>(left: List<T>, right: List<T>) -> bool
 set_content_equal<T: Eq>(left: Set<T>, right: Set<T>) -> bool
@@ -993,8 +990,9 @@ map_content_equal<K: Eq, V: PartialEq>(left: Map<K, V>, right: Map<K, V>) -> boo
 - Sort mutates and returns unit, including on Vec. Sorted returns List, not a
   concrete Vec in its declaration. Sorting is stable.
 - Key selectors run during comparisons, not through a hidden cached-key prepass.
-- Distinct keeps first occurrences globally under Eq; Eq-only distinct is not
-  promised linear-time hashing. Dedup removes only consecutive equal elements.
+- Generic `reversed`, `distinct`, `reverse`, `retain`, and `dedup` remain
+  deferred. Concrete `Vec.retain` and `Vec.dedup` are available; `dedup` removes
+  only consecutive equal elements.
 - A struct needs Ord for sort(), but sort_by can supply a comparator directly.
   Hash containers require Eq + Hash, trees Ord; merely storing a struct in Vec
   or applying for_each/retain does not require those protocols.

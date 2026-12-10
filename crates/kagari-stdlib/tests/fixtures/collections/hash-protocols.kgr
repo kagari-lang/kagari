@@ -49,7 +49,7 @@ fn map_protocols() -> bool {
         return false;
     }
     val rendered = "{map:?}";
-    if DEBUG_SUM != 43 || rendered == "" {
+    if DEBUG_SUM != 43 || rendered != "HashMap(1: label:21, 2: label:22)" {
         return false;
     }
     write.insert(2, first);
@@ -80,7 +80,8 @@ fn set_protocols() -> bool {
     val copy = HashSet<i32>::from_iter([22, 13, 7, 13]);
     val different = HashSet<i32>::from_iter([13, 22, 8]);
     val empty: HashSet<i32> = HashSet::from([]);
-    if total != 42 || set != copy || set == different || "{set:?}" == "{empty:?}" {
+    if total != 42 || set != copy || set == different || "{set:?}" != "HashSet(7, 13, 22)" ||
+        "{empty:?}" != "HashSet()" {
         return false;
     }
     if !write.remove(13) || read.contains(13) || write.remove(13) {

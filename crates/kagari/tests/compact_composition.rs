@@ -1,5 +1,9 @@
 #![cfg(feature = "source")]
 
+#[cfg(all(feature = "stdlib", feature = "serde"))]
+#[path = "compact_composition/map_entry_dto.rs"]
+mod map_entry_dto;
+
 #[cfg(feature = "stdlib")]
 #[path = "compact_composition/language.rs"]
 mod language;

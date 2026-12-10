@@ -1,7 +1,6 @@
 //! Execute a linked Native with short payload loans and reentrant bank coordinates.
 
 mod array_access;
-mod collection;
 pub(crate) mod enumeration;
 pub(crate) mod generic;
 pub(crate) mod host;

@@ -1,0 +1,71 @@
+use std::collections::HashMap;
+
+use std::hash::Hash;
+
+struct Key {
+    val side: i32
+}
+
+struct Value {
+    val number: i32
+}
+
+static var LEFT: HashMap<Key, Value> = HashMap::new();
+
+static var RIGHT: HashMap<Key, Value> = HashMap::new();
+
+static var MODE: i32 = 0;
+
+static var TRACE: i32 = 0;
+
+static var WORK: i32 = 0;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        if MODE != 0 {
+            TRACE = TRACE * 10 + self.side;
+        }
+        if MODE >= 2 && self.side == 1 {
+            LEFT.clear();
+            // After the clear, the current left value survives only via the comparison.
+            for n in 1..=32 {
+                val scratch = [n; 256];
+                WORK += scratch[n];
+            }
+        }
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        TRACE = TRACE * 100 + self.side * 10 + other.side;
+        true
+    }
+}
+
+impl Eq for Key {}
+
+impl PartialEq for Value {
+    fn eq(self, other: Self) -> bool {
+        TRACE = TRACE * 10 + 3;
+        RIGHT.clear();
+        self.number == other.number
+    }
+}
+
+pub fn attempt(mode: i32) -> bool {
+    LEFT.insert(Key { side: 1 }, Value { number: 20 });
+    val candidate = if mode == 2 {
+        21
+    } else {
+        20
+    };
+    RIGHT.insert(Key { side: 2 }, Value { number: candidate });
+    MODE = mode;
+    LEFT == RIGHT
+}
+
+pub fn effects() ->(i32, i32, u64, u64) {
+    (TRACE, WORK, LEFT.len(), RIGHT.len())
+}

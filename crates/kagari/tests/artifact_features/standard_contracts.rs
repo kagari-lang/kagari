@@ -1,11 +1,13 @@
 //! Stripped Std product and engine installation, built in a frontend-free consumer.
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::CompactArtifact, evidence::project_evidence, verify::VerifiedCompactProgram,
+    artifact::CompactArtifact, evidence::project_evidence, program::CompactTarget,
+    verify::VerifiedCompactProgram,
 };
 use kagari_exec::{
     declarations::callable::CallableImplementation,
-    exec_types::{PublicItem, named::NamedContract},
+    exec_types::{PublicItem, named::NamedContract, trait_contract},
+    native_import::NativeImport,
     updates::CallRequirement,
 };
 use kagari_runtime::compact::{Limits, LinkError, NativeLinkFault};
@@ -21,11 +23,92 @@ fn fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
     artifact.into_parts().0
 }
 
+fn assert_vec_native_routes(verified: &VerifiedCompactProgram) {
+    let program = verified.program();
+    let body = program
+        .update_evidence
+        .bodies
+        .iter()
+        .find(|body| body.requirement.origin.declaration.name() == Some("required_vec"))
+        .unwrap();
+    let direct = |name| {
+        body.requirement
+            .calls
+            .iter()
+            .find_map(|call| match call {
+                CallRequirement::Native(witness)
+                    if witness.import.instance.declaration.name() == Some(name) =>
+                {
+                    Some(&witness.import)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing direct native Vec::{name} call"))
+    };
+    let get = direct("get");
+    let push = direct("push");
+    let receiver = &get.signature.params[0];
+    assert_eq!(&push.signature.result, receiver);
+
+    // Inspect the actual verified table slots used by this body's CallInterface
+    // instructions, not just the declarations or the result of running the calls.
+    let dynamic = |interface, name| -> &NativeImport {
+        let call = body
+            .requirement
+            .calls
+            .iter()
+            .find_map(|call| match call {
+                CallRequirement::Interface(contract)
+                    if contract.interface.declaration.name() == Some(interface)
+                        && program.modules.iter().any(|module| {
+                            trait_contract(
+                                &module.identity,
+                                &module.contract.public_items,
+                                &module.contract.trait_contracts,
+                                &contract.interface.declaration,
+                            )
+                            .is_some_and(|abi| {
+                                abi.methods[contract.method_slot as usize].signature.name == name
+                            })
+                        }) =>
+                {
+                    Some(contract)
+                }
+                _ => None,
+            })
+            .unwrap();
+        program
+            .modules
+            .iter()
+            .flat_map(|module| module.vtables.iter().map(move |table| (module, table)))
+            .filter(|(module, _)| &module.identity == call.interface.declaration.module())
+            .find_map(|(module, table)| {
+                let CompactTarget::Native(index) = table.targets.get(call.method_slot as usize)?
+                else {
+                    return None;
+                };
+                let import = &module.native_imports[usize::from(*index)];
+                (import.instance.declaration.name() == Some(name)
+                    && import.signature.params.first() == Some(receiver))
+                .then_some(import)
+            })
+            .unwrap_or_else(|| panic!("missing Native table target for {interface}::{name}"))
+    };
+    let list_get = dynamic("List", "get");
+    assert_ne!(get.binding, list_get.binding);
+    assert_eq!(get.signature.result, list_get.signature.result);
+    let list_push = dynamic("MutableList", "push");
+    assert_ne!(push.binding, list_push.binding);
+    assert_ne!(push.signature.result, list_push.signature.result);
+}
+
 #[test]
 fn source_free_native_bindings_execute_and_release_scopes() {
     let cancel = CancellationToken::default();
     let engine = portable::installation(None, &cancel).unwrap().into_engine();
-    let program = engine.link(fixture(&cancel), &cancel).unwrap();
+    let verified = fixture(&cancel);
+    assert_vec_native_routes(&verified);
+    let program = engine.link(verified, &cancel).unwrap();
     let methods = program.bind::<(), i32>("required_methods").unwrap();
     let vector = program.bind::<(), i32>("required_vec").unwrap();
     let mut actor = program.runtime(Limits {
@@ -38,6 +121,21 @@ fn source_free_native_bindings_execute_and_release_scopes() {
     for _ in 0..128 {
         assert_eq!(actor.call(methods, (), &cancel).unwrap(), 42);
         assert_eq!(actor.call(vector, (), &cancel).unwrap(), 42);
+    }
+}
+
+#[test]
+fn source_free_list_sorting_copies_or_mutates_as_requested() {
+    let cancel = CancellationToken::default();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(fixture(&cancel), &cancel).unwrap();
+    let sorting = program.bind::<(), bool>("required_list_sorting").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 8 * 1024,
+        ..Limits::default()
+    });
+    for _ in 0..128 {
+        assert!(actor.call(sorting, (), &cancel).unwrap());
     }
 }
 

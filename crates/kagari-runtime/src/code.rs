@@ -597,7 +597,6 @@ impl StagedProgram {
             previous.map(|base| (&base.reload.native_slots, base.image.native_storage())),
             &plan,
             &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
-            &mut interface_link,
             cancel,
         )?;
         natives.require_calls(&program, &owners, &decoded, cancel)?;

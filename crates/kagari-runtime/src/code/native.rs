@@ -1,6 +1,5 @@
 //! Cold admission and relocation for ordinary calls; runtime indexes only the current table.
 
-mod collection;
 mod storage;
 
 use std::{
@@ -42,9 +41,8 @@ use kagari_types::{
 use crate::{
     native::{
         binding::{
-            LinkedAdapter, NativeBindings, NativeInvoker, NativeLinkFault, PreparedCallback,
-            PreparedNativeCall, PreparedNativeResult, PreparedRefResult, ResultEncoding,
-            storage::ManagedStorage,
+            NativeBindings, NativeInvoker, NativeLinkFault, PreparedCallback, PreparedNativeCall,
+            PreparedNativeResult, PreparedRefResult, ResultEncoding, storage::ManagedStorage,
         },
         task::valid_task_storage,
     },
@@ -172,7 +170,6 @@ impl AdmittedNatives {
         previous: Option<(&NativeSlots, &ManagedStorage)>,
         plan: &ReloadPlan,
         targets: &NativeTargets<'_>,
-        interfaces: &mut InterfaceLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let storage = storage::link(
@@ -185,7 +182,7 @@ impl AdmittedNatives {
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
-            pending.push(targets.prepare(bindings, &storage, import, interfaces, cancel)?);
+            pending.push(targets.prepare(bindings, &storage, import, cancel)?);
         }
         reject_unavailable(&mut pending, cancel)?;
         Self::relocate(
@@ -426,7 +423,6 @@ impl<'a> NativeTargets<'a> {
         bindings: Option<&NativeBindings>,
         storage: &ManagedStorage,
         import: &NativeImport,
-        interfaces: &mut InterfaceLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<PendingImport, LinkError> {
         match FoundationNative::for_id(&import.instance.declaration) {
@@ -447,19 +443,7 @@ impl<'a> NativeTargets<'a> {
             match NativeBindings::link(bindings, import, authored, storage, |ty| {
                 self.aggregates.native_option(ty)
             }) {
-                Ok(LinkedAdapter::Ready(invoker, encoding)) => (invoker, encoding),
-                Ok(LinkedAdapter::Collection(shape)) => {
-                    let Some(prepared) =
-                        collection::prepare(shape, import, interfaces, self.aggregates, cancel)?
-                    else {
-                        return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
-                    };
-                    (NativeInvoker::Collection(prepared), ResultEncoding::Direct)
-                }
-                Ok(LinkedAdapter::CollectionDebug(view)) => (
-                    NativeInvoker::CollectionDebug(interfaces.native_view(view)?),
-                    ResultEncoding::Direct,
-                ),
+                Ok(linked) => linked,
                 Err(error) => return Ok(PendingImport::unavailable(error)),
             };
         if matches!(invoker, NativeInvoker::Task(_)) && !self.task_storage {

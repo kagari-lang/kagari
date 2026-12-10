@@ -1,7 +1,8 @@
 pub fn guard_push() {
     start();
     val alias: Vec<i32> = VALUES;
-    VALUES.sort_by(
+    val writable: std::collections::MutableList<i32> = VALUES;
+    writable.sort_by(
         |a, b| {
             alias.push(9);
             a.cmp(b)

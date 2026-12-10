@@ -29,6 +29,14 @@ struct Insertion {
 impl<'a> Table<'a> {
     pub(super) fn new(cx: &mut GenericCtx<'a, '_>, map: bool) -> Result<Self, NativeFault> {
         let owner = cx.arg(0)?;
+        Self::from_owner(cx, owner, map)
+    }
+
+    pub(super) fn from_owner(
+        cx: &GenericCtx<'a, '_>,
+        owner: GenericValue<'a>,
+        map: bool,
+    ) -> Result<Self, NativeFault> {
         let lanes = [
             cx.lane(&owner, HEAD)?,
             cx.lane(&owner, NEXT)?,
@@ -60,11 +68,9 @@ impl<'a> Table<'a> {
     pub(super) fn cursor_row(
         &self,
         cx: &mut GenericCtx<'_, '_>,
+        index: u64,
+        revision: u64,
     ) -> Result<Option<Row>, NativeFault> {
-        let index_arg = cx.arg(1)?;
-        let revision_arg = cx.arg(2)?;
-        let index: u64 = cx.read_scalar(&index_arg)?;
-        let revision: u64 = cx.read_scalar(&revision_arg)?;
         if revision != self.revision(cx)? {
             return Err(NativeFault::Failed(if self.values.is_some() {
                 "HashMap iterator invalidated by structural mutation"
@@ -95,20 +101,25 @@ impl<'a> Table<'a> {
     pub(super) fn probe(
         &self,
         cx: &mut GenericCtx<'_, '_>,
+        key: &GenericValue<'_>,
     ) -> Result<(i64, Option<Row>), NativeFault> {
         let mut found = (0, None);
         cx.with_probe::<()>(&self.owner, |probe| {
-            let key = probe.arg(1)?;
-            let hash_value = probe.invoke_selected(HASH_CALLBACK, &[&key])?;
+            let hash_value = probe.invoke_selected(HASH_CALLBACK, &[key])?;
             let hash = probe.read_scalar(&hash_value)?;
-            found = (hash, self.find(probe, hash)?);
+            found = (hash, self.find(probe, key, hash)?);
             probe.check_cancel()?;
             Ok(None)
         })?;
         Ok(found)
     }
 
-    fn find(&self, cx: &mut GenericCtx<'_, '_>, hash: i64) -> Result<Option<Row>, NativeFault> {
+    fn find(
+        &self,
+        cx: &mut GenericCtx<'_, '_>,
+        key: &GenericValue<'_>,
+        hash: i64,
+    ) -> Result<Option<Row>, NativeFault> {
         let buckets = self.bucket_count(cx)?;
         if buckets == 0 {
             return Ok(None);
@@ -124,9 +135,7 @@ impl<'a> Table<'a> {
             }
             if self.scalar_at::<i64>(cx, HASH, row.0)? == hash
                 && cx.with_temp_scope(|candidate| {
-                    // Callback arguments must share a scope brand; fetching
-                    // the checked argument again does not evaluate it again.
-                    let key = candidate.arg(1)?;
+                    let key = candidate.reborrow(key)?;
                     let stored = self.key(candidate, row)?;
                     let equal = candidate.invoke_selected(EQ_CALLBACK, &[&key, &stored])?;
                     candidate.read_scalar::<bool>(&equal)
@@ -160,12 +169,12 @@ impl<'a> Table<'a> {
         Ok(())
     }
 
-    pub(super) fn append(
+    pub(super) fn append<'row>(
         &self,
-        cx: &mut GenericCtx<'a, '_>,
+        cx: &mut GenericCtx<'row, '_>,
         hash: i64,
-        key: &GenericValue<'a>,
-        value: Option<&GenericValue<'a>>,
+        key: &GenericValue<'row>,
+        value: Option<&GenericValue<'row>>,
     ) -> Result<(), NativeFault> {
         let entry = Insertion {
             hash,

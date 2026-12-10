@@ -1,5 +1,7 @@
 //! Native lane operations for the authored `Vec<T>`.
 
+mod debug;
+mod equality;
 mod sort;
 
 use kagari_runtime::{
@@ -7,10 +9,15 @@ use kagari_runtime::{
         GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
         GenericValue, LaneId, NativeFault, NativeTarget, Scalar,
     },
-    native::bundled::{Binding, CompactBinding, StorageBinding},
+    native::bundled::{Binding, StorageBinding},
 };
 use kagari_types::scalar::BuiltinType;
 
+use super::{UNIT, function, method, mutation_result};
+
+const VEC_IMPL: &str = "impl<T> Vec<T>";
+const LIST_IMPL: &str = "impl<T> List<T> for Vec<T>";
+const MUTABLE_LIST_IMPL: &str = "impl<T> MutableList<T> for Vec<T>";
 const VEC_TARGET: NativeTarget = NativeTarget::new("kagari-std", &["collections"], "Vec");
 const VEC: GenericParam = GenericParam::Managed {
     target: VEC_TARGET,
@@ -18,7 +25,7 @@ const VEC: GenericParam = GenericParam::Managed {
 };
 const ITEM: GenericParam = GenericParam::TypeParam(0);
 const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
-const UNIT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
+const BOOL: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool));
 const OPTIONAL_ITEM: GenericResult = GenericResult::Option(ITEM);
 const BOUNDS: NativeFault = NativeFault::Failed("Vec index out of bounds");
 const CAPACITY: NativeFault = NativeFault::Failed("Vec capacity does not fit the machine");
@@ -29,25 +36,34 @@ pub(super) fn storage() -> StorageBinding {
 
 pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
     bindings.extend([
-        binding::<New>("vec_new"),
-        binding::<Len>("vec_len"),
-        binding::<Get>("vec_get"),
-        binding::<Index>("vec_index"),
-        binding::<Push>("vec_push"),
-        binding::<Pop>("vec_pop"),
-        binding::<Set>("vec_set"),
-        binding::<Insert>("vec_insert"),
-        binding::<Remove>("vec_remove"),
-        binding::<Clear>("vec_clear"),
-        binding::<Reserve>("vec_reserve"),
-        binding::<Revision>("vec_revision"),
-        binding::<AtRevision>("vec_at_revision"),
+        debug::binding(),
+        equality::binding(),
+        function::<Revision>("vec_revision"),
+        function::<AtRevision>("vec_at_revision"),
+        method::<New>(VEC_IMPL, "new"),
+        method::<FromArray>(VEC_IMPL, "from"),
+        method::<Len>(VEC_IMPL, "len"),
+        method::<IsEmpty>(VEC_IMPL, "is_empty"),
+        method::<Get>(VEC_IMPL, "get"),
+        method::<Push<true>>(VEC_IMPL, "push"),
+        method::<Pop>(VEC_IMPL, "pop"),
+        method::<Set>(VEC_IMPL, "set"),
+        method::<Insert<true>>(VEC_IMPL, "insert"),
+        method::<Remove>(VEC_IMPL, "remove"),
+        method::<Clear>(VEC_IMPL, "clear"),
+        method::<Reserve>(VEC_IMPL, "reserve"),
+        method::<Index>("impl<T> Index<u64> for Vec<T>", "index"),
+        method::<Len>(LIST_IMPL, "len"),
+        method::<IsEmpty>(LIST_IMPL, "is_empty"),
+        method::<Get>(LIST_IMPL, "get"),
+        method::<Push<false>>(MUTABLE_LIST_IMPL, "push"),
+        method::<Pop>(MUTABLE_LIST_IMPL, "pop"),
+        method::<Insert<false>>(MUTABLE_LIST_IMPL, "insert"),
+        method::<Remove>(MUTABLE_LIST_IMPL, "remove"),
+        method::<Clear>(MUTABLE_LIST_IMPL, "clear"),
+        method::<Set>(MUTABLE_LIST_IMPL, "set"),
     ]);
     sort::source_bindings(bindings);
-}
-
-fn binding<N: GenericNativeFn>(name: &'static str) -> Binding {
-    Binding::function(name, CompactBinding::generic::<N>())
 }
 
 fn scalar_arg<T: Scalar>(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<T, NativeFault> {
@@ -107,6 +123,33 @@ impl GenericNativeFn for New {
     }
 }
 
+struct FromArray;
+
+impl GenericNativeFn for FromArray {
+    const PARAMETERS: &'static [GenericParam] = &[GenericParam::Array(0)];
+    const RESULT: GenericResult = GenericResult::Value(VEC);
+
+    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+        let source = cx.arg(0)?;
+        let len = cx.array_len(&source)?;
+        let owner = cx.alloc(())?;
+        let lane = cx.lane(&owner, 0)?;
+        if len != 0 {
+            cx.resize::<()>(&owner, &[(lane, len)])?;
+        }
+        for index in 0..len {
+            if index.is_multiple_of(256) {
+                cx.check_cancel()?;
+            }
+            cx.with_temp_scope(|row| {
+                let value = row.array_get(&source, index)?;
+                row.push_row::<(), 1>(&owner, [(lane, &value)])
+            })?;
+        }
+        Ok(GenericOutput::Value(owner))
+    }
+}
+
 struct Len;
 
 impl GenericNativeFn for Len {
@@ -117,6 +160,19 @@ impl GenericNativeFn for Len {
         let (owner, lane) = owner(cx)?;
         let len = cx.len::<()>(&owner, lane)?;
         cx.scalar(len as u64).map(GenericOutput::Value)
+    }
+}
+
+struct IsEmpty;
+
+impl GenericNativeFn for IsEmpty {
+    const PARAMETERS: &'static [GenericParam] = &[VEC];
+    const RESULT: GenericResult = BOOL;
+
+    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+        let (owner, lane) = owner(cx)?;
+        let len = cx.len::<()>(&owner, lane)?;
+        cx.scalar(len == 0).map(GenericOutput::Value)
     }
 }
 
@@ -148,11 +204,11 @@ impl GenericNativeFn for Index {
     }
 }
 
-struct Push;
+struct Push<const FLUENT: bool>;
 
-impl GenericNativeFn for Push {
+impl<const FLUENT: bool> GenericNativeFn for Push<FLUENT> {
     const PARAMETERS: &'static [GenericParam] = &[VEC, ITEM];
-    const RESULT: GenericResult = UNIT;
+    const RESULT: GenericResult = mutation_result(VEC, FLUENT);
 
     fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
         let (owner, lane) = owner(cx)?;
@@ -160,6 +216,17 @@ impl GenericNativeFn for Push {
         let len = cx.len::<()>(&owner, lane)?;
         reserve_one(cx, &owner, lane, len)?;
         cx.push_row::<(), 1>(&owner, [(lane, &value)])?;
+        fluent::<FLUENT>(cx, owner)
+    }
+}
+
+fn fluent<'a, const FLUENT: bool>(
+    cx: &mut GenericCtx<'a, '_>,
+    owner: GenericValue<'a>,
+) -> Result<GenericOutput<'a>, NativeFault> {
+    if FLUENT {
+        Ok(GenericOutput::Value(owner))
+    } else {
         cx.scalar(()).map(GenericOutput::Value)
     }
 }
@@ -195,11 +262,11 @@ impl GenericNativeFn for Set {
     }
 }
 
-struct Insert;
+struct Insert<const FLUENT: bool>;
 
-impl GenericNativeFn for Insert {
+impl<const FLUENT: bool> GenericNativeFn for Insert<FLUENT> {
     const PARAMETERS: &'static [GenericParam] = &[VEC, U64, ITEM];
-    const RESULT: GenericResult = UNIT;
+    const RESULT: GenericResult = mutation_result(VEC, FLUENT);
 
     fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
         let (owner, lane) = owner(cx)?;
@@ -211,7 +278,7 @@ impl GenericNativeFn for Insert {
         }
         reserve_one(cx, &owner, lane, len)?;
         cx.insert::<()>(&owner, lane, index as usize, &value)?;
-        cx.scalar(()).map(GenericOutput::Value)
+        fluent::<FLUENT>(cx, owner)
     }
 }
 
@@ -287,12 +354,22 @@ impl GenericNativeFn for AtRevision {
     fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
         let (owner, lane) = owner(cx)?;
         let index = scalar_arg(cx, 1)?;
-        let revision: u64 = scalar_arg(cx, 2)?;
-        if revision != cx.revision::<()>(&owner)? {
-            return Err(NativeFault::Failed(
-                "Vec iterator invalidated by structural mutation",
-            ));
-        }
-        get(cx, &owner, lane, index).map(GenericOutput::Option)
+        let revision = scalar_arg(cx, 2)?;
+        get_at_revision(cx, &owner, lane, index, revision).map(GenericOutput::Option)
     }
+}
+
+fn get_at_revision<'a>(
+    cx: &mut GenericCtx<'a, '_>,
+    owner: &GenericValue<'_>,
+    lane: LaneId<'_>,
+    index: u64,
+    revision: u64,
+) -> Result<Option<GenericValue<'a>>, NativeFault> {
+    if revision != cx.revision::<()>(owner)? {
+        return Err(NativeFault::Failed(
+            "Vec iterator invalidated by structural mutation",
+        ));
+    }
+    get(cx, owner, lane, index)
 }

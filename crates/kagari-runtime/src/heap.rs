@@ -31,6 +31,7 @@ pub(super) mod page;
 pub(super) mod repeat;
 pub(super) mod roots;
 pub(super) mod storage;
+pub(super) mod string_scratch;
 pub(super) mod strings;
 mod structure_origins;
 
@@ -38,6 +39,23 @@ mod structure_origins;
 mod tests;
 
 const MIN_THRESHOLD: usize = 256 * 1024;
+
+struct PendingScratchCharge<'a> {
+    heap: &'a mut GcHeap,
+    bytes: usize,
+}
+
+impl PendingScratchCharge<'_> {
+    fn keep(mut self) {
+        self.bytes = 0;
+    }
+}
+
+impl Drop for PendingScratchCharge<'_> {
+    fn drop(&mut self) {
+        self.heap.refund_scoped_scratch(self.bytes);
+    }
+}
 
 fn object_storage_bytes(layout: Layout, class: Option<usize>) -> usize {
     class.map_or(layout.size(), |index| SLOT_SIZES[index])
@@ -457,6 +475,22 @@ impl GcHeap {
             .checked_add(bytes)
             .filter(|&next| next <= self.max_live_bytes)
             .ok_or(GcError::LimitExceeded)
+    }
+
+    fn charge_scoped_scratch(&mut self, bytes: usize) -> Result<PendingScratchCharge<'_>, GcError> {
+        self.check_quarantine()?;
+        self.live_bytes = self.admit_bytes(bytes)?;
+        self.scoped_scratch_bytes += bytes;
+        Ok(PendingScratchCharge { heap: self, bytes })
+    }
+
+    fn refund_scoped_scratch(&mut self, bytes: usize) {
+        self.scoped_scratch_bytes -= bytes;
+        self.live_bytes -= bytes;
+        if bytes != 0 {
+            // A sweep inside a large scratch scope may have raised the threshold.
+            self.next_threshold = self.next_threshold.min(self.paced_threshold());
+        }
     }
 
     pub(super) fn check_allocation(&self, upcoming_bytes: usize) -> Result<(), GcError> {

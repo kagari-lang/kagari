@@ -17,7 +17,7 @@ use crate::{
     },
     native::{
         binding::{NativeFault, storage::PreparedStorage},
-        generic::{PreparedGenericCall, PreparedValue},
+        generic::{PreparedGenericCall, PreparedGenericResult, PreparedValue},
         managed::NativeTarget,
     },
     vm::{
@@ -39,7 +39,7 @@ fn prepare_owner(
     PreparedGenericCall {
         invoke: uninvoked,
         params: Box::new([]),
-        result: PreparedValue {
+        result: PreparedGenericResult::Single(PreparedValue {
             ty: Ty::native_object(NominalTy {
                 declaration: NativeTarget::new(module, &[], "Owner").declaration(),
                 arguments: lanes.clone(),
@@ -53,9 +53,10 @@ fn prepare_owner(
                 kinds: kinds.into_boxed_slice(),
                 tokens,
             })),
-        },
+        }),
         callbacks: Box::new([]),
         closures: Default::default(),
+        arrays: Default::default(),
     }
 }
 

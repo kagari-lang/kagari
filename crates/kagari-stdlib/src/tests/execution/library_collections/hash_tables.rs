@@ -28,6 +28,128 @@ fn hash_nc03_protocols_run_from_source_and_stripped_artifact() {
     }
 }
 
+const ENTRY_NAME: &str = "map-entry-cursor.kgr";
+const ENTRY_SOURCE: &str =
+    include_str!("../../../../tests/fixtures/collections/map-entry-cursor.kgr");
+
+#[test]
+fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode() {
+    let cancel = CancellationToken::default();
+    let (source, root) = authored_standard::capture(ENTRY_NAME, ENTRY_SOURCE, false);
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    for product in [
+        compile_compact(source, root, true, &cancel),
+        verified_compact(ENTRY_NAME, ENTRY_SOURCE, &cancel),
+    ] {
+        let program = engine.link(product, &cancel).unwrap();
+        let start = program.bind::<(), ()>("start").unwrap();
+        let read = program
+            .bind::<(), DtoRoot<Option<(i32, String)>>>("read")
+            .unwrap();
+        let ref_key = program
+            .bind::<(), DtoRoot<Option<(String, u8)>>>("ref_key")
+            .unwrap();
+        let mut actor = program.runtime(Default::default());
+        actor.call(start, (), &cancel).unwrap();
+        for expected in [
+            Some((-7, "current".into())),
+            Some((19, "second".into())),
+            None,
+            None,
+        ] {
+            let item = actor.call(read, (), &cancel).unwrap();
+            assert_eq!(
+                actor
+                    .decode_dto(&item, Default::default(), &cancel)
+                    .unwrap(),
+                expected
+            );
+        }
+        let item = actor.call(ref_key, (), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&item, Default::default(), &cancel)
+                .unwrap(),
+            Some(("key".into(), 231u8))
+        );
+    }
+}
+
+#[test]
+fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(ENTRY_NAME, ENTRY_SOURCE, &cancel);
+    let start = program.bind::<(), ()>("start").unwrap();
+    let read = program
+        .bind::<(), DtoRoot<Option<(i32, String)>>>("read")
+        .unwrap();
+    let plain_pair = program
+        .bind::<(), DtoRoot<(i32, String)>>("plain_pair")
+        .unwrap();
+    let ballast = "x".repeat(4096);
+    let with_ballast = |bytes| {
+        let mut actor = program.runtime(Limits {
+            max_heap_bytes: bytes,
+            ..Limits::default()
+        });
+        actor.call(start, (), &cancel).unwrap();
+        let root = actor.root_string(&ballast, &cancel);
+        (actor, root)
+    };
+    let pair_fits = |bytes| {
+        let (mut actor, root) = with_ballast(bytes);
+        let result = root.and_then(|_keep| actor.call(plain_pair, (), &cancel));
+        match result {
+            Ok(pair) => {
+                assert_eq!(
+                    actor
+                        .decode_dto(&pair, Default::default(), &cancel)
+                        .unwrap(),
+                    (-7, "current".into())
+                );
+                true
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+                assert_eq!(error.to_string(), "actor managed heap limit exceeded");
+                false
+            }
+        }
+    };
+    let (mut low, mut high) = (4096, 8192);
+    assert!(!pair_fits(low) && pair_fits(high));
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if pair_fits(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    // The same tuple fits by itself; the additional Some allocation does not.
+    let (mut actor, root) = with_ballast(high);
+    let keep = root.unwrap();
+    let Err(error) = actor.call(read, (), &cancel) else {
+        panic!("the pair fits but its Some wrapper must exceed quota");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.to_string(), "actor managed heap limit exceeded");
+    drop(keep);
+    for expected in [
+        Some((-7, "current".into())),
+        Some((19, "second".into())),
+        None,
+    ] {
+        let item = actor.call(read, (), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&item, Default::default(), &cancel)
+                .unwrap(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn hash_nc03_readonly_interfaces_and_key_bounds_are_checked() {
     const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/hash-readonly.kgr");
@@ -148,6 +270,46 @@ fn assert_invalidated_cursor(error: ExecutionError, collection: &str, operation:
         format!("native call failed: {collection} iterator invalidated by structural mutation"),
         "{operation}"
     );
+}
+
+#[test]
+fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(
+        "hash-equality-reentry.kgr",
+        include_str!("../../../../tests/fixtures/collections/hash-equality-reentry.kgr"),
+        &cancel,
+    );
+    let attempt = program.bind::<(i32,), bool>("attempt").unwrap();
+    let effects = program
+        .bind::<(), DtoRoot<(i32, i32, u64, u64)>>("effects")
+        .unwrap();
+    for (mode, expected) in [
+        (1, (1123, 0, 1, 0)),
+        (2, (1123, 528, 0, 0)),
+        (3, (1123, 528, 0, 0)),
+    ] {
+        let mut actor = program.runtime(Limits {
+            max_heap_bytes: 8192,
+            ..Default::default()
+        });
+        let result = actor.call(attempt, (mode,), &cancel);
+        match mode {
+            // Value equality cleared the right table after the probe released it.
+            1 => assert!(result.unwrap()),
+            // Left was cleared during Hash, but the saved value still compares unequal.
+            2 => assert!(!result.unwrap()),
+            _ => assert_invalidated_cursor(result.unwrap_err(), "HashMap", "comparison"),
+        }
+        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&snapshot, Default::default(), &cancel)
+                .unwrap(),
+            expected,
+            "mode {mode}"
+        );
+    }
 }
 
 #[test]

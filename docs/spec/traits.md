@@ -99,8 +99,8 @@ A [blanket impl](#blanket-trait-implementations) can match a type parameter;
 this does not make a trait eligible for dynamic dispatch. Installed native
 implementations may also define protocols on nominal interface values. Their
 signatures, type-owned protocol ownership and executable targets are checked by
-the same declaration/proof owners. The standard library uses this registration
-path for collection-interface Debug. Identity `Iterable` for the applied
+the same declaration/proof owners. The standard library's collection-interface
+`Debug` is ordinary script. Identity `Iterable` for the applied
 `Iterator<Item = T>` interface is an explicit Script implementation in
 [core::iter](../../library/core/core/iter.kgr), not an implicit conversion or a
 blanket implementation for `I: Iterator`. A concrete type may explicitly

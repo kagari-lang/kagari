@@ -1101,7 +1101,11 @@ public open-generic Native storage and checked invocation boundary on Compact.
 iteration for arrays and bounded integer ranges, plus Std `Vec<T>`, `VecIter<T>`,
 sorting and compaction through that public boundary.
 [`NC03`](native-collections-plan.md#nc03-checkpoint-and-handoff) restored
-`HashMap`, `HashSet`, and their live cursors. `NC04`–`NC06` remain unstarted.
+`HashMap`, `HashSet`, and their live cursors.
+[`NC04`](native-collections-plan.md#nc04-checkpoint-and-handoff) moved collection
+methods to direct Native bindings, restored list sorting through ordinary
+interfaces, and retired the legacy Runtime collection adapter. `NC05` and
+`NC06` remain unstarted.
 The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
 owns restoration of withdrawn providers and their original source, artifact,
 and performance consumers. Do not replay collector integration, privileged
@@ -1110,9 +1114,10 @@ storage or the removed extraction API. The lasting boundary belongs to the
 
 Libraries own concrete storage and algorithms. Runtime supplies checked lane
 access, accounting, tracing, scoped operation protection, revisions, and
-current/retained call selection. Interface extensions, Rust/Serde adapters,
-remaining source-free consumers, and the full external `BTreeMap<i32, T>`
-fixture remain NC work. Builtin Array stays separate.
+current/retained call selection. The explicit single-entry Serde DTO witness
+uses checked structural conversion and ordinary Map methods, not direct
+container serialization. Remaining source-free consumers and the full external
+`BTreeMap<i32, T>` fixture remain NC work. Builtin Array stays separate.
 Restore original inherited GC
 workloads/gates after provider admission works; passing standalone/call controls
 are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr)

@@ -265,10 +265,10 @@ Runtime invokes the checked application without trait lookup.
 Collection interfaces use ordinary methods and parent traits. There is no
 storage-access marker on trait declarations. Installed implementations can supply
 protocols for nominal interface values under the [package orphan rule](traits.md#coherence-guidance).
-The standard library explicitly implements bounded
-Debug for its six collection interfaces, without PartialEq, Eq or Hash.
-`Interface::debug_preview` supplies bounded formatting. Content helpers compare
-through selected element/key protocols; boxing never forwards a hidden receiver's
+The standard library implements `Debug` for its six collection interfaces as
+ordinary script returning `"<interface>"`, without `PartialEq`, `Eq`, or `Hash`.
+No element or hidden receiver formatting runs for that preview. Content helpers
+use ordinary iterator calls and selected element/key protocols; boxing never forwards a hidden receiver's
 equality. These operations grant no storage layout or writable methods. Concrete host
 Map/Set access descriptors remain checked at their independent storage boundary.
 
