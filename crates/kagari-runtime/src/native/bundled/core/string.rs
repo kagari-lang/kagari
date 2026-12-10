@@ -20,9 +20,17 @@ pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
             .into_iter()
             .map(|(name, adapter)| Binding::method("impl String", name, adapter)),
     );
-    bindings.push(Binding::method(
-        "impl Default for String",
-        "default",
-        CompactBinding::string_default(),
-    ));
+    bindings.extend([
+        Binding::method(
+            "impl Default for String",
+            "default",
+            CompactBinding::string_default(),
+        ),
+        Binding::method("impl Ord for String", "cmp", CompactBinding::string_cmp()),
+        Binding::method(
+            "impl PartialOrd for String",
+            "partial_cmp",
+            CompactBinding::string_partial_cmp(),
+        ),
+    ]);
 }

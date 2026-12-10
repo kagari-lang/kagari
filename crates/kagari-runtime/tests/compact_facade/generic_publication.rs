@@ -15,9 +15,9 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        Engine, GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam,
-        GenericResult, HostPackage, Limits, LinkError, NativeFault, NativeTarget, Runtime,
-        StringRoot,
+        CompactProviders, Engine, GenericCtx, GenericLane, GenericNativeFn, GenericOutput,
+        GenericParam, GenericResult, HostPackage, Limits, LinkError, NativeFault, NativeTarget,
+        Runtime, StringRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -221,18 +221,23 @@ fn has_string_import(draft: &CompactProgram) -> bool {
 
 fn install(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
     let id = |name| binding_id(&provider.identity, name).unwrap();
-    HostPackage::install(slice::from_ref(provider), cancel, |package| {
-        package.bind_generic_storage::<Payload>(
-            &provider.native_storage[0].declaration,
-            &[
-                GenericLane::Scalar(BuiltinType::I32),
-                GenericLane::TypeParam(0),
-            ],
-        )?;
-        package.bind_generic_native::<Empty>(&id("empty"))?;
-        package.bind_generic_native::<Insert>(&id("insert"))?;
-        package.bind_generic_native::<TakeLargest>(&id("take_largest"))
-    })
+    HostPackage::install_with_providers(
+        CompactProviders::core(cancel).unwrap(),
+        slice::from_ref(provider),
+        cancel,
+        |package| {
+            package.bind_generic_storage::<Payload>(
+                &provider.native_storage[0].declaration,
+                &[
+                    GenericLane::Scalar(BuiltinType::I32),
+                    GenericLane::TypeParam(0),
+                ],
+            )?;
+            package.bind_generic_native::<Empty>(&id("empty"))?;
+            package.bind_generic_native::<Insert>(&id("insert"))?;
+            package.bind_generic_native::<TakeLargest>(&id("take_largest"))
+        },
+    )
     .unwrap()
     .0
 }

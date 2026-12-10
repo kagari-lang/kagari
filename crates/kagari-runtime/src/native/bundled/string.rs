@@ -5,16 +5,32 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::cmp::Ordering;
+
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
-    native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef},
-    vm::{Fault, native::NativeCtx},
+    native::binding::{
+        ManagedOutput, NativeBindings, NativeEnum, NativeFault, NativeFn, NativeNominalSchema,
+        NativeRef,
+    },
+    vm::{
+        Fault,
+        native::{NativeCtx, enumeration::NativeEnumVariant},
+    },
 };
 
 use super::{CompactBinding, Installer};
 
 impl CompactBinding {
+    pub(crate) fn string_cmp() -> Self {
+        Self::typed::<Compare>()
+    }
+
+    pub(crate) fn string_partial_cmp() -> Self {
+        Self::typed::<PartialCompare>()
+    }
+
     pub(crate) fn string_length() -> Self {
         Self(Installer::Exact(NativeBindings::bind_string_length))
     }
@@ -57,6 +73,52 @@ impl CompactBinding {
 
     pub(crate) fn string_replace() -> Self {
         Self::typed::<Replace>()
+    }
+}
+
+struct OrderingSchema;
+
+impl NativeNominalSchema for OrderingSchema {
+    const PACKAGE: &'static str = "kagari-core";
+    const MODULE: &'static [&'static str] = &["cmp"];
+    const NAME: &'static str = "Ordering";
+}
+
+struct Compare;
+
+impl NativeFn for Compare {
+    type Args = (&'static str, &'static str);
+    type Output = ManagedOutput<NativeEnum<OrderingSchema>>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (left, right): (NativeRef<'call, str>, NativeRef<'call, str>),
+    ) -> Result<Self::Output, NativeFault> {
+        let order = text::compare(
+            cx.string(&left)?,
+            cx.string(&right)?,
+            &mut poller(cx.cancel()),
+        )?;
+        let variant = NativeEnumVariant::new::<OrderingSchema>(match order {
+            Ordering::Less => "Less",
+            Ordering::Equal => "Equal",
+            Ordering::Greater => "Greater",
+        });
+        cx.construct_enum::<OrderingSchema, (), 0>(&variant, [])
+    }
+}
+
+struct PartialCompare;
+
+impl NativeFn for PartialCompare {
+    type Args = <Compare as NativeFn>::Args;
+    type Output = Option<<Compare as NativeFn>::Output>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        args: (NativeRef<'call, str>, NativeRef<'call, str>),
+    ) -> Result<Self::Output, NativeFault> {
+        Compare::call(cx, args).map(Some)
     }
 }
 

@@ -29,7 +29,8 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
         .find(|op| op.opcode == Opcode::Await)
         .unwrap();
     let (await_pc, next_pc) = (await_op.start_pc, await_op.next_pc);
-    let program = CompactProviders::default()
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
         .into_engine()
         .link(product, &cancel)
         .unwrap();
@@ -125,7 +126,8 @@ fn source_free_facade_reflects_a_declared_field_and_replaces_tuple_by_value() {
         &[],
         &cancel,
     );
-    let program = CompactProviders::default()
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
         .into_engine()
         .link(stripped_product(draft, &cancel), &cancel)
         .unwrap();

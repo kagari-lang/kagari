@@ -726,7 +726,7 @@ fn retention_fixture(cancel: &CancellationToken) -> AuthoredHost {
             module.package().as_str() == "kagari-core"
                 && matches!(
                     module.segment(0),
-                    Some("future" | "cmp" | "option" | "default" | "ops")
+                    Some("future" | "cmp" | "option" | "default" | "ops" | "iter")
                 )
         }),
         cancel,

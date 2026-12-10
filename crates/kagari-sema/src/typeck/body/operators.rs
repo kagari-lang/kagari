@@ -209,11 +209,7 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
     ) -> Ty {
         let receiver_ty = self.infer_expr_type(*receiver, env);
-        let context = self
-            .trait_bounds_for(&receiver_ty, env)
-            .into_iter()
-            .find(|t| Protocol::from_definition(&t.declaration) == Some(Protocol::Index))
-            .and_then(|t| t.arguments.into_iter().next());
+        let context = self.index_key_context(&receiver_ty, env);
         let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
         let Ok(completes) = completion::expr_can_complete(
             &self.lowered.module,
@@ -238,6 +234,23 @@ impl BodyChecker<'_> {
         } else {
             Ty::unknown()
         }
+    }
+
+    pub(super) fn index_key_context(&self, receiver: &Ty, env: &BodyTypeEnv) -> Option<Ty> {
+        let context = self
+            .trait_bounds_for(receiver, env)
+            .into_iter()
+            .find(|bound| Protocol::from_definition(&bound.declaration) == Some(Protocol::Index))
+            .and_then(|bound| bound.arguments.into_iter().next());
+        if context.is_some() || !self.mode.is_solving() || !receiver.has_infer() {
+            return context;
+        }
+        self.aggregates.index_key_for_inference(
+            receiver,
+            &env.generic_bounds,
+            BODY_SEARCH_LIMITS,
+            self.cancel,
+        )
     }
 }
 

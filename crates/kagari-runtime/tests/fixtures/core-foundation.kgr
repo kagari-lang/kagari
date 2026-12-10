@@ -4,15 +4,17 @@ use core::array as _;
 
 use core::char::CharTryFromError;
 
-use core::cmp::Ordering::{Equal, Greater, Less};
+use core::cmp::{PartialEq, Ordering::{Equal, Greater, Less}};
 
 use core::convert::{From, TryFrom};
 
 use core::default::Default;
 
+use core::iter::{Iterable, Iterator};
+
 use core::num::TryFromIntError;
 
-use core::option::Option;
+use core::option::{Option, Some, None};
 
 use core::result::Result::{Err, Ok};
 
@@ -93,6 +95,70 @@ pub fn check_in_range_policies() -> bool {
 pub fn check_array(index: u64, expected_len: u64, expected_value: i32) -> bool {
     val (length, value) = array(index);
     length == expected_len && value == expected_value
+}
+
+struct ArrayItem {
+    var value: i32
+}
+
+pub fn check_array_iteration() -> bool {
+    val values = [ArrayItem { value: 1 }, ArrayItem { value: 2 }];
+    val cursor = values.iter();
+    val alias = cursor;
+    values[0] = ArrayItem { value: 3 };
+    if val Some(item) = alias.next() {
+        if item.value != 3 {
+            return false;
+        }
+        item.value = 4;
+    } else {
+        return false;
+    }
+    var rest = 0;
+    for item in cursor {
+        rest = rest * 10 + item.value;
+    }
+    if rest != 2 {
+        return false;
+    }
+    var from_start = 0;
+    for item in values {
+        from_start = from_start * 10 + item.value;
+    }
+    val empty: [ArrayItem] = [];
+    match (alias.next(), empty.iter().next()) {
+        (None, None) => from_start == 42,
+        _ => false,
+    }
+}
+
+fn matches_range<T: PartialEq, I: Iterable<Item = T>>(range: I, expected: [T]) -> bool {
+    var index = 0u64;
+    for item in range {
+        if index >= expected.len() || item != expected[index] {
+            return false;
+        }
+        index += 1u64;
+    }
+    index == expected.len()
+}
+
+pub fn check_range_iteration() -> bool {
+    val empty: [i8] = [];
+    if !matches_range(-1i8..2i8, [-1i8, 0i8, 1i8]) || !matches_range(1i8..1i8, empty) ||
+        !matches_range(1i8..0i8, empty) ||
+        !matches_range(1i8..=0i8, empty) {
+        return false;
+    }
+    val max = 18446744073709551615u64;
+    val range = (max - 1u64)..=max;
+    val cursor = range.iter();
+    match (cursor.next(), cursor.next(), cursor.next(), cursor.next()) {
+        (Some(first), Some(last), None, None) => first == max - 1u64 && last == max &&
+            matches_range(range, [max - 1u64, max]) &&
+            matches_range(max..=max, [max]),
+        _ => false,
+    }
 }
 
 pub fn default_text() -> String {

@@ -19,6 +19,8 @@ use crate::{
 
 use super::{EdgeVisitor, GcPtr, NativeObject, NativeVTable};
 
+mod structural;
+
 /// Physical lane descriptor. The caller checks the semantic type of a `Ref`
 /// and uses the layout tag and its own lane credentials to identify the lane.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,7 +111,7 @@ pub(crate) enum LaneError {
     #[error("native lane revision exhausted")]
     RevisionOverflow,
 
-    #[error("native lane resize cancelled")]
+    #[error("native lane operation cancelled")]
     Cancelled,
 }
 
@@ -516,7 +518,7 @@ enum LaneAccess<'a> {
 }
 
 /// A non-collecting lane loan. Reference outputs are handed off into reserved
-/// scoped entries before returning from the loan, including on `pop`.
+/// scoped entries before returning from the loan, including on removal.
 pub(crate) struct LaneViews<'a> {
     access: LaneAccess<'a>,
     scoped: &'a mut [GcSlot],

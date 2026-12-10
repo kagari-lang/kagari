@@ -115,6 +115,10 @@ name = "foundation_baseline"
 required-features = ["stdlib"]
 
 [[example]]
+name = "vec_microbenchmark"
+required-features = ["stdlib"]
+
+[[example]]
 name = "host_interfaces"
 required-features = ["stdlib"]
 

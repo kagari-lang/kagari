@@ -1,5 +1,5 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{BindError, DriveStatus, Engine, Limits, Program, Runtime};
+use kagari_runtime::compact::{BindError, CompactProviders, DriveStatus, Limits, Program, Runtime};
 use kagari_source::source::SourceFile;
 
 use crate::compact_fixture::{compile_fixture, stripped_product};
@@ -11,7 +11,7 @@ const SOURCE: &str = include_str!("../fixtures/compact-kernel-async-budget.kgr")
 fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     let cancel = CancellationToken::default();
     let draft = compile_fixture(SourceFile::new(URI, SOURCE), None, &[], &cancel);
-    let engine = Engine::default();
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let link = || -> Program {
         engine
             .link(stripped_product(draft.clone(), &cancel), &cancel)

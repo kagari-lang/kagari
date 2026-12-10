@@ -9,7 +9,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{
-    DriveStatus, Engine, FutureRoot, Limits, Program, StringCompletion, StringRoot,
+    CompactProviders, DriveStatus, FutureRoot, Limits, Program, StringCompletion, StringRoot,
 };
 use kagari_source::source::SourceFile;
 
@@ -20,7 +20,9 @@ const SOURCE: &str = include_str!("../fixtures/compact-facade-string-completion.
 
 fn program(cancel: &CancellationToken) -> Program {
     let draft = compile_fixture(SourceFile::new(URI, SOURCE), None, &[], cancel);
-    Engine::default()
+    CompactProviders::core(cancel)
+        .unwrap()
+        .into_engine()
         .link(stripped_product(draft, cancel), cancel)
         .unwrap()
 }

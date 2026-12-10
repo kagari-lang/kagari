@@ -97,6 +97,7 @@ fn install(
         Some(StandardImage {
             pair,
             adapters: adapters.collect(),
+            storage: source::storage(),
             omit_output,
         }),
         cancel,
@@ -140,6 +141,7 @@ mod tests {
         let standard = StandardImage {
             pair: (verified(&cancel).unwrap(), PAIR.1),
             adapters,
+            storage: source::storage(),
             omit_output: true,
         };
         let core = core_image::verified(&cancel).unwrap();

@@ -24,7 +24,7 @@ fn verified_product_runs_through_the_compact_facade() {
         &cancel,
     );
     let product = stripped_product(draft, &cancel);
-    let engine = CompactProviders::default().into_engine();
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(product, &cancel).unwrap();
     let mut runtime = program.runtime(Limits::default());
     let value = runtime.run_entry(&cancel).unwrap();

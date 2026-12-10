@@ -14,9 +14,9 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        Engine, GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam,
-        GenericResult, HostPackage, Limits, LinkError, ManagedType, NativeFault, NativeLinkFault,
-        NativeRoot, NativeTarget, Program, StringRoot,
+        CompactProviders, Engine, GenericCtx, GenericLane, GenericNativeFn, GenericOutput,
+        GenericParam, GenericResult, HostPackage, Limits, LinkError, ManagedType, NativeFault,
+        NativeLinkFault, NativeRoot, NativeTarget, Program, StringRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -235,15 +235,20 @@ fn assert_collecting_callback(program: &Program, cancel: &CancellationToken) {
 
 fn install<N: GenericNativeFn>(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
     let id = |name| binding_id(&provider.identity, name).unwrap();
-    HostPackage::install(slice::from_ref(provider), cancel, |package| {
-        package.bind_generic_storage::<Payload>(
-            &provider.native_storage[0].declaration,
-            &[GenericLane::TypeParam(0), GenericLane::TypeParam(0)],
-        )?;
-        package.bind_generic_native::<Make>(&id("make"))?;
-        package.bind_generic_native::<N>(&id("transfer"))?;
-        package.bind_generic_native::<Refresh>(&id("refresh"))
-    })
+    HostPackage::install_with_providers(
+        CompactProviders::core(cancel).unwrap(),
+        slice::from_ref(provider),
+        cancel,
+        |package| {
+            package.bind_generic_storage::<Payload>(
+                &provider.native_storage[0].declaration,
+                &[GenericLane::TypeParam(0), GenericLane::TypeParam(0)],
+            )?;
+            package.bind_generic_native::<Make>(&id("make"))?;
+            package.bind_generic_native::<N>(&id("transfer"))?;
+            package.bind_generic_native::<Refresh>(&id("refresh"))
+        },
+    )
     .unwrap()
     .0
 }

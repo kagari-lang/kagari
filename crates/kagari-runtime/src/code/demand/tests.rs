@@ -155,7 +155,10 @@ fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
             |file| {
                 let module = file.module_identity();
                 (module.package().as_str() == "kagari-core"
-                    && matches!(module.segment(0), Some("ops" | "convert")))
+                    && matches!(
+                        module.segment(0),
+                        Some("convert" | "ops" | "iter" | "cmp" | "option" | "default")
+                    ))
                 .then(|| module.clone())
             },
             sources.packages().clone(),

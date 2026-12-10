@@ -34,7 +34,11 @@ pub(super) fn check_evidence(
                     .native_declarations
                     .iter()
                     .all(|record| read.native_declarations.contains(record))
-                && read.native_storage == sealed.native_storage
+                && read.native_storage.len() == sealed.native_storage.len()
+                && sealed
+                    .native_storage
+                    .iter()
+                    .all(|record| read.native_storage.contains(record))
                 && read.host_schemas == sealed.host_schemas
                 && read.host_fields == sealed.host_fields
         });

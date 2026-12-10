@@ -1,18 +1,17 @@
 # Collection Interfaces and Storage
 
-Implementation status after Runtime detachment: concrete Vec/HashMap/HashSet and
-universal cursor providers are withdrawn. This document retains their library
-semantic contract for [NC reconstruction](../native-collections-plan.md), not a
-claim of current callable coverage. Runtime has no privileged storage/layout/type
-family or collection adapter. A Script collection can implement the authored
-`Iterable`, `Iterator` and `FromIterator` traits without stdlib.
+The optional standard library provides `Vec<T>` and `VecIter<T>` over the
+Runtime's public open-generic Native storage API. `HashMap` and `HashSet` remain
+restoration targets in the [NC plan](../native-collections-plan.md). A Script
+collection can implement the authored `Iterable`, `Iterator` and `FromIterator`
+traits without Std.
 
 This defines the collection access and construction contract. Value, identity
 and failure rules are defined in [value semantics](value-semantics.md).
 The optional standard library declares the six collection interfaces through
-[ordinary native registration](standard-declarations.md). The default storage
-classes below are restoration targets, not part of the current installation.
-Generated .kgr files are tooling views, not the source of these declarations.
+[ordinary native registration](standard-declarations.md). An interface does not
+select a default storage class at runtime. Generated .kgr files are tooling
+views, not the source of these declarations.
 
 ## Types
 
@@ -33,9 +32,8 @@ arrays; their length is established at construction and is absent from the type.
 Arrays permit bounded element replacement and share identity through assignment,
 arguments and returns. They do not implement List/MutableList or expose growth,
 removal, capacity or detached sequence edits. Their core registrations supply
-len/is_empty and Index independently of Vec's declarations. Builtin arrays do
-not currently implement `Iterable`; custom `Iterable` implementations remain
-supported.
+`len`, `is_empty`, `Index`, and `Iterable` independently of Vec's declarations.
+A fresh array cursor reads the array's current elements without copying it.
 
 `Vec<T>` is distinct nominal native sequence storage. It implements List and
 MutableList through ordinary checked registrations. Use `Vec::from(array)` or
@@ -44,9 +42,10 @@ between Array and either Vec or List. A new collection has independent storage
 and shares referenced element objects. Vec preserves order and duplicates; HashSet applies
 its checked Eq/Hash implementations and has unspecified traversal order.
 
-Neither core nor the current stdlib provides these three concrete classes. Interfaces do
-not select storage or provide implicit constructors. There is no map/set literal
-syntax. Vec::from_fn and callback conveniences remain library algorithms.
+Core does not install these classes. Std currently installs `Vec<T>`, not
+`HashMap` or `HashSet`. Interfaces provide no implicit constructors, and there
+is no map/set literal syntax. `Vec::from_fn` and further callback conveniences
+remain library work.
 
 Concrete additional classes register native storage independently of their trait
 impls. An interface does not select an allocator or implementation. Additional
@@ -61,10 +60,9 @@ must remain stable, including changes through aliases. Optional LinkedHashMap/
 LinkedHashSet provide insertion order; TreeMap/TreeSet may require Ord. Their
 implementations and extension algorithms belong to library modules.
 
-Default HashMap uses Rust `std::collections::HashMap`; HashSet uses
-`std::collections::HashSet`. `indexmap` is reserved for optional standard-library
-LinkedHashMap/LinkedHashSet. Storage bindings preserve checked Kagari Eq/Hash key
-semantics rather than infer them from Rust types.
+The planned hash providers own their algorithms over Runtime-accounted lanes;
+they preserve checked Kagari Eq/Hash semantics rather than infer key behavior
+from Rust types.
 
 ## Stored key protocols across reload
 
@@ -177,8 +175,9 @@ methods continue returning their concrete receiver.
 
 ## Content protocols and helpers
 
-Stdlib declares these concrete conditional implementations through the same
-checked protocol and native-call contracts used by other libraries:
+These are the collection content contracts. The currently installed operations
+are array `PartialEq` and `Vec<T>: PartialEq` when its elements implement it.
+The table also records the deferred `Vec` Eq/Hash and concrete map/set contracts.
 
 | Concrete type | PartialEq | Eq | Hash |
 | --- | --- | --- | --- |
@@ -218,20 +217,22 @@ from identity operators and internal hash-table storage.
 
 ## Foundation algorithms
 
-The following algorithms are deferred, not current interface methods. The design
-places sorted, sorted_by, sorted_by_key, reversed and distinct on List; sort, sort_by,
-sort_by_key, reverse, retain and dedup belong to MutableList. Method-specific Ord
-and Eq bounds do not restrict construction of the interface itself. Key methods
-accept a method-local K: Ord and are callable through interfaces. The methods
-provide native defaults which custom implementations may reuse or override.
+Concrete `Vec<T>` provides `sort`, `sort_by`, `sort_by_key`, `retain`, and
+`dedup`. `sort` needs `T: Ord`, `sort_by` takes a comparator returning
+`Ordering`, `sort_by_key` takes a key selector with `K: Ord`, and `dedup` keeps
+the first element of each adjacent run under `T: Eq`. These are not dynamic
+`List` / `MutableList` methods. Generic interface algorithms are deferred to
+static extensions; they do not add method-local generics to dynamic interfaces.
 
 Sorting is stable. Key selectors run during comparisons without an implicit
 cached-key prepass. In-place algorithms preserve container identity and do not
 promise rollback on callback failure, receiver failure or cancellation. Built-in
 Vec sorting preserves the original element multiset; its order may change
-on failure. Length-changing operations and writes through custom containers may
-leave partial progress. Completed callback effects remain visible. New-result
-methods copy the collection structure without cloning referenced elements.
+on failure. `retain` and `dedup` process elements in encounter order and keep
+survivors in order on success. On failure, completed removals stay committed;
+the accepted prefix retains its order and the unvisited suffix retains its
+values but is not guaranteed to retain its order. Completed callback effects
+remain visible.
 Comparator consistency is the caller's obligation; comparison counts are unspecified.
 
 Native direct sequence edits hold an exclusive lease on receiver slots. Callback
@@ -239,11 +240,10 @@ access to those slots is rejected until the lease ends; unrelated values and
 referenced element objects remain usable. Storage is restored on every exit path,
 including errors and unwinds, with completed edits preserved.
 
-The former sort/sort_by free functions are replaced by these trait methods.
-Vec operates on its actual compact buffer. Custom defaults traverse the
-selected iterator into typed working storage; sorting and reversal write through
-set, while retain and dedup remove rejected elements as they proceed. No atomic
-bulk commit or rollback-only storage buffer is required.
+Vec operates on its actual compact storage. Work that does not change length
+or order, such as `set` or capacity-only `reserve`, leaves existing cursors
+valid. The first completed removal or reorder invalidates them, including when
+a subsequent callback fails.
 
 Call `iter()` on a collection to use the `Iterator` transformation and terminal API described in
 [builtins](builtins.md#iteration-protocols). `MapIterator<T, U>` retains the source

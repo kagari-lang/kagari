@@ -1,7 +1,8 @@
 # Library-Owned Native Collections & Stdlib Restoration Plan (`NC01`–`NC06`)
 
-**Status:** `NC01` is implemented and locally verified. `NC02` is next and
-unstarted. The [roadmap](implementation-roadmap.md) owns queue placement. After `NC06`,
+**Status:** `NC01` and `NC02` are implemented and locally verified. `NC03` is
+next and unstarted. The [roadmap](implementation-roadmap.md) owns queue placement.
+After `NC06`,
 Core `String` expansion, `VecDeque`, math/random, JSON, and IO/FS continue in
 [stdlib-expansion-plan.md](stdlib-expansion-plan.md) (`SL01`–`SL04`).
 
@@ -382,16 +383,17 @@ Preserve [collection-access.md](spec/collection-access.md):
 1. **`Vec::sort` / `sort_by` / `sort_by_key`:** Stable worst-case `O(n log n)`
    comparisons/moves (equal-key elements preserve original relative order);
    key selectors run during comparisons without a cached-key prepass;
-   reference-bearing merge scratch lives in a GC-visible Runtime `EdgeBuffer`
-   owner (accounted against peak limits alongside the receiver); end payload
-   borrows before callbacks while holding the exclusive sort guard; if a
-   comparator traps or is cancelled after elements have already moved, stop
-   further callbacks and preserve the original element multiset with zero
-   fallible cleanup allocation (neither restoring original order nor undoing
-   already-completed callback side effects).
+   merges stage only a permutation in Runtime-accounted scalar index scratch.
+   Every element stays in the receiver's traced lane, so no detached reference
+   scratch or fallible cleanup is needed. End payload borrows before callbacks
+   while holding the exclusive guard. Only swap after planning each merge;
+   a later trap or cancellation preserves the original element multiset and
+   already-completed callback effects, not necessarily the original order.
 2. **`retain` / `dedup`:** Linear single-pass compaction under the exclusive
-   compaction guard; holes stay null/unobserved across callbacks; preserve
-   completed removals on error.
+   guard. Scratch tracks original encounter positions while each completed
+   removal commits before the next callback. No holes are visible to GC or
+   aliases. On failure, the accepted prefix stays ordered and every unvisited
+   value survives, but that suffix may have been permuted.
 3. **`HashMap` / `HashSet` storage (consistent with `NC01` accounting):**
    Do **not** embed an ordinary Rust `std::collections::HashMap`/`HashSet`
    inside `T`, because its private heap buckets would bypass `NC01`'s
@@ -508,6 +510,67 @@ natively; Windows Miri isolation rejects their source database's current-directo
 lookup. All four local quality gates and `kg fmt --check` on the added fixtures
 passed. No timing claim is made before real `Vec` / `HashMap` call sites. Full
 workspace tests and exhaustive platform/backend coverage remain CI-only.
+
+## NC02 checkpoint and handoff
+
+Core arrays and bounded fixed-width integer ranges use the existing `Iterable`
+contract and authored script cursors. Std's `Vec<T>` is a public, lane-backed
+Native provider; `VecIter<T>` retains the source and its logical revision, not
+an address into the backing allocation. The image generator and cold installer
+both authorize the registered storage against the checked provider cohort.
+The Core and Std image/map pairs changed; the wire and runtime ABI identifiers
+and the inherited Native declaration checks did not.
+
+The [Vec algorithms](../crates/kagari-stdlib/src/collections/vec/sort.rs) use
+exact-signature callbacks and per-iteration temporary roots. Index scratch is
+charged for its entire scope across collecting callbacks, without adding GC
+edges. Insertion and removal validate and reserve before shifting one lane;
+interrupted chunked shifts restore the original lane. Repeated sort at an 8 KiB
+limit exposed a separate closure-allocation defect: the old zero-byte poll
+missed reclaimable pressure. The closure allocator now polls with the upcoming
+allocation, not a relaxed limit. Inferred bracket keys also receive the unique
+checked `Index` implementation's key context before numeric defaulting. Exact
+Core Native `String` comparisons permit sorting while unused comparisons do
+not impose adapter imports on other products.
+
+Local evidence: 20 Std collection/portable tests, 77 Native-filtered Runtime
+unit tests with additional focused closure/scratch regressions, 16 Core/facade
+tests, 10 Sema tests, and four bundled image tests passed. `check_features.py`
+`--core-only` and `--standard-only` passed in standalone frontend-free
+consumers; the Std fixture exercises Vec, its live interface view and cursor,
+and key sorting in stripped `.kbc`. Both image pairs match the generator's
+`--check`. Ten focused strict-provenance Miri tests passed on Windows (filters
+`heap::index_scratch`, `structural_edits`, `vm::native::generic::tests`, and
+`make_closure_collects`). All four local quality gates passed. Full-workspace
+and exhaustive feature/backend/platform tests remain CI scope.
+
+The [Vec microbenchmark](../crates/kagari/examples/vec_microbenchmark/main.rs)
+is a current-only Compact baseline, not a Lua comparison. Windows x64,
+i9-12900K (16 cores / 24 threads), 64 GiB, Rust 1.100.0 MSVC, workspace Release
+with `stdlib` and no default features; warm executable, sequential runs, warm
+Cargo cache, default build parallelism. Each of two process runs uses 1,024
+items, three warmup calls and 21 timed calls per case. Timings include growth,
+traversal, execution GC and reference object creation where applicable; they
+exclude compilation, linking and runtime creation. The element lane uses 8 B
+for `u64` or one reference slot on this target, excluding capacity slack,
+headers and referenced objects.
+
+| Operation | Median, run 1 / run 2 | Checksum |
+| --- | ---: | ---: |
+| Scalar push + traverse | 0.543 / 0.554 ms | 206080599 |
+| Scalar push + key sort + traverse | 5.075 / 5.149 ms | 272526578 |
+| Reference push + traverse | 0.606 / 0.628 ms | 206080599 |
+| Reference push + key sort + traverse | 5.871 / 5.859 ms | 272526578 |
+
+Reproduce with `cargo run --locked --release -p kagari --no-default-features
+--features stdlib --example vec_microbenchmark -- 1024 21`. The no-sort rows
+are workload controls, not measurements of sort alone. No change to the
+historical Lua comparison workloads or results is part of `NC02`.
+
+`NC03` owns hash-table storage, probe callbacks and rehash staging. `NC04` owns
+interface extension algorithms and retirement of legacy comparison/Debug
+adapters; `NC05` owns the remaining consumer restoration and historical
+collection benchmarks.
 
 ## Local Verification Gate (Per Phase)
 

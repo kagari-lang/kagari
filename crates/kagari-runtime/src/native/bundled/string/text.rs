@@ -1,6 +1,7 @@
 //! Cooperative UTF-8 operations over immutable, non-escaping argument loans.
 
 use crate::{heap::GcError, vm::Fault};
+use std::cmp::Ordering;
 
 const WORK_BYTES: usize = 4096;
 
@@ -18,6 +19,21 @@ pub(super) fn copy(source: &str, poll: Poll<'_>) -> Result<String, Fault> {
     let mut output = String::new();
     append(&mut output, source, poll)?;
     Ok(output)
+}
+
+pub(super) fn compare(left: &str, right: &str, poll: Poll<'_>) -> Result<Ordering, Fault> {
+    for (prefix, other) in left
+        .as_bytes()
+        .chunks(WORK_BYTES)
+        .zip(right.as_bytes().chunks(WORK_BYTES))
+    {
+        poll()?;
+        let order = prefix.cmp(other);
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(left.len().cmp(&right.len()))
 }
 
 pub(super) fn affix(
@@ -251,7 +267,28 @@ impl<'a> WorkBudget<'a> {
 mod tests {
     use kagari_base::cancellation::CancellationToken;
 
-    use super::{Fault, Poll, WORK_BYTES, affix, copy, find, replace, slice, trim};
+    use super::{Fault, Poll, WORK_BYTES, affix, compare, copy, find, replace, slice, trim};
+    use std::cmp::Ordering;
+
+    #[test]
+    fn comparison_keeps_byte_order_across_chunk_boundaries() {
+        let prefix = "x".repeat(WORK_BYTES - 1) + "\0";
+        let shorter_scalar = prefix.clone() + "é";
+        let longer_scalar = prefix.clone() + "🙂";
+        let mut poll = || Ok(());
+        assert_eq!(
+            compare(&prefix, &shorter_scalar, &mut poll).unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare(&shorter_scalar, &shorter_scalar, &mut poll).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare(&longer_scalar, &shorter_scalar, &mut poll).unwrap(),
+            Ordering::Greater
+        );
+    }
 
     #[test]
     fn short_pattern_can_span_a_utf8_window_edge() {
@@ -295,6 +332,7 @@ mod tests {
         assert_interrupted(2, |poll| affix(&long, &long, true, poll));
         assert_interrupted(2, |poll| trim(&padded, true, false, poll));
         assert_interrupted(2, |poll| copy(&long, poll));
+        assert_interrupted(2, |poll| compare(&long, &long, poll));
         // Deletion may scan many matches without ever appending any output.
         assert_interrupted(2, |poll| replace(&long, "é", "", poll));
     }

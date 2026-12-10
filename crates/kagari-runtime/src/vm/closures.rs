@@ -1,7 +1,7 @@
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
-use kagari_types::ty::TyKind;
+use kagari_types::{callable::Signature, ty::TyKind};
 
 use crate::{
     code::{BodyIndex, ClosureTarget, CodeLease, PreparedFunc, ProgramImage},
@@ -21,8 +21,6 @@ impl Execution<'_> {
         bases: [u32; 2],
         target: ClosureTarget,
     ) -> Result<(), Fault> {
-        // Both outgoing banks still protect all staged captures at this poll.
-        self.poll()?;
         let (target, [refs, scalars]) = match target {
             ClosureTarget::Named(slot) => (Callable::Named(slot), [0, 0]),
             ClosureTarget::Exact(index) => {
@@ -40,6 +38,13 @@ impl Execution<'_> {
                 )
             }
         };
+        // Named callables store the function index instead of capture tails.
+        let stored_scalars = if matches!(target, Callable::Named(_)) {
+            1
+        } else {
+            scalars
+        };
+        self.poll_tail([refs, stored_scalars])?;
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
         self.check_parkable(&self.scratch.refs[ref_start..ref_start + refs], false)?;
@@ -210,25 +215,16 @@ fn closure_plan<'a>(
     let TyKind::Function { params, result } = caller_body.closure_type(source).kind() else {
         unreachable!("verified closure receiver type");
     };
-    // SAFETY: the caller keeps the receiver in a live local until admission
-    // finishes. No collecting or reentrant work occurs in either route.
-    let target = unsafe { heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
-    let (owner, index, generated) = match target {
-        Callable::Named(slot) => (
-            &image.code,
-            image.body_index(slot).ok_or(Fault::InvalidCallable)?,
-            false,
-        ),
-        Callable::Generated { lease, body } => (lease, body, true),
-    };
-    let body = owner.body(index).ok_or(Fault::InvalidCallable)?;
-    if owner.lineage_id() != image.code.lineage_id()
-        || body.signature.params != *params
-        || body.signature.result != **result
-        || generated != body.closure_captures.is_some()
-    {
-        return Err(Fault::InvalidCallable);
-    }
+    // SAFETY: the caller keeps the receiver live through admission and handoff.
+    let ResolvedClosure {
+        index,
+        body,
+        retained,
+    } = unsafe {
+        resolve_closure(image, heap, receiver, |signature| {
+            signature.params == *params && signature.result == **result
+        })
+    }?;
     let prefix = if let Some(counts) = body.closure_captures {
         // SAFETY: the same immutable tails remain rooted by the receiver.
         let captures = unsafe {
@@ -247,7 +243,117 @@ fn closure_plan<'a>(
     Ok(ClosurePlan {
         index,
         body,
-        retained: (owner.image_id() != image.image_id()).then_some(owner),
+        retained,
         prefix,
     })
+}
+
+pub(super) struct ResolvedClosure<'a> {
+    pub(super) index: BodyIndex,
+    pub(super) body: &'a PreparedFunc,
+    pub(super) retained: Option<&'a Arc<CodeLease>>,
+}
+
+/// # Safety
+/// The receiver must be a live slot from this heap.
+pub(super) unsafe fn resolve_closure<'a>(
+    image: &'a ProgramImage,
+    heap: &'a GcHeap,
+    receiver: GcSlot,
+    matches_signature: impl FnOnce(&Signature) -> bool,
+) -> Result<ResolvedClosure<'a>, Fault> {
+    // SAFETY: the receiver is live and this lookup cannot collect.
+    let target = unsafe { heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
+    let (owner, index, generated) = match target {
+        Callable::Named(slot) => (
+            &image.code,
+            image.body_index(slot).ok_or(Fault::InvalidCallable)?,
+            false,
+        ),
+        Callable::Generated { lease, body } => (lease, body, true),
+    };
+    let body = owner.body(index).ok_or(Fault::InvalidCallable)?;
+    if owner.lineage_id() != image.code.lineage_id()
+        || !matches_signature(&body.signature)
+        || generated != body.closure_captures.is_some()
+    {
+        return Err(Fault::InvalidCallable);
+    }
+    Ok(ResolvedClosure {
+        index,
+        body,
+        retained: (owner.image_id() != image.image_id()).then_some(owner),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_bytecode::{program::SlotType, word::Operands};
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+    use crate::{
+        code::{
+            StagedProgram,
+            tests::{add_body, emit, empty_product, verify},
+        },
+        vm::{Limits, Vm},
+    };
+
+    use super::*;
+
+    #[test]
+    fn make_closure_collects_under_quota_only_reclaimable_pressure() {
+        let cancel = CancellationToken::default();
+        let mut draft = empty_product("closure-quota");
+        let unit = Ty::builtin(BuiltinType::Unit);
+        let target = add_body(&mut draft, "target", unit.clone());
+        let body = &mut draft.functions[target];
+        body.refs.push(SlotType::Value(Ty::new(TyKind::Function {
+            params: vec![],
+            result: Box::new(unit),
+        })));
+        emit(body, Opcode::ReturnUnit, Operands::None);
+        let identity = body.identity.clone();
+        let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
+        let target = staged.function_ref(&identity).unwrap();
+        let make = |vm: &mut Vm| {
+            vm.with_execution([1, 0], &cancel, |execution| {
+                execution.enter(target, &[])?;
+                let frame = *execution.scratch.frames.last().unwrap();
+                execution.make_closure(frame, 0, [0, 0], ClosureTarget::Named(target))?;
+                let slot = execution.scratch.refs[0];
+                // SAFETY: this is the callable just published to the live frame.
+                assert!(matches!(unsafe { execution.heap.callable(slot) }, Some(Callable::Named(actual)) if actual == target));
+                Ok::<_, Fault>(())
+            })
+        };
+
+        // Calibrate the budget from a single leaf with one scalar. The exact
+        // named closure must fit once that equally sized leaf is reclaimed.
+        let max_heap_bytes = {
+            let mut heap = GcHeap::new();
+            heap.alloc_leaf(0, &[17]).unwrap();
+            heap.live_bytes()
+        };
+        let mut vm = Vm::dedicated(
+            staged.image,
+            Limits {
+                max_heap_bytes,
+                ..Limits::default()
+            },
+        );
+        let ballast = vm.heap.alloc_leaf(0, &[17]).unwrap();
+        // SAFETY: ballast was just allocated and no collection has intervened.
+        let root = unsafe { vm.heap.root(ballast) }.unwrap();
+        assert!(matches!(
+            make(&mut vm),
+            Err(Fault::Heap(GcError::LimitExceeded))
+        ));
+        assert_eq!(vm.heap.live_bytes(), max_heap_bytes);
+
+        drop(root);
+        make(&mut vm).unwrap();
+        assert_eq!(vm.heap.live_bytes(), max_heap_bytes);
+    }
 }

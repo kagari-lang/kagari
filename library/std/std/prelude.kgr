@@ -46,4 +46,6 @@ pub use core::result::Result::{Err, Ok};
 
 pub use core::task::{SpawnError, Task, TaskScope};
 
+pub use crate::collections::Vec;
+
 pub use crate::math::FloatMath;

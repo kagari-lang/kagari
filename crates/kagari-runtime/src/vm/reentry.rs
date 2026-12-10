@@ -6,6 +6,7 @@ use std::sync::Arc;
 use stacker::remaining_stack;
 
 use kagari_exec::ids::FunctionRef;
+use kagari_types::callable::Signature;
 
 use crate::{
     code::{BodyIndex, ClosureTarget, CodeLease, NamedEntry},
@@ -16,6 +17,7 @@ use crate::{
 use super::{
     Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Returned, RunOutcome,
     Value,
+    closures::resolve_closure,
     statics::{abandoned_initializer, initializer_failure},
 };
 
@@ -108,26 +110,57 @@ impl Execution<'_> {
         arguments: EntryArguments<'_>,
         result_slot: usize,
     ) -> Result<ScopedReturn, ExecutionError> {
-        assert!(
-            result_slot < self.heap.scoped_base(),
-            "reserved callback result slot"
-        );
         self.reenter_selected(target, arguments, |execution, floor, origin| {
-            match execution.drive_until_boundary(floor, origin, &mut None, None)? {
-                RunOutcome::Complete(Returned::Ref(slot)) => {
-                    if slot.is_null() {
-                        return Err(GcError::InvalidSlot.into());
-                    }
-                    // SAFETY: the return bank is live, the active lineage leases
-                    // any literal, and nested scopes preserve the caller's prefix.
-                    unsafe { execution.heap.scoped_set(result_slot, slot) };
-                    Ok(ScopedReturn::Ref)
-                }
-                RunOutcome::Complete(Returned::Scalar(bits)) => Ok(ScopedReturn::Scalar(bits)),
-                RunOutcome::Complete(Returned::Unit) => Ok(ScopedReturn::Unit),
-                RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
-            }
+            execution.drive_scoped(floor, origin, Some(result_slot))
         })
+    }
+
+    /// # Safety
+    /// `receiver` is rooted in this heap below the nested frame. `arguments`
+    /// must be validated against the exact signature used for admission.
+    pub(super) unsafe fn reenter_scoped_closure(
+        &mut self,
+        receiver: GcSlot,
+        arguments: EntryArguments<'_>,
+        matches_signature: impl FnOnce(&Signature) -> bool,
+        result_slot: Option<usize>,
+    ) -> Result<ScopedReturn, ExecutionError> {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        // SAFETY: the receiver stays in its caller's live root scope.
+        let resolved =
+            unsafe { resolve_closure(self.image, self.heap, receiver, matches_signature) }?;
+        let captures = resolved.body.closure_captures.is_some().then_some(receiver);
+        self.reenter_admitted(
+            resolved.index,
+            resolved.retained.cloned(),
+            captures,
+            arguments,
+            |execution, floor, origin| execution.drive_scoped(floor, origin, result_slot),
+        )
+    }
+
+    fn drive_scoped(
+        &mut self,
+        floor: usize,
+        origin: &mut FaultOrigin,
+        result_slot: Option<usize>,
+    ) -> Result<ScopedReturn, Fault> {
+        debug_assert!(result_slot.is_none_or(|dst| dst < self.heap.scoped_base()));
+        match self.drive_until_boundary(floor, origin, &mut None, None)? {
+            RunOutcome::Complete(Returned::Ref(slot)) => {
+                let dst = result_slot.ok_or(Fault::InvalidCallable)?;
+                if slot.is_null() {
+                    return Err(GcError::InvalidSlot.into());
+                }
+                // SAFETY: the return bank is live, the active lineage leases
+                // any literal, and nested scopes preserve the caller's prefix.
+                unsafe { self.heap.scoped_set(dst, slot) };
+                Ok(ScopedReturn::Ref)
+            }
+            RunOutcome::Complete(Returned::Scalar(bits)) => Ok(ScopedReturn::Scalar(bits)),
+            RunOutcome::Complete(Returned::Unit) => Ok(ScopedReturn::Unit),
+            RunOutcome::Waiting(_) | RunOutcome::Yielded => Err(Fault::SuspensionUnavailable),
+        }
     }
 
     /// Restore the temporary-root stack on normal return, failure, or unwind.
@@ -174,26 +207,40 @@ impl Execution<'_> {
         arguments: EntryArguments<'_>,
         run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
     ) -> Result<R, ExecutionError> {
+        let (index, retained, receiver) = match target {
+            Callable::Named(slot) => (
+                self.image.body_index(slot).ok_or(Fault::InvalidCallable)?,
+                None,
+                None,
+            ),
+            Callable::Generated { lease, body } => {
+                if lease.lineage_id() != self.image.code.lineage_id() {
+                    return Err(Fault::InvalidCallable.into());
+                }
+                (
+                    body,
+                    (lease.image_id() != self.image.image_id()).then_some(lease),
+                    receiver,
+                )
+            }
+        };
+        self.reenter_admitted(index, retained, receiver, arguments, run)
+    }
+
+    fn reenter_admitted<R>(
+        &mut self,
+        index: BodyIndex,
+        retained: Option<Arc<CodeLease>>,
+        receiver: Option<GcSlot>,
+        arguments: EntryArguments<'_>,
+        run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
+    ) -> Result<R, ExecutionError> {
         let mut suffix = Reentry::new(self)?;
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
-        let result = match target {
-            Callable::Named(slot) => {
-                let index = execution
-                    .image
-                    .body_index(slot)
-                    .ok_or(Fault::InvalidCallable)?;
-                execution.enter_body(index, None, None, arguments)
-            }
-            Callable::Generated { lease, body } => {
-                if lease.lineage_id() != execution.image.code.lineage_id() {
-                    return Err(Fault::InvalidCallable.into());
-                }
-                let retained = (lease.image_id() != execution.image.image_id()).then_some(lease);
-                execution.enter_body(body, retained, receiver, arguments)
-            }
-        }
-        .and_then(|()| run(execution, suffix.frames, &mut origin));
+        let result = execution
+            .enter_body(index, retained, receiver, arguments)
+            .and_then(|()| run(execution, suffix.frames, &mut origin));
         result.map_err(|fault| {
             let location = (execution.scratch.frames.len() > suffix.frames)
                 .then(|| execution.location(origin))

@@ -1097,7 +1097,10 @@ optimization remain separate scopes. Git history owns the completed OM ledger.
 
 [`NC01`](native-collections-plan.md#nc01-checkpoint-and-handoff) implemented the
 public open-generic Native storage and checked invocation boundary on Compact.
-`NC02`–`NC06` remain unstarted. The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
+[`NC02`](native-collections-plan.md#nc02-checkpoint-and-handoff) restored Core
+iteration for arrays and bounded integer ranges, plus Std `Vec<T>`, `VecIter<T>`,
+sorting and compaction through that public boundary. `NC03`–`NC06` remain
+unstarted. The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
 owns restoration of withdrawn providers and their original source, artifact,
 and performance consumers. Do not replay collector integration, privileged
 storage or the removed extraction API. The lasting boundary belongs to the
@@ -1105,9 +1108,10 @@ storage or the removed extraction API. The lasting boundary belongs to the
 
 Libraries own concrete storage and algorithms. Runtime supplies checked lane
 access, accounting, tracing, scoped operation protection, revisions, and
-current/retained call selection. Vec/HashMap/HashSet, base cursors, Rust/Serde
-adapters, source-free consumers, and the full external `BTreeMap<i32, T>` fixture
-remain NC work. Builtin Array stays separate. Restore original inherited GC
+current/retained call selection. HashMap/HashSet and their cursors, interface
+extensions, Rust/Serde adapters, remaining source-free consumers, and the full
+external `BTreeMap<i32, T>` fixture remain NC work. Builtin Array stays separate.
+Restore original inherited GC
 workloads/gates after provider admission works; passing standalone/call controls
 are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr)
 now uses a Script `Iterable` with a generation check; it does not cover a concrete

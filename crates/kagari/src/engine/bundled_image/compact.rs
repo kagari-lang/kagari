@@ -91,6 +91,7 @@ fn build_core(
         sources,
         core_owners(),
         core_bindings().collect(),
+        &[],
         cancel,
     )?;
     let source = with_root(sources.clone(), &root)
@@ -100,7 +101,7 @@ fn build_core(
     encode("core", &core, None, core_owners(), core_owners(), cancel)
 }
 
-fn image_root<'a>(
+pub(super) fn image_root<'a>(
     stem: &str,
     owners: impl IntoIterator<Item = &'a ModuleIdentity>,
 ) -> CompileResult<Arc<SourceFile>> {
@@ -141,7 +142,6 @@ fn prepare_standard(
     core: &SourceSnapshot,
     root: Arc<SourceFile>,
     output: io::OutputBindings,
-
     cancel: &CancellationToken,
 ) -> CompileResult<PreparedImage> {
     let source = standard_sources(core, cancel)?;
@@ -150,16 +150,27 @@ fn prepare_standard(
         .into_iter()
         .chain([source::output(output)])
         .map(|module| (module.identity, module.bindings));
-    // The current sealer needs the complete catalog for Core storage and callable
+    let std_owners = standard_owners().collect::<BTreeSet<_>>();
+    let storage = source::storage();
+    for binding in &storage {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let id = binding.declaration();
+        if !std_owners.contains(id.module()) {
+            return Err(source_error(format_args!(
+                "unselected Std Native storage owner for {id:?}"
+            )));
+        }
+    }
+    // The sealer needs the complete catalog for Core storage and callable
     // requirements. Its Core evidence is not an input to Std executable admission.
     let mut sealed = seal_image_providers(
         &mut analysis,
         &source,
         core_owners().chain(standard_owners()),
         core_bindings().chain(adapters).collect(),
+        &storage,
         cancel,
     )?;
-    let std_owners = standard_owners().collect::<BTreeSet<_>>();
     sealed.evidence = sealed
         .evidence
         .iter()

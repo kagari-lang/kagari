@@ -3,7 +3,7 @@
 use crate::io::OutputBindings;
 use crate::{collections, math, namespaces};
 use kagari_base::identity::ModuleIdentity;
-use kagari_runtime::native::bundled::Binding;
+use kagari_runtime::native::bundled::{Binding, StorageBinding};
 
 #[cfg(any(feature = "authored-source", test))]
 use kagari_std_source::{LIBRARY, OUTPUT};
@@ -26,6 +26,11 @@ pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)>
     [("collections", collections), ("math", math)]
         .into_iter()
         .map(|(path, bindings)| (namespaces::module("std", path).unwrap(), bindings))
+}
+
+/// Open-generic storage inventory shared by offline generation and source-free installation.
+pub fn storage() -> Vec<StorageBinding> {
+    vec![collections::storage()]
 }
 
 /// Attach Rust adapters to the canonical authored inventory.

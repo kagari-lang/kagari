@@ -15,8 +15,8 @@ use kagari_exec::declarations::{
     },
 };
 use kagari_runtime::compact::{
-    Host, HostCtx, HostDeclaration, HostFault, HostFn, HostOutput, HostPackage, HostRoot,
-    InstallError, Limits, NativeFault, NativeRef, StringRoot,
+    CompactProviders, Host, HostCtx, HostDeclaration, HostFault, HostFn, HostOutput, HostPackage,
+    HostRoot, InstallError, Limits, NativeFault, NativeRef, StringRoot,
 };
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_source::source::SourceFile;
@@ -73,11 +73,16 @@ fn derived_host_fields_execute_through_the_compact_package() {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(DERIVED_URI, DERIVED_SOURCE);
     let (provider, hp, _) = derived_provider(file.module_identity());
-    let (engine, schema) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
-        let schema = package.bind_derived::<RustPlayer>(hp.owner())?;
-        package.bind_host_native::<Forward>(&provider.native_declarations[0].declaration)?;
-        Ok(schema)
-    })
+    let (engine, schema) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| {
+            let schema = package.bind_derived::<RustPlayer>(hp.owner())?;
+            package.bind_host_native::<Forward>(&provider.native_declarations[0].declaration)?;
+            Ok(schema)
+        },
+    )
     .unwrap();
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let program = engine

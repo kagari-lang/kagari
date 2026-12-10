@@ -1,8 +1,12 @@
-//! Bind the authored collection comparison and Debug contracts.
+//! Bind the authored collection storage, comparison, and Debug contracts.
+
+mod vec;
 
 use kagari_runtime::{
     error::RuntimeError,
-    native::bundled::{Binding, CompactBinding, collections::Shape, partial_eq_requirements},
+    native::bundled::{
+        Binding, CompactBinding, StorageBinding, collections::Shape, partial_eq_requirements,
+    },
 };
 
 const COMPARISONS: [(&str, Shape, usize); 3] = [
@@ -11,7 +15,12 @@ const COMPARISONS: [(&str, Shape, usize); 3] = [
     ("map", Shape::Map, 2),
 ];
 
+pub(crate) fn storage() -> StorageBinding {
+    vec::storage()
+}
+
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
+    vec::source_bindings(bindings);
     for (family, shape, arity) in COMPARISONS {
         bindings.push(
             Binding::function(

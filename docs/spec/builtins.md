@@ -740,19 +740,23 @@ conversion, and the already-boxed interface returns itself without another
 wrapper. Both preserve the current cursor position. A custom source can return any
 ordinary iterator interface with exactly the declared `Item`.
 
-Generic code does not require a particular cursor class. The native cursor rules
-below describe the deferred collection provider. Set items are elements and Map
-items are `(key, value)` tuples in the concrete implementation's traversal order.
-Builtin arrays and `Range` do not currently implement `Iterable`. String's
-[explicit traversal methods](#explicit-string-traversal) return cursors, rather
-than making String itself Iterable.
+Generic code does not require a particular cursor class. Core supplies `Iterable`
+for builtin arrays and for `Range<T>` / `RangeInclusive<T>` over the signed and
+unsigned 8-, 16-, 32-, and 64-bit integers. Empty and reversed ranges yield no
+items. A closed range yields its upper endpoint once, including the type's
+maximum, without incrementing past it. Unbounded ranges are not iterable.
+String's [explicit traversal methods](#explicit-string-traversal) return cursors,
+rather than making String itself Iterable. The optional Std `Vec<T>` and its
+cursor also implement `Iterable`. The cursor's `iter()` retains its position;
+starting another traversal of the vector creates an independent cursor.
+
 Iter construction retains the source and reads each slot on demand, without
 copying all items. Contained objects retain their identity. Copying a cursor shares
 its position; converting a collection again creates independent progress.
 A custom iterator owns its state and consistency rules; no automatic clone,
 reset, exact-length or fused-iterator promise is imposed on its implementation.
 
-Native collection cursors record their source's structural revision. Structural
+Cursors over resizable native collections record their source's structural revision. Structural
 edits through any alias commit normally and invalidate existing cursors; the next
 source read traps before yielding an item or reporting exhaustion. This includes
 resuming after a loop break, callback, root call or async suspension. Revision

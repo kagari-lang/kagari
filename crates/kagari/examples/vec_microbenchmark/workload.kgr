@@ -1,0 +1,41 @@
+use std::collections::Vec;
+
+struct Entry {
+    val serial: u64
+}
+
+pub fn scalar(elements: u64, sorted: bool) -> u64 {
+    val values: Vec<u64> = Vec::new();
+    var serial = 0u64;
+    while serial < elements {
+        values.push(serial);
+        serial += 1u64;
+    }
+    if sorted {
+        values.sort_by_key(|item| (item * 17u64 + 11u64) % 32u64);
+    }
+    val cursor = values.iter();
+    var checksum = 0u64;
+    while val Some(item) = cursor.next() {
+        checksum = (checksum * 131u64 + item + 1u64) % 1000000007u64;
+    }
+    checksum
+}
+
+pub fn references(elements: u64, sorted: bool) -> u64 {
+    val values: Vec<Entry> = Vec::new();
+    var serial = 0u64;
+    while serial < elements {
+        values.push(Entry { serial });
+        serial += 1u64;
+    }
+    if sorted {
+        values.sort_by_key(|item| (item.serial * 17u64 + 11u64) % 32u64);
+    }
+    val cursor = values.iter();
+    var checksum = 0u64;
+    while val Some(item) = cursor.next() {
+        checksum = (checksum * 131u64 + item.serial + 1u64) % 1000000007u64;
+    }
+    checksum
+}

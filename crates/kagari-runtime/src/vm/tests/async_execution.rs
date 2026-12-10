@@ -975,6 +975,7 @@ fn compile_draft(
                                     | "option"
                                     | "default"
                                     | "ops"
+                                    | "iter"
                                     | "fmt"
                                     | "result"
                                     | "convert"

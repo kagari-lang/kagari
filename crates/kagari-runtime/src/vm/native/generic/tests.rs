@@ -1,5 +1,6 @@
 use std::{
     any::TypeId,
+    mem::size_of,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
@@ -12,13 +13,18 @@ use kagari_bytecode::{
     program::SlotType,
     word::{Opcode, Operands},
 };
-use kagari_exec::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+    },
+    exec_types::named::NamedContract,
+    ids::FunctionRef,
 };
 
 use kagari_types::{
     callable::Signature,
+    declaration::Param,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -29,7 +35,8 @@ use crate::{
         tests::{add_body, emit, empty_product, verify},
     },
     heap::{
-        GcHeap,
+        GcError, GcHeap,
+        callables::Callable,
         storage::native::lanes::{LaneKind, LaneValue},
     },
     host::{HostBindings, HostFault, HostStore},
@@ -44,7 +51,7 @@ use crate::{
     vm::{Execution, Fault, Limits, Scratch, Vm},
 };
 
-use super::{GenericCtx, GenericOutput, PendingRoot, Scope, ValueData};
+use super::{GenericCtx, GenericOutput, GenericValue, PendingRoot, Scope, ValueData};
 
 fn uninvoked<'scope>(_: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'scope>, NativeFault> {
     panic!("test calls the checked context directly")
@@ -75,6 +82,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
         params: Box::new([]),
         result: expected,
         callbacks: Box::new([]),
+        closures: Default::default(),
     };
     vm.with_execution([0, 0], &cancel, |execution| {
         let base = execution.heap.scoped_base();
@@ -139,48 +147,66 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
 }
 
 #[test]
-fn selected_reference_callbacks_survive_collection_without_leasing_external_roots() {
+fn reference_callbacks_survive_collection_without_leasing_external_roots() {
     let cancel = CancellationToken::default();
     let mut product = empty_product("generic-callback-roots");
     let element = Ty::builtin(BuiltinType::I32);
     let array = Ty::array(Box::new(element.clone()));
     let index = add_body(&mut product, "make_numbers", array.clone());
+    let NamedContract::Function(decl) =
+        &mut product.modules[0].contract.named_declarations[0].contract
+    else {
+        panic!("expected a named function");
+    };
+    decl.signature.params.push(Param {
+        name: "first".into(),
+        ty: element.clone(),
+        mutable: false,
+    });
+    product.update_evidence.bodies[index]
+        .signature
+        .params
+        .push(element.clone());
     let body = &mut product.functions[index];
     let identity = body.identity.clone();
+    body.signature.params.push(element.clone());
     body.refs.push(SlotType::Value(array.clone()));
-    body.scalars.push(SlotType::Value(element));
+    body.scalars
+        .extend([SlotType::Value(element.clone()), SlotType::Value(element)]);
     body.max_out_scalars = 2;
-    for (out, imm) in [(1, 3), (2, 8)] {
-        emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm });
-        emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: out, b: 0 });
-    }
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 8 });
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 1 });
     emit(
         body,
         Opcode::MakeArrayScalar,
         Operands::MakeArray {
             dst: 0,
-            base: 1,
+            base: 2,
             count: 2,
         },
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
     let linked = StagedProgram::link(verify(product), &cancel).unwrap();
-    let target = ClosureTarget::Named(linked.function_ref(&identity).unwrap());
+    let slot = linked.function_ref(&identity).unwrap();
+    let target = ClosureTarget::Named(slot);
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.adopt().unwrap();
     let baseline = vm.heap.live_bytes();
+    let signature = || PreparedCallbackSignature {
+        params: Box::new([builtin(BuiltinType::I32, 3)]),
+        result: PreparedValue {
+            ty: array.clone(),
+            token: 1,
+            storage: None,
+        },
+    };
     let prepared = PreparedGenericCall {
         invoke: uninvoked,
         params: Box::new([]),
         result: builtin(BuiltinType::Unit, 0),
-        callbacks: Box::new([PreparedCallbackSignature {
-            params: Box::new([]),
-            result: PreparedValue {
-                ty: array,
-                token: 1,
-                storage: None,
-            },
-        }]),
+        callbacks: Box::new([signature()]),
+        closures: [(2, signature())].into(),
     };
     vm.with_execution([0, 0], &cancel, |execution| {
         let base = execution.heap.scoped_base();
@@ -192,31 +218,60 @@ fn selected_reference_callbacks_survive_collection_without_leasing_external_root
                 bases: [0, 0],
                 scope: Scope::new(None, None).unwrap(),
             };
+            let input = cx.mint(ValueData { token: 3, carrier: LaneValue::Scalar(3), storage: None });
             let first = cx
-                .with_temp_value(|inner| inner.invoke_selected(0, &[]).map(Some))
+                .with_temp_value(|inner| inner.invoke_selected(0, &[&input]).map(Some))
                 .unwrap()
                 .unwrap();
             assert_eq!(cx.execution.heap.scoped_base(), base + 1);
-            cx.with_temp_scope(|inner| {
-                // This unowned ballast can disappear only if the second array
-                // allocation actually traces and sweeps the heap.
-                inner.execution.heap.alloc_leaf(0, &[0; 128])?;
-                let before = inner.execution.heap.live_bytes();
-                inner.execution.heap.collect_after_next_allocation();
-                let second = inner.invoke_selected(0, &[])?;
-                assert!(inner.execution.heap.live_bytes() < before);
-                assert_eq!(inner.execution.heap.scoped_base(), base + 2);
-                for carrier in [inner.carrier(&first)?, inner.carrier(&second)?] {
-                    let LaneValue::Ref(root) = carrier else {
-                        panic!("expected a scoped reference");
-                    };
-                    let heap = &inner.execution.heap;
-                    // SAFETY: both references are rooted in active scopes.
-                    assert_eq!(unsafe { heap.scalars(heap.scoped_slot(root)) }?, &[3, 8]);
-                }
-                Ok(())
-            })
-            .unwrap();
+            let before_scratch = cx.execution.heap.live_bytes();
+            let scratch_bytes = 1024 * size_of::<usize>();
+            let surviving_bytes = cx.with_index_scratch(1024, |inner| {
+                assert_eq!(inner.execution.heap.live_bytes(), before_scratch + scratch_bytes);
+                assert_eq!(inner.index_scratch_get(1023)?, 0);
+                inner.index_scratch_set(1023, 41)?;
+                assert!(matches!(inner.index_scratch_get(1024), Err(NativeFault::Heap(GcError::InvalidIndex))));
+                let callable = named_callable(inner, slot, 2)?;
+                assert!(matches!(inner.invoke_closure(&first, &[]),
+                    Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::InvalidCallable)));
+                assert!(matches!(inner.invoke_closure(&callable, &[]),
+                    Err(NativeFault::Failed("wrong generic Native callback arity"))));
+                let wrong = inner.mint(ValueData { token: 4, carrier: LaneValue::Scalar(3), storage: None });
+                assert!(matches!(inner.invoke_closure(&callable, &[&wrong]),
+                    Err(NativeFault::Failed("generic Native value has the wrong exact type or output shape"))));
+                let before_nested = inner.execution.heap.live_bytes();
+                let nested_bytes = 3 * size_of::<usize>();
+                let after_nested = inner.with_index_scratch(3, |nested| {
+                    assert_eq!(nested.execution.heap.live_bytes(), before_nested + nested_bytes);
+                    assert_eq!(nested.index_scratch_get(2)?, 0);
+                    nested.index_scratch_set(2, 73)?;
+                    // Ballast can disappear only if the closure's allocation sweeps.
+                    nested.execution.heap.alloc_leaf(0, &[0; 128])?;
+                    nested.execution.heap.collect_after_next_allocation();
+                    let second = nested.with_temp_value(|call| {
+                        assert_eq!(call.index_scratch_get(2)?, 73);
+                        call.invoke_closure(&callable, &[&input]).map(Some)
+                    })?.unwrap();
+                    let after = nested.execution.heap.live_bytes();
+                    let array_bytes = before_scratch - baseline;
+                    assert_eq!(after, before_nested + nested_bytes + array_bytes);
+                    assert_eq!(nested.index_scratch_get(2)?, 73);
+                    assert_eq!(nested.execution.heap.scoped_base(), base + 3);
+                    for carrier in [nested.carrier(&first)?, nested.carrier(&second)?] {
+                        let LaneValue::Ref(root) = carrier else {
+                            panic!("expected a scoped reference");
+                        };
+                        let heap = &nested.execution.heap;
+                        // SAFETY: both references are rooted in active scopes.
+                        assert_eq!(unsafe { heap.scalars(heap.scoped_slot(root)) }?, &[3, 8]);
+                    }
+                    Ok(after - nested_bytes)
+                })?;
+                assert_eq!(inner.execution.heap.live_bytes(), after_nested);
+                assert_eq!(inner.index_scratch_get(1023)?, 41);
+                Ok(after_nested - scratch_bytes)
+            }).unwrap();
+            assert_eq!(cx.execution.heap.live_bytes(), surviving_bytes);
             assert_eq!(cx.execution.heap.scoped_base(), base + 1);
         });
         assert_eq!(execution.heap.scoped_base(), base);
@@ -230,6 +285,87 @@ fn selected_reference_callbacks_survive_collection_without_leasing_external_root
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert_eq!(vm.heap.live_bytes(), baseline);
     assert_eq!(first_lease(&mut vm.heap), first_lease(&mut GcHeap::new()));
+}
+
+fn named_callable<'scope>(
+    cx: &mut GenericCtx<'scope, '_>,
+    slot: FunctionRef,
+    token: u32,
+) -> Result<GenericValue<'scope>, NativeFault> {
+    let mut root = PendingRoot::new(cx.execution, true)?;
+    // SAFETY: the named target belongs to this image and has no captures.
+    let value = unsafe {
+        root.execution
+            .heap
+            .alloc_callable(Callable::Named(slot), &[], &[])
+    }?;
+    root.set(value);
+    let index = root.keep();
+    drop(root);
+    Ok(cx.mint(ValueData {
+        token,
+        carrier: LaneValue::Ref(index),
+        storage: None,
+    }))
+}
+
+#[test]
+fn index_scratch_checks_budget_and_refunds_errors_and_unwind() {
+    let cancel = CancellationToken::default();
+    let linked =
+        StagedProgram::link(verify(empty_product("generic-index-scratch")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    vm.heap = GcHeap::with_limit(9 * size_of::<usize>());
+    let prepared = PreparedGenericCall {
+        invoke: uninvoked,
+        params: Box::new([]),
+        result: builtin(BuiltinType::Unit, 0),
+        callbacks: Box::new([]),
+        closures: Default::default(),
+    };
+    vm.with_execution([0, 0], &cancel, |execution| {
+        let mut cx = GenericCtx {
+            execution, prepared: &prepared, selected: &[], bases: [0, 0],
+            scope: Scope::new(None, None).unwrap(),
+        };
+        let error = cx.with_index_scratch::<()>(usize::MAX, |_| panic!("overflow must not run"));
+        assert!(matches!(error, Err(NativeFault::Heap(GcError::LayoutOverflow))));
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            let _ = cx.with_index_scratch::<()>(6, |outer| {
+                outer.index_scratch_set(0, 19)?;
+                let over_limit = outer.with_index_scratch::<()>(4, |_| panic!("over-budget scope must not run"));
+                assert!(matches!(over_limit, Err(NativeFault::Execution(error))
+                    if matches!(error.fault, Fault::Heap(GcError::LimitExceeded))));
+                assert!(matches!(outer.with_index_scratch(3, |inner| {
+                    assert_eq!(inner.index_scratch_get(0)?, 0);
+                    inner.index_scratch_set(0, 17)?;
+                    let full_bytes = 9 * size_of::<usize>();
+                    assert_eq!(inner.execution.heap.live_bytes(), full_bytes);
+                    inner.with_index_scratch(0, |empty| {
+                        assert!(matches!(empty.index_scratch_get(0), Err(NativeFault::Heap(GcError::InvalidIndex))));
+                        assert_eq!(empty.execution.heap.live_bytes(), full_bytes);
+                        Ok(())
+                    })?;
+                    assert_eq!(inner.index_scratch_get(0)?, 17);
+                    Err::<(), _>(NativeFault::Failed("staging aborted"))
+                }), Err(NativeFault::Failed("staging aborted"))));
+                assert_eq!(outer.index_scratch_get(0)?, 19);
+                assert_eq!(outer.execution.heap.live_bytes(), 6 * size_of::<usize>());
+                panic!("unwind index scratch");
+            });
+        }));
+        assert_eq!(unwind.unwrap_err().downcast_ref::<&str>(), Some(&"unwind index scratch"));
+        assert!(matches!(cx.index_scratch_get(0), Err(NativeFault::Heap(GcError::InvalidIndex))));
+        assert_eq!(cx.execution.heap.live_bytes(), 0);
+        let cancelled = cx.with_index_scratch(9, |inner| {
+            inner.cancel().cancel();
+            inner.check_cancel()
+        });
+        assert!(matches!(cancelled, Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+        assert_eq!(cx.execution.heap.live_bytes(), 0);
+        let denied = cx.with_index_scratch::<()>(1, |_| panic!("cancelled scope must not run"));
+        assert!(matches!(denied, Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+    });
 }
 
 fn first_lease(heap: &mut GcHeap) -> String {
@@ -251,6 +387,7 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
         params: Box::new([builtin(BuiltinType::Bool, 0)]),
         result: builtin(BuiltinType::Unit, 1),
         callbacks: Box::new([]),
+        closures: Default::default(),
     });
     let linked = PreparedNativeCall {
         invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
@@ -334,6 +471,7 @@ fn reference_lane_rejects_a_scoped_host_reachable_through_an_opaque_owner() {
             })),
         },
         callbacks: Box::new([]),
+        closures: Default::default(),
     };
     let mut host = HostStore::new(&bindings);
     host.scope_host(&schema, &mut 17_i32, |access, scoped| {

@@ -30,7 +30,18 @@ fn compile(level: OptLevel, cancel: &CancellationToken) -> VerifiedCompactProgra
                 let module = file.module_identity();
                 (file.id() == root
                     || module.package().as_str() == "kagari-core"
-                        && matches!(module.segment(0), Some("ops" | "result" | "convert")))
+                        && matches!(
+                            module.segment(0),
+                            Some(
+                                "result"
+                                    | "convert"
+                                    | "ops"
+                                    | "iter"
+                                    | "cmp"
+                                    | "option"
+                                    | "default"
+                            )
+                        ))
                 .then(|| module.clone())
             },
             sources.packages().clone(),

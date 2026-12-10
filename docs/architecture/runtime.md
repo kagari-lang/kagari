@@ -102,7 +102,12 @@ Host containment checks still apply to reference writes.
 The scope releases its suffix, including on unwind. Selected callbacks can
 collect after payload loans end, and reference results are transferred to a
 reserved caller root before the nested frame releases its roots. This handoff
-is not an external `RootSlab` lease. See the [external provider
+is not an external `RootSlab` lease. A checked function value uses the same
+scoped handoff: a named function selects the active implementation, while a
+closure retains its selected body and capture layout. No payload loan spans
+callback execution. Generic providers may also reserve exact-layout,
+non-traced index scratch charged to the actor across collection and released
+on scope exit. See the [external provider
 witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs).
 
 ### Error reasons and diagnostic context

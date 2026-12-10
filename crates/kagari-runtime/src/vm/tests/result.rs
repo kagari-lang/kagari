@@ -31,7 +31,18 @@ fn compile_draft(source: &str, cancel: &CancellationToken) -> CompactProgram {
                 let module = file.module_identity();
                 (file.id() == root
                     || module.package().as_str() == "kagari-core"
-                        && matches!(module.segment(0), Some("result" | "ops" | "convert")))
+                        && matches!(
+                            module.segment(0),
+                            Some(
+                                "result"
+                                    | "convert"
+                                    | "ops"
+                                    | "iter"
+                                    | "cmp"
+                                    | "option"
+                                    | "default"
+                            )
+                        ))
                 .then(|| module.clone())
             },
             sources.packages().clone(),

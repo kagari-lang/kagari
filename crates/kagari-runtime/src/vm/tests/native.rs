@@ -43,7 +43,10 @@ use crate::{
     api::engine::registration::HostPackage,
     code::{Bindings, LinkError, StagedProgram},
     heap::GcHeap,
-    native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
+    native::{
+        binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
+        bundled::CompactProviders,
+    },
     scalar::Scalar,
     vm::{
         Argument, CallFrame, Execution, Fault, FaultOrigin, Limits, Scratch, Value, Vm,
@@ -269,7 +272,7 @@ fn compile_file(
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("fmt" | "option" | "default" | "ops" | "cmp")
+                            Some("fmt" | "option" | "default" | "ops" | "cmp" | "iter")
                         )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
                 .then(|| module.clone())
@@ -306,11 +309,16 @@ fn one_provider_installation_links_two_generic_source_free_artifacts() {
     let [mix, label] = provider.native_declarations.as_slice() else {
         unreachable!();
     };
-    let (engine, ()) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
-        package.bind_native::<Mix>(&mix.declaration)?;
-        package.bind_native::<Mix<u32>>(&mix.declaration)?;
-        package.bind_native::<Label>(&label.declaration)
-    })
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| {
+            package.bind_native::<Mix>(&mix.declaration)?;
+            package.bind_native::<Mix<u32>>(&mix.declaration)?;
+            package.bind_native::<Label>(&label.declaration)
+        },
+    )
     .unwrap();
 
     let prepare = |source: &str| {

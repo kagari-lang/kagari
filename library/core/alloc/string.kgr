@@ -6,6 +6,8 @@
 //! fn clean(text: String) -> String { text.trim() }
 //! ```
 
+use core::cmp::{Ord, Ordering, PartialOrd};
+
 use core::default::Default;
 
 use core::option::Option;
@@ -125,4 +127,14 @@ impl String {
     /// fn example(values: String) { val result = values.trim_start(); }
     /// ```
     pub native fn trim_start(self) -> String;
+}
+
+impl Ord for String {
+    /// Compare the UTF-8 bytes lexicographically, without normalization.
+    native fn cmp(self, other: Self) -> Ordering;
+}
+
+impl PartialOrd for String {
+    /// Always return `Some` of the same UTF-8 byte ordering as `cmp`.
+    native fn partial_cmp(self, other: Self) -> Option<Ordering>;
 }

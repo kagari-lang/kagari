@@ -26,6 +26,7 @@ use self::{
 pub(super) mod callables;
 pub(crate) mod error_origins;
 mod futures;
+pub(super) mod index_scratch;
 pub(super) mod page;
 pub(super) mod repeat;
 pub(super) mod roots;
@@ -121,6 +122,7 @@ pub(super) struct GcHeap {
     finalizers: Vec<GcPtr>,
     quarantined: bool,
     live_bytes: usize,
+    scoped_scratch_bytes: usize,
     max_live_bytes: usize,
     min_threshold: usize,
     next_threshold: usize,
@@ -155,6 +157,7 @@ impl GcHeap {
             finalizers: Vec::new(),
             quarantined: false,
             live_bytes: 0,
+            scoped_scratch_bytes: 0,
             max_live_bytes,
             min_threshold: MIN_THRESHOLD,
             next_threshold: MIN_THRESHOLD,
@@ -746,13 +749,17 @@ impl GcHeap {
             }
             keep
         });
-        // The three disjoint sums cover bytes already checked at allocation.
-        self.live_bytes = small_bytes + individual_bytes + native_bytes;
+        // Active non-traced scratch is still live even if a callback triggered this sweep.
+        self.live_bytes = small_bytes + individual_bytes + native_bytes + self.scoped_scratch_bytes;
         self.update_threshold();
     }
 
     fn update_threshold(&mut self) {
-        self.next_threshold = self.live_bytes.saturating_mul(2).max(self.min_threshold);
+        self.next_threshold = self.paced_threshold();
+    }
+
+    fn paced_threshold(&self) -> usize {
+        self.live_bytes.saturating_mul(2).max(self.min_threshold)
     }
 }
 

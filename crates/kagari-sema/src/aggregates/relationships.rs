@@ -9,7 +9,10 @@ use crate::{
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 impl CatalogView<'_> {
     /// Enumerate declared applications and their parents. Intrinsic operator
@@ -86,6 +89,60 @@ impl CatalogView<'_> {
             }
         }
         Ok(roots)
+    }
+
+    /// Find a key context for a partially inferred receiver, not evidence for a checked call.
+    pub(crate) fn index_key_for_inference(
+        &self,
+        receiver: &Ty,
+        assumptions: &GenericBounds,
+        limits: ImplementationSearchLimits,
+        cancel: &CancellationToken,
+    ) -> Option<Ty> {
+        let index = self.protocol(Protocol::Index)?;
+        let mut requested = None;
+        for candidate in self.implementation_candidates(index, receiver, cancel) {
+            let implementation = candidate.ok()?;
+            let mut substitution = TypeSubstitution::default();
+            generic_match::infer(
+                &implementation.for_type,
+                receiver,
+                &implementation.generic_params,
+                &mut substitution,
+                cancel,
+                None,
+            )
+            .ok()?;
+            let pattern = implementation.for_type.substitute(&substitution);
+            if pattern.conflicts_with(receiver) {
+                continue;
+            }
+            // A different header could become applicable when the receiver resolves.
+            // Don't commit a key while that context can still change.
+            if requested.is_some()
+                || pattern != *receiver
+                || !implementation
+                    .generic_params
+                    .iter()
+                    .all(|parameter| substitution.contains_key(parameter))
+            {
+                return None;
+            }
+            requested = Some(implementation.trait_type.substitute(&substitution));
+        }
+        let mut requested = requested?;
+        let [key] = requested.arguments.as_slice() else {
+            return None;
+        };
+        if key.is_unresolved() {
+            return None;
+        }
+        // The key is an input; its context need not wait for the output to be
+        // inferred. Still require unique, bound-checked applicability of the inputs.
+        requested.associated_types.retain(|_, ty| !ty.has_infer());
+        self.concrete_interface_implementation(&requested, receiver, assumptions, limits, cancel)
+            .ok()??;
+        Some(key.clone())
     }
 
     /// Return direct, projected-member and inherited assumptions for an open

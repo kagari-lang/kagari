@@ -1,7 +1,7 @@
 //! Cold installation from trusted Compact provider image/map pairs. No source or legacy seed.
 
 use crate::native::bundled::{
-    Binding, CompactProviders, NativeResult, RequirementCatalog,
+    Binding, CompactProviders, NativeResult, RequirementCatalog, StorageBinding,
     core::bindings as core_bindings,
     image::{ImageMap, SelectedBinding, check_cancel, conflict},
 };
@@ -14,7 +14,10 @@ use kagari_bytecode::{
     program::CompactModule,
 };
 use kagari_core_image::owns as is_core;
-use kagari_exec::{declarations::NativeDeclaration, exec_types::PublicItem};
+use kagari_exec::{
+    declarations::{NativeDeclaration, TypeDeclaration},
+    exec_types::PublicItem,
+};
 use std::collections::BTreeMap;
 
 /// Trusted Std adapter inventory and its independently generated pair.
@@ -22,6 +25,7 @@ use std::collections::BTreeMap;
 pub struct StandardImage<'a> {
     pub pair: (&'a CompactArtifact, &'a str),
     pub adapters: Vec<(ModuleIdentity, Vec<Binding>)>,
+    pub storage: Vec<StorageBinding>,
     pub omit_output: bool,
 }
 
@@ -41,7 +45,15 @@ pub fn install(
     CompactProviders::validate_task_storage(core_image.program())?;
     let mut providers = CompactProviders::default();
     let catalog = requirement_catalog(foundation.values().copied(), cancel)?;
-    let selected = authorize(core_image, map, core_bindings(), &catalog, None, cancel)?;
+    let selected = authorize(
+        core_image,
+        map,
+        core_bindings(),
+        vec![],
+        &catalog,
+        None,
+        cancel,
+    )?;
     install_selected(&mut providers, selected, cancel)?;
 
     if let Some(standard) = standard {
@@ -59,7 +71,15 @@ pub fn install(
         )?;
         let output = ModuleIdentity::new("kagari-std", ["io"]).map_err(conflict)?;
         let omitted = standard.omit_output.then_some(&output);
-        let selected = authorize(artifact, map, standard.adapters, &catalog, omitted, cancel)?;
+        let selected = authorize(
+            artifact,
+            map,
+            standard.adapters,
+            standard.storage,
+            &catalog,
+            omitted,
+            cancel,
+        )?;
         install_selected(&mut providers, selected, cancel)?;
     }
     check_cancel(cancel)?;
@@ -102,20 +122,40 @@ fn owners(
         .collect()
 }
 
+struct SelectedImage {
+    callables: Vec<SelectedBinding>,
+    storage: Vec<(TypeDeclaration, StorageBinding)>,
+}
+
 fn authorize(
     artifact: &CompactArtifact,
     mut map: ImageMap,
     adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,
+    storage: Vec<StorageBinding>,
     catalog: &RequirementCatalog,
     omitted: Option<&ModuleIdentity>,
     cancel: &CancellationToken,
-) -> NativeResult<Vec<SelectedBinding>> {
+) -> NativeResult<SelectedImage> {
     let evidence =
         provider::project(artifact.program(), &map.providers, cancel).map_err(|error| {
             check_cancel(cancel)
                 .err()
                 .unwrap_or_else(|| conflict(error))
         })?;
+    let mut storage_bindings = BTreeMap::new();
+    for binding in storage {
+        check_cancel(cancel)?;
+        let id = binding.declaration();
+        if !map.providers.contains(id.module()) || omitted == Some(id.module()) {
+            return Err(conflict(format_args!(
+                "unselected Native storage owner for {id:?}"
+            )));
+        }
+        if storage_bindings.insert(id.clone(), binding).is_some() {
+            return Err(conflict("repeated Native storage binding"));
+        }
+    }
+    let mut selected_storage = Vec::new();
     let mut targets = BTreeMap::new();
     for owner in evidence {
         check_cancel(cancel)?;
@@ -130,9 +170,11 @@ fn authorize(
                 && storage.declaration.module().segments().eq(["task"])
                 && matches!(storage.declaration.name(), Some("Task" | "TaskScope"));
             if !task {
-                return Err(conflict(
-                    "bundled Compact image declares unsupported Native storage",
-                ));
+                let id = &storage.declaration;
+                let binding = storage_bindings.remove(id).ok_or_else(|| {
+                    conflict(format_args!("missing Native storage binding for {id:?}"))
+                })?;
+                selected_storage.push((storage, binding));
             }
         }
         for record in owner.native_declarations {
@@ -140,10 +182,19 @@ fn authorize(
             insert_target(&mut targets, record)?;
         }
     }
+    if let Some(id) = storage_bindings.keys().next() {
+        return Err(conflict(format_args!(
+            "missing checked Native storage {id:?}"
+        )));
+    }
     if let Some(owner) = omitted {
         map.omit_checked(owner, &mut targets, cancel)?;
     }
-    map.authorize(adapters, targets, catalog, cancel)
+    let callables = map.authorize(adapters, targets, catalog, cancel)?;
+    Ok(SelectedImage {
+        callables,
+        storage: selected_storage,
+    })
 }
 
 fn is_std(owner: &ModuleIdentity) -> bool {
@@ -200,13 +251,17 @@ fn insert_target(
 
 fn install_selected(
     providers: &mut CompactProviders,
-    selected: Vec<SelectedBinding>,
+    selected: SelectedImage,
     cancel: &CancellationToken,
 ) -> NativeResult<()> {
+    for (declaration, binding) in selected.storage {
+        check_cancel(cancel)?;
+        providers.install_storage(&declaration, binding)?;
+    }
     for SelectedBinding {
         declaration,
         compact,
-    } in selected
+    } in selected.callables
     {
         check_cancel(cancel)?;
         if declaration.function.method_policy.receiver_access.is_some()

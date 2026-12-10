@@ -1,4 +1,4 @@
-//! Collection interface declarations and checked comparisons. Concrete storage providers are installed separately.
+//! Collection interfaces, checked comparisons, and shared growable vectors.
 //!
 //! # Examples
 //!
@@ -8,15 +8,15 @@
 
 use alloc::string::String;
 
-use core::cmp::{Eq, PartialEq};
+use core::cmp::{Eq, Less, Ord, Ordering, PartialEq};
 
 use core::fmt::Debug;
 
-use core::iter::Iterable;
+use core::iter::{FromIterator, Iterable, Iterator};
 
 use core::ops::Index;
 
-use core::option::Option;
+use core::option::{Option, Some, None};
 
 /// A readonly sequence interface. Element types are invariant. A readonly view retains shared identity, so another alias can mutate the underlying sequence.
 ///
@@ -347,3 +347,283 @@ pub native fn set_content_equal<T>(left: Set<T>, right: Set<T>) -> bool where T:
 /// Compare map contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
 pub native fn map_content_equal<K, V>(left: Map<K, V>, right: Map<K, V>) -> bool where K: Eq,
 V: PartialEq;
+
+/// A shared, growable sequence. Constructing from an array copies its structure,
+/// not the objects referenced by its elements.
+pub native struct Vec<T>;
+
+/// A shared cursor over a Vec. Structural edits invalidate the next read;
+/// element replacement and capacity changes do not.
+pub struct VecIter<T> {
+    val values: Vec<T>,
+    var index: u64,
+    val revision: u64
+}
+
+native fn vec_new<T>() -> Vec<T>;
+
+native fn vec_len<T>(values: Vec<T>) -> u64;
+
+native fn vec_get<T>(values: Vec<T>, index: u64) -> Option<T>;
+
+native fn vec_index<T>(values: Vec<T>, index: u64) -> T;
+
+native fn vec_push<T>(values: Vec<T>, value: T);
+
+native fn vec_pop<T>(values: Vec<T>) -> Option<T>;
+
+native fn vec_set<T>(values: Vec<T>, index: u64, value: T);
+
+native fn vec_insert<T>(values: Vec<T>, index: u64, value: T);
+
+native fn vec_remove<T>(values: Vec<T>, index: u64) -> Option<T>;
+
+native fn vec_clear<T>(values: Vec<T>);
+
+native fn vec_reserve<T>(values: Vec<T>, additional: u64);
+
+native fn vec_revision<T>(values: Vec<T>) -> u64;
+
+native fn vec_at_revision<T>(values: Vec<T>, index: u64, revision: u64) -> Option<T>;
+
+native fn vec_sort_less<T>(values: Vec<T>, less: fn(T, T) -> bool);
+
+native fn vec_retain<T>(values: Vec<T>, keep: fn(T) -> bool);
+
+native fn vec_dedup_by<T>(values: Vec<T>, same: fn(T, T) -> bool);
+
+impl<T> Vec<T> {
+    /// Constructs an empty vector.
+    pub fn new() -> Self {
+        vec_new::<T>()
+    }
+
+    /// Copies the array's elements in order into independent vector storage.
+    pub fn from(source: [T]) -> Self {
+        val values = vec_new::<T>();
+        val len = source.len();
+        vec_reserve(values, len);
+        var index = 0u64;
+        while index < len {
+            vec_push(values, source[index]);
+            index += 1u64;
+        }
+        values
+    }
+
+    /// Returns the number of elements.
+    pub fn len(self) -> u64 {
+        vec_len(self)
+    }
+
+    /// Returns whether the vector contains no elements.
+    pub fn is_empty(self) -> bool {
+        vec_len(self) == 0u64
+    }
+
+    /// Returns the element at `index`, or `None` if it is absent.
+    pub fn get(self, index: u64) -> Option<T> {
+        vec_get(self, index)
+    }
+
+    /// Appends one element and returns the same vector.
+    pub fn push(self, value: T) -> Self {
+        vec_push(self, value);
+        self
+    }
+
+    /// Removes the last element, or returns `None` when empty.
+    pub fn pop(self) -> Option<T> {
+        vec_pop(self)
+    }
+
+    /// Replaces an existing element without invalidating cursors.
+    pub fn set(self, index: u64, value: T) {
+        vec_set(self, index, value);
+    }
+
+    /// Inserts at `index`, or appends at the length. Returns the same vector.
+    pub fn insert(self, index: u64, value: T) -> Self {
+        vec_insert(self, index, value);
+        self
+    }
+
+    /// Removes the element at `index`, or returns `None` if it is absent.
+    pub fn remove(self, index: u64) -> Option<T> {
+        vec_remove(self, index)
+    }
+
+    /// Removes every element without releasing the reserved capacity.
+    pub fn clear(self) {
+        vec_clear(self);
+    }
+
+    /// Reserves capacity for `additional` elements beyond the current length.
+    pub fn reserve(self, additional: u64) {
+        vec_reserve(self, additional);
+    }
+
+    /// Starts a new cursor at the first element, without taking a snapshot.
+    pub fn iter(self) -> VecIter<T> {
+        vec_iter(self)
+    }
+
+    /// Sorts in place by the element order, stably.
+    pub fn sort(self) where T: Ord {
+        vec_sort_less(self, |left, right| is_less(left.cmp(right)));
+    }
+
+    /// Sorts in place with `compare`, preserving the order of equal elements.
+    pub fn sort_by(self, compare: fn(T, T) -> Ordering) {
+        vec_sort_less(self, |left, right| is_less(compare(left, right)));
+    }
+
+    /// Sorts in place by keys computed during each comparison, without caching.
+    pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
+        vec_sort_less(self, |left, right| is_less(key(left).cmp(key(right))));
+    }
+
+    /// Keeps the elements accepted by `keep`, in their original order.
+    pub fn retain(self, keep: fn(T) -> bool) {
+        vec_retain(self, keep);
+    }
+
+    /// Keeps the first element of each run of adjacent equal elements.
+    pub fn dedup(self) where T: Eq {
+        vec_dedup_by(self, |left, right| left == right);
+    }
+}
+
+fn is_less(ordering: Ordering) -> bool {
+    if val Less = ordering {
+        return true;
+    }
+    false
+}
+
+fn vec_iter<T>(values: Vec<T>) -> VecIter<T> {
+    VecIter<T> { values, index: 0u64, revision: vec_revision(values) }
+}
+
+impl<T> Iterator for VecIter<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val item = vec_at_revision(self.values, self.index, self.revision);
+        if val Some(_) = item {
+            self.index += 1u64;
+        }
+        item
+    }
+}
+
+impl<T> Iterable for VecIter<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
+impl<T> Iterable for Vec<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        vec_iter(self)
+    }
+}
+
+impl<T> Index<u64> for Vec<T> {
+    type Output = T;
+
+    fn index(self, key: u64) -> T {
+        vec_index(self, key)
+    }
+}
+
+impl<T> List<T> for Vec<T> {
+    fn len(self) -> u64 {
+        vec_len(self)
+    }
+
+    fn is_empty(self) -> bool {
+        vec_len(self) == 0u64
+    }
+
+    fn get(self, index: u64) -> Option<T> {
+        vec_get(self, index)
+    }
+}
+
+impl<T> MutableList<T> for Vec<T> {
+    fn push(self, value: T) {
+        vec_push(self, value);
+    }
+
+    fn pop(self) -> Option<T> {
+        vec_pop(self)
+    }
+
+    fn insert(self, index: u64, value: T) {
+        vec_insert(self, index, value);
+    }
+
+    fn remove(self, index: u64) -> Option<T> {
+        vec_remove(self, index)
+    }
+
+    fn clear(self) {
+        vec_clear(self);
+    }
+
+    fn set(self, index: u64, value: T) {
+        vec_set(self, index, value);
+    }
+}
+
+impl<T> FromIterator<T> for Vec<T> {
+    fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
+        val values = vec_new::<T>();
+        for item in source {
+            vec_push(values, item);
+        }
+        values
+    }
+}
+
+impl<T> PartialEq for Vec<T> where T: PartialEq {
+    fn eq(self, other: Self) -> bool {
+        if vec_len(self) != vec_len(other) {
+            return false;
+        }
+        val left = vec_iter(self);
+        val right = vec_iter(other);
+        while val Some(a) = left.next() {
+            if val Some(b) = right.next() {
+                if a != b {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        if val None = right.next() {
+            return true;
+        }
+        false
+    }
+}
+
+impl<T> Debug for Vec<T> where T: Debug {
+    fn debug(self) -> String {
+        val items = vec_iter(self);
+        if val Some(first) = items.next() {
+            var text = "[{first:?}";
+            while val Some(item) = items.next() {
+                text = "{text}, {item:?}";
+            }
+            return "{text}]";
+        }
+        "[]"
+    }
+}

@@ -18,7 +18,7 @@ use kagari_base::{
 };
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
-use kagari_exec::declarations::{NativeDeclaration, host::HostCallPolicy};
+use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy};
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, TraitDef},
@@ -34,8 +34,12 @@ use crate::{
         array::ArrayOperation,
         binding::{
             BoundThunk, NativeBindings, NativeFault, NativeFn, NativeLinkFault, ResultEncoding,
+            storage::{GenericLane, NativeStorageFault},
         },
         collection::CollectionDebug,
+        generic::GenericNativeFn,
+        managed::NativeTarget,
+        payload::NativeData,
         reduction::Reduction,
         task::valid_task_storage,
     },
@@ -236,6 +240,12 @@ enum Installer {
 pub struct CompactBinding(Installer);
 
 impl CompactBinding {
+    /// Prepare an open-generic thunk for a bundled selector. Installation and
+    /// linking check it through the same path as a host-registered generic thunk.
+    pub fn generic<N: GenericNativeFn>() -> Self {
+        Self(Installer::Exact(NativeBindings::bind_generic::<N>))
+    }
+
     pub fn host_text(sink: impl Fn(&str) -> Result<(), HostError> + Send + Sync + 'static) -> Self {
         Self(Installer::HostText(Arc::new(sink)))
     }
@@ -282,6 +292,36 @@ impl CompactBinding {
 
     fn typed<N: NativeFn>() -> Self {
         Self(Installer::Exact(NativeBindings::bind::<N>))
+    }
+}
+
+type InstallStorage = fn(
+    &mut NativeBindings,
+    &TypeDeclaration,
+    &'static [GenericLane],
+) -> Result<(), NativeStorageFault>;
+
+/// Cold registration of a bundled opaque Native storage declaration. The
+/// descriptor selects an owner by exact ID; it does not supply the script contract.
+pub struct StorageBinding {
+    declaration: DefinitionId,
+    lanes: &'static [GenericLane],
+    bind: InstallStorage,
+}
+
+impl StorageBinding {
+    /// Associate a fixed Rust payload and lane schema with an open Native type.
+    pub fn generic<T: NativeData>(target: NativeTarget, lanes: &'static [GenericLane]) -> Self {
+        Self {
+            declaration: target.declaration(),
+            lanes,
+            bind: NativeBindings::bind_generic_storage::<T>,
+        }
+    }
+
+    /// Definition ID that must be present in the selected provider image.
+    pub fn declaration(&self) -> &DefinitionId {
+        &self.declaration
     }
 }
 
@@ -359,6 +399,19 @@ impl CompactProviders {
                 .bind_host_text(declaration, move |text, _| sink(text)),
         }
         .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
+    }
+
+    fn install_storage(
+        &mut self,
+        declaration: &TypeDeclaration,
+        binding: StorageBinding,
+    ) -> NativeResult<()> {
+        (binding.bind)(&mut self.0, declaration, binding.lanes).map_err(|error| {
+            conflict(format_args!(
+                "invalid Native storage binding for {:?}: {error}",
+                declaration.declaration
+            ))
+        })
     }
 
     /// Private Compact acceptance entry until the Runtime facade is exported.

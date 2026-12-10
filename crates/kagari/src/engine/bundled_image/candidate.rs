@@ -3,16 +3,25 @@
 use super::{
     CompactImage,
     compact::{
-        check_standard_program, compile, core_owners, core_sources, standard_owners,
+        check_standard_program, compile, core_owners, core_sources, image_root, standard_owners,
         standard_sources,
     },
-    generate_compact,
+    generate_compact, map, seal_image_providers,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::{CompactArtifact, provider};
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_runtime::{
-    error::RuntimeErrorKind, native::bundled::installation::compact as runtime_image,
+    compact::{
+        GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
+        Limits, LinkError, NativeFault, NativeLinkFault, NativeTarget,
+    },
+    error::RuntimeErrorKind,
+    native::bundled::{
+        Binding, CompactBinding, StorageBinding, core_bindings,
+        installation::compact::{self as runtime_image, StandardImage},
+    },
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source::SourceFile;
@@ -273,6 +282,197 @@ fn compact_installation_rejects_wrong_pair_and_unmatched_selector() {
             .contains("missing or repeated omitted Native target"),
         "{error}"
     );
+}
+
+const PROBE_STORAGE: NativeTarget = NativeTarget::new("kagari-std", &["generic_probe"], "Cell");
+const PROBE_CELL: GenericParam = GenericParam::Managed {
+    target: PROBE_STORAGE,
+    arguments: &[0],
+};
+const PROBE_VALUE: GenericParam = GenericParam::TypeParam(0);
+
+struct MakeCell;
+
+impl GenericNativeFn for MakeCell {
+    const PARAMETERS: &'static [GenericParam] = &[PROBE_VALUE];
+    const RESULT: GenericResult = GenericResult::Value(PROBE_CELL);
+
+    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+        let value = cx.arg(0)?;
+        let cell = cx.alloc(())?;
+        let lane = cx.lane(&cell, 0)?;
+        cx.resize::<()>(&cell, &[(lane, 1)])?;
+        cx.push::<()>(&cell, lane, &value)?;
+        Ok(GenericOutput::Value(cell))
+    }
+}
+
+struct ReadCell;
+
+impl GenericNativeFn for ReadCell {
+    const PARAMETERS: &'static [GenericParam] = &[PROBE_CELL];
+    const RESULT: GenericResult = GenericResult::Value(PROBE_VALUE);
+
+    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+        let cell = cx.arg(0)?;
+        let lane = cx.lane(&cell, 0)?;
+        let value = cx.get::<()>(&cell, lane, 0)?;
+        Ok(GenericOutput::Value(value))
+    }
+}
+
+#[test]
+fn generic_storage_installation_uses_only_the_selected_provider_image() {
+    let cancel = CancellationToken::default();
+    let core = generate_compact(true, &cancel).unwrap().remove(0);
+    let core_artifact = CompactArtifact::from_bytes(&core.bytes, &cancel).unwrap();
+    let foundation = provider::project(core_artifact.program(), core_owners(), &cancel).unwrap();
+    let owner = ModuleIdentity::new("kagari-std", ["generic_probe"]).unwrap();
+    let providers = image_root("generic-provider", core_and(&owner)).unwrap();
+    let app = Arc::new(SourceFile::new(
+        "memory://generic-image-client.kgr",
+        format!(
+            "{}pub fn probe() -> i32 {{ std::generic_probe::read(std::generic_probe::make(42i32)) }}\n",
+            providers.text(),
+        ),
+    ));
+    let declaration = Arc::new(
+        SourceFile::new_in_module(
+            "memory://generic-image-provider.kgr",
+            "pub native struct Cell<T>;\npub native fn make<T>(value: T) -> Cell<T>;\npub native fn read<T>(cell: Cell<T>) -> T;\n",
+            owner.clone(),
+        )
+        .unwrap(),
+    );
+    let mut sources = core_sources(&cancel).unwrap().assembly();
+    sources
+        .add_files([declaration, Arc::clone(&providers), Arc::clone(&app)])
+        .add_common_aliases(&FOUNDATION.aliases())
+        .add_common_aliases(&[("std".into(), owner.package().clone())].into());
+    let sources = sources.finish(&cancel).unwrap();
+    let storage = || StorageBinding::generic::<()>(PROBE_STORAGE, &[GenericLane::TypeParam(0)]);
+    let adapters = || {
+        [(
+            owner.clone(),
+            vec![
+                Binding::function("make", CompactBinding::generic::<MakeCell>()),
+                Binding::function("read", CompactBinding::generic::<ReadCell>()),
+            ],
+        )]
+    };
+    let mut analysis = SemanticDb::default();
+    let mut sealed = seal_image_providers(
+        &mut analysis,
+        &sources,
+        core_and(&owner),
+        core_bindings().chain(adapters()).collect(),
+        &[storage()],
+        &cancel,
+    )
+    .unwrap();
+    let expected = sealed
+        .evidence
+        .iter()
+        .find(|record| record.identity == owner)
+        .unwrap();
+    sealed.targets.retain(|(_, id)| id.module() == &owner);
+    let snapshot = analysis.snapshot(sources, &cancel).unwrap();
+    let encode = |root: &SourceFile| {
+        let checked = snapshot.check_program(root.id(), &cancel).unwrap();
+        compile(
+            &checked,
+            &foundation,
+            std::slice::from_ref(expected),
+            &cancel,
+        )
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap()
+    };
+    let decode = |bytes: &[u8]| {
+        let artifact = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
+        assert!(artifact.source_package().is_none());
+        artifact
+    };
+    let image = decode(&encode(&providers));
+    let app_bytes = encode(&app);
+    let app = || decode(&app_bytes).into_parts().0;
+    let evidence = provider::project(image.program(), [&owner], &cancel).unwrap();
+    map::check_evidence(&evidence, std::slice::from_ref(expected)).unwrap();
+    let map = map::encode(
+        image.executable_fingerprint(),
+        &[&owner].into(),
+        &sealed.targets,
+        &evidence,
+        &cancel,
+    )
+    .unwrap();
+    let install = |storage| {
+        runtime_image::install(
+            (&core_artifact, &core.map),
+            Some(StandardImage {
+                pair: (&image, &map),
+                adapters: adapters().into(),
+                storage,
+                omit_output: false,
+            }),
+            &cancel,
+        )
+    };
+    for (storage, expected) in [
+        (vec![], "missing Native storage binding"),
+        (
+            vec![StorageBinding::generic::<()>(
+                PROBE_STORAGE,
+                &[GenericLane::TypeParam(1)],
+            )],
+            "invalid Native storage binding",
+        ),
+        (
+            vec![
+                storage(),
+                StorageBinding::generic::<()>(
+                    NativeTarget::new("kagari-core", &["task"], "Task"),
+                    &[GenericLane::TypeParam(0)],
+                ),
+            ],
+            "unselected Native storage owner",
+        ),
+    ] {
+        let Err(error) = install(storage) else {
+            panic!("accepted {expected}")
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    let core_only = runtime_image::install((&core_artifact, &core.map), None, &cancel)
+        .unwrap()
+        .into_engine();
+    assert!(matches!(
+        core_only.link(app(), &cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
+            if declaration.module() == &owner
+    ));
+
+    let linked = install(vec![storage()])
+        .unwrap()
+        .into_engine()
+        .link(app(), &cancel)
+        .unwrap();
+    let probe = linked.bind::<(), i32>("probe").unwrap();
+    assert_eq!(
+        linked
+            .runtime(Limits::default())
+            .call(probe, (), &cancel)
+            .unwrap(),
+        42
+    );
+}
+
+fn core_and<'a>(owner: &'a ModuleIdentity) -> impl Iterator<Item = &'a ModuleIdentity> {
+    core_owners()
+        .map(|id| -> &'a ModuleIdentity { id })
+        .chain([owner])
 }
 
 fn pair(image: &CompactImage) -> (&[u8], &str) {

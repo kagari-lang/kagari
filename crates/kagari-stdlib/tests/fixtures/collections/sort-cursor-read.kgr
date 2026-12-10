@@ -1,13 +1,47 @@
-use test::probe::keep;
+use std::collections::VecIter;
 
-fn main() {
-    val values = Vec::from([3, 1, 2]);
-    keep(values);
-    val cursor = values.iter();
-    values.sort_by(
-        |a, b| {
-            cursor.next();
-            a.cmp(b)
-        }
-    );
+static var VALUES: Vec<i32> = Vec::new();
+
+static var CURSOR: Option<VecIter<i32>> = None;
+
+pub fn start() {
+    VALUES = Vec::from([3, 1, 2]);
+    CURSOR = Some(VALUES.iter());
+}
+
+pub fn guard_cursor() {
+    start();
+    if val Some(cursor) = CURSOR {
+        VALUES.sort_by(
+            |a, b| {
+                cursor.next();
+                a.cmp(b)
+            }
+        );
+    }
+}
+
+pub fn unchanged() -> bool {
+    VALUES.len() == 3 && VALUES[0] == 3 && VALUES[1] == 1 && VALUES[2] == 2 && read() == Some(3)
+}
+
+pub fn after_set_and_reserve() -> bool {
+    VALUES.set(0, 30);
+    if read() != Some(30) {
+        return false;
+    }
+    VALUES.reserve(128);
+    read() == Some(1)
+}
+
+pub fn push() -> bool {
+    VALUES.push(9);
+    VALUES.len() == 4 && VALUES[3] == 9
+}
+
+pub fn read() -> Option<i32> {
+    if val Some(cursor) = CURSOR {
+        return cursor.next();
+    }
+    None
 }

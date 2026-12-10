@@ -1,9 +1,30 @@
+use std::collections::MutableList;
+
 use std::num::TryFromIntError;
 
 use std::str::FromStr;
 
 fn main() -> i32 {
     required_methods()
+}
+
+pub fn required_vec() -> i32 {
+    val values = Vec::from([4, 18]);
+    val writable: MutableList<i32> = values;
+    writable.insert(1, 19);
+    val cursor = values.iter();
+    values.reserve(16);
+    values[1] = 20;
+    var total = 0;
+    for item in cursor {
+        total += item;
+    }
+    values.sort_by_key(|item| item);
+    if values[0] == 4 && values[1] == 18 && values[2] == 20 {
+        total
+    } else {
+        0
+    }
 }
 
 pub fn required_methods() -> i32 {

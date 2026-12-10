@@ -1,13 +1,19 @@
 use crate::{
-    AnalysisResult, AnalyzedModule, analysis::error::AnalysisError, db::SemanticDb,
-    typeck::table::ResolvedInterfaceImplementation,
+    AnalysisResult, AnalyzedModule,
+    analysis::error::AnalysisError,
+    db::SemanticDb,
+    typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::hir::ids::{BodyOwner, HirOwner};
+use kagari_hir::hir::{
+    expr::ExprKind,
+    ids::{BodyOwner, HirOwner},
+};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
 };
 use kagari_types::{
+    language::Protocol,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -289,6 +295,74 @@ fn later_operands_restore_context_for_interface_coercions() {
             conversion.interface_type.arguments,
             [Ty::builtin(BuiltinType::I64)]
         );
+    }
+}
+
+#[test]
+fn inferred_index_key_gets_context_before_numeric_defaults() {
+    let text = include_str!("../../../../tests/fixtures/typeck/index-key-context.kgr");
+    let source = Arc::new(SourceFile::new("index-key-context.kgr", text));
+    let cancel = CancellationToken::default();
+    let (analysis, routes) = observe(Probe::default(), || {
+        analyze(&source, usize::MAX, &cancel).unwrap()
+    });
+    assert!(
+        routes
+            .iter()
+            .any(|(name, route)| name == "inferred_key" && *route == Route::Fallback),
+        "{routes:?}"
+    );
+
+    let [diagnostic] = analysis.diagnostics() else {
+        panic!("{:?}", analysis.diagnostics());
+    };
+    assert!(
+        matches!(&diagnostic.kind, DiagnosticKind::InvalidIndexTarget { type_name } if type_name == "Bucket<i32>")
+    );
+    let span = diagnostic.span.unwrap();
+    assert_eq!(&text[span.start..span.end], "values[0i32]");
+
+    let facts = analysis.facts();
+    let module = &facts.lowered.module;
+    let table = facts.typed.type_table();
+    for (name, valid) in [("inferred_key", true), ("wrong_key", false)] {
+        let function = module
+            .headers
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap();
+        let owner = BodyOwner::Function(function.id);
+        let (site, key) = module
+            .nodes
+            .expressions()
+            .find_map(|(id, expr)| match expr.kind {
+                ExprKind::Index { index, .. } if id.owner() == HirOwner::Body(owner) => {
+                    Some((id, index))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let call = table.call_resolution(site);
+        assert_eq!(table.body(owner).unwrap().is_valid(), valid);
+        if valid {
+            let u64_ty = Ty::builtin(BuiltinType::U64);
+            assert_eq!(table.expr_type(key), Some(u64_ty.clone()));
+            assert_eq!(table.expr_type(site), Some(Ty::builtin(BuiltinType::I32)));
+            let CallTarget::TraitMethod { interface, .. } = &call.unwrap().target else {
+                panic!("expected a checked Index call");
+            };
+            assert_eq!(
+                Protocol::from_definition(&interface.declaration),
+                Some(Protocol::Index)
+            );
+            assert_eq!(interface.arguments, [u64_ty]);
+        } else {
+            assert!(
+                call.is_none(),
+                "the explicitly wrong key must not select Index"
+            );
+        }
     }
 }
 

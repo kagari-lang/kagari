@@ -1069,7 +1069,8 @@ Kagari keeps Rust-like blocks and control-flow shape while using Kotlin-like `va
   [Host field and method access](host-interop.md#kagari-side-semantics).
 - `for` syntax is Rust-like and requires the source to satisfy
   [the `Iterable` protocol](builtins.md#iteration-protocols). An `Iterator` bound
-  alone is not enough; builtin arrays and ranges are not iterable.
+  alone is not enough. Core supplies `Iterable` for arrays and bounded
+  fixed-width integer ranges.
 
 Ordinary declarations use one pattern, including simple names, `_`, tuples and
 owned structs. An initializer is required; its optional omission in the recoverable

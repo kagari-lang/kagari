@@ -28,7 +28,7 @@ use kagari_exec::{
     },
     native_import::foundation::FoundationNative,
 };
-use kagari_runtime::native::bundled::{Binding, RequirementCatalog, Target};
+use kagari_runtime::native::bundled::{Binding, RequirementCatalog, StorageBinding, Target};
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::SourceSnapshot;
 use kagari_types::{declaration::TypeKind, language::binding::future_declaration};
@@ -65,7 +65,7 @@ fn seal_image_providers<'a>(
     source: &SourceSnapshot,
     owners: impl IntoIterator<Item = &'a ModuleIdentity>,
     adapters: Vec<(ModuleIdentity, Vec<Binding>)>,
-
+    storage_bindings: &[StorageBinding],
     cancel: &CancellationToken,
 ) -> CompileResult<SealedProviders> {
     let captured_file = |owner: &ModuleIdentity| {
@@ -112,11 +112,18 @@ fn seal_image_providers<'a>(
     let mut native_signatures = BTreeMap::new();
     let task_owner = ModuleIdentity::new("kagari-core", ["task"]).expect("bundled task owner");
     let task_root = DefinitionId::root(task_owner).map_err(source_error)?;
-    let mut storage = ["Task", "TaskScope"]
+    let mut task_storage = ["Task", "TaskScope"]
         .map(|name| task_root.child(DefinitionKind::NativeType, name, 0))
         .into_iter()
         .collect::<Result<BTreeSet<_>, _>>()
         .map_err(source_error)?;
+    let mut storage = BTreeSet::new();
+    for binding in storage_bindings {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        if !storage.insert(binding.declaration()) {
+            return Err(source_error("duplicate Native storage binding"));
+        }
+    }
     let future = future_declaration();
     for module in modules {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -146,7 +153,9 @@ fn seal_image_providers<'a>(
                     if id == future {
                         continue;
                     }
-                    if !storage.remove(&id) || !header.fields.is_empty() {
+                    let selected = task_storage.remove(&id)
+                        || (!header.generic_params.is_empty() && storage.remove(&id));
+                    if !selected || !header.fields.is_empty() {
                         return Err(source_error(format_args!(
                             "unexpected Native storage {id:?}"
                         )));
@@ -175,8 +184,13 @@ fn seal_image_providers<'a>(
             }
         }
     }
-    if !storage.is_empty() {
+    if !task_storage.is_empty() {
         return Err(source_error("missing checked Task storage declarations"));
+    }
+    if let Some(id) = storage.first() {
+        return Err(source_error(format_args!(
+            "missing checked Native storage {id:?}"
+        )));
     }
 
     let registration_error = |error| {

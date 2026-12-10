@@ -31,7 +31,7 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("fmt" | "option" | "default" | "ops")
+                            Some("fmt" | "option" | "default" | "ops" | "iter" | "cmp")
                         )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
                 .then(|| module.clone())

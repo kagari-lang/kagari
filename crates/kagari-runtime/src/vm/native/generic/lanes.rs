@@ -2,6 +2,8 @@
 
 use std::slice;
 
+use kagari_base::cancellation::CancellationToken;
+
 use crate::{
     heap::{
         GcError, GcSlot,
@@ -180,6 +182,47 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             *input = (index, self.check_lane_input(owner, index, value)?);
         }
         self.edit_lanes::<T, _>(owner, |_, mut views| views.push_row(inputs))
+    }
+
+    /// Insert at `element <= len`, shifting the suffix right in existing capacity.
+    /// Success advances the logical revision once. Failure leaves the lane and
+    /// revision unchanged. This operation never grows the lane or collects.
+    pub fn insert<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        element: usize,
+        value: &GenericValue<'_>,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        let value = self.check_lane_input(owner, index, value)?;
+        let cancel = self.execution.cancel;
+        self.edit_lanes::<T, _>(owner, |_, mut views| {
+            views.insert(index, element, value, cancel)
+        })
+    }
+
+    /// Remove an element, shifting the suffix left and keeping capacity.
+    /// An out-of-bounds position returns `None` without advancing revision.
+    /// Success advances the revision once and roots any returned reference
+    /// in this scope. Failure leaves the lane and revision unchanged.
+    pub fn remove<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        element: usize,
+    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        if owner.storage.kinds[index] == LaneKind::Ref
+            && !self.edit_lanes::<T, _>(owner, |_, views| Ok(element < views.len(index)?))?
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .take_lane_value::<T>(owner, index, LaneRead::Remove(element))?
+            .map(|data| self.mint(data)))
     }
 
     /// Replace an initialized element with a value of the lane's exact type.
@@ -415,6 +458,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<Option<ValueData>, NativeFault> {
         let guard = self.scope.guard(owner.slot);
         let kind = owner.storage.kinds[index];
+        let cancel = self.execution.cancel;
         let mut root = PendingRoot::new(self.execution, kind == LaneKind::Ref)?;
         let out = root.index;
         let tag = owner.storage.tag;
@@ -427,14 +471,14 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                     owner.slot,
                     tag,
                     guard,
-                    |_, views| read.extract(views, index, kind, out),
+                    |_, views| read.extract(views, index, kind, out, cancel),
                 ),
-                LaneRead::Pop => root.execution.heap.edit_lane_native::<T, _>(
-                    owner.slot,
-                    tag,
-                    guard,
-                    |_, views| read.extract(views, index, kind, out),
-                ),
+                LaneRead::Pop | LaneRead::Remove(_) => root
+                    .execution
+                    .heap
+                    .edit_lane_native::<T, _>(owner.slot, tag, guard, |_, views| {
+                        read.extract(views, index, kind, out, cancel)
+                    }),
             }
         }
         .and_then(|result| result)
@@ -466,6 +510,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
 enum LaneRead {
     Get(usize),
     Pop,
+    Remove(usize),
 }
 
 impl LaneRead {
@@ -475,6 +520,7 @@ impl LaneRead {
         index: usize,
         kind: LaneKind,
         out: Option<usize>,
+        cancel: &CancellationToken,
     ) -> Result<Option<LaneValue>, LaneError> {
         if views.kind(index)? != kind {
             return Err(LaneError::InvalidValue);
@@ -482,6 +528,7 @@ impl LaneRead {
         match self {
             Self::Get(element) => views.get(index, element, out).map(Some),
             Self::Pop => views.pop(index, out),
+            Self::Remove(element) => views.remove(index, element, out, cancel),
         }
     }
 }
@@ -489,3 +536,6 @@ impl LaneRead {
 fn wrong_lane() -> NativeFault {
     NativeFault::Failed("generic Native lane belongs to a different owner, position or scope")
 }
+
+#[cfg(test)]
+mod tests;

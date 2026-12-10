@@ -59,7 +59,7 @@ pub fn trait_owner(name: &str) -> ModuleIdentity {
 pub fn type_owner(name: &str) -> ModuleIdentity {
     match name {
         "String" => module("alloc", "string"),
-        "Vec" => module("alloc", "vec"),
+
         "Option" => module("core", "option"),
         "Result" => module("core", "result"),
         "Future" => module("core", "future"),
@@ -73,7 +73,7 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         "CollectionCursor" | "MapIterator" | "FilterIterator" | "TakeIterator"
         | "FilterMapIterator" | "SkipIterator" | "EnumerateIterator" | "ZipIterator"
         | "ChainIterator" => module("core", "iter"),
-        "HashMap" | "HashSet" => module("std", "collections"),
+        "Vec" | "VecIter" | "HashMap" | "HashSet" => module("std", "collections"),
         _ => panic!("unknown bundled type {name}"),
     }
     .expect("bundled type module path fits")

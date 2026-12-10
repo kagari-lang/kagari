@@ -7,6 +7,12 @@
 //! `RangeBounds` inspects endpoints without traversing a range. `Try` and
 //! `FromResidual` describe how `?` can continue a calculation or leave it early.
 
+use core::cmp::{Ord, Less, Equal, Greater};
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
 /// Describes one endpoint, independently of the other end of a range. Match
 /// the variant before using its value: an absent bound is not zero or a
 /// maximum value. For example, the upper endpoint of `1..4` excludes `4`.
@@ -338,6 +344,122 @@ impl<T> RangeBounds<T> for RangeFull {
 
     fn end_bound(self) -> Bound<T> {
         full_bound::<T>(self, true)
+    }
+}
+
+/// Keeps the range iterator's successor operation private to Core's fixed-width integers.
+trait RangeStep: Ord {
+    fn successor(self) -> Self;
+}
+
+impl RangeStep for i8 {
+    fn successor(self) -> Self {
+        self + 1i8
+    }
+}
+
+impl RangeStep for i16 {
+    fn successor(self) -> Self {
+        self + 1i16
+    }
+}
+
+impl RangeStep for i32 {
+    fn successor(self) -> Self {
+        self + 1i32
+    }
+}
+
+impl RangeStep for i64 {
+    fn successor(self) -> Self {
+        self + 1i64
+    }
+}
+
+impl RangeStep for u8 {
+    fn successor(self) -> Self {
+        self + 1u8
+    }
+}
+
+impl RangeStep for u16 {
+    fn successor(self) -> Self {
+        self + 1u16
+    }
+}
+
+impl RangeStep for u32 {
+    fn successor(self) -> Self {
+        self + 1u32
+    }
+}
+
+impl RangeStep for u64 {
+    fn successor(self) -> Self {
+        self + 1u64
+    }
+}
+
+struct RangeCursor<T> {
+    var current: Option<T>,
+    val end: Bound<T>
+}
+
+impl<T: RangeStep> Iterator for RangeCursor<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val item = self.current?;
+        val (end, inclusive) = match self.end {
+            Included(end) => (end, true),
+            Excluded(end) => (end, false),
+            Unbounded => {
+                return None;
+            },
+        };
+        match item.cmp(end) {
+            Less => {
+                self.current = Some(item.successor());
+                Some(item)
+            },
+            Equal => {
+                // Stop without taking the successor: the included end can be MAX.
+                self.current = None;
+                if inclusive {
+                    Some(item)
+                } else {
+                    None
+                }
+            },
+            Greater => {
+                self.current = None;
+                None
+            },
+        }
+    }
+}
+
+fn range_cursor<T: RangeStep>(start: Bound<T>, end: Bound<T>) -> Iterator<Item = T> {
+    val current = match start {
+        Included(item) => Some(item),
+        _ => None,
+    };
+    RangeCursor<T> { current, end }
+}
+
+impl<T: RangeStep> Iterable for Range<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        range_cursor(self.start_bound(), self.end_bound())
+    }
+}
+
+impl<T: RangeStep> Iterable for RangeInclusive<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        range_cursor(self.start_bound(), self.end_bound())
     }
 }
 

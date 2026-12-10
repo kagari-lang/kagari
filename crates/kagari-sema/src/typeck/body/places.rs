@@ -74,13 +74,7 @@ impl<'a> BodyChecker<'a> {
                 let base_ty = self
                     .resolve_readable_place_type(*base, env)
                     .unwrap_or(Ty::error());
-                let context = self
-                    .trait_bounds_for(&base_ty, env)
-                    .into_iter()
-                    .find(|bound| {
-                        Protocol::from_definition(&bound.declaration) == Some(Protocol::Index)
-                    })
-                    .and_then(|bound| bound.arguments.into_iter().next());
+                let context = self.index_key_context(&base_ty, env);
                 let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
                 if base_ty.is_never() {
                     self.type_table.insert_place(place_id, base_ty.clone());
@@ -224,13 +218,7 @@ impl<'a> BodyChecker<'a> {
                 let base_ty = self
                     .resolve_readable_place_type(*base, env)
                     .unwrap_or(Ty::error());
-                let context = self
-                    .trait_bounds_for(&base_ty, env)
-                    .into_iter()
-                    .find(|bound| {
-                        Protocol::from_definition(&bound.declaration) == Some(Protocol::Index)
-                    })
-                    .and_then(|bound| bound.arguments.into_iter().next());
+                let context = self.index_key_context(&base_ty, env);
                 let index_ty = self.infer_expr_type_expected(*index, env, context.as_ref());
                 if !matches!((base_ty).kind(), TyKind::Array(_) | TyKind::Tuple(_))
                     && let Some(requested) =

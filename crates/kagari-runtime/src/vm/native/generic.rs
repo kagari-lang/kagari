@@ -2,6 +2,7 @@
 
 use std::{
     any::TypeId,
+    cell::Cell,
     iter::successors,
     marker::PhantomData,
     slice,
@@ -34,13 +35,12 @@ use crate::{
         payload::NativeData,
     },
     scalar::Scalar,
-    vm::{
-        EntryArguments, Execution, ExecutionError, Fault, Returned, call::CallHandoff, poll_heap,
-        reentry::ScopedReturn, valid_scalar,
-    },
+    vm::{Execution, Fault, Returned, call::CallHandoff, poll_heap, valid_scalar},
 };
 
+mod callbacks;
 mod lanes;
+mod scratch;
 
 #[cfg(test)]
 mod tests;
@@ -94,6 +94,7 @@ struct Scope<'scope> {
     id: u64,
     parent: Option<&'scope Scope<'scope>>,
     guard: Option<(GcSlot, &'scope LaneGuard)>,
+    indices: Option<&'scope [Cell<usize>]>,
 }
 
 impl<'scope> Scope<'scope> {
@@ -105,7 +106,12 @@ impl<'scope> Scope<'scope> {
         let id = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| NativeFault::Failed("generic Native scope identities exhausted"))?;
-        Ok(Self { id, parent, guard })
+        Ok(Self {
+            id,
+            parent,
+            guard,
+            indices: None,
+        })
     }
 
     fn active(&self, id: u64) -> bool {
@@ -127,6 +133,11 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     /// The cancellation token for this execution. Poll it in long Rust loops.
     pub fn cancel(&self) -> &CancellationToken {
         self.execution.cancel
+    }
+
+    /// Check for cancellation without collecting or reentering the VM.
+    pub fn check_cancel(&self) -> Result<(), NativeFault> {
+        self.cancel().check().map_err(|_| Fault::Cancelled.into())
     }
 
     /// Fetch a checked argument by its zero-based position in the declaration.
@@ -202,8 +213,25 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         run: impl for<'inner> FnOnce(&mut GenericCtx<'inner, 'vm>) -> Result<R, NativeFault>,
     ) -> Result<R, NativeFault> {
         let scope = Scope::new(Some(&self.scope), None)?;
-        let (prepared, selected, bases) = (self.prepared, self.selected, self.bases);
-        self.execution.with_temp_roots(|execution| {
+        Self::run_temp_scope(
+            self.execution,
+            self.prepared,
+            self.selected,
+            self.bases,
+            scope,
+            run,
+        )
+    }
+
+    fn run_temp_scope<R>(
+        execution: &mut Execution<'vm>,
+        prepared: &PreparedGenericCall,
+        selected: &[PreparedCallback],
+        bases: [usize; 2],
+        scope: Scope<'_>,
+        run: impl for<'inner> FnOnce(&mut GenericCtx<'inner, 'vm>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        execution.with_temp_roots(|execution| {
             run(&mut GenericCtx {
                 execution,
                 prepared,
@@ -288,102 +316,6 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             .heap
             .alloc_lane_native(storage.tag, data, &storage.kinds)?;
         let data = capture(&mut root, expected, Returned::Ref(slot))?;
-        drop(root);
-        Ok(self.mint(data))
-    }
-
-    /// Call the exact script or Native target selected by the linked callable
-    /// requirement. Arguments must match its checked signature, in source order.
-    /// Reference results are handed off to this scope before the nested frame
-    /// exits. Legacy Native adapters may acquire their own roots internally.
-    /// A trap from the selected target also fails the enclosing Native call.
-    pub fn invoke_selected(
-        &mut self,
-        index: usize,
-        args: &[&GenericValue<'_>],
-    ) -> Result<GenericValue<'scope>, NativeFault> {
-        let target = *self.selected.get(index).ok_or(Fault::InvalidCallable)?;
-        let signature = self
-            .prepared
-            .callbacks
-            .get(index)
-            .ok_or(Fault::InvalidCallable)?;
-        if args.len() != signature.params.len() {
-            return Err(NativeFault::Failed("wrong generic Native callback arity"));
-        }
-        let mut refs = Vec::new();
-        let mut scalars = Vec::new();
-        let ref_count = signature
-            .params
-            .iter()
-            .filter(|param| SlotBank::for_value(&param.ty) == SlotBank::Ref)
-            .count();
-        refs.try_reserve_exact(ref_count)
-            .map_err(|_| GcError::AllocationFailure)?;
-        scalars
-            .try_reserve_exact(args.len() - ref_count)
-            .map_err(|_| GcError::AllocationFailure)?;
-        for (value, expected) in args.iter().zip(&signature.params) {
-            match self.checked_value(value, expected)? {
-                LaneValue::Unit => scalars.push(0),
-                LaneValue::Scalar(bits) => scalars.push(bits),
-                LaneValue::Ref(index) => {
-                    let slot = self.execution.heap.scoped_slot(index);
-                    self.execution.validate_host_entry(slot, &expected.ty)?;
-                    refs.push(slot);
-                }
-            }
-        }
-        let args = EntryArguments::Selected {
-            refs: &refs,
-            scalars: &scalars,
-        };
-        self.execution.check_reentry_failure()?;
-        // The scoped runner also needs a valid slot on scalar or Unit exits.
-        let reserve = SlotBank::for_value(&signature.result.ty) == SlotBank::Ref
-            || matches!(target, PreparedCallback::Script(_));
-        let mut root = PendingRoot::new(self.execution, reserve)?;
-        let result = match target {
-            PreparedCallback::Script(target) => {
-                let dst = root.index.expect("script callback result slot reserved");
-                root.execution
-                    .reenter_scoped(target, args, dst)
-                    .map(|returned| match returned {
-                        ScopedReturn::Unit => Returned::Unit,
-                        ScopedReturn::Scalar(bits) => Returned::Scalar(bits),
-                        ScopedReturn::Ref => Returned::Ref(root.execution.heap.scoped_slot(dst)),
-                    })
-            }
-            PreparedCallback::Native(slot) => {
-                let dst = root.index;
-                root.execution
-                    .call_native_selected_with(slot, args, |execution, _, returned| {
-                        if let Returned::Ref(slot) = returned {
-                            let dst = dst.ok_or(Fault::InvalidCallable)?;
-                            // SAFETY: materialization keeps the result live until publication.
-                            unsafe { execution.heap.scoped_set(dst, slot) };
-                        }
-                        Ok(returned)
-                    })
-                    .map_err(ExecutionError::from)
-            }
-        };
-        let returned = result.map_err(|error| {
-            let error = Arc::new(error);
-            // A script trap is not a Rust-level recovery boundary. Preserve it
-            // even if the provider discards the Result of the selected call.
-            let failure = &mut root.execution.scratch.reentry_failure;
-            if failure.is_none() {
-                *failure = Some(Arc::clone(&error));
-            }
-            NativeFault::Execution(error)
-        })?;
-        root.execution.check_reentry_failure()?;
-        if let Returned::Ref(slot) = returned {
-            root.execution
-                .check_parkable(slice::from_ref(&slot), false)?;
-        }
-        let data = capture(&mut root, &signature.result, returned)?;
         drop(root);
         Ok(self.mint(data))
     }

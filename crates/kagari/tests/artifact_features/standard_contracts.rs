@@ -27,15 +27,17 @@ fn source_free_native_bindings_execute_and_release_scopes() {
     let engine = portable::installation(None, &cancel).unwrap().into_engine();
     let program = engine.link(fixture(&cancel), &cancel).unwrap();
     let methods = program.bind::<(), i32>("required_methods").unwrap();
+    let vector = program.bind::<(), i32>("required_vec").unwrap();
     let mut actor = program.runtime(Limits {
         frames: 64,
         max_heap_bytes: 8 * 1024,
         ..Limits::default()
     });
-    // Each invocation allocates new String results, the array and boxed Results.
-    // Leaked roots or retained scopes exhaust this budget across invocations.
+    // String, array and Vec allocations share this heap budget. Leaked roots,
+    // retained cursors or unrefunded sort scratch would exhaust it across calls.
     for _ in 0..128 {
         assert_eq!(actor.call(methods, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call(vector, (), &cancel).unwrap(), 42);
     }
 }
 

@@ -73,7 +73,12 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         );
     }
 
-    for entry in ["check_overflowing_policies", "check_in_range_policies"] {
+    for entry in [
+        "check_overflowing_policies",
+        "check_in_range_policies",
+        "check_array_iteration",
+        "check_range_iteration",
+    ] {
         let check = program.bind::<(), bool>(entry).unwrap();
         assert!(actor.call(check, (), cancel).unwrap(), "{entry}");
     }
@@ -141,6 +146,39 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
     let task = actor.submit(scoped, (&handle, 41), cancel).unwrap();
     assert_eq!(actor.drive_bounded(256).unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 43);
+}
+
+#[test]
+fn core_only_iterable_rejects_unbounded_ranges() {
+    let cancel = CancellationToken::default();
+    let expected = [
+        "RangeFrom<i32>",
+        "RangeFull",
+        "RangeTo<i32>",
+        "RangeToInclusive<i32>",
+    ];
+    let mut source = String::new();
+    for (index, range) in expected.iter().enumerate() {
+        source.push_str(&format!(
+            "fn check_{index}(r: core::ops::{range}) {{ for _ in r {{}} }}\n"
+        ));
+    }
+    let (input, root) = core_input("range-iterable.kgr", &source, &cancel);
+    let snapshot = SemanticDb::default().snapshot(input, &cancel).unwrap();
+    let error = snapshot.check_program(root, &cancel).unwrap_err();
+    let ProgramCheckError::Diagnostics(diagnostics) = error else {
+        panic!("expected for-loop diagnostics, got {error:?}");
+    };
+    let mut actual = Vec::new();
+    for entry in &diagnostics {
+        assert_eq!(entry.file, root, "{entry:?}");
+        let DiagnosticKind::InvalidForIterable { type_name } = &entry.diagnostic.kind else {
+            panic!("expected a for-loop diagnostic, got {entry:?}");
+        };
+        actual.push(type_name.as_str());
+    }
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 #[test]

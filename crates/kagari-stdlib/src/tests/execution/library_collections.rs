@@ -16,10 +16,9 @@ fn verified_compact(name: &str, text: &str, cancel: &CancellationToken) -> Verif
 }
 
 fn linked_compact(name: &str, text: &str, cancel: &CancellationToken) -> Program {
+    let verified = verified_compact(name, text, cancel);
     let engine = portable::installation(None, cancel).unwrap().into_engine();
-    engine
-        .link(verified_compact(name, text, cancel), cancel)
-        .unwrap()
+    engine.link(verified, cancel).unwrap()
 }
 
 fn run_compact<T: Scalar + Copy + PartialEq + Debug>(name: &str, text: &str, expected: T) {
@@ -54,6 +53,33 @@ fn list_equality_calls_selected_script_comparator_and_stops_at_first_difference(
         .run_entry(&cancel)
         .unwrap();
     assert_eq!(value.scalar::<i32>(), Some(21));
+}
+
+#[test]
+fn vec_nc02_stable_equal_keys_keep_input_order() {
+    run_compact(
+        "selected-stable-order.kgr",
+        include_str!("../../../tests/fixtures/collections/selected-stable-order.kgr"),
+        true,
+    );
+}
+
+#[test]
+fn vec_nc02_sort_updates_inferred_alias() {
+    run_compact(
+        "sort-aliases.kgr",
+        include_str!("../../../tests/fixtures/collections/sort-aliases.kgr"),
+        true,
+    );
+}
+
+#[test]
+fn vec_nc02_sort_uses_unsigned_and_string_order() {
+    run_compact(
+        "sort-scalars.kgr",
+        include_str!("../../../tests/fixtures/collections/sort-scalars.kgr"),
+        true,
+    );
 }
 
 #[test]
