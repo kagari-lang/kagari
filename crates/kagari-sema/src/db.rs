@@ -1,0 +1,183 @@
+//! Immutable semantic views over exact source snapshots, with demand-driven checking.
+
+mod body;
+pub(crate) mod declarations;
+mod error_boundaries;
+mod full;
+mod input_fingerprint;
+mod recency;
+pub(crate) mod recovery;
+pub(crate) mod semantic_cache;
+pub(crate) mod signatures;
+mod source_cache;
+mod source_preparation;
+mod views;
+
+pub use body::BodyView;
+pub use views::{DiagnosticView, ModuleView, ProjectView};
+
+#[cfg(test)]
+use crate::tests::cancellation::{Checkpoint, checkpoint};
+use crate::{
+    analysis::{error::AnalysisError, inputs::AnalysisInputs},
+    typeck::const_budget::ConstLimits,
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_hir::collections::HashMap;
+#[cfg(test)]
+use kagari_hir::imports::solver::SolverLimits;
+use kagari_source::{
+    identity::FileId,
+    source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
+};
+use kagari_syntax::parser::ParseLimits;
+use semantic_cache::SemanticCache;
+use source_cache::SourceCache;
+use std::sync::{Arc, OnceLock};
+
+const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
+
+/// Counts exact-provenance document-cache activity since the session began.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceCacheStats {
+    pub hits: usize,
+    pub misses: usize,
+    pub evictions: usize,
+}
+
+/// Pure signature products successfully rebound to one project's current source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SignatureReuse {
+    pub type_surfaces: bool,
+    /// Functions that reused a cached parameter or result type.
+    pub callable_contracts: usize,
+}
+
+/// Least-recently-used cache budgets for source-independent semantic products.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticCacheLimits {
+    pub signatures: usize,
+    pub constant_owners: usize,
+    pub bodies: usize,
+}
+
+impl Default for SemanticCacheLimits {
+    fn default() -> Self {
+        Self {
+            signatures: 16,
+            constant_owners: 512,
+            bodies: 4096,
+        }
+    }
+}
+
+/// Owns source identities, analysis settings and bounded reusable query products.
+/// Source-bound semantic views are always built for the supplied snapshot.
+#[derive(Debug, Clone)]
+pub struct SemanticDb {
+    source_root: String,
+    #[cfg(test)]
+    pub(crate) import_solver_limits: Option<SolverLimits>,
+    const_limits: ConstLimits,
+    parse_limits: ParseLimits,
+    max_semantic_diagnostics: usize,
+    inline_ids: HashMap<(FileId, String), FileId>,
+    source_cache: SourceCache,
+    semantic_cache: SemanticCache,
+    environment_fingerprint: OnceLock<String>,
+}
+
+impl Default for SemanticDb {
+    fn default() -> Self {
+        Self::new(SourceDatabase::default().root()).expect("captured source root")
+    }
+}
+
+impl SemanticDb {
+    /// Creates a session with an explicit absolute root without filesystem access.
+    pub fn new(source_root: &str) -> Result<Self, SourceDatabaseError> {
+        let sources = SourceDatabase::new(source_root)?;
+        Ok(Self {
+            source_root: sources.root().to_owned(),
+            #[cfg(test)]
+            import_solver_limits: None,
+            parse_limits: Default::default(),
+            const_limits: Default::default(),
+            max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
+            inline_ids: HashMap::default(),
+            source_cache: SourceCache::default(),
+            semantic_cache: SemanticCache::default(),
+            environment_fingerprint: OnceLock::new(),
+        })
+    }
+
+    /// Sets the per-module semantic diagnostic budget for future snapshots.
+    pub fn set_max_semantic_diagnostics(&mut self, limit: usize) {
+        if self.max_semantic_diagnostics != limit {
+            self.environment_fingerprint.take();
+            self.max_semantic_diagnostics = limit;
+        }
+    }
+
+    /// Sets constant-evaluation limits for future snapshots.
+    pub fn set_const_limits(&mut self, limits: ConstLimits) {
+        if self.const_limits != limits {
+            self.environment_fingerprint.take();
+            self.const_limits = limits;
+        }
+    }
+
+    /// Sets parser limits for future snapshots.
+    pub fn set_parse_limits(&mut self, limits: ParseLimits) {
+        if self.parse_limits != limits {
+            self.environment_fingerprint.take();
+            self.parse_limits = limits;
+        }
+    }
+
+    /// Returns cumulative parse and lowering cache activity for supplied documents.
+    pub fn source_cache_stats(&self) -> SourceCacheStats {
+        self.source_cache.stats
+    }
+
+    /// Sets the cache budgets for future snapshots; zero disables a tier.
+    /// Changing the budgets starts a new semantic cache. Existing views keep theirs.
+    pub fn set_semantic_cache_limits(&mut self, limits: SemanticCacheLimits) {
+        if self.semantic_cache.limits() != limits {
+            self.semantic_cache = SemanticCache::new(limits);
+        }
+    }
+
+    /// Prepares parsing, lowering, imports and declaration sites only.
+    /// Signature, constant and body checking run only for queries that need them.
+    /// Preparation failures, including cancellation, return no project view.
+    pub fn snapshot(
+        &mut self,
+        sources: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<ProjectView, AnalysisError> {
+        let (graph, modules) = self.prepare_declarations(&sources, None, cancel)?;
+        #[cfg(test)]
+        checkpoint(Checkpoint::Publish);
+        cancel.check()?;
+        Ok(ProjectView::new(
+            self.inputs(),
+            sources,
+            graph,
+            modules,
+            self.semantic_cache.clone(),
+        ))
+    }
+}
+
+impl SemanticDb {
+    /// Captures settings independently of any source snapshot or analysis result.
+    pub fn inputs(&self) -> Arc<AnalysisInputs> {
+        Arc::new(AnalysisInputs::new(
+            self.source_root.clone(),
+            self.const_limits,
+            self.parse_limits,
+            self.max_semantic_diagnostics,
+        ))
+    }
+}

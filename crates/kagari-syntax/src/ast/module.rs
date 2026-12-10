@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::{
@@ -44,7 +44,7 @@ use crate::{
 /// drop(parsed);
 /// drop(root);
 /// assert!(child.text().contains("fn f()"));
-/// # Ok::<(), kagari_common::cancellation::Cancelled>(())
+/// # Ok::<(), kagari_base::cancellation::Cancelled>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct ModuleSyntax {
@@ -74,6 +74,14 @@ impl ModuleSyntax {
     /// The complete original physical source, even for a retained inline body.
     pub fn source(&self) -> &SourceFile {
         &self.file.source
+    }
+
+    /// Retain the complete physical parse, sharing its nodes, tokens and source.
+    /// This includes trailing trivia and recovered tokens outside the selected body.
+    pub fn physical_parse(&self) -> Parse {
+        Parse {
+            file: self.file.clone(),
+        }
     }
 
     /// Original spelling of [`Self::full_span`], without literal decoding or formatting.
@@ -210,11 +218,20 @@ impl Ast<'_, ModuleDef> {
 /// A private body ID tied to its exact parse allocation. A foreign parse cannot resolve it.
 /// The weak reference retains neither AST nodes nor source text. This is not a
 /// persistent or cross-revision identifier, even when two parses share a SourceFile.
+/// Equality identifies the same body in the same parse, not equal source ranges.
 #[derive(Debug, Clone)]
 pub struct ModuleLocation {
     file: Weak<ParsedFile>,
     id: ModuleId,
 }
+
+impl PartialEq for ModuleLocation {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Weak::ptr_eq(&self.file, &other.file)
+    }
+}
+
+impl Eq for ModuleLocation {}
 
 impl ModuleLocation {
     /// Resolve against the original parse or one of its clones.

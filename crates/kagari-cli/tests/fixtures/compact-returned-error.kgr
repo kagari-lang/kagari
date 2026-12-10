@@ -1,0 +1,10 @@
+use std::io::println;
+
+fn fail() -> Result<i32, String> {
+    Err("original")
+}
+
+fn main() -> Result<i32, String> {
+    println("before error");
+    Ok(fail()?)
+}

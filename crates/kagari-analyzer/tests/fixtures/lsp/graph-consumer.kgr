@@ -1,0 +1,3 @@
+fn run() -> i32 {
+    crate::child::$0answer()
+}

@@ -38,7 +38,7 @@ transaction. Sort, reverse, retain and dedup propagate callback, receiver and
 cancellation failures while preserving valid storage and completed effects.
 Vec sorting retains every original element, but may change their order;
 custom container writes may leave partial progress. This does not relax individual
-write validation or the separate host-path and reload publication contracts.
+write validation or the separate Host field and reload publication contracts.
 The [collection contract](collection-access.md) defines these mutation guarantees.
 
 Frame scopes share one session-owned stack. Each scope unwinds only its own suffix
@@ -46,7 +46,7 @@ on failure, preserving suspended callers that may handle an ordinary nested trap
 Frame roots and call counters are released after cancellation and quarantine too.
 Invalid frame slots, mutation through a suspended scope and out-of-order scope
 destruction are engine invariant failures and quarantine the runtime.
-Missing linked function/module/path slots and unsupported verified call targets
+Missing linked function, module or Host field slots and unsupported verified call targets
 also indicate broken execution state, not recoverable script traps. Quarantine
 still unwinds frames and releases their roots and call-depth accounting.
 Candidate access to any static cell is an execution-phase violation, including
@@ -101,7 +101,7 @@ all effects that occurred while computing its result.
 
 ## Modification guarantees
 
-Standard container and typed-path mutations validate the target, types,
+Standard container mutations validate the target, types,
 declared access, arithmetic, and capacity before committing. Rejection
 leaves the target's logical contents unchanged by that operation; backing-capacity
 reservations have the separate accounting rule below. This does not undo effects of
@@ -136,27 +136,21 @@ includes the prepared result before the removed entry's units are released.
 Resource exhaustion keeps its structured classification through builtins and
 the VM; it does not become a script trap or a different resource limit.
 
-A host path mutation prepares both the value update and its dirty record before
-commit. The commit does not allocate fallibly or invoke arbitrary script code.
-It cannot update the field and then report an ordinary failure because dirty
-record creation failed. Custom adapters must satisfy this same contract.
+A direct Host field write validates the receiver, new value and write authority,
+then calls the [prepared setter](host-interop.md#host-field-reads-and-writes) under
+a unique loan. Preparation can fail or do fallible work without changing the
+target. The runtime protects its inputs across preparation and synchronous
+reentry, polls for cancellation and sticky termination after preparation, and
+revalidates the receiver before guarded commit. Dropping the uncommitted action
+releases its reservations. No implicit getter, write log or dirty record accompanies
+the operation.
 
-HostPathAdapter uses a fallible `with_prepare_write` callback returning a
-`PreparedHostPathWrite` action. Preparation must not change the target. It resolves
-the stable host location, checks host invariants, and reserves anything the action
-needs. Dropping an uncommitted action releases those reservations. The runtime
-reserves ledger capacity before
-running the action and appending the prepared record. There is no fallible write
-callback or synchronous dirty hook. The host consumes the ledger after execution.
-
-A provided old-value reader must succeed; its error cannot be ignored by Set.
-Old/new heap values and path arguments remain rooted through preparation and
-commit. Preparation may explicitly collect. Commit cannot execute script, mutate
-script heap storage, allocate through the runtime, or collect. Unwinding commit
-panics and attempts to enter execution quarantine the runtime, even when a host
-action swallows the rejected nested operation. These return EngineFault (embedding
-EngineInvariant), not a business Result or ordinary trap. There is no promise of
-target rollback after a broken commit invariant. Other completed effects remain.
+Commit cannot execute script, mutate script heap storage, allocate through the
+runtime, or collect. An unwinding panic or attempted reentry quarantines the
+runtime, even if the action swallows the rejected nested operation. These return
+EngineFault (embedding EngineInvariant), not a business Result or ordinary trap.
+There is no promised target rollback after a broken commit invariant. Effects
+already completed by evaluating the RHS or by earlier operations remain visible.
 
 Cancellation and resource termination remain recorded for the active session and
 cannot be swallowed to continue executing that root. `ResourceState` owns admission
@@ -173,8 +167,8 @@ successful reentry or return success for that root. An ordinary Trap observer
 failure cannot replace the recorded termination; EngineFault or quarantine still
 takes precedence. Releasing the final session scope clears termination without
 quarantining the runtime. New root calls use fresh execution state; a reused
-cancelled token still rejects immediately. Commit actions do not poll cancellation,
-so termination cannot split a field write from its dirty record.
+cancelled token still rejects immediately. Commit actions do not poll cancellation; a request during a valid commit is
+observed at a later poll, after the update has been published.
 
 External database writes, network messages, and other irreversible effects belong
 to explicit host APIs or host transactions. Custom host functions may partially
@@ -184,8 +178,9 @@ requires a host-owned transaction; Kagari does not infer or emulate one.
 ## Acceptance examples
 
 - Deducting gold and then failing to grant an item retains the deduction.
-- A failed array insertion or checked path update leaves its target unchanged.
-- Dirty-record preparation failure does not commit the corresponding field write.
+- A failed array insertion leaves its target unchanged.
+- A Host setter preparation failure or cancellation before commit does not publish
+  the prepared field update.
 - A trap during nested host reentry clears all execution resources exactly once.
 - Reentry shares the outer version, cancellation state and call-depth limit.
 

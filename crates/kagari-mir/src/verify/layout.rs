@@ -3,16 +3,16 @@ use crate::{
     instruction::{CallTarget, Instruction},
     verify::{Context, MirVerificationError, MirVerificationErrorKind as Error},
 };
-use kagari_contract::{
-    host, layout,
-    layout::{LayoutValidationError, validate_layouts},
-    types::{
+use kagari_exec::{
+    declarations::verify::validate_native_declarations,
+    exec_types::{
         inherent::native_signatures_match,
         named::verify as named_verify,
         verify::{self as abi_verify, private_types},
     },
+    host, layout,
+    layout::{LayoutValidationError, validate_layouts},
 };
-use kagari_types::declaration::verify::validate_native_declarations;
 use std::iter;
 
 pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), MirVerificationError> {
@@ -22,7 +22,6 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
         &module.structures,
         &module.enumerations,
         context.cancel,
-        context.definitions,
     )
     .map_err(|error| {
         context.error(match error {
@@ -39,10 +38,11 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
             .flat_map(|declaration| {
                 declaration
                     .function
+                    .signature
                     .params
                     .iter()
                     .map(|param| &param.ty)
-                    .chain(iter::once(&declaration.function.return_type))
+                    .chain(iter::once(&declaration.function.signature.return_type))
             })
             .chain(module.native_targets.iter().flat_map(|import| {
                 import
@@ -87,23 +87,18 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
     {
         return Err(context.error(Error::InvalidHostInterface));
     }
-    abi_verify::validate(
-        &module.abi.public_items,
-        &module.identity,
-        context.cancel,
-        context.definitions,
-    )
-    .map_err(|error| {
-        context.error(match error {
-            LayoutValidationError::Cancelled => Error::Cancelled,
-            _ => Error::InvalidPublicAbi,
-        })
-    })?;
+    abi_verify::validate(&module.abi.public_items, &module.identity, context.cancel).map_err(
+        |error| {
+            context.error(match error {
+                LayoutValidationError::Cancelled => Error::Cancelled,
+                _ => Error::InvalidPublicAbi,
+            })
+        },
+    )?;
     named_verify::validate(
         &module.abi.named_declarations,
         &module.abi.public_items,
         &module.identity,
-        context.definitions,
         context.cancel,
     )
     .map_err(|error| {
@@ -120,7 +115,6 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
         &module.structures,
         &module.enumerations,
         context.cancel,
-        context.definitions,
     )
     .map_err(|error| {
         context.error(match error {
@@ -132,22 +126,16 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
     validate_native_declarations(
         &module.abi.native_declarations,
         &module.identity,
-        context.definitions,
         context.cancel,
     )
     .map_err(|_| context.error(Error::InvalidPublicAbi))?;
-    if !native_signatures_match(
-        &module.abi.public_items,
-        &module.abi.native_declarations,
-        context.definitions,
-    ) {
+    if !native_signatures_match(&module.abi.public_items, &module.abi.native_declarations) {
         return Err(context.error(Error::InvalidPublicAbi));
     }
     abi_verify::validate_trait_references(
         &module.abi.trait_references,
         &module.identity,
         context.cancel,
-        context.definitions,
     )
     .map_err(|error| {
         context.error(match error {
@@ -160,7 +148,6 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
         &module.abi.public_items,
         &module.identity,
         context.cancel,
-        context.definitions,
     )
     .map_err(|error| {
         context.error(match error {
@@ -174,7 +161,6 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
         &module.identity,
         &module.abi.public_items,
         context.cancel,
-        context.definitions,
     )
     .map_err(|_| context.error(Error::Cancelled))?
     {
@@ -185,30 +171,27 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
         &module.identity,
         &module.abi.public_items,
         context.cancel,
-        context.definitions,
     )
     .map_err(|_| context.error(Error::Cancelled))?
     {
         return Err(context.error(Error::InvalidEnumLayout));
     }
-    validate_layouts(&module.structures, context.cancel, context.definitions).map_err(|error| {
+    validate_layouts(&module.structures, context.cancel).map_err(|error| {
         context.error(match error {
             LayoutValidationError::Invalid => Error::InvalidStructLayout,
             LayoutValidationError::Limit { resource, limit } => Error::Limit { resource, limit },
             LayoutValidationError::Cancelled => Error::Cancelled,
         })
     })?;
-    layout::validate_enum_layouts(
-        &module.enumerations,
-        &module.structures,
-        context.cancel,
-        context.definitions,
+    layout::validate_enum_layouts(&module.enumerations, &module.structures, context.cancel).map_err(
+        |error| {
+            context.error(match error {
+                LayoutValidationError::Invalid => Error::InvalidEnumLayout,
+                LayoutValidationError::Limit { resource, limit } => {
+                    Error::Limit { resource, limit }
+                }
+                LayoutValidationError::Cancelled => Error::Cancelled,
+            })
+        },
     )
-    .map_err(|error| {
-        context.error(match error {
-            LayoutValidationError::Invalid => Error::InvalidEnumLayout,
-            LayoutValidationError::Limit { resource, limit } => Error::Limit { resource, limit },
-            LayoutValidationError::Cancelled => Error::Cancelled,
-        })
-    })
 }

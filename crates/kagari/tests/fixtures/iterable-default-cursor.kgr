@@ -5,6 +5,7 @@ struct Deferred<T, U> {
 
 impl<T, U> Iterator for Deferred<T, U> {
     type Item = U;
+
     fn next(self) -> Option<U> {
         match (self.read)() {
             Some(item) => Some((self.mapper)(item)),
@@ -26,6 +27,7 @@ struct Counter {
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.remaining == 0 {
             None
@@ -40,8 +42,8 @@ struct Values {}
 
 impl Iterable for Values {
     type Item = i32;
-    type Iter = Counter;
-    fn iter(self) -> Counter {
+
+    fn iter(self) -> Iterator<Item = i32> {
         Counter { remaining: 1 }
     }
 }

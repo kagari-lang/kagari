@@ -38,7 +38,7 @@ stateful cleanup scenarios.
 | Pure algorithms and numeric boundaries | Rust tables or narrowly parameterized cases | Independent reference values, bit patterns, allowed sets and traps |
 | Lowering, IR, bytecode and artifact admission | Constructed inputs and focused Rust assertions | Typed operands, effects, forged-input rejection and source-free validation |
 | Multimodule and package acquisition | Fixture trees plus Rust graph/filesystem scenarios | Locks, fingerprints, namespaces and retained snapshots |
-| Incremental analysis, caches and scoped identity | Explicit Rust scenarios | Reuse, invalidation, owner identity and old-snapshot isolation |
+| Analysis across input changes and declaration membership | Explicit Rust scenarios | Current-input facts, owner identity and old-snapshot isolation |
 | GC, roots, handles and resources | Explicit Rust scenarios; external source where useful | Foreign/stale rejection, accounting and release order |
 | Host borrowing, conversion and reentry | Explicit Rust and compile-fail scenarios | Scoped access, alias rules, unwinding and synchronous reentry |
 | Async, cancellation, statics and reload | Explicit Rust scenarios; external source where useful | Poll/drop/wake order, publication, version choice and cleanup |
@@ -194,7 +194,7 @@ Use the existing owners as templates, not a new universal runner:
   path fields map the owned temp root to `$FIXTURE`; arbitrary message/excerpt text
   and CRLF are not rewritten. The existing toolchain target owns bounded pipe
   capture, process deadlines, kill/wait cleanup and exclusive temporary directories.
-- [HIR UI cases](../crates/kagari-hir/src/tests/ui.rs) group bare, installed-standard
+- [Semantic UI cases](../crates/kagari-sema/src/tests/ui.rs) group bare, installed-standard
   and local-function diagnostics without inferring policy from source comments.
   They bind final records to captured sources before projection. Stronger typed
   payloads, healthy-neighbor facts, query identity and codegen rejection remain
@@ -231,7 +231,7 @@ Use the existing owners as templates, not a new universal runner:
   test support rather than a second identity-collection implementation.
 - Bytecode disassembly goldens under `kagari-bytecode/tests/fixtures/disassembly`
   contain stable body/descriptor fragments only. Dynamic header/fingerprint facts,
-  scoped identity, independent decoding and writer-error behavior stay explicit.
+  declaration membership, independent decoding and writer-error behavior stay explicit.
 - [Numeric predicate programs](../crates/kagari/src/runtime/tests/language/numeric_checks.rs)
   share bounded source generation and retain the expression for each failure
   marker. Integer/float owners retain their own compilation, routes, result/root,
@@ -342,7 +342,6 @@ The workspace keeps nine integration targets for concrete boundaries:
 | `kagari-analyzer` / `stdio` | Launches the actual analyzer process to verify framed stdio messages, synchronization, bounded transport and shutdown. |
 | `kagari-stdlib` / `native_schema` | External derive, `native_data!` and Serde expansion against ordinary runtime visibility. Manual rollback cases live beside schema registration. |
 | `kagari-stdlib` / `allocation_contracts` | A single custom global allocator with thread-local measurement windows for the existing native/interface allocation assertions. |
-| `kagari-stdlib` / `library_measurements` | Ignored manual timing workload with a separate allocator process; ordinary test success is not a performance result. |
 | `kagari-runtime` / `core_calls` | Provider-independent whole-call measurement with an explicitly authored application Native module and a separate allocator process. |
 
 Runtime's unit/test/example graph excludes kagari-stdlib. Standard-library-dependent
@@ -401,10 +400,10 @@ Select cases at the layer whose behavior changed; this table is not a local swee
 
 | Contract | Existing owner |
 | --- | --- |
-| Manifest inheritance, namespace/path policy, declared module trees and workspace selection | `kagari-package/src/modules/input_tests.rs` and `src/workspace/tests.rs` |
-| Shared locks, exact host integrity, cycles/diamonds, disjoint revisions and relocation | `kagari-package/src/graph/tests.rs` |
-| Importer aliases, empty roots, visibility, unused bodies, implementation-only dependencies and retained scopes | `kagari-package/src/tests/analysis.rs` and the HIR import/signature owners |
-| Canonical native contracts and provider/query-setting identity | `kagari-types` native compiler-input unit case and `kagari-hir` environment-identity unit case |
+| Manifest inheritance, source identity/path policy, declared module trees and workspace selection | `kagari-package/src/modules/input_tests.rs` and `src/workspace/tests.rs` |
+| Shared locks, exact host integrity, cycles/diamonds, disjoint revisions and relocation with a portable lock | `kagari-package/src/graph/tests.rs` |
+| Importer aliases, empty roots, visibility, unused bodies, implementation-only dependencies and retained scopes | `kagari-package/src/tests/analysis.rs` and the HIR import/sema signature owners |
+| Canonical native contracts and provider/query-setting identity | `kagari-types` native compiler-input unit case and `kagari-sema` environment-identity unit case |
 | Public export target/signature validation and malformed source-free artifacts | Compiler/bytecode export cases and runtime/VM `package_exports` unit modules |
 | Exact SDK capture, affected roots, frozen dependency constants, current generic bodies and publication through decoded artifacts | `kagari/src/engine/tests/package_inputs.rs` |
 | CLI discovery/selection, shared products, locked edits and standalone artifacts | `kagari-cli` project and artifact-pipeline cases |
@@ -462,37 +461,33 @@ It does not imply script-state snapshot/restore or migration APIs.
 For host interop changes, select the affected owner: runtime `native_schema` for
 DTO/derive/Serde, runtime `native::tests::host_registration` and stdlib
 `tests::runtime_boundary::installation_access` for exact contracts,
-VM `native_boundary` for Opaque retention, scoped method/argument and portable reference
-semantics, and SDK `scoped_calls` for execution-context integration. Production
-scope and callback lifetime proofs live beside their API as rustdoc tests; the
-standalone prototype is retired. A focused selection is:
+stdlib [`native_boundary`](../crates/kagari-stdlib/src/tests/execution/native_boundary.rs)
+for Opaque retention and receiver loans or checked Host root/path invocation.
+Exercise source-free verification and actual adapter calls at their respective
+owners. Production scope and callback lifetime proofs live beside their API as
+rustdoc tests. A focused lifetime selection is:
 
 ```text
 cargo test -p kagari-runtime --doc -- host_scope::scoped native::typed::loans
 ```
 
-Raw projection changes also need actual-pointer Miri coverage. The runtime library
-case `executable_inline_field_codecs` exercises generated nested access, replacement,
-disjoint paths and rooted results without a frontend execution workload:
-
-```text
-cargo +nightly-2026-07-27 miri test -p kagari-runtime --lib executable_inline_field_codecs -- --nocapture
-```
-
-Use a supported runner, default Miri target/profile/parallelism and no flags that
-disable alias validation. Select other pointer kernels when their mechanism changes;
-do not run the VM or workspace suite under Miri as a substitute. Broader platform
-and feature/backend acceptance remains CI-owned.
+Changes to an unsafe Host or Opaque loan kernel need Miri coverage that exercises
+its actual pointer access. Use a supported runner, default Miri target/profile/
+parallelism and no flags that disable alias validation. Do not run the VM or
+workspace suite under Miri as a substitute. Broader platform and feature/backend
+acceptance remains CI-owned.
 
 ## Prepare once, execute with fresh state
 
 Ordinary SDK tests can use
 [`test_support/execution.rs`](../crates/kagari/src/test_support/execution.rs).
 Its standard baseline initializes once in the SDK library test harness. A short mutex
-protects copying the native-only analysis baseline; compilation and execution
-take place outside it in a fresh `KagariEngine::new_session`. This is not a pool
-of previously used engines. Registration, provider replacement, source-origin,
-cache invalidation and custom captured-state tests construct their own engine.
+protects copying the native-only analysis baseline, which shares validated
+registration inputs, not prior HIR or checked source facts. Compilation and
+execution take place outside the lock in a fresh `KagariEngine::new_session`.
+This is not a pool of previously used engines. Registration, provider replacement,
+source-origin, analysis-settings and custom captured-state tests construct their
+own engine.
 
 For a single source case, the runner performs these steps:
 
@@ -563,12 +558,10 @@ own source snapshot. It retains documentation coverage, deduplication and comple
 diagnostic reporting without converting checked facts back to an unused portable
 representation. Runtime routes are not needed for this analysis-only contract.
 
-Analysis forks retain an append-only identity context. Dropping a session releases
-its query state, but its new interned identities can remain until the last owner
-of that context is dropped. Test baselines are bounded by their executable's case
-set; do not extend this pattern into an unbounded process-wide source service.
-Such a service needs an explicit baseline lifetime or a separately designed
-identity isolation boundary, preserving the validity of existing scoped IDs.
+Analysis forks reuse settings, not a shared identity writer or prior query facts.
+Keep old snapshots only when the scenario needs to assert their exact source and
+facts. Compare declaration names across requests where appropriate, but test local
+node/binding ownership against the matching lowering and analysis.
 
 ## Measure the actual bottleneck
 
@@ -611,7 +604,7 @@ For a small representative HIR check:
 uv run python scripts/benchmark_hir.py --check --workload plain --size 96
 ```
 
-The runner builds both release drivers and checks one process per selected mode
+The runner builds both `kagari-analyzer` release drivers and checks one process per selected mode
 without warmup or a performance summary. Select `generic` or `dependency_edit` only
 when those mechanisms are affected. For direct AST correctness:
 
@@ -629,8 +622,8 @@ does not collect timing campaigns or enforce performance budgets.
 ## Source-tool acceptance
 
 Formatter syntax, comment attachment and layout tests live in `kagari-format`;
-rule/level/partial-fact cases live in `kagari-lint`. HIR owns eligibility/reuse
-contracts, package tests own recovery/completeness, and CLI tests own argument,
+rule/level/partial-fact cases live in `kagari-lint`. `kagari-sema` owns eligibility and
+snapshot isolation, package tests own recovery/completeness, and CLI tests own argument,
 reporting and writeback behavior. Select affected filters locally. The
 `toolchain` executable includes one representative workspace that proves formatter
 idempotence, side-effect/order preservation through SDK execution, CLI/SDK checking

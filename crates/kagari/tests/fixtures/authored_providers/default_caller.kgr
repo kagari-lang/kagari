@@ -1,0 +1,6 @@
+use provider::{Inherited, Read};
+
+fn main() -> i32 {
+    val value = Inherited {};
+    value.read()
+}

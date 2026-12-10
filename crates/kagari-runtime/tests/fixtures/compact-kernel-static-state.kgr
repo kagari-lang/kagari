@@ -1,0 +1,48 @@
+static var EFFECTS: i32 = 0;
+
+fn seed() -> i32 {
+    EFFECTS += 1;
+    5
+}
+
+static var COUNT: i32 = seed();
+
+pub fn update() -> i32 {
+    COUNT += {
+        EFFECTS += 10;
+        2
+    };
+    COUNT
+}
+
+pub fn effects() -> i32 {
+    EFFECTS
+}
+
+struct Payload {
+    val value: i32
+}
+
+static var SAVED: Payload = Payload { value: 20 };
+
+pub fn increment_saved() -> i32 {
+    val previous = SAVED.value;
+    SAVED = Payload { value: previous + 1 };
+    previous
+}
+
+pub fn read_saved() -> i32 {
+    SAVED.value
+}
+
+static val LEFT: i32 = right();
+
+static val RIGHT: i32 = left();
+
+pub fn left() -> i32 {
+    LEFT
+}
+
+fn right() -> i32 {
+    RIGHT
+}

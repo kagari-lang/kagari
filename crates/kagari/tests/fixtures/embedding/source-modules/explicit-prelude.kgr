@@ -1,0 +1,3 @@
+pub fn selected() -> Option<i32> {
+    Some(1)
+}

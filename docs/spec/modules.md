@@ -37,7 +37,13 @@ fn main() -> i32 {
 }
 ```
 
-The checked closure contains every registered module in the selected package and every declared dependency package, including unused modules, uncalled function bodies, static initializer bodies and dependencies used only for trait implementations. Each dependency contributes its own transitive closure. Unrelated packages remain outside that closure. Its order is stable but carries no initialization meaning. Cyclic module references are legal; recursive calls remain subject to runtime call-depth limits and cancellation. The checked program resolves calls and types using declaration identities, then links to slots within one program version. Errors in any reachable module prevent code generation, while analysis remains queryable for tools.
+The checked closure contains every module in each participating package, including
+unused modules, uncalled function bodies and static initializers. A manifest entry
+alone does not activate a package; `use extension as _;` includes its impls without
+importing an item name. See [package checking](packages.md#checking-and-host-entries)
+for transitive participation and overlap checks.
+
+Closure order is stable but carries no initialization meaning. Cyclic module references are legal; recursive calls remain subject to runtime call-depth limits and cancellation. The checked program resolves calls and types using declaration identities, then links to slots within one program version. Errors in any reachable module prevent code generation, while analysis remains queryable for tools.
 
 `const` is an immutable compile-time value evaluated within the restricted const-safe language. Statics are runtime storage with independent lazy initialization, not constants or a cached module result. Loading verifies and links the complete program before publishing a handle. A call names a function entry explicitly; the CLI invokes `main`. A missing or ambiguous entry fails before executing script instructions.
 

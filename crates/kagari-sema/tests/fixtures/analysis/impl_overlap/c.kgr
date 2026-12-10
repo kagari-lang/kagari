@@ -1,0 +1,3 @@
+use crate::api::Marker;
+
+impl<T> Marker<T> for i32 {}

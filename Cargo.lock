@@ -18,6 +18,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -120,6 +126,51 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
+name = "clap"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "constant_time_eq"
@@ -360,6 +411,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
+name = "errno"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,51 +452,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "futures-core"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-task"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
-
-[[package]]
-name = "futures-util"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
-dependencies = [
- "futures-core",
- "futures-task",
- "pin-project-lite",
- "slab",
-]
-
-[[package]]
-name = "gc-arena"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "160a11f93020eea95cb4c59e2eda2e4c6353f75aa4fbb01f2bf8729b2e4d6dd2"
-dependencies = [
- "gc-arena-derive",
-]
-
-[[package]]
-name = "gc-arena-derive"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd3d24b051bd5a5f44e66bac510393d3d484ef776bb560f6504668239f35959a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "synstructure",
-]
 
 [[package]]
 name = "getrandom"
@@ -508,36 +530,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "js-sys"
-version = "0.3.106"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7883d941dae510fb2d978fc3fe018c71c9e2892fd38854de3e8b92c2e5ad9cc5"
-dependencies = [
- "cfg-if",
- "futures-util",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "kagari"
 version = "0.1.0"
 dependencies = [
  "bincode",
  "blake3",
- "kagari-abi",
+ "kagari-analyzer",
+ "kagari-base",
  "kagari-bytecode",
  "kagari-codegen",
  "kagari-codegen-cranelift",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
+ "kagari-core-image",
+ "kagari-core-source",
  "kagari-derive",
- "kagari-gc",
+ "kagari-exec",
  "kagari-hir",
  "kagari-mir",
  "kagari-package",
  "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
+ "kagari-std-source",
  "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
@@ -550,22 +564,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "kagari-abi"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "crossbeam-channel",
+ "kagari-base",
+ "kagari-core-source",
+ "kagari-format",
+ "kagari-hir",
+ "kagari-lint",
+ "kagari-package",
+ "kagari-sema",
  "kagari-source",
+ "kagari-std-source",
+ "kagari-syntax",
+ "kagari-types",
  "lsp-server",
  "lsp-types",
+ "process-wrap",
  "rstest",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "kagari-base"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "rstest",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
 ]
 
 [[package]]
@@ -573,10 +606,8 @@ name = "kagari-bytecode"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
- "kagari-common",
- "kagari-contract",
- "kagari-stdlib",
+ "kagari-base",
+ "kagari-exec",
  "kagari-types",
  "serde",
  "smallvec",
@@ -588,10 +619,10 @@ name = "kagari-cli"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "clap",
  "kagari",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-codegen-cranelift",
- "kagari-common",
  "kagari-format",
  "kagari-lint",
  "kagari-package",
@@ -612,10 +643,8 @@ dependencies = [
 name = "kagari-codegen"
 version = "0.1.0"
 dependencies = [
- "kagari-abi",
- "kagari-common",
- "kagari-contract",
- "kagari-mir",
+ "kagari-base",
+ "kagari-exec",
 ]
 
 [[package]]
@@ -628,29 +657,10 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
- "kagari",
- "kagari-abi",
- "kagari-bytecode",
+ "kagari-base",
  "kagari-codegen",
- "kagari-common",
- "kagari-compiler",
- "kagari-contract",
- "kagari-hir",
- "kagari-mir",
- "kagari-runtime",
- "kagari-source",
- "kagari-stdlib",
- "rstest",
- "thiserror",
-]
-
-[[package]]
-name = "kagari-common"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "rstest",
- "serde",
+ "kagari-exec",
+ "kagari-types",
  "thiserror",
 ]
 
@@ -659,13 +669,17 @@ name = "kagari-compiler"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
- "kagari-contract",
+ "kagari-core-image",
+ "kagari-core-source",
+ "kagari-exec",
  "kagari-hir",
  "kagari-mir",
+ "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
+ "kagari-std-source",
  "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
@@ -675,16 +689,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "kagari-contract"
+name = "kagari-core-image"
 version = "0.1.0"
 dependencies = [
- "bincode",
- "kagari-abi",
- "kagari-common",
- "kagari-stdlib",
- "kagari-types",
- "serde",
- "smallvec",
+ "kagari-base",
+ "kagari-bytecode",
+ "kagari-exec",
+]
+
+[[package]]
+name = "kagari-core-source"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kagari-base",
+ "kagari-source",
 ]
 
 [[package]]
@@ -697,21 +716,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "kagari-format"
+name = "kagari-exec"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
- "kagari-source",
- "kagari-syntax",
- "rstest",
+ "bincode",
+ "kagari-base",
+ "kagari-types",
+ "serde",
 ]
 
 [[package]]
-name = "kagari-gc"
+name = "kagari-format"
 version = "0.1.0"
 dependencies = [
- "gc-arena",
- "thiserror",
+ "kagari-base",
+ "kagari-source",
+ "kagari-syntax",
+ "rstest",
 ]
 
 [[package]]
@@ -719,13 +740,11 @@ name = "kagari-hir"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "kagari-common",
- "kagari-contract",
+ "kagari-base",
  "kagari-source",
- "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
- "rstest",
+ "rustc-hash",
  "serde",
  "serde_json",
  "smallvec",
@@ -736,10 +755,10 @@ dependencies = [
 name = "kagari-lint"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-hir",
+ "kagari-sema",
  "kagari-source",
- "kagari-stdlib",
  "kagari-syntax",
  "rstest",
  "serde",
@@ -750,12 +769,13 @@ name = "kagari-lua-benchmark"
 version = "0.1.0"
 dependencies = [
  "kagari",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-codegen-cranelift",
- "kagari-gc",
+ "kagari-exec",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
+ "kagari-types",
  "mlua",
 ]
 
@@ -764,9 +784,8 @@ name = "kagari-mir"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
- "kagari-common",
- "kagari-contract",
+ "kagari-base",
+ "kagari-exec",
  "kagari-types",
  "serde",
  "smallvec",
@@ -779,8 +798,8 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "glob",
- "kagari-common",
- "kagari-hir",
+ "kagari-base",
+ "kagari-sema",
  "kagari-source",
  "kagari-syntax",
  "rstest",
@@ -794,59 +813,89 @@ dependencies = [
 name = "kagari-runtime"
 version = "0.1.0"
 dependencies = [
- "bincode",
- "kagari-abi",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
+ "kagari-core-image",
+ "kagari-core-source",
  "kagari-derive",
- "kagari-gc",
+ "kagari-exec",
  "kagari-hir",
  "kagari-mir",
+ "kagari-sema",
  "kagari-source",
- "kagari-syntax",
  "kagari-types",
  "rstest",
  "serde",
  "stacker",
  "thiserror",
- "web-time",
+]
+
+[[package]]
+name = "kagari-sema"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kagari-base",
+ "kagari-core-source",
+ "kagari-hir",
+ "kagari-source",
+ "kagari-std-source",
+ "kagari-syntax",
+ "kagari-types",
+ "rstest",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
 ]
 
 [[package]]
 name = "kagari-source"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "kagari-std-source"
+version = "0.1.0"
+dependencies = [
+ "kagari-base",
+ "kagari-source",
 ]
 
 [[package]]
 name = "kagari-stdlib"
 version = "0.1.0"
 dependencies = [
- "kagari-abi",
+ "kagari-analyzer",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
+ "kagari-core-image",
+ "kagari-core-source",
  "kagari-derive",
- "kagari-gc",
- "kagari-hir",
+ "kagari-exec",
  "kagari-mir",
  "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
+ "kagari-std-source",
  "kagari-types",
  "rstest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "kagari-syntax"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-source",
  "rstest",
  "serde",
@@ -858,7 +907,10 @@ dependencies = [
 name = "kagari-syntax-fuzz"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
+ "kagari-bytecode",
+ "kagari-compiler",
+ "kagari-sema",
  "kagari-source",
  "kagari-syntax",
  "libfuzzer-sys",
@@ -868,8 +920,7 @@ dependencies = [
 name = "kagari-types"
 version = "0.1.0"
 dependencies = [
- "bincode",
- "kagari-common",
+ "kagari-base",
  "rstest",
  "serde",
  "thiserror",
@@ -880,6 +931,8 @@ name = "kagari-web"
 version = "0.1.0"
 dependencies = [
  "kagari",
+ "kagari-base",
+ "kagari-bytecode",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
@@ -920,6 +973,12 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lock_api"
@@ -1041,6 +1100,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1118,6 +1189,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "10.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89291549ac1d51b93677833a3de18d4ad0bc97b25cbea8a7b3dc5377c3990dab"
+dependencies = [
+ "indexmap",
+ "nix",
+ "windows",
 ]
 
 [[package]]
@@ -1257,6 +1339,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+dependencies = [
+ "bitflags 2.13.2",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1348,12 +1443,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "slab"
-version = "0.4.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
-
-[[package]]
 name = "smallvec"
 version = "1.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1382,6 +1471,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1404,21 +1499,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "synstructure"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "target-lexicon"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "thiserror"
@@ -1561,16 +1658,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-time"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "which"
 version = "8.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1580,10 +1667,105 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows"
+version = "0.62.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "527fadee13e0c05939a6a05d5bd6eec6cd2e3dbd648b9f8e447c6518133d8580"
+dependencies = [
+ "windows-collections",
+ "windows-core",
+ "windows-future",
+ "windows-numerics",
+]
+
+[[package]]
+name = "windows-collections"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610"
+dependencies = [
+ "windows-core",
+]
+
+[[package]]
+name = "windows-core"
+version = "0.62.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
+dependencies = [
+ "windows-implement",
+ "windows-interface",
+ "windows-link",
+ "windows-result",
+ "windows-strings",
+]
+
+[[package]]
+name = "windows-future"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
+dependencies = [
+ "windows-core",
+ "windows-link",
+ "windows-threading",
+]
+
+[[package]]
+name = "windows-implement"
+version = "0.60.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "windows-interface"
+version = "0.59.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-numerics"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
+dependencies = [
+ "windows-core",
+ "windows-link",
+]
+
+[[package]]
+name = "windows-result"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
+dependencies = [
+ "windows-link",
+]
+
+[[package]]
+name = "windows-strings"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
+dependencies = [
+ "windows-link",
+]
 
 [[package]]
 name = "windows-sys"
@@ -1617,6 +1799,15 @@ dependencies = [
  "windows_x86_64_gnu",
  "windows_x86_64_gnullvm",
  "windows_x86_64_msvc",
+]
+
+[[package]]
+name = "windows-threading"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
+dependencies = [
+ "windows-link",
 ]
 
 [[package]]

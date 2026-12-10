@@ -1,0 +1,37 @@
+trait Read {
+    fn read(self, add: i32) -> i32;
+
+    fn snapshot(self, other: Counter) -> Counter;
+}
+
+struct Counter {
+    val value: i32
+}
+
+impl Read for Counter {
+    fn snapshot(self, other: Counter) -> Counter {
+        snapshot_raw(self, other)
+    }
+
+    fn read(self, add: i32) -> i32 {
+        self.value + add
+    }
+}
+
+fn snapshot_raw(value: Counter, other: Counter) -> Counter {
+    Counter { value: value.value + other.value }
+}
+
+fn invoke(view: Read, add: i32) -> i32 {
+    view.read(add)
+}
+
+fn invoke_snapshot(view: Read, other: Counter) -> Counter {
+    view.snapshot(other)
+}
+
+pub fn main(value: i32, add: i32) -> i32 {
+    val concrete = Counter { value: value };
+    val view: Read = concrete;
+    invoke(view, add) + invoke_snapshot(view, concrete).value
+}

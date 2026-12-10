@@ -1,0 +1,19 @@
+use core::task::join;
+
+use test::async_sdk::request;
+
+pub async fn trap() -> i32 {
+    val (a, b) = join(
+        request(10),
+        async {
+            val zero = 0;
+            1 / zero
+        }
+    ).await;
+    a + b
+}
+
+pub async fn waiting() -> i32 {
+    val (a, b) = join(request(10), request(20)).await;
+    a + b
+}

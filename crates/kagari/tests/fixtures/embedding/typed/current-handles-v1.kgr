@@ -1,3 +1,7 @@
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
 pub fn value() -> i32 {
     10
 }
@@ -49,4 +53,47 @@ pub fn view() -> Read {
 
 pub fn evidence() -> i32 {
     make().read()
+}
+
+static var SAVED_NAMED: Option<fn() -> i32> = None;
+
+static var SAVED_CLOSURE: Option<fn() -> i32> = None;
+
+static var SAVED_ITEM: Option<Item> = None;
+
+static var SAVED_VIEW: Option<Read> = None;
+
+pub fn save() {
+    SAVED_NAMED = Some(named());
+    SAVED_CLOSURE = Some(closure());
+    SAVED_ITEM = Some(make());
+    SAVED_VIEW = Some(view());
+}
+
+pub fn saved_named() -> i32 {
+    match SAVED_NAMED {
+        Some(call) => call(),
+        None => -1,
+    }
+}
+
+pub fn saved_closure() -> i32 {
+    match SAVED_CLOSURE {
+        Some(call) => call(),
+        None => -1,
+    }
+}
+
+pub fn saved_item() -> i32 {
+    match SAVED_ITEM {
+        Some(item) => item.read(),
+        None => -1,
+    }
+}
+
+pub fn saved_view() -> i32 {
+    match SAVED_VIEW {
+        Some(item) => item.read(),
+        None => -1,
+    }
 }

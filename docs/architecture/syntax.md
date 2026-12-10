@@ -14,7 +14,7 @@ The [workspace architecture](../architecture.md) owns crate boundaries. The
 The lexer recognizes token kinds and UTF-8 byte ranges. The parser owns grammar,
 precedence, diagnostics, recovery, cancellation and resource limits. Filesystem
 acquisition, module discovery, name resolution, typing, execution and reload stay
-with their existing owners. Production dependencies are `kagari-common`,
+with their existing owners. Production dependencies are `kagari-base`,
 `kagari-source` and `smallvec`; syntax has no compiler/runtime dependency.
 
 | Entrypoint | Result policy |
@@ -22,22 +22,28 @@ with their existing owners. Production dependencies are `kagari-common`,
 | `lex` / `lex_with_cancellation` | Lexical sequence, including trivia, unknown input and EOF |
 | `parse(source, options, cancel)` | Recoverable syntax snapshot, or `Err(Cancelled)` when cancellation is observed |
 
-`ParseOptions { mode, limits }` groups grammar configuration. Defaults select
-`ParseMode::Source` and the existing `ParseLimits`; declaration consumers explicitly
-select `ParseMode::Declarations`. Cancellation is a borrowed argument for one
-operation, not reusable configuration. The Engine's `set_parse_limits` still uses
-`ParseLimits` and invalidates affected analysis caches when those limits change.
+`ParseOptions { limits }` groups per-file resource limits. One parser accepts
+ordinary definitions and `native fn`, `native struct` and `host struct`
+declarations, independent of source provenance. Cancellation is a borrowed
+argument for one operation, not reusable configuration. The Engine's
+`set_parse_limits` supplies `ParseLimits` to subsequent requests. This affects
+parsing physical documents, not the preparation of structured registrations,
+which have no parse.
 
 Syntax errors and resource exhaustion remain in `Parse::diagnostics()`. Consumers
 such as the CLI, formatter and package loader decide whether diagnostics prevent
 their operation; there is no separate strict parsing entrypoint. Test helpers may
 assert that a fixture has no diagnostics before taking its retained module view.
 
-`ParseMode::{Source, Declarations}` survives retention. Declaration mode admits
-native signatures and opaque types, without establishing executable acceptance.
-HIR native ingestion checks the written view against authoritative installed
-contracts. Ordinary source analysis still carries physical syntax diagnostics
-into its strict checked-program gate.
+A Native function or method retains a `native_keyword`. Both `native struct`
+and `host struct` use `NativeTypeDef` with `SyntaxKind::NativeTypeDef`. Its
+`NativeTypeModifier` retains exactly one of the two modifier tokens, and the
+node retains any generic parameters, `:` bounds, `where` clause and field list.
+The lexer returns `host` as an identifier. Item lookahead treats it as the modifier in
+`host struct Player;`, but `native struct host;` retains it as the name. HIR
+uses the modifier to select the handle category, not as an executable schema,
+and rejects Host type parameters separately from parsing. Ordinary source analysis
+still carries physical syntax diagnostics into its strict checked-program gate.
 
 ## Grammar fields and recovered roles
 
@@ -71,6 +77,9 @@ Required<T> = Present(T) | Missing { at: UTF-8 byte offset }
 ```
 
 Boxed recursive alternatives keep ordinary Rust ownership and bounded enum sizes.
+`Expr` stores `PathExpr` inline: a single name needs no path box, while segmented,
+applied and qualified paths keep their existing typed boxes. Borrowed path access
+and traversal retain the same grammar fields.
 Large optional clauses are boxed so an absent `where` clause or trait application
 does not reserve its full payload in every node. Immutable separated lists retain
 boxed slices; temporary parser builders use vectors. Attached attributes use a
@@ -297,7 +306,7 @@ borrow the original bytes; helpers returning `String` allocate. In particular,
 whereas `source_text()` retains exact spelling. Literal text access does not decode
 escapes or remove delimiters; literal decoding belongs to kagari-source.
 
-## Retained logical modules and analysis reuse
+## Retained logical modules and exact parse reuse
 
 ```mermaid
 flowchart LR
@@ -318,9 +327,12 @@ starts from `NodeRef::ModuleBody(module.body())`.
 `ModuleLocation` holds a weak reference plus private module ID. Resolution requires
 the exact retained `Parse`; an independently reparsed file is rejected even when
 its source text is identical. A locator establishes no cross-revision identity.
-Analysis owns unchanged-physical-parse reuse. Syntax performs a complete lex and
-parse after a changed source; it supplies no incremental reparse or cross-call
-cache. Retained snapshots continue to use their original source and syntax.
+Sema shares a single physical parse with that document's inline module views.
+On a cache miss it lexes and parses the supplied view under its parser limits;
+the session's [Tier 1 cache](hir.md#query-work-reuse-and-publication) can reuse
+only the exact retained source allocation under the same limits. Syntax itself
+supplies no incremental reparse or cross-call cache. Retained `ProjectView`s
+continue to use their original source and syntax.
 
 Inline views retain physical coordinates: `source()` is the complete file, `text()`
 uses the selected body's full extent, and `content_range()` excludes inline braces.
@@ -348,6 +360,9 @@ budget still accepts valid source. Each construction frame accumulates maximum
 child depth, including names/signatures and iterative expression wrappers. Sibling
 width does not consume nesting. A limit stops further growth; it does not promise
 that already completed outer recovery wrappers fit the exact threshold.
+The parser shares scratch space for unexpected input. Each frame can coalesce
+only its own tail, moves that tail into its recovery record on close, and drops
+it on abandonment. Published snapshots retain recovery records, not scratch space.
 
 If an expression wrapper is abandoned after reading children, its operator or
 postfix suffix is retained only in the root's unparsed suffix. The parser restores
@@ -444,7 +459,7 @@ path treats successful parsing as semantic acceptance.
 | Lexical backing and trivia | [Lexical table](../../crates/kagari-syntax/src/lexical.rs) |
 | Grammar and field layout | [AST](../../crates/kagari-syntax/src/ast.rs), [grammar](../../crates/kagari-syntax/src/parser/grammar.rs) |
 | Borrowed sites and visits | [Borrows](../../crates/kagari-syntax/src/ast/borrow.rs), [visitor](../../crates/kagari-syntax/src/ast/visit.rs) |
-| Physical reuse/projection | [Source preparation](../../crates/kagari-hir/src/analysis/source_preparation.rs) |
+| Physical parse reuse and logical diagnostic projection | [Tier 1 cache](../../crates/kagari-sema/src/db/source_cache.rs), [source preparation](../../crates/kagari-sema/src/db/source_preparation.rs) |
 | Recovered roles and lifetimes | [Typed contracts](../../crates/kagari-syntax/tests/typed_fields.rs) |
 | Resource limits | [Limit tests](../../crates/kagari-syntax/src/tests/limits.rs) |
 | Declaration provenance | [Declaration tests](../../crates/kagari-syntax/src/tests/declarations.rs) |

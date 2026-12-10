@@ -1,0 +1,48 @@
+use alloc::string::String;
+
+native fn drive(prefix: String, callback: fn(i32) -> i32, offset: i32) -> String;
+
+fn overflow() -> i32 {
+    2147483647 + 1
+}
+
+static val BROKEN: i32 = overflow();
+
+fn dive(prefix: String, depth: i32) -> i32 {
+    if depth <= 0 {
+        return BROKEN;
+    }
+    dive(prefix, depth - 1) + 1
+}
+
+fn bias() -> i32 {
+    0
+}
+
+pub fn make(prefix: String, offset: i32) -> fn(i32) -> i32 {
+    |step: i32| {
+        if step < 0 {
+            return dive(prefix, 64);
+        }
+        step + offset + bias()
+    }
+}
+
+pub fn dispatch(prefix: String, callback: fn(i32) -> i32, offset: i32) -> String {
+    drive(prefix, callback, offset)
+}
+
+fn recover() -> String {
+    val prefix = "outer";
+    dispatch(prefix, make(prefix, 40), 40)
+}
+
+static val RECOVERED: String = recover();
+
+pub fn run() -> String {
+    RECOVERED
+}
+
+pub fn broken() -> i32 {
+    BROKEN
+}

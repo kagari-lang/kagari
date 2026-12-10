@@ -1,0 +1,125 @@
+use core::cmp::PartialOrd;
+
+pub fn choose(value: i32) -> i32 {
+    match value {
+        7 => 11,
+        - 2 => 22,
+        19 => 33,
+        _ => 44,
+    }
+}
+
+pub fn guarded(value: i32, allow: bool) -> i32 {
+    match value {
+        7 if allow => 11,
+        7 => 22,
+        _ => 33,
+    }
+}
+
+pub fn less(lhs: i32, rhs: i32) -> i32 {
+    if lhs < rhs {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn less_small(lhs: i32) -> i32 {
+    if lhs < 7 {
+        3
+    } else {
+        4
+    }
+}
+
+pub fn counted(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var total = 0;
+    loop {
+        total = total + index;
+        index = index + 1;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total
+}
+
+pub fn wide_less(lhs: i64, rhs: i64) -> bool {
+    lhs < rhs
+}
+
+pub fn counted_wide(start: i64, limit: i64) -> i64 {
+    var index = start;
+    var total = 0i64;
+    loop {
+        total = total + index;
+        index = index + 7i64;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total
+}
+
+pub fn pretested(start: i32, limit: i32) -> i32 {
+    var index = start;
+    while index < limit {
+        index = index + 1;
+    }
+    index
+}
+
+pub fn rotated(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var state = 0;
+    var total = 0;
+    while index < limit {
+        state += 1;
+        if state % 2 == 0 {
+            total += 2;
+        } else {
+            total += 3;
+        }
+        index = index + 1;
+    }
+    total
+}
+
+pub fn rotated_literal(start: i32) -> i32 {
+    var state = 1;
+    var total = 0;
+    var index = start;
+    while index < 6 {
+        state = (state * 3 + 7) % 251;
+        total += state;
+        index += 1;
+    }
+    total
+}
+
+pub fn counted_retained(start: i32, limit: i32) -> i32 {
+    var index = start;
+    loop {
+        val next = index + 1;
+        index = next;
+        if next < limit {
+            continue;
+        }
+        return next + 100;
+    }
+}
+
+pub fn empty_loop() {
+    loop {}
+}
+
+pub fn declaring_body() -> i32 {
+    fn inner(value: i32) -> i32 {
+        value + 1
+    }
+    inner(41)
+}

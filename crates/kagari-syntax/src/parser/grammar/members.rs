@@ -7,7 +7,7 @@ use crate::{
         AssociatedDefault, AssociatedType, FunctionBody, ImplBlock, ImplTrait, Member, MethodDef,
         Supertraits, TraitDef,
     },
-    parser::{ParseMode, core::Parser},
+    parser::core::Parser,
     token::TokenKind,
 };
 
@@ -23,8 +23,9 @@ impl Parser<'_> {
             colon,
             bounds: self.parse_trait_bound_list().node,
         });
+        let where_clause = self.parse_where_clause();
         let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
-        let members = self.parse_members(false);
+        let members = self.parse_members(TraitDef::MEMBERS_FIELD, false);
         let close = self.expect(TokenKind::RBrace, DiagnosticKind::ExpectedBlockEnd);
         let site = self.end(mark);
         TraitDef {
@@ -35,6 +36,7 @@ impl Parser<'_> {
             name,
             generics,
             supertraits,
+            where_clause,
             open,
             members,
             close,
@@ -57,7 +59,7 @@ impl Parser<'_> {
         let target = self.parse_type_ref().node;
         let where_clause = self.parse_where_clause();
         let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
-        let members = self.parse_members(true);
+        let members = self.parse_members(ImplBlock::MEMBERS_FIELD, true);
         let close = self.expect(TokenKind::RBrace, DiagnosticKind::ExpectedBlockEnd);
         let site = self.end(mark);
         ImplBlock {
@@ -74,10 +76,10 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_members(&mut self, implementation: bool) -> Vec<Member> {
+    fn parse_members(&mut self, field: u16, allow_visibility: bool) -> Vec<Member> {
         let mut members = Vec::new();
         while !self.at_any(&[TokenKind::RBrace, TokenKind::Eof]) && self.continue_parsing() {
-            self.position(7, members.len());
+            self.position(field, members.len());
             let before = self.cursor();
             let member = match self.attributed_item_kind() {
                 Some(TokenKind::TypeKw) => {
@@ -89,7 +91,7 @@ impl Parser<'_> {
                     Member::Error(self.parse_static().site)
                 }
                 Some(TokenKind::AsyncKw | TokenKind::FnKw) => {
-                    Member::MethodDef(Box::new(self.parse_method(implementation)))
+                    Member::MethodDef(Box::new(self.parse_method(allow_visibility)))
                 }
                 _ => {
                     self.error_here(DiagnosticKind::ExpectedFunctionKeyword);
@@ -116,6 +118,7 @@ impl Parser<'_> {
             self.error_here(DiagnosticKind::UnexpectedToken);
         }
         let visibility = self.parse_visibility();
+        let native_keyword = self.eat(TokenKind::NativeKw);
         let async_keyword = self.eat(TokenKind::AsyncKw);
         let keyword = self.expect(TokenKind::FnKw, DiagnosticKind::ExpectedFunctionKeyword);
         let name = self.parse_name(DiagnosticKind::ExpectedFunctionName);
@@ -124,6 +127,9 @@ impl Parser<'_> {
         let result = self.parse_return_type();
         let where_clause = self.parse_where_clause();
         let body = if self.at(TokenKind::LBrace) {
+            if native_keyword.is_some() {
+                self.error_here(DiagnosticKind::UnexpectedToken);
+            }
             FunctionBody::Block(self.parse_block().node.map(Box::new))
         } else {
             FunctionBody::Declaration(
@@ -135,6 +141,7 @@ impl Parser<'_> {
             site,
             attributes,
             visibility,
+            native_keyword,
             async_keyword,
             keyword,
             name,
@@ -149,7 +156,7 @@ impl Parser<'_> {
     fn parse_associated_type(&mut self) -> AssociatedType {
         let mark = self.begin();
         let attributes = self.parse_attributes();
-        if self.mode != ParseMode::Declarations && self.at(TokenKind::PubKw) {
+        if self.at(TokenKind::PubKw) {
             self.error_here(DiagnosticKind::UnexpectedToken);
         }
         let visibility = self.parse_visibility();

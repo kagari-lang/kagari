@@ -1,6 +1,6 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_mir::instruction::{CallTarget, Instruction, Terminator};
 
 #[test]
@@ -77,7 +77,7 @@ fn main() -> P<i32> {{ {expression} }}
                 }
                 Instruction::ReadAggregateField { dst, base, field } => {
                     assert_eq!(Some(*base), base_value);
-                    assert_eq!(field.reference, None);
+                    assert_eq!(base.ty, ValueType::HeapObject);
                     assert_eq!(dst.ty, expected_types[field.slot]);
                     assert_eq!(
                         function.semantic.registers[&dst.temp.index()],
@@ -124,12 +124,12 @@ fn main() -> P<i32> {{ {expression} }}
         ("<Tag as Pick>::Item", "Cell<i32>"),
         ("Cell<<Tag as Scalar>::Item>", "Cell<<Tag as Scalar>::Item>"),
     ] {
-        common::bytecode_ok(&format!(
+        common::compact_ok(&format!(
             "trait Pick {{ type Item; }} trait Scalar {{ type Item; }} struct Tag {{}} struct Cell<T> {{ val value: T }} impl Pick for Tag {{ type Item = Cell<i32>; }} impl Scalar for Tag {{ type Item = i32; }} fn main() -> i32 {{ val copy = |base: {annotation}| {constructor} {{ ..base }}; copy.call((Cell {{ value: 42 }},)).value }}"
         ));
     }
 
-    common::bytecode_ok(
+    common::compact_ok(
         "struct Cell<T> { val value: T } fn duplicate<T>(base: Cell<T>) -> Cell<T> { Cell { ..base } } fn main() -> i32 { duplicate(Cell { value: 42 }).value }",
     );
 }

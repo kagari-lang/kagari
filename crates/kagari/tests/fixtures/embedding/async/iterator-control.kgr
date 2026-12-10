@@ -31,8 +31,8 @@ fn make(calls: Calls) -> Range {
 
 impl Iterable for Range {
     type Item = i32;
-    type Iter = Counter;
-    fn iter(self) -> Counter {
+
+    fn iter(self) -> Iterator<Item = i32> {
         self.calls.into += 1;
         Counter { calls: self.calls }
     }
@@ -40,6 +40,7 @@ impl Iterable for Range {
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         self.calls.next += 1;
         Some(self.calls.next + 10)
@@ -76,7 +77,7 @@ pub fn append(items: Vec<i32>) {
 }
 
 fn view(items: Vec<i32>) -> Iterator<Item = i32> {
-    items.map(|item| item)
+    items.iter().map(|item| item)
 }
 
 pub async fn nested(items: Vec<i32>) -> i32 {

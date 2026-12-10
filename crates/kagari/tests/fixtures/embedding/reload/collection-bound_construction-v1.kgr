@@ -1,3 +1,7 @@
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
 trait Read {
     fn read(self) -> bool;
 }
@@ -26,9 +30,13 @@ fn erase<T: Read>(value: T) -> Read {
     value
 }
 
+fn project<S: Source>(source: S, value: S::Item) -> Read {
+    erase(value)
+}
+
 trait Boxer {
-    fn one<S: Source>(self, source: S, value: S::Item) -> Read {
-        erase(value)
+    fn one(self, source: Tag, value: Item) -> Read {
+        project(source, value)
     }
 }
 
@@ -54,4 +62,42 @@ pub fn make() -> Boxer {
 
 pub fn probe() -> Probe {
     Checker {}
+}
+
+static var FACTORY: Option<Boxer> = None;
+
+static var PROBE: Option<Probe> = None;
+
+pub fn save() {
+    FACTORY = Some(make());
+    PROBE = Some(probe());
+}
+
+pub fn release() {
+    FACTORY = None;
+    PROBE = None;
+}
+
+pub fn evaluate(fresh_probe: bool) -> i32 {
+    match FACTORY {
+        Some(factory) => {
+            if fresh_probe {
+                if probe().check(factory) {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                match PROBE {
+                    Some(old) => if old.check(factory) {
+                        1
+                    } else {
+                        0
+                    },
+                    None => -1,
+                }
+            }
+        },
+        None => -1,
+    }
 }

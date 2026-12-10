@@ -1,0 +1,7 @@
+use game::actors::Player;
+
+pub fn dead_host_read(actor: Player) {
+    if false {
+        actor.hp;
+    }
+}

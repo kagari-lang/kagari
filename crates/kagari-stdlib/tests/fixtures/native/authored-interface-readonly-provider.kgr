@@ -1,0 +1,5 @@
+pub trait Readonly<T> {
+    fn get(self) -> T;
+}
+
+pub native fn retain(value: Readonly<i32>) -> Readonly<i32>;

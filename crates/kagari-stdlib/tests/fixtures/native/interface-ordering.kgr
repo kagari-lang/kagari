@@ -1,4 +1,6 @@
-use std::cmp::{ Ordering };
+use core::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
+
+use core::option::Option;
 
 use example::comparison::Compare;
 
@@ -31,7 +33,7 @@ impl Ord for Rank {
 }
 
 fn main() -> i32 {
-    val source: Compare = Source {};
+    val source = Source {};
     if source.compare(10, 20) != Ordering::Less {
         return 0;
     };

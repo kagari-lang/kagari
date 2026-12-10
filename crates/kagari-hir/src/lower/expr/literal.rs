@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 
 use crate::{
     hir::expr::{
-        ExprData, ExprKind,
+        LoweredExpr,
         literal::{Literal, LiteralKind},
     },
     lower::context::{Lowerer, syntax_span},
@@ -21,31 +21,32 @@ use crate::{
 
 impl Lowerer {
     /// Byte strings become ordinary array construction, never pooled scalar literals.
-    pub(super) fn lower_literal_expr(&mut self, literal: &Ast<'_, AstLiteral>) -> ExprKind {
+    pub(super) fn lower_literal_expr<'a>(
+        &mut self,
+        literal: &Ast<'a, AstLiteral>,
+    ) -> LoweredExpr<'a> {
         if literal.kind() != Some(SyntaxKind::ByteString) {
-            return ExprKind::Literal(self.lower_literal(literal));
+            return LoweredExpr::Literal(self.lower_literal(literal));
         }
         let text = literal.text().unwrap_or_default();
         let Ok(decoded) = decode_byte_string_literal_with_cancellation(&text, &self.cancel) else {
-            return ExprKind::Missing;
+            return LoweredExpr::Missing;
         };
         let bytes = decoded.expect("ByteString tokens have validated literal syntax");
         let mut elements = SmallVec::new();
         for value in bytes {
             if self.cancel.check().is_err() {
-                return ExprKind::Missing;
+                return LoweredExpr::Missing;
             }
             elements.push(self.alloc_expr(
                 syntax_span(literal),
-                ExprData {
-                    kind: ExprKind::Literal(Literal {
-                        kind: LiteralKind::Byte(value),
-                        text: String::new(),
-                    }),
-                },
+                LoweredExpr::Literal(Literal {
+                    kind: LiteralKind::Byte(value),
+                    text: String::new(),
+                }),
             ));
         }
-        ExprKind::Array {
+        LoweredExpr::Array {
             elements,
             element_type: Some(BuiltinType::U8),
         }

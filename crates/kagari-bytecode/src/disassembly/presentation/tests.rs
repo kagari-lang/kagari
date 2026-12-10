@@ -1,68 +1,46 @@
-//! Contract tests for source-free presentation vocabulary and retained scopes.
+//! Contract tests for source-free presentation vocabulary and portable names.
 
-use crate::disassembly::presentation::{DisplayContext, effects, physical, quoted};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId,
-    table::{DefinitionId, DefinitionTableBuilder},
-};
-use kagari_contract::effects::EffectSet;
+use crate::disassembly::presentation::{DisplayContext, quoted};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     range::RangeKind,
-    reference::ReferenceAccess,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::collections::BTreeMap;
 
 fn module() -> ModuleIdentity {
-    ModuleIdentity {
-        package: PackageId("game".into()),
-        path: vec!["model".into()],
-    }
+    ModuleIdentity::new("game", ["model"]).unwrap()
 }
 
-fn child(
-    definitions: &mut DefinitionTableBuilder,
-    owner: DefinitionId,
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    definitions.intern_child(owner, kind, name, 0).unwrap()
+fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
+    owner.child(kind, name, 0).unwrap()
 }
 
 fn i32_ty() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 #[test]
-fn identity_and_associated_binding_order_are_independent_of_interning_order() {
+fn identity_and_associated_binding_order_are_independent_of_construction_order() {
     let render = |reverse: bool| {
-        let mut definitions = DefinitionTableBuilder::new().unwrap();
-        let root = definitions.intern_root(&module()).unwrap();
-        let owner = child(&mut definitions, root, DefinitionKind::Trait, "Convert");
+        let root = DefinitionId::root(module()).unwrap();
+        let owner = child(&root, DefinitionKind::Trait, "Convert");
         let names = if reverse { ["Z", "A"] } else { ["A", "Z"] };
         let mut bindings = BTreeMap::new();
         for name in names {
-            let id = child(
-                &mut definitions,
-                owner,
-                DefinitionKind::AssociatedType,
-                name,
-            );
+            let id = child(&owner, DefinitionKind::AssociatedType, name);
             bindings.insert(id, i32_ty());
         }
-        let duplicate = definitions
-            .intern_child(root, DefinitionKind::Function, "generated", 2)
+        let duplicate = root
+            .child(DefinitionKind::Function, "generated", 2)
             .unwrap();
-        let table = definitions.freeze();
-        let display = DisplayContext {
-            definitions: &table,
-        };
+
+        let display = DisplayContext;
         (
             display.module(&module()),
-            display.definition(duplicate),
-            display.ty(&Ty::Trait(NominalTy {
+            display.definition(&duplicate),
+            display.ty(&Ty::interface(NominalTy {
                 declaration: owner,
                 arguments: vec![i32_ty()],
                 associated_types: bindings,
@@ -81,30 +59,25 @@ fn identity_and_associated_binding_order_are_independent_of_interning_order() {
 
 #[test]
 fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() {
-    let mut definitions = DefinitionTableBuilder::new().unwrap();
-    let root = definitions.intern_root(&module()).unwrap();
-    let owner = child(&mut definitions, root, DefinitionKind::Function, "convert");
-    let interface = child(&mut definitions, root, DefinitionKind::Trait, "Convert");
-    let member = child(
-        &mut definitions,
-        interface,
-        DefinitionKind::AssociatedType,
-        "Output",
-    );
-    let table = definitions.freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
-    let ty = Ty::Projection {
-        arguments: vec![Ty::SelfType(interface), Ty::Tuple(vec![i32_ty()])],
-        receiver: Box::new(Ty::Parameter { owner, position: 3 }),
+    let root = DefinitionId::root(module()).unwrap();
+    let owner = child(&root, DefinitionKind::Function, "convert");
+    let interface = child(&root, DefinitionKind::Trait, "Convert");
+    let member = child(&interface, DefinitionKind::AssociatedType, "Output");
+
+    let display = DisplayContext;
+    let ty = Ty::new(TyKind::Projection {
+        arguments: vec![Ty::self_type(interface.clone()), Ty::tuple(vec![i32_ty()])],
+        receiver: Box::new(Ty::parameter(GenericParam {
+            owner: owner.into(),
+            position: 3,
+        })),
         interface: Box::new(NominalTy {
             declaration: interface,
-            arguments: vec![Ty::Builtin(BuiltinType::String)],
-            associated_types: BTreeMap::from([(member, i32_ty())]),
+            arguments: vec![Ty::builtin(BuiltinType::String)],
+            associated_types: BTreeMap::from([(member.clone(), i32_ty())]),
         }),
         member,
-    };
+    });
     assert_eq!(
         display.ty(&ty),
         "<parameter<game::model::convert, 3> as game::model::Convert<String, game::model::Convert::Output = i32>>::game::model::Convert::Output<Self<game::model::Convert>, (i32,)>"
@@ -113,59 +86,53 @@ fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() 
 
 #[test]
 fn nominal_categories_and_host_identity_remain_explicit() {
-    let mut definitions = DefinitionTableBuilder::new().unwrap();
-    let root = definitions.intern_root(&module()).unwrap();
-    let declaration = child(&mut definitions, root, DefinitionKind::Struct, "Item");
-    let nominal = NominalTy {
-        declaration,
+    let root = DefinitionId::root(module()).unwrap();
+    let nominal = |kind| NominalTy {
+        declaration: child(&root, kind, "Item"),
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
-    let table = definitions.freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
-    for (ty, expected) in [
-        (Ty::Struct(nominal.clone()), "struct game::model::Item"),
+    let cases = [
         (
-            Ty::NativeObject(nominal.clone()),
+            Ty::structure(nominal(DefinitionKind::Struct)),
+            "struct game::model::Item",
+        ),
+        (
+            Ty::native_object(nominal(DefinitionKind::NativeType)),
             "native_object game::model::Item",
         ),
-        (Ty::Enum(nominal.clone()), "enum game::model::Item"),
-        (Ty::Trait(nominal), "trait game::model::Item"),
-        (Ty::Host(declaration), "host game::model::Item"),
-    ] {
+        (
+            Ty::enumeration(nominal(DefinitionKind::Enum)),
+            "enum game::model::Item",
+        ),
+        (
+            Ty::interface(nominal(DefinitionKind::Trait)),
+            "trait game::model::Item",
+        ),
+        (
+            Ty::host(child(&root, DefinitionKind::HostType, "Item")),
+            "host game::model::Item",
+        ),
+    ];
+
+    let display = DisplayContext;
+    for (ty, expected) in cases {
         assert_eq!(display.ty(&ty), expected);
     }
 }
 
 #[test]
-fn containers_functions_and_access_modes_keep_all_type_facts() {
-    let table = DefinitionTableBuilder::new().unwrap().freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
-    let ty = Ty::Function {
+fn containers_functions_and_ranges_keep_all_type_facts() {
+    let display = DisplayContext;
+    let ty = Ty::new(TyKind::Function {
         params: vec![
-            Ty::Array(Box::new(i32_ty())),
-            Ty::Array(Box::new(Ty::Tuple(vec![]))),
-            Ty::Tuple(vec![i32_ty(), Ty::Builtin(BuiltinType::Bool)]),
+            Ty::array(Box::new(i32_ty())),
+            Ty::array(Box::new(Ty::tuple(vec![]))),
+            Ty::tuple(vec![i32_ty(), Ty::builtin(BuiltinType::Bool)]),
         ],
-        result: Box::new(Ty::Builtin(BuiltinType::Never)),
-    };
+        result: Box::new(Ty::builtin(BuiltinType::Never)),
+    });
     assert_eq!(display.ty(&ty), "fn([i32], [()], (i32, bool)) -> !");
-    for (access, expected) in [
-        (ReferenceAccess::Shared, "Ref<i32>"),
-        (ReferenceAccess::Mutable, "RefMut<i32>"),
-    ] {
-        assert_eq!(
-            display.ty(&Ty::Reference {
-                target: Box::new(i32_ty()),
-                access,
-            }),
-            expected
-        );
-    }
     for (kind, expected) in [
         (RangeKind::Exclusive, "Range<i32>"),
         (RangeKind::Inclusive, "RangeInclusive<i32>"),
@@ -174,16 +141,13 @@ fn containers_functions_and_access_modes_keep_all_type_facts() {
         (RangeKind::ToInclusive, "RangeToInclusive<i32>"),
         (RangeKind::Full, "RangeFull<i32>"),
     ] {
-        assert_eq!(display.ty(&Ty::Range(Box::new(i32_ty()), kind)), expected);
+        assert_eq!(display.ty(&Ty::range(Box::new(i32_ty()), kind)), expected);
     }
 }
 
 #[test]
-fn semantic_builtins_and_physical_representations_use_separate_vocabularies() {
-    let table = DefinitionTableBuilder::new().unwrap().freeze();
-    let display = DisplayContext {
-        definitions: &table,
-    };
+fn semantic_builtins_use_their_declared_vocabulary() {
+    let display = DisplayContext;
     for (builtin, expected) in [
         (BuiltinType::Never, "!"),
         (BuiltinType::Unit, "()"),
@@ -201,56 +165,8 @@ fn semantic_builtins_and_physical_representations_use_separate_vocabularies() {
         (BuiltinType::String, "String"),
         (BuiltinType::Char, "char"),
     ] {
-        assert_eq!(display.ty(&Ty::Builtin(builtin)), expected);
+        assert_eq!(display.ty(&Ty::builtin(builtin)), expected);
     }
-    for (ty, expected) in [
-        (ValueType::Never, "never"),
-        (ValueType::Unit, "unit"),
-        (ValueType::Bool, "bool"),
-        (ValueType::I32, "i32"),
-        (ValueType::I64, "i64"),
-        (ValueType::U64, "u64"),
-        (ValueType::F32, "f32"),
-        (ValueType::F64, "f64"),
-        (ValueType::Str, "str"),
-        (ValueType::HeapObject, "heap_object"),
-        (ValueType::HostHandle, "host_handle"),
-        (ValueType::Generic, "generic"),
-        (ValueType::Char, "char"),
-    ] {
-        assert_eq!(physical(ty), expected);
-    }
-}
-
-#[test]
-fn recorded_effects_have_fixed_order_and_an_explicit_empty_set() {
-    assert_eq!(effects(EffectSet::default()), "[]");
-    assert_eq!(
-        effects(EffectSet {
-            reads_local: true,
-            writes_local: true,
-            reads_module: true,
-            writes_module: true,
-            reads_aggregate: true,
-            writes_aggregate: true,
-            reads_path: true,
-            writes_path: true,
-            allocates: true,
-            calls: true,
-            touches_runtime: true,
-            may_trap: true,
-            may_suspend: true,
-        }),
-        "[reads_local, writes_local, reads_module, writes_module, reads_aggregate, writes_aggregate, reads_path, writes_path, allocates, calls, touches_runtime, may_trap, may_suspend]"
-    );
-    assert_eq!(
-        effects(EffectSet {
-            writes_local: true,
-            may_suspend: true,
-            ..EffectSet::default()
-        }),
-        "[writes_local, may_suspend]"
-    );
 }
 
 #[test]

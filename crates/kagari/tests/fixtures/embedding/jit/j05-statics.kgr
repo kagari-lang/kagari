@@ -1,0 +1,56 @@
+use core::cmp::PartialOrd;
+
+static var ORDER: i32 = 0;
+
+static val NUMBER: i32 = note(1);
+
+static var ITEMS: [i32] = make_items();
+
+static val BROKEN: i32 = fail();
+
+fn note(digit: i32) -> i32 {
+    ORDER = ORDER * 10 + digit;
+    ORDER
+}
+
+fn make_items() -> [i32] {
+    val tag = note(3);
+    [churn(tag)]
+}
+
+fn fail() -> i32 {
+    val tag = note(4);
+    100 / (tag % 2)
+}
+
+pub fn read_number() -> i32 {
+    NUMBER
+}
+
+pub fn store_items() {
+    val pending = [note(2)];
+    ITEMS = pending;
+}
+
+pub fn read_items() -> i32 {
+    ITEMS[0]
+}
+
+pub fn read_broken() -> i32 {
+    BROKEN
+}
+
+pub fn order() -> i32 {
+    ORDER
+}
+
+pub fn churn(seed: i32) -> i32 {
+    var sum = 0;
+    var n = 0;
+    while n < 256 {
+        val scratch = [seed; 128];
+        sum += scratch[0];
+        n += 1;
+    }
+    sum
+}

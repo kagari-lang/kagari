@@ -1,0 +1,23 @@
+struct Cursor {}
+
+impl Iterator for Cursor {
+    type Item = bool;
+
+    fn next(self) -> Option<bool> {
+        None
+    }
+}
+
+fn cannot_traverse<T: Iterator<Item = bool>>(cursor: T) {
+    for value in cursor {}
+}
+
+struct Items {}
+
+impl Iterable for Items {
+    type Item = i32;
+
+    fn iter(self) -> Iterator<Item = i32> {
+        Cursor {}
+    }
+}

@@ -1,0 +1,415 @@
+use kagari_bytecode::{
+    program::{CompactFunction, Origin, SlotType},
+    verify::VerifyError,
+    word::{AggregateMember, DecodedInstruction, decode_at, encode},
+};
+
+use crate::code::LinkError;
+
+use super::{
+    Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap,
+    Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty, Value,
+    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft,
+    compile_with_level, emit, parameter, verify, wire_draft,
+};
+use kagari_mir::passes::OptLevel;
+use kagari_types::ty::TyKind;
+use std::sync::Arc;
+
+const AGGREGATES: &str = include_str!("../../../tests/fixtures/compact-kernel-aggregates.kgr");
+const TUPLES: &str = include_str!("../../../tests/fixtures/compact-kernel-tuples.kgr");
+
+fn wire_body(product: &VerifiedCompactProgram, name: &str) -> FunctionRef {
+    let index = product
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some(name))
+        .unwrap();
+    FunctionRef::new(index)
+}
+
+fn rewrite(body: &mut CompactFunction, site: DecodedInstruction, operands: Operands) {
+    let words = encode(site.opcode, operands).unwrap();
+    body.words[site.start_pc..site.next_pc].copy_from_slice(words.as_words());
+}
+
+#[test]
+fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
+    let cancel = CancellationToken::default();
+    let product = compile(AGGREGATES);
+    let make = product
+        .function(wire_body(&product, "make"))
+        .unwrap()
+        .identity
+        .clone();
+    let read = product
+        .function(wire_body(&product, "read"))
+        .unwrap()
+        .identity
+        .clone();
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let scratch = vm.dedicated.as_deref_mut().unwrap();
+    let mut consumed = None;
+    let mut collected_with_staging = false;
+    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
+        let body = image.image.code.body(frame.body).unwrap();
+        let ref_out = frame.ref_base as usize + body.total_refs;
+        let scalar_out = frame.scalar_base as usize + body.total_scalars;
+        if let Some(function) = consumed.take() {
+            assert_eq!(frame.body, function);
+            assert!(scratch.refs[ref_out..].iter().all(|slot| slot.is_null()));
+            assert!(scratch.scalars[scalar_out..].iter().all(|bits| *bits == 0));
+        }
+        if matches!(op, Opcode::MakeStruct | Opcode::MakeEnum) {
+            consumed = Some(frame.body);
+        }
+        if op == Opcode::MakeEnum {
+            assert!(scratch.refs[ref_out..].iter().any(|slot| !slot.is_null()));
+            // SAFETY: the observer is at an instruction boundary with all live
+            // same-heap locals and stage slots in the active reference bank.
+            unsafe { heap.collect(&scratch.refs) }.unwrap();
+            collected_with_staging = true;
+        }
+    };
+    let mut execution = Execution {
+        native: None,
+        observation: None,
+        tasks: None,
+        image: &image.image,
+        scratch,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel: &cancel,
+        host: None,
+        before_instruction: Some(&mut observe),
+    };
+    assert!(matches!(
+        execution.run(image.image.entry().unwrap(), &[]).unwrap(),
+        Value::Scalar(14_325)
+    ));
+    drop(execution);
+    assert_idle(scratch);
+    assert!(collected_with_staging);
+    assert!(consumed.is_none());
+
+    let make = image.function_ref(&make).unwrap();
+    let read = image.function_ref(&read).unwrap();
+    for (mode, expected) in [(1, 81), (2, 1)] {
+        let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(mode)], &cancel).unwrap() else {
+            panic!("expected rooted packet");
+        };
+        assert!(
+            matches!(vm.run(read, &[Argument::Ref(&packet)], &cancel).unwrap(), Value::Scalar(bits) if bits == expected)
+        );
+    }
+}
+
+#[test]
+fn tuples_reconstruct_only_the_assigned_value_and_trace_shared_fields() {
+    let cancel = CancellationToken::default();
+    for level in [OptLevel::None, OptLevel::Release] {
+        let product = compile_with_level("compact-kernel-tuples.kgr", TUPLES, level);
+        let identity = |name| {
+            product
+                .function(wire_body(&product, name))
+                .unwrap()
+                .identity
+                .clone()
+        };
+        let (escape, read) = (identity("escape"), identity("read"));
+        let image = StagedProgram::link(product, &cancel).unwrap();
+        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        assert!(matches!(
+            vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
+            Value::Scalar(832_432)
+        ));
+
+        let Value::Ref(packet) = vm
+            .run(image.function_ref(&escape).unwrap(), &[], &cancel)
+            .unwrap()
+        else {
+            panic!("expected a rooted tuple");
+        };
+        // SAFETY: no execution is active; the external tuple root is registered.
+        // Its Counter field has no independent root after the factory returns.
+        unsafe { vm.heap.collect(&[]) }.unwrap();
+        assert!(matches!(
+            vm.run(
+                image.function_ref(&read).unwrap(),
+                &[Argument::Ref(&packet)],
+                &cancel
+            )
+            .unwrap(),
+            Value::Scalar(52)
+        ));
+    }
+}
+
+#[test]
+fn tuple_verifier_checks_receiver_field_exact_bank_type_and_staged_order() {
+    let cancel = CancellationToken::default();
+    let product = compile(TUPLES);
+    let read = wire_body(&product, "read");
+    let read_fn = product.function(read).unwrap();
+    let non_tuple = read_fn
+        .refs
+        .iter()
+        .position(|slot| matches!(slot.semantic_type().kind(), TyKind::Struct(_)))
+        .unwrap() as u32;
+    let site = *product
+        .instructions(read)
+        .unwrap()
+        .iter()
+        .find(|site| {
+            site.opcode == Opcode::GetTupleFieldScalar
+                && matches!(site.operands, Operands::TupleField { field: 0, .. })
+        })
+        .unwrap();
+    let Operands::TupleField { receiver, dst, .. } = site.operands else {
+        unreachable!()
+    };
+    for (receiver, field, reason) in [
+        (non_tuple, 0, "exact tuple value required"),
+        (receiver, 3, "tuple field index"),
+        (receiver, 1, "tuple field result bank or uninhabited type"),
+        (receiver, 2, "local operand exact type"),
+    ] {
+        let mut edited = product.program().clone();
+        rewrite(
+            &mut edited.functions[read.index()],
+            site,
+            Operands::TupleField {
+                receiver,
+                dst,
+                field,
+            },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct(reason)
+        );
+    }
+
+    let pack = wire_body(&product, "pack");
+    let code = product.instructions(pack).unwrap();
+    let make = code
+        .iter()
+        .position(|site| site.opcode == Opcode::MakeTuple)
+        .unwrap();
+    let Operands::MakeTuple { scalar_base, .. } = code[make].operands else {
+        unreachable!()
+    };
+    let staged = |reg| {
+        *code[..make]
+            .iter()
+            .rev()
+            .find(|site| {
+                site.opcode == Opcode::MoveToOutScalar
+                    && matches!(site.operands, Operands::Ab { a, .. } if a == reg)
+            })
+            .unwrap()
+    };
+    let Operands::Ab { b: flag, .. } = staged(scalar_base + 1).operands else {
+        unreachable!()
+    };
+    let mut edited = product.program().clone();
+    rewrite(
+        &mut edited.functions[pack.index()],
+        staged(scalar_base),
+        Operands::Ab {
+            a: scalar_base,
+            b: flag,
+        },
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(edited, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("uninitialized or mistyped tuple field")
+    );
+}
+
+#[test]
+fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_reading() {
+    let cancel = CancellationToken::default();
+    let product = compile(AGGREGATES);
+    let make = wire_body(&product, "make");
+    let read = wire_body(&product, "read");
+    let mut edited = product.program().clone();
+    let site = *product
+        .instructions(read)
+        .unwrap()
+        .iter()
+        .find(|site| site.opcode == Opcode::GetEnumPayloadScalar)
+        .unwrap();
+    let Operands::AggregateRead {
+        receiver,
+        dst,
+        layout,
+        member: AggregateMember::Payload { variant: 0, field },
+    } = site.operands
+    else {
+        panic!("expected Data payload projection");
+    };
+    // The Spare payload has the same widths and types. The compact verifier
+    // proves the projected type but cannot prove that Spare reaches this site.
+    rewrite(
+        &mut edited.functions[read.index()],
+        site,
+        Operands::AggregateRead {
+            receiver,
+            dst,
+            layout,
+            member: AggregateMember::Payload { variant: 1, field },
+        },
+    );
+
+    // The emitter currently uses TestEnumVariant, not EnumTag. The manually
+    // added probe has no authored declaration, so verify this edited artifact
+    // with synthetic origins rather than an inapplicable source manifest.
+    edited.source_manifest = None;
+    edited.update_evidence.source_manifest = None;
+    for body in &mut edited.functions {
+        for entry in &mut body.debug.origins {
+            entry.origin = Origin::Synthetic;
+        }
+    }
+    let u32_ty = Ty::builtin(BuiltinType::U32);
+    let packet_ty = edited.functions[read.index()].signature.params[0].clone();
+    let ordinal = add_body(&mut edited, "ordinal_probe", u32_ty.clone());
+    parameter(&mut edited, ordinal, "packet", &packet_ty);
+    let probe = &mut edited.functions[ordinal];
+    probe.scalars.push(SlotType::Value(u32_ty));
+    emit(
+        probe,
+        Opcode::EnumTag,
+        Operands::AggregateRead {
+            receiver: 0,
+            dst: 0,
+            layout,
+            member: AggregateMember::Tag,
+        },
+    );
+    emit(probe, Opcode::ReturnScalar, Operands::A { a: 0 });
+
+    let image = StagedProgram::link(verify(edited), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
+        panic!("expected Data packet");
+    };
+    let Err(error) = vm.run(read, &[Argument::Ref(&packet)], &cancel) else {
+        panic!("payload read must reject the actual variant");
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::WrongEnumVariant {
+            expected: 1,
+            actual: 0
+        }
+    ));
+    assert_eq!(error.location.unwrap().pc, site.start_pc);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+    let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(2)], &cancel).unwrap() else {
+        panic!("expected Empty packet");
+    };
+    assert!(matches!(
+        vm.run(
+            FunctionRef::new(ordinal),
+            &[Argument::Ref(&packet)],
+            &cancel
+        )
+        .unwrap(),
+        Value::Scalar(2)
+    ));
+}
+
+#[test]
+fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
+    let cancel = CancellationToken::default();
+    const URI: &str = "compact-kernel-aggregates.kgr";
+    let product = compile_as(URI, AGGREGATES);
+    let make = wire_body(&product, "make");
+    let read = wire_body(&product, "read");
+    let make = product.function(make).unwrap().identity.clone();
+    let read = product.function(read).unwrap().identity.clone();
+    let before = StagedProgram::link(product, &cancel).unwrap();
+    let make = before.bind_named(&make).unwrap();
+    let read = before.bind_named(&read).unwrap();
+    let shared = Arc::new(SharedProgram::new(before.clone()));
+    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let Value::Ref(old_packet) = actor
+        .run_named(&make, &[Argument::Scalar(0)], &cancel)
+        .unwrap()
+    else {
+        panic!("expected pre-reload packet");
+    };
+    let next = shared
+        .prepare(&cancel, |_| {
+            let mut draft = compile_draft(URI, AGGREGATES, &cancel);
+            let layouts = &mut draft.modules[draft.root.index()].structures;
+            assert_eq!(layouts.len(), 2);
+            layouts.swap(0, 1);
+            for body in &mut draft.functions {
+                let mut pc = 0;
+                while pc < body.words.len() {
+                    let site = decode_at(&body.words, pc).unwrap();
+                    pc = site.next_pc;
+                    let mut operands = site.operands;
+                    match &mut operands {
+                        Operands::Construct {
+                            layout,
+                            variant: None,
+                            ..
+                        }
+                        | Operands::AggregateRead {
+                            layout,
+                            member: AggregateMember::Field(_),
+                            ..
+                        } => *layout = 1 - *layout,
+                        _ => continue,
+                    }
+                    rewrite(body, site, operands);
+                }
+            }
+            Ok(wire_draft(draft))
+        })
+        .unwrap();
+    shared.publish(next.clone()).unwrap();
+    assert!(matches!(
+        actor
+            .run_named(&read, &[Argument::Ref(&old_packet)], &cancel)
+            .unwrap(),
+        Value::Scalar(14_325)
+    ));
+
+    let source = AGGREGATES.replace("\r\n", "\n");
+    let changed = source.replace(
+        "val first: i32,\n    val child: Leaf<i32>,\n    val last: i32",
+        "val last: i32,\n    val child: Leaf<i32>,\n    val first: i32",
+    );
+    assert_ne!(changed, source);
+    assert!(
+        matches!(shared.prepare(&cancel, |_| Ok(compile_draft(URI, &changed, &cancel))),
+        Err(LinkError::IncompatibleDeclaration(declaration)) if declaration.name() == Some("Pair"))
+    );
+    assert_eq!(shared.snapshot().image_id(), next.image.image_id());
+}
+
+#[test]
+fn keeping_a_generic_declaration_does_not_replace_its_lost_closed_layout() {
+    let cancel = CancellationToken::default();
+    const URI: &str = "compact-kernel-aggregates.kgr";
+    let source = AGGREGATES.replace(
+        "read(make(0))",
+        "val extra: Leaf<u64> = Leaf { value: 9 };\n    val copy = extra.value;\n    read(make(0))",
+    );
+    let before = StagedProgram::link(compile_as(URI, &source), &cancel).unwrap();
+    let error = before
+        .prepare_successor(&cancel, |_| Ok(compile_draft(URI, AGGREGATES, &cancel)))
+        .unwrap_err();
+    assert!(
+        matches!(&error, LinkError::IncompatibleAggregateLayout(id) if id.name() == Some("Leaf")),
+        "{error:?}"
+    );
+}

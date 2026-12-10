@@ -17,7 +17,7 @@ below; the public Pages site has not been activated by this work.
 | Numeric library | [Scalar method inventory](spec/builtins.md#numeric-scalar-methods), [integer policies](spec/value-semantics.md#explicit-integer-arithmetic), [float edge cases and precision](spec/value-semantics.md#floating-point-utilities-and-math) |
 | Collections and native modules | [Collection interfaces/storage](spec/collection-access.md), [native declarations](spec/standard-declarations.md) |
 | Failure and execution | [Failure semantics](spec/failure-semantics.md), [execution](spec/execution.md), [runtime](spec/runtime.md), [security/access](spec/security.md), [error reporting](spec/error-reporting.md) |
-| Host integration | [Embedding and Rust DTO/Serde conversion](spec/embedding-api.md), [unified registration, Opaque and scoped Ref/RefMut](spec/host-interop.md), [typed path mutation](spec/typed-path-mutation.md) |
+| Host integration | [Embedding and Rust DTO/Serde conversion](spec/embedding-api.md), [unified registration, Opaque and checked Host access](spec/host-interop.md) |
 | Modules and reload | [Packages/workspaces](spec/packages.md), [Modules](spec/modules.md), [loading](spec/module-loading.md), [activation](spec/module-activation.md) |
 | Executable products | [Bytecode](spec/bytecode.md), [artifacts](spec/artifacts.md), [backend contract](spec/codegen-backend.md), [JIT](spec/jit.md), [AOT deployment](spec/aot.md) |
 | Tooling | [Formatter, checker, linter and KBC disassembler](spec/toolchain-tools.md), [Debugger and adapter](spec/debugger.md), [reflection](spec/reflection.md), [language conformance](spec/language-conformance.md) |
@@ -64,12 +64,24 @@ below; the public Pages site has not been activated by this work.
 
 The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 
-- [Runtime architecture](architecture/runtime.md), [call walkthrough](architecture/runtime/calls.md)
-  and [reload walkthrough](architecture/runtime/reload.md): implemented exclusive
-  services, prepared Native calls, source-backed compact storage, kagari-gc,
-  VM-byte/Native-stack limits and verified scalar self-tail replacement. Selected
-  local tests/Miri and frozen call/root/memory gates pass; exhaustive CI and
-  NC-dependent collection fixtures remain at their roadmap owners.
+- [HIR acceptance and follow-ups](implementation-roadmap.md#hir-storage-and-attribute-refactor):
+  HR00–HR08 implementation is complete on owned ID-linked tables; required acceptance remains
+  open. The [HIR guide](architecture/hir.md#editor-query-views-and-indexes) owns analyzer query
+  views, demand-built indexes and the compiler/lint boundary. The arena/reference migration
+  is withdrawn. [New analysis requests](architecture/hir.md#query-work-reuse-and-publication)
+  prepare source and check the requested stages afresh; retained immutable results remain queryable.
+- [Native frontend boundary contracts](native-model-design.md#9-frontend-and-linking-boundary-remediation):
+  phases 1–3 are implemented. Structured and parsed declarations use common binding-free HIR and
+  checking; ordinary Script bodies replace dedicated default recipes, and Native implementations
+  are matched at linking. The [roadmap](implementation-roadmap.md#native-model-replacement) tracks
+  remaining failures and CI acceptance separately from deferred provider/prebuild/publication work.
+  9G removes script reference wrappers without replacing them; checked direct Host access and Opaque
+  loans remain. New field execution and reflection are not implied.
+
+- [Compact Runtime architecture](architecture/runtime.md), [call walkthrough](architecture/runtime/calls.md)
+  and [publication](architecture/runtime/reload.md) describe the single linked program
+  and actor execution model. [Runtime follow-ups](implementation-roadmap.md#compact-runtime-follow-ups)
+  track remaining capability and CI work.
 
 - [Enum layouts](enum-layout-design.md): deferred pending Runtime execution and
   ownership review. EL00 baseline/models are retained; EL01-EL04 remain unstarted.
@@ -77,11 +89,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   require review before reactivation. Production storage remains unchanged and
   value structs remain separately deferred.
 
-- [GC implementation](gc-implementation-design.md) and [crate guide](../crates/kagari-gc/README.md):
-  actual standalone and Runtime provider/root/access/collection contracts.
-  [Comparative acceptance](../crates/kagari-gc/BENCHMARKS.md#acceptance-requirements)
-  retains original numerical gates and measurement rules;
-  [remaining work](implementation-roadmap.md#gc-library-redesign) has named owners.
+- [Actor heap and GC](spec/runtime.md#gc-heap) owns the current heap and traced
+  storage contract. [Collector characterization](implementation-roadmap.md#gc-library-redesign)
+  owns remaining performance work and distinguishes the historical collector.
 
 - [Async Runtime CI acceptance](implementation-roadmap.md#async-blocks-structured-concurrency-and-runtime-api):
   async blocks, structured pair composition and the typed Runtime facade are
@@ -90,11 +100,6 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   [async execution](async-execution-design.md) and [task scopes](host-task-scope-design.md).
   Complete workspace/feature/backend/platform acceptance remains pending CI.
 
-- [Runtime CI acceptance](implementation-roadmap.md#runtime-execution-model-review):
-  immutable products, detached preparation, final call bindings and exclusive
-  publication are implemented; actual-native/player lifetime and frozen sharing/
-  performance gates pass locally. Complete workspace/feature/platform matrices
-  remain CI-only. Current behavior is in the [Runtime map](architecture/runtime.md).
 - [Compilation latency follow-up](implementation-roadmap.md#fast-compilation-and-eager-startup):
   the source-preparation implementation is closed with the 500 ms compile/load
   goal explicitly unmet. Further frontend preparation work is deferred; the
@@ -117,14 +122,22 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Runtime storage, parking and version identity acceptance](implementation-roadmap.md#runtime-storage-parking-and-version-identity):
   RL01-RL03 are implemented and locally accepted; full CI remains pending.
   Measurements support scalar-only coloring, one-transition graph proofs and
-  payload-independent version identity. Installation-scoped identity lifetimes
-  are retained; R13 type-only code retention requires separately scoped work.
-- [Interpreter performance](interpreter-performance-plan.md): active IP08-IP12
-  cover attribution, internal calls, instruction/operand decisions and bounded
-  collection transactions. IP09/IP10 changes passed scoped local gates; IP11
-    candidates were rejected by their performance gates. IP12 execution/setup/size
-      gates passed; lifecycle collection timing acceptance remains outstanding.
-  IP01-IP07 completed local
+  payload-independent version identity. Installation authority remains distinct from
+  declaration names; R13 type-only code retention requires separately scoped work.
+- [Interpreter remediation checklist](interpreter-remediation-checklist.md):
+  the `be1b772cb` evidence for the pure interpreter's gap to Lua and items
+  IE01–IE18 for dispatch, the call/frame protocol, codegen and runtime
+  re-checks. Its first step (IE01, IE12, IE04, IE03) was implemented on
+  2026-12-09; the other items wait on decisions D2–D5 or on their owners.
+  Adopted items move to their plan owners and the file is removed.
+- [Interpreter performance](interpreter-performance-plan.md): active IP08-IP13.
+  IP08-IP12 cover attribution, internal calls, instruction/operand decisions
+  and bounded collection transactions. IP09/IP10 changes passed scoped local
+  gates; IP11 candidates were rejected by their performance gates. IP12
+  execution/setup/size gates passed; lifecycle collection timing acceptance
+  remains outstanding. IP13 implements the checklist's dispatch and call items;
+  its first checkpoint measured `calls` 0.43 and `fibonacci` 0.46 of
+  `be1b772cb`, with decisions D2–D5 open. IP01-IP07 completed local
   acceptance; preserve their call/window foundations. The roadmap owns activation,
   pending CI and the unmet pure-interpreter Lua-parity objective.
 - [Bytecode optimization](bytecode-optimization-plan.md): independently prioritized
@@ -142,8 +155,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
   remains pending CI. Associated constants, native-call const evaluation, a public
   RNG and full ray tracing are outside this delivery.
-- [Library-owned native collections](native-collections-plan.md): NC01-NC06 are
-  not started; reuse the implemented Iterable APIs while migrating storage.
+- [Library-owned native collections](implementation-roadmap.md#native-collections-final-acceptance):
+  Core iteration and Std providers are implemented; see the roadmap for local
+  acceptance status and the [Std expansion plan](stdlib-expansion-plan.md) for new APIs.
 - [Interface type tests and downcast](interface-downcast-plan.md): DC01-DC04 are
   not started; recover concrete values through checked identity and lifetime
   contracts without introducing Any.
@@ -190,7 +204,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   [roadmap](implementation-roadmap.md#host-api-and-update-execution) records the
   narrowed update scope and pending validation, not a queued migration framework.
 - [Interactive debugger](debugger-design.md): synchronous waiting on the executing
-  host thread, followed by SDK control and IDE/DAP integration; not implemented.
+  host thread, Launch + TCP Attach DAP service, two-tier expression evaluation,
+  async tasks as threads and per-function JIT coexistence; not implemented.
+- [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
+  embeddable host console sharing `SnippetCompiler` with debugger Tier 2
+  evaluation; not implemented.
 
 ## Documentation lifecycle
 

@@ -1,0 +1,13 @@
+pub fn choose(flag: bool) -> i32 {
+    if flag {
+        fn local() -> i32 {
+            1
+        }
+        10
+    } else {
+        fn local() -> i32 {
+            2
+        }
+        20
+    }
+}

@@ -1,17 +1,38 @@
-use measure::native::{ add, sum };
+use core::cmp::PartialOrd;
 
-fn scalar(a: i32, b: i32) -> i32 {
-    add(a, b)
+use measure::bindings::{add, sum};
+
+pub fn scalar(a: i32, b: i32, count: u64) -> i32 {
+    var result = 0;
+    var index = 0u64;
+    while index < count {
+        result = add(a, b);
+        index += 1;
+    }
+    result
 }
 
-fn bulk(values: [i32]) -> i32 {
-    sum(values)
+pub fn bulk(length: u64, count: u64) -> i32 {
+    val values = [1; length];
+    var result = 0;
+    var index = 0u64;
+    while index < count {
+        result = sum(values);
+        index += 1;
+    }
+    result
 }
 
 fn script_add(a: i32, b: i32, c: i32) -> i32 {
     a + b + c
 }
 
-fn script_caller(a: i32, b: i32) -> i32 {
-    script_add(b, a, b)
+pub fn script_caller(a: i32, b: i32, count: u64) -> i32 {
+    var result = 0;
+    var index = 0u64;
+    while index < count {
+        result = script_add(b, a, b);
+        index += 1;
+    }
+    result
 }

@@ -1,10 +1,12 @@
 //! Plan source-local callable coercions with their actual enclosing computation.
 use crate::source::lower::{
     MirLoweringError,
-    instances::{CallableInstance, Instance, InstanceClassification, InstanceKey, InstancePlanner},
+    instances::{CallableInstance, Instance, InstanceClassification, InstancePlanner},
 };
-use kagari_common::identity::{DefinitionKind, mapping::DefinitionMappingError};
-use kagari_hir::types::TypeId;
+use kagari_types::ty::{Ty, TyKind};
+
+use kagari_exec::exec_types::{CallableAdapterKey, GeneratedEntry};
+
 use kagari_mir::ids::InstanceId;
 
 impl InstancePlanner<'_> {
@@ -17,33 +19,30 @@ impl InstancePlanner<'_> {
         body.receiver = self
             .arguments(&[body.receiver], &parent.substitution, body.span)?
             .remove(0);
-        let TypeId::Trait(interface) = self
+        let TyKind::Trait(interface) = self
             .arguments(
-                &[TypeId::Trait(body.interface)],
+                &[Ty::interface(body.interface)],
                 &parent.substitution,
                 body.span,
             )?
             .remove(0)
+            .into_kind()
         else {
             unreachable!()
         };
         body.interface = interface;
-        let position = self
-            .static_lexical_position(parent, body.span)?
-            .unwrap_or(body.span.start as u32);
-        let declaration = self
-            .context
-            .intern_child(
-                parent.key.declaration,
-                DefinitionKind::Function,
-                "$callable",
-                position,
-            )
-            .map_err(DefinitionMappingError::from)?;
-        let key = InstanceKey {
-            declaration,
-            arguments: vec![body.receiver.clone(), TypeId::Trait(body.interface.clone())],
-        };
+        let position = self.lexical_position(parent, body.span)?;
+        let owner = parent.lower(self.catalog, self.options, body.span)?;
+        let key = self.generated_key(
+            GeneratedEntry::CallableAdapter(CallableAdapterKey {
+                owner: owner.clone().into(),
+                site: position,
+                receiver: self.encode_type(&body.receiver),
+                interface: self.encode_nominal(&body.interface),
+            }),
+            Vec::new(),
+            body.span,
+        )?;
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
@@ -52,15 +51,10 @@ impl InstancePlanner<'_> {
         let id = InstanceId::new(self.instances.len());
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
-            classification: InstanceClassification::Adapter(parent.lower(
-                self.catalog,
-                self.options,
-                &self.definitions(),
-                body.span,
-            )?),
-            resume: false,
+            classification: InstanceClassification::Adapter(owner),
+
             callable: Some(body),
-            origin: parent.origin,
+            origin: parent.origin.clone(),
             id,
             body: parent.body,
             key,

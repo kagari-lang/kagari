@@ -1,8 +1,10 @@
 fn outer<T>(x: T) -> i32 {
-    fn first<U>(x: U) -> U {
+    #[meta]
+    fn first<U: Marker<i64>>(x: U) -> U where U: Other<bool> {
         x
     }
     {
+        #[meta]
         fn first() -> i32 {
             1
         }
@@ -17,6 +19,7 @@ struct S {}
 
 impl S {
     fn method(self) {
+        #[meta]
         fn child() {}
     }
 }

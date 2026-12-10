@@ -1,0 +1,47 @@
+use demo::{Counter, touch};
+
+use core::option::{Option, Option::{None, Some}};
+
+use interfaces::Reader;
+
+static var SAVED: Option<Reader<Item = i32>> = None;
+
+pub fn save(counter: Counter) {
+    val reader: Reader<Item = i32> = counter;
+    SAVED = Some(reader);
+}
+
+pub fn read_saved(amount: i32) -> i32 {
+    match SAVED {
+        Some(reader) => reader.read(amount),
+        None => -1
+    }
+}
+
+pub fn read_fresh(counter: Counter, amount: i32) -> i32 {
+    val reader: Reader<Item = i32> = counter;
+    reader.read(amount)
+}
+
+pub fn clear() {
+    SAVED = None;
+}
+
+pub fn mutate(counter: Counter) -> i32 {
+    touch(counter)
+}
+
+fn heap_pressure() -> i32 {
+    var index = 0;
+    var total = 0;
+    while index < 256 {
+        val values = [index; 128];
+        total += values[0] - index;
+        index += 1;
+    }
+    total
+}
+
+pub fn answer() -> i32 {
+    43 + heap_pressure()
+}

@@ -1,392 +1,204 @@
-//! External native-wait consumer, including builds without source/native features.
-use kagari::{
-    context::ExecutionContext,
-    engine::{EngineConfig, KagariEngine, builder::KagariEngineBuilder},
-    program::Compilation,
-    runtime::Runtime,
-};
-use kagari_runtime::error::RuntimeErrorKind;
-use kagari_runtime::execution::owned::DriveResult;
-use kagari_runtime::{
-    frame::types::arguments::TypeArgument,
-    native::{
-        binding::NativeResult,
-        catalog::DeclarationCatalog,
-        completion::CompletionStatus,
-        conversion::{FromKagari, KagariType, context::ConversionContext},
-        types::Type,
-    },
-    value::{carriers::RootedValue, view::ValueView},
-};
+//! The same stripped Native completion program runs with or without source support.
+#[path = "support/async_fixture.rs"]
+mod fixture;
+
 use std::{
-    future::Future,
-    pin::Pin,
-    slice::from_ref,
-    sync::mpsc::{self, SyncSender, TrySendError},
+    cell::RefCell,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Sender},
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Wake, Waker},
     thread,
-    time::Duration,
 };
 
-// Same source-free evidence authoring owner as the embedding unit fixtures.
-#[allow(dead_code)] // This consumer needs the builder, not the native-only fixture.
-#[path = "../../kagari-runtime/tests/support/native/program.rs"]
-mod native_program;
+use kagari::engine::core_engine;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_runtime::{
+    compact::{
+        CompactProviders, DriveStatus, FutureRoot, HostError, HostPackage, LinkError, NativeCtx,
+        NativeFault, NativeFn, NativeLinkFault, PendingNative, Program, StringCompletion,
+        StringRoot, TaskScopeRoot,
+    },
+    error::RuntimeErrorKind,
+};
+type Requests = Sender<(i32, StringCompletion)>;
 
-#[path = "support/async_fixture.rs"]
-mod fixture;
-use fixture::{Fixture, slice};
+thread_local! {
+    static REQUESTS: RefCell<Option<Requests>> = const { RefCell::new(None) };
+}
 
-impl Fixture {
-    fn cold(&mut self, input: i32) -> RootedValue {
-        let execution = self
-            .runtime
-            .start(
-                &self.runtime.select_program(&self.module).unwrap(),
-                "create",
-                &[RootedValue::from(input)],
-                Default::default(),
-            )
-            .unwrap();
-        let DriveResult::Complete(result) = self.runtime.drive(&execution, slice()).unwrap() else {
-            panic!("cold creation");
-        };
-        result.unwrap()
+struct Request;
+
+impl NativeFn for Request {
+    type Args = (i32,);
+    type Output = PendingNative<StringRoot>;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (value,): (i32,)) -> Result<Self::Output, NativeFault> {
+        let sender = REQUESTS.with_borrow(|slot| slot.as_ref().unwrap().clone());
+        cx.pending_string(move |completion| {
+            assert!(sender.send((value, completion)).is_ok());
+        })
     }
 }
 
-#[derive(Default)]
-struct Notice(AtomicUsize);
+fn provider_program(cancel: &CancellationToken) -> Program {
+    let (contract, request) = fixture::provider();
+    #[cfg(feature = "source")]
+    let bytes = fixture::emit(
+        include_str!("fixtures/embedding/async/compact-string-consumer.kgr"),
+        cancel,
+    );
+    #[cfg(not(feature = "source"))]
+    let bytes = read_artifact();
+    let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    assert!(matches!(
+        core_engine(cancel).unwrap().link(product, cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
+            if declaration == request
+    ));
+    let providers = CompactProviders::core(cancel).unwrap();
+    let (engine, ()) =
+        HostPackage::install_with_providers(providers, &[contract], cancel, |host| {
+            host.bind_native::<Request>(&request)
+        })
+        .unwrap();
+    let product = CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts()
+        .0;
+    engine.link(product, cancel).unwrap()
+}
 
-impl Wake for Notice {
+#[cfg(not(feature = "source"))]
+fn read_artifact() -> Vec<u8> {
+    let path = std::env::var_os("KAGARI_NATIVE_ASYNC_ARTIFACT").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/fixtures/native_async.kbc")
+        },
+        std::path::PathBuf::from,
+    );
+    std::fs::read(path).expect("emit native_async.kbc with scripts/check_features.py --async-only")
+}
+
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-struct RuntimeReady(SyncSender<()>);
-
-impl Wake for RuntimeReady {
-    fn wake(self: Arc<Self>) {
-        match self.0.try_send(()) {
-            Ok(()) | Err(TrySendError::Full(())) => {}
-            Err(TrySendError::Disconnected(())) => panic!("host loop disconnected"),
-        }
-    }
-}
-
-struct ActiveI32(i32);
-
-impl KagariType for ActiveI32 {
-    fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
-        i32::kagari_type(catalog)
-    }
-}
-
-impl FromKagari for ActiveI32 {
-    fn from_kagari(
-        cx: &mut ConversionContext<'_>,
-        ty: &TypeArgument,
-        value: &ValueView<'_>,
-    ) -> NativeResult<Self> {
-        assert!(cx.runtime().execution_root().is_some());
-        Ok(Self(i32::from_kagari(cx, ty, value)?))
-    }
-}
-
 #[test]
-fn sdk_scheduler_source_free_wake_contract() {
-    let mut f = Fixture::new();
-    let (send, receive) = mpsc::sync_channel(1);
-    let wake = Waker::from(Arc::new(RuntimeReady(send)));
-    assert!(f.runtime.poll(&mut Context::from_waker(&wake)).is_pending());
-    let create = f
-        .runtime
-        .bind_async_function::<(i32,), ActiveI32>(&f.module.root(), "create")
+fn native_string_completes_source_free_and_shared_waiters_cancel_independently() {
+    let cancel = CancellationToken::default();
+    let program = provider_program(&cancel);
+    let cold = program
+        .bind::<(i32,), FutureRoot<StringRoot>>("cold")
         .unwrap();
-    for (input, expected) in [(1, 8), (21, 42)] {
-        let mut ticket = f.runtime.submit_async(&create, (input,)).unwrap();
-        let mut completed = false;
-        for _ in 0..32 {
-            if let Poll::Ready(value) =
-                Pin::new(&mut ticket).poll(&mut Context::from_waker(Waker::noop()))
-            {
-                assert_eq!(value.unwrap().0, expected);
-                completed = true;
-                break;
-            }
-            receive
-                .recv_timeout(Duration::from_secs(2))
-                .expect("source-free runtime wake");
-            assert!(f.runtime.poll(&mut Context::from_waker(&wake)).is_pending());
-            if let Some(completion) = f.sent.lock().unwrap().pop() {
-                thread::spawn(move || {
-                    assert_eq!(completion.complete(Ok(42)), CompletionStatus::Accepted);
-                })
-                .join()
-                .unwrap();
-            }
-        }
-        assert!(completed, "bounded notification-driven completion");
-    }
-    f.runtime.close().unwrap();
-    assert!(matches!(
-        f.runtime.poll(&mut Context::from_waker(&wake)),
-        Poll::Ready(Ok(()))
-    ));
-}
+    let receive = program
+        .bind_async::<(FutureRoot<StringRoot>,), StringRoot>("receive")
+        .unwrap();
+    let scoped = program
+        .bind_async::<(TaskScopeRoot, FutureRoot<StringRoot>), StringRoot>("scoped")
+        .unwrap();
+    let resumes = program.bind::<(), i32>("resumes").unwrap();
+    let (send, requests) = mpsc::channel();
+    assert!(REQUESTS.replace(Some(send)).is_none());
+    let mut actor = program.runtime(Default::default());
 
-#[test]
-fn sdk_owned_native_wait_contract() {
-    let mut f = Fixture::new();
-    assert!(f.program.program().bytecode().modules().len() > 1);
+    drop(actor.call(cold, (17,), &cancel).unwrap());
     assert!(
-        f.runtime
-            .execute(&f.module, "run", &[], &Default::default())
-            .is_err()
+        requests.try_recv().is_err(),
+        "dropping a cold Future starts no Native producer"
     );
+    let input = actor.call(cold, (21,), &cancel).unwrap();
+    assert!(
+        requests.try_recv().is_err(),
+        "creating a Future starts no Native producer"
+    );
+    let first = actor.submit(receive, (&input,), &cancel).unwrap();
+    drop(input);
+    assert!(requests.try_recv().is_err(), "admission performs no drive");
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    let (value, complete) = requests.try_recv().unwrap();
+    assert_eq!(value, 21);
+    assert!(
+        requests.try_recv().is_err(),
+        "the Native producer started once"
+    );
+
+    let scope = actor.task_scope();
+    let handle = scope.handle(&mut actor).unwrap();
+    let shared = actor.pending_string_waiter(&complete).unwrap();
+    let peer = actor.submit(scoped, (&handle, &shared), &cancel).unwrap();
+    drop(shared);
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    first.cancel();
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
     assert_eq!(
-        f.starts.load(Ordering::SeqCst),
-        0,
-        "synchronous entry cannot submit work"
+        first.outcome().unwrap().result().err().unwrap().kind(),
+        RuntimeErrorKind::Cancelled
     );
-    let future = f.cold(21);
-    assert_eq!(f.starts.load(Ordering::SeqCst), 0);
-    let execution = f
-        .runtime
-        .start(
-            &f.runtime.select_program(&f.module).unwrap(),
-            "wait",
-            from_ref(&future),
-            Default::default(),
-        )
-        .unwrap();
-    let notice = Arc::new(Notice::default());
-    execution.set_waker(&Waker::from(notice.clone()));
-    assert_eq!(
-        notice.0.load(Ordering::SeqCst),
-        1,
-        "registration observes queued readiness"
-    );
-    assert!(matches!(
-        f.runtime.drive(&execution, slice()).unwrap(),
-        DriveResult::Waiting
-    ));
-    assert!(!execution.is_ready());
-    assert_eq!(f.starts.load(Ordering::SeqCst), 1);
-    assert_eq!(*f.inputs.lock().unwrap(), [21]);
-    drop(future);
-    f.runtime.collect_garbage().unwrap();
-    let completion = f.sent.lock().unwrap().pop().unwrap();
-    std::thread::spawn(move || {
-        assert_eq!(completion.complete(Ok(42)), CompletionStatus::Accepted);
-        assert_eq!(completion.complete(Ok(99)), CompletionStatus::Duplicate);
+    assert!(peer.outcome().is_none());
+    assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 0);
+
+    let wake = Arc::new(Wakes::default());
+    actor.set_task_waker(Waker::from(wake.clone()));
+    thread::spawn(move || {
+        assert!(complete.complete("one reply 🦀".into()).unwrap());
+        assert!(!complete.complete("second reply".into()).unwrap());
     })
     .join()
     .unwrap();
-    assert_eq!(notice.0.load(Ordering::SeqCst), 2);
-    assert!(execution.is_ready());
-    drop(f.cold(30));
-    assert_eq!(
-        f.starts.load(Ordering::SeqCst),
-        1,
-        "readiness and another root never drive this continuation"
-    );
-    let DriveResult::Complete(result) = f.runtime.drive(&execution, slice()).unwrap() else {
-        panic!("ready continuation");
-    };
-    assert_eq!(result.unwrap().as_i32(), Some(42));
-    assert!(!execution.is_ready());
+    assert_eq!(wake.0.load(Ordering::SeqCst), 1);
     assert!(
-        f.runtime.drive(&execution, slice()).is_err(),
-        "retired owner cannot resume twice"
+        peer.outcome().is_none(),
+        "host notification does not enter the actor"
     );
-    for (input, output) in [(0, 7), (1, 8)] {
-        let future = f.cold(input);
-        let execution = f.runtime.start_future(&future, Default::default()).unwrap();
-        let DriveResult::Complete(result) = f.runtime.drive(&execution, slice()).unwrap() else {
-            panic!("immediate publication");
-        };
-        assert_eq!(result.unwrap().as_i32(), Some(output));
-    }
-    let shared = ExecutionContext::default();
-    let left_future = f.cold(15);
-    let right_future = f.cold(16);
-    let left = f
-        .runtime
-        .start(
-            &f.runtime.select_program(&f.module).unwrap(),
-            "wait",
-            from_ref(&left_future),
-            shared.interpreter_options().unwrap(),
-        )
-        .unwrap();
-    let right = f
-        .runtime
-        .start(
-            &f.runtime.select_program(&f.module).unwrap(),
-            "wait",
-            from_ref(&right_future),
-            shared.interpreter_options().unwrap(),
-        )
-        .unwrap();
-    for owner in [&left, &right] {
-        assert!(matches!(
-            f.runtime.drive(owner, slice()).unwrap(),
-            DriveResult::Waiting
-        ));
-    }
-    let right_completion = f.sent.lock().unwrap().pop().unwrap();
-    let left_completion = f.sent.lock().unwrap().pop().unwrap();
-    left.cancel();
-    assert!(
-        shared.cancellation.check().is_ok(),
-        "owner cancellation must not cancel the shared host context"
-    );
-    assert!(!right.is_ready(), "independent waiter remains pending");
-    assert!(matches!(
-        f.runtime.drive(&left, slice()).unwrap(),
-        DriveResult::Complete(Err(error)) if matches!(error.clone(), ref error if error.kind() == RuntimeErrorKind::Cancelled)
-    ));
-    assert_eq!(left_completion.complete(Ok(99)), CompletionStatus::Stale);
-    assert_eq!(
-        right_completion.complete(Ok(43)),
-        CompletionStatus::Accepted
-    );
-    let DriveResult::Complete(result) = f.runtime.drive(&right, slice()).unwrap() else {
-        panic!("uncancelled sibling execution");
-    };
-    assert_eq!(result.unwrap().as_i32(), Some(43));
-    for abandon in [false, true] {
-        let future = f.cold(10);
-        let context = ExecutionContext::default();
-        let execution = f
-            .runtime
-            .start_future(&future, context.interpreter_options().unwrap())
-            .unwrap();
-        assert!(matches!(
-            f.runtime.drive(&execution, slice()).unwrap(),
-            DriveResult::Waiting
-        ));
-        let completion = f.sent.lock().unwrap().pop().unwrap();
-        if abandon {
-            drop(execution);
-            assert_eq!(f.runtime.drain_retired_executions().unwrap(), 1);
-        } else {
-            let wake = Arc::new(Notice::default());
-            execution.set_waker(&Waker::from(wake.clone()));
-            context.cancellation.cancel();
-            assert_eq!(wake.0.load(Ordering::SeqCst), 1);
-            let DriveResult::Complete(Err(error)) = f.runtime.drive(&execution, slice()).unwrap()
-            else {
-                panic!("terminal cancellation");
-            };
-
-            assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
-        }
-        assert_eq!(completion.complete(Ok(9)), CompletionStatus::Stale);
-    }
-    assert_eq!(f.cancels.load(Ordering::SeqCst), 3);
-    assert_eq!(f.runtime.resources().counters().current_call_depth, 0);
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    let text = peer.outcome().unwrap().result().unwrap();
+    assert_eq!(actor.string(&text).unwrap(), "one reply 🦀");
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 1);
+    assert_eq!(wake.0.load(Ordering::SeqCst), 1);
+    assert!(requests.try_recv().is_err());
+    drop(REQUESTS.take());
 }
 
-#[cfg(feature = "native")]
-mod native {
-    use super::{Fixture, slice};
-    use kagari::{
-        context::{ExecutionContext, JitPolicy},
-        program::native::NativeCompiler,
-    };
-    use kagari_abi::native::{BackendId, BackendTarget};
-    use kagari_codegen::{
-        BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
-    };
-    use kagari_contract::native::NativeCompilationProduct;
-    use kagari_runtime::execution::native::PreparedNativeEntry;
-    use kagari_runtime::execution::owned::DriveResult;
-    use kagari_runtime::native::completion::CompletionStatus;
-    use std::sync::atomic::Ordering;
-
-    struct Backend {
-        calls: usize,
-    }
-
-    // SAFETY: this backend only reports unsupported input and never publishes code.
-    unsafe impl CodegenBackend for Backend {
-        fn configuration(&self) -> BackendConfiguration {
-            BackendConfiguration {
-                backend: BackendId::new("async-decline"),
-                target: BackendTarget::new("host", usize::BITS as u8),
-                options: vec![],
-            }
-        }
-
-        fn compile_function(
-            &mut self,
-            _: BackendFunctionInput<'_>,
-        ) -> Result<NativeCompilationProduct, BackendCompileError> {
-            self.calls += 1;
-            Err(BackendCompileError::unsupported(
-                "fixture must not compile a resume body",
-            ))
-        }
-    }
-
-    #[test]
-    fn sdk_native_preparation_declines_resume_before_entry() {
-        let mut f = Fixture::new();
-        // Runtime policy must admit JIT preparation so this witness reaches the
-        // resume-body capability decision rather than the disabled-policy guard.
-        f.runtime.set_default_context(ExecutionContext {
-            jit_policy: JitPolicy::Enabled,
-            ..Default::default()
-        });
-        let mut backend = Backend { calls: 0 };
-        let prepared = NativeCompiler::default()
-            .prepare(&f.program, "run", &mut backend, &Default::default())
-            .and_then(|native_code| (native_code).install(&mut f.runtime, &f.module))
-            .unwrap();
-        let PreparedNativeEntry::Unsupported { diagnostics, .. } = &prepared else {
-            panic!("resume body requires interpreter");
-        };
-        assert!(
-            diagnostics
-                .iter()
-                .any(|message| message.contains("owned interpreter driver"))
-        );
-        assert_eq!(backend.calls, 0);
-        assert!(
-            f.runtime
-                .execute_prepared(&f.module, "run", &[], &Default::default(), &prepared)
-                .is_err()
-        );
-        assert_eq!(f.starts.load(Ordering::SeqCst), 0);
-        let execution = f
-            .runtime
-            .start(
-                &f.runtime.select_program(&f.module).unwrap(),
-                "run",
-                &[],
-                Default::default(),
-            )
-            .unwrap();
-        assert!(matches!(
-            f.runtime.drive(&execution, slice()).unwrap(),
-            DriveResult::Waiting
-        ));
-        assert_eq!(f.starts.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            f.sent.lock().unwrap().pop().unwrap().complete(Ok(42)),
-            CompletionStatus::Accepted
-        );
-        let DriveResult::Complete(result) = f.runtime.drive(&execution, slice()).unwrap() else {
-            panic!("interpreter continuation");
-        };
-        assert_eq!(result.unwrap().as_i32(), Some(42));
-        assert_eq!(backend.calls, 0);
-    }
+#[test]
+fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
+    let cancel = CancellationToken::default();
+    let program = provider_program(&cancel);
+    let cold = program
+        .bind::<(i32,), FutureRoot<StringRoot>>("cold")
+        .unwrap();
+    let receive = program
+        .bind_async::<(FutureRoot<StringRoot>,), StringRoot>("receive")
+        .unwrap();
+    let resumes = program.bind::<(), i32>("resumes").unwrap();
+    let (send, requests) = mpsc::channel();
+    assert!(REQUESTS.replace(Some(send)).is_none());
+    let mut actor = program.runtime(Default::default());
+    let input = actor.call(cold, (4,), &cancel).unwrap();
+    let running = actor.submit(receive, (&input,), &cancel).unwrap();
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    let (_, complete) = requests.try_recv().unwrap();
+    assert!(complete.fail(HostError::new("request failed")));
+    assert!(!complete.fail(HostError::new("late failure")));
+    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    let outcome = running.outcome().unwrap();
+    let error = outcome.result().err().unwrap();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("request failed"));
+    assert!(error.location().is_some());
+    assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 0);
+    drop(REQUESTS.take());
 }

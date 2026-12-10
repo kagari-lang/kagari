@@ -1,6 +1,6 @@
 # Kagari editor tooling
 
-This npm workspace owns editor grammars, declarative adapters and their tests.
+This npm workspace owns editor grammars, language clients and their tests.
 `kagari-analyzer` is a separate Rust executable: basic highlighting requires
 neither the analyzer nor `kg`, a Kagari manifest, or any runtime dependency.
 
@@ -9,17 +9,16 @@ neither the analyzer nor `kg`, a Kagari manifest, or any runtime dependency.
 | Directory | Responsibility |
 | --- | --- |
 | [tree-sitter-kagari](tree-sitter-kagari/README.md) | Recoverable editor syntax, generated ABI 15 parser, scanner and corpus |
-| [zed](zed/README.md) | Zed-supported theme captures, bracket matching, language configuration and local staging |
-| [vscode](vscode/README.md) | TextMate grammar, standard scopes, language configuration and dependency-free VSIX |
+| [zed](zed/README.md) | Theme captures, bracket matching, language configuration, analyzer adapter and local staging |
+| [vscode](vscode/README.md) | TextMate grammar, language configuration and bundled LSP client in the VSIX |
 | `tests/contracts.mjs` | Small independent code/string/comment region oracle shared by both adapters |
 | `tests/zed`, `tests/vscode` | Adapter-specific capture/scope, editing-configuration and recovery contracts |
 
 The handwritten compiler parser and [syntax specification](../docs/spec/syntax.md)
 remain the language authorities. Tree-sitter does not feed compilation. TextMate
 is deliberately lexical: arbitrary references are not classified as resolved
-functions, constructors or types. Neither adapter provides semantic tokens,
-diagnostics, navigation, completion, formatting, debugger integration or server
-launching. Marketplace publication and automatic updates are outside this delivery.
+functions, constructors or types. The analyzer provides semantic tokens,
+diagnostics, navigation, completion and formatting through LSP.
 
 ## Development prerequisites
 
@@ -60,6 +59,33 @@ selected representative `examples/syntax/*.kgr` directly; they do not duplicate
 those sources or rerun semantic execution suites. Generated assets are checked
 by exact hashes, including when new files have not yet been added to Git.
 
+## Language server
+
+Both editor extensions use the separately installed `kagari-analyzer` binary.
+Build and install it from the repository root with
+`cargo install --locked --path crates/kagari-analyzer`. Select an absolute binary
+path in editor settings if the editor's environment cannot find it on `PATH`.
+The [VS Code](vscode/README.md) and [Zed](zed/README.md) guides describe the
+settings and local packaging for each client.
+
+To run a protocol harness or debug an analyzer directly from the repository root:
+
+```sh
+cargo run --locked -p kagari-analyzer
+cargo run --locked -p kagari-analyzer -- --listen 127.0.0.1:0 --trace stderr
+```
+
+The first command uses stdio and keeps stdout reserved for protocol frames. The
+second reports the actual bound address on stderr before accepting one client.
+`--connect 127.0.0.1:<port>` (or `--socket <port>`) connects to an editor-owned
+listener; TCP modes reject non-loopback addresses. `--trace <path>` appends JSON
+Lines to a file instead of logging them to stderr. Diagnostics default to 150 ms
+after edits; `--debounce-ms` sets the launch default and
+`workspace/didChangeConfiguration` accepts `kagari.debounceMs`.
+
+Use `cargo test --locked -p kagari-analyzer --test stdio` for real process framing,
+loopback transport and lifecycle checks without launching an editor.
+
 ## Local editor installation
 
 - **Zed:** run `npm run stage:zed`, then install the printed staged extension
@@ -71,8 +97,9 @@ by exact hashes, including when new files have not yet been added to Git.
 - **VS Code:** run `npm run package:vscode` and use **Extensions: Install from
   VSIX...** with `target/editors/kagari-language-0.1.0.vsix`. For a development
   checkout, launch an Extension Development Host with `editors/vscode` as its
-  extension-development path. No Node modules or analyzer installation is needed
-  by the language extension.
+  extension-development path after building the extension bundle. The VSIX
+  includes the client bundle. The separately installed analyzer provides the LSP
+  features, while grammar-based highlighting is available from the extension.
 
 Actual VS Code host contracts can be run with an existing editor, without an
 editor download:
@@ -127,6 +154,14 @@ the entire interpolated parent. Zed editing overrides use whole-string ranges
 with smaller identifier-hole overrides, including empty strings and edge cursors.
 
 ## Validation scope
+
+On macOS arm64, VS Code 1.145.0 loaded the installed VSIX and resolved exact
+definitions through the analyzer in both workspace folders. The smoke also
+exercised unsaved edits, disk changes, CodeLens and character quote pairing.
+Zed 1.31.0 loaded the staged grammar and WASM component, launched the analyzer,
+and navigated to the exact definition in a second file. The
+[Zed host guide](zed/README.md) describes the isolated transcript and navigation
+assertions.
 
 Automated tokenization/capture and editor-host assertions are not screenshots or
 proof of all theme behavior. Inspect representative `.kgr` inputs with light and

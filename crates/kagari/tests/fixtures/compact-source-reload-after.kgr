@@ -1,0 +1,7 @@
+fn retained<T>(value: T) -> i32 {
+    32
+}
+
+pub async fn work() -> i32 {
+    100
+}

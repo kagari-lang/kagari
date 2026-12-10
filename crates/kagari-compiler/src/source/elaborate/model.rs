@@ -15,28 +15,28 @@
 //! stream. Planning/lowering must walk the root, preserve branches and stop at
 //! terminating operands; iterating `operations` is not an execution schedule.
 
-use kagari_common::{identity::table::DefinitionId, span::Span};
-use kagari_contract::numeric::NumericConversion;
-use kagari_hir::{
-    builtin::BuiltinFunction,
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{declarations::host::HostFieldRef, numeric_exec::NumericConversion};
+use kagari_hir::hir::{
+    expr::{
+        Condition,
+        ops::{BinaryOp, PrefixOp},
+    },
+    ids::{BlockId, ExprId, LocalId, PatternId, PlaceId, StmtId},
+};
+use kagari_sema::{
     callable::AppliedCallSignature,
     compile_input::body::{BodyKey, BodyRoot, bindings::BindingId},
-    hir::{
-        expr::{
-            Condition,
-            ops::{BinaryOp, PrefixOp},
-        },
-        ids::{BlockId, ExprId, LocalId, PatternId, PlaceId, StmtId},
-    },
     typeck::{
         scalar::ScalarValue,
         table::{
-            ResolvedAssociatedConst, ResolvedHostPath, ResolvedHostPlacePath,
-            ResolvedInterfaceCoercion, ResolvedIteration, propagation::ResolvedPropagation,
+            ResolvedAssociatedConst, ResolvedInterfaceCoercion, ResolvedIteration,
+            propagation::ResolvedPropagation,
         },
     },
-    types::{NominalType, TypeId},
 };
+use kagari_types::ty::{NominalTy, Ty};
+
 use std::collections::{HashMap, HashSet};
 
 /// An operation index belongs to one expanded body, never to a source arena.
@@ -48,7 +48,7 @@ pub struct OperationId(pub(super) usize);
 pub struct CheckedExpr {
     pub source: ExprId,
     pub span: Span,
-    pub ty: TypeId,
+    pub ty: Ty,
     pub kind: CheckedExprKind,
 }
 
@@ -76,15 +76,15 @@ pub enum MethodOperands {
 pub enum CheckedCallTarget {
     Direct {
         declaration: DefinitionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
     },
     /// Retains the proved application and exact member, without another spelling lookup.
     Method {
         operands: MethodOperands,
         method: DefinitionId,
-        interface: NominalType,
-        receiver: TypeId,
-        arguments: Vec<TypeId>,
+        interface: NominalTy,
+        receiver: Ty,
+        arguments: Vec<Ty>,
     },
     /// Callee is evaluated once before the operands; it is not an argument.
     Value { callee: ExprId },
@@ -93,20 +93,24 @@ pub enum CheckedCallTarget {
 /// Explicit synthetic conversion at the original expression's source position.
 #[derive(Debug, Clone)]
 pub enum Conversion {
-    Callable {
-        receiver: TypeId,
-        interface: NominalType,
-    },
+    Callable { receiver: Ty, interface: NominalTy },
     Interface(ResolvedInterfaceCoercion),
 }
 
 /// A runtime value location, with imported statics reduced to their canonical identity.
 /// Constants are emitted as scalar operations; type/function/namespace names cannot
 /// be smuggled into this representation as ordinary reads or mutation roots.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValueBinding {
     Lexical(BindingId),
     Static(DefinitionId),
+}
+
+/// One checked field selection on its immediate Host receiver.
+#[derive(Debug, Clone)]
+pub struct HostField<R> {
+    pub receiver: R,
+    pub field: HostFieldRef,
 }
 
 /// Executable expression meaning, with names/fields/constructors already selected.
@@ -116,14 +120,10 @@ pub enum CheckedExprKind {
     Read(ValueBinding),
     FunctionValue {
         declaration: DefinitionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
     },
     AssociatedConstant(ResolvedAssociatedConst),
     Call(CheckedCall),
-    Helper {
-        helper: BuiltinFunction,
-        operands: Vec<ExprId>,
-    },
     /// Evaluate this source-order prefix; its last operand exits before the parent operation.
     Diverging(Vec<ExprId>),
     Convert {
@@ -158,7 +158,7 @@ pub enum CheckedExprKind {
         lhs: ExprId,
         rhs: ExprId,
         negate: bool,
-        receiver: TypeId,
+        receiver: Ty,
     },
     /// A string formatting segment already has the required string representation.
     Identity(ExprId),
@@ -171,7 +171,7 @@ pub enum CheckedExprKind {
         index: ExprId,
         operation: IndexRead,
     },
-    HostRead(ResolvedHostPath),
+    HostRead(HostField<ExprId>),
     Struct {
         declaration: DefinitionId,
         fields: Vec<(DefinitionId, ExprId)>,
@@ -179,6 +179,7 @@ pub enum CheckedExprKind {
         base_fields: Vec<DefinitionId>,
     },
     Enum {
+        field_slots: Option<Vec<usize>>,
         declaration: DefinitionId,
         variant: DefinitionId,
         fields: Vec<ExprId>,
@@ -254,7 +255,7 @@ pub struct CheckedCapture {
     pub id: BindingId,
     pub name: String,
     pub span: Span,
-    pub ty: TypeId,
+    pub ty: Ty,
     /// Mutable locals share a cell across the owner and every capturing callable.
     pub by_cell: bool,
 }
@@ -264,7 +265,7 @@ pub struct CheckedLocal {
     pub id: LocalId,
     pub span: Span,
     pub name: String,
-    pub ty: TypeId,
+    pub ty: Ty,
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +286,7 @@ pub enum CheckedStmtKind {
     Binding {
         pattern: PatternId,
         initializer: ExprId,
+        else_block: Option<BlockId>,
     },
     Assign {
         target: PlaceId,
@@ -319,7 +321,7 @@ pub enum CheckedStmtKind {
 #[derive(Debug, Clone)]
 pub struct CheckedPlace {
     /// Stored value type, or `Never` when preparation produces no location.
-    pub ty: TypeId,
+    pub ty: Ty,
     pub kind: CheckedPlaceKind,
 }
 
@@ -336,23 +338,23 @@ pub enum CheckedPlaceKind {
         index: ExprId,
         operation: IndexWrite,
     },
-    Host(ResolvedHostPlacePath),
+    HostField(HostField<PlaceId>),
     /// Preparation's evaluated prefix, with no resulting location or access operation.
     Diverging {
         base: Option<PlaceId>,
-        /// Host roots and read-only index receivers are read before dynamic operands.
+        /// A read-only index getter evaluates its receiver before its index operand.
         read_base: bool,
-        values: Vec<ExprId>,
+        value: Option<ExprId>,
     },
 }
 
 #[derive(Debug, Clone)]
 pub enum IndexWrite {
     Aggregate,
-    ReadMethod(NominalType),
+    ReadMethod(NominalTy),
     Method {
-        read: NominalType,
-        write: NominalType,
+        read: NominalTy,
+        write: NominalTy,
         setter: DefinitionId,
     },
 }
@@ -374,11 +376,11 @@ pub enum CheckedPatternKind {
         inclusive: bool,
     },
     Or(Vec<PatternId>),
-    Tuple(Vec<PatternId>),
+    Tuple(Vec<(usize, PatternId)>),
     Struct(Vec<(DefinitionId, PatternId)>),
     Variant {
         declaration: DefinitionId,
-        fields: Vec<PatternId>,
+        fields: Vec<(usize, PatternId)>,
     },
 }
 
@@ -389,14 +391,14 @@ pub enum CheckedPatternKind {
 #[derive(Debug, Clone)]
 pub struct CallableBody {
     pub span: Span,
-    pub ty: TypeId,
+    pub ty: Ty,
     pub is_async: bool,
     pub is_block: bool,
     pub parameters: Vec<CheckedLocal>,
 }
 
 /// One expanded root and its structural descendants. Nested callable bodies are
-/// expanded separately, so retaining a closure does not duplicate its owner's arena.
+/// expanded separately, so retaining a closure does not duplicate its owner's node storage.
 /// No analysis snapshot, type table or syntax resolver survives in this result.
 #[derive(Debug)]
 pub struct CheckedBody {

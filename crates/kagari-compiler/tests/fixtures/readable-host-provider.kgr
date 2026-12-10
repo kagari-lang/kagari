@@ -1,0 +1,11 @@
+use super::{Marker, Readable};
+
+pub host struct Counter;
+
+impl Readable<Counter> for Counter {
+    native fn get(self) -> Counter;
+}
+
+impl Marker for Counter {
+    native fn mark(self) -> i32;
+}

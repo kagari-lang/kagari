@@ -1,0 +1,19 @@
+use std::io::println;
+
+use std::task::TaskScope;
+
+async fn answer() -> i32 {
+    42
+}
+
+pub async fn run(scope: TaskScope) -> i32 {
+    val evaluated = answer();
+    match scope.spawn(evaluated) {
+        Ok(task) => {
+            val result = task.await;
+            println("spawned");
+            result
+        },
+        Err(_) => -1,
+    }
+}

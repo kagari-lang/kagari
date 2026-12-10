@@ -1,0 +1,9 @@
+//! Explicit infallible and checked conversions.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn widen(value: i32) -> i64 { i64::from(value) }
+//! ```
+
+pub use core::convert::{From, Into, TryFrom, TryInto};

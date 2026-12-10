@@ -11,10 +11,10 @@ Kagari is still an early language, but the repository now contains an end-to-end
 This currently means:
 
 - The specifications in `docs/spec/`, `docs/kagari.ebnf`, and `docs/architecture.md` are authoritative over legacy implementation behavior.
-- The core standard library surface is implemented as typed runtime-native builtins rather than as compatibility wrappers or Kagari source-level container implementations.
+- The source frontend compiles [Kagari's language core](library/core/). Native library methods and host services require explicit installation.
 - Script integers are fixed-width `i8`/`i16`/`i32`/`i64` and `u8`/`u16`/`u32`/`u64`, with no machine-width aliases. Standard lengths, counts and indices use `u64`; [memory and resource limits](docs/spec/runtime.md#machine-and-resource-boundaries) remain platform-dependent.
 - Interpreter execution is the semantic foundation.
-- The Cranelift JIT is optional and feature-gated; unsupported functions or debug-policy conflicts fall back to the interpreter.
+- The optional Cranelift JIT uses source-backed compilation; unsupported functions or debug-policy conflicts fall back to the interpreter before native entry.
 - Runtime, host interop, reload, reflection, and debugger APIs expose structural boundaries, while production polish continues beyond the current implementation slice.
 
 ## Documentation
@@ -45,7 +45,7 @@ Kagari is currently being shaped around the following principles:
 - No direct reproduction of Rust's lifetime and borrow system at the script language level
 - A GC-backed runtime responsible for script-owned memory
 - Hot reload as a first-class concern, with module loading and version evolution treated as core capabilities
-- Natural interoperability with Rust hosts through controlled host APIs, frame-scoped host borrow tokens, and typed path mutation
+- Natural interoperability with Rust hosts through checked Host adapters, retained Opaque payloads, and typed path mutation
 - A clean separation between frontend, intermediate representation, bytecode, interpreter execution, and optional machine-code backends
 
 ## Runtime and Host Interoperability Principles
@@ -64,16 +64,18 @@ The aim is to keep the scripting model ergonomic without giving up the host appl
 
 The repository is organized as a Rust workspace so that major responsibilities are separated:
 
-The [architecture](docs/architecture.md) describes the fifteen active crates;
+The [architecture](docs/architecture.md) describes the workspace crates;
 the [roadmap](docs/implementation-roadmap.md) records pending work.
 
-- `kagari-common`: portable identities, numeric semantics, limits and host schemas
+- `kagari-base`: portable identities, spans, cancellation and bounded decoding primitives
+- `kagari-types`: semantic types, declaration headers and language rules
 - `kagari-source`: source documents, revisions, diagnostics, literals and navigation provenance
 - `kagari-syntax`: lexer, parser, CST and AST views
-- `kagari-hir`: recoverable semantic analysis, resolution, typing and tool queries
-- `kagari-abi`: physical representations, helper calls and native code ownership
-- `kagari-contract`: semantic declarations, checked calls/layouts and portable verification
-- `kagari-mir`: concrete CFGs, verification, analyses, passes and portable encoding
+- `kagari-hir`: owned ID-linked HIR, recoverable resolution/typing and checked compiler admission
+- `kagari-analyzer`: protocol-neutral `.queries()` views and demand-built IDE indexes; separate stdio LSP lifecycle
+- `kagari-lint`: optional rules and private usage/attribute-policy projections
+- `kagari-exec`: executable declarations, checked calls/layouts, portable verification and the physical ABI
+- `kagari-mir`: concrete CFGs, verification, analyses and optimization passes
 - `kagari-compiler`: checked source-to-MIR and MIR-to-bytecode lowering, native links
 - `kagari-bytecode`: interpreter model, validation, codec and `.kbc` envelope
 - `kagari-codegen`: verified MIR compilation interface
@@ -102,13 +104,13 @@ offline artifact inspection. Build it with
 `cargo build -p kagari-cli --bin kg`, or run it through Cargo:
 
 ```sh
-cargo run -p kagari-cli -- parse path/to/main.kgr
+cargo run -p kagari-cli -- check --syntax-only path/to/main.kgr
 cargo run -p kagari-cli -- fmt path/to/main.kgr --check
 cargo run -p kagari-cli -- check path/to/main.kgr
 cargo run -p kagari-cli -- lint path/to/main.kgr -D warnings
-cargo run -p kagari-cli -- emit -o path/to/main.kbc path/to/main.kgr
+cargo run -p kagari-cli -- build path/to/main.kgr
 cargo run -p kagari-cli -- run path/to/main.kgr
-cargo run -p kagari-cli -- run-artifact path/to/main.kbc
+cargo run -p kagari-cli -- run path/to/main.kbc
 ```
 
 For source-tool/project commands, omit the file to select project members;
@@ -117,17 +119,25 @@ For source-tool/project commands, omit the file to select project members;
 rules. See [source tools](docs/spec/toolchain-tools.md) for configuration, JSON,
 suppressions, source acquisition and writeback guarantees.
 
-An implicit path selects `run-artifact` for `.kbc` files and `run` for other paths.
+Every action requires a subcommand; start with `kg --help`. `kg build FILE.kgr`
+creates `FILE.kbc` next to the source unless `-o` overrides the path. `kg run`
+accepts a `.kgr` source file or a `.kbc` artifact; native bundles require an
+[explicit `--aot` flag](docs/spec/aot.md#example-and-verification).
 Installed interfaces determine available APIs; execution supports cancellation and a runtime call-depth limit.
-`--jit` requests JIT execution when the binary is built with the `jit` feature; `--no-jit` forces interpreter execution.
+Use `kg run --jit FILE.kgr` for source-backed JIT with the `jit` feature;
+`--no-jit` forces interpreter execution. `.kbc` artifacts are bytecode-only until
+MC03: `kg run --jit FILE.kbc` exits 2 instead of falling back, while ordinary
+`kg run FILE.kbc` still validates and interprets the artifact. `kg build --aot`
+compiles source, not a `.kbc` file; the SDK's `AotBuild::compile` consumes the
+source-backed `Compilation` with paired verified bytecode and retained MIR.
 
 Inspect an existing artifact without source files, installed host providers or
 execution:
 
 ```sh
-kg disasm path/to/main.kbc --list-functions
-kg disasm path/to/main.kbc --function '@0:3'
-kg disasm path/to/main.kbc > main.disasm.txt
+kg inspect path/to/main.kbc --list-functions
+kg inspect path/to/main.kbc --function '@3'
+kg inspect path/to/main.kbc > main.disasm.txt
 ```
 
 Choose a slot from the listing, or pass an exact raw qualified name to `--function`.
@@ -135,25 +145,26 @@ All modes validate the entire current-format artifact first. Instruction numbers
 are zero-based indices, not byte offsets; the output is human-readable bytecode,
 not reconstructed source or a stable machine protocol. See the
 [disassembly contract](docs/spec/toolchain-tools.md#kbc-disassembly) for selection,
-exit codes and output limits. With Cargo, use `cargo run -p kagari-cli -- disasm`
-in place of `kg disasm`.
+exit codes and output limits. With Cargo, use `cargo run -p kagari-cli -- inspect`
+in place of `kg inspect`.
 
 ## Standard Library
 
-Language-owned protocols and the default `Vec`, `HashMap` and `HashSet`
-are declared by the compiler. Hash storage uses Rust's standard collections and
-has no insertion-order guarantee; custom keys implement Kagari `Eq` and `Hash`.
-Container storage participates in GC tracing, checked calls and hot reload.
+Source compilation includes eleven authored modules. They define traits such as
+`PartialEq`, `Iterable` and `Iterator`, the `Option` and `Result` enums, and Script
+defaults. A collection implements `Iterable` to return an ordinary
+`Iterator<Item = T>` interface, so `bag.iter().map(f)` needs no bundled collection
+or Rust registration. `for` requires `Iterable`: a concrete `Iterator` alone is
+not enough, and builtin array and range iteration remain unavailable. See the
+[iteration protocols](docs/spec/builtins.md#iteration-protocols). Compiled Script
+code runs without core source files or stdlib at execution.
 
-Libraries and application native functions use the same explicit Rust
-registration API. List and MutableList provide sorting, reversal and filtering
-methods; `std::collections` provides lazy `map`. These are always available. Generated `.kgr`
-views support completion and navigation without becoming executable dependencies.
-Other container implementations and algorithm families remain deferred.
-
-See [native declarations](docs/spec/standard-declarations.md) for registration,
-[language contracts](docs/spec/builtins.md) for foundational behavior, and
-[the library example](examples/standard-library.kgr) for sorting and iteration.
+The optional `kagari-stdlib` supplies the `std` prelude and re-exports, six
+collection interfaces, and native operations such as String's `trim`. Importing
+`alloc::string::String` alone does not install that method. Bundled `Vec`,
+`HashMap` and `HashSet` implementations are currently withdrawn. See the
+[foundation inventory](docs/spec/builtins.md#foundation-trait-inventory) and
+[native registration guide](docs/native-registration.md).
 Host-sensitive capabilities such as I/O remain explicit embedding interfaces.
 
 ## Engineering Priorities
@@ -174,7 +185,7 @@ The current codebase includes:
 - Source, span, and structured diagnostic types with stable diagnostic codes
 - Lexer, parser, AST, HIR lowering, name resolution, builtin metadata, and semantic checks
 - Bounded lowering from checked source to concrete verified MIR, sealed analyses and bytecode
-- A complete typed core standard library surface for arrays, maps, sets, strings, options, results, iterables, math, and debug helpers
+- Source-defined core protocols, generic iteration and propagation, with optional native library implementations
 - `.kbc` artifact metadata, validation, and current Rust serialization helpers
 - Runtime values, host function/type registration, declared access checks, cancellation, module epochs, and reload validation
 - A bytecode VM with debugger hooks, breakpoint resolution, stepping state, watch evaluation, and adapter-boundary request/event types

@@ -1,0 +1,21 @@
+trait Check {
+    fn verify(self, flag: bool) -> i32;
+}
+
+struct Item {}
+
+impl Check for Item {
+    fn verify(self, flag: bool) -> i32 {
+        1
+    }
+}
+
+fn script(value: bool, count: i32) -> bool {
+    value
+}
+
+fn main() {
+    script(1);
+    demo::echo(false);
+    Item {}.verify(1);
+}

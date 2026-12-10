@@ -1,0 +1,64 @@
+use core::cmp::PartialOrd;
+
+pub fn dense_dispatch(value: i32, enabled: bool) -> i32 {
+    if value < 0 {
+        return 101;
+    }
+    if !enabled {
+        return 103;
+    }
+    val weight = match value {
+        0 => 7,
+        1 => 19,
+        2 => 23,
+        3 => 29,
+        4 => 11,
+        _ => 97,
+    };
+    weight + value
+}
+
+pub fn sparse_dispatch(value: i32) -> i32 {
+    match value {
+        - 100 => 11,
+        7 => 22,
+        1000 => 33,
+        _ => 44,
+    }
+}
+
+pub fn step_until(start: i32, limit: i32, step: i32) -> i32 {
+    var index = start;
+    while index < limit {
+        index = index + step;
+    }
+    index
+}
+
+pub fn counted(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var total = 0;
+    loop {
+        total = total + index;
+        index = index + 1;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total
+}
+
+pub fn counted_wide(start: i64, limit: i64) -> i64 {
+    var index = start;
+    var total = 0i64;
+    loop {
+        total = total + index;
+        index = index + 7i64;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total
+}

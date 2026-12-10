@@ -1,0 +1,8 @@
+async fn operation(value: i32) -> i32 {
+    value * 2
+}
+
+pub async fn run() -> i32 {
+    val pending = operation(21);
+    pending.await
+}

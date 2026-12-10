@@ -1,0 +1,13 @@
+pub trait Readable {
+    type Output;
+
+    fn get(self) -> Self::Output;
+
+    fn again(self) -> Self::Output {
+        self.get()
+    }
+
+    fn extra(self) -> i32 {
+        0
+    }
+}

@@ -8,7 +8,7 @@ use crate::{
     report::{MessageFormat, Report},
     tool_config::ToolConfig,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
     modules::{ModuleDiscovery, ModuleLimits},
@@ -43,7 +43,6 @@ fn project_into(
     let workspace = WorkspaceInputs::load(
         &input,
         &directory,
-        None,
         WorkspaceLimits::default(),
         MemberDiscovery::Declared,
         &cancel,
@@ -158,7 +157,7 @@ mod tests {
         for (path, text) in [
             (
                 "Kagari.toml",
-                "[workspace]\nnamespace='tests/format'\nmembers=['a','b']\ndefault-members=['a']",
+                "[workspace]\nmembers=['a','b']\ndefault-members=['a']",
             ),
             ("Kagari.tools.toml", "[format]\nindent_width=2"),
             (

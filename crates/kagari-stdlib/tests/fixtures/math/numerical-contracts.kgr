@@ -1,0 +1,117 @@
+use std::math::{FloatMath, f32 as const32, f64 as const64, gcd, lcm};
+
+pub fn common_divisor(left: i64, right: i64) -> u64 {
+    gcd(left, right)
+}
+
+pub fn common_multiple(left: i64, right: i64) -> u64 {
+    lcm(left, right)
+}
+
+pub fn log32(value: f32, base: f32) -> f32 {
+    value.log(base)
+}
+
+pub fn log64(value: f64, base: f64) -> f64 {
+    value.log(base)
+}
+
+pub fn lerp32(value: f32, target: f32, t: f32) -> f32 {
+    value.lerp(target, t)
+}
+
+pub fn lerp64(value: f64, target: f64, t: f64) -> f64 {
+    value.lerp(target, t)
+}
+
+pub fn constants32(index: u64) -> u32 {
+    [
+        const32::PI,
+        const32::TAU,
+        const32::E,
+        const32::FRAC_PI_2,
+        const32::FRAC_PI_4,
+        const32::SQRT_2,
+        const32::LN_2,
+        const32::LN_10
+    ][index].to_bits()
+}
+
+pub fn constants64(index: u64) -> u64 {
+    [
+        const64::PI,
+        const64::TAU,
+        const64::E,
+        const64::FRAC_PI_2,
+        const64::FRAC_PI_4,
+        const64::SQRT_2,
+        const64::LN_2,
+        const64::LN_10
+    ][index].to_bits()
+}
+
+pub fn signed_powers() -> bool {
+    val min8: i8 = -128;
+    val min16: i16 = -32768;
+    val min32: i32 = -2147483648;
+    val min64: i64 = -9223372036854775808;
+    (-2i8).checked_pow(7u32) == Some(min8) && (-2i8).checked_pow(8u32) == None &&
+        (-3i8).saturating_pow(5u32) == min8 &&
+        (-3i8).saturating_pow(6u32) == 127i8 &&
+        2i8.wrapping_pow(7u32) == min8 &&
+        2i16.checked_pow(15u32) == None &&
+        2i16.saturating_pow(15u32) == 32767i16 &&
+        2i16.wrapping_pow(15u32) == min16 &&
+        (-2i32).checked_pow(31u32) == Some(min32) &&
+        (-2i32).saturating_pow(33u32) == min32 &&
+        2i32.wrapping_pow(31u32) == min32 &&
+        (-2i64).checked_pow(63u32) == Some(min64) &&
+        2i64.saturating_pow(63u32) == 9223372036854775807i64 &&
+        2i64.wrapping_pow(63u32) == min64 &&
+        (-1i64).checked_pow(4294967295u32) == Some(-1i64)
+}
+
+pub fn unsigned_powers() -> bool {
+    0u8.checked_pow(0u32) == Some(1u8) && 0u8.wrapping_pow(0u32) == 1u8 &&
+        0u8.saturating_pow(0u32) == 1u8 &&
+        3u8.checked_pow(6u32) == None &&
+        3u8.wrapping_pow(6u32) == 217u8 &&
+        3u8.saturating_pow(6u32) == 255u8 &&
+        2u16.checked_pow(15u32) == Some(32768u16) &&
+        2u16.wrapping_pow(16u32) == 0u16 &&
+        2u16.saturating_pow(16u32) == 65535u16 &&
+        2u32.checked_pow(31u32) == Some(2147483648u32) &&
+        2u32.wrapping_pow(32u32) == 0u32 &&
+        2u32.saturating_pow(32u32) == 4294967295u32 &&
+        2u64.checked_pow(63u32) == Some(9223372036854775808u64) &&
+        2u64.wrapping_pow(64u32) == 0u64 &&
+        2u64.saturating_pow(64u32) == 18446744073709551615u64
+}
+
+pub fn float_host_methods() -> bool {
+    val tiny: f32 = 1e-10;
+    val x: f64 = 0.5;
+    val negative_zero: f64 = f64::from_bits(0x8000000000000000u64);
+    val infinity: f64 = f64::from_bits(0x7ff0000000000000u64);
+    val nan: f64 = f64::from_bits(0x7ff8000000000000u64);
+    (8.0f32.log2() - 3.0).abs() < 1e-6 && (100.0f32.log10() - 2.0).abs() < 1e-6 &&
+        (3.0f32.exp2() - 8.0).abs() < 1e-6 &&
+        (tiny.exp_m1() / tiny - 1.0).abs() < 1e-6 &&
+        (tiny.ln_1p() / tiny - 1.0).abs() < 1e-6 &&
+        ((-27.0f32).cbrt() + 3.0).abs() < 1e-6 &&
+        (3e30f32.hypot(4e30f32) / 1e30 - 5.0).abs() < 1e-6 &&
+        (x.sinh() - 0.5210953054937474).abs() < 1e-12 &&
+        (x.cosh() - 1.1276259652063807).abs() < 1e-12 &&
+        (x.tanh() - 0.46211715726000974).abs() < 1e-12 &&
+        (x.sinh().asinh() - x).abs() < 1e-12 &&
+        (x.cosh().acosh() - x).abs() < 1e-12 &&
+        (x.tanh().atanh() - x).abs() < 1e-12 &&
+        x.acosh().is_nan() &&
+        (-1.0f64).atanh() == -infinity &&
+        negative_zero.ln_1p().to_bits() == negative_zero.to_bits() &&
+        negative_zero.signum() == -1.0 &&
+        infinity.signum() == 1.0 &&
+        nan.signum().is_nan() &&
+        (180.0f64.to_radians() - std::math::f64::PI).abs() < 1e-12 &&
+        (std::math::f32::FRAC_PI_2.to_degrees() - 90.0).abs() < 1e-5
+}

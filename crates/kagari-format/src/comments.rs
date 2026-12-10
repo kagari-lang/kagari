@@ -1,6 +1,6 @@
 //! Comment attachment is derived from original token neighbors, independent of width.
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::visit::{LexicalToken, NodeRef},
     kind::SyntaxKind,
@@ -59,6 +59,12 @@ impl Comments {
             attachments.insert(start, attachment);
         }
         Ok(Self(attachments))
+    }
+
+    pub fn is_leading_doc(&self, token: &LexicalToken<'_>) -> bool {
+        token.kind() == SyntaxKind::LineComment
+            && token.text().starts_with("///")
+            && self.attachment(token) == Some(Attachment::Leading)
     }
 
     pub fn attachment(&self, token: &LexicalToken<'_>) -> Option<Attachment> {

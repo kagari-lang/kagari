@@ -1,0 +1,9 @@
+use pkg::api::Make;
+
+impl Make for i32 {}
+
+fn main() -> i32 {
+    val maker: Make = 0;
+    val callback = maker.make();
+    callback(42, true)
+}

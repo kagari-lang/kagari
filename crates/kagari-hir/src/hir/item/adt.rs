@@ -1,50 +1,65 @@
 //! Nominal struct, enum and native-backed type declarations; no runtime object storage.
 
 use crate::hir::{
-    ids::{EnumId, FieldId, ImplId, OpaqueTypeId, StructId, TypeRefId, VariantId},
-    item::behavior::{GenericParam, TraitBound, TraitRef},
+    ids::{EnumId, FieldId, GenericParamId, ImplId, NativeTypeId, StructId, TypeRefId, VariantId},
+    item::behavior::{TraitBound, TraitRef},
     writeability::Writeability,
 };
-use kagari_types::visibility::Visibility;
+use kagari_base::identity::DefinitionKind;
+use kagari_types::{variant::VariantShape, visibility::Visibility};
 
-/// A type surface whose storage/identity must come from an installed native provider.
+/// A `native struct` or `host struct` interface, independent of installed storage.
 ///
 /// ```text
-/// pub type Handle<T: Display>: Marker where T: Copy;
-/// OpaqueType {
-///     id: o, visibility: Public, name: "Handle",
-///     generic_params: [GenericParam { id: g, name: "T", bounds: [display_ref] }],
-///     bounds: [TraitBound { target: "T", target_ref: t, traits: [copy_ref] }],
-///     trait_bounds: [marker_ref], definition: None,
+/// pub native struct Cell<T: Display> { pub var value: T }
+/// NativeTypeDeclaration {
+///     id: n, visibility: Public, name: "Cell", is_host: false,
+///     generic_params: [g],
+///     bounds: [], trait_bounds: [],
+///     fields: [Field { id: f, visibility: Public, writeability: Var, name: "value", ty: t }],
 /// }
-/// o -> Module.opaque_types[o.index()]
-/// t / each TraitRef.ty -> Body.type_ref -> target / trait application syntax
+/// n -> ModuleItems.native_types[n.index()]
+/// f = FieldId { arena, owner: FieldOwner::NativeType(n), slot: 0 }
+/// t / each TraitRef.ty -> HirNodes.type_ref -> field / trait application syntax
 /// ```
 ///
-/// This illustrates the offline/native declaration surface accepted by
-/// `kagari_syntax::parser::parse` with declaration mode; ordinary script parsing rejects
-/// opaque `type Handle;` declarations. Ordinary `type Alias = Target;` declarations
-/// have their own transparent alias model. This is not a script-created storage definition
-/// or ordinary type alias. A matching installed declaration is required. Omitted generics/where/output bounds leave their buffers empty;
-/// absence of `pub` selects private visibility. An `= Type` suffix, if parsed,
-/// is retained as `definition: Some(type_id)` for later validation, not automatic
-/// alias expansion. Native registration and signature checking own acceptance.
+/// `host struct Handle;` sets `is_host` and declares an external handle.
+/// Fields use ordinary visibility, type and var/val checking, not Rust layout or
+/// executable adapters. A semicolon declaration has no fields. Omitted generic
+/// and bound lists remain empty; omitted visibility selects private access.
+/// Declaration-only analysis needs no installed provider. Executable admission
+/// separately requires matching representation facts; native field execution is
+/// unsupported until runtime adapters exist. Transparent `type Alias = Target`
+/// declarations have a separate alias owner and create no Native identity.
 #[derive(Debug, Clone)]
-pub struct OpaqueType {
-    /// Slot in `Module.opaque_types`.
-    pub id: OpaqueTypeId,
+pub struct NativeTypeDeclaration {
+    /// Slot in `ModuleItems.native_types`.
+    pub id: NativeTypeId,
+    /// Whether values have Host identity (not owning Native storage).
+    pub is_host: bool,
     /// Declared visibility.
     pub visibility: Visibility,
     /// Declared nominal type name.
     pub name: String,
     /// Generic binders in declaration order.
-    pub generic_params: Vec<GenericParam>,
+    pub generic_params: Vec<GenericParamId>,
     /// Where-clause constraints before semantic resolution.
     pub bounds: Vec<TraitBound>,
     /// Declared trait requirements on the type surface.
     pub trait_bounds: Vec<TraitRef>,
-    /// Optional source type definition retained for validation.
-    pub definition: Option<TypeRefId>,
+    /// Fields in declaration order, using the same interface rules as struct fields.
+    /// These records describe no Rust offsets or runtime access adapters.
+    pub fields: Vec<Field>,
+}
+
+impl NativeTypeDeclaration {
+    pub(crate) fn definition_kind(&self) -> DefinitionKind {
+        if self.is_host {
+            DefinitionKind::HostType
+        } else {
+            DefinitionKind::NativeType
+        }
+    }
 }
 
 /// A nominal struct declaration with inline field records, not a runtime object.
@@ -53,62 +68,64 @@ pub struct OpaqueType {
 /// pub struct Point<T> { pub var x: T, val label: String }
 /// Struct {
 ///     id: s, visibility: Public, name: "Point",
-///     generic_params: [GenericParam { id: g, name: "T", bounds: [] }],
+///     generic_params: [g],
 ///     fields: [x_field, label_field], impls: [],
 /// }
 /// x_field = Field { id: x, visibility: Public, writeability: Var, name: "x", ty: t }
-/// x = FieldId { arena, owner: s, slot: 0 }
-/// Module.field(x) -> Module.structs[s.index()].fields[0]
-/// t -> Body.type_ref -> Named("T")
+/// x = FieldId { arena, owner: FieldOwner::Struct(s), slot: 0 }
+/// Module.field(x) -> ModuleItems.structs[s.index()].fields[0]
+/// t -> HirNodes.type_ref -> Named("T")
 /// label_field has slot 1, Private visibility, Val writeability and String type syntax
 /// ```
 ///
-/// `s` is allocated from the declaration/source-map slots. Fields retain source
+/// `s` is allocated from the declaration slot. Fields retain source
 /// order; `struct Empty {}` has no fields, and omitted generics leave no binders.
 /// Field types and generic requirements are unresolved until signature checking.
 /// Current lowering leaves `impls` empty, including when a separate
-/// `impl Point<i32> { ... }` exists; active method ownership lives in Module.impls.
+/// `impl Point<i32> { ... }` exists; active method ownership lives in ModuleItems.impls.
 /// This vector must not be read as a complete list of associated implementations.
 #[derive(Debug, Clone)]
 pub struct Struct {
-    /// Slot in `Module.structs`.
+    /// Slot in `ModuleItems.structs`.
     pub id: StructId,
     /// Declared visibility.
     pub visibility: Visibility,
     /// Nominal struct name.
     pub name: String,
     /// Generic binders in source order.
-    pub generic_params: Vec<GenericParam>,
+    pub generic_params: Vec<GenericParamId>,
+    /// Where predicates retain their complete target type, separate from binder bounds.
+    pub bounds: Vec<TraitBound>,
     /// Inline fields addressed by arena, struct owner and slot.
-    pub fields: FieldBuffer,
-    /// Unpopulated impl links; inspect `Module.impls` and checked lookup facts instead.
+    pub fields: Vec<Field>,
+    /// Unpopulated impl links; inspect `ModuleItems.impls` and checked lookup facts instead.
     pub impls: Vec<ImplId>,
 }
 
-/// A field declaration stored inline in its struct, distinct from a field initializer.
+/// A field declaration stored inline in its struct or Native type, not a field initializer.
 ///
 /// ```text
 /// struct Point { pub var x: i32 }
 /// Field { id: f, visibility: Public, writeability: Var, name: "x", ty: t }
-/// f = FieldId { arena, owner: point_id, slot: 0 }
-/// t -> Body.type_ref -> Named("i32")
-/// f -> Module.field(f); SourceMap.field_span(f) records the name site
+/// f = FieldId { arena, owner: FieldOwner::Struct(point_id), slot: 0 }
+/// t -> HirNodes.type_ref -> Named("i32")
+/// f -> Module.field(f) for its header and Module.field_site(f) for its name range
 /// ```
 ///
 /// `pub`, `var`, `x` and `i32` supply visibility, writeability, name and type syntax;
-/// `id` is synthesized from the enclosing struct and member slot. `val` instead
+/// `id` is synthesized from the enclosing declaration and member slot. `val` instead
 /// selects `Val`, and omitted visibility selects `Private`. A constructor's
 /// `Point { x: 1 }` uses FieldInit with an expression value, not this declaration.
 /// Checking determines field layout/access; missing type syntax becomes a placeholder.
 #[derive(Debug, Clone)]
 pub struct Field {
-    /// Arena/struct/slot identity used by `Module::field`.
+    /// Lowering/declaration/slot identity used by `Module::field`.
     pub id: FieldId,
     /// Visibility required to select this field.
     pub visibility: Visibility,
     /// Declared field assignment policy.
     pub writeability: Writeability,
-    /// Field spelling within its struct.
+    /// Field spelling within its owning declaration.
     pub name: String,
     /// Unresolved field type syntax.
     pub ty: TypeRefId,
@@ -120,14 +137,14 @@ pub struct Field {
 /// pub enum Choice<T> { None, Some(T) }
 /// Enum {
 ///     id: e, visibility: Public, name: "Choice",
-///     generic_params: [GenericParam { id: g, name: "T", bounds: [] }],
+///     generic_params: [g],
 ///     variants: [Variant { id: none_id, name: "None", payload: [] },
 ///                Variant { id: some_id, name: "Some", payload: [t] }],
 ///     impls: [],
 /// }
 /// some_id = VariantId { arena, owner: e, slot: 1 }
 /// Module.variant(some_id) -> enums[e.index()].variants[1]
-/// t -> Body.type_ref -> Named("T")
+/// t -> HirNodes.type_ref -> Named("T")
 /// ```
 ///
 /// `e` is an allocated declaration slot; variant IDs carry their enum owner and
@@ -137,17 +154,19 @@ pub struct Field {
 /// aggregate/executable metadata determines representation, not this source row.
 #[derive(Debug, Clone)]
 pub struct Enum {
-    /// Slot in `Module.enums`.
+    /// Slot in `ModuleItems.enums`.
     pub id: EnumId,
     /// Declared visibility.
     pub visibility: Visibility,
     /// Nominal enum name.
     pub name: String,
     /// Generic binders in source order.
-    pub generic_params: Vec<GenericParam>,
+    pub generic_params: Vec<GenericParamId>,
+    /// Where predicates retain their complete target type, separate from binder bounds.
+    pub bounds: Vec<TraitBound>,
     /// Inline variants addressed by arena, enum owner and slot.
-    pub variants: VariantBuffer,
-    /// Unpopulated impl links; inspect `Module.impls` and checked lookup facts instead.
+    pub variants: Vec<Variant>,
+    /// Unpopulated impl links; inspect `ModuleItems.impls` and checked lookup facts instead.
     pub impls: Vec<ImplId>,
 }
 
@@ -158,7 +177,7 @@ pub struct Enum {
 /// Idle -> Variant { id: idle_id, name: "Idle", payload: [] }
 /// Pair -> Variant { id: pair_id, name: "Pair", payload: [i32_type, string_type] }
 /// pair_id = VariantId { arena, owner: event_id, slot: 1 }
-/// each payload ID -> Body.type_ref -> declared type syntax
+/// each payload ID -> HirNodes.type_ref -> declared type syntax
 /// ```
 ///
 /// `name` and payload type order come from source; `id` is allocated from the
@@ -167,6 +186,7 @@ pub struct Enum {
 /// `Event::Pair(x, _)` in a match is an EnumVariant pattern.
 #[derive(Debug, Clone)]
 pub struct Variant {
+    pub shape: VariantShape,
     /// Arena/enum/slot identity used by `Module::variant`.
     pub id: VariantId,
     /// Variant name within its enum.
@@ -174,12 +194,3 @@ pub struct Variant {
     /// Payload type syntax in positional order; empty for a unit variant.
     pub payload: Vec<TypeRefId>,
 }
-
-/// Ordered `Vec<Struct>` storage for the owning declaration records.
-pub type StructBuffer = Vec<Struct>;
-/// Ordered `Vec<Field>` storage for the owning declaration records.
-pub type FieldBuffer = Vec<Field>;
-/// Ordered `Vec<Enum>` storage for the owning declaration records.
-pub type EnumBuffer = Vec<Enum>;
-/// Ordered `Vec<Variant>` storage for the owning declaration records.
-pub type VariantBuffer = Vec<Variant>;

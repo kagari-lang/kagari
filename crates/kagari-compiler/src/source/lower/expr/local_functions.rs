@@ -1,29 +1,27 @@
 //! Empty-capture callable values from admitted canonical function applications.
 
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
-use kagari_hir::{hir::ids::ExprId, types::TypeId};
+use kagari_base::identity::definition::DefinitionId;
+
+use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{Instruction, MirValue, ValueBuffer};
+use kagari_types::ty::Ty;
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn lower_local_function_value(
         &mut self,
         expr: ExprId,
         declaration: DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
     ) -> Result<MirValue, MirLoweringError> {
         let span = self.expression_span(expr);
         let arguments = self
             .planner
             .arguments(arguments, &self.instance.substitution, span)?;
-        let function = self.planner.enqueue_local_function_value(
-            &self.instance,
-            declaration,
-            arguments,
-            span,
-        )?;
-        let dst = self.alloc_temp(ValueType::HeapObject);
+        let function = self
+            .planner
+            .enqueue_local_function_value(&declaration, arguments, span)?;
+        let dst = self.alloc_temp(self.expr_semantic_type(expr)?);
         self.emit(Instruction::MakeClosure {
             dst,
             function,

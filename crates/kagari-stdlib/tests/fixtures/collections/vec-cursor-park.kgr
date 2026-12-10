@@ -1,0 +1,46 @@
+use core::future::Future;
+
+use std::collections::VecIter;
+
+static var ALIAS: Option<Vec<String>> = None;
+
+fn make_cursor(seed: i32, retain_alias: bool) -> VecIter<String> {
+    val values = Vec::from(["before park", "original:{seed}"]);
+    if retain_alias {
+        ALIAS = Some(values);
+    }
+    values.iter()
+}
+
+pub async fn read_after_park(input: Future<i32>, seed: i32, retain_alias: bool) -> Option<String> {
+    val cursor = make_cursor(seed, retain_alias);
+    cursor.next();
+    input.await;
+    cursor.next()
+}
+
+pub fn set_alias(seed: i32) -> bool {
+    if val Some(values) = ALIAS {
+        val replacement = "replacement:{seed}";
+        values.set(1, replacement);
+        return values.len() == 2 && values.get(1) == Some(replacement);
+    }
+    false
+}
+
+pub fn push_alias(seed: i32) -> bool {
+    if val Some(values) = ALIAS {
+        val appended = "appended:{seed}";
+        values.push(appended);
+        return values.len() == 3 && values.get(2) == Some(appended);
+    }
+    false
+}
+
+pub fn release_alias() -> bool {
+    if val Some(_) = ALIAS {
+        ALIAS = None;
+        return true;
+    }
+    false
+}

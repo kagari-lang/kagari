@@ -1,0 +1,13 @@
+use example::selected_generic::{Identity, invoke};
+
+struct Source {}
+
+impl Identity for Source {
+    fn identity<T>(self, item: T) -> T {
+        item
+    }
+}
+
+pub fn wrong() -> String {
+    invoke(Source {}, "wrong")
+}

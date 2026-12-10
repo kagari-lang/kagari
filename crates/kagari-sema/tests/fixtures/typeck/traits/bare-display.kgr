@@ -1,0 +1,7 @@
+use core::fmt::Display;
+
+impl<T> Display for T {
+    fn display(self) -> String {
+        ""
+    }
+}

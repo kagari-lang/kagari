@@ -1,4 +1,4 @@
-use std::collections::{ List };
+use std::collections::{List};
 
 struct Box<T> {
     var value: T
@@ -13,6 +13,7 @@ trait Wrap {
     fn wrap<T>(self, value: T) -> List<Box<Wrapped<T>>> {
         Vec::from([Box { value: Wrapped::Some(value) }])
     }
+
     fn unwrap<T>(self, value: Box<Wrapped<T>>, fallback: T) -> T {
         match value.value {
             Wrapped::Some(inner) => inner,
@@ -30,7 +31,7 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val source: Wrap = Source {};
+    val source = Source {};
     val scalar = source.wrap(20);
     val object = source.wrap(Item { value: 22 });
     source.unwrap(scalar[0], 0) + source.unwrap(object[0], Item { value: 0 }).value

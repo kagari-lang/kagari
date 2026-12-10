@@ -1,0 +1,7 @@
+pub native struct Player;
+
+impl Player {
+    pub native fn heal(self, amount: i32) -> i32;
+
+    pub native fn inspect(self) -> i32;
+}

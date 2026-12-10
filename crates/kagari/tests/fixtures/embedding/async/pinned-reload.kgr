@@ -1,3 +1,5 @@
+use core::future::Future;
+
 use test::async_sdk::request;
 
 pub fn version() -> i32 {

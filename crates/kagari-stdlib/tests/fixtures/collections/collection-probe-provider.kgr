@@ -1,0 +1,3 @@
+pub native fn keep<T>(value: T);
+
+pub native fn tick() -> u64;

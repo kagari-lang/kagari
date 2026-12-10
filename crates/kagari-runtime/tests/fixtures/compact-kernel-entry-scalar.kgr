@@ -1,0 +1,7 @@
+pub fn add_three(n: i32) -> i32 {
+    n + 3
+}
+
+fn main() -> i32 {
+    add_three(9)
+}

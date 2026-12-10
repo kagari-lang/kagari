@@ -7,6 +7,7 @@ function_item	covered	examples/syntax/expressions.kgr	-
 const_item	covered	examples/standard-library.kgr	-
 static_item	covered	examples/syntax/grammar-witnesses.kgr	Module-only val/var with an explicit closed type and runtime initializer.
 type_alias_item	covered	examples/syntax/grammar-witnesses.kgr	Module-only transparent aliases with generic parameters and either where-clause position.
+native_or_host_struct_item	partial	-	Syntax declaration fixtures and structural AST tests own this coverage; no executable source example.
 struct_item	covered	examples/syntax/data-model.kgr	-
 enum_item	covered	examples/syntax/data-model.kgr	-
 trait_item	covered	examples/syntax/where-bounds.kgr	-
@@ -23,20 +24,23 @@ use_tree_group	covered	examples/imported-traits/generic-consumer.kgr	-
 use_tree_list	covered	examples/imported-traits/generic-consumer.kgr	-
 use_alias	covered	examples/syntax/import-alias.kgr	-
 function_decl	covered	examples/syntax/expressions.kgr	-
+native_function_decl	partial	-	Parsed by crates/kagari-syntax/tests/fixtures/declarations/signatures.kgr and mixed.kgr; no executable source example.
 generic_param_clause	covered	examples/syntax/where-bounds.kgr	-
 generic_param	covered	examples/syntax/where-bounds.kgr	-
 type_bound_list	covered	examples/syntax/where-bounds.kgr	-
 param_list	covered	examples/syntax/expressions.kgr	-
 param	covered	examples/syntax/expressions.kgr	-
 return_type	covered	examples/syntax/expressions.kgr	-
-struct_decl	covered	examples/syntax/data-model.kgr	-
+struct_decl	covered	examples/syntax/data-model.kgr	Trailing where predicates: crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr.
 field_list	covered	examples/syntax/data-model.kgr	-
 field	covered	examples/syntax/attributes.kgr	-
 field_binding	covered	examples/syntax/data-model.kgr	-
-enum_decl	covered	examples/syntax/data-model.kgr	-
+enum_decl	covered	examples/syntax/data-model.kgr	Trailing where predicates: crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr.
 variant_list	covered	examples/syntax/data-model.kgr	-
 variant	covered	examples/syntax/data-model.kgr	-
-trait_decl	covered	examples/syntax/where-bounds.kgr	-
+payload_field_list	covered	examples/syntax/named-variants.kgr	-
+payload_field	covered	examples/syntax/named-variants.kgr	-
+trait_decl	covered	examples/syntax/where-bounds.kgr	Where after supertraits: crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr.
 supertrait_clause	covered	examples/syntax/trait-inheritance.kgr	-
 trait_member	covered	examples/syntax/attributes.kgr	-
 associated_type_decl	covered	examples/syntax/generic-associated-types.kgr	-
@@ -71,7 +75,7 @@ stmt	covered	examples/syntax/blocks.kgr	-
 binding_stmt	covered	examples/syntax/binding-patterns.kgr	-
 binding_kind	covered	examples/syntax/expressions.kgr	-
 type_annotation	covered	examples/standard-library.kgr	-
-init_expr	covered	examples/syntax/expressions.kgr	-
+init_expr	covered	examples/syntax/expressions.kgr	Diverging else block: crates/kagari/tests/fixtures/test-fixtures/language/binding-else.kgr.
 assign_stmt	covered	examples/syntax/data-model.kgr	-
 assign_op	covered	examples/syntax/data-model.kgr	-
 expr_stmt	covered	examples/syntax/expressions.kgr	-
@@ -105,7 +109,7 @@ parenthesized_expr	covered	examples/syntax/expressions.kgr	-
 tuple_expr	covered	examples/syntax/data-model.kgr	-
 expr_list	covered	examples/syntax/data-model.kgr	-
 array_expr	covered	examples/syntax/array-operations.kgr	-
-explicit_enum_path	unverified	-	No existing example witnesses path generic_args "::" IDENT
+explicit_enum_path	covered	examples/syntax/named-variants.kgr	Applied enum path in a braced constructor.
 struct_expr	covered	examples/syntax/struct-update.kgr	-
 struct_init	covered	examples/syntax/struct-update.kgr	-
 field_init_list	covered	examples/syntax/data-model.kgr	-
@@ -125,10 +129,12 @@ pattern	covered	examples/syntax/pattern-alternatives.kgr	-
 or_pattern	covered	examples/syntax/pattern-alternatives.kgr	-
 range_pattern	covered	examples/syntax/pattern-alternatives.kgr	-
 range_pattern_tail	covered	examples/syntax/pattern-alternatives.kgr	-
+pattern_literal	covered	examples/syntax/positional-patterns.kgr	-
 range_bound	covered	examples/syntax/pattern-alternatives.kgr	-
 primary_pattern	covered	examples/syntax/match.kgr	-
 parenthesized_pattern	covered	examples/syntax/match.kgr	-
 tuple_pattern	covered	examples/syntax/match.kgr	-
+positional_pattern	covered	examples/syntax/positional-patterns.kgr	-
 pattern_list	covered	examples/syntax/match.kgr	-
 tuple_struct_pattern	covered	examples/syntax/match.kgr	-
 struct_pattern	covered	examples/syntax/match.kgr	-

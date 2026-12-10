@@ -1,41 +1,42 @@
-use crate::source::elaborate::ElaborationError;
-use crate::source::lower::{
-    instances::{MirLoweringOptions, state::InstanceState},
-    interface_bridges::InterfaceBridges,
-    layouts::Layouts,
-};
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionPath,
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        metadata::DefinitionMetadata,
-        table::{DefinitionId, module::ModuleHandle},
+#[cfg(test)]
+use crate::source::lower::instances::MirLoweringOptions;
+use crate::source::{
+    admission::{CheckedCompilation, CheckedModule},
+    elaborate::ElaborationError,
+    lower::{
+        instances::state::InstanceState, interface_bridges::InterfaceBridges, layouts::Layouts,
     },
 };
-use kagari_contract::{
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{
+        definition::{DefinitionId, DefinitionIdError},
+        references::DefinitionReferenceError,
+    },
+};
+use kagari_exec::{
+    call_contracts::construction::evidence::ConstructionWitness,
+    declarations::NativeDeclaration,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, ModuleContract},
-    updates::{BodyClassification, limits::UpdateError},
+    updates::{BodyClassification, DemandRequests, limits::UpdateError},
 };
-use kagari_hir::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
-    compile_input::program::{CheckedCompilation, CheckedModule},
-    hir::ids::{ExprId, FunctionId, LocalId, PlaceId},
-};
+use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
-    function::MirFunction,
-    passes::optimize,
-    verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule},
+    function::{MirFunction, MirModule},
+    verify::{MirVerificationError, MirVerificationErrorKind},
 };
+#[cfg(test)]
+use kagari_mir::{passes::optimize, verify::VerifiedMirModule};
+use kagari_sema::aggregates::{CatalogView, implementations::ImplementationSearchError};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::collections::HashMap;
 
 mod abi;
 mod debug;
 mod expr;
+mod finish;
 mod function;
 mod future;
 mod host;
@@ -44,11 +45,11 @@ mod interface_bridges;
 mod layouts;
 mod lifecycle;
 mod place;
-mod snapshot;
 mod state;
 mod statics;
 mod stmt;
 mod support;
+mod value_types;
 
 #[derive(Debug)]
 pub enum MirLoweringError {
@@ -58,7 +59,7 @@ pub enum MirLoweringError {
     Cancelled,
     /// Candidate or recursive requirement limits exhausted implementation selection.
     ImplementationSearchLimitExceeded,
-    Identity(DefinitionMappingError),
+    Identity(DefinitionReferenceError),
     Update(UpdateError),
     MissingTypedFunction(FunctionId),
     MissingExprType(ExprId),
@@ -66,7 +67,8 @@ pub enum MirLoweringError {
     UnresolvedExpr(ExprId),
     UnresolvedPlace(PlaceId),
     MissingBinding(&'static str),
-    MissingHostDeclaration(DefinitionPath),
+    MissingHostDeclaration(DefinitionId),
+    MissingHostPassingPolicy(DefinitionId),
     UnsupportedExpr(&'static str),
     UnsupportedStatement(&'static str),
     InvalidLoopControl,
@@ -75,6 +77,12 @@ pub enum MirLoweringError {
 impl MirLoweringError {
     pub(crate) fn diagnostic(diagnostic: Diagnostic) -> Self {
         Self::Diagnostic(Box::new(diagnostic))
+    }
+}
+
+impl From<Cancelled> for MirLoweringError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
     }
 }
 
@@ -102,10 +110,16 @@ impl From<MirVerificationError> for MirLoweringError {
     }
 }
 
-impl From<DefinitionMappingError> for MirLoweringError {
-    fn from(error: DefinitionMappingError) -> Self {
+impl From<DefinitionIdError> for MirLoweringError {
+    fn from(_: DefinitionIdError) -> Self {
+        Self::Identity(DefinitionReferenceError::LimitExceeded)
+    }
+}
+
+impl From<DefinitionReferenceError> for MirLoweringError {
+    fn from(error: DefinitionReferenceError) -> Self {
         match error {
-            DefinitionMappingError::Cancelled => Self::Cancelled,
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
             error => Self::Identity(error),
         }
     }
@@ -115,45 +129,92 @@ impl From<DefinitionMappingError> for MirLoweringError {
 ///
 /// The catalog must cover the complete checked dependency closure, including
 /// caller-private generic arguments. Construct once and reuse for every step;
-/// states and their definition IDs must not be transferred between input contexts.
+/// states are tied to the checked module that supplied their facts.
 pub(crate) struct ModuleLoweringInputs<'a> {
     compilation: &'a CheckedCompilation<'a>,
-    modules: &'a [CheckedModule<'a>],
-    modules_by_handle: HashMap<ModuleHandle, &'a CheckedModule<'a>>,
-    catalog: &'a AggregateCatalog,
-    context: &'a DefinitionContext,
+    catalog: CatalogView<'a>,
+    native_declarations: HashMap<DefinitionId, NativeDeclaration>,
 }
 
 impl<'a> ModuleLoweringInputs<'a> {
-    pub fn new(compilation: &'a CheckedCompilation<'a>, context: &'a DefinitionContext) -> Self {
-        let modules = compilation.modules();
-        let modules_by_handle = modules
-            .iter()
-            .map(|module| (module.handle(), module))
-            .collect();
+    pub fn new(
+        compilation: &'a CheckedCompilation<'a>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, MirLoweringError> {
         let catalog = compilation
             .module(compilation.root())
             .expect("checked root module")
             .environment()
-            .aggregates();
-        Self {
-            compilation,
-            modules,
-            modules_by_handle,
-            catalog,
-            context,
+            .aggregates()
+            .scope(cancel)?;
+        let mut native_declarations = HashMap::new();
+        for module in compilation.modules() {
+            let scoped = scope_module_catalog(module, compilation, &catalog, cancel)?;
+            native_declarations.extend(
+                abi::native_declarations(module, scoped.view())
+                    .into_iter()
+                    .map(|item| (item.declaration.clone(), item)),
+            );
         }
+        Ok(Self {
+            native_declarations,
+            compilation,
+            catalog,
+        })
+    }
+
+    pub fn catalog(&self) -> &CatalogView<'a> {
+        &self.catalog
+    }
+
+    fn scope_module<'b>(
+        &'b self,
+        module: &'b CheckedModule<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<ScopedCatalog<'b>, MirLoweringError> {
+        scope_module_catalog(module, self.compilation, &self.catalog, cancel)
+    }
+}
+
+// Reuse the root or the current module's row; other scopes are held only by
+// the operation that needs the declaration environment.
+enum ScopedCatalog<'a> {
+    Borrowed(&'a CatalogView<'a>),
+    Owned(CatalogView<'a>),
+}
+
+impl<'a> ScopedCatalog<'a> {
+    fn view(&self) -> &CatalogView<'a> {
+        match self {
+            Self::Borrowed(catalog) => catalog,
+            Self::Owned(catalog) => catalog,
+        }
+    }
+}
+
+fn scope_module_catalog<'a>(
+    module: &'a CheckedModule<'_>,
+    compilation: &CheckedCompilation<'_>,
+    root: &'a CatalogView<'a>,
+    cancel: &CancellationToken,
+) -> Result<ScopedCatalog<'a>, MirLoweringError> {
+    if module.source().module_identity() == compilation.root() {
+        Ok(ScopedCatalog::Borrowed(root))
+    } else {
+        Ok(ScopedCatalog::Owned(
+            module.environment().aggregates().scope(cancel)?,
+        ))
     }
 }
 
 /// Retained, unoptimized lowering products for one output module.
 ///
 /// Initialize once, process demand deltas with the current deterministic prefix
-/// allowance, then snapshot at a candidate barrier. Ordinary function IDs remain
+/// allowance, then move closed products into one candidate. Ordinary function IDs remain
 /// stable; bridge wrappers receive candidate-local tail IDs. Processing errors
 /// invalidate this state; discard it rather than attempting partial publication.
-pub(crate) struct ModuleLowering {
-    owner: ModuleHandle,
+pub(crate) struct ModuleLowering<'a> {
+    owner: &'a CheckedModule<'a>,
     instances: InstanceState,
     functions: Vec<MirFunction>,
     layouts: Layouts,
@@ -175,8 +236,6 @@ pub(crate) struct ModuleLoweringUsage {
     pub generic_admissions: usize,
     pub instruction_charges: usize,
     pub generic_products: usize,
-    /// Closed generated tables were historically debited after all module checks.
-    pub deferred_generic_products: usize,
     pub instructions: usize,
 }
 
@@ -185,50 +244,66 @@ pub(crate) struct ModuleLoweringUsage {
 /// Product slice indices remain stable across successful processing steps; ABI
 /// function origins are derived in canonical order rather than append order. Bridge IDs
 /// are tail-relative here, not module function IDs; their outgoing local targets
-/// always index `functions`. Only a snapshot assigns their final module IDs.
+/// always index `functions`. Finishing the module assigns their final module IDs.
 pub(crate) struct ModuleLoweringProducts<'a> {
     pub functions: &'a [MirFunction],
     pub bridge_functions: &'a [MirFunction],
     pub native_targets: &'a [NativeImport],
-    pub interface_instances: &'a [ConcreteFunctionIdentity],
+    pub interface_instances: &'a [InterfaceTableApplication],
+    pub boxing_proofs: &'a [BoxingProofs],
     pub structures: &'a [StructLayout],
     pub enumerations: &'a [EnumLayout],
     pub abi: &'a ModuleContract,
     pub classifications: &'a [(ConcreteFunctionIdentity, BodyClassification)],
-    pub source_bodies: &'a [(DefinitionId, ConcreteFunctionIdentity)],
 }
 
 /// Project a checked source module's declarations for source-independent products.
 pub fn module_contract(
     module: &CheckedModule<'_>,
     cancel: &CancellationToken,
-) -> Result<DefinitionMetadata<ModuleContract>, MirLoweringError> {
+) -> Result<ModuleContract, MirLoweringError> {
     cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
-    Ok(DefinitionMetadata::checked(
-        module.environment().definitions().clone(),
-        abi::collect_module_abi(module),
-        cancel,
-    )?)
+    let catalog = module.environment().aggregates().scope(cancel)?;
+    let contract = abi::collect_module_abi(module, &catalog)?;
+    cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
+    Ok(contract)
 }
 
-/// Verified lowering before optional simplification. Publication evidence must be
-/// extracted from this module before `optimize_module` consumes it.
-pub(crate) struct LoweredModule {
-    pub module: VerifiedMirModule,
+/// Checked boxing demands are distinct from proof-only table applications.
+#[derive(Default)]
+pub(crate) struct LoweringRequests {
+    pub products: DemandRequests,
+    pub boxes: Vec<InterfaceTableApplication>,
+}
+
+impl LoweringRequests {
+    pub fn is_empty(&self) -> bool {
+        self.products.is_empty() && self.boxes.is_empty()
+    }
+}
+
+/// Owner-selected witnesses for a boxed application and its exact dynamic ancestors.
+pub(crate) struct BoxingProofs {
+    pub application: InterfaceTableApplication,
+    pub witnesses: Vec<ConstructionWitness>,
+}
+
+/// Closed unoptimized products awaiting linked candidate assembly and verification.
+pub(crate) struct FinishedModule {
+    pub module: MirModule,
+    pub boxing_proofs: Vec<BoxingProofs>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
 }
 
+#[cfg(test)]
 pub(crate) fn optimize_module(
     module: VerifiedMirModule,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirModule, MirLoweringError> {
-    match &options.optimization {
-        Some(passes) => optimize(module, passes, &options.cancel)
-            .map(|result| result.module)
-            .map_err(verification_error),
-        None => Ok(module),
-    }
+    optimize(module, &options.optimization, &options.cancel)
+        .map(|result| result.module)
+        .map_err(verification_error)
 }
 
 fn verification_error(error: MirVerificationError) -> MirLoweringError {

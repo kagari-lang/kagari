@@ -1,0 +1,17 @@
+trait Forward<S> {
+    type Output;
+}
+
+trait Reverse<D> {
+    type Output;
+}
+
+struct Loop {}
+
+impl<S, D: Forward<S>> Reverse<D> for S {
+    type Output = <D as Forward<S>>::Output;
+}
+
+impl<S: Reverse<Loop>> Forward<S> for Loop {
+    type Output = i32;
+}

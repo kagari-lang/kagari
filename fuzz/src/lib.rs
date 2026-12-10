@@ -1,5 +1,7 @@
-//! Syntax fuzz entrypoint shared by coverage-guided fuzzing and corpus replay.
+//! Fuzz entrypoints shared by coverage-guided fuzzing and deterministic replay.
 
+#[cfg(feature = "compact")]
+pub mod compact;
 mod syntax;
 mod traversal;
 

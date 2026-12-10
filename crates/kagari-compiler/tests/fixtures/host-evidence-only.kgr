@@ -1,0 +1,7 @@
+mod game {
+    pub host struct Player;
+}
+
+use self::game::Player;
+
+native fn bounce(p: Player) -> Player;

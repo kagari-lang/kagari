@@ -1,0 +1,9 @@
+pub host struct Stats {
+    pub val hp: i32,
+    pub(crate) var hidden: i32
+}
+
+pub host struct Player {
+    pub val baseline: Stats,
+    pub var current: Stats
+}

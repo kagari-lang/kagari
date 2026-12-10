@@ -1,0 +1,90 @@
+trait ReadValue {
+    fn read(self) -> i32;
+}
+
+struct First {
+    val value: i32
+}
+
+struct Second {
+    val value: i32
+}
+
+struct Third {
+    val value: i32
+}
+
+impl ReadValue for First {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+impl ReadValue for Second {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+impl ReadValue for Third {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+pub fn interface_poly() -> i32 {
+    var receiver: ReadValue = First { value: 1 };
+    var second: ReadValue = Second { value: 2 };
+    var third: ReadValue = Third { value: 3 };
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        // Rotate the erased receivers through one polymorphic call site.
+        sum += receiver.read();
+        val previous = receiver;
+        receiver = second;
+        second = third;
+        third = previous;
+        i += 1;
+    }
+    sum
+}
+
+pub fn closure_stateless() -> i32 {
+    val next = |value: i32| value + 1;
+    var i = 0;
+    var state = 0;
+    while i < __N__ {
+        state = next(state);
+        i += 1;
+    }
+    state
+}
+
+pub fn closure_captured_read() -> i32 {
+    val offset = 1;
+    val next = |value: i32| value + offset;
+    var i = 0;
+    var state = 0;
+    while i < __N__ {
+        state = next(state);
+        i += 1;
+    }
+    state
+}
+
+pub fn closure_captured_cell() -> i32 {
+    var offset = 1;
+    val next = |value: i32| {
+        val result = value + offset;
+        offset = 1;
+        result
+    };
+    var i = 0;
+    var state = 0;
+    while i < __N__ {
+        state = next(state);
+        i += 1;
+    }
+    state
+}

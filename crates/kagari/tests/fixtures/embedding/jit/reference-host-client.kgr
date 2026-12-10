@@ -1,0 +1,42 @@
+use core::ops::{Bound, RangeBounds};
+
+use host_probe::Player;
+
+fn leaf(player: Player) -> Player {
+    player
+}
+
+fn middle(player: Player) -> Player {
+    match (3i32..).start_bound() {
+        Bound::Included(_) => leaf(player),
+        _ => player,
+    }
+}
+
+fn observe(player: Player) -> i32 {
+    player.hp
+}
+
+pub fn scoped(player: Player) -> i32 {
+    val returned = middle(player);
+    observe(returned)
+}
+
+pub fn escape(player: Player) -> Player {
+    middle(player)
+}
+
+struct Holder {
+    val value: Player
+}
+
+pub fn store_array(player: Player) -> i32 {
+    val players = [player];
+    // Consume the array without sending a Host result through a Native index call.
+    players.len() as i32
+}
+
+pub fn store_struct(player: Player) -> i32 {
+    val holder = Holder { value: player };
+    observe(holder.value)
+}

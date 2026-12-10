@@ -1,0 +1,27 @@
+use core::future::Future;
+
+use core::result::Result;
+
+pub native struct Task<T>;
+
+pub native struct TaskScope;
+
+pub enum SpawnError {
+    ScopeClosed,
+    CapacityExceeded,
+    DispatchUnavailable,
+}
+
+impl TaskScope {
+    pub native fn spawn<T>(self, future: Future<T>) -> Result<Task<T>, SpawnError>;
+}
+
+impl<T> Task<T> {
+    pub native fn cancel(self);
+}
+
+pub native fn join<A, B>(left: Future<A>, right: Future<B>) -> Future<(A, B)>;
+
+pub native fn try_join<A, B, E>(left: Future<Result<A, E>>, right: Future<Result<B, E>>) -> Future<
+    Result<(A, B), E>
+>;

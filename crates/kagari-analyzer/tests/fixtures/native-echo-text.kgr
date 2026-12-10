@@ -1,0 +1,2 @@
+/// Now returns text
+pub native fn echo(value: i32) -> alloc::string::String;

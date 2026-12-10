@@ -1,0 +1,5 @@
+pub trait Read {
+    fn read(self) -> i32;
+
+    native fn echo<T>(self, value: T) -> T where Self: Read;
+}

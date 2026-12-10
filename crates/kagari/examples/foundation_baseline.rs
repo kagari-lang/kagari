@@ -1,16 +1,14 @@
 //! Reproducible foundation throughput and code-sharing baseline.
-//! Run with `cargo run --release -p kagari --example foundation_baseline`.
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
-use std::{hint::black_box, sync::Arc, time::Instant};
+//! Run with `cargo run --release -p kagari --example foundation_baseline --features stdlib`.
+use std::{hint::black_box, time::Instant};
 
-use kagari::engine::{KagariEngine, source::ArtifactOptions};
-use kagari_runtime::{
-    Runtime, module::VerifiedProgram, module::entry::ProgramEntry, native::module::NativeModule,
-};
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
-use kagari_stdlib as standard;
+use kagari_stdlib::portable;
 
 fn main() {
+    let cancel = CancellationToken::default();
     let mut source = String::new();
     for index in 0..32 {
         source.push_str(&format!("fn f{index}() -> i32 {{ {index} }}\n"));
@@ -19,16 +17,12 @@ fn main() {
 
     let mut compile_samples = Vec::new();
     for _ in 0..5 {
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), standard::modules().unwrap())
-                .unwrap();
+        let session = SourceSession::standard(None, &cancel).unwrap();
         let start = Instant::now();
-        let artifact = engine
-            .compile_to_artifact(
-                SourceFile::new("baseline.kgr", source.clone()),
-                ArtifactOptions::default(),
-            )
+        let checked = session
+            .compile_source(SourceFile::new("baseline.kgr", source.clone()))
             .unwrap();
+        let artifact = export(&checked, Default::default()).unwrap();
         black_box(artifact);
         compile_samples.push(start.elapsed().as_micros());
     }
@@ -38,89 +32,51 @@ fn main() {
         compile_samples[2]
     );
 
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), standard::modules().unwrap())
-            .unwrap();
-    let file = engine
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    session
         .set_source("baseline.kgr", source.clone(), SourceLayer::Base)
         .unwrap();
-    let first = engine
-        .analyze(engine.source_snapshot(), &Default::default())
+    let _first = session
+        .analyze(session.source_snapshot(), &Default::default())
         .unwrap();
-    let initial = &first.file(file).unwrap().result().facts().typed;
-    assert_eq!(initial.checked_bodies(), 33);
     let edited = source.replacen("fn f0() -> i32 { 0 }", "fn f0() -> i32 { 100 }", 1);
-    engine
+    session
         .set_source("baseline.kgr", edited, SourceLayer::Overlay)
         .unwrap();
     let start = Instant::now();
-    let second = engine
-        .analyze(engine.source_snapshot(), &Default::default())
+    let _second = session
+        .analyze(session.source_snapshot(), &Default::default())
         .unwrap();
     let edit_us = start.elapsed().as_micros();
-    let changed = &second.file(file).unwrap().result().facts().typed;
-    assert_eq!((changed.checked_bodies(), changed.reused_bodies()), (1, 32));
-    println!(
-        "edit_analysis_us={edit_us} checked={} reused={}",
-        changed.checked_bodies(),
-        changed.reused_bodies()
-    );
+    println!("edit_analysis_us={edit_us}");
 
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("baseline.kgr", source),
-            ArtifactOptions::default(),
-        )
+    let checked = session
+        .compile_source(SourceFile::new("baseline.kgr", source))
         .unwrap();
-    let code_image_bytes = artifact
-        .records()
-        .to_bytes(artifact.definitions())
+    let artifact = export(&checked, Default::default()).unwrap();
+    let code_image_bytes = artifact.to_bytes(&cancel).unwrap().len();
+    let (verified, _) = artifact.into_parts();
+    let engine = portable::installation(Default::default(), &cancel)
         .unwrap()
-        .len();
-    let definitions = DefinitionContext::new().unwrap();
-    let (table, records) = artifact.into_parts();
-    let program = DefinitionMetadata::checked(table, records.program, &Default::default()).unwrap();
-    let verified = VerifiedProgram::new(program, &definitions).unwrap();
-    let mut first_runtime = standard_runtime();
-    let mut second_runtime = standard_runtime();
-    let first_loaded = first_runtime
-        .load_verified_program("baseline", verified.clone())
-        .unwrap();
-    let _first_loaded_program = first_loaded;
-    let first_loaded = first_runtime
-        .select_program(&_first_loaded_program)
-        .unwrap();
-    let second_loaded = second_runtime
-        .load_verified_program("baseline", verified.clone())
-        .unwrap();
-    let _second_loaded_program = second_loaded;
-    let second_loaded = second_runtime
-        .select_program(&_second_loaded_program)
-        .unwrap();
-    let shared_code = Arc::ptr_eq(&first_loaded.bytecode, &second_loaded.bytecode);
-    println!(
-        "code_image_bytes={code_image_bytes} shared_code={shared_code} module_arc_refs={}",
-        Arc::strong_count(&first_loaded.bytecode)
-    );
+        .into_engine();
+    let program = engine.link(verified, &cancel).unwrap().into_shared();
+    let mut vm = program.runtime(Default::default());
+    let mut sibling = program.runtime(Default::default());
+    let entry = sibling.run_entry(&cancel).unwrap().scalar::<i32>();
+    assert_eq!(entry, Some(31));
+    println!("code_image_bytes={code_image_bytes}");
 
-    let mut vm = first_runtime;
     const CALLS: u32 = 10_000;
     for _ in 0..100 {
-        black_box(
-            vm.execute_module(&first_loaded, ProgramEntry::Main, vm.execution_options())
-                .unwrap()
-                .return_value
-                .as_i32(),
-        );
+        black_box(vm.run_entry(&cancel).unwrap().scalar::<i32>());
     }
     let start = Instant::now();
     let mut checksum = 0_i64;
     for _ in 0..CALLS {
         let value = vm
-            .execute_module(&first_loaded, ProgramEntry::Main, vm.execution_options())
+            .run_entry(&cancel)
             .unwrap()
-            .return_value
-            .as_i32()
+            .scalar::<i32>()
             .expect("benchmark entry returns i32");
         checksum += i64::from(value);
     }
@@ -129,11 +85,4 @@ fn main() {
         start.elapsed().as_nanos() / u128::from(CALLS)
     );
     assert_eq!(checksum, i64::from(CALLS) * 31);
-}
-
-// Standard installation is explicit setup, outside the executable import measurement.
-fn standard_runtime() -> Runtime {
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&standard::modules().unwrap(), &mut runtime).unwrap();
-    runtime
 }

@@ -1,0 +1,343 @@
+//! Verified projection and host ABI for synchronous Compact native entries.
+use std::{ffi::c_void, sync::Arc};
+
+use crate::{
+    abi::{native::NativeCodeOwner, representation::ValueType},
+    decode_limits::MAX_INSTRUCTIONS,
+    numeric_exec::payload::operation::ScalarOperation,
+};
+
+/// One projected synchronous body. Only scalar locals are represented here;
+/// the scalar ingress prefix contains captures followed by parameters, excluding
+/// references owned by Runtime.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScalarBody {
+    pub slots: Vec<ValueType>,
+    /// Number of initialized scalar ingress slots (including closure captures).
+    pub param_count: usize,
+    pub outgoing_scalars: usize,
+    /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
+    pub blocks: Vec<ScalarBlock>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScalarBlock {
+    pub instructions: Vec<ScalarInstruction>,
+    pub terminator: ScalarTerminator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarInstruction {
+    Poll {
+        pc: usize,
+    },
+    Constant {
+        dst: u32,
+        bits: u64,
+    },
+    Copy {
+        dst: u32,
+        src: u32,
+    },
+    Numeric {
+        pc: usize,
+        op: ScalarOperation,
+        dst: u32,
+        lhs: ScalarOperand,
+        rhs: Option<ScalarOperand>,
+    },
+    /// Stage one canonical scalar into the outgoing bank, relative to its start.
+    Stage {
+        outgoing: u32,
+        src: u32,
+    },
+    /// The original word PC selects the linked target and result slot. The only
+    /// alternative to an ordinary return is a verifier-certified self-tail restart.
+    Call {
+        pc: usize,
+        arg_base: u32,
+        arg_count: usize,
+        result: Option<u32>,
+        self_tail: bool,
+    },
+    /// Both outgoing banks are already staged in Runtime-owned slots.
+    CallWithBanks {
+        pc: usize,
+        scalar_result: Option<u32>,
+    },
+    /// Run a verified operation against Runtime-owned roots. Marshal only the
+    /// scalar locals that the operation reads or writes.
+    Effect {
+        pc: usize,
+        inputs: [Option<u32>; 2],
+        output: Option<u32>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarOperand {
+    Slot(u32),
+    Immediate(i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarCondition {
+    Truthy(u32),
+    LessI32 { lhs: u32, rhs: ScalarOperand },
+}
+
+/// Targets index `ScalarBody::blocks`. PCs identify the original verified instruction.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScalarTerminator {
+    Jump {
+        target: usize,
+        poll: Option<usize>,
+    },
+    Branch {
+        condition: ScalarCondition,
+        yes: usize,
+        no: usize,
+    },
+    Switch {
+        slot: u32,
+        cases: Vec<(u64, usize)>,
+        default: usize,
+    },
+    ForLoop {
+        pc: usize,
+        index: u32,
+        limit: u32,
+        step: i32,
+        back: usize,
+        exit: usize,
+    },
+    Return {
+        pc: usize,
+        value: Option<u32>,
+    },
+    /// The verified return slot remains in the rooted Runtime bank.
+    ReturnRef {
+        pc: usize,
+    },
+    Trap {
+        pc: usize,
+    },
+}
+
+/// A poll failure can name the instruction or the fused loop's original back edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollSite {
+    Instruction(usize),
+    ForLoopBackEdge(usize),
+}
+
+impl PollSite {
+    const BACK_EDGE: usize = 1 << (usize::BITS - 1);
+
+    pub fn encode(self) -> usize {
+        match self {
+            Self::Instruction(pc) => pc,
+            Self::ForLoopBackEdge(pc) => pc | Self::BACK_EDGE,
+        }
+    }
+
+    pub fn decode(site: usize) -> Option<Self> {
+        let pc = site & !Self::BACK_EDGE;
+        if pc >= MAX_INSTRUCTIONS {
+            return None;
+        }
+        Some(if site == pc {
+            Self::Instruction(pc)
+        } else {
+            Self::ForLoopBackEdge(pc)
+        })
+    }
+}
+
+/// Negative native statuses preserve both the trap kind and its exact word PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScalarTrap {
+    Overflow,
+    DivideByZero,
+    RemainderByZero,
+    ShiftOutOfRange,
+    Trap,
+}
+
+impl ScalarTrap {
+    const PC_BITS: u32 = 24;
+    const PC_MASK: u32 = (1 << Self::PC_BITS) - 1;
+    const SIGN: u32 = 1 << 31;
+
+    pub fn status(self, pc: usize) -> Option<i32> {
+        if pc >= MAX_INSTRUCTIONS {
+            return None;
+        }
+        Some((Self::SIGN | ((self as u32) << Self::PC_BITS) | pc as u32) as i32)
+    }
+
+    pub fn from_status(status: i32) -> Option<(Self, usize)> {
+        if status >= 0 {
+            return None;
+        }
+        let raw = status as u32;
+        let trap = match (raw & !Self::SIGN) >> Self::PC_BITS {
+            0 => Self::Overflow,
+            1 => Self::DivideByZero,
+            2 => Self::RemainderByZero,
+            3 => Self::ShiftOutOfRange,
+            4 => Self::Trap,
+            _ => return None,
+        };
+        let pc = (raw & Self::PC_MASK) as usize;
+        (pc < MAX_INSTRUCTIONS).then_some((trap, pc))
+    }
+}
+
+const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
+
+/// Outcome of a successful in-place self-tail call. It does not publish a result.
+pub const JIT_STATUS_TAIL: i32 = 7;
+
+/// The arguments and scalar result point into the native caller's own stack
+/// storage. A null argument pointer means both banks were staged in Runtime.
+/// The helper reads the verified window at the call PC and writes the scalar
+/// result only on success. It can grow Scratch, but must not unwind.
+pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
+
+/// A native-stack packet; indices are relative to the current scalar bank.
+/// `ABSENT_SCALAR` denotes a missing slot. `result` is written only on success.
+#[repr(C)]
+pub struct EffectScalars {
+    pub inputs: [u32; 2],
+    pub output: u32,
+    pub values: [u64; 2],
+    pub result: u64,
+}
+
+pub const ABSENT_SCALAR: u32 = u32::MAX;
+
+pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize, *mut EffectScalars) -> i32;
+
+/// An actor-local, synchronous invocation context. Its pointers may not escape.
+#[repr(C)]
+pub struct JitVmCtx {
+    pub runtime: *mut c_void,
+    /// Receives an encoded `PollSite` and returns the invocation status.
+    pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+    pub call: JitCallFn,
+    pub effect: JitEffectFn,
+    pub rem_f32: extern "C" fn(f32, f32) -> f32,
+    pub rem_f64: extern "C" fn(f64, f64) -> f64,
+}
+
+impl JitVmCtx {
+    pub fn new(
+        runtime: *mut c_void,
+        poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+        call: JitCallFn,
+        effect: JitEffectFn,
+    ) -> Self {
+        Self {
+            runtime,
+            poll,
+            call,
+            effect,
+            rem_f32,
+            rem_f64,
+        }
+    }
+}
+
+// CLIF has no floating-point remainder instruction. These leaf helpers use
+// Rust's same primitive remainder as the checked scalar evaluator.
+extern "C" fn rem_f32(lhs: f32, rhs: f32) -> f32 {
+    lhs % rhs
+}
+
+extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
+    lhs % rhs
+}
+
+/// Arguments and result pointers carry Compact scalar bits only. Reference
+/// arguments and results stay in Runtime-owned slots.
+/// The entry consumes its ingress prefix before invoking any runtime helper;
+/// a nested call can relocate that bank. Nonzero statuses leave the result
+/// untouched. The entry may not unwind.
+pub type JitEntryFn = unsafe extern "C" fn(*mut JitVmCtx, *const u64, *mut u64) -> i32;
+
+#[derive(Debug)]
+pub struct JitEntry {
+    function: JitEntryFn,
+    stack_bytes: usize,
+    code_bytes: usize,
+}
+
+impl JitEntry {
+    /// # Safety
+    /// The function must implement the JIT ABI for its exact projected body,
+    /// report its word PCs, and use at most `stack_bytes` before calling a helper.
+    /// `code_bytes` reports the emitted machine text for this body.
+    pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
+        Self {
+            function,
+            stack_bytes,
+            code_bytes,
+        }
+    }
+
+    pub fn stack_bytes(&self) -> usize {
+        self.stack_bytes
+    }
+
+    /// # Safety
+    /// The caller must retain the image owner, admit the exact body and stack,
+    /// supply its readable parameter prefix and a disjoint writable answer,
+    /// and keep the invocation context valid until control returns.
+    pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+        // SAFETY: the caller supplies the admitted invocation for this entry.
+        unsafe { (self.function)(ctx, args, out) }
+    }
+}
+
+/// Entries are indexed by the exact Compact function index, not a live dispatch slot.
+#[derive(Debug)]
+pub struct JitImage {
+    entries: Box<[Option<JitEntry>]>,
+    _owner: Arc<dyn NativeCodeOwner>,
+}
+
+impl JitImage {
+    /// # Safety
+    /// The owner must retain the immutable machine code and dependencies of
+    /// every entry; the table must correspond to the exact projected body order.
+    pub unsafe fn new(entries: Vec<Option<JitEntry>>, owner: Arc<dyn NativeCodeOwner>) -> Self {
+        Self {
+            entries: entries.into_boxed_slice(),
+            _owner: owner,
+        }
+    }
+
+    pub fn body_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Number of function indices backed by machine code.
+    pub fn entry_count(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+
+    /// Total emitted machine text, including prologues (not allocation size).
+    pub fn code_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.code_bytes)
+            .sum()
+    }
+
+    pub fn entry(&self, index: usize) -> Option<&JitEntry> {
+        self.entries.get(index)?.as_ref()
+    }
+}

@@ -1,0 +1,3 @@
+use pkg::left::{target as chosen, VALUE, CELL};
+
+static val N: i32 = chosen() + VALUE + CELL;

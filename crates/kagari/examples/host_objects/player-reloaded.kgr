@@ -1,0 +1,74 @@
+pub fn score() -> i32 {
+    -1
+}
+
+pub mod api {
+    pub use crate::players as users;
+}
+
+pub mod players {
+    use core::future::Future;
+    pub struct Player {
+        pub var hp: i32
+    }
+    pub type Avatar = Player;
+    impl Player {
+        pub fn new() -> Player {
+            Player { hp: 200 }
+        }
+
+        pub fn damage(self, amount: i32) -> i32 {
+            self.hp -= amount + 1;
+            self.hp
+        }
+
+        pub async fn heal(self, amount: i32) -> Player {
+            self.hp += amount;
+            self
+        }
+
+        pub async fn fresh() -> Player {
+            Player::new()
+        }
+    }
+    pub trait Reader {
+        type Item;
+
+        fn read(self) -> i32;
+
+        fn later(self) -> Future<Self::Item>;
+    }
+    impl Reader for Player {
+        type Item = Player;
+
+        fn read(self) -> i32 {
+            self.hp + 1
+        }
+
+        fn later(self) -> Future<Player> {
+            async {
+                self
+            }
+        }
+    }
+    pub fn score() -> i32 {
+        Player::new().hp
+    }
+    pub fn alternate() -> i32 {
+        Player::new().hp + 1
+    }
+    pub use self::alternate as selected;
+    pub fn roundtrip(player: Player) -> Player {
+        player
+    }
+    pub fn reader(player: Player) -> Reader<Item = Player> {
+        player
+    }
+    pub async fn roundtrip_async(player: Player) -> Player {
+        player.hp += 1;
+        player
+    }
+    pub async fn make() -> Player {
+        Player::new()
+    }
+}

@@ -1,26 +1,23 @@
 //! Emit admitted call operands once, then consume canonical instance plans.
 
 use crate::source::{
-    elaborate::model::{CheckedCall, CheckedCallTarget, CheckedExprKind, MethodOperands},
-    logging,
+    elaborate::model::{CheckedCall, CheckedCallTarget, MethodOperands},
     lower::{MirLoweringError, state::FunctionLowerer},
 };
-use kagari_abi::representation::ValueType;
-use kagari_hir::{
-    builtin::BuiltinFunction, hir::ids::ExprId, typeck::scalar::ScalarValue, types::TypeId,
-};
-use kagari_mir::instruction::{CallTarget, Instruction, MirValue, RuntimeHelper, ValueBuffer};
-use smallvec::SmallVec;
+
+use kagari_hir::hir::ids::ExprId;
+use kagari_mir::instruction::{CallTarget, Instruction, MirValue};
+use kagari_types::ty::{Ty, TyKind};
 use std::{ops::ControlFlow, slice};
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn call_function_value(
         &mut self,
         callback: MirValue,
-        result: &TypeId,
+        result: &Ty,
         args: &[MirValue],
     ) -> Result<MirValue, MirLoweringError> {
-        let dst = self.alloc_temp(self.value_type(result)?);
+        let dst = self.alloc_temp(self.semantic_type(result)?);
         self.emit(Instruction::Call {
             dst: Some(dst),
             callee: CallTarget::Closure {
@@ -30,10 +27,7 @@ impl FunctionLowerer<'_, '_> {
             },
             args: args.iter().copied().collect(),
         });
-        self.function
-            .semantic
-            .registers
-            .insert(dst.temp.index(), self.planner.encode_type(result));
+
         Ok(dst)
     }
 
@@ -95,19 +89,10 @@ impl FunctionLowerer<'_, '_> {
                             span,
                         )?
                         .remove(0);
-                    if let TypeId::Function { result, .. } = concrete {
-                        return self.call_function_value(values[0], &result, &values[1..]);
+                    if let TyKind::Function { result, .. } = concrete.kind() {
+                        return self.call_function_value(values[0], result, &values[1..]);
                     }
-                    let tuple = if values.len() == 1 {
-                        self.lower_unit()
-                    } else {
-                        let dst = self.alloc_temp(ValueType::HeapObject);
-                        self.emit(Instruction::MakeTuple {
-                            dst,
-                            elements: values[1..].iter().copied().collect(),
-                        });
-                        dst
-                    };
+                    let tuple = self.pack_arguments(values[1..].iter().copied().collect())?;
                     values.truncate(1);
                     values.push(tuple);
                 }
@@ -115,65 +100,12 @@ impl FunctionLowerer<'_, '_> {
                     .lower_applied_method(interface, receiver, &method, &arguments, &values);
             }
         };
-        let dst = self.alloc_temp(self.expr_type(expr)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr)?);
         self.emit(Instruction::Call {
             dst: Some(dst),
             callee: target,
             args: values,
         });
         Ok(dst)
-    }
-
-    pub(super) fn lower_runtime_helper_call(
-        &mut self,
-        helper: BuiltinFunction,
-        args: &[ExprId],
-    ) -> Result<ControlFlow<MirValue, (CallTarget, ValueBuffer)>, MirLoweringError> {
-        let (target, operands): (_, SmallVec<[ExprId; 3]>) = match (helper, args) {
-            (BuiltinFunction::TypeOf, [value]) => (
-                CallTarget::RuntimeHelper(RuntimeHelper::ReflectTypeOf),
-                smallvec::smallvec![*value],
-            ),
-            (BuiltinFunction::GetField, [base, field]) => (
-                CallTarget::RuntimeHelper(RuntimeHelper::ReflectGetField(
-                    self.checked_field_name(*field)?,
-                )),
-                smallvec::smallvec![*base],
-            ),
-            (BuiltinFunction::SetField, [base, field, value]) => (
-                CallTarget::RuntimeHelper(RuntimeHelper::ReflectSetField(
-                    self.checked_field_name(*field)?,
-                )),
-                smallvec::smallvec![*base, *value],
-            ),
-            (BuiltinFunction::SetIndex, [base, index, value]) => (
-                CallTarget::RuntimeHelper(RuntimeHelper::ReflectSetIndex),
-                smallvec::smallvec![*base, *index, *value],
-            ),
-            (BuiltinFunction::Print, [message]) => (
-                CallTarget::Native(Box::new(logging::import(
-                    self.planner.context,
-                    &self.planner.options.cancel,
-                )?)),
-                smallvec::smallvec![*message],
-            ),
-            _ => {
-                return Err(MirLoweringError::MissingBinding(
-                    "checked runtime helper arguments",
-                ));
-            }
-        };
-        Ok(self
-            .lower_values(&operands)?
-            .map_continue(|values| (target, values)))
-    }
-
-    pub(super) fn checked_field_name(&self, expr: ExprId) -> Result<String, MirLoweringError> {
-        match self.source_body().value(expr).map(|value| &value.kind) {
-            Some(CheckedExprKind::Constant(ScalarValue::String(value))) => Ok(value.clone()),
-            _ => Err(MirLoweringError::MissingBinding(
-                "checked reflection field name",
-            )),
-        }
     }
 }

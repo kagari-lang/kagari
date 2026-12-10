@@ -1,10 +1,14 @@
+pub mod admission;
 pub(crate) mod elaborate;
 
 #[cfg(test)]
 pub(crate) mod work_metrics;
 
-mod logging;
 pub mod lower;
 pub mod program;
+pub mod provenance;
 pub mod source_package;
 pub(crate) mod types;
+
+/// Compiler identity included in source preparation and cache fingerprints.
+pub const COMPILER_FINGERPRINT: &str = concat!("kagari-compiler/", env!("CARGO_PKG_VERSION"));

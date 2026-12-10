@@ -1,0 +1,4 @@
+fn main() {
+    /* 中😀 */ val greeting="你好😀"; // note
+    print( greeting );
+}

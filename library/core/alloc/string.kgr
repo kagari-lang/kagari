@@ -1,0 +1,409 @@
+//! Immutable UTF-8 strings and text operations.
+//!
+//! ```kgr
+//! use alloc::string::String;
+//!
+//! fn clean(text: String) -> String { text.trim() }
+//! ```
+
+use core::cmp::{Ord, Ordering, PartialOrd};
+
+use core::default::Default;
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::{None, Option, Some};
+
+use core::result::{Err, Ok, Result};
+
+/// Immutable UTF-8 text. Both `""` and `"é"` are `String` literals; `'é'` is
+/// a `char`. Passing a string to a function cannot change its contents.
+///
+/// `String` has no indexing operator. `"é!".len()` is `3u64` and
+/// `"é!".slice(0, 2)` returns `"é"`. The end offset is exclusive: `slice(0, 1)`
+/// on the same text traps because byte offset 1 falls inside `é`.
+/// `Default::default()` returns an empty `String`.
+pub native struct String;
+
+/// The location and extent of the first UTF-8 decoding error.
+pub enum Utf8Error {
+    /// The byte offset and length of the invalid sequence before decoding can resume.
+    InvalidSequence(u64, u64),
+
+    /// The byte offset of a truncated sequence at the end of the input.
+    IncompleteSequence(u64),
+}
+
+impl Utf8Error {
+    /// Return the number of valid bytes before the first error.
+    pub fn valid_up_to(self) -> u64 {
+        match self {
+            Utf8Error::InvalidSequence(offset, _) => offset,
+            Utf8Error::IncompleteSequence(offset) => offset,
+        }
+    }
+
+    /// Return the length of the invalid sequence, or `None` if it was truncated.
+    pub fn error_len(self) -> Option<u64> {
+        match self {
+            Utf8Error::InvalidSequence(_, len) => Some(len),
+            Utf8Error::IncompleteSequence(_) => None,
+        }
+    }
+}
+
+native fn utf8_error(bytes: [u8]) -> Option<Utf8Error>;
+
+native fn copy_utf8<T>(bytes: [T]) -> String;
+
+impl Default for String {
+    /// Return an empty immutable String.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> String;
+}
+
+impl String {
+    /// Traverse Unicode scalar values in source order without copying the text.
+    pub native fn chars(self) -> Chars;
+
+    /// Traverse UTF-8 byte offsets paired with their Unicode scalar values.
+    pub native fn char_indices(self) -> CharIndices;
+
+    /// Traverse the UTF-8 encoded bytes in source order.
+    pub native fn bytes(self) -> Bytes;
+
+    /// Traverse lines separated by LF or CRLF, omitting terminators.
+    /// A final terminator does not add an empty item; an empty string has no lines.
+    pub native fn lines(self) -> Lines;
+
+    /// Split at non-overlapping literal separators, preserving empty fields.
+    /// An empty separator matches at every scalar boundary, including both ends.
+    pub native fn split(self, sep: String) -> Split;
+
+    /// Traverse nonempty fields separated by Unicode whitespace.
+    pub native fn split_whitespace(self) -> SplitWhitespace;
+
+    /// Return the number of Unicode scalar values, not bytes or grapheme clusters.
+    pub native fn char_count(self) -> u64;
+
+    /// Test for a literal substring; the empty pattern matches.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.contains("a"); }
+    /// ```
+    pub native fn contains(self, pattern: String) -> bool;
+
+    /// Test for a literal suffix; the empty pattern matches.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.ends_with("a"); }
+    /// ```
+    pub native fn ends_with(self, pattern: String) -> bool;
+
+    /// Return the first matching byte offset, or None. An empty pattern matches at zero.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.find("a"); }
+    /// ```
+    pub native fn find(self, pattern: String) -> Option<u64>;
+
+    /// Make a string containing one Unicode scalar value.
+    pub native fn from_char(ch: char) -> String;
+
+    /// Copy valid UTF-8 bytes into a String without replacing invalid sequences.
+    /// Return `Err` at the first malformed or incomplete sequence.
+    pub fn from_utf8(bytes: [u8]) -> Result<String, Utf8Error> {
+        match utf8_error(bytes) {
+            Some(error) => Err(error),
+            None => Ok(copy_utf8(bytes)),
+        }
+    }
+
+    /// Copy a half-open byte range, or return `None` for invalid order, bounds or UTF-8 boundaries.
+    pub native fn get_slice(self, start: u64, end: u64) -> Option<String>;
+
+    /// Test whether the byte offset is at the start of a scalar or at the end of the string.
+    /// Offsets past the end return `false`.
+    pub native fn is_char_boundary(self, index: u64) -> bool;
+
+    /// Return whether the string has no bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.is_empty(); }
+    /// ```
+    pub native fn is_empty(self) -> bool;
+
+    /// Return the UTF-8 byte length.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.len(); }
+    /// ```
+    pub native fn len(self) -> u64;
+
+    /// Concatenate `count` copies. Zero copies give the empty string; excessive sizes trap.
+    pub native fn repeat(self, count: u64) -> String;
+
+    /// Replace all non-overlapping literal matches. An empty pattern inserts at Unicode scalar boundaries, including both ends.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.replace("a", "b"); }
+    /// ```
+    pub native fn replace(self, from: String, to: String) -> String;
+
+    /// Replace up to `count` non-overlapping literal matches from left to right.
+    /// An empty pattern matches at every scalar boundary, including both ends.
+    pub native fn replacen(self, from: String, to: String, count: u64) -> String;
+
+    /// Return the last matching byte offset, or `None`. An empty pattern matches at `len()`.
+    pub native fn rfind(self, pattern: String) -> Option<u64>;
+
+    /// Split at the last occurrence of `sep`, omitting the separator.
+    /// No match returns `None`; an empty separator returns `Some((self, ""))`.
+    pub fn rsplit_once(self, sep: String) -> Option<(String, String)> {
+        val offset = self.rfind(sep)?;
+        val left = self.get_slice(0, offset)?;
+        val right = self.get_slice(offset + sep.len(), self.len())?;
+        Some((left, right))
+    }
+
+    /// Copy the half-open byte range. Invalid order, bounds or UTF-8 boundaries trap.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.slice(0, 1); }
+    /// ```
+    pub native fn slice(self, start: u64, end: u64) -> String;
+
+    /// Split at the first occurrence of `sep`, omitting the separator.
+    /// No match returns `None`; an empty separator returns `Some(("", self))`.
+    pub fn split_once(self, sep: String) -> Option<(String, String)> {
+        val offset = self.find(sep)?;
+        val left = self.get_slice(0, offset)?;
+        val right = self.get_slice(offset + sep.len(), self.len())?;
+        Some((left, right))
+    }
+
+    /// Test for a literal prefix; the empty pattern matches.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.starts_with("a"); }
+    /// ```
+    pub native fn starts_with(self, pattern: String) -> bool;
+
+    /// Remove a matching literal prefix, or return `None` if it does not match.
+    /// An empty prefix leaves the text unchanged.
+    pub fn strip_prefix(self, prefix: String) -> Option<String> {
+        if self.starts_with(prefix) {
+            self.get_slice(prefix.len(), self.len())
+        } else {
+            None
+        }
+    }
+
+    /// Remove a matching literal suffix, or return `None` if it does not match.
+    /// An empty suffix leaves the text unchanged.
+    pub fn strip_suffix(self, suffix: String) -> Option<String> {
+        if self.ends_with(suffix) {
+            self.get_slice(0, self.len() - suffix.len())
+        } else {
+            None
+        }
+    }
+
+    /// Lowercase ASCII letters only, leaving all non-ASCII text unchanged.
+    pub native fn to_ascii_lowercase(self) -> String;
+
+    /// Uppercase ASCII letters only, leaving all non-ASCII text unchanged.
+    pub native fn to_ascii_uppercase(self) -> String;
+
+    /// Apply Unicode default lowercase mapping, including context-sensitive final sigma.
+    /// Mappings can expand to more than one scalar and do not depend on locale.
+    pub native fn to_lowercase(self) -> String;
+
+    /// Apply Unicode default uppercase mapping. Mappings may expand to more than one scalar.
+    pub native fn to_uppercase(self) -> String;
+
+    /// Remove Unicode whitespace from both ends.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.trim(); }
+    /// ```
+    pub native fn trim(self) -> String;
+
+    /// Remove trailing Unicode whitespace.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.trim_end(); }
+    /// ```
+    pub native fn trim_end(self) -> String;
+
+    /// Remove leading Unicode whitespace.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.trim_start(); }
+    /// ```
+    pub native fn trim_start(self) -> String;
+}
+
+/// A lazy scalar cursor. Copies share progress.
+pub native struct Chars;
+
+impl Iterator for Chars {
+    type Item = char;
+
+    native fn next(self) -> Option<char>;
+}
+
+impl Iterable for Chars {
+    type Item = char;
+
+    fn iter(self) -> Iterator<Item = char> {
+        self
+    }
+}
+
+/// A lazy cursor over scalar values and UTF-8 byte offsets. Copies share progress.
+pub native struct CharIndices;
+
+impl Iterator for CharIndices {
+    type Item = (u64, char);
+
+    native fn next(self) -> Option<(u64, char)>;
+}
+
+impl Iterable for CharIndices {
+    type Item = (u64, char);
+
+    fn iter(self) -> Iterator<Item = (u64, char)> {
+        self
+    }
+}
+
+/// A lazy UTF-8 byte cursor. Copies share progress.
+pub native struct Bytes;
+
+impl Iterator for Bytes {
+    type Item = u8;
+
+    native fn next(self) -> Option<u8>;
+}
+
+impl Iterable for Bytes {
+    type Item = u8;
+
+    fn iter(self) -> Iterator<Item = u8> {
+        self
+    }
+}
+
+/// A lazy line cursor. Copies share progress.
+pub native struct Lines;
+
+impl Iterator for Lines {
+    type Item = String;
+
+    native fn next(self) -> Option<String>;
+}
+
+impl Iterable for Lines {
+    type Item = String;
+
+    fn iter(self) -> Iterator<Item = String> {
+        self
+    }
+}
+
+/// A lazy literal split cursor. Copies share progress.
+pub native struct Split;
+
+impl Iterator for Split {
+    type Item = String;
+
+    native fn next(self) -> Option<String>;
+}
+
+impl Iterable for Split {
+    type Item = String;
+
+    fn iter(self) -> Iterator<Item = String> {
+        self
+    }
+}
+
+/// A lazy Unicode whitespace split cursor. Copies share progress.
+pub native struct SplitWhitespace;
+
+impl Iterator for SplitWhitespace {
+    type Item = String;
+
+    native fn next(self) -> Option<String>;
+}
+
+impl Iterable for SplitWhitespace {
+    type Item = String;
+
+    fn iter(self) -> Iterator<Item = String> {
+        self
+    }
+}
+
+/// A shared, mutable UTF-8 buffer. Materialized strings are immutable snapshots.
+pub native struct StringBuilder;
+
+impl StringBuilder {
+    /// Construct an empty builder with no reserved text capacity.
+    pub native fn new() -> Self;
+
+    /// Construct an empty builder with space for at least `capacity` bytes.
+    pub native fn with_capacity(capacity: u64) -> Self;
+
+    /// Append the bytes of a String.
+    pub native fn push_str(self, text: String);
+
+    /// Append one Unicode scalar, encoded as UTF-8.
+    pub native fn push_char(self, ch: char);
+
+    /// Return the initialized UTF-8 byte length.
+    pub native fn len(self) -> u64;
+
+    /// Return whether the builder has no initialized bytes.
+    pub native fn is_empty(self) -> bool;
+
+    /// Discard the text, retaining allocated capacity for reuse.
+    pub native fn clear(self);
+
+    /// Copy the current text into an independent immutable String.
+    pub native fn to_string(self) -> String;
+}
+
+impl Ord for String {
+    /// Compare the UTF-8 bytes lexicographically, without normalization.
+    native fn cmp(self, other: Self) -> Ordering;
+}
+
+impl PartialOrd for String {
+    /// Always return `Some` of the same UTF-8 byte ordering as `cmp`.
+    native fn partial_cmp(self, other: Self) -> Option<Ordering>;
+}

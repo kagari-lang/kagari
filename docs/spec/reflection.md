@@ -7,7 +7,6 @@ The main goal is to provide the metadata needed by the compiler, VM, GC, host in
 Security rules are defined separately in [security.md](security.md).
 Host interop rules are defined separately in [host-interop.md](host-interop.md).
 Runtime model rules are defined separately in [runtime.md](runtime.md).
-Typed path mutation rules are defined separately in [typed-path-mutation.md](typed-path-mutation.md).
 
 ## Core Position
 
@@ -20,7 +19,7 @@ Ordinary Kagari code uses:
 - ordinary field and method access
 - traits or interfaces
 - generated registration tables
-- typed path mutation for host-owned state
+- direct Host field and method access
 - explicit host APIs
 
 Ordinary game logic does not depend on:
@@ -37,7 +36,7 @@ Reflection may exist as an declared API for debugging, editor tools, diagnostics
 - provide stable runtime type identity
 - support GC tracing and value layout metadata
 - support host type and function registration
-- support typed path validation and hot reload compatibility checks
+- support Host field validation and hot reload compatibility checks
 - support debugger, editor, and GM tooling inspection
 - share type identity with trait/interface dispatch and downcast
 - keep ordinary script execution statically typed and predictable
@@ -72,7 +71,7 @@ Examples:
 - method and trait/interface metadata
 - GC trace descriptors
 - host type registration metadata
-- typed path descriptors
+- checked Host field identities and schemas
 - ABI fingerprints
 - module epoch metadata
 
@@ -102,7 +101,6 @@ This metadata may generate:
 - handler registration tables
 - persistence schemas
 - validation tables
-- typed path tables
 - editor schemas
 - hot reload ABI fingerprints
 
@@ -157,7 +155,7 @@ The important capabilities are:
 - method and trait/interface metadata
 - layout information for GC and VM use
 - comparison data for hot reload validation
-- host registration and path validation support
+- Host registration and field validation support
 
 ## Type Identity
 
@@ -170,7 +168,7 @@ The same concrete type identity is used by:
 - `is<T>`
 - `downcast<T>`
 - host type registration
-- typed path root and result validation
+- Host field receiver and value validation
 - hot reload compatibility checks
 
 Type identity rules:
@@ -196,14 +194,13 @@ The metadata system distinguishes at least:
 - trait or interface
 - dynamic interface object, if represented separately
 - host object
-- host path view
 
 This does not require exposing an exhaustive user-facing enum.
 The runtime and tooling layers need a clear internal classification.
 
 ## Field Metadata
 
-Field metadata is useful for validation, tooling, hot reload, and typed path mutation.
+Field metadata is useful for validation, tooling, hot reload and direct Host field access.
 
 Conceptually:
 
@@ -215,8 +212,7 @@ FieldInfo {
   readable: bool,
   writable: bool,
   visibility: Visibility,
-  path_access: None | ReadOnly | ReadWrite,
-  abi_fingerprint: AbiFingerprint
+    abi_fingerprint: AbiFingerprint
 }
 ```
 
@@ -227,11 +223,11 @@ Field metadata supports:
 - field visibility diagnostics
 - GC layout and tracing
 - serialization and persistence schemas
-- typed path descriptor construction
+- validation of checked Host field identities
 - hot reload layout comparison
 
 For host-owned state, field metadata does not imply that scripts receive Rust field references.
-Host-backed field access uses typed path mutation when it is exposed to ordinary Kagari code.
+Ordinary Host field access requires a matching binding; metadata is not that binding.
 
 ## Variant Metadata
 
@@ -284,63 +280,29 @@ Method metadata is useful for:
 
 Metadata about a method does not imply unrestricted dynamic invocation of that method.
 
-## Relationship to Typed Path Mutation
+## Relationship to Direct Host Access
 
-Typed path mutation is not runtime reflection.
-
-For ordinary game logic, this source:
-
-```kagari
-player.info.level = 12
-```
-
-lowers to a checked typed path operation, not to:
-
-```text
-type_of(player).field("info").field("level").set(player, 12)
-```
-
-Reflection metadata may help build or validate path descriptors, but execution uses resolved `PathId` values and host adapters rather than string field lookup.
-
-The current `get_field` and `set_field` helpers accept supported Kagari heap
-objects, including ordinary structs declared by Native Modules. They do not
-accept scoped `Ref<T>` or `RefMut<T>` views of host storage; source checking
-rejects those receivers. Use declared typed field access such as `player.hp`
-for a view, subject to its shared/mutable capability and member exposure.
-Host type metadata alone does not install a reflective access adapter.
-
-This distinction is important for:
-
-- static type checking
-- performance
-- dirty tracking
-- host validation
-- hot reload compatibility
-- clear security boundaries
+`player.hp = 12` uses the exact field identity chosen by the compiler and the
+installed setter. It does not ask reflection to look up `hp` or grant write access.
+The Rust Runtime inspection APIs operate on supported Kagari heap objects,
+including ordinary structs declared by Native modules. External Rust state remains
+behind the installed [Host field bindings and methods](host-interop.md#kagari-side-semantics).
+Field metadata alone does not install a reflective accessor or authorize it to
+inspect or mutate external storage.
 
 ## Optional Script Reflection
 
-If an embedding enables script-visible reflection, the smallest useful surface is read-oriented.
+Kagari does not currently provide script reflection. The old special-cased
+`type_of`, `get_field`, `set_field`, and `set_index` calls were retired without
+replacement. Ordinary field/index syntax remains checked and does not require
+reflection. Runtime metadata, Rust Host access and debugger inspection remain
+available independently.
 
-Restricted API:
-
-```kagari
-val ty = type_of(value)
-val name = ty.name()
-val kind = ty.kind()
-val fields = ty.fields()
-```
-
-The baseline script-visible API includes:
-
-- `type_of(value) -> TypeInfo`
-- `TypeInfo.id()`
-- `TypeInfo.name()`
-- `TypeInfo.kind()`
-- metadata iteration over registered fields, variants, methods, and traits
-
-This API returns metadata objects.
-It does not imply ordinary dynamic field access or mutation.
+Script-visible reflection requires a separate design. Enumerating field names
+and instantiated declared types, reading a value as a caller-supplied type, and
+reading a value of unknown type are distinct use cases. No API, module name or
+first-release scope is committed. Metadata access alone grants neither value
+access nor mutation authority.
 
 ## Reflective Reads
 
@@ -375,8 +337,8 @@ Reflective writes require:
 - host validation hooks
 - audit or diagnostics support when appropriate
 
-Reflective writes must not bypass typed path mutation policy for ordinary game state.
-For host-owned state, ordinary script mutation continues to use typed path operations.
+Reflective writes must not bypass declared Host access and readonly capability.
+Ordinary script mutation uses direct Host field writes or declared methods.
 
 ## Dynamic Invocation
 
@@ -387,7 +349,6 @@ It introduces complexity around:
 - overload or candidate selection
 - generic method instantiation
 - runtime argument conversion
-- path-view arguments
 - declared interface checks
 - error reporting
 - hot reload ABI compatibility
@@ -422,7 +383,7 @@ It supports:
 - public function ABI comparison
 - type layout comparison
 - field and variant compatibility checks
-- typed path ABI validation
+- Host schema and field contract validation
 - state migration tooling
 - debugger and editor updates across epochs
 
@@ -431,7 +392,7 @@ Metadata supports:
 - type ids stable within an epoch
 - ABI fingerprints across epochs
 - field-name and field-id matching for migration tools
-- path descriptor compatibility checks
+- Host field binding compatibility checks
 
 Reflection metadata from old epochs may remain reachable while old module code or values are still reachable.
 Normal GC and module epoch lifetime rules determine when old metadata can be reclaimed.
@@ -445,7 +406,7 @@ Host behavior:
 - host types are opaque by default
 - host type names may be exposed independently from fields
 - selected fields may be exposed for metadata inspection
-- selected fields may be exposed for typed path access
+- selected fields may be exposed through installed direct field bindings
 - reflective read access is a separate opt-in
 - reflective write access is a separate privileged opt-in
 
@@ -473,7 +434,7 @@ The runtime may still contain helper operations such as:
 - `ReflectInvoke`
 
 These helpers are implementation details for declared reflection APIs and tooling integration.
-They are not the preferred lowering target for ordinary typed field access, host-backed path mutation, or trait/interface dispatch.
+They are not the preferred lowering target for ordinary typed field access, direct Host field writes, or trait/interface dispatch.
 
 ## Initial Feature Set
 
@@ -484,16 +445,16 @@ The initial metadata and reflection scope includes:
 - field, variant, method, and trait/interface metadata
 - host type metadata registration
 - metadata needed for GC tracing
-- metadata needed for typed path descriptor validation
+- metadata needed for Host field validation
 - metadata needed for hot reload ABI fingerprints
-- `type_of` for script-visible type metadata
+
 - optional read-only metadata objects for tooling and diagnostics
 
 ## Initial Scope Exclusions
 
 The initial metadata and reflection scope excludes:
 
-- default script-visible runtime reflection
+- script-visible runtime reflection (separate design)
 - reflection-based field mutation in ordinary game logic
 - unrestricted reflective writes
 - unrestricted dynamic invocation
@@ -511,8 +472,8 @@ The implementation can be staged in this order:
 3. GC layout and trace metadata
 4. host type metadata registration
 5. field and variant metadata
-6. typed path descriptor metadata
+6. checked Host field metadata
 7. ABI fingerprints for hot reload validation
-8. optional read-only `type_of` and metadata APIs
-9. reflective reads through declared metadata
-10. privileged reflective writes only if a concrete embedding needs them
+
+Any script-facing metadata or value-access API requires separate design before
+implementation.

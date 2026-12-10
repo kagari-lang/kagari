@@ -1,141 +1,102 @@
 # Cranelift AOT deployment
 
-AOT compiles checked Kagari code on a build machine and deploys a native library
-alongside its bytecode Program. JIT and AOT use the same Cranelift scalar lowering
-and runtime invocation services. AOT moves compilation out of the serving process;
-it does not imply faster execution than JIT or provide wider language coverage.
+AOT compiles independently verified Compact bodies on a build machine and
+ships a trusted DLL alongside the exact `.kbc` artifact. It shares the
+[projection, Cranelift lowering, frame admission and Runtime helper ABI](codegen-backend.md)
+with JIT. No compiler is needed in the serving process.
 
 ## Supported deployment
 
-The current target is x86_64 Windows MSVC with baseline SSE2, independent of the
-build machine's optional CPU features. It supports the same zero-argument,
-single-return-block Unit/Bool/i32 functions as [baseline JIT](jit.md). The SDK
-selects one main/public entry per bundle; the CLI selects the separate main entry.
-An unsupported entry fails the AOT build before publication. Calls, loops, locals,
-reference-bearing values, other numeric families, suspension, Linux AOT and
-cross-compilation remain outside this implementation.
+The target is x86_64 Windows MSVC with baseline SSE2, independent of optional
+build-host CPU features. A bundle can contain multiple eligible synchronous
+bodies, including functions with arguments, closures and managed operations
+supported by [JIT](jit.md). Unsupported bodies remain in the bytecode program;
+Runtime selects the exact callee and may interpret it. Scheduler slices always
+interpret, and an entered native body neither suspends nor replays in another
+backend. Linux/macOS AOT and cross-compilation are not supported.
 
-A build machine needs the Rust toolchain for building Kagari and an MSVC-compatible
-linker for producing the DLL. CLI linking defaults to `lld-link`;
-`KAGARI_AOT_LINKER` selects an explicit executable. Generated DLLs use `/NOENTRY`
-and `/NODEFAULTLIB`; no Kagari runtime is linked into each script. The server needs
-its Kagari host executable and the bundle, without Cranelift, LLVM, linker tools,
-MIR or the source frontend. The first implementation does not produce standalone
-script executables or general packages.
+The producer emits one COFF object with Cranelift `ObjectModule`. The SDK runs
+`lld-link` (or the executable named by `KAGARI_AOT_LINKER`) with `/DLL`,
+`/NOENTRY` and `/NODEFAULTLIB`. A definition file supplies the exports without
+putting every symbol on the command line. Windows stack probing is inline;
+operations such as floating-point remainder use the invocation's helper
+context. The object must not require an external code relocation. The DLL does
+not link a copy of Kagari Runtime.
 
-## Build and load interfaces
+## Build, load and publication
 
-SDK features are independent:
-
-| Feature | Capability |
+| SDK feature | Capability |
 | --- | --- |
-| `native` | Existing verified-MIR JIT preparation through a supplied backend |
-| `aot-build` | Verified-MIR object preparation and bundle publication; enables `native` and `aot-load` |
-| `aot-load` | Trusted bundle loading and installation without compiler/MIR/source dependencies |
+| `jit` | Prepare eligible bodies in memory with Cranelift at link/update |
+| `aot-build` | Prepare a Compact object and publish a Windows bundle; enables `aot-load` |
+| `aot-load` | Load and mount trusted bundles with no compiler, MIR or Cranelift in the dependency graph when defaults are disabled |
 
-Concrete backends remain host-supplied compilation dependencies. Disable SDK
-defaults for a compiler-free host. `AotBuild::compile` verifies bytecode/MIR
-correspondence, resolves `ProgramEntry` from checked exports and emits through
-`ObjectBackend`. `CraneliftBackend::for_aot` selects the baseline target;
-`for_host` remains the native-CPU JIT option. AOT builds reject host-tuned
-configurations; the current bundle format admits no optional CPU extensions. `NativeObjectProduct` contains object
-bytes and symbolic executable metadata, separate from live page-owning products.
+`program::aot::AotBuild::prepare(artifact, cancel)` projects the verified artifact
+and emits all eligible bodies. It returns `None` if none are eligible. It does
+not require or synthesize `main`; use `has_normal_entry()` if the caller
+requires an AOT implementation for that entry. `AotBuild::publish` links in a
+sibling staging directory and publishes only after all three bundle files are
+complete. The destination must not exist. Failure or observed cancellation
+cleans up staging without replacing an existing bundle.
 
-`AotBuild::publish` runs a caller-supplied linker callback in a fresh sibling
-staging directory. Only successful linking and complete manifest/bytecode writes
-permit directory publication. An existing destination is an error, and failures
-clean up the owned staging directory. The CLI owns process execution/diagnostics;
-the SDK does not assume a linker executable or compile on load.
+`unsafe AotBundle::load` accepts an absolute directory. It verifies the
+artifact and the complete manifest before opening the DLL, then resolves every
+listed symbol before allowing the bundle to be mounted. Call
+`bundle.link(&engine, policy, &cancel)` to check the installed providers and
+obtain a `Program`. Provider requirements apply to the complete artifact, not
+just to the functions entered by a given invocation.
 
-`unsafe AotBundle::load` checks the bundle and opens the trusted DLL. The bundle
-retains a `Program` and an executable owner. The host loads that Program
-using its ordinary runtime configuration, calls `bundle.install`, then uses
-`execute_prepared` and `bundle.entry`. Installation rejects a different prepared
-Program, runtime or entry. Host registrations are still explicit and checked.
+- `AotPolicy::RequireEntry` requires DLL code for the normal entry. Use
+  `program.runtime(limits).run_entry(&cancel)` for synchronous execution;
+  scheduler entry and bytecode-only successor preparation are rejected.
+  Internal callees may still interpret.
+- `AotPolicy::AllowFallback` accepts named exports without `main` and permits a
+  compatible bytecode-only successor. Current calls then select the successor,
+  not code from the old DLL. Already admitted frames and retained closures
+  keep their exact leases. Their ordinary inner calls still select the current
+  implementation under the [reload contract](module-activation.md#live-installations-and-call-selection).
 
-`JitPolicy` remains the compilation-scheduling option; it does not disable explicit
-execution of installed AOT code. `execute_prepared` does not compile. Existing
-session cancellation and execution observers apply, and an attached observer
-selects reported interpreter execution before native entry. Invalid bundles,
-linker/loader errors and failures after native entry are errors, never permission
-to silently retry in the interpreter.
+The immutable image and its library owner live with the exact code lease.
+Retained executions keep the library alive; the last owner releases it. No
+address is persisted in the bundle, and no code is selected merely because a
+replacement reuses a body index. The SDK does not compile on load or prepare a
+JIT successor for an AOT installation.
 
 ## Bundle and trust contract
 
-The bundle contains `program.kbc`, `program.dll` and `native.kgm`; any linker import
-library is a build byproduct, not a runtime requirement. Deployment bytecode has no
-portable MIR payload. It retains the complete dependency Program and diagnostic
-origins; source text is unnecessary for execution.
+A bundle contains `program.kbc`, `program.dll` and `native.kgm`. The manifest has
+format/build and runtime/helper ABI identifiers, the fixed target, BLAKE3
+hashes of the exact bytecode and DLL, and a strictly ordered sparse body table.
+Each record names a program-wide function slot, owning module, entry word PC,
+reported machine stack bound and emitted text size. Export names are derived
+from the function slots (`kagari_compact_<function>`). The loader bounds reads
+and table sizes, checks both digests and verifies every body record against the
+independently verified bytecode, including native eligibility. Compact word
+PCs and the artifact's origin table remain authoritative for faults and polls.
+Reported stack bounds are also checked against thread headroom at invocation.
 
-The bounded manifest format includes format/build identifiers, runtime/helper ABI,
-backend configuration, target/pointer width/CPU requirements, BLAKE3 digests of
-the exact bytecode and image, the selected main/public path, file-local module and
-function slots, the exported symbol, scalar safepoints and overflow origins.
-Module/function slots are resolved against verified bytecode, never process-local
-definition IDs. Safepoint and overflow entries instead name function-local semantic
-MIR origin IDs, not final executable PCs. The manifest requires nonempty contiguous
-safepoints `0..N`, strictly increasing in-range overflow origins, and the loader
-requires `N == function.metadata.origins.len()` alongside the checked entry signature
-and suspension restriction. Bytecode validation independently checks the bounded,
-ordered origin-to-final-PC mapping and actual-origin selections. These checks occur
-before opening the DLL, without portable MIR, source text or compiler reconstruction.
-An origin reference is never accepted merely because its numeric value is an
-in-range final PC.
-Manifest, image and bytecode reads have byte limits; collection counts are bounded
-before decoding elements. Unknown formats/contracts, malformed metadata, mismatched
-digests/entries and unsupported CPU/target requirements are rejected before loading.
-The OS loader resolves the DLL; Kagari does not implement object relocation.
-
-Native code is trusted host code. Metadata checks and hashes prove correspondence,
-not publisher authenticity or machine-code correctness. The unsafe loader caller
-must guarantee correct generated code, compatible dependencies, no unwinding
-through C boundaries and an immutable trusted deployment directory, including
-path resolution, from validation through the last retained use. A directory
-must not be writable by actors allowed to replace executable inputs. The OS may
-execute library initialization before symbol resolution, so arbitrary uploaded
-DLLs must not be passed to this API as if it were a bytecode verifier.
-
-Loading uses an absolute canonical path and Windows DLL-directory/System32 search
-flags, excluding current-directory discovery. Each published generation uses a
-new immutable path. Installed entries and active invocations retain the library
-and exact Program/dependency generations. Backend/preparation destruction cannot
-retire active code; new publication cannot retarget old entries. The final owner
-releases the library, potentially on another host thread. There is no global
-native image cache or mutable DLL-global runtime binding.
-
-The physical [native ABI](codegen-backend.md#links-and-runtime-abi) passes a
-per-invocation context containing an opaque runtime pointer and immutable helper
-table. JIT and AOT call through this table; persistent output contains no build
-process address. Scalar polling, checked arithmetic, trace origins and frame/root
-cleanup remain owned by the existing runtime. Native polls preserve the exact
-origin ID and map it through `origins[id].instruction` for the executable location;
-interpreter fallback uses the explicit actual-origin choice at an ambiguous PC.
-Both retain the right span even after many-to-one selection or optional debugger
-stripping. Absent native coordinates remain absent, rather than being filled from
-another origin sharing the PC. This context does not define the
-future general script-call or continuation model.
+**Native code is trusted host code.** Metadata and hashes establish
+correspondence, not publisher authenticity, correctness of generated code or the
+accuracy of its reported stack bound. The unsafe caller must trust the producer
+and dependencies to uphold the native ABI, exact body semantics and no-unwind
+contract, and keep the resolved paths immutable from validation through the
+last retained use. OS library initialization and destruction can execute code.
+The loader opens the canonical image path with DLL-directory/System32 search
+flags; it does not discover DLLs in the current directory. Deploy replacements
+at distinct immutable paths.
 
 ## Unpublished build compatibility
 
-ABI/format identifiers remain present without a compatibility-version bump for
-this internal migration. A conservative build-contract fingerprint hashes normalized
-source contents and Cargo manifests for the physical/executable/runtime/compiler/SDK
-closure, the SDK fingerprint build script and the workspace lockfile. Build and load
-must use the same fingerprint. Unified bytecode slots, explicit parameter homes,
-full semantic projection, selected operand/predicate forms and mandatory origin
-metadata are the current unpublished schema, not optional compatibility extensions.
-Changes invalidate development bundles instead of
-supporting alternate readers. Comments/test-source edits in that closure can also
-invalidate products; this is deliberately conservative, not a compilation cache.
+The SDK loader and producer check the format, ABI and build fingerprint. The
+fingerprint hashes normalized sources, Cargo manifests and the workspace
+lockfile that define the executable/compiler/runtime/SDK contract. Ordinary
+changes invalidate disposable development bundles rather than requiring an ABI
+identifier bump. Building the AOT SDK currently needs the workspace checkout
+for those hash inputs. Loader-only builds do not compile or link the compiler
+crates; deployed binaries need no checkout. Registry publication will require
+an explicit packaged fingerprint contract.
 
-Fingerprint generation runs only with `aot-load` enabled; ordinary runtime and
-contract builds do not read compiler sources. The SDK AOT build script currently
-requires the repository checkout when building Rust AOT hosts, including compiler source files as hash inputs; it does not compile or
-link those compiler crates into a loader-only host. Deployed binaries need no
-checkout. Registry publication or distributing a smaller Rust source SDK requires
-an explicit replacement for this unpublished-workspace fingerprint input policy.
-
-## Example and verification
+## CLI and verification
 
 From the repository on Windows PowerShell:
 
@@ -143,21 +104,21 @@ From the repository on Windows PowerShell:
 cargo build --locked -p kagari-cli --features aot
 $env:KAGARI_AOT_LINKER = 'C:\Program Files\LLVM\bin\lld-link.exe'
 # answer.kgr contains: fn main() -> i32 { 6 * 7 }
-.\target\debug\kg.exe build-aot answer.kgr -o release-answer
-.\target\debug\kg.exe run-aot release-answer
+.\target\debug\kg.exe build --aot answer.kgr -o release-answer
+.\target\debug\kg.exe run --aot release-answer
 ```
 
-`run-aot` is explicitly a trusted-native-code command and reports the execution
-route and returned value. The [compiler-free host example](../../crates/kagari/examples/aot_host.rs)
-loads the same bundle with SDK defaults disabled and `aot-load` enabled.
-It explicitly installs the CLI producer's `host::log` contract: even an unused
-native declaration must match an installed binding before Program publication.
+Both CLI commands require a native normal entry. `run --aot` is the only CLI
+route that loads the trusted bundle; `kg run <BUNDLE_DIR>` returns a usage
+error (exit 2) without probing it. `Some(Native): VALUE` describes the entry
+route, not the execution mode of every callee.
 
-`uv run python scripts/check_aot.py` builds a standalone loader consumer, verifies
-its normal/build dependency graph excludes frontend/compiler/Cranelift crates,
-builds the bundle in a separate producer, removes script source, and launches the
-consumer with only System32 in its tool search path. It asserts Native and 42.
-Temporary outputs stay under ignored `target/`; this script is also a Windows CI
-acceptance job. Deployment-specific tests live beside the SDK loader; shared
-scalar and JIT tests remain at their existing owners. Full workspace, feature and
-platform acceptance remains CI work, not an implication of this focused proof.
+`uv run --locked python scripts/check_aot.py` builds a separate compiler-free
+[host](../../crates/kagari/examples/aot_host.rs), inspects its normal/build
+feature graph, produces a bundle in another process and removes the original
+script file. The host loads the bundle without build tools on `PATH` and
+asserts two actual DLL frames, zero interpreter/JIT frames and a return value
+of `42`. The wide-call fixture exercises stack growth and floating remainder;
+the overflow fixture checks interpreter/native diagnostic parity. A loader
+test corrupts a callee record with both digests intact and checks rejection
+before attempting to open the image.

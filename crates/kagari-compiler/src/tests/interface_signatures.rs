@@ -1,137 +1,121 @@
-/* stdlib test support paused (NC01-NC06).
-const SOURCE: &str = r#"
-trait Producer { type Items; fn items(self) -> Self::Items; }
-struct Item { val value: i32 }
-struct Holder<T> { val item: T }
-impl<T> Producer for Holder<T> {
-    type Items = Vec<T>;
-    fn items(self) -> Vec<T> { Vec::from([self.item]) }
-}
-trait Accept<T> {}
-impl<T> Accept<Vec<T>> for Holder<T> {}
-trait Relay {
-    fn relay<P: Producer, R: Accept<P::Items>>(self, source: P, marker: R) -> P::Items { source.items() }
-}
-impl Relay for i32 {}
-pub fn main() -> i32 {
-    val relay: Relay = 0;
-    val holder = Holder { item: Item { value: 42 } };
-    relay.relay(holder, holder)[0].value
-}
-"#; */
+//! Boxed interface member signatures carry exact associated type authority.
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_bytecode::{
+    verify::{VerifiedCompactProgram, VerifyError},
+    word::Operands,
+};
+use kagari_exec::{call_contracts::interface::TypeNormalization, ids::FunctionRef};
+use kagari_runtime::compact::Engine;
+use kagari_types::ty::{NominalTy, Ty};
+
+use crate::tests::common::{compact_from_mir, mir_ok, source_free_compact};
+
+const SOURCE: &str = include_str!("../../tests/fixtures/interface-signature-normalizations.kgr");
+
 #[test]
-fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
-    let context = DefinitionContext::new().unwrap();
-    let mir = common::mir_ok(SOURCE);
-    let mir = decode_program(
-        &encode_program(&mir, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let artifact = KbcArtifact::from_program(
-        lower_program_to_bytecode(&mir, &Default::default())
-            .map(|program| program.into_unverified())
-            .map(|metadata| common::adopt_bytecode(&context, metadata))
-            .unwrap(),
-        Default::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap();
-    assert_eq!(decoded.header, artifact.header);
-    assert_eq!(
-        decoded.program.modules[decoded.program.root.index()]
-            .functions
-            .len(),
-        artifact.program.modules[artifact.program.root.index()]
-            .functions
-            .len()
-    );
-    let artifact = decoded;
-    verify_program(&artifact.program, &context.snapshot(), &Default::default()).unwrap();
-    let facts = artifact
-        .program
-        .modules
+fn applied_interface_associated_signatures_survive_the_artifact_boundary() {
+    let cancel = Default::default();
+    let mir = mir_ok(SOURCE);
+    let product = source_free_compact(&mir, &cancel);
+    let mut bodies = product
+        .program()
+        .functions
         .iter()
-        .flat_map(|module| &module.functions)
-        .flat_map(|function| &function.instructions)
-        .filter_map(|instruction| match instruction {
-            BytecodeInstruction::Call {
-                callee: CallTarget::InterfaceMethod { contract, .. },
-                ..
-            } => Some(&contract.normalizations),
+        .enumerate()
+        .filter(|(_, body)| body.identity.declaration.name() == Some("read"));
+    let (index, _) = bodies.next().expect("the boxed read body");
+    assert!(bodies.next().is_none());
+    let owner = FunctionRef::new(index);
+    let call = product
+        .instructions(owner)
+        .unwrap()
+        .iter()
+        .find_map(|word| match word.operands {
+            Operands::CallInterface { contract, .. } => product.interface_call(owner, contract),
             _ => None,
         })
-        .flatten()
-        .collect::<Vec<_>>();
-    assert_eq!(facts.len(), 1);
-    assert!(matches!(&facts[0].source, Ty::Projection { .. }));
-    assert!(
-        matches!(&facts[0].result, Ty::NativeObject(nominal) if matches!(nominal.arguments.as_slice(), [Ty::Struct(_)]))
+        .expect("read dispatches through the boxed view");
+    assert_eq!(call.interface.declaration.name(), Some("Producer"));
+    let mut associated = call.interface.associated_types.iter();
+    let (member, output) = associated.next().expect("the closed associated output");
+    assert!(associated.next().is_none());
+    assert_eq!(member.name(), Some("Item"));
+    assert_eq!(
+        output,
+        &nominal(
+            &product.program().modules[product.program().root.index()]
+                .structures
+                .iter()
+                .find(|record| record.name() == Some("Item"))
+                .unwrap()
+                .declaration
+        )
     );
-    artifact
-        .into_verified(&Default::default(), &context, &Default::default())
-        .unwrap();
-}
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
+    let program = Engine::default().link(product, &cancel).unwrap();
+    let main = program.bind::<(), i32>("main").unwrap();
+    assert_eq!(
+        program
+            .runtime(Default::default())
+            .call(main, (), &cancel)
+            .unwrap(),
+        42
+    );
+}
+
+fn nominal(declaration: &DefinitionId) -> Ty {
+    Ty::structure(NominalTy {
+        declaration: declaration.clone(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    })
+}
+
 #[test]
-fn interface_signature_normalizations_are_evidence_not_trusted_type_overrides() {
-    let context = DefinitionContext::new().unwrap();
-    let program = common::adopt_bytecode(&context, common::bytecode_ok(SOURCE));
-    for mutation in 0..6 {
+fn associated_outputs_reject_missing_authority_and_forged_normalizations() {
+    let program = compact_from_mir(&mir_ok(SOURCE));
+    let root = &program.modules[program.root.index()];
+    let other = root
+        .contract
+        .public_items
+        .iter()
+        .find(|item| item.name() == "Other")
+        .unwrap();
+    let foreign = DefinitionId::root(root.identity.clone())
+        .and_then(|root| root.child(DefinitionKind::Struct, other.name(), 0))
+        .unwrap();
+    let foreign = nominal(&foreign);
+    for mutation in 0..3 {
         let mut forged = program.clone();
         let call = forged
-            .modules
+            .functions
             .iter_mut()
-            .flat_map(|module| &mut module.functions)
-            .flat_map(|function| &mut function.instructions)
-            .find_map(|instruction| match instruction {
-                BytecodeInstruction::Call {
-                    callee: CallTarget::InterfaceMethod { contract, .. },
-                    ..
-                } if !contract.normalizations.is_empty() => Some(contract),
-                _ => None,
-            })
+            .flat_map(|body| &mut body.interface_calls)
+            .find(|call| call.interface.declaration.name() == Some("Producer"))
             .unwrap();
         match mutation {
-            0 => call.normalizations.clear(),
-            1 => call.normalizations.push(call.normalizations[0].clone()),
-            2 => call.normalizations[0].source = Ty::Builtin(BuiltinType::I32),
-            3 => {
-                // Keep the physical HeapObject representation while changing
-                // the associated result's semantic element type.
-                let Ty::NativeObject(nominal) = &mut call.normalizations[0].result else {
-                    panic!("Vec result")
-                };
-                nominal.arguments[0] = Ty::Builtin(BuiltinType::Bool);
-            }
-            4 => call.normalizations[0].result = call.normalizations[0].source.clone(),
-            5 => {
-                // Item has the same heap representation as Holder<Item>, but
-                // cannot prove Accept<Vec<Item>> after P::Items normalization.
-                let Ty::Struct(holder) = &call.arguments[1] else {
-                    panic!("Holder argument")
-                };
-                call.arguments[1] = holder.arguments[0].clone();
+            0 => call.interface.associated_types.clear(),
+            1 => *call.interface.associated_types.values_mut().next().unwrap() = foreign.clone(),
+            2 => {
+                let source = call
+                    .interface
+                    .associated_types
+                    .values()
+                    .next()
+                    .unwrap()
+                    .clone();
+                call.normalizations.push(TypeNormalization {
+                    source,
+                    result: foreign.clone(),
+                });
             }
             _ => unreachable!(),
         }
-        assert!(
-            verify_program(&forged, &context.snapshot(), &Default::default()).is_err(),
-            "mutation {mutation}"
-        );
-        assert!(
-            KbcArtifact::from_program(forged, Default::default(), &context, &Default::default())
-                .is_err(),
-            "mutation {mutation}"
-        );
+        let Err(VerifyError::InvalidProduct(_)) =
+            VerifiedCompactProgram::new(forged, &Default::default())
+        else {
+            panic!("invalid interface evidence was admitted for mutation {mutation}");
+        };
     }
 }
-*/

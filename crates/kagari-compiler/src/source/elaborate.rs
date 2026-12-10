@@ -7,9 +7,14 @@
 pub(super) mod build;
 pub mod model;
 
-use crate::source::elaborate::{build::Builder, model::CheckedBody};
-use kagari_common::{cancellation::CancellationToken, span::Span};
-use kagari_hir::compile_input::body::CheckedBodyInput;
+use kagari_base::span::Span;
+
+#[cfg(test)]
+use {
+    self::{build::Builder, model::CheckedBody},
+    kagari_base::cancellation::CancellationToken,
+    kagari_sema::compile_input::body::CheckedBodyInput,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ElaborationError {
@@ -24,11 +29,17 @@ pub enum ElaborationError {
 ///
 /// Nested callable roots retain their own keys and are expanded on demand. The
 /// result owns its operations and contains no reference to mutable analysis state.
+#[cfg(test)]
 pub fn elaborate(
     input: CheckedBodyInput<'_>,
     cancel: &CancellationToken,
 ) -> Result<CheckedBody, ElaborationError> {
-    Builder::new(input, cancel)?.finish()
+    let catalog = input
+        .environment()
+        .aggregates()
+        .scope(cancel)
+        .map_err(|_| ElaborationError::Cancelled)?;
+    Builder::new(input, &catalog, cancel)?.finish()
 }
 
 #[cfg(test)]

@@ -22,15 +22,15 @@ impl PartialEq for Item {
     }
 }
 
-trait Boxer {
+trait Pack {
     fn one<T: PartialEq>(self, left: T, right: T) -> bool {
         val a = (Local {}, left);
         val b = (Local {}, right);
         val direct = a == b;
         val forwarded = same(a, b);
-        val native = list_content_equal(Vec::from([a]), Vec::from([b]));
+        val native_equal = list_content_equal(Vec::from([a]), Vec::from([b]));
         val collection = same(Vec::from([a]), Vec::from([b]));
-        if direct != forwarded || direct != native || direct != collection {
+        if direct != forwarded || direct != native_equal || direct != collection {
             val zero = 0;
             1 / zero;
         }
@@ -40,7 +40,17 @@ trait Boxer {
 
 struct Factory {}
 
-impl Boxer for Factory {}
+impl Pack for Factory {}
+
+trait Boxer {
+    fn factory(self) -> Factory;
+}
+
+impl Boxer for Factory {
+    fn factory(self) -> Factory {
+        self
+    }
+}
 
 trait Probe {
     fn check(self, factory: Boxer) -> bool;
@@ -50,7 +60,7 @@ struct Checker {}
 
 impl Probe for Checker {
     fn check(self, factory: Boxer) -> bool {
-        factory.one(Item { value: 1 }, Item { value: 2 })
+        factory.factory().one(Item { value: 1 }, Item { value: 2 })
     }
 }
 

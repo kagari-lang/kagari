@@ -1,109 +1,119 @@
-//! Separate preparation, publication and execution with old work absent/alive/collected.
-use super::sample;
-use kagari::{context::ExecutionContext, engine::KagariEngine};
-use kagari_runtime::native::function_handle::Function;
+//! Publish a successor while one actor retains the previous lambda.
+
+use super::{engine, sample};
+use kagari::engine::source::{SourceSession, prepare};
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::compact::Limits;
 use kagari_source::source::SourceFile;
-use kagari_stdlib as stdlib;
 use std::time::Instant;
 
 const SOURCE: &str = include_str!("reload.kgr");
+const DRIVER: &str = include_str!("reload_driver.kgr");
+const FILE: &str = "reload.kgr";
 const ITERATIONS: i32 = 5_000;
 
-pub(super) fn run() {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
-    let context = ExecutionContext::default();
+pub(super) fn run(check: bool) {
+    let count = if check { 7 } else { ITERATIONS };
+    let cancel = CancellationToken::default();
+    let source = SourceSession::standard(None, &cancel).unwrap();
+    let engine = engine(&cancel);
+    let lowering = Default::default();
+    let authored = format!("{SOURCE}\n{DRIVER}");
+    let start = Instant::now();
+    let checked = source
+        .compile_source(SourceFile::new(FILE, &authored))
+        .unwrap();
+    let original_check_ns = start.elapsed().as_nanos();
     let start = Instant::now();
     let original = engine
-        .compile_to_program(SourceFile::new("reload.kgr", SOURCE), Default::default())
-        .unwrap();
-    let original_ns = start.elapsed().as_nanos();
-    let start = Instant::now();
-    let replacement = SOURCE
+        .link(prepare(&checked, &lowering).unwrap(), &cancel)
+        .unwrap()
+        .into_shared();
+    let original_prepare_link_ns = start.elapsed().as_nanos();
+
+    assert_eq!(SOURCE.matches("value + 1").count(), 1);
+    assert_eq!(SOURCE.matches("total + 10").count(), 1);
+    let candidate = authored
         .replace("value + 1", "value + 2")
         .replace("total + 10", "total + 100");
-    assert_eq!(SOURCE.matches("value + 1").count(), 1);
-    let candidate = engine
-        .compile_to_program(
-            SourceFile::new("reload.kgr", replacement),
-            Default::default(),
-        )
-        .unwrap();
-    let candidate_ns = start.elapsed().as_nanos();
     let start = Instant::now();
-    let candidate = original
-        .prepare_replacement(&candidate, &Default::default())
+    let candidate = source
+        .check_file_replacement(&checked, FILE.into(), candidate, &cancel)
         .unwrap();
-    let compatibility_ns = start.elapsed().as_nanos();
+    let candidate_check_ns = start.elapsed().as_nanos();
     let start = Instant::now();
-    let mut fresh = engine.runtime(context.clone());
-    let fresh_program = fresh.load_program(&candidate, Default::default()).unwrap();
-    let fresh_load_ns = start.elapsed().as_nanos();
-    let expected = ITERATIONS * (ITERATIONS + 3) / 2;
-    sample("reload_current_fresh", ITERATIONS, || {
-        assert_eq!(
-            fresh
-                .execute_typed::<_, i32>(&fresh_program, "current", (ITERATIONS,), &context)
-                .unwrap(),
-            expected
-        );
-        ITERATIONS
-    });
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime.load_program(&original, Default::default()).unwrap();
-    let old_key = runtime.select_program(&loaded).unwrap().key();
-    runtime.collect_garbage().unwrap();
-    let roots_before = runtime.gc_stats().root_registrations;
-    let saved: Function<(i32,), i32> = runtime
-        .execute_typed(&loaded, "saved", (), &context)
+    let fresh_program = engine
+        .link(prepare(&candidate, &lowering).unwrap(), &cancel)
         .unwrap();
-    sample("reload_retained_before", ITERATIONS, || {
-        assert_eq!(
-            runtime.call(&saved, (ITERATIONS,)).unwrap(),
-            ITERATIONS * (ITERATIONS + 1) / 2 + 10
-        );
-        ITERATIONS
-    });
-    drop(original);
+    let candidate_prepare_link_ns = start.elapsed().as_nanos();
     let start = Instant::now();
-    runtime
-        .replace_program(&loaded, &candidate, Default::default())
+    let update = source
+        .prepare_update(&original, &candidate, &lowering)
         .unwrap();
-    let publication_ns = start.elapsed().as_nanos();
-    drop(candidate);
-    runtime.collect_garbage().unwrap();
-    assert!(runtime.modules().loaded(old_key).is_some());
-    let alive_records = runtime.modules().loaded_count();
-    sample("reload_current_old_alive", ITERATIONS, || {
-        assert_eq!(
-            runtime
-                .execute_typed::<_, i32>(&loaded, "current", (ITERATIONS,), &context)
-                .unwrap(),
-            expected
-        );
-        ITERATIONS
-    });
-    sample("reload_retained_after", ITERATIONS, || {
-        // The selected old lambda keeps +10; its ordinary helper enters +2.
-        assert_eq!(runtime.call(&saved, (ITERATIONS,)).unwrap(), expected + 10);
-        ITERATIONS
-    });
-    drop(saved);
-    runtime.collect_garbage().unwrap();
-    assert!(runtime.modules().loaded(old_key).is_none());
-    let collected_records = runtime.modules().loaded_count();
-    sample("reload_current_old_collected", ITERATIONS, || {
-        assert_eq!(
-            runtime
-                .execute_typed::<_, i32>(&loaded, "current", (ITERATIONS,), &context)
-                .unwrap(),
-            expected
-        );
-        ITERATIONS
-    });
-    assert_eq!(runtime.gc_stats().root_registrations, roots_before);
-    println!(
-        "reload_setup,original_prepare_ns={original_ns},candidate_prepare_ns={candidate_ns},compatibility_ns={compatibility_ns},fresh_load_ns={fresh_load_ns},publication_ns={publication_ns}"
+    let update_prepare_ns = start.elapsed().as_nanos();
+
+    let previous = count * (count + 1) / 2;
+    let expected = count * (count + 3) / 2;
+    let mut fresh = fresh_program.runtime(Limits::default());
+    let fresh_current = fresh_program.bind::<(i32,), i32>("current").unwrap();
+    let fresh_retain = fresh_program.bind::<(), ()>("retain").unwrap();
+    let fresh_retained = fresh_program.bind::<(i32,), i32>("retained").unwrap();
+    assert_eq!(fresh.call(fresh_retained, (count,), &cancel).unwrap(), -1);
+    fresh.call(fresh_retain, (), &cancel).unwrap();
+    assert_eq!(
+        fresh.call(fresh_retained, (count,), &cancel).unwrap(),
+        expected + 100
     );
-    println!("reload_records,alive={alive_records},collected={collected_records}");
+    sample("reload_current_fresh", count, check, || {
+        assert_eq!(
+            fresh.call(fresh_current, (count,), &cancel).unwrap(),
+            expected
+        );
+        count
+    });
+    drop(fresh);
+    drop(fresh_program);
+
+    let mut actor = original.runtime(Limits::default());
+    let current = original.bind::<(i32,), i32>("current").unwrap();
+    let retain = original.bind::<(), ()>("retain").unwrap();
+    let retained = original.bind::<(i32,), i32>("retained").unwrap();
+    let release = original.bind::<(), ()>("release").unwrap();
+    assert_eq!(actor.call(current, (count,), &cancel).unwrap(), previous);
+    actor.call(retain, (), &cancel).unwrap();
+    sample("reload_retained_before", count, check, || {
+        assert_eq!(
+            actor.call(retained, (count,), &cancel).unwrap(),
+            previous + 10
+        );
+        count
+    });
+
+    let start = Instant::now();
+    original.publish(update).unwrap();
+    let publication_ns = start.elapsed().as_nanos();
+    sample("reload_current_old_alive", count, check, || {
+        assert_eq!(actor.call(current, (count,), &cancel).unwrap(), expected);
+        count
+    });
+    sample("reload_retained_after", count, check, || {
+        // The old lambda keeps +10. Its ordinary calls now enter the +2 helper.
+        assert_eq!(
+            actor.call(retained, (count,), &cancel).unwrap(),
+            expected + 10
+        );
+        count
+    });
+
+    actor.call(release, (), &cancel).unwrap();
+    assert_eq!(actor.call(retained, (count,), &cancel).unwrap(), -1);
+    sample("reload_current_old_released", count, check, || {
+        assert_eq!(actor.call(current, (count,), &cancel).unwrap(), expected);
+        count
+    });
+    if !check {
+        println!(
+            "reload_setup,original_check_ns={original_check_ns},original_prepare_link_ns={original_prepare_link_ns},candidate_check_ns={candidate_check_ns},candidate_prepare_link_ns={candidate_prepare_link_ns},update_prepare_ns={update_prepare_ns},publication_ns={publication_ns}"
+        );
+    }
 }

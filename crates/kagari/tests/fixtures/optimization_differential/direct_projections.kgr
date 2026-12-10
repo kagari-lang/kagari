@@ -1,0 +1,26 @@
+use core::option::{None, Some};
+
+use core::result::{Err, Ok};
+
+struct Pair {
+    val left: i32,
+    val right: i32
+}
+
+pub fn project_some(x: i32) -> i32 {
+    match Some(x) {
+        Some(y) => y + 1,
+        None => 0
+    }
+}
+
+pub fn project_ok(x: i32) -> i32 {
+    match Ok::<i32, i32>(x) {
+        Ok(y) => y + 2,
+        Err(_) => 0
+    }
+}
+
+pub fn project_pair(x: i32) -> i32 {
+    (Pair { right: x, left: 0 }).right
+}

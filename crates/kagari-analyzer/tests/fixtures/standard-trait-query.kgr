@@ -1,0 +1,13 @@
+use std::cmp::Eq as Equal;
+
+fn identity<T: Equal>(a: T, b: T) -> bool {
+    a.eq(b)
+}
+
+fn get(value: i32) -> i32 {
+    value
+}
+
+fn main() {
+    get(7);
+}

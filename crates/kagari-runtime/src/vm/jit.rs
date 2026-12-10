@@ -1,0 +1,371 @@
+//! Enter native bodies after Compact admission. Helpers borrow execution only
+//! for the duration of each synchronous transition.
+mod call;
+mod effect;
+
+use std::{
+    any::Any,
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    ptr,
+    sync::Arc,
+};
+
+use kagari_bytecode::{program::SlotBank, word::Opcode};
+#[cfg(test)]
+use kagari_exec::jit::EffectScalars;
+use kagari_exec::{
+    abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+    jit::{JIT_STATUS_TAIL, JitEntry, JitVmCtx, PollSite, ScalarTrap},
+};
+use kagari_types::{
+    arithmetic::ArithmeticError,
+    scalar::{BuiltinType, error::ScalarError},
+    ty::TyKind,
+};
+#[cfg(all(not(target_family = "wasm"), not(miri)))]
+use stacker::remaining_stack as probe_remaining_stack;
+
+use crate::{
+    code::{BodyIndex, CodeLease, compiled::NativeTier},
+    compact::jit::BackendCounts,
+};
+
+use super::{Execution, Fault, FaultOrigin, Location, Returned, Vm, valid_scalar};
+
+// Leave room for the Rust helper/GC chain even when generated code fills its
+// entire measured frame. Each reentry probes the actual remaining thread stack.
+const POLL_STACK_MARGIN: usize = 128 * 1024;
+
+#[derive(Default)]
+pub(super) struct ActorNative {
+    jit_entries: u64,
+    aot_entries: u64,
+    // Sorted exact addresses, with no ownership of executable images.
+    exclusions: Vec<(u64, u32)>,
+}
+
+impl Vm {
+    pub(crate) fn jit_entries(&self) -> u64 {
+        self.native.jit_entries
+    }
+
+    pub(crate) fn aot_entries(&self) -> u64 {
+        self.native.aot_entries
+    }
+
+    pub(crate) fn start_backend_observation(&mut self) {
+        self.observation = Some(BackendCounts::default());
+    }
+
+    pub(crate) fn take_backend_observation(&mut self) -> Option<BackendCounts> {
+        self.observation.take()
+    }
+
+    pub(crate) fn set_jit_exclusions(&mut self, locations: &[&Location]) -> Result<(), Fault> {
+        let mut exclusions = Vec::new();
+        exclusions
+            .try_reserve_exact(locations.len())
+            .map_err(|_| Fault::AllocationFailure)?;
+        exclusions.extend(
+            locations
+                .iter()
+                .map(|site| (site.image_id, site.body.index())),
+        );
+        exclusions.sort_unstable();
+        exclusions.dedup();
+        self.native.exclusions = exclusions;
+        Ok(())
+    }
+}
+
+impl Execution<'_> {
+    #[inline]
+    fn native_state(&self) -> Option<&ActorNative> {
+        #[cfg(test)]
+        if self.before_instruction.is_some() {
+            return None;
+        }
+        self.native.as_deref()
+    }
+
+    pub(super) fn native_enabled(&self) -> bool {
+        self.native_state().is_some() && self.image.code.compiled.dispatch_enabled()
+    }
+
+    #[inline]
+    pub(super) fn select_native_entry<'code>(
+        &self,
+        lease: &'code CodeLease,
+        index: BodyIndex,
+    ) -> Option<(NativeTier, &'code JitEntry)> {
+        let state = self.native_state()?;
+        let entry = lease.compiled.entry(index)?;
+        if entry.0 == NativeTier::Jit
+            && !state.exclusions.is_empty()
+            && state
+                .exclusions
+                .binary_search(&(lease.image_id(), index.index()))
+                .is_ok()
+        {
+            return None;
+        }
+        Some(entry)
+    }
+
+    #[inline]
+    pub(super) fn observe_interpreted(&mut self) {
+        if let Some(counts) = self.observation.as_deref_mut() {
+            counts.interpreted = counts.interpreted.saturating_add(1);
+        }
+    }
+
+    pub(super) fn try_run_native(
+        &mut self,
+        fault_origin: &mut FaultOrigin,
+    ) -> Result<Option<Returned>, Fault> {
+        let frame = *self.scratch.frames.last().expect("admitted frame");
+        let lease = self.frame_lease(frame);
+        let Some((tier, native)) = self.select_native_entry(lease, frame.body) else {
+            return Ok(None);
+        };
+        let body = lease.body(frame.body).expect("admitted native body");
+        if body.is_async || frame.pc != body.entry_pc {
+            return Ok(None);
+        }
+        check_stack(native.stack_bytes(), remaining_stack())?;
+        let lease = Arc::clone(lease);
+        // Reborrow the selected entry from its local owner across helpers.
+        let (_, native) = lease
+            .compiled
+            .entry(frame.body)
+            .expect("selected native entry");
+        let body = lease.body(frame.body).expect("selected native body");
+        // No slice borrow of either bank crosses the call. The entry loads its
+        // prefix before its first helper, after which Scratch may relocate.
+        let args = self
+            .scratch
+            .scalars
+            .as_ptr()
+            .wrapping_add(frame.scalar_base as usize);
+        let state = self
+            .native
+            .as_deref_mut()
+            .expect("synchronous native activation");
+        let total = match tier {
+            NativeTier::Jit => &mut state.jit_entries,
+            NativeTier::Aot => &mut state.aot_entries,
+        };
+        *total = total.saturating_add(1);
+        if let Some(counts) = self.observation.as_deref_mut() {
+            let count = match tier {
+                NativeTier::Jit => &mut counts.jit,
+                NativeTier::Aot => &mut counts.aot,
+            };
+            *count = count.saturating_add(1);
+        }
+        let mut state = Invocation {
+            execution: self,
+            stopped: None,
+        };
+        let mut context = JitVmCtx::new(
+            ptr::from_mut(&mut state).cast(),
+            native_poll,
+            native_call,
+            effect::native_effect,
+        );
+        let mut result = 0;
+        // SAFETY: the exact lease owns the code, the admitted scalar prefix
+        // remains readable up to the first helper and the result is disjoint.
+        // The entry never retains pointers or unwinds through the ABI.
+        let status = unsafe { native.invoke(&mut context, args, &mut result) };
+        if let Some(stopped) = state.stopped {
+            return match stopped {
+                Stopped::Fault(fault, origin) => {
+                    *fault_origin = origin;
+                    Err(fault)
+                }
+                Stopped::Panic(payload) => resume_unwind(payload),
+            };
+        }
+        if let Some((trap, pc)) = ScalarTrap::from_status(status) {
+            self.advance(pc);
+            return Err(scalar_trap(trap));
+        }
+        let ty = &body.signature.result;
+        if status != JIT_STATUS_OK {
+            return Err(Fault::InvalidEntry);
+        }
+        if SlotBank::for_value(ty) == SlotBank::Ref {
+            let completed = self.scratch.frames.last().expect("returning native frame");
+            let instruction = body.instruction(completed.word_pc());
+            if instruction.opcode != Opcode::ReturnRef {
+                return Err(Fault::InvalidEntry);
+            }
+            let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
+            return Ok(Some(Returned::Ref(slot)));
+        }
+        if !valid_scalar(ty, result) {
+            return Err(Fault::InvalidEntry);
+        }
+        Ok(Some(
+            if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
+                Returned::Unit
+            } else {
+                Returned::Scalar(result)
+            },
+        ))
+    }
+}
+
+fn scalar_trap(trap: ScalarTrap) -> Fault {
+    match trap {
+        ScalarTrap::Overflow => Fault::Overflow,
+        ScalarTrap::DivideByZero => {
+            Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
+        }
+        ScalarTrap::RemainderByZero => {
+            Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::RemainderByZero))
+        }
+        ScalarTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
+        ScalarTrap::Trap => Fault::Trap,
+    }
+}
+
+fn remaining_stack() -> Option<usize> {
+    #[cfg(all(not(target_family = "wasm"), not(miri)))]
+    return probe_remaining_stack();
+
+    #[cfg(any(target_family = "wasm", miri))]
+    None
+}
+
+fn check_stack(frame: usize, remaining: Option<usize>) -> Result<(), Fault> {
+    let required = frame
+        .checked_add(POLL_STACK_MARGIN)
+        .ok_or(Fault::NativeStackOverflow)?;
+    if remaining.is_some_and(|bytes| bytes >= required) {
+        Ok(())
+    } else {
+        Err(Fault::NativeStackOverflow)
+    }
+}
+
+/// Reserve headroom for another synchronous drive as well as the generated
+/// callee and its helpers. No Rust frame is charged to the VM bank limit.
+pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
+    let frame = frame
+        .checked_add(POLL_STACK_MARGIN)
+        .ok_or(Fault::NativeStackOverflow)?;
+    check_stack(frame, remaining_stack())
+}
+
+struct Invocation<'run, 'vm> {
+    execution: &'run mut Execution<'vm>,
+    stopped: Option<Stopped>,
+}
+
+enum Stopped {
+    Fault(Fault, FaultOrigin),
+    Panic(Box<dyn Any + Send>),
+}
+
+impl Invocation<'_, '_> {
+    fn helper(
+        &mut self,
+        run: impl FnOnce(&mut Execution<'_>, &mut FaultOrigin) -> Result<i32, Fault>,
+    ) -> i32 {
+        if self.stopped.is_some() {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        let mut origin = FaultOrigin::Instruction;
+        self.stopped = Some(
+            match catch_unwind(AssertUnwindSafe(|| run(self.execution, &mut origin))) {
+                Ok(Ok(status)) => return status,
+                Ok(Err(fault)) => Stopped::Fault(fault, origin),
+                Err(payload) => Stopped::Panic(payload),
+            },
+        );
+        JIT_STATUS_ENGINE_FAULT
+    }
+}
+
+unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
+    let Some(site) = PollSite::decode(raw_site) else {
+        return JIT_STATUS_INVALID_RUNTIME;
+    };
+    // SAFETY: the trusted entry passes its own invocation pointer and calls
+    // one helper at a time. Nested entries have their own invocation state.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    state.helper(|execution, origin| {
+        if let Err(fault) = execution.poll() {
+            match site {
+                PollSite::Instruction(pc) => execution.advance(pc),
+                PollSite::ForLoopBackEdge(pc) => {
+                    execution.advance(pc);
+                    *origin = FaultOrigin::ForLoopBackEdge;
+                }
+            }
+            return Err(fault);
+        }
+        Ok(JIT_STATUS_OK)
+    })
+}
+
+unsafe extern "C" fn native_call(
+    runtime: *mut c_void,
+    pc: usize,
+    args: *const u64,
+    out: *mut u64,
+) -> i32 {
+    // SAFETY: as for `native_poll`. The caller retains its own native stack
+    // window and out pointer without exposing either to a nested call.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    state.helper(|execution, origin| {
+        // SAFETY: this PC identifies the verified caller's live scalar window.
+        match unsafe { execution.call_from_jit(pc, args, origin) }? {
+            None => Ok(JIT_STATUS_TAIL),
+            Some(Returned::Unit | Returned::Ref(_)) => Ok(JIT_STATUS_OK),
+            Some(Returned::Scalar(bits)) => {
+                // SAFETY: successful scalar calls publish to this disjoint slot.
+                unsafe { out.write(bits) };
+                Ok(JIT_STATUS_OK)
+            }
+        }
+    })
+}
+
+/// # Safety
+/// The active test frame, word PC, and packet must satisfy the verified JIT
+/// effect contract, including the live reference bank and scalar carriers.
+#[cfg(test)]
+pub(super) unsafe fn invoke_effect_for_test(
+    execution: &mut Execution<'_>,
+    pc: usize,
+    packet: &mut EffectScalars,
+) -> i32 {
+    let mut state = Invocation {
+        execution,
+        stopped: None,
+    };
+    // SAFETY: verified test sites and all invocation data are live and disjoint.
+    unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc, packet) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, POLL_STACK_MARGIN, check_stack};
+
+    #[test]
+    fn machine_stack_admission_requires_a_known_complete_bound() {
+        assert!(matches!(
+            check_stack(0, None),
+            Err(Fault::NativeStackOverflow)
+        ));
+        assert!(matches!(
+            check_stack(1, Some(POLL_STACK_MARGIN)),
+            Err(Fault::NativeStackOverflow)
+        ));
+        assert!(check_stack(1, Some(POLL_STACK_MARGIN + 1)).is_ok());
+    }
+}

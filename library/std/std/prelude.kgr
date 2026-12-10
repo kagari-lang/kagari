@@ -1,0 +1,51 @@
+//! Automatically imported standard names. Re-exports retain the canonical declaration identity and documentation of their owner.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn length(values: [i32]) -> u64 { values.len() }
+//! fn reciprocal_square(value: f64) -> f64 { value.powi(-2) }
+//! ```
+
+// Keep implementation and protocol owners reachable without adding prelude names.
+use core::array as _;
+
+use core::char as _;
+
+use core::fmt as _;
+
+use core::hash as _;
+
+use core::num as _;
+
+use core::str as _;
+
+use crate::collections as _;
+
+pub use alloc::string::String;
+
+pub use core::cmp::{Eq, Ord, PartialEq, PartialOrd};
+
+pub use core::convert::{From, Into, TryFrom, TryInto};
+
+pub use core::default::Default;
+
+pub use core::future::Future;
+
+pub use core::iter::{FromIterator, Iterable, Iterator, IteratorExt};
+
+pub use core::ops::Fn;
+
+pub use core::option::Option;
+
+pub use core::option::Option::{None, Some};
+
+pub use core::result::Result;
+
+pub use core::result::Result::{Err, Ok};
+
+pub use core::task::{SpawnError, Task, TaskScope};
+
+pub use crate::collections::Vec;
+
+pub use crate::math::FloatMath;

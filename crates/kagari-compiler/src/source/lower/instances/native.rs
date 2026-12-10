@@ -1,77 +1,152 @@
-//! Materialize native method contracts while the checked source catalog is available.
+//! Materialize closed native applications while the checked source catalog is available.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::table::DefinitionId, span::Span};
-use kagari_contract::{
-    callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    declarations::callable::CallableImplementation,
+    exec_types::ConcreteFunctionIdentity,
+    native_import::{NativeImport, foundation::FoundationNative},
+    updates::NativeWitness,
 };
-use kagari_hir::{
-    resolver::resolved::ResolvedName,
-    types::{TypeId, semantic::raise_type},
+use kagari_sema::aggregates::implementations::{
+    ImplementationSearchContext, ImplementationSearchLimits,
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    ty::{GenericParam, Ty, substitution::TypeSubstitution},
+    callable::Signature,
+    ty::{Ty, substitution::TypeSubstitution},
 };
 
 impl InstancePlanner<'_> {
     pub(crate) fn prepare_native_target(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<bool, MirLoweringError> {
-        let Some(declared) = self.registered_native_declaration(declaration).cloned() else {
-            return self.prepare_default_target(declaration, arguments, span);
-        };
-        let invalid = || MirLoweringError::MissingBinding("checked native method instance");
-        // All declared parameters must be supplied, either concretely or by a
-        // shared entry's explicitly scoped method binders.
-        if declared.function.generic_params.len() != arguments.len() {
+        if self.native_declaration(declaration).is_none() {
             return Ok(false);
         }
-        let mut import = self.native_target_import(declaration, arguments, span)?;
-        let instance = import.instance.clone();
-        let parent = self
-            .definitions()
-            .parent(*declaration)
-            .ok()
-            .flatten()
-            .ok_or_else(invalid)?;
-        if let Some(implementation) = self.catalog.implementation_signature(&parent) {
-            let count = implementation.generic_params.len();
-            if arguments.len() < count {
-                return Err(invalid());
-            }
-            self.record_interface(&parent, &arguments[..count], span)?;
+        let import = self.native_target_import(declaration, arguments, span)?;
+        self.record_native_target(import, span)?;
+        Ok(true)
+    }
+
+    pub(super) fn prepare_native_witness(
+        &mut self,
+        witness: &NativeWitness,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        self.check()?;
+        let invalid = || MirLoweringError::MissingBinding("exact retained Native witness");
+        let required = &witness.import;
+        if &witness.importer != self.owner_identity()
+            || !FoundationNative::import_allowed(required, self.owner_identity())
+        {
+            return Err(invalid());
         }
-        if self
+        if let Some(target) = self
             .native_targets
             .iter()
-            .any(|target| target.instance == instance)
+            .find(|target| target.instance == required.instance)
         {
-            return Ok(true);
+            return if target == required {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
         }
-        if !arguments.is_empty() {
-            self.charge_layout_instance(span)?;
-        }
-        import.callables = self.native_callables(&mut import, span)?;
-        if !import.structurally_valid(&self.definitions()) {
+        // Re-select from candidate declarations. History is a constraint, not a
+        // source of callables, result adapters, or permission to bind a native.
+        let mut import = self.native_target_import(
+            &required.instance.declaration,
+            &required.instance.arguments,
+            span,
+        )?;
+        self.charge_native_target(&import, span)?;
+        self.complete_native_import(&mut import, span)?;
+        if import != *required {
             return Err(invalid());
         }
         self.native_targets.push(import);
-        Ok(true)
+        Ok(())
+    }
+
+    pub(super) fn prepare_native_slot(
+        &mut self,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        let import = self.native_target_import(declaration, arguments, span)?;
+        // Unlike a static call, materializing a slot has no checked call site
+        // to discharge method bounds. Do not install a symbolic fallback.
+        let assumptions = Default::default();
+        for bound in &import.requirements {
+            let receiver = self.catalog.normalize_type(&bound.ty);
+            for required in &bound.constraints {
+                if self.catalog.implementation_count_bounded(
+                    required,
+                    &receiver,
+                    ImplementationSearchContext {
+                        assumptions: &assumptions,
+                        limits: ImplementationSearchLimits {
+                            max_checks: 100_000,
+                            max_depth: 64,
+                        },
+                        cancel: &self.options.cancel,
+                    },
+                )? != 1
+                {
+                    return Err(MirLoweringError::MissingBinding(
+                        "conditional Native interface slot requires a closed bound proof",
+                    ));
+                }
+            }
+        }
+        self.record_native_target(import, span)
+    }
+
+    fn record_native_target(
+        &mut self,
+        mut import: NativeImport,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        if self
+            .native_targets
+            .iter()
+            .any(|target| target.instance == import.instance)
+        {
+            return Ok(());
+        }
+        self.charge_native_target(&import, span)?;
+        self.complete_native_import(&mut import, span)?;
+        self.native_targets.push(import);
+        Ok(())
+    }
+
+    fn charge_native_target(
+        &mut self,
+        import: &NativeImport,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        if !import.instance.arguments.is_empty() {
+            self.charge_layout_instance(span)?;
+        }
+        Ok(())
     }
 
     pub(super) fn native_target_import(
         &self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<NativeImport, MirLoweringError> {
-        let declared = self.registered_native_declaration(declaration).ok_or(
-            MirLoweringError::MissingBinding("registered native template"),
-        )?;
-        if declared.function.generic_params.len() != arguments.len() {
+        let declared =
+            self.native_declaration(declaration)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "registered native template",
+                ))?;
+        let signature = &declared.function.signature;
+        if signature.generic_params.len() != arguments.len() {
             return Err(MirLoweringError::MissingBinding(
                 "native template arguments",
             ));
@@ -81,235 +156,58 @@ impl InstancePlanner<'_> {
             return Err(invalid());
         };
         let arguments = self.arguments(arguments, &Default::default(), span)?;
+        if !arguments.iter().all(Ty::is_concrete) {
+            return Err(MirLoweringError::MissingBinding(
+                "concrete Native application",
+            ));
+        }
         let instance = ConcreteFunctionIdentity {
-            declaration: *declaration,
+            generated: None,
+            declaration: declaration.clone(),
             arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
         };
-        let parameters = self.native_parameters(&instance.arguments)?;
         let mut substitution = TypeSubstitution::default();
-        for (param, argument) in declared
-            .function
-            .generic_params
-            .iter()
-            .zip(&instance.arguments)
-        {
+        for (param, argument) in signature.generic_params.iter().zip(&instance.arguments) {
             substitution.bind(&param.owner, param.position, argument);
         }
         let normalize = |ty| {
             let ty = substitution
                 .apply(ty, &self.options.cancel)
                 .map_err(|_| invalid())?;
-            Ok(self.encode_type(
-                &self
-                    .catalog
-                    .normalize_type(&self.definitions(), &raise_type(&ty)),
-            ))
+            Ok(self.encode_type(&self.catalog.normalize_type(&ty)))
         };
         let requirements = substitution
-            .apply_bounds(
-                &declared.function.bounds,
-                &self.definitions(),
-                &self.options.cancel,
-            )
+            .apply_bounds(&signature.bounds, &self.options.cancel)
             .map_err(|_| invalid())?;
-        let import = NativeImport {
+        Ok(NativeImport {
             receiver_access: declared.function.method_policy.receiver_access,
             result_adapter: None,
-            generic: (!parameters.is_empty()).then(|| GenericBody {
-                parameters,
-                bounds: requirements.clone(),
-            }),
             signature: Signature {
-                params: declared
-                    .function
+                params: signature
                     .params
                     .iter()
                     .map(|param| normalize(&param.ty))
                     .collect::<Result<_, MirLoweringError>>()?,
-                result: normalize(&declared.function.return_type)?,
+                result: normalize(&signature.return_type)?,
             },
             requirements,
             instance,
-            binding: *binding,
+            binding: binding.clone(),
             callables: vec![],
-        };
-        Ok(import)
+        })
     }
 
-    fn native_parameters(&self, arguments: &[Ty]) -> Result<Vec<GenericParam>, MirLoweringError> {
-        let mut pending: Vec<_> = arguments.iter().collect();
-        let mut parameters = vec![];
-        let mut remaining = self.options.max_type_nodes;
-        while let Some(ty) = pending.pop() {
-            self.check()?;
-            remaining = remaining
-                .checked_sub(1)
-                .ok_or(MirLoweringError::UnsupportedExpr(
-                    "native binder scope exceeds type node limit",
-                ))?;
-            match ty {
-                Ty::Parameter { owner, position } => {
-                    let parameter = GenericParam {
-                        owner: *owner,
-                        position: *position,
-                    };
-                    if !parameters
-                        .iter()
-                        .any(|parameter: &GenericParam| parameter.owner == *owner)
-                    {
-                        parameters.extend(self.native_parameter_scope(*owner)?);
-                    }
-                    if !parameters.contains(&parameter) {
-                        return Err(MirLoweringError::MissingBinding(
-                            "native application binder",
-                        ));
-                    }
-                }
-                Ty::Reference { target, .. } => pending.push(target),
-                Ty::Struct(nominal)
-                | Ty::Enum(nominal)
-                | Ty::NativeObject(nominal)
-                | Ty::Trait(nominal) => {
-                    pending.extend(&nominal.arguments);
-                    pending.extend(nominal.associated_types.values());
-                }
-                Ty::Projection {
-                    receiver,
-                    interface,
-                    arguments,
-                    ..
-                } => {
-                    pending.push(receiver);
-                    pending.extend(&interface.arguments);
-                    pending.extend(interface.associated_types.values());
-                    pending.extend(arguments);
-                }
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
-                    pending.extend(params);
-                    pending.push(result);
-                }
-                Ty::Array(item) | Ty::Range(item, _) => {
-                    pending.push(item);
-                }
-
-                Ty::Builtin(_) | Ty::Host(_) | Ty::SelfType(_) => {}
-            }
+    pub(super) fn complete_native_import(
+        &mut self,
+        import: &mut NativeImport,
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        import.callables = self.native_callables(import, span)?;
+        if !import.structurally_valid() {
+            return Err(MirLoweringError::MissingBinding(
+                "concrete native entry application",
+            ));
         }
-        // An application may mention only P1 inside a tuple or container. Retain
-        // its owner's complete scope, including unused P0, without rebinding P1.
-        parameters.sort_by_key(|parameter| parameter.position);
-        Ok(parameters)
+        Ok(())
     }
-
-    fn native_parameter_scope(
-        &self,
-        owner: DefinitionId,
-    ) -> Result<Vec<GenericParam>, MirLoweringError> {
-        let invalid = || MirLoweringError::MissingBinding("native application binder owner");
-        let definitions = self.definitions();
-        let count = if let Some((implementation, method)) =
-            self.catalog.default_method(&definitions, &owner)
-        {
-            let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
-            // Selected defaults rebind the trait's method parameters after the
-            // implementation parameters, not after the trait's applied arguments.
-            implementation.generic_params.len()
-                + method
-                    .generic_params
-                    .len()
-                    .checked_sub(contract.generic_params.len())
-                    .ok_or_else(invalid)?
-        } else if let Some(native) = self.registered_native_declaration(&owner) {
-            native.function.generic_params.len()
-        } else if let Some(module) = self.modules.get(&self.module_handle(owner))
-            && let Some(ResolvedName::Function(id)) = module
-                .environment()
-                .declarations()
-                .definition_target(&owner)
-        {
-            module
-                .environment()
-                .signatures()
-                .functions()
-                .iter()
-                .find(|function| function.id == id)
-                .ok_or_else(invalid)?
-                .generic_params
-                .len()
-        } else if let Some(implementation) = self.catalog.implementation_signature(&owner) {
-            implementation.generic_params.len()
-        } else if let Some(bridge) = self
-            .interface_bridges
-            .iter()
-            .find(|bridge| bridge.declaration == owner)
-        {
-            return Ok(bridge.parameters.clone());
-        } else {
-            return Err(invalid());
-        };
-        // Shared entries canonically own their declaration's ordered binders;
-        // source signatures can still refer to enclosing declaration owners.
-        Ok((0..count)
-            .map(|position| GenericParam { owner, position })
-            .collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-
-    /* Temporarily paused: stdlib restoration (NC01-NC06).
-    #[rstest]
-    #[case::implementation(include_str!(
-        "../../../../tests/fixtures/native_binders/implementation.kgr"
-    ))]
-    #[case::generic_default(include_str!(
-        "../../../../tests/fixtures/native_binders/generic-default.kgr"
-    ))]
-    #[case::shared_default(include_str!(
-        "../../../../tests/fixtures/native_binders/shared-default.kgr"
-    ))]
-    fn nested_native_application_retains_unused_leading_binder(#[case] source: &str) {
-        let program = common::bytecode_ok(source);
-        let definitions = program.definitions();
-        let mut nested = 0;
-        for import in program
-            .records()
-            .modules
-            .iter()
-            .flat_map(|module| &module.native_imports)
-        {
-            let [Ty::Array(element)] = import.instance.arguments.as_slice() else {
-                continue;
-            };
-            let Ty::Parameter { owner, position: 1 } = element.as_ref() else {
-                continue;
-            };
-            assert_eq!(
-                definitions.resolve(*owner).unwrap().last().unwrap().name,
-                "pack"
-            );
-            assert_eq!(
-                import.generic.as_ref().unwrap().parameters,
-                [
-                    GenericParam {
-                        owner: *owner,
-                        position: 0
-                    },
-                    GenericParam {
-                        owner: *owner,
-                        position: 1
-                    }
-                ]
-            );
-            assert!(import.structurally_valid(definitions));
-            nested += 1;
-        }
-        assert!(
-            nested > 0,
-            "expected native applications containing only Array(P1)"
-        );
-    }
-    */
 }

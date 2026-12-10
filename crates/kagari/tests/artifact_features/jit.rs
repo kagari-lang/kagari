@@ -1,0 +1,38 @@
+//! Standalone consumer: link a stripped artifact using the SDK's `jit` feature alone.
+use kagari::engine::{core_engine, with_jit};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::CompactArtifact;
+use std::{env, fs};
+
+#[test]
+fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
+    let cancel = CancellationToken::default();
+    let path = env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
+    let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
+    let (product, source) = artifact.into_parts();
+    assert!(source.is_none());
+
+    let engine = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .require_jit_entry();
+    let program = engine.link(product, &cancel).unwrap();
+    let fallback = program
+        .bind::<(i32, i32, u64), i32>("interpreted_only")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let entries = actor.jit_entries();
+
+    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor.jit_entries(),
+        entries + 2,
+        "main and its array-returning callee must both enter JIT"
+    );
+    let before_fallback = actor.jit_entries();
+    assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
+    assert_eq!(
+        actor.jit_entries(),
+        before_fallback,
+        "the range-based lookup must stay interpreted even with a required native entry"
+    );
+}

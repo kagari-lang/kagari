@@ -15,18 +15,18 @@ use kagari_types::visibility::Visibility;
 /// }
 /// TraitDef {
 ///     id: r, visibility: Public, name: "Reader",
-///     generic_params: [GenericParam { id: g, name: "T", bounds: [] }],
+///     generic_params: [g],
 ///     supertraits: [TraitRef { ty: parent_type }],
 ///     associated_consts: [limit], associated_types: [item], methods: [read],
 /// }
-/// parent_type -> Body.type_ref -> Named("Parent")
+/// parent_type -> HirNodes.type_ref -> Named("Parent")
 /// limit / item -> inline AssociatedConst / AssociatedType, explained below
 /// read -> inline TraitMethod { has_default: false, function: f, ... }
-/// f -> Module.functions[f.index()] -> Function { kind: TraitMethod, body: None, ... }
+/// f -> ModuleItems.functions[f.index()] -> Function { kind: TraitMethod, implementation: Required, ... }
 /// ```
 ///
 /// This fragment illustrates storage; the parent/output traits must be declared.
-/// `r` is the allocated slot in `Module.traits` and its source map, not source
+/// `r` is the allocated slot in `ModuleItems.traits` and its source map, not source
 /// syntax. Omitted `pub`/generics/parents select private visibility and empty
 /// buffers. Methods/associated items remain in their source order within each
 /// collection; there is no single mixed member-order vector here.
@@ -39,18 +39,20 @@ use kagari_types::visibility::Visibility;
 pub struct TraitDef {
     /// Associated constant signatures and optional defaults.
     pub associated_consts: Vec<AssociatedConst>,
-    /// Slot in `Module.traits`.
+    /// Slot in `ModuleItems.traits`.
     pub id: TraitId,
     /// Declared visibility.
     pub visibility: Visibility,
     /// Trait name.
     pub name: String,
     /// Declared generic binders.
-    pub generic_params: GenericParamBuffer,
+    pub generic_params: Vec<GenericParamId>,
+    /// Where predicates on this declaration, distinct from its parent traits.
+    pub bounds: Vec<TraitBound>,
     /// Unresolved parent trait requirements.
-    pub supertraits: TraitRefBuffer,
+    pub supertraits: Vec<TraitRef>,
     /// Inline method surfaces pointing to function slots.
-    pub methods: TraitMethodBuffer,
+    pub methods: Vec<TraitMethod>,
     /// Associated type/family declarations.
     pub associated_types: Vec<AssociatedType>,
 }
@@ -60,10 +62,10 @@ pub struct TraitDef {
 /// ```text
 /// trait Limit { const VALUE: i32 = 10; }
 /// AssociatedConst { name: "VALUE", name_ref: n, ty: t, initializer: Some(c) }
-/// n -> Body.type_ref -> Named("VALUE")  // synthetic NAME site, not the value type
-/// t -> Body.type_ref -> Named("i32")
-/// c -> Module.constant(c) -> ConstItem { owner: Some(Trait(limit)), initializer: e, ... }
-/// e -> Body.expr -> Literal { kind: Number, text: "10" }
+/// n -> HirNodes.type_ref -> Named("VALUE")  // synthetic NAME site, not the value type
+/// t -> HirNodes.type_ref -> Named("i32")
+/// c -> Module.constant(c) -> ConstItem { owner: Some(Trait(limit)), ... }
+/// e -> HirNodes.expr -> Literal { kind: Number, text: "10" }
 /// ```
 ///
 /// The member is inline in `TraitDef.associated_consts` or `Impl.associated_consts`.
@@ -94,12 +96,12 @@ pub struct AssociatedConst {
 /// | --- | --- | --- |
 /// | `name` | "Item" | "Item" |
 /// | `name_ref` | Synthetic type node at the declaration's Item name | Same, at the definition's name |
-/// | `ty` | `None`: implementation must supply the type | `Some(t)`, with `Body.type_ref(t) = Named("i32")` |
+/// | `ty` | `None`: implementation must supply the type | `Some(t)`, with `HirNodes.type_ref(t) = Named("i32")` |
 /// | `bounds` | `[TraitRef { ty: display_type }]` | Empty in this example |
 /// | `generic_params` | Empty | Empty |
 /// | `parameter_bounds` | Empty | Empty |
 ///
-/// `display_type` points to `Named("Display")` in `Body.types`. `name_ref` points
+/// `display_type` points to `Named("Display")` in `HirNodes.types`. `name_ref` points
 /// to a synthesized `Named("Item")`, used for declaration association and source
 /// diagnostics; it is not the assigned type or a resolved projection.
 ///
@@ -107,7 +109,7 @@ pub struct AssociatedConst {
 ///
 /// ```text
 /// type Item<T: PartialEq>: PartialEq where T: Display;
-/// generic_params = [GenericParam { id: g, name: "T", bounds: [partial_eq_ref] }]
+/// generic_params = [g]
 /// parameter_bounds = [TraitBound { target: "T", target_ref: t, traits: [display_ref] }]
 /// bounds = [partial_eq_ref_for_output]
 /// ty = None; name = "Item"; name_ref = synthetic_item_name
@@ -125,17 +127,18 @@ pub struct AssociatedConst {
 #[derive(Debug, Clone)]
 pub struct AssociatedType {
     /// Member-level generic binders.
-    pub generic_params: GenericParamBuffer,
+    pub generic_params: Vec<GenericParamId>,
     /// Where constraints on member binders.
-    pub parameter_bounds: TraitBoundBuffer,
+    pub parameter_bounds: Vec<TraitBound>,
     /// Associated member name.
     pub name: String,
+
     /// Synthetic type-syntax handle for the member-name site.
     pub name_ref: TypeRefId,
     /// Assigned type syntax; trait defaults can be retained but are currently rejected.
     pub ty: Option<TypeRefId>,
     /// Trait requirements on the associated output.
-    pub bounds: TraitRefBuffer,
+    pub bounds: Vec<TraitRef>,
 }
 
 /// An inline trait member linking to a function signature and optional default body.
@@ -143,13 +146,12 @@ pub struct AssociatedType {
 /// ```text
 /// trait Reader { fn read(self) -> i32; }
 /// TraitMethod { has_default: false, id: m, name: "read", function: f }
-/// m -> SourceMap.trait_method_span(m)
-/// f -> Module.functions[f.index()] -> Function { kind: TraitMethod, body: None, ... }
+/// m -> Module.trait_method(m) for its header, Module.trait_method_site(m) for its source ranges
+/// f -> ModuleItems.functions[f.index()] -> Function { kind: TraitMethod, implementation: Required, ... }
 /// ```
 ///
-/// Replacing `;` with `{ 1 }` sets `has_default: true` and `Function.body: Some(b)`.
-/// `id` is a source-map-wide trait-method identity, not its ordinal within one
-/// trait. `name` is written syntax; the function parameters establish receiver
+/// Replacing `;` with `{ 1 }` sets `has_default: true` and `Function.implementation: Script`.
+/// `id` qualifies the method's slot with its owning trait and lowering. `name` is written syntax; the function parameters establish receiver
 /// presence. Generics, visibility, parameter/return types and body live in the
 /// function row. Trait checking and method lookup consume this link.
 #[derive(Debug, Clone)]
@@ -160,11 +162,11 @@ pub struct TraitMethod {
     pub id: TraitMethodId,
     /// Method name within the trait.
     pub name: String,
-    /// Slot in `Module.functions` containing this method's signature/body.
+    /// Slot in `ModuleItems.functions` containing this method's signature/body.
     pub function: FunctionId,
 }
 
-/// An impl header and inline member definitions, stored in `Module.impls`.
+/// An impl header and inline member definitions, stored in `ModuleItems.impls`.
 ///
 /// ```text
 /// impl<T> Reader for Box<T> where T: Display {
@@ -173,15 +175,15 @@ pub struct TraitMethod {
 ///     fn read(self) -> T { self.value }
 /// }
 /// Impl {
-///     id: i, generic_params: [GenericParam { id: g, name: "T", bounds: [] }],
+///     id: i, generic_params: [g],
 ///     trait_ref: Some(TraitRef { ty: reader_type }), for_type: Some(box_type),
 ///     bounds: [TraitBound { target: "T", target_ref: t, traits: [display_ref] }],
 ///     associated_consts: [limit], associated_types: [item],
 ///     methods: [ImplMethod { name: "read", function: f }],
 /// }
-/// reader_type -> Body.type_ref -> Named("Reader")
-/// box_type -> Body.type_ref -> Generic { name: "Box", args: [T_type], ... }
-/// f -> Module.functions[f.index()] -> Function { kind: ImplMethod, body: Some(b), ... }
+/// reader_type -> HirNodes.type_ref -> Named("Reader")
+/// box_type -> HirNodes.type_ref -> Generic { name: "Box", args: [T_type], ... }
+/// f -> ModuleItems.functions[f.index()] -> Function { kind: ImplMethod, implementation: Script, ... }
 /// ```
 ///
 /// This is a source-shape example; Box/Reader/Display and their members must be
@@ -199,18 +201,18 @@ pub struct TraitMethod {
 pub struct Impl {
     /// Associated constant definitions retained in this impl.
     pub associated_consts: Vec<AssociatedConst>,
-    /// Slot in `Module.impls`.
+    /// Slot in `ModuleItems.impls`.
     pub id: ImplId,
     /// Implementation-level generic binders.
-    pub generic_params: GenericParamBuffer,
+    pub generic_params: Vec<GenericParamId>,
     /// Implemented trait, absent for an inherent implementation.
     pub trait_ref: Option<TraitRef>,
     /// Target type syntax, possibly absent after recovery.
     pub for_type: Option<TypeRefId>,
     /// Implementation where-clause constraints.
-    pub bounds: TraitBoundBuffer,
+    pub bounds: Vec<TraitBound>,
     /// Inline names referring to method function slots.
-    pub methods: ImplMethodBuffer,
+    pub methods: Vec<ImplMethod>,
     /// Associated type/family definitions.
     pub associated_types: Vec<AssociatedType>,
 }
@@ -220,8 +222,8 @@ pub struct Impl {
 /// ```text
 /// impl Point { pub fn count(self) -> i32 { self.x } }
 /// Impl.methods = [ImplMethod { name: "count", function: f }]
-/// f -> Module.functions[f.index()]
-///   -> Function { kind: ImplMethod, visibility: Public, name: "count", body: Some(b), ... }
+/// f -> ModuleItems.functions[f.index()]
+///   -> Function { kind: ImplMethod, visibility: Public, name: "count", implementation: Script, ... }
 /// ```
 ///
 /// The member has no separate method ID or body. Signature, visibility, async flag,
@@ -239,25 +241,23 @@ pub struct ImplMethod {
 ///
 /// ```text
 /// fn consume<T: Display + Copy>(x: T) {}
-/// GenericParam { id: g, name: "T", bounds: [display_ref, copy_ref] }
-/// display_ref.ty -> Body.type_ref -> Named("Display")
-/// copy_ref.ty -> Body.type_ref -> Named("Copy")
-/// g -> SourceMap.generic_param_span(g)
+/// GenericParam { name: "T", bounds: [display_ref, copy_ref] }
+/// display_ref.ty -> HirNodes.type_ref -> Named("Display")
+/// copy_ref.ty -> HirNodes.type_ref -> Named("Copy")
+/// g -> Module.generic_parameter(g) -> source sites via Module::item_site
 /// ```
 ///
-/// The name is source syntax, `id` is a source-map-wide allocated identity, and
+/// The name is source syntax, its ID indexes the owning module's binder table, and
 /// `bounds` retains the `:` list in order. A bare `<T>` has empty bounds.
 /// Use `TraitBound` for trailing `where` predicates instead. Semantic checking
 /// identifies a binder by its declaration context; a type named "T" is still
 /// unresolved until that stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericParam {
-    /// Source-map-wide generic-parameter slot.
-    pub id: GenericParamId,
     /// Binder name as written.
     pub name: String,
     /// Inline unresolved trait references.
-    pub bounds: TraitRefBuffer,
+    pub bounds: Vec<TraitRef>,
 }
 
 /// One where-clause predicate, with target syntax separate from trait requirements.
@@ -265,7 +265,7 @@ pub struct GenericParam {
 /// ```text
 /// where T: Display + Copy
 /// TraitBound { target: "T", target_ref: t, traits: [display_ref, copy_ref] }
-/// t -> Body.type_ref -> Named("T")
+/// t -> HirNodes.type_ref -> Named("T")
 /// ```
 ///
 /// `target` is a diagnostic spelling; `target_ref` is the complete syntax used by
@@ -279,7 +279,7 @@ pub struct TraitBound {
     /// Type-syntax handle used to resolve the bound target.
     pub target_ref: TypeRefId,
     /// Required trait references in source order.
-    pub traits: TraitRefBuffer,
+    pub traits: Vec<TraitRef>,
 }
 
 /// A trait application encoded by one unresolved type-syntax handle.
@@ -287,14 +287,14 @@ pub struct TraitBound {
 /// ```text
 /// Reader<i32, Item = String>
 /// TraitRef { ty: t }
-/// Body.type_ref(t) -> Generic {
-///     name: "Reader", args: [i32_type], bindings: [("Item", string_type)],
-///     positional_after_binding: false, callable_syntax: false,
+/// HirNodes.type_ref(t) -> Generic {
+///     path: ["Reader"], arguments: [Positional(i32_type), Binding("Item", string_type)],
+///     callable_syntax: false,
 /// }
 /// ```
 ///
 /// The single field retains the WHOLE application; it is not a resolved TraitId.
-/// A bare `Display` points to `Named("Display")`. Callable-trait notation such
+/// A bare `Display` points to `Named(["Display"])`. Callable-trait notation such
 /// as `Fn(i32) -> bool` is encoded as a generic application with one synthetic
 /// tuple argument, an Output binding and `callable_syntax: true`; see TypeKind.
 /// Trait headers/binders/where predicates/impl headers own these inline wrappers.
@@ -303,18 +303,3 @@ pub struct TraitRef {
     /// Type-syntax handle encoding the trait application and associated bindings.
     pub ty: TypeRefId,
 }
-
-/// Ordered `Vec<TraitDef>` storage for the owning declaration records.
-pub type TraitBuffer = Vec<TraitDef>;
-/// Ordered `Vec<TraitMethod>` storage for the owning declaration records.
-pub type TraitMethodBuffer = Vec<TraitMethod>;
-/// Ordered `Vec<Impl>` storage for the owning declaration records.
-pub type ImplBuffer = Vec<Impl>;
-/// Ordered `Vec<ImplMethod>` storage for the owning declaration records.
-pub type ImplMethodBuffer = Vec<ImplMethod>;
-/// Ordered `Vec<GenericParam>` storage for the owning declaration records.
-pub type GenericParamBuffer = Vec<GenericParam>;
-/// Ordered `Vec<TraitBound>` storage for the owning declaration records.
-pub type TraitBoundBuffer = Vec<TraitBound>;
-/// Ordered `Vec<TraitRef>` storage for the owning declaration records.
-pub type TraitRefBuffer = Vec<TraitRef>;

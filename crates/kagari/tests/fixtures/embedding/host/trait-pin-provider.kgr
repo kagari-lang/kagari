@@ -1,0 +1,11 @@
+use rules::api::Readable;
+
+pub host struct Counter;
+
+pub native fn make() -> Counter;
+
+impl Readable for Counter {
+    type Output = i32;
+
+    native fn get(self) -> i32;
+}

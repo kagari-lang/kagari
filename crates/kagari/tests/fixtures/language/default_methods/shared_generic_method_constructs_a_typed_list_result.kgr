@@ -1,4 +1,4 @@
-use std::collections::{ List };
+use std::collections::{List};
 
 trait Wrap {
     fn wrap<T>(self, value: T) -> List<T> {
@@ -15,7 +15,7 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val source: Wrap = Source {};
+    val source = Source {};
     val a = source.wrap(21);
     val b = source.wrap(Item { value: 21 });
     val nested = source.wrap(b);

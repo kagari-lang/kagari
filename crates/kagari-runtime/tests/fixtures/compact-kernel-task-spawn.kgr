@@ -1,0 +1,78 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::result::{Ok, Err};
+
+use core::task::{TaskScope, SpawnError};
+
+pub async fn produce(gate: Future<i32>) -> i32 {
+    gate.await + 1
+}
+
+pub async fn spawn_and_wait(scope: TaskScope, gate: Future<i32>) -> i32 {
+    match scope.spawn(produce(gate)) {
+        Ok(task) => task.await,
+        Err(_) => -1,
+    }
+}
+
+pub async fn spawn_and_cancel(scope: TaskScope, gate: Future<i32>) -> i32 {
+    match scope.spawn(produce(gate)) {
+        Ok(task) => {
+            task.cancel();
+            task.await
+        },
+        Err(_) => -1,
+    }
+}
+
+pub async fn spawn_endpoint(scope: TaskScope, gate: Future<i32>, trigger: Future<bool>) -> i32 {
+    match scope.spawn(gate) {
+        Ok(task) => {
+            if trigger.await {
+                task.cancel();
+            }
+            task.await
+        },
+        Err(_) => -1,
+    }
+}
+
+pub async fn spawn_managed(scope: TaskScope, text: String) -> String {
+    match scope.spawn(
+        async {
+            text
+        }
+    ) {
+        Ok(task) => {
+            task.await;
+            task.cancel();
+            task.await
+        },
+        Err(_) => "",
+    }
+}
+
+pub async fn ready(value: i32) -> i32 {
+    value
+}
+
+pub fn admission(scope: TaskScope, future: Future<i32>) -> i32 {
+    match scope.spawn(future) {
+        Ok(_) => 0,
+        Err(SpawnError::ScopeClosed) => 1,
+        Err(SpawnError::CapacityExceeded) => 2,
+        Err(SpawnError::DispatchUnavailable) => 3,
+    }
+}
+
+pub fn closed_order(scope: TaskScope, value: i32) -> i32 {
+    var probe = value;
+    val effect = || {
+        probe += 1;
+        probe
+    };
+    val status = admission(scope, ready(effect()));
+    probe * 10 + status
+}

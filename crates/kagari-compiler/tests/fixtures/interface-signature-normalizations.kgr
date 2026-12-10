@@ -1,0 +1,33 @@
+pub struct Item {
+    pub val value: i32
+}
+
+pub struct Other {
+    pub val value: bool
+}
+
+pub struct Holder<T> {
+    pub val item: T
+}
+
+pub trait Producer {
+    type Item;
+
+    fn items(self) -> Self::Item;
+}
+
+impl<T> Producer for Holder<T> {
+    type Item = T;
+
+    fn items(self) -> T {
+        self.item
+    }
+}
+
+fn read(view: Producer<Item = Item>) -> Item {
+    view.items()
+}
+
+pub fn main() -> i32 {
+    read(Holder { item: Item { value: 42 } }).value
+}

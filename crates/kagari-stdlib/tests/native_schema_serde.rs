@@ -1,26 +1,21 @@
-//! Serde executes its own representation against static, source-free DTO facts.
-use crate::bytecode_fixture::load_bytecode;
-mod formatting;
+//! Serde executes its representation against admitted source-free DTO schemas.
+
 mod snapshot;
-use super::program_for_source;
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
-    Runtime, RuntimeConfig,
+    compact::{DtoDecode, DtoEncode, DtoLimits, DtoRoot, DtoSchema, Limits, Program, SerdeDto},
     error::RuntimeErrorKind,
-    execution::memory::GcHeapConfig,
-    native::{
-        builder::ModuleBuilder,
-        catalog::DeclarationCatalog,
-        conversion::{
-            FromKagari, IntoKagari, KagariType,
-            context::{ConversionContext, ConversionLimits},
-        },
-        module::NativeModule,
-        serde::Serde,
-    },
 };
-use kagari_stdlib::declarations::StandardDeclarations;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
+
+use super::{declaration, install, product};
+
+const PROVIDER: &str = include_str!("fixtures/native/serde-provider.kgr");
 
 #[derive(Default, Debug, PartialEq)]
 struct LocalState;
@@ -50,6 +45,14 @@ enum Choice {
     PartialPayload(i8, #[serde(skip)] LocalState, f32),
 }
 
+struct InputSchema;
+
+impl DtoSchema for InputSchema {
+    fn declaration() -> DefinitionId {
+        declaration("serde", DefinitionKind::Struct, "Request")
+    }
+}
+
 #[derive(Deserialize, KagariSchema)]
 struct Transformed {
     value: i32,
@@ -63,62 +66,71 @@ impl Serialize for Transformed {
     }
 }
 
-fn module() -> NativeModule {
-    let providers = StandardDeclarations::default().catalog().unwrap();
-    let mut builder = ModuleBuilder::new("game::serde", &providers).unwrap();
-    builder.register_type::<Serde<Input>>().unwrap();
-    builder.register_type::<Serde<Transformed>>().unwrap();
-    builder.register_type::<Serde<snapshot::Graph>>().unwrap();
-    assert!(Serde::<Input>::kagari_type(&DeclarationCatalog::default()).is_err());
-    builder.finish().unwrap()
+struct TransformSchema;
+
+impl DtoSchema for TransformSchema {
+    fn declaration() -> DefinitionId {
+        declaration("serde", DefinitionKind::Struct, "Transformed")
+    }
+}
+
+fn fixture(cancel: &CancellationToken) -> Program {
+    let engine = install(None, cancel, |package| {
+        package.bind_derived_dto::<InputSchema, Input>()?;
+        package.bind_derived_dto::<TransformSchema, Transformed>()?;
+        package.bind_derived_dto::<CharSchema, Chars>()
+    })
+    .unwrap();
+    let client = include_str!("fixtures/native/serde_request.kgr");
+    engine
+        .link(product("serde", PROVIDER, client, None, cancel), cancel)
+        .unwrap()
+}
+
+fn request(
+    maybe: Option<String>,
+    result: Result<(bool, usize, isize), String>,
+    nested: (Choice, Choice, Choice, Choice, Choice),
+) -> Input {
+    Input {
+        target_id: 8,
+        damage: 20,
+        nested,
+        maybe,
+        result,
+        local: LocalState,
+        label: "label".into(),
+    }
+}
+
+fn variants() -> (Choice, Choice, Choice, Choice, Choice) {
+    (
+        Choice::NoData,
+        Choice::OneValue(-9),
+        Choice::PairValues("pair".into(), u32::MAX),
+        Choice::SkippedPayload(LocalState),
+        Choice::PartialPayload(7, LocalState, 3.5),
+    )
 }
 
 #[test]
-fn serde_schema_roundtrips_renames_skips_composites_and_all_variant_shapes() {
-    let module = module();
-    let declaration = module.declaration();
-    assert!(declaration.functions.is_empty());
-    assert!(declaration.implementations.is_empty());
-    let request = declaration
-        .types
-        .iter()
-        .find(|item| item.name == "Request")
-        .unwrap();
-    assert_eq!(
-        request
-            .fields
-            .iter()
-            .map(|field| field.name.as_str())
-            .collect::<Vec<_>>(),
-        ["targetId", "power", "nested", "maybe", "result", "label"]
-    );
-    let program = program_for_source(&module, include_str!("fixtures/native/serde_request.kgr"));
-    let mut runtime = Runtime::new(RuntimeConfig {
-        gc: GcHeapConfig {
-            collection_threshold: Some(1),
-            ..Default::default()
-        },
+fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
+    type Value = SerdeDto<InputSchema, Input>;
+
+    let cancel = CancellationToken::default();
+    let program = fixture(&cancel);
+    let inspect = program.bind::<(DtoRoot<Value>,), i32>("inspect").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
         ..Default::default()
     });
-    let mut modules = kagari_stdlib::modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
-    let owner_program = load_bytecode(&mut runtime, "serde", program).unwrap();
-    let owner = runtime.select_program(&owner_program).unwrap();
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    for (maybe, result, nested) in [
-        (
+    for input in [
+        request(
             Some("target".into()),
             Ok((true, usize::MAX, isize::MIN)),
-            (
-                Choice::NoData,
-                Choice::OneValue(-9),
-                Choice::PairValues("pair".into(), u32::MAX),
-                Choice::SkippedPayload(LocalState),
-                Choice::PartialPayload(7, LocalState, 3.5),
-            ),
+            variants(),
         ),
-        (
+        request(
             None,
             Err("business failure".into()),
             (
@@ -130,174 +142,178 @@ fn serde_schema_roundtrips_renames_skips_composites_and_all_variant_shapes() {
             ),
         ),
     ] {
-        let root = cx
-            .encode(Serde(Input {
-                target_id: 8,
-                damage: 20,
-                nested,
-                maybe,
-                result,
-                local: LocalState,
-                label: "label".into(),
-            }))
+        let root = actor
+            .encode_dto(Value::new(input), Default::default(), &cancel)
             .unwrap();
-        cx.runtime_mut().gc_safepoint().unwrap();
-        let Serde(decoded): Serde<Input> = cx.decode(&root).unwrap();
+        let decoded = actor
+            .decode_dto(&root, Default::default(), &cancel)
+            .unwrap()
+            .0;
+        assert_eq!(actor.call(inspect, (&root,), &cancel).unwrap(), 20);
         assert_eq!(decoded.target_id, 8);
         assert_eq!(decoded.damage, 20);
         assert_eq!(decoded.local, LocalState);
-        let copy = cx.encode(Serde(decoded)).unwrap();
-        let original: Serde<Input> = cx.decode(&root).unwrap();
-        let copied: Serde<Input> = cx.decode(&copy).unwrap();
+        let copy = actor
+            .encode_dto(Value::new(decoded), Default::default(), &cancel)
+            .unwrap();
+        let original = actor
+            .decode_dto(&root, Default::default(), &cancel)
+            .unwrap()
+            .0;
+        let copied = actor
+            .decode_dto(&copy, Default::default(), &cancel)
+            .unwrap()
+            .0;
         assert_eq!(original, copied);
     }
-    // The callback's serialization, rather than the direct Rust field, defines
-    // the wire value. KagariSchema alone never substitutes a converter.
-    let root = cx.encode(Serde(Transformed { value: 7 })).unwrap();
-    let Serde(decoded): Serde<Transformed> = cx.decode(&root).unwrap();
-    assert_eq!(decoded.value, 14);
 
-    // Serde's fixed-width visits also serve Rust machine-sized conveniences,
-    // without narrowing the stored script value on 32-bit hosts.
-    for value in [u32::MAX as u64 + 1, u64::MAX] {
-        let root = cx.encode(Serde(value)).unwrap();
-        assert_eq!(cx.decode::<Serde<u64>>(&root).unwrap().0, value);
-        let host = cx.decode::<Serde<usize>>(&root);
-        match usize::try_from(value) {
-            Ok(expected) => assert_eq!(host.unwrap().0, expected),
-            Err(_) => assert!(host.is_err()),
-        }
-    }
-    for value in [i64::MIN, i64::MAX] {
-        let root = cx.encode(Serde(value)).unwrap();
-        assert_eq!(cx.decode::<Serde<i64>>(&root).unwrap().0, value);
-        let host = cx.decode::<Serde<isize>>(&root);
-        match isize::try_from(value) {
-            Ok(expected) => assert_eq!(host.unwrap().0, expected),
-            Err(_) => assert!(host.is_err()),
-        }
-    }
-}
-
-#[test]
-fn serde_char_roundtrips_scalars_and_containers_without_integer_coercion() {
-    let (mut runtime, owner) = super::conversion_fixture();
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    for ch in ['\0', '\'', 'é', '🙂', char::MAX] {
-        let root = cx.encode(Serde(ch)).unwrap();
-        assert_eq!(cx.decode::<Serde<char>>(&root).unwrap().0, ch);
-        assert!(cx.decode::<Serde<u32>>(&root).is_err());
-        assert!(cx.decode::<Serde<String>>(&root).is_err());
-        let integer = cx.encode(Serde(u32::from(ch))).unwrap();
-        assert!(cx.decode::<Serde<char>>(&integer).is_err());
-    }
-    let expected = (('\0', 'é', '🙂'), Some('a'));
-    let root = cx.encode(Serde(expected)).unwrap();
-    cx.runtime_mut().collect_garbage().unwrap();
+    let root = actor
+        .encode_dto(
+            SerdeDto::<TransformSchema, _>::new(Transformed { value: 7 }),
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
     assert_eq!(
-        cx.decode::<Serde<((char, char, char), Option<char>)>>(&root)
+        actor
+            .decode_dto(&root, Default::default(), &cancel)
             .unwrap()
-            .0,
-        expected
+            .0
+            .value,
+        14
     );
 }
 
-#[test]
-fn serde_uses_conversion_limits_and_reports_nested_error_paths() {
-    let module = module();
-    let program = program_for_source(&module, include_str!("fixtures/native/serde_request.kgr"));
-    let mut runtime = Runtime::default();
-    let mut modules = kagari_stdlib::modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
-    let owner_program = load_bytecode(&mut runtime, "serde", program).unwrap();
-    let owner = runtime.select_program(&owner_program).unwrap();
-    let mut cx = ConversionContext::with_limits(
-        &mut runtime,
-        &owner,
-        ConversionLimits {
-            max_string_bytes: 2,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let error = cx
-        .encode(Serde(Input {
-            target_id: 0,
-            damage: 0,
-            nested: (
-                Choice::PairValues("oversized".into(), 1),
-                Choice::NoData,
-                Choice::NoData,
-                Choice::NoData,
-                Choice::NoData,
-            ),
-            maybe: None,
-            result: Ok((false, 0, 0)),
-            local: LocalState,
-            label: String::new(),
-        }))
-        .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert!(error.to_string().contains("field nested"));
-    assert!(error.to_string().contains("element 0"));
-    cx.runtime_mut().gc_safepoint().unwrap();
-    drop(cx);
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    let root = cx.encode(Serde(Transformed { value: 2 })).unwrap();
-    assert_eq!(cx.decode::<Serde<Transformed>>(&root).unwrap().0.value, 4);
-    drop(root);
-    drop(cx);
+#[derive(Debug, PartialEq, Serialize, Deserialize, KagariSchema)]
+struct Chars {
+    raw: char,
+    nested: (char, char, char),
+    maybe: Option<char>,
+}
 
-    // The tuple and its two scalar adapters exhaust this conversion budget.
-    // Finalization must publish completed children without reserving their work
-    // again. One less node must fail in the second child's conversion instead.
-    let mut cx = ConversionContext::with_limits(
-        &mut runtime,
-        &owner,
-        ConversionLimits {
-            max_nodes: 5,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let root = cx.encode(Serde((7i32, 9i32))).unwrap();
-    let mut read = ConversionContext::new(cx.runtime_mut(), &owner).unwrap();
-    assert_eq!(read.decode::<Serde<(i32, i32)>>(&root).unwrap().0, (7, 9));
-    drop(read);
-    drop(root);
-    drop(cx);
-    let mut cx = ConversionContext::with_limits(
-        &mut runtime,
-        &owner,
-        ConversionLimits {
-            max_nodes: 4,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let error = cx.encode(Serde((7i32, 9i32))).unwrap_err();
+struct CharSchema;
+
+impl DtoSchema for CharSchema {
+    fn declaration() -> DefinitionId {
+        declaration("serde", DefinitionKind::Struct, "Chars")
+    }
+}
+
+#[derive(Serialize)]
+struct WrongChars {
+    raw: u32,
+    nested: (char, char, char),
+    maybe: Option<char>,
+}
+
+#[test]
+fn serde_char_roundtrips_scalar_domains_in_nested_values() {
+    let cancel = CancellationToken::default();
+    let mut actor = fixture(&cancel).runtime(Default::default());
+    for character in ['\0', '\'', 'é', '🙂', char::MAX] {
+        let expected = Chars {
+            raw: character,
+            nested: ('\0', 'é', '🙂'),
+            maybe: Some('a'),
+        };
+        let root = actor
+            .encode_dto(
+                SerdeDto::<CharSchema, _>::new(Chars {
+                    raw: character,
+                    nested: expected.nested,
+                    maybe: expected.maybe,
+                }),
+                Default::default(),
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&root, Default::default(), &cancel)
+                .unwrap()
+                .0,
+            expected
+        );
+        let wrong = WrongChars {
+            raw: u32::from(character),
+            nested: expected.nested,
+            maybe: expected.maybe,
+        };
+        let rejected = actor
+            .encode_dto(
+                SerdeDto::<CharSchema, _>::new(wrong),
+                Default::default(),
+                &cancel,
+            )
+            .err()
+            .unwrap();
+        assert!(rejected.to_string().contains("field raw"));
+    }
+}
+
+#[test]
+fn serde_reports_nested_limits_without_recharging_completed_children() {
+    let cancel = CancellationToken::default();
+    let mut actor = fixture(&cancel).runtime(Default::default());
+    let value = SerdeDto::<InputSchema, _>::new(request(None, Ok((false, 0, 0)), variants()));
+    let error = actor
+        .encode_dto(
+            value,
+            DtoLimits {
+                max_string_bytes: 2,
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .err()
+        .unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert!(error.to_string().contains("element 1"));
+    let message = error.to_string();
+    assert!(message.contains("field nested"), "{message}");
+    assert!(message.contains("element 2"), "{message}");
+
+    let value = || SerdeDto::<TransformSchema, _>::new(Transformed { value: 2 });
+    let at_limit = DtoLimits {
+        max_nodes: 2,
+        ..Default::default()
+    };
+    let encoded = actor.encode_dto(value(), at_limit, &cancel).unwrap();
+    assert_eq!(
+        actor
+            .decode_dto(&encoded, at_limit, &cancel)
+            .unwrap()
+            .0
+            .value,
+        4
+    );
+    let fewer = DtoLimits {
+        max_nodes: 1,
+        ..Default::default()
+    };
+    let error = actor.encode_dto(value(), fewer, &cancel).err().unwrap();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert!(error.to_string().contains("field value"));
 }
 
 #[derive(Serialize, KagariSchema)]
+#[serde(rename = "Transformed")]
 struct OutputOnly {
     value: i32,
 }
 
 #[derive(Deserialize, KagariSchema)]
+#[serde(rename = "Transformed")]
 struct InputOnly {
     value: i32,
 }
 
 #[test]
 fn serde_capabilities_are_directional() {
-    fn outbound<T: IntoKagari>() {}
+    fn outbound<T: DtoEncode>() {}
 
-    fn inbound<T: FromKagari>() {}
-    outbound::<Serde<OutputOnly>>();
-    inbound::<Serde<InputOnly>>();
-    let value = InputOnly { value: 4 };
-    assert_eq!(value.value, 4);
+    fn inbound<T: DtoDecode>() {}
+
+    outbound::<SerdeDto<TransformSchema, OutputOnly>>();
+    inbound::<SerdeDto<TransformSchema, InputOnly>>();
+    assert_eq!(InputOnly { value: 4 }.value, 4);
 }

@@ -3,11 +3,21 @@
 use crate::{
     hir::{
         ids::PatternId,
-        pattern::{PatternBound, PatternData, PatternField, PatternKind},
+        pattern::{
+            LoweredPattern, LoweredPatternBound, LoweredPatternField, LoweredPositionalPatterns,
+            PatternLiteral,
+        },
     },
-    lower::context::{Lowerer, syntax_span, token_span},
+    lower::{
+        context::{Lowerer, syntax_span, token_span},
+        expr::{lower_plain_path, lower_written_path},
+    },
 };
-use kagari_syntax::ast::{borrow::Ast, expr::Pattern, views::PatternBoundView};
+use kagari_syntax::ast::{
+    borrow::Ast,
+    expr::{self, Pattern},
+    views::{ExprView, PatternBoundView},
+};
 
 impl Lowerer {
     /// Collapses grouping, allocates nested patterns/local IDs and preserves constructor/name sites for later resolution.
@@ -19,38 +29,42 @@ impl Lowerer {
         }
         let span = syntax_span(pattern);
         let kind = if pattern.is_or() {
-            PatternKind::Or(
+            LoweredPattern::Or(
                 pattern
                     .elements()
                     .map(|element| self.lower_pattern(&element))
                     .collect(),
             )
         } else if let Some(inclusive) = pattern.range_inclusive() {
-            let mut bounds = pattern.range_bounds().map(|bound| match bound {
-                PatternBoundView::Literal(literal) => {
-                    PatternBound::Literal(self.lower_literal(&literal))
-                }
-                PatternBoundView::Path(path) => {
-                    PatternBound::Path(path.name_text().unwrap_or_default())
-                }
-            });
-            PatternKind::Range {
-                start: bounds
-                    .next()
-                    .unwrap_or_else(|| PatternBound::Path("<missing>".into())),
-                end: bounds
-                    .next()
-                    .unwrap_or_else(|| PatternBound::Path("<missing>".into())),
+            let [start, end] =
+                pattern
+                    .range_bounds()
+                    .expect("range pattern")
+                    .map(|bound| match bound {
+                        Some(PatternBoundView::Literal(literal)) => {
+                            LoweredPatternBound::Literal(self.lower_pattern_literal(literal))
+                        }
+                        Some(PatternBoundView::Path(path)) => {
+                            if let Some(names) = lower_plain_path(path) {
+                                LoweredPatternBound::Path(names)
+                            } else {
+                                LoweredPatternBound::NonPlainPath(
+                                    self.lower_expr(&ExprView::PathExpr(path)),
+                                )
+                            }
+                        }
+                        None => LoweredPatternBound::Missing,
+                    });
+            LoweredPattern::Range {
+                start,
+                end,
                 inclusive,
             }
         } else if pattern.is_wildcard() {
-            PatternKind::Wildcard
+            LoweredPattern::Wildcard
         } else if pattern.is_struct() {
-            PatternKind::Struct {
-                path: pattern
-                    .path()
-                    .and_then(|path| path.name_text())
-                    .unwrap_or_default(),
+            LoweredPattern::Struct {
+                path: pattern.path().map(lower_written_path).unwrap_or_default(),
                 fields: pattern
                     .fields()
                     .map(|field| {
@@ -63,46 +77,27 @@ impl Lowerer {
                         } else {
                             let field_span =
                                 field.name().map(|name| token_span(&name)).unwrap_or(span);
-                            let local = self.alloc_local_id(field_span);
-                            self.alloc_pattern(
-                                field_span,
-                                PatternData {
-                                    kind: PatternKind::Name {
-                                        name: name.clone(),
-                                        local,
-                                    },
-                                },
-                            )
+                            let local = self.alloc_local(field_span, name.clone());
+                            self.alloc_pattern(field_span, LoweredPattern::Name { local })
                         };
-                        PatternField { name, pattern }
+                        LoweredPatternField { name, pattern }
                     })
                     .collect(),
                 has_rest: pattern.has_rest(),
             }
         } else if pattern.is_tuple_struct() {
-            PatternKind::EnumVariant {
-                path: pattern
-                    .path()
-                    .and_then(|path| path.name_text())
-                    .unwrap_or_default(),
-                fields: pattern
-                    .elements()
-                    .map(|element| self.lower_pattern(&element))
-                    .collect(),
+            LoweredPattern::EnumVariant {
+                path: pattern.path().map(lower_written_path).unwrap_or_default(),
+                fields: self.lower_positional(*pattern),
             }
         } else if pattern.is_tuple() {
-            PatternKind::Tuple(
-                pattern
-                    .elements()
-                    .map(|element| self.lower_pattern(&element))
-                    .collect(),
-            )
+            LoweredPattern::Tuple(self.lower_positional(*pattern))
         } else if let Some(path) = pattern.path() {
-            let name = path.name_text().unwrap_or_default();
-            if name.contains("::") {
-                PatternKind::EnumVariant {
-                    path: name,
-                    fields: Vec::new(),
+            let names = lower_written_path(path);
+            if names.is_qualified() {
+                LoweredPattern::EnumVariant {
+                    path: names,
+                    fields: LoweredPositionalPatterns::default(),
                 }
             } else {
                 let binding_span = path
@@ -110,28 +105,35 @@ impl Lowerer {
                     .or_else(|| path.path()?.segments().last())
                     .map(|name| token_span(&name))
                     .unwrap_or(span);
-                PatternKind::Name {
-                    name,
-                    local: self.alloc_local_id(binding_span),
+                LoweredPattern::Name {
+                    local: self.alloc_local(
+                        binding_span,
+                        names.into_single_name().unwrap_or_default().into_owned(),
+                    ),
                 }
             }
         } else if let Some(literal) = pattern.literal() {
-            PatternKind::Literal(self.lower_literal(&literal))
+            LoweredPattern::Literal(self.lower_pattern_literal(literal))
         } else {
-            PatternKind::Name {
-                name: "<missing>".to_string(),
-                local: self.alloc_local_id(span),
+            LoweredPattern::Name {
+                local: self.alloc_local(span, "<missing>".to_string()),
             }
         };
 
-        let id = self.alloc_pattern(span, PatternData { kind });
-        if let Some(path) = pattern.path() {
-            let name = path.name().or_else(|| path.path()?.segments().last());
-            if let Some(name) = name {
-                self.source_map
-                    .insert_pattern_reference(id, token_span(&name));
-            }
+        self.alloc_pattern(span, kind)
+    }
+
+    fn lower_positional(&mut self, pattern: Ast<'_, Pattern>) -> LoweredPositionalPatterns {
+        LoweredPositionalPatterns {
+            rest: pattern.rest_index(),
+            elements: pattern.elements().map(|p| self.lower_pattern(&p)).collect(),
         }
-        id
+    }
+
+    fn lower_pattern_literal(&mut self, literal: Ast<'_, expr::PatternLiteral>) -> PatternLiteral {
+        PatternLiteral {
+            value: self.lower_literal(&literal.magnitude()),
+            negative: literal.is_negative(),
+        }
     }
 }

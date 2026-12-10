@@ -7,10 +7,9 @@ mod tests;
 use crate::{
     CliError,
     args::{ProjectAction, ProjectArgs},
-    checking, print_source_error, run_prepared_program, source_engine, source_preparation,
+    checking, compact, print_source_error,
 };
-use kagari::{engine::source::ArtifactOptions, runtime::LoadOptions};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,
@@ -76,33 +75,16 @@ fn run_from(
         )
         .map_err(package_error)?;
     let workspace = source.root().join(&project.workspace().directory);
-    let engine = source_engine(workspace.join("target/kagari/declarations"))?;
+    let session = compact::source_session(&cancel)?;
     for inputs in project.programs().values() {
-        let checked = engine
+        let checked = session
             .compile_package(inputs, &cancel)
-            .map_err(|error| print_source_error(&engine, error))?;
+            .map_err(|error| print_source_error(&session, error))?;
         let name = inputs.root().family.name();
         if action == ProjectAction::Run {
-            let program = engine
-                .prepare(&checked, source_preparation(jit))
-                .map_err(|error| print_source_error(&engine, error))?;
-            run_prepared_program(
-                &engine,
-                &program,
-                LoadOptions {
-                    program_name: Some(name.into()),
-                },
-                jit,
-            )?;
-            continue;
+            return compact::run_checked(&session, &checked, jit, &cancel);
         }
-        let artifact = engine
-            .emit_artifact(&checked, ArtifactOptions::default())
-            .map_err(|error| print_source_error(&engine, error))?;
-        let bytes = artifact
-            .records()
-            .to_bytes(artifact.definitions())
-            .map_err(|error| CliError::message(1, error.to_string()))?;
+        let bytes = compact::export(&session, &checked, &cancel)?;
         let path = if let Some(path) = &args.output {
             let path = cwd.join(path);
             fs::write(&path, &bytes).map_err(io_error)?;

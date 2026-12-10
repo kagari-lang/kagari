@@ -1,33 +1,34 @@
 # Language Foundation and Native Libraries
 
-The installed `core`/`alloc`/`std` foundation defines complete language types and
-protocols. Its 26 language traits and 15 other foundation traits are explicit
-standard-library registrations. Their generated source is parsed and checked
-against the installed declarations and validated language roles. The installed providers supply their checked native implementations; Runtime owns
-only builtin values and execution/safety mechanisms. Optional
-library modules and application modules use the same explicit registration API;
-see [native declarations](standard-declarations.md). Generated `.kgr` serves tooling
-and is not an executable standard library.
+See the [core/alloc/std review](../review.md#core-alloc-and-std-library-boundary)
+for the library boundary's rationale and validation status.
 
-Foundation installation is explicit: Runtime and SDK builders start empty.
-The current bundle retains language declarations, scalar/String methods, arrays and
-generic protocol algorithms. Vec/HashMap/HashSet and CollectionCursor providers,
-List algorithms needing detached edits, String split/traversal and builtin
-array/range iteration are withdrawn pending [NC reconstruction](../native-collections-plan.md).
-The collection/traversal inventories below record their retained semantic design,
-not currently callable implementations. No compatibility aliases are installed. List/MutableList own common algorithm methods,
-String owns its inherent methods, `core::num` owns the finite scalar numeric
-methods below, and `core::iter::Iterable` owns the finite lazy transformation and
-terminal API. The [collection contract](collection-access.md) defines the collection
-surface. Predecessor APIs outside these inventories, including enum combinators,
-extended iterator algorithms, collection snapshots and additional container classes,
-remain withdrawn; no compatibility aliases are installed.
+The foundation combines authored core and alloc modules with Runtime-owned Native
+bindings. For example, `core::iter` declares traits, adapter types and Script
+implementations in [iter.kgr](../../library/core/core/iter.kgr); using them on a
+script-defined cursor needs no Native call. Declaration text alone does not install
+a binding. Runtime obtains the core/alloc contracts from its
+[verified core image](standard-declarations.md#core-image-and-bindings); optional
+stdlib and application providers still require explicit installation.
+
+Core supplies builtin array and bounded integer range iteration. Optional Std
+installs `Vec`, `HashMap`, `HashSet` and their concrete cursors, as defined by
+[collection access](collection-access.md). There is no shared `CollectionCursor`
+class. String traversal/split, additional list algorithms, collection snapshots
+and additional container classes are not installed; see the
+[Std expansion plan](../stdlib-expansion-plan.md) for queued work. No predecessor
+compatibility aliases are installed.
 
 ## Namespaces and prelude
 
-Declarations have one canonical owner. Public `std` re-exports preserve that
-identity, including trait implementations, generic bounds, associated members,
-constructors and tooling navigation.
+[`library/core`](../../library/core/) is the sole source owner of `kagari-core`
+and `kagari-alloc`. The `core` and `alloc` aliases make their qualified paths
+available without stdlib. Core-only analysis has no implicit prelude: write
+`alloc::string::String` or import it explicitly to use `String` as a type name.
+Alias availability alone does not make library modules or impls participate; see
+[package checking](packages.md#checking-and-host-entries). [`library/std`](../../library/std/)
+contributes only `kagari-std` modules. Its re-exports preserve definition
+identities, including associated members, constructors, documentation and navigation.
 
 | Canonical module | Declarations |
 | --- | --- |
@@ -35,41 +36,65 @@ constructors and tooling navigation.
 | `core::cmp` | PartialEq, Eq, PartialOrd, Ord and Ordering |
 | `core::hash` | Hash |
 | `core::fmt` | Debug and Display |
-| `core::convert` | From, Into, TryFrom, TryInto and Infallible |
-| `core::iter` | Iterator, Iterable, FromIterator, Sum, Product, CollectionCursor and eight lazy adapter types |
+| `core::convert` | From, Into, TryFrom and TryInto |
+| `core::iter` | Iterator, Iterable, FromIterator, Sum, Product and eight authored lazy adapter types |
 | `core::str` | FromStr |
 | `core::default` | Default |
-| `core::num` | ParseError, TryFromIntError, scalar numeric inherent methods and numeric native implementations |
+| `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
 | `core::char` | CharTryFromError and character default/conversion implementations |
+| `core::array` | Fixed-length array `len`, `is_empty`, `Index<u64>`, `Iterable` and conditional `PartialEq` |
 | `core::option`, `core::result` | Option and Result |
 | `core::future` | Cold single-drive Future |
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
-| `alloc::string`, `alloc::vec` | String and Vec |
-| `std::collections` | List/MutableList, Map/MutableMap, Set/MutableSet, HashMap and HashSet |
+| `alloc::string` | String scalar declaration, `Default for String` and inherent methods |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet and their cursors |
+| `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
+| `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
+| [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
+| `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
 Corresponding `std::ops`, `std::cmp`, `std::hash`, `std::fmt`, `std::convert`,
-`std::iter`, `std::str`, `std::default`, `std::num`, `std::char`, `std::option`, `std::result`, `std::future`, `std::string`
-and `std::vec` expose the canonical declarations through checked re-exports.
+`std::iter`, `std::str`, `std::default`, `std::num`, `std::char`, `std::array`,
+`std::option`, `std::result`, `std::future` and `std::string` expose the canonical
+declarations through checked re-exports.
 `std::task` exposes the `core::task` declarations, including `join` and `try_join`.
 The package/module spelling does not change Kagari's GC or shared-object semantics.
 There is no installed `core::language` module or ArrayList declaration.
 
+Selecting the optional authored standard library can add `std::prelude` to
+project and loose client packages. The SDK bundle convenience API makes that
+source selection alongside, but independently of, Rust execution bindings. Independent editor
+analysis selects it from the [declaration export tree](packages.md#editor-declaration-exports)
+only when the official module identity `(kagari-std, ["prelude"])` is published. An export
+supplies source, not Runtime bindings.
+
 `std::prelude` explicitly exports Iterator, Iterable, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
-Ok, Err, String, Vec, Future, Task, TaskScope and SpawnError. `join` and `try_join`
-require an explicit import or qualified call. Iterable is a retained Kagari extension. Local declarations
-and explicit imports take precedence over these implicit imports.
+Ok, Err, String, Future, Task, TaskScope, SpawnError and FloatMath. `join` and `try_join`
+require an explicit import or qualified call. Iterable is a retained Kagari extension.
+The selected prelude participates as a module dependency. Its public type and value
+names are weak private bindings, not written imports or implicit re-exports. Local
+declarations, explicit imports and globs take precedence.
+
+`async fn`, async blocks and async closures use the authored
+[`core::future::Future`](../../library/core/core/future.kgr) by its exact declaration
+identity, even without stdlib. These constructs make that owner participate without
+bringing a bare `Future` into scope. Written types still use ordinary name lookup:
+without stdlib, import `core::future::Future` or write the qualified type path.
+
 Operators use their checked language roles independently of name imports; writing
 an explicit operator trait bound or implementation requires that name in scope.
 Hash, Debug, Display, operator traits other than Fn, collection interfaces,
-HashMap/HashSet, Ordering, ranges and error types require explicit imports.
+Ordering, ranges and error types require explicit imports.
 New public library declarations do not automatically enter the prelude.
+In particular, text output requires an explicit [I/O provider](host-interop.md#function-registration)
+and an import such as `use std::io::println;` or a qualified call.
 Generic operation requirements use [ordinary trait bounds](traits.md#operation-specific-bounds),
 not compiler-recognized numeric constraint names.
 
 ## Structured Future combinators
 
-The standard library declares ordinary generic functions in `core::task`:
+The foundation declares ordinary generic functions in `core::task`:
 
 ```text
 join<A, B>(left: Future<A>, right: Future<B>) -> Future<(A, B)>
@@ -93,13 +118,13 @@ cycle checks, bounds, shared Task waits and cancellation ownership.
 
 ## Foundation trait inventory
 
-The installed foundation contains these 41 traits. All remain
-available without optional libraries. This is the implemented inventory, not a
-decision that every trait needs a compiler language role.
+Core supplies 35 traits without optional stdlib. Stdlib adds six collection
+interfaces and the `FloatMath` extension trait. Declaration availability does not
+by itself imply a matching executable binding.
 
 | Family | Traits |
 | --- | --- |
-| Collection interfaces | List, MutableList, Map, MutableMap, Set, MutableSet |
+| Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, FloatMath |
 | Iteration | Iterator, Iterable |
 | Equality and hashing | PartialEq, Eq, Hash |
 | Ordering | PartialOrd, Ord |
@@ -114,11 +139,11 @@ decision that every trait needs a compiler language role.
 | Parsing | FromStr |
 | Construction and aggregation | Default, FromIterator, Sum, Product |
 
-The [ownership partition](../architecture.md#core-trait-inventory) has 26
-language items and 15 ordinary native-library traits, retaining mandatory
-availability of all 41. Parser/HIR analyzes their generated declarations; checked
-role identities select syntax semantics, and library policy follows installed
-declaration/implementation records. Algorithms and additional containers remain
+The [foundation ownership partition](../architecture.md#core-trait-inventory) has
+26 compiler-recognized core traits, nine ordinary core traits and six optional
+collection interfaces. `FloatMath` is an ordinary std extension trait, not a
+language role. HIR checks role identity and shape on the authored declarations.
+Native providers can reference and implement them but cannot redefine them. Algorithms and additional containers remain
 separate from trait declarations. Try, FromResidual and ControlFlow require
 explicit imports; they are not prelude additions.
 
@@ -137,11 +162,10 @@ val contextual: Count = Default::default();
 fn make<T: Default>() -> T { T::default() }
 ```
 
-The trait is static-only, not an interface value type. Standard implementations
-return Unit, false, correctly typed integer/positive floating zero, empty String,
-a fresh empty Vec<T>, or None for Option<T>. The [character implementation](#character-scalar)
-adds the scalar default described below. Vec and Option do not require
-T: Default. Other types need an explicit implementation; no tuple/array/map/set,
+The trait is static-only, not an interface value type. Core implements it for
+`Option<T>`, returning `None` without requiring `T: Default`. Core and alloc
+supply scalar defaults, including empty String and the
+[character default](#character-scalar). Other types need an explicit implementation; no tuple/array/map/set,
 Result, host/view or implicit user-struct implementations are supplied.
 Default does not zero-initialize arbitrary types or enable derive or enum default
 selection. [Struct update](syntax.md#struct-update-expressions) is a separate ordinary
@@ -149,7 +173,7 @@ construction form; its base may use Default or any eligible struct expression.
 
 ## Core Builtin Types
 
-The core type set includes:
+The language and explicitly installed library together expose:
 
 - `()`
 - `bool`
@@ -159,7 +183,7 @@ The core type set includes:
 - floating-point numbers: `f32`, `f64`
 - `String`
 - builtin fixed-length `[T]` arrays
-- registered `Vec<T>` storage and read-only `List<T>` interfaces
+- explicitly installed `List<T>` interfaces (concrete `Vec<T>` storage is deferred)
 - map interfaces as `Map<K, V>`
 - set interfaces as `Set<T>`
 - tuples
@@ -224,7 +248,7 @@ has no payload. It is not a prelude name. `u32::from(character)` returns the sca
 value; `String::from(character)` encodes that scalar as UTF-8. `char::try_from(value)`
 returns `Err(core::char::CharTryFromError::InvalidScalar)` for surrogates or values
 above U+10FFFF, otherwise `Ok(character)`. This is domain validation, not numeric
-truncation. Existing Into/TryInto adapters use these forward implementations.
+truncation. The `Into` and `TryInto` blanket methods call these implementations.
 
 There is no implicit character/integer conversion or `as` cast in either direction,
 character arithmetic, bitwise operation, increment, FromStr parsing, Sum or Product.
@@ -247,10 +271,9 @@ mutating an alias updates that array, but not another evaluation's result.
 Content equality (`==`) compares bytes; identity (`===`) distinguishes storage,
 including distinct empty arrays.
 
-These arrays have the normal array `len`, `is_empty`, indexed replacement and
-Iterable surface, with `u64` lengths and `u8` elements. They do not grow or become
-Vec/List values implicitly. `Vec::from(bytes)` explicitly copies the elements into
-independent growable storage. Byte arrays are not String values: NUL and FF are
+These arrays have normal indexed replacement and `u8` elements. `core::array`
+supplies `len` and `is_empty`; builtin array iteration is deferred.
+Arrays do not grow or become Vec/List values implicitly. Byte arrays are not String values: NUL and FF are
 valid payload bytes, with no UTF-8 validation or implicit text conversion. Literal
 source content must be ASCII; cooked escapes can express any byte. Neither form
 interpolates.
@@ -262,11 +285,10 @@ This adds no String indexing, traversal or general UTF-8 conversion API.
 
 The complete [collection contracts](collection-access.md) define List/MutableList,
 Map/MutableMap and Set/MutableSet. They are generic bounds and interface types.
-Vec/HashMap/HashSet are the canonical defaults and remain available with
-optional modules disabled. Array literals create fixed-length `[T]`;
-`Vec::from(array)` and `HashSet::from(array)` construct independent collection
-storage explicitly. Default hash containers
-use Rust std::collections and promise no insertion or sorted traversal order.
+The optional stdlib supplies the interfaces, not concrete Vec/HashMap/HashSet
+providers. Array literals create fixed-length `[T]` without installing a
+collection library. The default hash container design below describes deferred
+providers and promises no insertion or sorted traversal order.
 Additional container types register storage and ordinary trait impls without
 adding concrete-type dispatch to the compiler or VM.
 
@@ -283,7 +305,7 @@ checked `Eq + Hash` contracts; Map/Set interfaces do not:
   unsatisfied bounds reject comparison without an identity fallback. See
   [collection protocols and helpers](collection-access.md#content-protocols-and-helpers).
 
-Float, collection-interface, host handle/path and function values are not keys.
+Float, collection-interface, Host handles and function values are not keys.
 Conditional core enum eligibility checks every variant. A complete explicit user
 enum protocol may ignore payloads which do not themselves implement Eq/Hash.
 Objects referenced by keys are traced while the owning container is reachable.
@@ -299,7 +321,7 @@ stability remains the author's responsibility.
 `Option<T>` and `Result<T, E>` are standard enum types.
 
 Their constructors `Some(value)`, `None`, `Ok(value)` and `Err(error)` are
-available through the prelude, `Option::Some` / `Option::None`,
+available through the selected standard prelude, `Option::Some` / `Option::None`,
 `Result::Ok` / `Result::Err`, and the `core::option` / `core::result` namespaces
 (or their `std` re-exports).
 Standard-module imports support aliases and wildcard imports for these variants.
@@ -341,7 +363,7 @@ See [failure semantics](failure-semantics.md) for traps and termination, which
 
 ### Propagation protocols
 
-`core::ops` owns the following ordinary registered declarations, also re-exported
+[Core source](../../library/core/core/ops.kgr) owns the following declarations, also re-exported
 by `std::ops`:
 
 ```kagari
@@ -367,9 +389,12 @@ loading validates these selections without source parsing or trait inference.
 
 | Carrier | Output | Residual | Accepted return carrier |
 | --- | --- | --- | --- |
-| Option<T> | T | Option<Infallible> | Option<U> |
-| Result<T, E> | T | Result<Infallible, E> | Result<U, F> where F: From<E> |
-| ControlFlow<B, C> | C | ControlFlow<B, Infallible> | ControlFlow<B, D> |
+| `Option<T>` | `T` | `Option<!>` | `Option<U>` |
+| `Result<T, E>` | `T` | `Result<!, E>` | `Result<U, F>` where `F: From<E>` |
+| `ControlFlow<B, C>` | `C` | `ControlFlow<B, !>` | `ControlFlow<B, D>` |
+
+The [never type `!`](syntax.md#never-type) rules out the continuing variant.
+The outer carrier still identifies which protocol stopped.
 
 Local source structs/enums and registered native nominal types can implement the
 same traits under the existing ownership, coherence and associated-output rules.
@@ -404,39 +429,60 @@ String is an immutable value. Ordinary cooked strings support
 [identifier-only interpolation](syntax.md#interpolated-strings): `{name}` selects
 Display and `{name:?}` selects Debug through checked formatting contracts. Each
 occurrence reads then formats its value before the next name is read, including
-repeated names and statics with lazy initialization. Callbacks preserve normal
-effects and failure behavior. Raw strings never interpolate; both cooked and raw
-strings support the [multiline literal rules](syntax.md#string-literals).
+repeated names and statics with lazy initialization. Primitive formatting is
+language-supplied: explicit `Debug` and `Display` impls for primitive types are
+rejected during checking. Callbacks preserve normal effects and failure behavior.
+Raw strings never interpolate; both cooked and raw strings support the
+[multiline literal rules](syntax.md#string-literals).
 The optional predecessor query and parse helpers are not implicitly restored.
 
-The inherent String surface is len/is_empty (UTF-8 bytes), literal
-contains/starts_with/ends_with/find, checked slice(start, end), Unicode whitespace
-trim/trim_start/trim_end, literal replace, eager split returning List<String>, and
-explicit lazy chars/char_indices/bytes traversal.
-len returns u64, find returns Option<u64>, and slice takes u64 byte offsets.
-Slice uses a half-open byte range and rejects reversed,
-out-of-range and non-boundary offsets. Empty patterns match at Unicode scalar
-boundaries, including both ends: find returns zero, replace inserts there, and
-split retains endpoint empty fields. A nonempty separator on empty input produces
-one empty string. Inputs remain immutable. Ordinary native bodies implement these
-language-owned signatures; no String trait, regex or locale API is added. The slice
-trap is IndexOutOfBounds for all invalid byte ranges, including UTF-8 boundaries.
+[`alloc::string`](../../library/core/alloc/string.kgr) owns the type, its `Default`
+impl and the text API. Runtime supplies the bindings without Std. `std::string`
+re-exports the canonical `String` type.
 
-Unqualified compiler helpers such as print and reflection names are consulted only
-after lexical and declared names. A same-named function is an ordinary script call;
-a non-callable local is a call-target error. Logging requires an explicitly declared
-and installed host.log binding. Reflection remains subject to declared member access
-and metadata; it is not how native libraries dispatch their methods.
+- `len`, `find`, `rfind` and the slice endpoints use UTF-8 byte offsets (`u64`).
+  `slice(start, end)` copies the half-open byte range; reversed, out-of-range
+  or non-boundary endpoints trap with `IndexOutOfBounds`. `get_slice` returns
+  `None` for the same invalid inputs. `is_char_boundary` includes the end and
+  rejects offsets past it. `char_count` counts Unicode scalars, not bytes or graphemes.
+- `find`/`rfind` select the first/last literal match, including overlapping
+  candidates. `split_once`/`rsplit_once` return the prefix and suffix of that
+  match without the separator. Empty matches are available at every scalar
+  boundary: the first is at zero, the last at `len()`. `replace`/`replacen`
+  consume non-overlapping matches from left to right; `replacen` stops after
+  the requested count. `strip_prefix`/`strip_suffix` return `None` on mismatch.
+- `trim`, `trim_start` and `trim_end` use Unicode whitespace. Unicode casing
+  uses default, locale-independent mappings (including contextual lowercase
+  sigma) and may expand a scalar; ASCII casing leaves non-ASCII bytes intact.
+  `repeat` checks the byte length product and does not wrap on overflow.
+- `String::from_char` encodes one scalar. `String::from_utf8([u8])` copies valid
+  input, or returns `Utf8Error` with `valid_up_to()` and an optional invalid
+  sequence length (`None` for a truncated sequence). Cancellation, quota
+  failure and allocation failure remain Runtime faults, not UTF-8 errors.
+
+Output and logging use ordinary declarations and installed Native bindings.
+There is no fallback for alternate spellings or for [script reflection](reflection.md#optional-script-reflection).
+A same-named user function is an ordinary call; a non-callable local is a
+call-target error.
 
 ### Explicit String traversal
 
-String supplies three lazy methods using the ordinary Iterator/Iterable protocols:
+String traversal uses explicit lazy `Iterator`/`Iterable` cursors:
 
 | Method | Item | Meaning |
 | --- | --- | --- |
 | `text.chars()` | `char` | Unicode scalars in source order |
 | `text.char_indices()` | `(u64, char)` | UTF-8 byte offset and scalar |
 | `text.bytes()` | `u8` | UTF-8 encoded bytes in order |
+| `text.lines()` | `String` | Lines delimited by LF or CRLF; the final terminator adds no empty item |
+| `text.split(sep)` | `String` | Fields separated by a literal substring, including empty fields |
+| `text.split_whitespace()` | `String` | Nonempty fields separated by Unicode whitespace |
+
+`"|é||🙂|".split("|")` yields `""`, `"é"`, `""`, `"🙂"`, `""`. An empty
+separator splits at every scalar boundary, so `"é".split("")` yields `""`,
+`"é"`, `""`, and `"".split("")` yields two empty fields. Empty input with a
+nonempty separator yields one empty field. `lines` and `split_whitespace`
+yield no items on empty input. A lone CR is not a `lines` delimiter.
 
 For `"aé🙂"`, chars yields `'a'`, `'é'`, `'🙂'`; char_indices yields
 `(0, 'a')`, `(1, 'é')`, `(3, '🙂')`; bytes yields seven bytes. A Unicode scalar
@@ -447,20 +493,34 @@ the byte-based contracts above. String does not implement implicit iteration:
 method explicitly; its cursor supports the existing adapters and terminals.
 
 Construction retains the immutable source without pulling an item or building an
-intermediate List. Copies of one cursor share progress; each new chars,
-char_indices or bytes call creates independent progress. Empty and exhausted
-cursors return None. A retained cursor traces its source across GC and async
-suspension, without retaining a Rust string borrow. Each native next previews an
-item and publishes its result before committing progress: failed item/result
-publication does not advance that cursor. This is not rollback of consumption
-already completed before an adapter callback fails; the ordinary
-[adapter rules](#iteration-protocols) still apply.
+intermediate list. Copies of one cursor share progress; each traversal method
+call creates independent progress. Exhausted cursors return `None`. A retained
+cursor keeps its source and separator alive across GC and async suspension
+without retaining a Rust string borrow. Each `next()` prepares a rooted result
+and completes its fallible checks before committing cursor progress and
+returning to its caller. A pre-commit failure leaves the item available for
+retry through any alias. A later adapter or caller failure does not undo
+completed consumption; the ordinary [adapter rules](#iteration-protocols) apply.
+
+### `StringBuilder`
+
+`alloc::string::StringBuilder` is a mutable shared buffer: copies refer to the
+same builder. `new` and `with_capacity` create an empty builder; capacity and
+`len()` are in UTF-8 bytes. `push_str` and `push_char` append valid text, and
+`clear` resets the length while keeping capacity for reuse. `to_string` returns
+an independent immutable snapshot. No escaping byte slice or UTF-8 borrow is
+exposed.
+
+The heap charges the packed byte capacity, including both the old and new
+buffers during growth and the builder and flat String during materialization.
+Bulk append does not expose a partial UTF-8 tail if a pre-commit check fails.
 
 ## Numeric scalar methods
 
-The foundation installs ordinary inherent methods owned by canonical `core::num`;
-calling them on primitive values requires no import. There is no parallel free
-`math` namespace, compatibility alias catalog or generic `Float` trait. Operands
+`core::num` owns ordinary inherent integer policies and float utilities; calling
+them on primitive values requires no trait import. Extended float math belongs
+to the optional `std::math::FloatMath` trait, not parallel free functions or
+compatibility aliases. There is no generic `Float` foundation trait. Operands
 match their declared width and signedness exactly, without implicit conversion.
 Receiver and arguments are evaluated once, left to right. The
 [value-semantics contract](value-semantics.md#explicit-integer-arithmetic) owns
@@ -469,9 +529,8 @@ arithmetic outcomes, float edge cases, traps and precision.
 ### Integer inventory
 
 For `T` in `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, the following
-are instance methods. This is **17 policy variants across eight types, with 132
-concrete bindings**: sixteen methods on each type plus `wrapping_add_signed` on
-only the four unsigned types.
+are instance methods. `wrapping_add_signed` is installed only on the four
+unsigned types.
 
 | Methods | Explicit arguments | Result |
 | --- | --- | --- |
@@ -479,19 +538,25 @@ only the four unsigned types.
 | `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem` | `rhs: T` | `Option<T>` |
 | `overflowing_add`, `overflowing_sub`, `overflowing_mul` | `rhs: T` | `(T, bool)`, wrapped result and arithmetic overflow flag |
 | `saturating_add`, `saturating_sub`, `saturating_mul` | `rhs: T` | `T`, saturated to its range |
+| `checked_pow` | `exponent: u32` | `Option<T>` |
+| `wrapping_pow`, `saturating_pow` | `exponent: u32` | `T` |
 | `rotate_left`, `rotate_right` | `count: u32` | `T`, count modulo bit width |
 | `wrapping_add_signed` (unsigned only) | `rhs: i8/i16/i32/i64` for receiver `u8/u16/u32/u64`, respectively | Unsigned receiver type |
 
 Ordinary operators remain checked and trapping, not wrapping or saturating.
 Checked division/remainder return `None` for zero divisors and signed MIN / -1 or
-MIN % -1. There are no additional wrapping division/remainder, shift or power
-families implied by these names.
+MIN % -1. All three integer powers return 1 for exponent zero; their policies
+are defined in [value semantics](value-semantics.md#explicit-integer-arithmetic).
+`std::math::gcd(left: i64, right: i64) -> u64` and `lcm` with the same signature
+compute on operand magnitudes. Both reject `i64::MIN` before handling zero;
+`gcd(0, 0)` is zero, and `lcm` is zero for either zero operand. An LCM above
+`u64::MAX` fails. These failures are `HostCallFailure`, not `ScriptTrap`.
 
 ### Float inventory
 
-For `F` in `f32`, `f64`, **15 utility names at each of two widths** give 30
-bindings; **11 extended-math names at each width** give another 22 bindings.
-All are instance methods except the explicitly static `from_bits` constructors.
+For `F` in `f32`, `f64`, `core::num` supplies **15 utility names at each of two
+widths**, for 30 bindings. These are instance methods except the explicitly
+static `from_bits` associated functions.
 
 | Methods | Explicit arguments | Result |
 | --- | --- | --- |
@@ -501,18 +566,62 @@ All are instance methods except the explicitly static `from_bits` constructors.
 | `is_nan`, `is_infinite`, `is_finite` | None | `bool` |
 | `to_bits` | None | `u32` on `f32`; `u64` on `f64` |
 | Static `f32::from_bits`, `f64::from_bits` | `bits: u32`, `bits: u64`, respectively | `f32`, `f64`, respectively |
+
+`std::math::FloatMath` supplies the following extension methods at both widths.
+With Std selected, use the `std::prelude` re-export or explicitly write
+`use std::math::FloatMath;` to call methods such as `x.sin()`. These methods are
+not inherent on the primitive types.
+
+| Methods | Explicit arguments | Result |
+| --- | --- | --- |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` | None | `F` |
 | `atan2` | `other: F` (x; receiver is y) | `F` |
 | `powf` | `exponent: F` | `F` |
 | `powi` | `exponent: i32` at both widths | `F` |
+| `log2`, `log10`, `exp2`, `exp_m1`, `ln_1p`, `cbrt` | None | `F` |
+| `log` | `base: F` | `F` |
+| `hypot` | `other: F` | `F` |
+| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | None | `F` |
+| `signum`, `to_radians`, `to_degrees` | None | `F` |
+| `lerp` | `target: F`, `t: F` | `F` |
+
+The modules `std::math::f32` and `std::math::f64` each declare scalar constants
+`PI`, `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
 
 See [floating-point semantics](value-semantics.md#floating-point-utilities-and-math)
 for NaN-ignoring min/max, permitted equal-zero sign variation, clamp-bound
 `ScriptTrap`, exact bit transport, power guards and the correctly rounded sqrt
 versus unspecified extended-math precision boundary. Native associated constants
-and compile-time evaluation of these native calls are not implemented. Existing
-scalar const operations remain unchanged; public RNG APIs, full ray tracing and
-JIT/native-backend expansion are outside this inventory.
+and compile-time evaluation of these native calls are not implemented.
+
+## Deterministic random streams
+
+`std::random::Rng::from_seed(seed: u64) -> Rng` creates an independent stream;
+receiver aliases share its state. The stream expands the seed to four words
+with [SplitMix64](https://prng.di.unimi.it/splitmix64.c) and draws words with
+[Xoshiro256++](https://prng.di.unimi.it/xoshiro256plusplus.c). No implicit entropy
+is used. These generators are not cryptographic.
+
+| Method on `Rng` | Result |
+| --- | --- |
+| `next_u64()` | One word |
+| `next_f64()` | The high 53 bits of one word scaled by `2^-53`, in `[0, 1)` |
+| `next_bool()` | Whether bit 63 of one word is set |
+| `range_i64(min: i64, max: i64)` | An unbiased `i64` in `[min, max)` |
+
+Invalid bounds (`min >= max`) fail with `HostCallFailure` without consuming a
+word. For a positive unsigned bound `n`, the sampler discards words below
+`n.wrapping_neg() % n` and returns the first accepted word modulo `n`.
+`range_i64` uses the full unsigned span, then adds the offset to `min` without
+narrowing the offset to `i64`. Each sample commits the stream only once,
+including any rejected draws; cancellation before commit leaves it unchanged.
+
+`std::random::shuffle<T>(rng: Rng, values: Vec<T>)` returns unit and runs
+Fisher–Yates in place. Each step samples below the unsigned remaining length,
+then swaps that index with the last index of the remaining prefix. Lengths zero
+and one use no draws. Cancellation does not roll back committed draws or swaps;
+a draw can commit without its subsequent swap, but no partial swap can lose or
+duplicate an element.
 
 ## Ordering protocols
 
@@ -532,8 +641,8 @@ See [ordering.kgr](../../examples/syntax/ordering.kgr).
 ## Arithmetic operator protocols
 
 `core::ops::{Add, Sub, Mul, Div, Rem}` are explicitly imported traits with one explicit RHS
-parameter and an associated `Output`. Each declares `fn add(self, rhs: Rhs) ->
-Self::Output` (respectively sub/mul/div/rem). Operator expressions and method calls
+parameter and an associated `Output`. For example, `Add` declares
+`fn add(self, rhs: Rhs) -> Self::Output`. Operator expressions and method calls
 select the same applied implementation. Multiple applications of the same protocol
 are selected by the RHS type; unrelated same-named traits remain ambiguous.
 Different operand/result types are allowed;
@@ -552,10 +661,9 @@ from the receiver. `&&`/`||` remain bool-only short-circuit operators.
 
 ## Read-only indexing protocol
 
-`core::ops::Index<I>` declares `type Output` and `fn index(self, rhs: I) ->
+`core::ops::Index<Key>` declares `type Output` and `fn index(self, key: Key) ->
 Self::Output`. `container[i]` and `container.index(i)` use the selected method.
-Arrays supply builtin integer indexing; existing Tuple and host-path syntax
-retain their specialized rules. No Map/String indexing is added by this checkpoint.
+Arrays supply builtin integer indexing; Tuple indexing retains its specialized rules. No Map/String indexing is added by this checkpoint.
 Returned values obey ordinary value semantics. A returned Struct shares its
 object identity: `container[i].field = value` requires a writable field but no
 container setter or writeback. A custom getter runs once during target preparation,
@@ -567,28 +675,43 @@ Use an explicit Option-returning get method for recoverable lookup failure.
 See [index.kgr](../../examples/syntax/index.kgr).
 
 These operator/ordering traits use the standard protocol identities described in
-[traits](traits.md#standard-protocol-identities). Implementations must belong to
-the script type's defining module. Standard traits and their descendants remain
-static-only; this does not change ordinary user-defined dynamic interfaces.
+[traits](traits.md#standard-protocol-identities). The [package orphan rule](traits.md#coherence-guidance)
+applies; locality does not waive protocol-specific receiver, signature or interface compatibility checks.
 
 ## Conversion protocols
 
-The compiler owns `core::convert::From<S>` with
+`core::convert::From<S>` is the language-recognized infallible conversion trait, with
 `fn from(value: S) -> Self`. It supports explicit user-defined infallible conversions
 and Result error propagation. Identity conversion preserves the same value or object
 identity. Distinct error conversion runs once on Err, never on Ok, and cannot search
 a chain of intermediate conversions. Conversion traps retain completed effects.
 
-Into<T> is derived from T: From<Self>; TryInto<T> is derived from T: TryFrom<Self>,
-including the same associated Error. Direct implementations of the reverse
-contracts are rejected. TryFrom<S> declares `type Error` and
-`fn try_from(value: S) -> Result<Self, Self::Error>`. FromStr declares `type Err`
-and `fn from_str(text: String) -> Result<Self, Self::Err>`. Static and qualified
+`TryFrom<S>` declares `type Error` and `fn try_from(value: S) -> Result<Self, Self::Error>`.
+The forward impl’s receiver is the destination and its trait argument is the source.
+The [package orphan rule](traits.md#coherence-guidance) checks them in that order;
+a conversion designation does not confer ownership. A [Host conversion](host-interop.md#host-conversions)
+uses the same type checking and method selection. An explicit `From` impl cannot overlap the built-in
+identity conversion.
+`core::convert` supplies the reverse methods as ordinary conditional Script impls:
+
+| Method on `S` | Required bound | Body result |
+| --- | --- | --- |
+| `Into<D>::into(self)` | `D: From<S>` | `<D as From<S>>::from(self)` |
+| `TryInto<D>::try_into(self)` | `D: TryFrom<S>` | `<D as TryFrom<S>>::try_from(self)` with `Error = <D as TryFrom<S>>::Error` |
+
+For example, `val count: Count = read(input).into();` selects `Into<Count>`
+when `Count: From<Input>`. It evaluates `read(input)` once and passes that value
+to `Count::from` once. The fallible method returns the forward `Ok` or `Err`
+unchanged. Only the library may supply these two canonical impls; an unrelated
+trait named `Into` or `TryInto` has no such restriction.
+
+`FromStr` declares `type Err` and `fn from_str(text: String) -> Result<Self, Self::Err>`.
+Static and qualified
 calls use ordinary checked trait selection, including generic receivers.
 
 The runtime foundation implements FromStr for numeric scalars and bool, without
 trimming input; errors use ParseError. Scalar TryFrom uses the existing checked
-numeric conversion rules with Infallible for lossless cases and TryFromIntError
+numeric conversion rules with `!` for lossless cases and `TryFromIntError`
 for narrowing integer cases. Optional helper methods are not required. Numeric
 `as` conversions retain their language rules.
 
@@ -596,14 +719,15 @@ for narrowing integer cases. Optional helper methods are not required. Numeric
 
 FromIterator<T>, Sum<T> and Product<T> are core contracts. Their static methods
 `from_iter`, `sum` and `product` each take `I: Iterable<Item = T>` and return Self.
-The foundation supplies Vec, HashSet and HashMap construction and same-scalar
-numeric aggregation. HashSet requires Item: Eq + Hash and deduplicates values.
-HashMap requires pair items `(K, V)` with K: Eq + Hash; later values replace
-earlier values for equal keys.
-Empty sums return zero and empty products return one; integer overflow traps at
-the declared scalar width. Custom destinations can implement these same contracts.
+A Script destination can implement any of these contracts without stdlib. The
+bundled native numeric reductions invoke the selected `Iterable::iter` once and
+then call `Iterator::next` on the returned `Iterator<Item = T>` until the first
+`None`. Their checked callback selections are independently verified when loading
+bytecode without source. An empty sum returns zero and an empty product returns
+one; integer overflow traps at the declared scalar width. Bundled Vec, HashSet
+and HashMap construction is deferred.
 
-`core::iter::{Iterator, Iterable}` are prelude traits:
+The standard prelude re-exports `core::iter::{Iterator, Iterable, IteratorExt}`:
 
 ```kagari
 trait Iterator {
@@ -612,15 +736,18 @@ trait Iterator {
 }
 trait Iterable {
     type Item;
-    type Iter: Iterator<Item = Self::Item>;
-    fn iter(self) -> Self::Iter;
+    fn iter(self) -> Iterator<Item = Self::Item>;
 }
 ```
 
-Iterable supplies these default methods, with `T = Self::Item`. Iterator keeps
-only next and obtains this same API through identity Iterable. Containers,
-constrained generic receivers, custom Iterable implementations and interface
-values support the same method chains; explicit overrides retain precedence.
+`Iterator` supplies the non-generic defaults below. The methods with their own
+type parameters are supplied by `IteratorExt`, a blanket extension trait for
+all iterators. These helpers do not occupy interface slots and cannot be
+overridden by an `Iterator` implementation. Without the standard prelude,
+import `core::iter::IteratorExt` to use them. In the table, `T = Self::Item`.
+An `Iterable` container supplies `iter()`, not the adapters: use
+`values.iter().map(f)`. A cursor, including an `Iterator` interface value, can
+call `map(f)` directly once the extension trait is in scope.
 
 | Method | Result |
 | --- | --- |
@@ -639,9 +766,12 @@ values support the same method chains; explicit overrides retain precedence.
 | `any(fn(T) -> bool)` / `all(fn(T) -> bool)` | bool |
 | `for_each(fn(T) -> ())` | () |
 
-The adapter types belong to core::iter and have no public constructor. Calling a
-transformation obtains each selected source cursor once, after left-to-right
-argument evaluation; it does not advance a cursor or invoke a callback. Copies
+The adapters in [core::iter](../../library/core/core/iter.kgr) are shared Script
+objects. Each stores its upstream cursor as an `Iterator` interface with the
+corresponding `Item` binding; `zip` and `chain` store both cursors. Construction
+never calls `next` or invokes an element callback.
+`left.iter().zip(right)` evaluates `left.iter()` before `right`, then obtains
+the right cursor once. `chain` follows the same construction order. Copies
 share source progress and adapter state. An item stays consumed if its callback
 fails. Filter and filter_map skip rejected items in source order. They do not
 fuse a resumable source after None. Skip discards only its initial allowance;
@@ -655,45 +785,54 @@ a right None leaves the already-pulled left item consumed. Zip does not rewind o
 latch exhaustion. Chain switches permanently to its second cursor after the
 first left None; it does not fuse the second cursor.
 
-Terminal methods stop at the first None. Find, any and all short-circuit without
-an extra pull. Empty find returns None, any returns false, all returns true,
-count returns zero, for_each returns unit and fold returns its initial value.
-Count uses checked u64 addition. Collect, sum and product call the requested
-destination's existing constructor/reducer with the original source; they do not
-obtain an unused extra cursor. Destination context or explicit method type
-arguments must determine the result type, for example:
+The defaults `count`, `find`, `any`, `all`, `for_each` and `fold` call `next`
+directly and stop at the first `None`. Find, any and all short-circuit without an
+extra pull. Empty find returns None, any returns false, all returns true, count
+returns zero, for_each returns unit and fold returns its initial value. Count
+uses checked u64 addition. `collect`, `sum` and `product` pass the current cursor
+as an `Iterator<Item = T>` interface to the destination's existing constructor or
+reducer, using the interface's explicit `Iterable` implementation. These helpers
+neither require the concrete receiver to implement `Iterable` nor restart the
+traversal. Destination context or explicit method type arguments must determine
+the result type. For example, the
+[script-only collection consumer](../../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr)
+selects `Bag` with `val collected: Bag = bag.iter().map(|x| x * 2).collect();`.
 
-```kagari
-val mapped: Vec<i32> = [1, 2, 3].map(|item| item + 1).collect();
-val total: i32 = mapped.filter(|item| item > 2).sum();
-```
-
-`for pattern in expression` evaluates the expression once, calls `iter`
-once, and repeatedly calls `next`. Some supplies the next item; None ends the
-loop. Continue proceeds to the next call; break and return perform normal resource
-cleanup. The next call is an ordinary script call for custom iterators, with the
-same cancellation, GC roots, trap behavior and current implementation selection as
+`for pattern in expression` requires the source to satisfy `Iterable`. It
+evaluates the expression once, calls `iter` once, and repeatedly calls `next` on
+the returned ordinary interface value. `Some` supplies the next item; `None` ends
+the loop. Continue proceeds to the next call; break and return perform normal
+resource cleanup. A custom cursor's `next` is an ordinary call, with the same
+cancellation, GC roots, trap behavior and current implementation selection as
 other ordinary methods.
-An Iterator automatically implements identity Iterable, including under generic
-bounds. It cannot also declare a conflicting Iterable implementation.
-Custom iterables return an iterator whose Item agrees with their own Item.
 
-The default containers implement Iterable with checked associated iterator
-types, available without optional library adapters. The foundation's shared
-`CollectionCursor<Item>` implements Iterator and identity Iterable.
-The concrete `CollectionCursor<T>` type is distinct from the `Iterable::Iter` associated type:
-an Iterable implementation may use `type Iter = CollectionCursor<T>` or select a custom iterator.
-Array/Set items are elements, Map items are `(key, value)` tuples in the
-concrete implementation's traversal order. String's
-[explicit traversal methods](#explicit-string-traversal) return cursors, rather
-than making String itself Iterable.
+A concrete `Iterator` does not implicitly satisfy `Iterable`, and neither does a
+generic `I: Iterator` bound. A custom cursor can implement both traits explicitly;
+normal same-trait overlap rules still apply. Core supplies explicit `Iterable`
+implementations for the eight concrete adapters and for the applied interface
+`Iterator<Item = T>`. The adapters return themselves through ordinary interface
+conversion, and the already-boxed interface returns itself without another
+wrapper. Both preserve the current cursor position. A custom source can return any
+ordinary iterator interface with exactly the declared `Item`.
+
+Generic code does not require a particular cursor class. Core supplies `Iterable`
+for builtin arrays and for `Range<T>` / `RangeInclusive<T>` over the signed and
+unsigned 8-, 16-, 32-, and 64-bit integers. Empty and reversed ranges yield no
+items. A closed range yields its upper endpoint once, including the type's
+maximum, without incrementing past it. Unbounded ranges are not iterable.
+String does not implement `Iterable`; its
+[explicit traversal methods](#explicit-string-traversal) are queued. Optional Std
+collections and their concrete cursors implement `Iterable`. A cursor's `iter()`
+retains its position; starting another traversal of the collection creates an
+independent cursor.
+
 Iter construction retains the source and reads each slot on demand, without
 copying all items. Contained objects retain their identity. Copying a cursor shares
 its position; converting a collection again creates independent progress.
 A custom iterator owns its state and consistency rules; no automatic clone,
 reset, exact-length or fused-iterator promise is imposed on its implementation.
 
-Native collection cursors record their source's structural revision. Structural
+Cursors over resizable native collections record their source's structural revision. Structural
 edits through any alias commit normally and invalidate existing cursors; the next
 source read traps before yielding an item or reporting exhaustion. This includes
 resuming after a loop break, callback, root call or async suspension. Revision
@@ -717,16 +856,16 @@ values.push(3);      // Commits and invalidates the existing cursor.
 cursor.next();       // Traps: invalid or structurally modified iterator.
 ```
 
-Native payload providers trace retained source cursors and callbacks through their
-GcObject scanner; NativePayload selects schema registration rather than scanning.
-The Runtime execution plan owns the open RR03 consumer migration.
+Script adapters retain cursors and callbacks through ordinary traced fields and
+closures. A callback may call `next` on the same adapter: no adapter-wide busy
+flag rejects it. Normal traps, cancellation and depth limits still apply.
 Roots, checked call routes and exact retained computation bodies preserve GC and
 reload safety independently of
 iteration validity. Native storage borrows, sorting/mutation commits and hash
 callback guards remain enforced. Custom iterators own their consistency policy;
 the Iterator/Iterable traits do not impose a universal collection lock.
 
-Host retention uses the normal rooted-value API. Cursor handles are runtime-owned,
+Host retention uses the normal rooted-value API. Native cursor handles are runtime-owned,
 generation checked, and trace their source, callbacks and adapter state. Ordinary
 callback calls follow current routes; created closures retain exact bodies. Cursors
 are not transferable across runtimes. They provide no
@@ -737,11 +876,12 @@ See [iterators.kgr](../../examples/syntax/iterators.kgr).
 
 Filesystem, network, timers, logging sinks and application services are host APIs.
 The native library mechanism does not implicitly grant them authority. Host-owned
-Rust state remains outside the script heap and uses declared typed access paths.
+Rust state remains outside the script heap and uses declared Host fields and methods.
 
 Executable contracts carry checked identities, signatures, associated outputs,
 selected callables and concrete layouts. Metadata supports verification, interface
 dispatch, reload, tooling and reflection within declared policy. Source-free artifact
-loading validates these contracts against installed native modules. Backends
+loading verifies the executable contracts and checks Native demands against the
+actual installation. Backends
 consume checked executable facts and may fall back before entering unsupported
 functions; interpreter fallback is not a native-code performance claim.

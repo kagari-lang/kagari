@@ -1,0 +1,13 @@
+use demo;
+
+fn a(value: demo::A) -> demo::A {
+    value
+}
+
+fn b(value: demo::B) -> demo::B {
+    value
+}
+
+fn main() -> i32 {
+    42
+}

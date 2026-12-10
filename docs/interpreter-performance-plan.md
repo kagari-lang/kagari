@@ -3,7 +3,8 @@
 ## Status and authority
 
 **Status: active, authorized on 2026-10-17; IP08-IP11 evaluated; IP12 lifecycle
-performance acceptance remains blocked.** Retained changes and integrated execution
+performance acceptance remains blocked; IP13 first checkpoint measured on
+2026-12-09 with decisions D2-D5 open.** Retained changes and integrated execution
 results are committed; do not treat this status as complete acceptance. The user
 requested autonomous execution and coherent phase commits. The
 [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation
@@ -16,6 +17,14 @@ before IP12 completes, with their own current-revision baseline, acceptance and
 ledger. The former instruction-model extension is no longer part of this plan.
 This document retains only IP08-IP12 and its unresolved lifecycle gate; the separate
 migration neither waives that gate nor requires resolving it first.
+
+On 2026-12-09 the user authorized the first [IP13](#ip13--compact-dispatch-and-call-protocol)
+checkpoint from the [remediation checklist](interpreter-remediation-checklist.md).
+Its [ledger](#ip13--first-checkpoint-2026-12-09) and
+[follow-up record](#ip13-follow-up--guarded-roofline-and-single-mechanism-experiments)
+hold the retained and reverted experiments, the reorganized
+[Wave 1–3 `/goal` execution queue (`G1`–`G13`)](interpreter-remediation-checklist.md#43-sequential-goal-queue-g1g13),
+and the open decisions `D2`–`D5` that remain outside autonomous execution.
 
 [Performance measurements](performance-baseline.md#interpreter-attribution-windows-2026-10-17)
 own the measured revision, machine/toolchain, raw-data methodology, results and
@@ -41,7 +50,7 @@ transport, and bounded collection check/commit ownership. It does not activate:
 - A new GC, universal eight-byte Value, enum unboxing or special Option semantics.
 - Per-session storage segmentation or abandoned-owner notification queues.
 - Further [object storage work](implementation-roadmap.md#object-storage-overhead),
-  [native collection migration](native-collections-plan.md) or
+  [collection-library follow-ups](implementation-roadmap.md#collection-follow-ups) or
   [host API follow-ups](implementation-roadmap.md#host-api-and-update-execution).
 - Unrelated compiler/language changes, including the roadmap's shared-generic Add
   lowering follow-up. The generic identity benchmark does not prove that feature.
@@ -413,6 +422,43 @@ implementation scope complete, local checks passed, pending CI and Lua parity me
 unmet. Move lasting contracts to architecture/spec owners and measured conclusions
 to the existing performance document; remove this plan after completion and handoff.
 
+### IP13 — Compact dispatch and call protocol
+
+Reduce what the Compact interpreter re-derives per instruction and per call, as
+the [remediation checklist](interpreter-remediation-checklist.md) itemizes it.
+Lua 5.4.9 is the mature model for a switch-dispatch interpreter: `luaV_execute`
+decodes a 32-bit word per dispatch, `luaD_precall` reuses one frame record and
+`OP_RETURN` resumes the caller inline
+([lvm.c](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1681-L1697),
+[ldo.c](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L614-L643)). Kagari differs
+in four ways that the adaptation keeps: checked numerics and traps with exact
+origins, two typed banks with admission limits, retained leases across reload,
+and cancellation and heap polls at transfers and back edges. The work is
+grouped by what it removes, not by file:
+
+- **Framing once (IE01, IE12).** Link resolves each verified word into one
+  fixed-width record, indexed by the unchanged word PC. A constant remainder
+  carries a multiplier computed at link; `-1`, `0` and `1` keep the checked
+  remainder for their exact traps.
+- **Admission once per growth (IE04).** One successful admission records the
+  storage it found under a byte limit. A later need inside that storage under
+  the same limit commits without capacity arithmetic.
+- **Frames in the loop (IE03).** The dispatch loop keeps body, bases and cursor
+  in locals. A direct call whose caller runs the active image and whose callee
+  needs no lease, growth or fault, and a return to a caller register, switch
+  frames there. Closure, interface, helper, Native, static-destination,
+  retained-image, growth and fault cases use the same frame records through
+  the handoff in `call.rs`.
+- **Profile before the next step.** Attribute with instruction-pointer samples
+  on the shape that exists, as IP08 requires, and record each rejected probe.
+
+Acceptance is a measured benefit on `calls`, `fibonacci`, `direct`, `helper`
+and `interface` with no other workload above the regression limit, and the
+call, return, frame, lease, self-tail, debugger-step, watch, parking and resume
+contracts passing. IE05 and IE06 wait for decisions D3 and D2, IE02 for its
+proof inventory, and the codegen items IE08-IE14 for the
+[bytecode plan](bytecode-optimization-plan.md) owners.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
@@ -451,6 +497,8 @@ Documentation-only preparation needs link/content/diff checks, not workspace bui
 - [x] IP10: instruction/operand decision and justified local implementation.
 - [x] IP11: collection candidates evaluated/rejected; enum work deferred.
 - [ ] IP12: integrated evaluation, acceptance report and documentation handoff.
+- [ ] IP13: first checkpoint (IE01, IE12, IE04, IE03) measured; the remaining
+  checklist items wait on their decisions or owners.
 
 ### IP08 — 2026-10-17
 
@@ -536,7 +584,7 @@ cargo test -p kagari-runtime --lib async_owned_drive_contract
 IP10 reuses passing unaffected call evidence and selects cancellation boundaries:
 
 ```text
-cargo test -p kagari-common --lib cancellation
+cargo test -p kagari-base --lib cancellation
 cargo test -p kagari-runtime --lib cancellation_after_a_host_effect_releases_frames_and_preserves_the_effect
 cargo test -p kagari-runtime --lib cancellation_at_observed_boundaries_cleans_callback_scopes
 ```
@@ -776,3 +824,357 @@ jump, shared-zero initialization and return transport offer only once-per-call
 savings. The [direct listing](performance-baseline.md#direct-bytecode-inspection-2026-10-27)
 records the candidate, successful-commit/debug-origin constraints and illustrative
 work counts; no optimization was implemented or performance gate rerun.
+
+### IP13 — first checkpoint, 2026-12-09
+
+The user reviewed the [remediation checklist](interpreter-remediation-checklist.md)
+and authorized implementation. The agreed scope was IE01, IE12, IE03 and IE04,
+with `calls` and `fibonacci` compared to the checklist's model and a miss read
+as a missing cause rather than a reason to continue. D2-D5 were left for the
+discussion. D6 was not decided; this plan is used because it owns the call and
+instruction model and the checklist allows no second queue.
+
+**Target.** The model's `calls` 0.28 and `fibonacci` 0.19 of `be1b772cb`.
+
+**Result.** The [measurement record](performance-baseline.md#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09)
+holds all nineteen original and source-form workloads: `calls` 0.43,
+`fibonacci` 0.46, `arithmetic` 0.49, `branches` 0.56, and no workload slower
+than the baseline. `calls` is at Lua time on this box and `fibonacci` at 2.34
+times Lua.
+
+**Follow-up evidence on the committed runtime.** The [29-case matched micro-op
+baseline](../benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline)
+adds independent Compact opcode observations and uninstrumented PUC Lua 5.4.9
+pairs without replacing the original workloads. It separates argument staging,
+closure and Cell access, Host-checked reference stores, and fresh allocation.
+The largest gaps are `Result`/`Option` propagation; fresh struct/enum allocation
+is faster than the matched Lua table operations. Do not treat those opposite
+results as contradictory GC evidence or use the micro data as a before/after
+IP13 speedup. No runtime changes or additional IP decisions were authorized by that
+measurement. The subsequent user-authorized follow-up is recorded below.
+
+**Diagnosis of the miss.** The four items as the checklist states them measured
+`calls` 0.90 and `fibonacci` 0.94. Instruction-pointer samples showed that the
+item-level edits had left the mechanisms around them; each was removed and
+measured:
+
+- A `Result<_, Fault>` discarded on the ordinary path is a call, because the
+  recursive drop glue of `Fault` is never inlined. Hot checkpoints test
+  `poll_pending()` first.
+- The four capacity comparisons of one admission were one vectorized array
+  comparison over freshly written slots. They are scalar again.
+- The handoff moved three structs through the stack per call. A direct call and
+  a return to a caller register now switch frames in the loop.
+- The loop decoded every lane of every record before every arm and reached each
+  bank through `self` and `scratch` on every access. The record is read by
+  reference, and a hoist of the bank slices out of the loop made four workloads
+  slower, so it is not there.
+
+**What this changes for later items.**
+
+- The model's `decoded` row promised 0.82 on `fibonacci` from pre-decoding
+  alone. Production reached that only after the loop stopped decoding every
+  lane for every opcode; the by-reference record then took 14-17% more off the
+  restructured shape.
+- The model's `minimal` row omits the entry `Poll`, the three frame-PC
+  publications and the scalar zero-fill per call. Those remain and belong to
+  IE06 (D2), this phase and IE05 (D3).
+- One edit inside `drive_from` is not measurable on its own. Identical binaries
+  agree within 1%, yet forced inlining gained 3-10% and the bank hoist lost
+  7-12%; attribute with samples before the next edit.
+
+**Rejected or reverted.** Forced inlining of the handoff helpers; the
+per-instruction bank-slice hoist; skipping the callee's entry `Poll` from the
+call fast path, below 1% and inside D2's area; `Vec::resize` for the scalar
+zero-fill, slower than element pushes.
+
+**Preserved.** Poll positions and origins; frame, byte and lease limits and
+their fault kinds; the `ReturnTo::Static` retry; certified self-tail reuse;
+lease retention for older-image frames; PC publication before observation,
+parking and faults; word-PC identity for locations, origins, watches and parks.
+No check was removed: every fast path falls back to the general handoff on the
+first condition it does not meet, and the admission record is compared with
+the storage and the byte limit on every use.
+
+**Selected correctness and acceptance commands.** The runtime library owns the
+call, return, frame, lease, self-tail, debugger, cancellation, parking and
+resume contracts and gained the admission-record test; the bytecode library
+owns record resolution; `core_calls`, the SDK integration suites (source-free
+artifact, conversions, async tasks) and the CLI fixtures sample execution end
+to end.
+
+```text
+uv run --locked scripts/check_structure.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+git diff --check
+cargo test -p kagari-bytecode
+cargo test -p kagari-runtime --no-fail-fast
+uv run --locked python scripts/check_features.py --emit-mixed
+cargo test -p kagari --no-fail-fast
+cargo test -p kagari-cli --no-fail-fast
+```
+
+All passed on 2026-12-09: structure (1,450 files, no violations), format,
+workspace Clippy, diff; bytecode 93 and 2 tests; runtime 245, 15 and 2 with two
+pre-existing ignores; SDK 45, 39, 24, 2, 7 and 9 with one pre-existing ignore.
+The SDK's `artifact_features` needs the emitted fixture first and failed four
+tests before it existed. The CLI suite has one failure unrelated to this phase:
+`symbolic_file_and_directory_links_keep_their_relationship` needs a symlink
+privilege this machine does not grant (OS error 1314); the other 80 pass.
+
+**Not run.** Full-workspace tests, the feature, backend and platform matrix,
+and CI. No allocation or retained-memory diagnostics were built.
+
+**Carried limits.** `forms_byte_state` is 2% above the first implementation
+while 8% below the baseline; unattributed. The loop head is about 29% of the
+`fibonacci` samples, and the cursor grows by a loaded length, a serial L1 load
+per instruction.
+
+**Open before the next checkpoint.** Decisions D2 (IE06), D3 (IE05), D4
+(IE15/IE16) and D5 (IE13). Whether a frame PC should address dense records,
+which shortens that chain to an add and touches every word-PC consumer. The
+ownership of IE08–IE14. The original 4.5 instructions per `fibonacci` call
+was an isolated model that omitted required entry work; it is not a target for
+codegen alone.
+
+### IP13 follow-up — guarded roofline and single-mechanism experiments
+
+The user authorized IE08–IE11, verifier-preserving IE02, IE14, and diagnostic
+work on recursive `Fault` destruction, but not decisions D2–D5, raw bank
+access or changes to cancellation, Host, reload or observation contracts. The
+[structural and sampling table](performance-baseline.md#ip13-follow-up-matched-interpreter-roofline-windows-2026-12-09)
+classifies all 39 rows above 1.3× Lua. Static schedules without a measured
+floor or exact watch/poll proof are not implementation acceptance. The data
+supports investigating several owners rather than one generic dispatch fix.
+
+The sequential macOS run uses the [frozen 45-row baseline and pre-edit evidence](performance-baseline.md#ip13-g1g13-interpreter-experiments-macos-2026-12-10).
+G1 tests only bounded dense `PreparedSwitch` selection, preserving default
+and signed offsets, scalar identity, cancel checkpoints and word PCs. The
+primary target is `switch_dispatch` at ≤0.970 with 7/7 faster or non-crossing
+paired evidence, and all 45 execution guards must stay at ≤1.050. Check
+`cargo test -p kagari-runtime --lib switch --no-fail-fast`,
+`cargo test -p kagari-bytecode --lib switch_cases_use_exact_types_and_targets`,
+and the four local gates before retention. The change requires no unsafe
+access. Unchanged fixture checksums, exact bytecode and Release ARM64 shape
+are verified independently of the timing gate.
+
+- **G1 / IE19 withdrawn.** `switch_dispatch` measured 1.0210 (0/7 faster);
+  the other 44 guard medians passed. The dense path removed the two search
+  rounds, the stack frame and bytecode stayed the same, and the follow-up
+  sample redistributed weight to the scalar branch and poll. The [assembly,
+  sample and pair data](performance-baseline.md#g1--ie19-outcome-withdrawn)
+  retain the finding. No runtime code from the trial remains.
+- **G2 / IE20a predeclared.** Require both `string_eq_same_ref` and
+  `string_eq_different_length` at ≤0.970 and 7/7 wins or non-crossing
+  paired evidence. Include all 45 execution guards, including the
+  equal-length controls. Validate both slots before early return and
+  preserve the long comparison and loop polls. If accepted, run
+  `cargo test -p kagari-runtime --lib string_equality_validates_both_operands`,
+  `cargo test -p kagari-runtime --lib utf8_comparison_checks_cancellation_before_the_differing_chunk`,
+  `cargo test -p kagari-runtime --lib vm::tests::arrays_strings`, and
+  the four local quality gates. This changes no unsafe access.
+- **G2 / IE20a retained.** Both shortcuts passed with non-crossing ranges
+  (0.8542 and 0.7765, each 7/7 faster), as did all 45 guard medians and
+  local correctness/quality gates. The [paired evidence and assembly](performance-baseline.md#g2--ie20a-paired-experiment-retained)
+  record the preserved equal-length fallback and its 1.0368 guard ratio.
+- **G2 / IE20b predeclared.** This separate experiment drops only the
+  three redundant display copies and allocations on `string_concat`.
+  Retain validation, the 1 MiB limit, the 4 KiB and due-collection
+  checkpoints, and write the output only after those checks. Require
+  `string_concat` ≤0.970, 7/7 wins or non-crossing paired evidence, and
+  all 45 guard medians ≤1.050. If accepted, run
+  `cargo test -p kagari-runtime --lib vm::tests::interpolation`,
+  `cargo test -p kagari-runtime --lib vm::tests::arrays_strings`,
+  `cargo test -p kagari-runtime --lib vm::strings::tests`, and the four
+  quality gates. Verify exact alias edges in the existing interpolation
+  lifecycle test while keeping its value, poll, error and cleanup assertions.
+- **G2 / IE20b retained.** `string_concat` measured 0.6329 (7/7 faster and
+  non-crossing), all 45 guards passed, and every selected correctness and
+  quality check passed. The [paired evidence and assembly](performance-baseline.md#g2--ie20b-paired-displaystring-experiment-retained)
+  record the smaller handler, complete guard results and preserved polls.
+- **G3 / IE08 slice 2 predeclared.** The [macOS evidence](performance-baseline.md#g3--ie08-slice-2-adjacent-producer-destinations-before-editing)
+  identifies three and two recurring copies in the nested and flat field
+  loops. Both `struct_field_rw` and `struct_field_flat_rw` must reach ≤0.970
+  with 7/7 wins or non-crossing evidence, and all remaining rows must pass
+  the 1.050 execution guard. The Release emitter selects only an adjacent
+  checked producer with an exact ordinary local result and keeps the
+  observed-statement, same-block use, Cell and outgoing-window boundaries.
+  If accepted, run `cargo test -p kagari-compiler --lib field_writes`,
+  `cargo test -p kagari-compiler --lib compact_emit::tests::arrays`,
+  `cargo test -p kagari-compiler --lib compact_emit::tests::interpolation`,
+  `cargo test -p kagari-runtime --lib vm::tests::interpolation`,
+  `cargo test -p kagari-runtime --lib vm::tests::arrays_strings`,
+  `cargo test -p kagari-runtime --lib compact_debugger_restores_a_shadowed_watch_only_reference_across_await`,
+  and the four workspace checks.
+- **G3 / IE08 slice 2 retained.** `struct_field_rw` and
+  `struct_field_flat_rw` reached 0.9227 and 0.9504 with 7/7 wins and
+  non-crossing ranges. The [gate results](performance-baseline.md#g3--ie08-slice-2-paired-producer-destination-experiment-retained)
+  record all 45 passing medians, reduced moves and unchanged VM frames.
+  The closure and Result opcode changes prompted their focused Runtime
+  filters. All 23 selected tests and the four local checks pass.
+- **G4 / IE08 slice 3 skipped.** The [Release MIR and sampling audit](performance-baseline.md#g4--ie08-slice-3-zero-write-local-reads-skipped)
+  finds one hot cross-block load in the named targets. Its estimated
+  contribution is 1.3% on `enum_match`. No zero-write reload after calls
+  appears in the profiled bodies. The closure targets spend their inclusive
+  time in the call path, owned by G12. No runtime or compiler change and no
+  timed candidate for this step.
+- **G5 / IE10 slice 2 predeclared.** Select shared checked kernels at link
+  for exact integer, shift, comparison and remaining F64 sites, preserving
+  the existing inline F64 add/mul path. [Measured attribution](performance-baseline.md#g5--ie10-slice-2-checked-numeric-kernels-before-editing)
+  selects `forms_byte_state` as the primary target (≤0.970 and 7/7 wins or
+  non-crossing ranges). All 45 guard medians including `float_f64_loop`
+  must be ≤1.050. Reject stack growth or new hot spills in `drive_from`.
+  If accepted, run `cargo test -p kagari-runtime --lib vm::tests::numeric`,
+  `cargo test -p kagari-exec --lib numeric`, the benchmark driver
+  `--numeric-matrix --check --runs 1` and all four local quality checks.
+- **G5 / IE10 slice 2 withdrawn.** The [paired and machine-code results](performance-baseline.md#g5--ie10-slice-2-checked-kernel-trial-withdrawn)
+  show 0.7235 with 4/7 wins and order-sensitive crossing ranges. The new
+  16-byte prepared-site argument also introduces a hot stack store despite
+  a stable frame. All 45 median guards pass. The candidate code was removed
+  at the failed primary gate.
+- **G6 / IE11 proof recorded before implementation.** The [complete
+  producer inventory and pre-edit evidence](performance-baseline.md#g6--ie11-canonical-carrier-proof-before-editing)
+  cover interpreter producers and Host/Native ingress. Select only strict
+  bit-preserving integer widenings at Release and restrict the verifier
+  change to the ordinary local scalar move. `forms_byte_state` is the
+  primary ≤0.970 target with 7/7 wins or a non-crossing range. All 45 median
+  guards stay ≤1.050. Run `cargo test -p kagari-bytecode --lib numeric_cases`,
+  `cargo test -p kagari-runtime --lib vm::tests::numeric`, a checked numeric
+  matrix and the four local gates if the experiment passes.
+- **G6 / IE11 withdrawn.** The [experiment](performance-baseline.md#g6--ie11-widening-move-trial-withdrawn)
+  changes 25,000 conversions to local moves with unchanged VM machinery.
+  All 45 median guards pass, but the primary 0.6753 median comes from 5/7
+  wins and a range ending at 1.2206. The production code was removed and
+  the existing-representation proof retained.
+- **G7 / IE09 slice 2 skipped.** The [same-wire audit](performance-baseline.md#g7--ie09-slice-2-shared-constants-skipped)
+  finds the shared Fibonacci branch literal, but the removable RHS path
+  is 0.58% of sampled execution. Other hot uses already have their immediate
+  encoding or do not fit an existing opcode. No production change or paired
+  candidate was made.
+- **G8 / IE14 skipped.** The [Release watch-scope audit and samples](performance-baseline.md#g8--ie14-induction-fusion-skipped)
+  confirm that both target latches split update and condition scopes at a
+  live watch interval boundary. The existing one-scope `ForLoopI32` already
+  serves both `nested_loop` latches. No production change or paired candidate
+  was made.
+- **G9 / IE20c pre-edit model.** [Mac samples](performance-baseline.md#g9--ie20c-small-dynamic-string-storage-pre-edit-evidence)
+  isolate the joined string's individual allocation and free stacks. The
+  experiment keeps the existing heap/page as owner and reserves one
+  unpublished slot across the join's collecting polls. OpenJDK 25
+  [makes TLABs parsable with filler objects](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/gc/shared/threadLocalAllocBuffer.cpp)
+  at GC boundaries. Kagari's exclusive actor collector already sweeps
+  small objects using page bitmaps, so it can preserve a private slot
+  through a bitmap reservation without exposing an unfinished object to
+  the tracer, Host, or VM locals. Keep the original individual writer for
+  large joins and immortal literals.
+- **G9 / IE20c retained for joins.** The [paired guard, instruction and
+  assembly evidence](performance-baseline.md#g9--ie20c-page-backed-string-joins-retained)
+  records 0.5488 against the frozen image (7/7 faster and disjoint), or
+  0.8752 after normalization to the previous retained image's frozen
+  ratio. All 45 guards passed. The activated small reservation remains
+  private to a non-reentrant join and rolls back on an unsuccessful fill.
+  Keep exact-layout allocation for bounded actors where the class stride
+  would change the admitted size, and keep individual storage in other
+  producers. No general string-construction migration is scheduled here.
+- **G10 / IE03 pre-edit model.** The [certified-tail audit](performance-baseline.md#g10--ie03-certified-tail-restart-pre-edit-evidence)
+  measures the duplicate prepared-table and current-body paths on
+  `tail_recursion`. Keep the certificate at the verified word's prepared
+  record, with the original call/entry polls and argument copy. Use the
+  normal direct admission for observed calls, retained frames and body or
+  destination mismatches. Fibonacci's two recursive calls are ordinary
+  calls and serve as dispatch guards.
+- **G10 / IE03 retained.** [Seven frozen-Mac pairs](performance-baseline.md#g10--ie03-prepared-self-tail-restart-retained)
+  give 0.6282 on `tail_recursion`, all faster with disjoint process-median
+  ranges, and 45 passing execution guards. The shared call path retains
+  shape and fault admission for observed and retained frames. The
+  unobserved same-image restart keeps its bases and skips both searches.
+  The measured elapsed-time benefit is larger than the sampled PC-local
+  contribution of the removed work.
+- **G11 / IE17 table flattening skipped and frame trial withdrawn.**
+  The [same-view samples and ARM64 trial](performance-baseline.md#g11--ie17-in-loop-interface-admission-withdrawn)
+  put lookup below 2% on both witnesses, so the table stayed intact.
+  The script-frame candidate reached 0.8632 and 0.5849 with all 45
+  timing guards passing, but grew the common dispatch frame by 112
+  bytes and introduced stack traffic. The assembly gate rejected the
+  patch and production code was restored.
+- **G12 / IE21 retained.** The [closure admission experiment](performance-baseline.md#g12--ie21-guarded-closure-frame-switch-retained)
+  keeps a single validator for named and generated closures and one
+  checked prefix bind. On cached admission success the loop resumes
+  from the existing top frame. Retained leases, observation and a
+  failed fast attempt use ordinary admission. All four targets and
+  45 execution guards passed, with no growth of the dispatch stack.
+- **G13a / IE02 checked struct fields retained.** [Mac pairs and assembly](performance-baseline.md#g13a--ie02-checked-struct-field-dispatch-retained)
+  show 0.7855, 0.7863 and 0.4807 for the nested, flat and source-form
+  field workloads, with all 45 guards passing. Checked field accesses
+  share the ordinary implementation and resume directly on success.
+  Faults take the full effect route. Reference writes retain the
+  original Host check.
+- **G13b / IE02 checked scalar arrays retained.** [Mac pairs and assembly](performance-baseline.md#g13b--ie02-checked-scalar-array-dispatch-retained)
+  show 0.8612 on `array_i32_rw`, 7/7 faster, and all 45 guards
+  passing. The same array checks serve both paths, with full effect
+  dispatch on failure and existing Host checks on reference writes.
+- **G13c / IE02 checked enum tags retained.** The [enum trial](performance-baseline.md#g13c--ie02-checked-enum-tag-dispatch-retained)
+  shows 0.9634 on `enum_match`, 7/7 faster, and 45 passing guards.
+  Runtime shares the checked ordinal operation. Payload access and
+  the full tag fault path retain the original effect admission.
+- **G13d / IE02 checked reference array reads retained.** The [read-only
+  array comparison](performance-baseline.md#g13d--ie02-checked-reference-array-reads-retained)
+  gives 0.9458 on `array_ref_rw` and 0.9472 on the Host-registered
+  workload, both 7/7 faster. All 45 guards passed. The reference
+  write, Host validation and Native call machinery keep their exact
+  ARM64 instructions.
+
+- **Retained IE10 slice:** exact link-selected `f64` add/mul, no wire change,
+  record growth, new unchecked access or integer/widening guard removal. The
+  [paired data](performance-baseline.md#ie10-experiment-1--link-selected-f64-add-and-multiply-retained)
+  records 0.718 median paired time (7/7 improvements), 45 passing execution
+  guard rows, separate linkage and process RSS, and distinct instructions in
+  Release assembly. All timings are on the i9 fixture baseline, not the earlier
+  i7 comparison. The remaining float loop is ~1.53× Lua.
+- **Rejected IE09 slice:** absorbing an adjacent sole-use i32 literal move
+  into existing immediate arithmetic cut 10,945 executed instructions on
+  Fibonacci but gave only 1.9% paired median benefit, below the predeclared
+  3% threshold. The [data](performance-baseline.md#ie09-experiment-2--absorb-adjacent-literal-move-rejected)
+  includes the original guards and link diagnostics; remaining guards and RSS
+  were not run after rejection. No prototype code remains. Release already
+  coalesces some locals; a literal to an outgoing window needs separate verifier
+  admission. The full 7/2 Fibonacci body is not a codegen-only promise.
+- **Rejected IE02 scalar Cell slice:** direct checked scalar Cell access gave
+  0.926 paired median time on the micro and 0.886 on forms (both 7/7 faster).
+  Host reference array writes regressed to 1.092 (7/7 slower), exceeding the
+  1.05 guard; the dispatch change was withdrawn. The [paired data and assembly
+  evidence](performance-baseline.md#ie02-experiment-3--checked-scalar-cell-dispatch-rejected)
+  separate the local gain from the guard failure; the cause of the latter is
+  not isolated. Do not extend that patch to aggregate or array arms.
+- **Retained IE08 reference-local slice:** Release reuses the exact local slot
+  for same-block reads whose uses precede the next write to the local. Keep
+  standalone expression observations, dedicated watch slots, and `None`/
+  `Debug` placement. The [paired data](performance-baseline.md#ie08-experiment-4--coalesce-stable-reference-local-reads-retained)
+  show that only `MoveRef` counts changed in the 29 micros. The five-reference
+  call is at 0.620 and the reference array at 0.934 (both 7/7 faster); all 45
+  execution rows pass. The outgoing-window and frame protocol did not change.
+- **IE14:** a disposable scope probe confirmed the latch rejection on
+  `byte_state` and `switch_dispatch`. Counter reads alone are not the blocker;
+  `nested_loop` already has both fused tails. Do not merge distinct update and
+  condition watch scopes merely to select `ForLoop`.
+- **Rejected compact Fault trial:** the [layout, assembly and paired evidence](performance-baseline.md#ip13-experiment-5--move-fault-diagnostics-off-the-hot-return-path-rejected)
+  confirms 32 → 16 bytes and removal of the recursive missed-inline reason for
+  `Fault` itself. MSVC still uses a return buffer, and four Native-heavy forms
+  regress by 8.0%–10.9% despite the faster field cases. No representation or
+  constructor change remains. Isolate the Native success-path result join
+  before retrying this design; do not infer register return from type size.
+- **Mac G1–G13 campaign complete.** The [final 45-row
+  report](performance-baseline.md#final-macos-match-against-lua-549)
+  records the retained image and all remaining execution costs above
+  1.5×. Each checked access family was measured separately. The
+  [G13 stop boundary](interpreter-remediation-checklist.md#44-explicit-stop-boundary--do-not-execute-inside-this-goal)
+  retains the open contract decisions and the other deferred runtime work.
+
+Local validation for the retained change: source-free numeric None/Release
+checks (including rounded multiply then add, NaN, signed zeros and existing
+fault origins), bytecode numeric verification, runtime control, closure,
+async/reload/debugger and public inspection witnesses, four local quality gates
+and the benchmark driver tests. No new unsafe access requiring Miri. This
+checkpoint does not complete the remaining schedules, isolated timing floors,
+sampling or optimization across all workloads; full-workspace tests and CI
+remain unrun.

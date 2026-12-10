@@ -1,0 +1,884 @@
+mod aot;
+mod calls;
+
+use std::{
+    cell::Cell,
+    sync::{Arc, Mutex, Weak},
+};
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    native::jit::project,
+    program::{CompactProgram, Origin, SlotType},
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands, ResultSlot},
+};
+use kagari_exec::{
+    abi::{
+        native::NativeCodeOwner,
+        native_call::{JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+        representation::ValueType,
+    },
+    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
+    exec_types::{
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
+        named::{NamedContract, NamedDeclaration},
+    },
+    ids::FunctionRef,
+    jit::{
+        JitEntry, JitImage, JitVmCtx, PollSite, ScalarBlock, ScalarBody, ScalarInstruction,
+        ScalarTerminator, ScalarTrap,
+    },
+    native_import::{NativeImport, binding_id},
+    updates::{BodyClassification, SourceRecord},
+};
+use kagari_mir::passes::OptLevel;
+use kagari_types::{
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
+
+use crate::{
+    api::engine::Engine,
+    code::{
+        Bindings, LinkError, StagedProgram,
+        tests::{add_body, emit, empty_product, verify, wire_draft},
+    },
+    compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
+    native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script},
+    vm::{Argument, Fault, Limits, Value, Vm, driver::DriveStatus, native::NativeCtx},
+};
+
+use super::{assert_idle, control, function, parameter};
+
+const POLL_PC: usize = 0;
+const RETURN_PC: usize = 1;
+const SHIM_STACK_BYTES: usize = 16 * 1024;
+const INJECTED_COMPILE_ERROR: &str = "injected JIT compile failure";
+
+thread_local! {
+    static ABI_CALLS: Cell<u32> = const { Cell::new(0) };
+    static CANCEL_AT_RETURN: Cell<Option<CancellationToken>> = const { Cell::new(None) };
+    static LOOP_FAULT: Cell<Option<(usize, Option<CancellationToken>)>> = const { Cell::new(None) };
+}
+
+#[derive(Debug)]
+struct StaticCode;
+
+impl NativeCodeOwner for StaticCode {}
+
+enum PrepareInjection {
+    CompileFailure,
+    CancelAfterImage,
+}
+
+#[derive(Default)]
+struct PreparationProbe {
+    next: Option<PrepareInjection>,
+    last_owner: Weak<StaticCode>,
+}
+
+struct ScalarShim {
+    target: FunctionRef,
+    stack_bytes: usize,
+    preparation: Mutex<PreparationProbe>,
+}
+
+impl ScalarShim {
+    fn new(target: FunctionRef, stack_bytes: usize) -> Self {
+        Self {
+            target,
+            stack_bytes,
+            preparation: Mutex::default(),
+        }
+    }
+
+    fn inject(&self, injection: PrepareInjection) {
+        self.preparation.lock().unwrap().next = Some(injection);
+    }
+
+    fn last_owner(&self) -> Weak<StaticCode> {
+        self.preparation.lock().unwrap().last_owner.clone()
+    }
+}
+
+// SAFETY: Only install the statically linked shim for the one projected shape
+// it implements. Its sole test effect is to cancel the active token at a poll.
+unsafe impl JitPreparation for ScalarShim {
+    fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let body = project(product, self.target, cancel)
+            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        let expected = ScalarBody {
+            slots: vec![ValueType::I32],
+            param_count: 1,
+            outgoing_scalars: 0,
+            blocks: vec![ScalarBlock {
+                instructions: vec![ScalarInstruction::Poll { pc: POLL_PC }],
+                terminator: ScalarTerminator::Return {
+                    pc: RETURN_PC,
+                    value: Some(0),
+                },
+            }],
+        };
+        if body.as_ref() != Some(&expected) {
+            return Err(JitPreparationError::Compile(
+                "unexpected scalar fixture".into(),
+            ));
+        }
+        let (injection, owner) = {
+            let mut probe = self.preparation.lock().unwrap();
+            let injection = probe.next.take();
+            if matches!(injection, Some(PrepareInjection::CompileFailure)) {
+                return Err(JitPreparationError::Compile(INJECTED_COMPILE_ERROR.into()));
+            }
+            let owner = Arc::new(StaticCode);
+            probe.last_owner = Arc::downgrade(&owner);
+            (injection, owner)
+        };
+        let mut entries: Vec<_> = (0..product.program().functions.len())
+            .map(|_| None)
+            .collect();
+        // SAFETY: The projection check proves the exact one-argument identity
+        // body and its two poll PCs. This shim uses no dynamic stack storage;
+        // the declared stack bound also covers the test-only token cancellation.
+        entries[self.target.index()] =
+            Some(unsafe { JitEntry::new(scalar_identity, self.stack_bytes, 0) });
+        // SAFETY: The table uses verified function order and the Rust shim is
+        // linked into the test binary for the lifetime of the image.
+        let image = unsafe { JitImage::new(entries, owner) };
+        if matches!(injection, Some(PrepareInjection::CancelAfterImage)) {
+            // Return a completed image so Runtime, not the backend, rejects it.
+            cancel.cancel();
+        }
+        Ok(image)
+    }
+}
+
+unsafe extern "C" fn scalar_identity(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+    ABI_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
+    // SAFETY: Runtime admission provides a live context with its poll helper.
+    let ctx = unsafe { &*ctx };
+    // SAFETY: The helper receives its own invocation context and the verified PC.
+    let status = unsafe { (ctx.poll)(ctx.runtime, POLL_PC) };
+    if status != JIT_STATUS_OK {
+        return status;
+    }
+    if let Some(cancel) = CANCEL_AT_RETURN.with(Cell::take) {
+        // This test owns the standalone token and installs no wake subscribers.
+        cancel.cancel();
+    }
+    // SAFETY: Use the same invocation context and the verified ReturnScalar PC.
+    let status = unsafe { (ctx.poll)(ctx.runtime, RETURN_PC) };
+    if status == JIT_STATUS_OK {
+        // SAFETY: The exact projection has one readable scalar parameter and
+        // admission supplies a separate writable result slot.
+        unsafe { out.write(args.read()) };
+    }
+    status
+}
+
+fn scalar_fixture() -> (CompactProgram, FunctionRef) {
+    let mut draft = empty_product("runtime-jit");
+    let int = Ty::builtin(BuiltinType::I32);
+    let index = add_body(&mut draft, "identity", int.clone());
+    parameter(&mut draft, index, "value", &int);
+    let body = &mut draft.functions[index];
+    // The first poll distinguishes an entry fault from a ReturnScalar fault.
+    emit(body, Opcode::Poll, Operands::None);
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    (draft, FunctionRef::new(index))
+}
+
+fn link(
+    draft: CompactProgram,
+    bindings: Bindings,
+    target: FunctionRef,
+    stack_bytes: usize,
+    cancel: &CancellationToken,
+) -> StagedProgram {
+    let jit = JitPreparationConfig {
+        backend: Some(Arc::new(ScalarShim::new(target, stack_bytes))),
+        require_entry: false,
+    };
+    StagedProgram::link_initial(verify(draft), bindings, &jit, cancel).unwrap()
+}
+
+fn update_fixture(value: i32) -> (CompactProgram, FunctionRef) {
+    let (mut draft, target) = scalar_fixture();
+    let int = Ty::builtin(BuiltinType::I32);
+    let entry = add_body(&mut draft, "main", int.clone());
+    let body = &mut draft.functions[entry];
+    draft.exports.entry = Some(body.identity.declaration.clone());
+    body.scalars.push(SlotType::Value(int));
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: value });
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    (wire_draft(draft), target)
+}
+
+#[test]
+fn jit_update_preparation_and_publication_discard_failed_candidates() {
+    let cancel = CancellationToken::default();
+    for (verified_builder, route) in [(false, "prepare_update"), (true, "prepare_update_with")] {
+        let (base, target) = update_fixture(10);
+        let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
+        let program = Engine::default()
+            .with_jit(backend.clone())
+            .link(VerifiedCompactProgram::new(base, &cancel).unwrap(), &cancel)
+            .unwrap()
+            .into_shared();
+        let current = || {
+            // A fresh actor observes publication without retaining the retired image.
+            program
+                .runtime(Limits::default())
+                .run_entry(&cancel)
+                .unwrap()
+                .scalar::<i32>()
+        };
+        let prepare = |value, cancel: &CancellationToken| {
+            let (draft, _) = update_fixture(value);
+            if verified_builder {
+                program.prepare_update_with(cancel, |_, _| {
+                    VerifiedCompactProgram::new(draft, cancel)
+                        .map_err(LinkError::CandidateVerification)
+                })
+            } else {
+                program.prepare_update(draft, cancel)
+            }
+        };
+        let base_owner = backend.last_owner();
+        assert_eq!(current(), Some(10), "{route}: initial entry");
+        assert!(base_owner.upgrade().is_some(), "{route}: initial owner");
+
+        backend.inject(PrepareInjection::CompileFailure);
+        assert!(
+            matches!(
+                prepare(20, &cancel),
+                Err(LinkError::Jit(JitPreparationError::Compile(message))) if message == INJECTED_COMPILE_ERROR
+            ),
+            "{route}: propagate the backend compile error"
+        );
+        assert_eq!(
+            current(),
+            Some(10),
+            "{route}: compile failure must not publish"
+        );
+        assert!(
+            base_owner.upgrade().is_some(),
+            "{route}: compile failure lost the base owner"
+        );
+
+        let cancelled = CancellationToken::default();
+        backend.inject(PrepareInjection::CancelAfterImage);
+        assert!(
+            matches!(prepare(30, &cancelled), Err(LinkError::Cancelled)),
+            "{route}: reject the cancelled image"
+        );
+        assert!(
+            cancelled.check().is_err(),
+            "{route}: backend did not inject cancellation"
+        );
+        let cancelled_owner = backend.last_owner();
+        assert!(!cancelled_owner.ptr_eq(&base_owner));
+        assert!(
+            cancelled_owner.upgrade().is_none(),
+            "{route}: cancelled image retained its owner"
+        );
+        assert_eq!(
+            current(),
+            Some(10),
+            "{route}: cancellation must not publish"
+        );
+        assert!(
+            base_owner.upgrade().is_some(),
+            "{route}: cancellation lost the base owner"
+        );
+
+        let stale = prepare(40, &cancel).unwrap();
+        let stale_owner = backend.last_owner();
+        let winner = prepare(50, &cancel).unwrap();
+        let winner_owner = backend.last_owner();
+        assert!(
+            stale_owner.upgrade().is_some(),
+            "{route}: staged image must own its code"
+        );
+        assert!(
+            winner_owner.upgrade().is_some(),
+            "{route}: winner must own its code"
+        );
+        assert_eq!(current(), Some(10), "{route}: staging must not publish");
+        program.publish(winner).unwrap();
+        assert_eq!(current(), Some(50), "{route}: winner must become active");
+        assert!(
+            matches!(program.publish(stale), Err(error) if matches!(error.fault, Fault::StaleImage)),
+            "{route}: reject stale image"
+        );
+        assert!(
+            stale_owner.upgrade().is_none(),
+            "{route}: stale image retained its owner"
+        );
+        assert_eq!(
+            current(),
+            Some(50),
+            "{route}: stale publish must preserve the winner"
+        );
+        assert!(
+            winner_owner.upgrade().is_some(),
+            "{route}: stale publish lost the winner owner"
+        );
+    }
+}
+
+fn jit_exclusion_fixture(value: i32) -> (CompactProgram, FunctionRef) {
+    let (mut draft, target) = scalar_fixture();
+    let int = Ty::builtin(BuiltinType::I32);
+    let entry = add_body(&mut draft, "main", int.clone());
+    let body = &mut draft.functions[entry];
+    draft.exports.entry = Some(body.identity.declaration.clone());
+    body.scalars.push(SlotType::Value(int));
+    body.max_out_scalars = 1;
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: value });
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 });
+    emit(
+        body,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 1,
+            result: ResultSlot::Scalar(0),
+            target: target.index() as u32,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    (wire_draft(draft), target)
+}
+
+#[test]
+fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
+    let cancel = CancellationToken::default();
+    let (base, target) = jit_exclusion_fixture(37);
+    let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
+    let program = Engine::default()
+        .with_jit(backend.clone())
+        .link(VerifiedCompactProgram::new(base, &cancel).unwrap(), &cancel)
+        .unwrap()
+        .into_shared();
+    let old_owner = backend.last_owner();
+    let mut actor_a = program.runtime(Limits::default());
+    let mut actor_b = program.runtime(Limits::default());
+    let interrupted = CancellationToken::default();
+    CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));
+    let Err(error) = actor_a.run_entry(&interrupted) else {
+        panic!("the JIT shim must cancel at the leaf return");
+    };
+    assert!(matches!(error.fault, Fault::Cancelled));
+    let old = error.location().unwrap();
+    assert_eq!(old.pc, RETURN_PC);
+    assert_eq!(actor_a.jit_entries(), 1);
+
+    actor_a.set_jit_exclusions(&[old]).unwrap();
+    actor_a.start_backend_observation();
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(actor_a.jit_entries(), 1, "actor A interprets the leaf");
+    assert_eq!(
+        actor_a.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 2,
+            jit: 0,
+            aot: 0
+        })
+    );
+    actor_b.start_backend_observation();
+    assert_eq!(
+        actor_b.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(
+        actor_b.jit_entries(),
+        1,
+        "actor B still enters the same leaf"
+    );
+    assert_eq!(
+        actor_b.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 1,
+            jit: 1,
+            aot: 0
+        })
+    );
+
+    actor_a.set_jit_exclusions(&[]).unwrap();
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(actor_a.jit_entries(), 2, "clearing restores JIT entry");
+    actor_a.set_jit_exclusions(&[old]).unwrap();
+
+    let (replacement, _) = jit_exclusion_fixture(73);
+    let update = program.prepare_update(replacement, &cancel).unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(73)
+    );
+    assert_eq!(
+        actor_a.jit_entries(),
+        3,
+        "v2 has the same body index but a different image"
+    );
+    drop(actor_b);
+    assert!(
+        old_owner.upgrade().is_none(),
+        "the exclusion must not pin v1 code"
+    );
+}
+
+fn assert_vm_idle(vm: &Vm, scoped_base: usize) {
+    let scratch = vm.dedicated.as_deref().unwrap();
+    assert_idle(scratch);
+    assert_eq!(scratch.reentry_depth, 0);
+    assert_eq!(vm.heap.scoped_base(), scoped_base);
+}
+
+#[test]
+fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
+    let cancel = CancellationToken::default();
+    let (draft, target) = scalar_fixture();
+    let identity = draft.functions[target.index()].identity.clone();
+    // An upper bound beyond any usable thread stack, without creating a large
+    // frame or depending on the test runner's actual stack size.
+    let staged = link(
+        draft,
+        Bindings::default(),
+        target,
+        isize::MAX as usize,
+        &cancel,
+    );
+    let entry = staged.function_ref(&identity).unwrap();
+    let body = staged.image.body_index(entry).unwrap();
+    assert!(staged.image.code.compiled.entry(body).is_some());
+    let abi_before = ABI_CALLS.with(Cell::get);
+    let mut no_frames = Vm::dedicated(
+        staged.image.clone(),
+        Limits {
+            frames: 0,
+            ..Limits::default()
+        },
+    );
+    let Err(error) = no_frames.run(entry, &[Argument::Scalar(37)], &cancel) else {
+        panic!("JIT must share logical frame admission");
+    };
+    assert!(matches!(error.fault, Fault::StackOverflow));
+    assert_eq!(no_frames.jit_entries(), 0);
+    assert_vm_idle(&no_frames, 0);
+
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    let Err(error) = vm.run(entry, &[Argument::Scalar(37)], &cancel) else {
+        panic!("stack rejection must not return a scalar or fall back to interpreting");
+    };
+    assert!(matches!(error.fault, Fault::NativeStackOverflow));
+    let location = error.location.unwrap();
+    assert_eq!((location.body, location.pc), (body, POLL_PC));
+    assert_eq!(vm.jit_entries(), 0);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before);
+    assert_vm_idle(&vm, scoped_base);
+}
+
+#[test]
+fn cancellation_at_jit_return_scalar_reports_its_word_pc_and_leaves_no_result() {
+    let cancel = CancellationToken::default();
+    let (draft, target) = scalar_fixture();
+    let identity = draft.functions[target.index()].identity.clone();
+    let staged = link(
+        draft,
+        Bindings::default(),
+        target,
+        SHIM_STACK_BYTES,
+        &cancel,
+    );
+    let entry = staged.function_ref(&identity).unwrap();
+    let body = staged.image.body_index(entry).unwrap();
+    let image_id = staged.image.image_id();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    let abi_before = ABI_CALLS.with(Cell::get);
+
+    CANCEL_AT_RETURN.with(|slot| slot.set(Some(cancel.clone())));
+    let result = vm.run(entry, &[Argument::Scalar(37)], &cancel);
+    assert!(CANCEL_AT_RETURN.with(Cell::take).is_none());
+    let Err(error) = result else {
+        panic!("cancelled JIT return must not publish a scalar");
+    };
+    assert!(matches!(error.fault, Fault::Cancelled));
+    let location = error.location.unwrap();
+    assert_eq!(location.image_id, image_id);
+    assert_eq!(location.function.as_ref(), &identity);
+    assert_eq!((location.body, location.pc), (body, RETURN_PC));
+    assert_eq!(vm.jit_entries(), 1);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
+    assert_vm_idle(&vm, scoped_base);
+
+    assert!(matches!(
+        vm.run(
+            entry,
+            &[Argument::Scalar(73)],
+            &CancellationToken::default()
+        )
+        .unwrap(),
+        Value::Scalar(73)
+    ));
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 2);
+    assert_vm_idle(&vm, scoped_base);
+}
+
+struct ForLoopFaultShim {
+    target: FunctionRef,
+    pc: usize,
+}
+
+// SAFETY: This probe is installed only for the verified counted fixture and
+// invoked only for its two first-iteration failures, neither of which writes a result.
+unsafe impl JitPreparation for ForLoopFaultShim {
+    fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let body = project(product, self.target, cancel)
+            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        if !body.is_some_and(|body| {
+            body.param_count == 2
+                && body.slots.starts_with(&[ValueType::I32, ValueType::I32])
+                && matches!(
+                    body.blocks[0].instructions.first(),
+                    Some(ScalarInstruction::Poll { pc: POLL_PC })
+                )
+                && body.blocks.iter().any(|block| {
+                    matches!(block.terminator, ScalarTerminator::ForLoop { pc, step: 1, .. } if pc == self.pc)
+                })
+        }) {
+            return Err(JitPreparationError::Compile(
+                "unexpected counted loop fixture".into(),
+            ));
+        }
+        let mut entries: Vec<_> = (0..product.program().functions.len())
+            .map(|_| None)
+            .collect();
+        // SAFETY: The shim reads the projected two-argument prefix and uses the
+        // checked poll and loop PCs. It has no dynamic stack storage.
+        entries[self.target.index()] =
+            Some(unsafe { JitEntry::new(first_loop_fault, SHIM_STACK_BYTES, 0) });
+        // SAFETY: The table is in verified function order and the shim is static.
+        Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
+    }
+}
+
+unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *mut u64) -> i32 {
+    let Some((pc, cancel_at_edge)) = LOOP_FAULT.with(Cell::take) else {
+        return JIT_STATUS_INVALID_RUNTIME;
+    };
+    // SAFETY: Admission supplies the live context and two readable scalar arguments.
+    let (ctx, [index, limit]) = unsafe { (&*ctx, args.cast::<[u64; 2]>().read()) };
+    // SAFETY: Both sites use verified word PCs and the helper's own runtime context.
+    let poll = |site: PollSite| unsafe { (ctx.poll)(ctx.runtime, site.encode()) };
+    let status = poll(PollSite::Instruction(POLL_PC));
+    if status != JIT_STATUS_OK {
+        return status;
+    }
+    // The first accumulation (0 + index) cannot overflow. The step can.
+    let Some(next) = (index as i32).checked_add(1) else {
+        return ScalarTrap::Overflow
+            .status(pc)
+            .unwrap_or(JIT_STATUS_INVALID_RUNTIME);
+    };
+    if next < limit as i32
+        && let Some(cancel) = cancel_at_edge
+    {
+        cancel.cancel();
+        let status = poll(PollSite::ForLoopBackEdge(pc));
+        if status != JIT_STATUS_OK {
+            return status;
+        }
+    }
+    JIT_STATUS_INVALID_RUNTIME
+}
+
+#[test]
+fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
+    let product = control::compile(OptLevel::Release);
+    let (target, identity) = function(&product, "counted");
+    let pc = product
+        .instructions(target)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ForLoopI32)
+        .unwrap()
+        .start_pc;
+    let span = |origin: &Origin| match origin {
+        Origin::Source { span, .. } => span.clone(),
+        Origin::Synthetic => panic!("expected authored loop origin"),
+    };
+    let step_span = span(
+        &product
+            .function(target)
+            .unwrap()
+            .debug
+            .origins
+            .iter()
+            .find(|entry| entry.pc as usize == pc)
+            .unwrap()
+            .origin,
+    );
+    let edge_span = span(product.for_loop_back_edge_origin(target, pc).unwrap());
+    assert_ne!(step_span, edge_span);
+
+    let jit = JitPreparationConfig {
+        backend: Some(Arc::new(ForLoopFaultShim { target, pc })),
+        require_entry: false,
+    };
+    let staged = StagedProgram::link_initial(
+        product,
+        Bindings::default(),
+        &jit,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let entry = staged.function_ref(&identity).unwrap();
+    let body = staged.image.body_index(entry).unwrap();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    for (args, at_back_edge, expected_span) in [
+        ([1, 30], true, edge_span),
+        ([i32::MAX as u64; 2], false, step_span),
+    ] {
+        let cancel = CancellationToken::default();
+        LOOP_FAULT.with(|slot| slot.set(Some((pc, at_back_edge.then(|| cancel.clone())))));
+        let result = vm.run(entry, &args.map(Argument::Scalar), &cancel);
+        assert!(LOOP_FAULT.with(Cell::take).is_none(), "expected ABI entry");
+        let Err(error) = result else {
+            panic!("loop fault must not publish a result");
+        };
+        assert!(matches!(
+            (at_back_edge, &error.fault),
+            (true, Fault::Cancelled) | (false, Fault::Overflow)
+        ));
+        let location = error.location.unwrap();
+        assert_eq!((location.body, location.pc), (body, pc));
+        assert_eq!(location.source.unwrap().span, expected_span);
+        assert_vm_idle(&vm, scoped_base);
+    }
+}
+
+struct CallIdentity;
+
+type Identity = Script<(i32,), i32>;
+
+impl NativeFn for CallIdentity {
+    type Args = (Identity,);
+    type Output = i32;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (callback,): (NativeRef<'call, Identity>,),
+    ) -> Result<i32, NativeFault> {
+        match cx.call_script(&callback, &[Argument::Scalar(37)]) {
+            Ok(Value::Scalar(bits)) => Ok(bits as i32),
+            Ok(_) => Err(NativeFault::Failed("expected scalar callback result")),
+            Err(error) => Err(NativeFault::Execution(Arc::new(error))),
+        }
+    }
+}
+
+fn make_callback_closure(draft: &mut CompactProgram, target: FunctionRef, main: usize) {
+    let owner = draft.functions[main].identity.clone();
+    let closure = &mut draft.functions[target.index()].identity;
+    let original = closure.declaration.clone();
+    closure.declaration = original.parent().unwrap().clone();
+    closure.generated = Some(
+        GeneratedEntry::Closure {
+            owner: Arc::new(owner.clone()),
+            site: 1,
+            kind: ClosureKind::Sync,
+        }
+        .into(),
+    );
+    draft.modules[0]
+        .contract
+        .named_declarations
+        .retain(|record| record.declaration != original);
+    let evidence = &mut draft.update_evidence;
+    let record = &mut evidence.bodies[target.index()];
+    record.classification = BodyClassification::Closure(owner.clone());
+    record.requirement.origin = closure.clone();
+    evidence
+        .sources
+        .retain(|source| source.declaration != original);
+    evidence
+        .sources
+        .iter_mut()
+        .find(|source| source.declaration == owner.declaration)
+        .unwrap()
+        .bodies
+        .push(closure.clone());
+}
+
+fn add_reentry_fixture(draft: &mut CompactProgram, target: FunctionRef) -> Bindings {
+    let int = Ty::builtin(BuiltinType::I32);
+    let callback = Ty::new(TyKind::Function {
+        params: vec![int.clone()],
+        result: Box::new(int.clone()),
+    });
+    let main = add_body(draft, "main", int.clone());
+    make_callback_closure(draft, target, main);
+    let module = &mut draft.modules[0];
+    let binding = binding_id(&module.identity, "call_identity").unwrap();
+    let function = FnDecl {
+        signature: FnSignatureCore {
+            name: "call_identity".into(),
+            params: vec![Param {
+                name: "callback".into(),
+                ty: callback.clone(),
+                mutable: false,
+            }],
+            generic_params: vec![],
+            bounds: vec![],
+            return_type: int.clone(),
+        },
+        implementation: CallableImplementation::Native(binding.clone()),
+        host_policy: None,
+        method_policy: Default::default(),
+    };
+    let declaration = NativeDeclaration {
+        function: function.clone(),
+        declaration: binding.clone(),
+        callable_requirements: vec![],
+        concrete_result: None,
+    };
+    module.contract.named_declarations.push(NamedDeclaration {
+        declaration: binding.clone(),
+        visibility: Visibility::Private,
+        ambiguous_local_body: None,
+        contract: NamedContract::Function(function),
+    });
+    module
+        .contract
+        .native_declarations
+        .push(declaration.clone());
+    module.native_imports.push(NativeImport {
+        instance: ConcreteFunctionIdentity {
+            declaration: binding.clone(),
+            arguments: vec![],
+            generated: None,
+        },
+        binding: binding.clone(),
+        signature: Signature {
+            params: vec![callback.clone()],
+            result: int.clone(),
+        },
+        receiver_access: None,
+        result_adapter: None,
+        requirements: vec![],
+        callables: vec![],
+    });
+    draft.update_evidence.sources.push(SourceRecord {
+        declaration: binding,
+        tokens: vec![],
+        inputs: vec![],
+        calls: vec![],
+        bodies: vec![],
+    });
+
+    let body = &mut draft.functions[main];
+    draft.exports.entry = Some(body.identity.declaration.clone());
+    body.refs.push(SlotType::Value(callback));
+    body.scalars.push(SlotType::Value(int));
+    body.max_out_refs = 1;
+    emit(
+        body,
+        Opcode::MakeClosure,
+        Operands::MakeClosure {
+            dst: 0,
+            ref_base: 0,
+            scalar_base: 0,
+            target: target.index() as u32,
+        },
+    );
+    emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 1, b: 0 });
+    emit(
+        body,
+        Opcode::CallNative,
+        Operands::CallNative {
+            ref_base: 1,
+            scalar_base: 0,
+            result: ResultSlot::Scalar(0),
+            import: 0,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    let mut native = NativeBindings::default();
+    native.bind::<CallIdentity>(declaration).unwrap();
+    Bindings {
+        native: Some(Arc::new(native)),
+        ..Bindings::default()
+    }
+}
+
+#[test]
+fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
+    let cancel = CancellationToken::default();
+    let (mut draft, target) = scalar_fixture();
+    let bindings = add_reentry_fixture(&mut draft, target);
+    let staged = link(draft, bindings, target, SHIM_STACK_BYTES, &cancel);
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    let abi_before = ABI_CALLS.with(Cell::get);
+
+    // main itself has no JIT entry; its only result is the provider's callback.
+    vm.start_backend_observation();
+    assert!(matches!(
+        vm.run_entry(&cancel).unwrap(),
+        (_, Value::Scalar(37))
+    ));
+    assert_eq!(vm.jit_entries(), 1);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
+    assert_vm_idle(&vm, scoped_base);
+
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 1,
+            jit: 1,
+            aot: 0
+        })
+    );
+    vm.start_backend_observation();
+    let (task, _) = vm.start_entry(&cancel).unwrap();
+    assert!(task.outcome().is_none());
+    assert_eq!(vm.drive_bounded(16).unwrap(), DriveStatus::Idle);
+    assert!(matches!(
+        task.outcome().unwrap().as_ref(),
+        Ok(Value::Scalar(37))
+    ));
+    assert_eq!(vm.jit_entries(), 1);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 2,
+            jit: 0,
+            aot: 0
+        })
+    );
+    assert_vm_idle(&vm, scoped_base);
+}

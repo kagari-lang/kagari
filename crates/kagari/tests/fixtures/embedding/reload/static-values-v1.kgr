@@ -25,7 +25,7 @@ trait Keep {
 impl Keep for i32 {}
 
 fn make_callback() -> fn() -> i32 {
-    val provider: Keep = 0;
+    val provider = 0;
     provider.keep(Reader {})
 }
 

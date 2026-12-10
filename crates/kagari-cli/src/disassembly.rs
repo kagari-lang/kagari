@@ -1,7 +1,7 @@
 //! Bounded local artifact input and fallible buffered output for offline inspection.
 
 use crate::{CliError, args::DisassemblyMode};
-use kagari_bytecode::{artifact::MAX_ARTIFACT_BYTES, disassembly::PreparedDisassembly};
+use kagari_bytecode::{disassembly::PreparedDisassembly, wire::MAX_FILE_BYTES};
 use std::{
     fs::File,
     io::{self, BufWriter, Error, ErrorKind, Read, Write},
@@ -17,33 +17,33 @@ pub(crate) fn run_with_writer(
     mode: &DisassemblyMode,
     writer: &mut impl Write,
 ) -> Result<(), CliError> {
-    let prepared = prepare(path)?;
+    let selector = match mode {
+        DisassemblyMode::Function(selector) => Some(selector.as_str()),
+        _ => None,
+    };
+    let bytes = read_artifact(path, MAX_FILE_BYTES as u64)?;
+    let prepared = PreparedDisassembly::from_bytes(&bytes, &Default::default())
+        .map_err(|error| CliError::message(1, error.to_string()))?;
     buffered_output(writer, |writer| match mode {
         DisassemblyMode::ListFunctions => prepared.write_directory(writer).map_err(output_error),
-        DisassemblyMode::All | DisassemblyMode::Function(_) => {
-            let selector = match mode {
-                DisassemblyMode::Function(selector) => Some(selector.as_str()),
-                _ => None,
-            };
-            prepared
-                .write_disassembly(writer, selector)
-                .map_err(|error| CliError::message(1, error.to_string()))
-        }
+        _ => prepared
+            .write_disassembly(writer, selector)
+            .map_err(|error| CliError::message(1, error.to_string())),
     })
 }
 
-fn prepare(path: &Path) -> Result<PreparedDisassembly, CliError> {
+pub(crate) fn read_artifact(path: &Path, limit: u64) -> Result<Vec<u8>, CliError> {
     let read = || -> io::Result<Vec<u8>> {
         let file = File::open(path)?;
         if !file.metadata()?.is_file() {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "disasm requires one regular local file",
+                "inspect requires one regular local file",
             ));
         }
-        read_bounded(file, MAX_ARTIFACT_BYTES)
+        read_bounded(file, limit)
     };
-    let bytes = read().map_err(|error| {
+    read().map_err(|error| {
         CliError::message(
             1,
             format!(
@@ -52,8 +52,7 @@ fn prepare(path: &Path) -> Result<PreparedDisassembly, CliError> {
                 error.to_string().escape_default(),
             ),
         )
-    })?;
-    PreparedDisassembly::from_bytes(&bytes).map_err(|error| CliError::message(1, error.to_string()))
+    })
 }
 
 fn read_bounded(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
@@ -91,7 +90,7 @@ fn output_error(error: io::Error) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{buffered_output, output_error, prepare, read_bounded};
+    use super::{buffered_output, output_error, read_artifact, read_bounded};
     use std::{
         io::{self, Cursor, Read, Write},
         path::Path,
@@ -219,7 +218,8 @@ mod tests {
     #[test]
     fn file_diagnostics_escape_control_and_unicode_format_characters() {
         // NUL makes this an invalid path on every supported platform.
-        let error = prepare(Path::new("missing\0\n\u{1b}[31m\u{202e}\u{200d}.kbc")).unwrap_err();
+        let error =
+            read_artifact(Path::new("missing\0\n\u{1b}[31m\u{202e}\u{200d}.kbc"), 32).unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(
             error

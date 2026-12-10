@@ -1,0 +1,27 @@
+use std::random::{Rng, shuffle};
+
+pub fn make_values() -> Vec<i32> {
+    Vec::from([0, 1, 2, 3, 4])
+}
+
+pub fn make_rng() -> Rng {
+    Rng::from_seed(0u64)
+}
+
+pub async fn shuffle_values(rng: Rng, values: Vec<i32>) -> i32 {
+    shuffle(rng, values);
+    values[0u64]
+}
+
+pub fn digit_order(values: Vec<i32>) -> i32 {
+    values[0u64] * 10000 + values[1u64] * 1000 + values[2u64] * 100 + values[3u64] * 10 +
+        values[4u64]
+}
+
+pub fn next_word(rng: Rng) -> u64 {
+    rng.next_u64()
+}
+
+fn main() -> i32 {
+    digit_order(make_values())
+}

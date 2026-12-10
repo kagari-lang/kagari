@@ -1,0 +1,43 @@
+struct Cell {
+    var value: i32
+}
+
+trait ReadCell {
+    fn read(self) -> i32;
+}
+
+impl ReadCell for Cell {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+fn observe(object: Cell, alias: Cell, write: bool) -> i32 {
+    val view: ReadCell = object;
+    val before = object.value;
+    val branch = if write {
+        alias.value = 42;
+        1
+    } else {
+        2
+    };
+    // Keep the interface call after the direct field read so it cannot mask stale forwarding.
+    val after = object.value;
+    if view.read() != after {
+        return 0;
+    }
+    before * 1000 + after * 10 + branch
+}
+
+fn diamond(write: bool) -> i32 {
+    val object = Cell { value: 7 };
+    observe(object, object, write)
+}
+
+pub fn with_write() -> i32 {
+    diamond(true)
+}
+
+pub fn without_write() -> i32 {
+    diamond(false)
+}

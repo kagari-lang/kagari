@@ -9,7 +9,7 @@ use crate::{
     passes::Work,
     verify::MirVerificationError,
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use std::collections::BTreeMap;
 
 const MAX_CONDITION: usize = 16;
@@ -43,6 +43,8 @@ fn rotate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVeri
         .enumerate()
         .filter_map(|(index, block)| {
             (!predecessors[index].is_empty()
+                && block.parameters.is_empty()
+                && block.edge_arguments.iter().all(Vec::is_empty)
                 && matches!(block.terminator, Some(Terminator::Branch { .. }))
                 && !block.instructions.is_empty()
                 && block.instructions.len() <= MAX_CONDITION)
@@ -66,6 +68,10 @@ fn rotate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVeri
             }
         }
         if let Some(input) = block.terminator.as_ref().and_then(Terminator::input) {
+            users[input.temp.index()].push(index);
+        }
+        for input in block.edge_arguments.iter().flatten() {
+            work.charge(1)?;
             users[input.temp.index()].push(index);
         }
     }

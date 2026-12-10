@@ -1,0 +1,44 @@
+/// A standalone outline with unresolved imports.
+mod shapes {
+    use crate::math::{
+        Left, // Nested imports retain their own fold.
+        Right,
+    };
+
+    /// A generic box.
+    /// Stores a single value.
+    #[tag]
+    pub struct Box<T> {
+        val value: T,
+    }
+    enum Reply<T> {
+        Missing,
+        Found {
+            item: T,
+        },
+    }
+    trait Read<T> {
+        type Item;
+        const LIMIT: i32;
+
+        fn read(self) -> T;
+    }
+    impl<T> Read<T> for Box<T> {
+        type Item = T;
+        const LIMIT: i32 = 1;
+
+        fn read(self) -> T {
+            self.value
+        }
+    }
+    /* A comment with delimiters that are not syntax: {
+       } */
+    fn pick(value: i32) -> i32 {
+        match value {
+            0 => 1,
+            _ => {
+                value + 1
+            },
+        }
+    }
+}

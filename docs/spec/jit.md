@@ -1,127 +1,68 @@
-# Kagari Baseline JIT Specification
+# Kagari synchronous JIT
 
-The JIT is an optional function compiler. Language semantics, verified MIR and the
-shared runtime contracts govern both it and the bytecode interpreter. Native code
-must preserve results, traps, cooperative cancellation, completed effects and version identity.
-The exact compilation/installation API is specified in
-[codegen-backend.md](codegen-backend.md).
+With the SDK `jit` feature, `engine::with_jit` opts an existing installation into
+Cranelift preparation. `Engine::link` accepts an independently verified Compact
+artifact; `--no-default-features --features jit` needs neither source analysis nor
+MIR. Use the same typed handles and actor methods as for interpretation.
 
-## Input and Ownership
+Supported synchronous bodies can use scalar and reference arguments, locals
+and results. JIT handles scalar operations and control flow, direct and
+exact-helper calls, closures, interface dispatch, installed Native calls and
+Host fields, statics, and supported managed operations. Unsupported bodies,
+including those that suspend, stay in the interpreter. A native caller can
+enter an interpreted body, which can in turn call native code.
+`require_jit_entry` rejects a missing or unsupported normal artifact entry at
+link or update, not unrelated bodies. `kg run --jit` uses this engine
+configuration. [Windows AOT](aot.md) shares the same projection, lowering and
+Runtime ingress; it supplies a precompiled image instead of compiling at link.
+See the [backend contract](codegen-backend.md).
 
-`kagari-codegen-cranelift` implements the compilation-only `CodegenBackend` trait in
-`kagari-codegen`. It accepts a function selected from verified MIR, its sealed
-analysis facts and explicit ABI/link descriptions. It does not consume bytecode or
-source and cannot infer types or resolve names again. Cranelift objects remain
-private to that crate.
+## Runtime ABI and safepoints
 
-Compiler core lowers the same MIR to bytecode. For serialized native input, the SDK
-verifies portable MIR and canonical correspondence to the bytecode before linking.
-Invalid bytecode, malformed MIR, mismatched versions or inconsistent metadata are
-errors; none authorize fallback to unvalidated execution.
+JIT and AOT reuse interpreter ingress, logical frame admission and the entry poll. Generated code
+keeps explicit polls, polls on Compact back edges, and polls at return before
+publishing results. In a fused `ForLoop`, a checked step commits before the
+branch test; only a taken back edge polls. Step overflow and back-edge poll
+failure retain distinct source origins at the same logical word PC. Numeric
+traps retain the interpreter's fault kind and word PC. At scalar-only sites a
+native caller passes the call-site word PC and a native-stack scalar snapshot.
+For calls in bodies with reference slots or outgoing reference windows, Runtime
+stages both banks in its rooted frame storage. Runtime resolves the target and
+checks the shared logical call windows before committing a child frame. Each
+native entry also checks thread stack headroom independently of VM limits.
 
-The backend owns emission, legalization, target configuration and executable pages.
-Runtime owns installation, invocation, frames, GC, cancellation, generations
-and reload. VM owns interpreter execution and selection from a prepared entry.
-SDK owns preparation/cache orchestration. The CLI selects this path only when built
-with its `jit` feature and invoked with `--jit`.
+References never travel through the scalar ABI. An internal reference return
+writes to the caller's protected slot before clearing the callee's bank. Only an
+external return applies the Host escape check. Heap operations reuse Runtime's
+existing helpers with the same roots, Host checks and fault origins; only their
+scalar inputs and outputs cross the native helper boundary. A failure retains
+the originating frame and word PC. Native providers use the interpreter's
+binding and reentry checks; a terminal nested fault wins over a provider's
+return value. A Rust provider panic resumes unwinding only after control is
+back in Rust. Cold static access uses the exact initializer recipe, then
+retries the parked access without replaying prior effects.
 
-## Supported Native Subset
+Scheduler slices, including synchronous callbacks invoked from a slice, always
+interpret. A synchronous callback outside a slice can enter an eligible JIT or AOT body.
+An admitted native body never suspends or restarts in the interpreter after failure.
+`Runtime::set_jit_exclusions` replaces one actor's entry exclusions using exact
+image/body locations. It neither pins code nor affects a replacement image or
+another actor. It does not change the link-time `require_jit_entry` policy or
+provide mid-frame debugger inspection.
 
-The implemented backend supports zero-argument functions with a single return block
-and Unit/Bool/i32 values: constants, moves, checked i32
-add/subtract/multiply/negation, boolean not, supported equality/order comparisons and
-return. Native tests explicitly assert native entry/status; interpreter success alone
-is not evidence that a function compiled.
+## Code lifetime and reload
 
-Locals, control flow, calls, GC-bearing values, other numeric families and
-remainder/division currently use interpreter fallback. Extending this coverage is
-separate follow-up work. LLVM, optimizing tiers, speculative inlining, deoptimization and tracing JIT
-remain outside this baseline. [AOT deployment](aot.md) persists the same scalar
-subset through a separate object/link/load route.
-
-## Runtime ABI and Safepoints
-
-The scalar entry accepts invocation-context and result pointers and returns an ABI status.
-The context borrows an opaque runtime pointer and immutable runtime helper table.
-Result tags/fields and helper signatures live in `kagari-abi`; runtime Rust `Value`
-layout is not a machine-code contract. Backend implementation is trusted unsafe host
-code and must retain callable pages/links and avoid unwinding across the C ABI.
-
-Every logical instruction and return visits the declared step helper with the sealed
-logical offset. Runtime records the origin, observes terminal state/cancellation,
-collects at the safepoint before the operation runs. Optimized MIR preserves
-required polling and observable effects; there is no instruction charging.
-Overflow and resource exhaustion must agree
-with the interpreter in trap order, source location and completed effects.
-
-Current scalar safepoints have empty root maps. Future GC-bearing support requires
-physical maps implementing MIR's logical liveness/root facts. Missing native support
-for a valid root contract selects fallback before entry. Host calls and typed paths
-must preserve installed interface checks, scoped borrows, no-escape rules, generation
-validation and mutation commit guarantees through shared runtime services.
-
-## Preparation and Fallback
-
-Hosts explicitly call detached `NativeCompiler::prepare`, then local
-`NativeCode::install`, then `execute_prepared`. Compilation has no Runtime,
-script effects or local JIT policy. It validates exact product/entry, backend
-configuration, cancellation and the compiler product. Source and artifact routes
-share this flow; immutable finalized products may be distributed to recipients.
-
-Installation independently checks the recipient's exact revision and Runtime
-ownership before policy can select fallback. It uses the Runtime default
-`ExecutionContext.jit_policy`; each invocation independently uses the context
-passed to `execute_prepared`. Disabled installation returns an explicit fallback
-entry without mutating the compilation product. Enabling a later invocation does
-not retroactively install that decision. Disabling an invocation interprets even
-a previously native-prepared function without changing or consuming its handle.
-
-Execution validates the local handle's Runtime, function and supplying version
-before policy can select interpretation. Invalid/stale/foreign input is an error,
-not fallback permission. Reports identify fallback and its policy reason; the same
-valid native handle can later execute under an enabled context. Ordinary `execute`
-remains interpreter-only. Compilation cache ownership and page lifetimes are in
-[the backend contract](codegen-backend.md#preparation-installation-and-execution).
-
-Missing portable MIR, unsupported valid operations, disabled JIT policy and an
-attached execution observer select pre-entry interpreter fallback. Compiler/link
-errors, invalid inputs, stale/foreign handles and failures after native entry remain
-errors. Native execution never restarts in the interpreter after partial work.
-Execution reports expose Native or InterpreterFallback with diagnostics.
-
-`JitPolicy` includes future scheduling choices, but automatic compile-on-load,
-first-call and threshold scheduling are not implemented. Hosts schedule explicit
-preparation. Policy cannot change source-visible semantics or bypass installed interface contracts.
-
-## Debugging
-
-The baseline debugger is interpreter-first. Native execution with an attached
-observer falls back before entering code. Line tables, spans and flags claiming safe
-callbacks alone are insufficient: native observer callbacks and live value locations
-must be implemented and tested before debugged execution can run natively.
-
-## Code Lifetime and Reload
-
-Each compilation product owns its code independently of the compiler object and
-later compilations. An installed native handle binds that product to an immutable
-loaded function and its retained dependency closure. It keeps old pages and versions
-alive across publication, active calls and backend/prepared-program destruction.
-
-Reload validates a candidate and publishes a new epoch without retargeting old
-handles. Calls through the latest published entry use the new version; explicit
-retained old handles execute their original version. Mixing a prepared native entry
-with another function/version is rejected. Failed reload leaves current entrypoints
-unchanged. Interpreter cache invalidation is separate from native page ownership.
-
-## Acceptance
-
-- Native-supported cases match interpreter values, traps, origins and completed effects, for source and encoded artifacts.
-- Unsupported and observer/policy cases select fallback before any native effects.
-- Native failures preserve traces and do not restart execution.
-- GC, cancellation, call-depth failures and faults release roots and frames.
-- Old/new native entries retain their exact code and dependency versions across reload.
-  Retention does not authorize a new ordinary call through stale prepared code;
-  preparation must match the current selected call route.
-- Native-only artifact consumers compile and run without frontend dependencies.
-- Workspace checks and optional feature tests pass; follow-up coverage expansion must
-  preserve the same runtime safety and semantic boundaries.
+An admitted native computation retains its exact code lease. Linked actors can
+share the immutable image while owning their independent mutable state. Both
+update preparation APIs compile the exact candidate off the publication lock:
+compile failure or observed cancellation produces no update, and a stale update
+cannot replace the active image. Ordinary typed handles and `CallDirect` select
+the actor's current adopted publication; `CallHelper` selects from the exact
+caller lease. Generated closures retain their creation lease and captures;
+named callable values select the current body. String literal reads use the
+exact executing lease. A
+certified scalar self-tail site reuses its frame only if the resolved
+call satisfies Runtime's tail-reuse rules, including exact lease and body
+identity. Otherwise it uses ordinary call admission. See
+[activation](module-activation.md#live-installations-and-call-selection) and
+[execution](execution.md).

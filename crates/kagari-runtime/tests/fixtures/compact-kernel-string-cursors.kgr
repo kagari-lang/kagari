@@ -1,0 +1,98 @@
+use alloc::string::{Split, String};
+
+use core::iter::Iterator;
+
+use core::option::{None, Option, Some};
+
+pub fn make_split(text: String, separator: String) -> Split {
+    text.split(separator)
+}
+
+pub fn split_view(cursor: Split) -> Iterator<Item = String> {
+    cursor
+}
+
+pub fn pull(cursor: Split) -> String {
+    match cursor.next() {
+        Some(field) => field,
+        None => "exhausted",
+    }
+}
+
+pub fn pull_then_trap(cursor: Split, zero: i32) -> i32 {
+    cursor.next();
+    1 / zero
+}
+
+fn is_field(actual: Option<String>, expected: String) -> bool {
+    match actual {
+        Some(field) => field == expected,
+        None => false,
+    }
+}
+
+fn at_end(actual: Option<String>) -> bool {
+    match actual {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+pub fn lexical_split() -> bool {
+    val fields = "|é||🙂|".split("|");
+    val view: Iterator<Item = String> = fields;
+    val scalars = "é🙂".split("");
+    val empty = "".split("");
+    val missing = "".split("|");
+    is_field(fields.next(), "") && is_field(view.next(), "é") && is_field(fields.next(), "") &&
+        is_field(view.next(), "🙂") &&
+        is_field(fields.next(), "") &&
+        at_end(view.next()) &&
+        at_end(fields.next()) &&
+        is_field(scalars.next(), "") &&
+        is_field(scalars.next(), "é") &&
+        is_field(scalars.next(), "🙂") &&
+        is_field(scalars.next(), "") &&
+        at_end(scalars.next()) &&
+        is_field(empty.next(), "") &&
+        is_field(empty.next(), "") &&
+        at_end(empty.next()) &&
+        is_field(missing.next(), "") &&
+        at_end(missing.next())
+}
+
+pub fn other_cursors() -> bool {
+    val text = "aé🙂";
+    val chars = text.chars();
+    val indices = text.char_indices();
+    val bytes = text.bytes();
+    val lines = "é\r\n\n🙂\r".lines();
+    val words = "\t é　🙂  ".split_whitespace();
+    val indexed = match (indices.next(), indices.next(), indices.next(), indices.next()) {
+        (Some((0, 'a')), Some((1, 'é')), Some((3, '🙂')), None) => true,
+        _ => false,
+    };
+    val scalar = match (chars.next(), text.chars().next(), chars.next(), chars.next(), chars.next()) {
+        (Some('a'), Some('a'), Some('é'), Some('🙂'), None) => true,
+        _ => false,
+    };
+    val encoded = match (
+        bytes.next(),
+        bytes.next(),
+        bytes.next(),
+        bytes.next(),
+        bytes.next(),
+        bytes.next(),
+        bytes.next(),
+        bytes.next()
+    ) {
+        (Some(97), Some(195), Some(169), Some(240), Some(159), Some(153), Some(130), None) => true,
+        _ => false,
+    };
+    indexed && scalar && encoded && is_field(lines.next(), "é") && is_field(lines.next(), "") &&
+        is_field(lines.next(), "🙂\r") &&
+        at_end(lines.next()) &&
+        is_field(words.next(), "é") &&
+        is_field(words.next(), "🙂") &&
+        at_end(words.next())
+}

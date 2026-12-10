@@ -1,0 +1,27 @@
+trait Other {}
+
+trait Peer {
+    type Item;
+}
+
+trait Source<T> {
+    type View: Peer<Item = T>;
+
+    fn view(self) -> Self::View;
+}
+
+struct Views<T, R> {
+    val own: Reader<R, Item = T>,
+    val peer: Peer<Item = T>,
+    val wrong_item: Reader<R, Item = i32>,
+    val unrelated: Other
+}
+
+trait Reader<R> {
+    type Item;
+
+    fn views(self, other: R) -> Views<Self::Item, R> where R: Source<Self::Item> {
+        val peer = other.view();
+        Views<Self::Item, R> { own: self, peer, wrong_item: self, unrelated: self }
+    }
+}

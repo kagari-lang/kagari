@@ -1,0 +1,28 @@
+pub host struct Player {
+    pub var hp: i32,
+}
+
+pub native fn hp(player: Player) -> i32;
+
+trait Mark {
+    const LEVEL: i32;
+}
+
+trait Read<T: Mark> {
+    native fn read<U: Mark>(self, value: T, extra: U) -> U;
+}
+
+struct Cell<T: Mark> {}
+
+impl<T: Mark> Read<T> for Cell<T> {}
+
+impl<T: Mark> Cell<T> {
+    native fn echo<U>(self, extra: U) -> U;
+}
+
+enum Envelope<T> {
+    Named {
+        value: T
+    },
+    Positional(T),
+}

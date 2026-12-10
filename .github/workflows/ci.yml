@@ -81,19 +81,17 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Check scalar source generation
-        run: |
-          uv run python -m unittest discover -s scripts/tests -p test_scalar_generation.py
-          uv run python scripts/generate_scalar_execution.py --check
-
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Check frontend benchmark tooling
-        run: uv run python -m unittest discover -s scripts/tests -p 'test_*benchmark.py'
+      - name: Check benchmark tooling
+        run: uv run python -m unittest discover -s scripts/tests -p 'test_*benchmark*.py'
 
       - name: Check HIR benchmark evidence
         run: uv run python scripts/benchmark_hir.py --check
+
+      - name: Emit SDK mixed-provider artifact
+        run: uv run python scripts/check_features.py --emit-mixed
 
       - name: Run tests
         run: cargo test --workspace --no-fail-fast
@@ -110,7 +108,7 @@ jobs:
         run: 'cargo test --locked -p kagari-format --lib tests::complete_grammar_fixture_inventory:: -- --ignored'
 
       - name: Run host-driven async example
-        run: cargo run --locked -p kagari --no-default-features --features source --example async_tasks
+        run: cargo run --locked -p kagari --no-default-features --features stdlib --example async_tasks
 
       - name: Check standalone SDK feature consumers
         run: uv run python scripts/check_features.py
@@ -134,17 +132,14 @@ jobs:
       - name: Prepare Miri sysroot
         run: cargo +nightly-2026-10-22 miri setup --target x86_64-unknown-linux-gnu
 
-      - name: Check graph operations against independent reachability
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --test graph_model
+      - name: Check paged heap roots, layouts, and finalization
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- heap::tests
 
-      - name: Check layouts and failure cleanup
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --test failures --test layouts --no-fail-fast
+      - name: Check traced Native mutation and synchronous reentry
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- traced_native_edit_roots native_reentry_rebases
 
-      - name: Check typed access panic and quarantine contracts
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --lib access::fields::tests
-
-      - name: Check shared access, erased layouts, thread transfer and execution roots
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-gc --target x86_64-unknown-linux-gnu --test ownership --test dynamic --test root_source --no-fail-fast -- shared_scope_reads following_an_edge_borrowed owning_handles layout_tokens scalar_domains frame_reuse_new_frontiers
+      - name: Check Host scopes, parked execution and JIT root handoff
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests vm::tests::jit_roots
 
   editor-tooling:
     runs-on: ubuntu-latest
@@ -156,6 +151,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Install Rust with the Zed extension target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
 
       - name: Install Node.js
         uses: actions/setup-node@v7
@@ -189,7 +189,7 @@ jobs:
       - name: Test grammar corpus and selected syntax boundaries
         run: npm run test:grammar
 
-      - name: Build and validate Zed WASM grammar (download official WASI SDK 34)
+      - name: Build the Zed adapter and WASM grammar (download official WASI SDK 34)
         timeout-minutes: 6
         run: npm run build:zed -- --download-sdk
 
@@ -221,6 +221,52 @@ jobs:
           path: target/editors/*.vsix
           if-no-files-found: error
 
+  compact-jit:
+    name: Compact JIT (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify native Rust toolchain
+        shell: bash
+        run: rustc -vV | grep -Fx 'host: ${{ matrix.target }}'
+
+      - name: Install uv for the source-free consumer
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.9"
+          python-version: "3.12"
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: compact-jit
+
+      - name: Run Compact machine-code ABI tests
+        run: cargo test --locked -p kagari-codegen-cranelift --lib jit::compact --no-fail-fast
+
+      - name: Run SDK differential and reload tests
+        run: cargo test --locked -p kagari --no-default-features --features stdlib,jit --test compact_jit --no-fail-fast
+
+      - name: Run source-free JIT consumer
+        run: uv run --locked python scripts/check_features.py --jit-only
+
   windows-aot:
     runs-on: windows-latest
 
@@ -247,8 +293,14 @@ jobs:
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Test AOT object emission and stack probing
+        run: cargo test --locked -p kagari-codegen-cranelift --lib object::tests --no-fail-fast
+
       - name: Test native deployment contracts
-        run: cargo test --locked -p kagari --features aot-build --lib aot::tests --no-fail-fast
+        run: cargo test --locked -p kagari --features aot-build --lib aot --no-fail-fast
+
+      - name: Test AOT reload and retained execution
+        run: cargo test --locked -p kagari-runtime --lib vm::tests::jit::aot --no-fail-fast
 
       - name: Enable symbolic links for formatter contracts
         shell: pwsh
@@ -270,8 +322,19 @@ jobs:
         timeout-minutes: 5
         run: cargo test --locked -p kagari-analyzer --test stdio --no-fail-fast
 
+      - name: Test independent Host export and LSP refresh
+        timeout-minutes: 10
+        run: |
+          cargo build --locked -p kagari --example export_declarations
+          cargo build --locked -p kagari-analyzer --bin kagari-analyzer
+          uv run python scripts/test_declaration_export.py
+
       - name: Test CLI AOT and JIT arguments
         run: cargo test --locked -p kagari-cli --features aot,jit -- tests::parses tests::rejects_jit_for_aot_bundle
 
       - name: Prove independent compiler-free deployment
-        run: uv run python scripts/check_aot.py
+        run: uv run --locked python scripts/check_aot.py
+
+      - name: Check all 47 interpreter, JIT, AOT and Lua benchmark routes
+        timeout-minutes: 20
+        run: uv run --locked python scripts/benchmark_lua.py --all-native --check --runs 1

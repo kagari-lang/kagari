@@ -1,33 +1,37 @@
-use crate::source::elaborate::{build::Builder, elaborate};
-use crate::source::lower::{
-    MirLoweringError,
-    instances::{Instance, InstancePlanner},
-    state::{FunctionLowerer, LoweringSignature},
-};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, mapping::DefinitionMappingError};
-use kagari_contract::standard::RuntimePrimitive;
-use kagari_hir::{
-    compile_input::{
-        body::{BodyRoot, bindings::BindingId},
-        program::CheckedModule,
+use crate::source::{
+    admission::CheckedModule,
+    elaborate::build::Builder,
+    lower::{
+        MirLoweringError,
+        instances::{Instance, InstancePlanner},
+        state::{FunctionLowerer, LoweringSignature},
     },
-    hir::{ids::ExprId, item::function::Function},
-    language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
-    types::TypeId,
 };
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    exec_types::{GeneratedEntry, bridges::ProtocolHelper},
+};
+use kagari_hir::hir::{ids::ExprId, item::function::Function};
 use kagari_mir::{
     debug::MirCapturedBindingDebugInfo,
-    function::{MirFunction, MirParameter},
-    instruction::{Instruction, Terminator},
+    function::{MirCarrier, MirFunction},
+    instruction::Terminator,
+};
+use kagari_sema::{
+    aggregates::CatalogView,
+    compile_input::body::{BodyRoot, bindings::BindingId},
+    language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
 };
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement, language::Protocol, scalar::BuiltinType,
+    language::{Protocol, operation::NativeCallableRequirement},
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 use std::iter;
 
-fn completed_output(future: &TypeId) -> Result<TypeId, MirLoweringError> {
-    let TypeId::NativeObject(nominal) = future else {
+fn completed_output(future: &Ty) -> Result<Ty, MirLoweringError> {
+    let TyKind::NativeObject(nominal) = future.kind() else {
         return Err(MirLoweringError::MissingBinding("checked Future result"));
     };
     nominal
@@ -39,12 +43,13 @@ fn completed_output(future: &TypeId) -> Result<TypeId, MirLoweringError> {
 
 pub(crate) fn lower_callable<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
     let body = instance.callable.clone().expect("callable adapter");
-    let Some(TypeId::Function { params, result }) =
-        callable_signature(&planner.definitions(), &body.interface)
+    let Some(TyKind::Function { params, result }) =
+        (callable_signature(&body.interface)).map(Ty::into_kind)
     else {
         return Err(MirLoweringError::MissingBinding(
             "callable adapter signature",
@@ -56,61 +61,21 @@ pub(crate) fn lower_callable<'a>(
         params: Default::default(),
         return_type: *result,
     };
-    let mut lowerer = FunctionLowerer::new(module, &typed, None, instance, planner)?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     lowerer.function.name = typed.name;
     lowerer.function.debug.source_span = body.span;
     let mut values = Vec::new();
     for (index, ty) in iter::once(&body.receiver).chain(params.iter()).enumerate() {
-        let physical = lowerer.value_type(ty)?;
         let name = if index == 0 {
             "receiver".into()
         } else {
             format!("arg_{}", index - 1)
         };
-        let local = lowerer.alloc_local(name.clone(), physical, body.span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .unwrap()
-            .is_parameter = true;
-        lowerer.function.params.push(MirParameter {
-            name,
-            ty: physical,
-            local,
-        });
-        let semantic = lowerer.semantic_type(ty)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(index, semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic.clone());
-        let value = lowerer.alloc_temp(physical);
-        lowerer
-            .function
-            .semantic
-            .registers
-            .insert(value.temp.index(), semantic);
-        lowerer.emit(Instruction::LoadLocal { dst: value, local });
-        values.push(value);
+        let local = lowerer.add_parameter(name, lowerer.semantic_type(ty)?, body.span, None);
+        values.push(lowerer.load_local(local)?);
     }
     let result = lowerer.with_debug_span(body.span, |lowerer| {
-        let packed = if params.is_empty() {
-            lowerer.lower_unit()
-        } else {
-            let dst = lowerer.alloc_temp(ValueType::HeapObject);
-            lowerer.emit(Instruction::MakeTuple {
-                dst,
-                elements: values[1..].iter().copied().collect(),
-            });
-            dst
-        };
+        let packed = lowerer.pack_arguments(values[1..].iter().copied().collect())?;
         lowerer.lower_applied_operator(
             body.interface,
             body.receiver,
@@ -129,6 +94,7 @@ pub(crate) fn lower_callable<'a>(
 
 pub(crate) fn lower_protocol<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
@@ -148,46 +114,31 @@ pub(crate) fn lower_protocol<'a>(
     ) || (arithmetic && protocol.binary_operator());
     // Arithmetic markers must retain the selected application, including an
     // omitted Output binding, rather than reconstruct a stronger intrinsic view.
-    let interface = match instance.key.arguments.get(1) {
-        Some(TypeId::Trait(interface)) => interface.clone(),
+    let interface = match instance.key.generated.as_deref() {
+        Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+            interface: Some(interface),
+            ..
+        })) => (interface).clone(),
         _ if arithmetic => {
             return Err(MirLoweringError::MissingBinding(
                 "primitive arithmetic adapter interface",
             ));
         }
         _ => protocol
-            .nominal(&planner.definitions())
+            .nominal(planner.catalog)
             .expect("registered protocol identity"),
     };
-    let iteration_result = if protocol.iteration() || protocol == Protocol::Fn {
+    let adapter_result = if matches!(protocol, Protocol::Iterator | Protocol::Fn) {
         Some(planner.protocol_adapter_result(&interface, &receiver)?)
     } else {
         None
     };
-    let generic_params = match &receiver {
-        TypeId::Tuple(members) if !receiver.is_concrete() => members
-            .iter()
-            .filter_map(|ty| {
-                let TypeId::Generic(parameter) = ty else {
-                    return None;
-                };
-                Some(parameter.clone())
-            })
-            .collect::<Vec<_>>(),
-        _ => vec![],
-    };
-    let bounds = generic_params
-        .iter()
-        .map(|parameter| (TypeId::Generic(parameter.clone()), vec![interface.clone()]))
-        .collect();
     let typed = LoweringSignature {
-        bounds,
+        bounds: Default::default(),
         name: String::new(),
         params: Default::default(),
         return_type: match protocol {
-            Protocol::Iterable | Protocol::Iterator | Protocol::Fn => {
-                iteration_result.expect("protocol result")
-            }
+            Protocol::Iterator | Protocol::Fn => adapter_result.expect("protocol result"),
             Protocol::Neg
             | Protocol::Add
             | Protocol::Sub
@@ -195,9 +146,9 @@ pub(crate) fn lower_protocol<'a>(
             | Protocol::Div
             | Protocol::Rem
             | Protocol::From => receiver.clone(),
-            Protocol::PartialOrd => ordering_type(&planner.definitions(), true),
-            Protocol::Ord => ordering_type(&planner.definitions(), false),
-            _ => TypeId::Builtin(match protocol {
+            Protocol::PartialOrd => ordering_type(planner.catalog, true),
+            Protocol::Ord => ordering_type(planner.catalog, false),
+            _ => Ty::builtin(match protocol {
                 Protocol::PartialEq => BuiltinType::Bool,
                 Protocol::Hash => BuiltinType::I64,
                 Protocol::Debug | Protocol::Display => BuiltinType::String,
@@ -206,9 +157,8 @@ pub(crate) fn lower_protocol<'a>(
         },
     };
 
-    let mut lowerer = FunctionLowerer::new(module, &typed, None, instance, planner)?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     let member_name = match protocol {
-        Protocol::Iterable => "iter",
         Protocol::Iterator => "next",
         Protocol::PartialEq => "eq",
         Protocol::Ord => "cmp",
@@ -226,14 +176,19 @@ pub(crate) fn lower_protocol<'a>(
         Protocol::Display => "display",
         _ => unreachable!("checked adapter kind"),
     };
-    let protocol_owner = protocol
-        .definition(&lowerer.planner.definitions())
-        .expect("registered protocol");
     let member = lowerer
         .planner
-        .context
-        .intern_child(protocol_owner, DefinitionKind::Method, member_name, 0)
-        .map_err(DefinitionMappingError::from)?;
+        .catalog
+        .trait_(&interface.declaration)
+        .and_then(|signature| {
+            signature
+                .methods
+                .iter()
+                .find(|method| method.name == member_name)
+        })
+        .ok_or(MirLoweringError::MissingBinding("protocol member"))?
+        .id
+        .clone();
     let required = NativeCallableRequirement {
         receiver: lowerer.planner.encode_type(&receiver),
         interface: lowerer.planner.encode_nominal(&interface),
@@ -242,10 +197,9 @@ pub(crate) fn lower_protocol<'a>(
     };
     // Direct derived equality also works without an installed protocol contract.
     // Only a checked, declared implicit application can be selected by native code.
-    if lowerer.function.semantic.generic.is_some()
-        || lowerer
-            .planner
-            .has_protocol_application(&required, &receiver, &interface)?
+    if lowerer
+        .planner
+        .has_protocol_application(&required, &receiver, &interface)?
     {
         lowerer.function.semantic.protocol_adapter = Some(required.clone());
     }
@@ -264,40 +218,13 @@ pub(crate) fn lower_protocol<'a>(
         } else {
             &receiver
         };
-        let physical = lowerer.value_type(parameter)?;
-        let name = format!("arg_{index}");
-        let local = lowerer.alloc_local(name.clone(), physical, lowerer.function.debug.source_span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .expect("protocol parameter")
-            .is_parameter = true;
-        lowerer.function.params.push(MirParameter {
-            name,
-            ty: physical,
-            local,
-        });
-        let semantic = lowerer.semantic_type(parameter)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(index, semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic.clone());
-        let value = lowerer.alloc_temp(physical);
-        lowerer
-            .function
-            .semantic
-            .registers
-            .insert(value.temp.index(), semantic);
-        lowerer.emit(Instruction::LoadLocal { dst: value, local });
-        args.push(value);
+        let local = lowerer.add_parameter(
+            format!("arg_{index}"),
+            lowerer.semantic_type(parameter)?,
+            lowerer.function.debug.source_span,
+            None,
+        );
+        args.push(lowerer.load_local(local)?);
     }
     let value = match protocol {
         Protocol::Neg
@@ -306,28 +233,13 @@ pub(crate) fn lower_protocol<'a>(
         | Protocol::Mul
         | Protocol::Div
         | Protocol::Rem
-        | Protocol::Iterable
         | Protocol::Iterator
         | Protocol::Fn
         | Protocol::From => {
-            if protocol == Protocol::Iterable && typed.return_type == receiver {
-                args[0]
-            } else {
-                lowerer.lower_applied_operator(
-                    interface,
-                    receiver.clone(),
-                    &required.member,
-                    &args,
-                )?
-            }
+            lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
         }
-        Protocol::PartialOrd => lowerer.emit_intrinsic(
-            RuntimePrimitive::ValuePartialCmp,
-            &args,
-            ValueType::HeapObject,
-        ),
-        Protocol::Ord => {
-            lowerer.emit_intrinsic(RuntimePrimitive::ValueCmp, &args, ValueType::HeapObject)
+        Protocol::PartialOrd | Protocol::Ord => {
+            lowerer.lower_builtin_order(&args, protocol == Protocol::PartialOrd)?
         }
         Protocol::Debug | Protocol::Display => lowerer.emit_intrinsic(
             if protocol == Protocol::Debug {
@@ -336,7 +248,6 @@ pub(crate) fn lower_protocol<'a>(
                 RuntimePrimitive::ValueDisplay
             },
             &args,
-            ValueType::Str,
         ),
         _ => lowerer.lower_protocol_body(protocol, &receiver, &args, 0)?,
     };
@@ -347,6 +258,7 @@ pub(crate) fn lower_protocol<'a>(
 
 pub(crate) fn lower_function<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     function: &Function,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
@@ -359,20 +271,23 @@ pub(crate) fn lower_function<'a>(
         .find(|typed| typed.id == function.id)
         .ok_or(MirLoweringError::MissingTypedFunction(function.id))?;
     let mut typed = typed.clone();
-    if instance.resume {
+    if instance.is_future_body() {
         typed.return_type = completed_output(&typed.return_type)?;
     }
-    let input = module
-        .body_for(instance.body.owner())
+    let input = instance
+        .body
+        .owner()
+        .and_then(|owner| module.body_for(owner))
         .ok_or(MirLoweringError::MissingBinding("admitted function body"))?;
-    let is_factory = function.is_async && !instance.resume;
+    let is_factory = function.is_async && !instance.is_future_body();
     let body = if is_factory {
         None
     } else {
-        Some(elaborate(input, &planner.options.cancel)?)
+        Some(Builder::new(input, catalog, &planner.options.cancel)?.finish()?)
     };
     let mut lowerer = FunctionLowerer::new(
         module,
+        catalog,
         &LoweringSignature::from(&typed),
         body,
         instance,
@@ -401,26 +316,30 @@ pub(crate) fn lower_function<'a>(
 
 pub(crate) fn lower_closure<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     closure: ExprId,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
-    let input = module
-        .body_for(instance.body.owner())
+    let input = instance
+        .body
+        .owner()
+        .and_then(|owner| module.body_for(owner))
         .and_then(|body| body.closure(closure))
         .ok_or(MirLoweringError::MissingBinding("admitted nested callable"))?;
-    let builder = Builder::new(input, &planner.options.cancel)?;
+    let builder = Builder::new(input, catalog, &planner.options.cancel)?;
     let callable = builder
         .callable()
         .cloned()
         .ok_or(MirLoweringError::MissingBinding("nested callable contract"))?;
     let result = if callable.is_block {
         callable.ty.clone()
-    } else if let TypeId::Function { result, .. } = &callable.ty {
+    } else if let TyKind::Function { result, .. } = callable.ty.kind() {
         result.as_ref().clone()
     } else {
         return Err(MirLoweringError::MissingBinding("closure type"));
     };
+    // Disassembly selects these names within the output module, not within a HIR body.
     let typed = LoweringSignature {
         bounds: Default::default(),
         name: format!(
@@ -430,10 +349,10 @@ pub(crate) fn lower_closure<'a>(
             } else {
                 "closure"
             },
-            closure.index()
+            instance.id.index()
         ),
         params: Default::default(),
-        return_type: if instance.resume {
+        return_type: if instance.is_future_body() {
             completed_output(&result)?
         } else {
             result
@@ -445,47 +364,24 @@ pub(crate) fn lower_closure<'a>(
             "nested callable expression root",
         ));
     };
-    let is_factory = callable.is_async && !instance.resume;
+    let is_factory = callable.is_async && !instance.is_future_body();
     let expanded = if is_factory {
         None
     } else {
         Some(builder.finish()?)
     };
-    let mut lowerer = FunctionLowerer::new(module, &typed, expanded, instance, planner)?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, expanded, instance, planner)?;
     lowerer.function.name = typed.name;
     lowerer.mark_resume();
     lowerer.function.debug.source_span = callable.span;
     for capture in captures {
         let name = format!("capture_{}", lowerer.function.params.len());
-        let physical = if capture.by_cell {
-            ValueType::HeapObject
-        } else {
-            lowerer.value_type(&capture.ty)?
-        };
-        let local = lowerer.alloc_local(name.clone(), physical, callable.span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .expect("capture local")
-            .is_parameter = true;
-        let semantic = lowerer.semantic_type(&capture.ty)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(lowerer.function.params.len(), semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic);
-        lowerer.function.params.push(MirParameter {
+        let local = lowerer.add_parameter(
             name,
-            ty: physical,
-            local,
-        });
+            lowerer.semantic_type(&capture.ty)?,
+            callable.span,
+            capture.by_cell.then_some(MirCarrier::Cell),
+        );
         lowerer
             .function
             .debug
@@ -505,31 +401,12 @@ pub(crate) fn lower_closure<'a>(
         }
     }
     for param in callable.parameters {
-        let value_type = lowerer.value_type(&param.ty)?;
-        let local = lowerer.alloc_local(param.name.clone(), value_type, param.span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .expect("closure parameter")
-            .is_parameter = true;
-        let semantic = lowerer.semantic_type(&param.ty)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(lowerer.function.params.len(), semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic);
-        lowerer.function.params.push(MirParameter {
-            name: param.name,
-            ty: value_type,
-            local,
-        });
+        let local = lowerer.add_parameter(
+            param.name,
+            lowerer.semantic_type(&param.ty)?,
+            param.span,
+            None,
+        );
         lowerer.locals.insert(param.id, local);
     }
     if is_factory {

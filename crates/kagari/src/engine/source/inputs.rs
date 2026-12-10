@@ -4,18 +4,21 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{CheckedModule, PreparationOptions, analysis::SourceAnalysis, analysis_error},
+        source::{
+            CheckedModule, analysis::SourceAnalysis, analysis_error, is_foundation_file,
+            is_foundation_package,
+        },
+        source_providers::ProviderSelection,
     },
     error::EmbeddingError,
 };
-use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_contract::source::MAX_SOURCE_BYTES;
-use kagari_hir::analysis::{AnalysisSnapshot, inputs::AnalysisInputs};
-use kagari_mir::passes::PassOptions;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_compiler::source::COMPILER_FINGERPRINT;
+use kagari_exec::source::MAX_SOURCE_BYTES;
+use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
 use kagari_source::{
     identity::FileId,
+    source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
@@ -27,6 +30,7 @@ use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
 pub(crate) struct CheckedInputs {
     sources: SourceSnapshot,
     environment: Arc<AnalysisInputs>,
+    pub(super) source_providers: ProviderSelection,
     root: ModuleIdentity,
     provenance: Option<PackageBuildInput>,
     edited: bool,
@@ -38,6 +42,7 @@ pub(crate) struct CheckedInputs {
 #[derive(Debug, Clone)]
 pub(crate) enum SourceEdit {
     /// Resolved physical document from this capsule, not public update authority.
+    #[cfg(test)]
     Document {
         file: FileId,
         text: String,
@@ -46,6 +51,7 @@ pub(crate) enum SourceEdit {
         name: String,
         text: String,
     },
+    #[cfg(test)]
     Add {
         name: String,
         module: ModuleIdentity,
@@ -57,27 +63,31 @@ struct DocumentInput<'a> {
     name: Cow<'a, str>,
     module: &'a ModuleIdentity,
     text: &'a str,
+    foundation: bool,
 }
 
 impl CheckedInputs {
     pub(super) fn capture(
-        snapshot: &AnalysisSnapshot,
+        snapshot: &ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
+        source_providers: ProviderSelection,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
-            .file(root)
+            .module(root)
             .ok_or_else(|| source_error("file is absent from this source snapshot"))?;
         Ok(Arc::new(Self {
             sources: snapshot.physical_sources().clone(),
             environment: snapshot.inputs().clone(),
+            source_providers,
             root: root.source().module_identity().clone(),
             provenance,
             edited: false,
-            compiler_contract: KAGARI_COMPILER_FINGERPRINT,
+            compiler_contract: COMPILER_FINGERPRINT,
         }))
     }
 
+    #[cfg(test)]
     pub(crate) fn sources(&self) -> &SourceSnapshot {
         &self.sources
     }
@@ -86,6 +96,7 @@ impl CheckedInputs {
         &self.environment
     }
 
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &ModuleIdentity {
         &self.root
     }
@@ -100,23 +111,13 @@ impl CheckedInputs {
             .flatten()
     }
 
-    pub(crate) fn compiler_contract(&self) -> &str {
-        self.compiler_contract
-    }
-
-    pub(crate) fn document_name(
-        &self,
-        name: &str,
-        cancel: &CancellationToken,
-    ) -> CompileResult<String> {
-        self.database(cancel)?
-            .source_name(name)
-            .map_err(source_error)
-    }
-
     fn database(&self, cancel: &CancellationToken) -> CompileResult<SourceDatabase> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        SourceDatabase::new(self.environment().source_root()).map_err(source_error)
+        SourceDatabase::new(self.environment().source_root()).map_err(Into::into)
+    }
+
+    fn is_foundation_document(&self, file: &SourceFile) -> bool {
+        is_foundation_file(file) || is_foundation_package(file.module_identity().package())
     }
 
     fn documents(&self, cancel: &CancellationToken) -> CompileResult<Vec<DocumentInput<'_>>> {
@@ -134,6 +135,7 @@ impl CheckedInputs {
                     name: Cow::Borrowed(file.name()),
                     module: file.module_identity(),
                     text: file.text(),
+                    foundation: self.is_foundation_document(file),
                 })
             })
             .collect()
@@ -155,6 +157,7 @@ impl CheckedInputs {
         for edit in edits {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             let name = match edit {
+                #[cfg(test)]
                 SourceEdit::Document { file, text } => {
                     let index = self
                         .sources
@@ -164,12 +167,14 @@ impl CheckedInputs {
                     if !modified.insert(index) {
                         return Err(source_error("duplicate physical source edit"));
                     }
-                    documents[index].text = text;
+                    documents[index].replace(text)?;
                     continue;
                 }
-                SourceEdit::Replace { name, .. } | SourceEdit::Add { name, .. } => name,
+                SourceEdit::Replace { name, .. } => name,
+                #[cfg(test)]
+                SourceEdit::Add { name, .. } => name,
             };
-            let key = database.source_name(name).map_err(source_error)?;
+            let key = database.source_name(name)?;
             if !targets.insert(key.clone()) {
                 return Err(source_error(format!(
                     "duplicate physical source edit: {name}"
@@ -185,7 +190,7 @@ impl CheckedInputs {
                     match database.source_name(&document.name) {
                         Ok(name) if name == key => Some(Ok(index)),
                         Ok(_) => None,
-                        Err(message) => Some(Err(source_error(message))),
+                        Err(error) => Some(Err(error.into())),
                     }
                 })
                 .collect::<CompileResult<Vec<_>>>()?;
@@ -199,45 +204,60 @@ impl CheckedInputs {
             }
             let existing = matches.first().map(|index| &mut documents[*index]);
             match (edit, existing) {
+                #[cfg(test)]
                 (SourceEdit::Document { .. }, _) => {
                     unreachable!("resolved documents handled above")
                 }
-                (SourceEdit::Replace { text, .. }, Some(document)) => document.text = text,
+                (SourceEdit::Replace { text, .. }, Some(document)) => document.replace(text)?,
                 (SourceEdit::Replace { .. }, None) => {
                     return Err(source_error(format!("unknown captured document: {name}")));
                 }
+                #[cfg(test)]
                 (SourceEdit::Add { .. }, Some(_)) => {
                     return Err(source_error(format!(
                         "captured document already exists: {name}"
                     )));
                 }
+                #[cfg(test)]
                 (SourceEdit::Add { module, text, .. }, None) => {
-                    let captured = self.sources.packages().scope(&module.package).is_some()
+                    if is_foundation_package(module.package()) {
+                        return Err(source_error(format!(
+                            "cannot add a document to foundation package: {}",
+                            module.package().as_str()
+                        )));
+                    }
+                    let captured = self.sources.packages().scope(module.package()).is_some()
                         || self
                             .sources
                             .files()
-                            .any(|file| file.module_identity().package == module.package);
+                            .any(|file| file.module_identity().package() == module.package());
                     if !captured {
                         return Err(source_error(format!(
                             "cannot acquire package in source edit: {}",
-                            module.package.0
+                            module.package().as_str()
                         )));
                     }
                     documents.push(DocumentInput {
                         name: Cow::Owned(key),
                         module,
                         text,
+                        foundation: false,
                     });
                 }
             }
         }
         let documents = capture_documents(documents, cancel)?;
+        let foundation = self
+            .sources
+            .files()
+            .filter(|file| self.is_foundation_document(file));
         let sources = database
-            .replace_captured(documents, self.sources.packages().clone(), cancel)
-            .map_err(|message| capture_error(message, cancel))?;
+            .replace_captured(documents, self.sources.packages().clone(), cancel)?
+            .include_files(foundation.cloned(), cancel)?;
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
+            source_providers: self.source_providers.clone(),
             root: self.root.clone(),
             provenance: self.provenance.clone(),
             edited: self.edited || !edits.is_empty(),
@@ -245,7 +265,7 @@ impl CheckedInputs {
         }))
     }
 
-    /// Reconstructs fresh source and analysis databases solely from immutable inputs.
+    /// Checks the complete frozen snapshot in a fresh analysis database.
     pub(crate) fn recheck(
         self: &Arc<Self>,
         cancel: &CancellationToken,
@@ -258,33 +278,39 @@ impl CheckedInputs {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        let mut sources = self.database(cancel)?;
-        let documents = capture_documents(self.documents(cancel)?, cancel)?;
-        let source = sources
-            .replace_captured(documents, self.sources.packages().clone(), cancel)
-            .map_err(|message| capture_error(message, cancel))?;
-        let mut database = self.environment.database().map_err(source_error)?;
-        let snapshot = database.snapshot(source, cancel).map_err(analysis_error)?;
+        self.source_providers.validate(&self.sources, cancel)?;
+        let mut database = self.environment.database()?;
+        let snapshot = database
+            .snapshot(self.sources.clone(), cancel)
+            .map_err(analysis_error)?;
         let root = snapshot
-            .declaration_snapshot()
-            .files()
+            .modules()
             .find(|file| file.source().module_identity() == &self.root)
             .ok_or_else(|| source_error(format!("captured root is absent: {}", self.root)))?
             .source()
             .id();
-        let inputs = Arc::new(Self {
-            sources: snapshot.physical_sources().clone(),
-            ..self.as_ref().clone()
-        });
         Ok(SourceAnalysis {
             snapshot,
             root,
-            inputs,
+            inputs: self.clone(),
         })
     }
 }
 
-/// Validate final text sizes before any replay clones, including unchanged documents.
+impl<'a> DocumentInput<'a> {
+    fn replace(&mut self, text: &'a str) -> CompileResult<()> {
+        if self.foundation {
+            return Err(source_error(format!(
+                "cannot replace packaged foundation document: {}",
+                self.name
+            )));
+        }
+        self.text = text;
+        Ok(())
+    }
+}
+
+/// Validate final text sizes before copying candidate text, including unchanged documents.
 /// Source-package verification separately accounts for its metadata overhead.
 fn capture_documents(
     documents: Vec<DocumentInput<'_>>,
@@ -297,6 +323,7 @@ fn capture_documents(
     }
     documents
         .into_iter()
+        .filter(|document| !document.foundation)
         .enumerate()
         .map(|(index, document)| {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -400,108 +427,9 @@ fn source_text_chunks<'a>(
     })
 }
 
-/// Semantic lowering settings intentionally have no request cancellation token.
-#[derive(Debug, Clone)]
-struct LoweringSettings {
-    optimization: Option<PassOptions>,
-    max_generic_instances: usize,
-    max_type_nodes: usize,
-    max_type_depth: usize,
-    max_instructions: usize,
-}
-
-/// Immutable Send + Sync source inputs retained by the shared Program product.
-#[derive(Debug, Clone)]
-pub(crate) struct CompilationInputs {
-    checked: Arc<CheckedInputs>,
-    lowering: LoweringSettings,
-    #[cfg(feature = "native")]
-    retain_native_input: bool,
-}
-
-impl CompilationInputs {
-    pub(crate) fn capture(checked: Arc<CheckedInputs>, options: &MirLoweringOptions) -> Self {
-        let MirLoweringOptions {
-            optimization,
-            max_generic_instances,
-            max_type_nodes,
-            max_type_depth,
-            max_instructions,
-            cancel: _,
-        } = options;
-        Self {
-            checked,
-            #[cfg(feature = "native")]
-            retain_native_input: false,
-            lowering: LoweringSettings {
-                optimization: optimization.clone(),
-                max_generic_instances: *max_generic_instances,
-                max_type_nodes: *max_type_nodes,
-                max_type_depth: *max_type_depth,
-                max_instructions: *max_instructions,
-            },
-        }
-    }
-
-    pub(crate) fn with_preparation(&self, options: &PreparationOptions) -> Self {
-        #[cfg(not(feature = "native"))]
-        let _ = options;
-        Self {
-            #[cfg(feature = "native")]
-            retain_native_input: options.retain_native_input,
-            ..self.clone()
-        }
-    }
-
-    pub(crate) fn preparation_options(&self, cancel: CancellationToken) -> PreparationOptions {
-        PreparationOptions {
-            lowering: self.lowering(cancel),
-            #[cfg(feature = "native")]
-            retain_native_input: self.retain_native_input,
-        }
-    }
-
-    pub(crate) fn checked(&self) -> &Arc<CheckedInputs> {
-        &self.checked
-    }
-
-    /// Supplies cancellation for this request, never the original preparation's token.
-    pub(crate) fn lowering(&self, cancel: CancellationToken) -> MirLoweringOptions {
-        MirLoweringOptions {
-            optimization: self.lowering.optimization.clone(),
-            max_generic_instances: self.lowering.max_generic_instances,
-            max_type_nodes: self.lowering.max_type_nodes,
-            max_type_depth: self.lowering.max_type_depth,
-            max_instructions: self.lowering.max_instructions,
-            cancel,
-        }
-    }
-
-    pub(crate) fn with_edits(
-        &self,
-        edits: &[SourceEdit],
-        cancel: &CancellationToken,
-    ) -> CompileResult<Self> {
-        Ok(Self {
-            checked: self.checked.with_edits(edits, cancel)?,
-            lowering: self.lowering.clone(),
-            #[cfg(feature = "native")]
-            retain_native_input: self.retain_native_input,
-        })
-    }
-}
-
 fn source_error(message: impl Into<String>) -> EmbeddingError {
     EmbeddingError::Source {
         message: message.into(),
-    }
-}
-
-fn capture_error(message: String, cancel: &CancellationToken) -> EmbeddingError {
-    if cancel.check().is_err() {
-        EmbeddingError::Cancelled
-    } else {
-        source_error(message)
     }
 }
 
@@ -509,22 +437,22 @@ fn capture_error(message: String, cancel: &CancellationToken) -> EmbeddingError 
 mod tests {
     use super::*;
     use crate::engine::{
-        KagariEngine,
-        source::{PreparationOptions, compilation::Compilation},
+        core_engine,
+        source::{SourceSession, prepare},
     };
-    use kagari_common::identity::PackageId;
-    use kagari_hir::typeck::const_budget::ConstLimits;
+    use kagari_core_source::packaged_modules;
+    #[cfg(feature = "stdlib")]
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
-    use kagari_runtime::native::{
-        builder::ModuleBuilder, context::NativeCall, declarations::FunctionDecl, types::Type,
-    };
+    use kagari_sema::typeck::const_budget::ConstLimits;
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
-        source::SourceFile,
+        source_database::SourceLayer,
     };
-    use kagari_stdlib as stdlib;
     use kagari_syntax::parser::ParseLimits;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn core_session() -> SourceSession {
+        SourceSession::core(None, &Default::default()).unwrap()
+    }
 
     #[test]
     fn resulting_source_size_preflight_counts_retained_replacements_and_additions() {
@@ -586,41 +514,26 @@ mod tests {
         ));
     }
 
-    fn execute(engine: &KagariEngine, checked: &CheckedModule) -> i32 {
-        let prepared = engine
-            .prepare(checked, PreparationOptions::default())
+    fn execute(checked: &CheckedModule) -> i32 {
+        let cancel = CancellationToken::default();
+        let product = prepare(checked, &Default::default()).unwrap();
+        let program = core_engine(&cancel)
+            .unwrap()
+            .link(product, &cancel)
             .unwrap();
-        let mut runtime = engine.runtime(Default::default());
-        let program = runtime
-            .load_program(prepared.program(), Default::default())
-            .unwrap();
-        runtime
-            .execute_typed::<(), i32>(&program, "answer", (), &Default::default())
+        let answer = program.bind::<(), i32>("answer").unwrap();
+        program
+            .runtime(Default::default())
+            .call(answer, (), &cancel)
             .unwrap()
     }
 
     #[test]
-    fn capsule_is_send_sync_and_detaches_settings_declarations_and_callbacks() {
+    fn detached_inputs_keep_source_settings_after_the_session_is_dropped() {
         fn send_sync<T: Send + Sync>() {}
         send_sync::<CheckedInputs>();
-        send_sync::<CompilationInputs>();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let weak = Arc::downgrade(&calls);
-        let mut builder = KagariEngine::builder().unwrap();
-        builder.install_all(stdlib::modules().unwrap()).unwrap();
-        builder.source_root("/capsule").unwrap();
-        let mut native = ModuleBuilder::new("host", builder.declarations()).unwrap();
-        let function = native
-            .define_function(FunctionDecl::new("number").returns(Type::i32()))
-            .unwrap();
-        native
-            .bind(function, move |_: &mut NativeCall<'_>| {
-                calls.fetch_add(1, Ordering::Relaxed);
-                Ok(42i32)
-            })
-            .unwrap();
-        builder.install(native.finish().unwrap()).unwrap();
-        let engine = builder.build().unwrap();
+        let cancel = CancellationToken::default();
+        let session = SourceSession::core(Some("/capsule"), &cancel).unwrap();
         let const_limits = ConstLimits {
             max_steps: 1234,
             max_depth: 31,
@@ -629,89 +542,59 @@ mod tests {
             max_nesting: 50,
             ..Default::default()
         };
-        engine.set_const_limits(const_limits);
-        engine.set_parse_limits(parse_limits);
-        engine.set_max_semantic_diagnostics(23);
-        let cancel = CancellationToken::default();
-        let analysis = engine
-            .analyze_source(
-                SourceFile::new("main.kgr", "pub fn answer() -> i32 { host::number() }"),
-                &cancel,
+        session.set_const_limits(const_limits);
+        session.set_parse_limits(parse_limits);
+        session.set_max_semantic_diagnostics(23);
+        let file = session
+            .set_source(
+                "main.kgr",
+                "pub fn answer() -> i32 { 42 }".into(),
+                SourceLayer::Base,
             )
             .unwrap();
+        let (snapshot, providers) = session
+            .analyze_inputs(session.source_snapshot(), false, &cancel)
+            .unwrap();
+        let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
         let environment = analysis.inputs().environment().clone();
-        // Change the host session between analysis and its strict checked-program gate.
-        engine.set_const_limits(Default::default());
-        engine.set_parse_limits(Default::default());
-        engine.set_max_semantic_diagnostics(1);
-        engine.analysis.borrow_mut().set_native_modules(vec![]);
+        session.set_const_limits(Default::default());
+        session.set_parse_limits(Default::default());
+        session.set_max_semantic_diagnostics(1);
         let checked = analysis.check(&cancel).unwrap();
-        assert!(Arc::ptr_eq(checked.inputs().environment(), &environment));
-        let options = MirLoweringOptions {
-            max_generic_instances: 1025,
-            max_type_nodes: 8193,
-            max_type_depth: 65,
-            max_instructions: 1_000_001,
-            cancel: cancel.clone(),
-            optimization: Some(PassOptions {
-                max_work: 1_000_001,
-            }),
-        };
-        let compilation = Compilation::lower(&checked, &options).unwrap();
-        let capsule = compilation.inputs().clone();
+        let capture = checked.inputs();
+        assert!(Arc::ptr_eq(capture.environment(), &environment));
         cancel.cancel();
-        drop(engine);
-        assert!(
-            weak.upgrade().is_none(),
-            "capsule must not retain callback captures"
-        );
-        assert_eq!(capsule.checked().environment().const_limits(), const_limits);
-        assert_eq!(capsule.checked().environment().parse_limits(), parse_limits);
-        assert_eq!(
-            capsule.checked().environment().max_semantic_diagnostics(),
-            23
-        );
-        assert_eq!(capsule.checked().environment().source_root(), "/capsule");
-        assert_eq!(
-            capsule.checked().compiler_contract(),
-            KAGARI_COMPILER_FINGERPRINT
-        );
-        let request = CancellationToken::default();
-        let lowering = capsule.lowering(request.clone());
-        assert!(lowering.cancel.check().is_ok());
-        assert_eq!(
-            (
-                lowering.max_generic_instances,
-                lowering.max_type_nodes,
-                lowering.max_type_depth,
-                lowering.max_instructions
-            ),
-            (1025, 8193, 65, 1_000_001)
-        );
-        assert_eq!(lowering.optimization.as_ref().unwrap().max_work, 1_000_001);
-        let rebuilt = capsule.checked().recheck(&request).unwrap();
-        Compilation::lower(&rebuilt, &lowering).unwrap();
+        drop(session);
+        assert_eq!(capture.environment().const_limits(), const_limits);
+        assert_eq!(capture.environment().parse_limits(), parse_limits);
+        assert_eq!(capture.environment().max_semantic_diagnostics(), 23);
+        assert_eq!(capture.environment().source_root(), "/capsule");
+        assert_eq!(capture.compiler_contract, COMPILER_FINGERPRINT);
+        let rebuilt = capture.recheck(&CancellationToken::default()).unwrap();
+        assert_eq!(execute(&rebuilt), 42);
         assert!(matches!(
-            capsule.checked().recheck(&cancel),
+            capture.recheck(&cancel),
             Err(EmbeddingError::Cancelled)
         ));
     }
 
     #[test]
     fn direct_candidates_recheck_whole_inputs_without_changing_the_engine() {
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap())
-                .unwrap();
+        let engine = core_session();
         let checked = engine
             .compile_source(SourceFile::new(
                 "main.kgr",
-                "pub fn answer() -> i32 { 40 + 2 }",
+                "use core::array as _; pub fn answer() -> i32 { [0, 0].len() as i32 + 40 }",
             ))
             .unwrap();
-        let capsule = CompilationInputs::capture(checked.inputs().clone(), &Default::default());
+        let capsule = checked.inputs();
         let cancel = CancellationToken::default();
-        let rebuilt = capsule.checked().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
+        let rebuilt = capsule.recheck(&cancel).unwrap();
+        assert_eq!(execute(&rebuilt), 42);
+        for builtin in packaged_modules() {
+            let captured = rebuilt.inputs().sources().file(builtin.id()).unwrap();
+            assert!(Arc::ptr_eq(captured, builtin));
+        }
         let name = checked.source_name.clone();
         let candidate = capsule
             .with_edits(
@@ -722,9 +605,9 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        let changed = candidate.checked().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &changed), 43);
-        assert_eq!(execute(&engine, &checked), 42);
+        let changed = candidate.recheck(&cancel).unwrap();
+        assert_eq!(execute(&changed), 43);
+        assert_eq!(execute(&checked), 42);
         assert!(
             engine
                 .source_snapshot()
@@ -732,10 +615,43 @@ mod tests {
                 .next()
                 .unwrap()
                 .text()
-                .contains("40 + 2")
+                .contains("[0, 0].len()")
         );
-        assert_eq!(candidate.checked().root(), checked.module_identity());
-        assert!(candidate.checked().provenance().is_none());
+        assert_eq!(candidate.root(), checked.module_identity());
+        assert!(candidate.provenance().is_none());
+        let builtin = &packaged_modules()[0];
+        let captured = changed.inputs().sources().file(builtin.id()).unwrap();
+        assert!(Arc::ptr_eq(captured, builtin));
+        let new_module = builtin.module_identity().child("extension").unwrap();
+        for (edit, expected) in [
+            (
+                SourceEdit::Document {
+                    file: builtin.id(),
+                    text: String::new(),
+                },
+                "cannot replace packaged foundation document",
+            ),
+            (
+                SourceEdit::Replace {
+                    name: builtin.name().into(),
+                    text: String::new(),
+                },
+                "cannot replace packaged foundation document",
+            ),
+            (
+                SourceEdit::Add {
+                    name: "extension.kgr".into(),
+                    module: new_module,
+                    text: String::new(),
+                },
+                "cannot add a document to foundation package",
+            ),
+        ] {
+            assert!(matches!(
+                capsule.with_edits(&[edit], &cancel),
+                Err(EmbeddingError::Source { message }) if message.contains(expected)
+            ));
+        }
         for text in ["pub fn answer() -> i32 { true }", "pub fn answer( {"] {
             let invalid = capsule
                 .with_edits(
@@ -746,7 +662,7 @@ mod tests {
                     &cancel,
                 )
                 .unwrap();
-            let error = invalid.checked().recheck(&cancel).unwrap_err();
+            let error = invalid.recheck(&cancel).unwrap_err();
             let direct = engine
                 .compile_source(SourceFile::new(&name, text))
                 .unwrap_err();
@@ -793,10 +709,7 @@ mod tests {
                 );
             }
         }
-        let foreign = ModuleIdentity {
-            package: PackageId("not-captured".into()),
-            path: vec![],
-        };
+        let foreign = ModuleIdentity::root("not-captured");
         for edits in [
             vec![SourceEdit::Replace {
                 name: "absent.kgr".into(),
@@ -825,29 +738,50 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "stdlib")]
     #[test]
     fn package_candidates_keep_aliases_mappings_and_acquisition_provenance() {
         let cancel = CancellationToken::default();
         let sources = VirtualSources::new([
-            ("Kagari.toml".into(), Arc::from("[package]\nname = 'app'\nnamespace = 'tests/capsule'\nversion = '1.0.0'\n[dependencies]\nrules = { path = 'rules' }")),
+            ("Kagari.toml".into(), Arc::from("[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nrules = { path = 'rules' }")),
             ("src/lib.kgr".into(), Arc::from("pub fn answer() -> i32 { rules::value() }")),
-            ("rules/Kagari.toml".into(), Arc::from("[package]\nname = 'rules'\nnamespace = 'tests/capsule-rules'\nversion = '1.0.0'")),
+            ("rules/Kagari.toml".into(), Arc::from("[package]\nname = 'rules'\nversion = '1.0.0'")),
             ("rules/src/lib.kgr".into(), Arc::from("pub fn value() -> i32 { 42 }")),
-        ], &cancel).unwrap();
+        ], &cancel).unwrap().with_source_id("tests/capsule").unwrap();
         let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
         let package = project.programs().values().next().unwrap();
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap())
-                .unwrap();
+        let engine = SourceSession::standard(None, &cancel).unwrap();
         let checked = engine.compile_package(package, &cancel).unwrap();
         let capture = checked.inputs();
-        assert_eq!(capture.sources().files().count(), 2);
+        let packages = capture.sources().packages();
+        let rules = &packages
+            .scope(capture.root().package())
+            .unwrap()
+            .dependency_aliases["rules"];
+        assert_eq!(
+            capture
+                .sources()
+                .files()
+                .filter(|file| {
+                    let owner = file.module_identity().package();
+                    owner == capture.root().package() || owner == rules
+                })
+                .count(),
+            2
+        );
+        let prelude = packages
+            .scope(capture.root().package())
+            .unwrap()
+            .prelude
+            .as_ref()
+            .unwrap();
+        assert_eq!(prelude.package().as_str(), "kagari-std");
+        assert!(prelude.path_eq(&["prelude"]));
         let rebuilt = capture.recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &checked), execute(&engine, &rebuilt));
+        assert_eq!(execute(&checked), execute(&rebuilt));
         assert_eq!(checked.package_fingerprint(), rebuilt.package_fingerprint());
         let root = capture.sources().module(capture.root()).unwrap();
-        let mut added = capture.root().clone();
-        added.path.push("extra".into());
+        let added = capture.root().child("extra").unwrap();
         let candidate = capture
             .with_edits(
                 &[
@@ -869,7 +803,7 @@ mod tests {
         assert_eq!(candidate.sources().packages(), capture.sources().packages());
         assert!(candidate.sources().module(&added).is_some());
         let changed = candidate.recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &changed), 43);
+        assert_eq!(execute(&changed), 43);
         assert_eq!(
             changed.package_inputs().unwrap().fingerprint(),
             package.fingerprint()
@@ -878,37 +812,31 @@ mod tests {
             changed.package_fingerprint().is_none(),
             "old acquisition fingerprint must not identify edited bytes"
         );
-        assert_eq!(execute(&engine, &checked), 42);
+        assert_eq!(execute(&checked), 42);
     }
 
     #[test]
     fn explicit_snapshot_replay_does_not_collapse_equal_display_origins() {
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap())
-                .unwrap();
+        let engine = core_session();
         let cancel = CancellationToken::default();
-        let root = ModuleIdentity {
-            package: PackageId("app".into()),
-            path: vec![],
-        };
-        let dep = ModuleIdentity {
-            package: PackageId("rules".into()),
-            path: vec![],
-        };
+        let root = ModuleIdentity::root("app");
+        let dep = ModuleIdentity::root("rules");
         let packages = PackageEnvironment::new(
             [
                 (
-                    root.package.clone(),
+                    root.package().clone(),
                     PackageScope {
-                        dependencies: [("rules".into(), dep.package.clone())].into(),
-                        selection: "app-v1".into(),
+                        dependency_aliases: [("rules".into(), dep.package().clone())].into(),
+                        selection_fingerprint: Some([1; 32].into()),
+                        prelude: None,
                     },
                 ),
                 (
-                    dep.package.clone(),
+                    dep.package().clone(),
                     PackageScope {
-                        dependencies: Default::default(),
-                        selection: "rules-v1".into(),
+                        dependency_aliases: Default::default(),
+                        selection_fingerprint: Some([2; 32].into()),
+                        prelude: None,
                     },
                 ),
             ]
@@ -939,8 +867,16 @@ mod tests {
         let file = snapshot.module(&root).unwrap().id();
         let checked = engine.compile_snapshot(snapshot, file, &cancel).unwrap();
         let rebuilt = checked.inputs().recheck(&cancel).unwrap();
-        assert_eq!(execute(&engine, &rebuilt), 42);
-        assert_eq!(rebuilt.inputs().sources().files().count(), 2);
+        assert_eq!(execute(&rebuilt), 42);
+        assert_eq!(
+            rebuilt
+                .inputs()
+                .sources()
+                .files()
+                .filter(|file| file.name() == "src/lib.kgr")
+                .count(),
+            2
+        );
         assert!(rebuilt.package_inputs().is_none());
         assert!(matches!(
             checked.inputs().with_edits(

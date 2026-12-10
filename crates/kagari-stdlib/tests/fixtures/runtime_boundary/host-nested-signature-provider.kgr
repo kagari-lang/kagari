@@ -1,0 +1,5 @@
+use core::option::Option;
+
+use game::Player;
+
+pub native fn take(value: (Option<Player>,));

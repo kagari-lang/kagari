@@ -15,9 +15,10 @@ packages are **not functional releases**; start with
 
 - Check and execute typed `.kgr` programs with functions, closures, structs, enums,
   patterns, generics, traits/interfaces and `Option`/`Result` propagation. The
-  <a href={page('start/quickstart')}>quickstart</a> is a complete runnable example.
-- Use fixed-length arrays, growable `Vec` storage, read-only/mutable collection
-  interfaces, hash containers, immutable strings and ordinary lazy iteration.
+  <a href={page('start/quickstart')}>quickstart</a> starts with a runnable expression program.
+- Use fixed-length arrays, immutable strings and lazy iteration on your own
+  cursors. Stdlib supplies read-only/mutable collection interfaces; concrete
+  `Vec` and hash container providers are currently withdrawn.
   Begin with the <a href={page('library/overview')}>library guide</a> rather than
   assuming every similarly named Rust API exists.
 - Check local package workspaces and declared modules; emit and validate `.kbc`
@@ -64,11 +65,13 @@ for untrusted code; see <a href={source('docs/spec/security.md')}>execution cont
 
 ## Native execution is a limited optional mode
 
-The interpreter is the default CLI path. The optional Cranelift JIT supports a
-small scalar subset and selects interpreter fallback before entry for unsupported
-functions. A successful run with JIT requested is not proof that the program ran
-natively. The <a href={source('docs/spec/jit.md')}>JIT specification</a> owns current
-coverage and fallback rules.
+The interpreter is the default CLI path. The optional Cranelift JIT works from
+source and selects interpreter fallback before entry for unsupported functions.
+A successful source run with JIT requested is not proof that it ran natively.
+Source-free `.kbc` execution stays interpreter-only until MC03; explicitly asking
+for `--jit` on an artifact exits 2. The
+<a href={source('docs/spec/jit.md')}>JIT specification</a> owns current coverage
+and fallback rules.
 
 AOT is a separate, feature-gated trusted-bundle workflow for the documented
 x86_64 Windows MSVC scalar subset. It is not general cross-compilation or a

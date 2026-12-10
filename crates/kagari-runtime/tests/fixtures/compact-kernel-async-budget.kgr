@@ -1,0 +1,54 @@
+use core::cmp::PartialOrd;
+
+fn counted(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var total = 0;
+    loop {
+        total = total + index;
+        index = index + 1;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total
+}
+
+fn tail_add(count: i32, total: i32) -> i32 {
+    if count == 0 {
+        return total;
+    }
+    return tail_add(count - 1, total + 4);
+}
+
+fn subchain(start: i32, limit: i32) -> i32 {
+    val subtotal = counted(start, limit);
+    tail_add(3, subtotal) + 2
+}
+
+pub async fn bounded(start: i32, limit: i32) -> i32 {
+    subchain(start, limit) + 1000
+}
+
+pub async fn spinner() {
+    loop {}
+}
+
+static val TOTAL: i32 = counted(2, 16);
+
+pub async fn read_total() -> i32 {
+    TOTAL
+}
+
+fn narrow(seed: i32) -> i32 {
+    seed + 1
+}
+
+fn sum_wide(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i32 {
+    a + b + c + d + e + f + g + h
+}
+
+pub fn wide_caller(seed: i32) -> i32 {
+    val first = narrow(seed);
+    sum_wide(first, 2, 3, 4, 5, 6, 7, 8)
+}

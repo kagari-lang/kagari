@@ -1,0 +1,3 @@
+pub trait Mapper<T> {
+    fn map<U>(self, value: U) -> T;
+}

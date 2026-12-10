@@ -1,111 +1,155 @@
-use crate::tests::execution::common::{
-    compile_logging_test_bytecode, compile_test_bytecode, load_bytecode_program, load_test_module,
-    logging_module, round_trip_bytecode, standard_runtime,
-};
-use kagari_runtime::{
-    RuntimeConfig, host::HostError, module::entry::ProgramEntry,
-    native::conversion::context::ConversionContext, value::view::ValueView,
-};
+use super::common::{cold_compact_artifact, compile_compact, verify_stripped_compact};
+use crate::{authored_standard, io, portable};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_core_source::include_foundation;
+use kagari_runtime::compact::{CompactProviders, LinkError, NativeLinkFault};
+use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::sync::{Arc, Mutex};
 
-#[cfg(test)]
-use crate::tests::support::bytecode::load_bytecode;
-
 #[test]
-fn executes_source_lowered_declared_host_log() {
-    let messages = Arc::new(Mutex::new(Vec::<String>::new()));
-    let sink = Arc::clone(&messages);
-
-    let mut runtime = standard_runtime(RuntimeConfig::default());
-    logging_module(move |cx, args| {
-        let Some(message) = args.first() else {
-            return Err(HostError::new("host.log expects one string argument"));
-        };
-        cx.read_string(message, |text| {
-            sink.lock()
-                .expect("message sink should lock")
-                .push(text.to_owned());
-        })
-        .map_err(|error| HostError::new(error.to_string()))?;
-        Ok(ValueView::unit())
-    })
-    .install(&mut runtime)
-    .expect("host function should register");
-    let bytecode = compile_logging_test_bytecode(include_str!(
-        "../../../tests/fixtures/execution/host-log.kgr"
-    ));
-    let loaded =
-        load_bytecode(&mut runtime, "print.kgr", bytecode).expect("print module should load");
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-
-    let mut vm = runtime;
-    let report = vm
-        .execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
-        .expect("vm should execute");
-
-    ConversionContext::new(&mut vm, &loaded)
-        .unwrap()
-        .decode::<()>(&report.return_value)
-        .unwrap();
-    assert_eq!(
-        *messages.lock().expect("message sink should lock"),
-        vec!["hello".to_string()]
+fn bundled_standard_links_exact_output_and_executes_after_source_drop() {
+    let cancel = CancellationToken::default();
+    let (source, root) = authored_standard::capture(
+        "portable-installation.kgr",
+        include_str!("../../../tests/fixtures/portable-installation.kgr"),
+        true,
     );
-}
-
-#[test]
-fn executes_bytecode_foundation_collection_bindings() {
-    let program = compile_test_bytecode(include_str!(
-        "../../../tests/fixtures/execution/foundation-collections.kgr"
-    ));
-    let decoded = round_trip_bytecode(program);
-    let (runtime, loaded) = load_bytecode_program("standard_collections.kbc", decoded);
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let mut vm = runtime;
-    let report = vm
-        .execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
-        .expect("vm should execute");
-
-    assert_eq!(
-        ConversionContext::new(&mut vm, &loaded)
+    let bytes =
+        CompactArtifact::from_verified(compile_compact(source, root, true, &cancel), &cancel)
             .unwrap()
-            .decode::<(u64, bool, u64, bool)>(&report.return_value)
-            .unwrap(),
-        (1, true, 1, true),
+            .to_bytes(&cancel)
+            .unwrap();
+    let decode = || verify_stripped_compact(&bytes, &cancel);
+    for (providers, missing_io) in [
+        (CompactProviders::core(&cancel).unwrap(), false),
+        (
+            portable::installation(Default::default(), &cancel).unwrap(),
+            true,
+        ),
+    ] {
+        let Err(error) = providers.into_engine().link(decode(), &cancel) else {
+            panic!("source-free artifact linked without its I/O provider");
+        };
+        assert!(
+            matches!(error, LinkError::NativeImport { declaration, source: NativeLinkFault::Missing }
+            if declaration.module().package().as_str() == "kagari-std"
+                && (!missing_io || declaration.module().segments().eq(["io"])))
+        );
+    }
+
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&messages);
+    let output = io::bindings(move |text, suffix| {
+        sink.lock().unwrap().push(format!("{text}{suffix}"));
+        Ok(())
+    });
+    let engine = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine();
+    let program = engine.link(decode(), &cancel).unwrap();
+    assert!(messages.lock().unwrap().is_empty());
+    let result = program
+        .runtime(Default::default())
+        .run_entry(&cancel)
+        .unwrap();
+    assert_eq!(result.scalar::<i32>(), Some(42));
+    assert_eq!(
+        *messages.lock().unwrap(),
+        ["portable hello 😀", "second line\n"]
     );
 }
 
 #[test]
-fn standard_vec_mutation_updates_shared_sequence_handles() {
-    let (runtime, loaded) = load_test_module(include_str!(
-        "../../../tests/fixtures/execution/vec-alias.kgr"
-    ));
-    let _loaded_program = loaded;
-    let loaded = runtime.select_program(&_loaded_program).unwrap();
-    let mut vm = runtime;
-    let report = vm
-        .execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
-        .expect("vm should execute");
+fn core_only_native_reductions_execute_selected_iter_and_next_from_bytecode() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let root = sources
+        .set(
+            "foundation-reductions.kgr",
+            include_str!("../../../tests/fixtures/execution/foundation-reductions.kgr").into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let source = include_foundation(sources.snapshot(), &cancel).unwrap();
+    let program = cold_compact_artifact(compile_compact(source, root, false, &cancel), &cancel);
+    for name in ["sum", "product"] {
+        let imports = program
+            .program()
+            .modules
+            .iter()
+            .flat_map(|module| &module.native_imports);
+        assert!(
+            imports.into_iter().any(|import| {
+                import.binding.name() == Some(name)
+                    && matches!(import.callables.as_slice(), [iter, next]
+                    if iter.requirement.member.name() == Some("iter")
+                        && next.requirement.member.name() == Some("next")
+                        && iter.structurally_valid() && next.structurally_valid())
+            }),
+            "missing concrete Native {name} with iterator callbacks"
+        );
+    }
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let program = engine.link(program, &cancel).unwrap();
+    assert_eq!(
+        program
+            .runtime(Default::default())
+            .run_entry(&cancel)
+            .unwrap()
+            .scalar::<bool>(),
+        Some(true)
+    );
+}
 
-    assert_eq!(report.return_value.as_u64(), Some(3));
+#[test]
+fn concrete_conversions_forward_to_intrinsic_and_native_methods() {
+    let cancel = CancellationToken::default();
+    let (source, root) = authored_standard::capture(
+        "conversion-forwarding.kgr",
+        include_str!("../../../tests/fixtures/execution/conversion-forwarding.kgr"),
+        false,
+    );
+    let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    let program = engine.link(program, &cancel).unwrap();
+    assert_eq!(
+        program
+            .runtime(Default::default())
+            .run_entry(&cancel)
+            .unwrap()
+            .scalar::<bool>(),
+        Some(true)
+    );
 }
 
 #[test]
 fn struct_field_updates_mutate_shared_struct_handle_in_place() {
-    let (runtime, loaded) = load_bytecode_program(
-        "test.kgr",
-        compile_test_bytecode(include_str!(
-            "../../../tests/fixtures/execution/struct-alias.kgr"
-        )),
+    let cancel = CancellationToken::default();
+    let (source, root) = authored_standard::capture(
+        "struct-alias.kgr",
+        include_str!("../../../tests/fixtures/execution/struct-alias.kgr"),
+        false,
     );
-    let program = loaded;
-    let loaded = runtime.select_program(&program).unwrap();
-    let mut vm = runtime;
-    let report = vm
-        .execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
-        .expect("vm should execute");
-
-    assert_eq!(report.return_value.as_i32(), Some(9));
+    let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    let program = engine.link(program, &cancel).unwrap();
+    assert_eq!(
+        program
+            .runtime(Default::default())
+            .run_entry(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(9)
+    );
 }

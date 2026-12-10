@@ -1,0 +1,40 @@
+use example::interface_handles::{Readonly, retain};
+
+pub trait Writable: Readonly<i32> {
+    fn set(self, value: i32);
+}
+
+struct Cell {
+    var value: i32,
+}
+
+impl Readonly<i32> for Cell {
+    fn get(self) -> i32 {
+        self.value
+    }
+}
+
+impl Writable for Cell {
+    fn set(self, value: i32) {
+        self.value = value;
+    }
+}
+
+pub fn make() -> Readonly<i32> {
+    val writable: Writable = make_mutable();
+    val view: Readonly<i32> = writable;
+    retain(view)
+}
+
+pub fn make_mutable() -> Writable {
+    Cell { value: 42 }
+}
+
+pub fn read(value: Readonly<i32>) -> i32 {
+    value.get()
+}
+
+pub fn write(value: Writable) -> i32 {
+    value.set(0);
+    value.get()
+}

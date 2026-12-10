@@ -1,20 +1,16 @@
 //! Invocation-local indexes over immutable executable/declaration records.
 use crate::function::MirModule;
 use crate::instruction::Instruction;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
+    identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::{
-    types::{
-        ConcreteFunctionIdentity, InterfaceBridge, PublicItem, named::NamedContract, trait_contract,
-    },
+use kagari_exec::{
+    declarations::callable::CallableImplementation,
+    exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
     updates::limits::{Budget, UpdateError},
 };
-use kagari_types::{callable::CallableImplementation, ty::Ty};
+use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Creation {
@@ -25,12 +21,11 @@ pub(super) struct Creation {
 
 pub(super) struct Context<'a> {
     pub modules: &'a [&'a MirModule],
-    pub definitions: &'a DefinitionTable,
     pub cancel: &'a CancellationToken,
     pub named: HashSet<DefinitionId>,
     pub bodies: HashSet<ConcreteFunctionIdentity>,
     pub bridges: HashSet<ConcreteFunctionIdentity>,
-    origins: HashMap<DefinitionId, DefinitionId>,
+
     default_sources: HashMap<DefinitionId, DefinitionId>,
     pub creations: HashMap<ConcreteFunctionIdentity, Vec<Creation>>,
 }
@@ -38,18 +33,16 @@ pub(super) struct Context<'a> {
 impl<'a> Context<'a> {
     pub fn new(
         modules: &'a [&'a MirModule],
-        definitions: &'a DefinitionTable,
         cancel: &'a CancellationToken,
         budget: &mut Budget<'_>,
     ) -> Result<Self, UpdateError> {
         let mut value = Self {
             modules,
-            definitions,
             cancel,
             named: HashSet::new(),
             bodies: HashSet::new(),
             bridges: HashSet::new(),
-            origins: HashMap::new(),
+
             default_sources: HashMap::new(),
             creations: HashMap::new(),
         };
@@ -58,19 +51,10 @@ impl<'a> Context<'a> {
             for record in &module.abi.named_declarations {
                 budget.visit()?;
                 if matches!(record.contract, NamedContract::Function(_)) {
-                    value.named.insert(record.declaration);
+                    value.named.insert(record.declaration.clone());
                 }
             }
-            for origin in &module.abi.function_origins {
-                budget.visit()?;
-                if value
-                    .origins
-                    .insert(origin.placement, origin.authored)
-                    .is_some()
-                {
-                    return Err(UpdateError::InvalidEvidence);
-                }
-            }
+
             for function in &module.functions {
                 budget.visit()?;
                 if !value.bodies.insert(function.instance.clone()) {
@@ -142,7 +126,7 @@ impl<'a> Context<'a> {
                     continue;
                 };
 
-                let Ty::Trait(interface) = &table.trait_type else {
+                let TyKind::Trait(interface) = table.trait_type.kind() else {
                     return Err(UpdateError::InvalidEvidence);
                 };
                 for method in &table.methods {
@@ -150,23 +134,27 @@ impl<'a> Context<'a> {
                     if method.implementation != CallableImplementation::Script {
                         continue;
                     }
-                    let declaration = self
-                        .definitions
-                        .lookup_child(table.declaration, DefinitionKind::Method, &method.name, 0)
-                        .ok_or(UpdateError::InvalidEvidence)?;
-                    if table.bridge == Some(InterfaceBridge::Intrinsic) {
-                        // Bridge methods are generated bodies, not authored declarations.
-                        // Full table/signature/forwarding validation remains with the verifier.
-                        let instance = ConcreteFunctionIdentity {
-                            declaration,
-                            arguments: Vec::new(),
-                        };
+                    if table.key.is_bridge() {
+                        let member = interface
+                            .declaration
+                            .child(DefinitionKind::Method, &method.signature.name, 0)
+                            .map_err(|_| UpdateError::InvalidEvidence)?;
+                        let instance = table
+                            .key
+                            .wrapper(&member)
+                            .ok_or(UpdateError::InvalidEvidence)?;
                         if !local_bodies.contains(&instance) {
                             return Err(UpdateError::InvalidEvidence);
                         }
                         self.bridges.insert(instance);
                         continue;
                     }
+                    let declaration = table
+                        .key
+                        .authored()
+                        .ok_or(UpdateError::InvalidEvidence)?
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
+                        .map_err(|_| UpdateError::InvalidEvidence)?;
                     if self.named.contains(&declaration) {
                         continue;
                     }
@@ -178,7 +166,6 @@ impl<'a> Context<'a> {
                             &owner.abi.public_items,
                             &owner.abi.trait_contracts,
                             &interface.declaration,
-                            self.definitions,
                         ) {
                             contract = Some(found);
                             break;
@@ -188,26 +175,21 @@ impl<'a> Context<'a> {
                     let mut has_default = false;
                     for required in &contract.methods {
                         budget.visit()?;
-                        if required.name == method.name {
+                        if required.signature.name == method.signature.name {
                             has_default = required.implementation == CallableImplementation::Script;
                             break;
                         }
                     }
-                    let source = self
-                        .definitions
-                        .lookup_child(
-                            interface.declaration,
-                            DefinitionKind::Method,
-                            &method.name,
-                            0,
-                        )
-                        .ok_or(UpdateError::InvalidEvidence)?;
+                    let source = interface
+                        .declaration
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
+                        .map_err(|_| UpdateError::LimitExceeded)?;
                     if !has_default || !self.named.contains(&source) {
                         return Err(UpdateError::InvalidEvidence);
                     }
                     // The impl owns current-call selection; the trait owns the source.
                     // This is not an authored function or an imported-local origin.
-                    self.named.insert(declaration);
+                    self.named.insert(declaration.clone());
                     self.default_sources.insert(declaration, source);
                 }
             }
@@ -215,17 +197,29 @@ impl<'a> Context<'a> {
         Ok(())
     }
 
-    pub fn source(&self, declaration: DefinitionId) -> DefinitionId {
+    pub fn source(&self, declaration: &DefinitionId) -> DefinitionId {
         self.default_sources
-            .get(&declaration)
-            .copied()
+            .get(declaration)
             .unwrap_or(declaration)
+            .clone()
     }
 
-    pub fn authored(&self, declaration: DefinitionId) -> DefinitionId {
-        self.origins
-            .get(&declaration)
-            .copied()
-            .unwrap_or(declaration)
+    pub fn is_named(&self, body: &ConcreteFunctionIdentity) -> bool {
+        body.named_declaration()
+            .is_some_and(|id| self.named.contains(id))
+    }
+
+    pub fn named_application(
+        &self,
+        body: &ConcreteFunctionIdentity,
+    ) -> Option<ConcreteFunctionIdentity> {
+        let declaration = body
+            .named_declaration()
+            .filter(|id| self.named.contains(*id))?;
+        Some(ConcreteFunctionIdentity {
+            generated: None,
+            declaration: declaration.clone(),
+            arguments: body.arguments.clone(),
+        })
     }
 }

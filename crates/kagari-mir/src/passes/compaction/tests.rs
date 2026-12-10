@@ -1,10 +1,9 @@
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, map::DefinitionContext},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_contract::types::ConcreteFunctionIdentity;
+use kagari_exec::{abi::representation::ValueType, exec_types::ConcreteFunctionIdentity};
 
 use crate::{
     function::{BasicBlock, MirFunction, MirModule},
@@ -16,6 +15,8 @@ use crate::{
 
 fn block(size: usize, origin: usize) -> BasicBlock {
     BasicBlock {
+        parameters: Vec::new(),
+        edge_arguments: Default::default(),
         instructions: (0..size)
             .map(|index| Instruction::LoadConst {
                 dst: MirValue {
@@ -36,9 +37,8 @@ fn block(size: usize, origin: usize) -> BasicBlock {
 }
 
 fn module() -> MirModule {
-    let context = DefinitionContext::new().unwrap();
     let identity = ModuleIdentity::single_file("compaction");
-    let root = context.intern_root(&identity).unwrap();
+    let root = DefinitionId::root(identity.clone()).unwrap();
     MirModule {
         native_targets: vec![],
         interface_instances: vec![],
@@ -52,11 +52,13 @@ fn module() -> MirModule {
         abi: Default::default(),
         functions: (0..2)
             .map(|index| MirFunction {
+                carriers: Default::default(),
                 semantic: Default::default(),
                 id: InstanceId::new(index),
                 instance: ConcreteFunctionIdentity {
-                    declaration: context
-                        .intern_child(root, DefinitionKind::Function, &format!("f{index}"), 0)
+                    generated: None,
+                    declaration: root
+                        .child(DefinitionKind::Function, &format!("f{index}"), 0)
                         .unwrap(),
                     arguments: vec![],
                 },
@@ -116,7 +118,7 @@ fn grouped_compaction_preserves_shapes_and_exact_provenance() {
         limit: 1000,
         cancel: &cancel,
     };
-    compaction::apply(&mut module, &removals, &mut work).unwrap();
+    compaction::apply_instructions(&mut module, &removals, &mut work).unwrap();
     for (function, original) in module.functions.iter().zip(&original.functions) {
         for (index, (block, before)) in function.blocks.iter().zip(&original.blocks).enumerate() {
             let expected: Vec<_> = origins(before)
@@ -147,7 +149,7 @@ fn no_removals_do_not_visit_blocks_or_allocate_scratch() {
         limit: 0,
         cancel: &cancel,
     };
-    compaction::apply(&mut module, &[], &mut work).unwrap();
+    compaction::apply_instructions(&mut module, &[], &mut work).unwrap();
     assert_eq!(work.used, 0);
     assert!(module.functions.iter().all(|function| {
         function
@@ -167,7 +169,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
         cancel: &cancel,
     };
     assert!(matches!(
-        compaction::apply(&mut module, &[(0, 0, 1), (0, 0, 0)], &mut work)
+        compaction::apply_instructions(&mut module, &[(0, 0, 1), (0, 0, 0)], &mut work)
             .unwrap_err()
             .kind,
         MirVerificationErrorKind::Limit { limit: 1, .. }

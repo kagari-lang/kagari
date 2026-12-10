@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, mem};
 
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 
 use crate::{
     analysis::{BlockAnalysis, FunctionAnalysis, PointAnalysis, SafepointKind, SlotSet},
@@ -25,6 +25,18 @@ pub(super) struct Budget {
 }
 
 impl Budget {
+    pub(super) fn scratch(
+        &self,
+        bytes: usize,
+        context: Context<'_>,
+    ) -> Result<(), MirVerificationError> {
+        context.limit(
+            self.bytes.saturating_add(bytes),
+            MAX_ANALYSIS_BYTES,
+            "MIR analysis state bytes",
+        )
+    }
+
     pub(super) fn work(
         &mut self,
         count: usize,
@@ -144,6 +156,7 @@ fn debug_points(
                 roots: empty.clone(),
                 debug_available,
                 safepoint,
+                tuple_field: None,
             });
             if let Some(instruction) = block.instructions.get(offset) {
                 flow::define(function, instruction, &mut state);
@@ -181,6 +194,12 @@ fn live_entries(
             .rev()
         {
             transfer(function, instruction, point, &mut state, context, budget)?;
+        }
+        // Parameters are defined before the first point, not live into the predecessor.
+        let parameters = &function.blocks[index].parameters;
+        budget.work(parameters.len(), context)?;
+        for parameter in parameters {
+            remove(&mut state, parameter.temp.index());
         }
         if state != entries[index] {
             entries[index] = state;
@@ -241,14 +260,22 @@ fn live_at_terminator(
     budget: &mut Budget,
 ) -> Result<Vec<u64>, MirVerificationError> {
     let mut state = block.terminator().debug_available.words.clone();
-    let terminator = function.blocks[index]
-        .terminator
-        .as_ref()
-        .expect("verified terminator");
+    let source = &function.blocks[index];
+    let terminator = source.terminator.as_ref().expect("verified terminator");
     budget.work(state.len().saturating_mul(3).saturating_add(1), context)?;
-    for successor in terminator.successors() {
+    for (successor, arguments) in terminator
+        .successors()
+        .into_iter()
+        .zip(&source.edge_arguments)
+    {
         for (word, &incoming) in state.iter_mut().zip(&entries[successor.index()]) {
             *word |= incoming;
+        }
+        // Passing an argument uses it at the end of this block, even if its
+        // parameter is unused or another edge goes to the same target.
+        budget.work(arguments.len(), context)?;
+        for argument in arguments {
+            flow::insert(&mut state, argument.temp.index());
         }
     }
     if let Some(value) = terminator.input() {
@@ -303,14 +330,12 @@ fn save(point: &mut PointAnalysis, state: &[u64], heap: &[u64]) {
 mod tests {
     use super::*;
     use crate::verify::MirVerificationErrorKind;
-    use kagari_common::{cancellation::CancellationToken, identity::map::DefinitionContext};
+    use kagari_base::cancellation::CancellationToken;
 
     #[test]
     fn work_is_bounded_across_fixed_points_and_observes_cancellation() {
         let cancel = CancellationToken::default();
-        let definitions = DefinitionContext::new().unwrap().snapshot();
         let context = Context {
-            definitions: &definitions,
             function: None,
             block: None,
             instruction: None,

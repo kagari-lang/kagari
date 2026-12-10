@@ -1,0 +1,120 @@
+use alloc::string::String;
+
+fn score_string_eq(left: String, right: String) -> i32 {
+    var i = 0;
+    var score = 0;
+    while i < __N__ {
+        score += if left == right {
+            1
+        } else {
+            -1
+        };
+        i += 1;
+    }
+    score
+}
+
+pub fn string_eq_equal_length() -> i32 {
+    score_string_eq(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789b",
+    )
+}
+
+pub fn string_eq_different_length() -> i32 {
+    score_string_eq(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    )
+}
+
+pub fn string_eq_equal_distinct() -> i32 {
+    val text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a";
+    val longer = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a!";
+    val copy = longer.slice(0u64, text.len());
+    score_string_eq(text, copy)
+}
+
+pub fn string_eq_same_ref() -> i32 {
+    val text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a";
+    score_string_eq(text, text)
+}
+
+pub fn string_concat() -> i32 {
+    var left = "abcdefghijklmnopqrstuvwxyz";
+    var alternate = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    val middle = "0123456789abcdefghij";
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        val joined = "{left}{middle}{left}";
+        sum += joined.len() as i32;
+        val previous = left;
+        left = alternate;
+        alternate = previous;
+        i += 1;
+    }
+    sum
+}
+
+struct ShortLivedStruct {
+    var payload: i32
+}
+
+fn read_struct(value: ShortLivedStruct) -> i32 {
+    value.payload
+}
+
+enum ShortLivedEnum {
+    Value(i32),
+    Empty,
+}
+
+fn read_enum(value: ShortLivedEnum) -> i32 {
+    match value {
+        ShortLivedEnum::Value(payload) => payload,
+        ShortLivedEnum::Empty => 0,
+    }
+}
+
+pub fn alloc_short_lived_struct() -> i32 {
+    var i = 0;
+    var state = 0;
+    while i < __N__ {
+        state = read_struct(ShortLivedStruct { payload: state + 1 });
+        i += 1;
+    }
+    state
+}
+
+pub fn alloc_struct_reuse_control() -> i32 {
+    val value = ShortLivedStruct { payload: 0 };
+    var i = 0;
+    var state = 0;
+    while i < __N__ {
+        value.payload = state + 1;
+        state = read_struct(value);
+        i += 1;
+    }
+    state
+}
+
+pub fn alloc_short_lived_enum() -> i32 {
+    var i = 0;
+    var state = 0;
+    while i < __N__ {
+        state = read_enum(ShortLivedEnum::Value(state + 1));
+        i += 1;
+    }
+    state
+}
+
+pub fn float_f64_loop() -> i32 {
+    var i = 0;
+    var state = 2.0f64;
+    while i < __N__ {
+        state = state * -1.0f64 + 9.0f64;
+        i += 1;
+    }
+    state as i32
+}

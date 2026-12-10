@@ -1,13 +1,14 @@
 use crate::instruction::Constant;
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    numeric::NumericOperation,
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    numeric_exec::NumericOperation,
     operations::{BinaryOp, UnaryOp},
-    representation::builtin_representation,
 };
 use kagari_types::{
-    arithmetic, arithmetic::IntegerBinaryOp, integer, integer::IntegerOp, scalar::BuiltinType,
-    ty::Ty,
+    arithmetic::{self, IntegerBinaryOp},
+    integer::{self, IntegerOp},
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 use std::cmp::Ordering;
 
@@ -57,8 +58,8 @@ impl Scalar {
     }
 
     pub(super) fn fits(self, ty: Option<&Ty>) -> bool {
-        match (ty, self.integer()) {
-            (Some(Ty::Builtin(kind)), Some(value)) => kind
+        match ((ty).map(Ty::kind), self.integer()) {
+            (Some(TyKind::Builtin(kind)), Some(value)) => kind
                 .integer_bounds()
                 .is_none_or(|(min, max)| min <= value && value <= max),
             _ => true,

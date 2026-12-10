@@ -1,0 +1,161 @@
+mod list_witness {
+    use core::cmp::{Less, Ordering};
+    use std::collections::{List, MutableList};
+    use std::ops::Index;
+    // Fixed-capacity storage isolates the collection interfaces from optional providers.
+    pub struct Sequence<T> {
+        val items: [T],
+        var length: u64,
+        var generation: u64,
+    }
+    pub fn sequence<T>(items: [T], length: u64) -> Sequence<T> {
+        Sequence { items, length, generation: 0 }
+    }
+    struct Cursor<T> {
+        val source: Sequence<T>,
+        val generation: u64,
+        var index: u64,
+    }
+    impl<T> Iterator for Cursor<T> {
+        type Item = T;
+
+        fn next(self) -> Option<T> {
+            if self.generation != self.source.generation {
+                return structurally_modified_iterator();
+            }
+            if self.index == self.source.length {
+                return None;
+            }
+            val item = self.source.items[self.index];
+            self.index += 1;
+            Some(item)
+        }
+    }
+    // Give invalidation its own trap site, distinct from element access.
+    fn structurally_modified_iterator<T>() -> Option<T> {
+        val zero = 0;
+        val fail = 1 / zero;
+        None
+    }
+    impl<T> Iterable for Sequence<T> {
+        type Item = T;
+
+        fn iter(self) -> Iterator<Item = T> {
+            Cursor { source: self, generation: self.generation, index: 0 }
+        }
+    }
+    impl<T> Index<u64> for Sequence<T> {
+        type Output = T;
+
+        fn index(self, index: u64) -> T {
+            val slot = if index < self.length {
+                index
+            } else {
+                self.items.len()
+            };
+            self.items[slot]
+        }
+    }
+    impl<T> List<T> for Sequence<T> {
+        fn len(self) -> u64 {
+            self.length
+        }
+
+        fn is_empty(self) -> bool {
+            self.length == 0
+        }
+
+        fn get(self, index: u64) -> Option<T> {
+            if index < self.length {
+                Some(self.items[index])
+            } else {
+                None
+            }
+        }
+    }
+    impl<T> MutableList<T> for Sequence<T> {
+        fn push(self, value: T) {
+            self.insert(self.length, value);
+        }
+
+        fn pop(self) -> Option<T> {
+            if self.length == 0 {
+                None
+            } else {
+                self.remove(self.length - 1)
+            }
+        }
+
+        fn insert(self, index: u64, value: T) {
+            if index > self.length {
+                val fail = self.items[self.items.len()];
+            }
+            var slot = self.length;
+            while slot > index {
+                self.items[slot] = self.items[slot - 1];
+                slot -= 1;
+            }
+            self.items[index] = value;
+            self.length += 1;
+            self.generation += 1;
+        }
+
+        fn remove(self, index: u64) -> Option<T> {
+            if index >= self.length {
+                return None;
+            }
+            val item = self.items[index];
+            self.length -= 1;
+            var slot = index;
+            while slot < self.length {
+                self.items[slot] = self.items[slot + 1];
+                slot += 1;
+            }
+            self.generation += 1;
+            Some(item)
+        }
+
+        fn clear(self) {
+            self.length = 0;
+            self.generation += 1;
+        }
+
+        fn set(self, index: u64, value: T) {
+            val slot = if index < self.length {
+                index
+            } else {
+                self.items.len()
+            };
+            self.items[slot] = value;
+        }
+
+        fn sort_by(self, compare: fn(T, T) -> Ordering) {
+            var index = 1u64;
+            var generation = self.generation;
+            var moved = false;
+            while index < self.length {
+                var slot = index;
+                while slot > 0u64 {
+                    val order = compare(self.items[slot], self.items[slot - 1u64]);
+                    if self.generation != generation {
+                        val fail = structurally_modified_iterator::<T>();
+                    }
+                    if val Less = order {
+                        if !moved {
+                            generation += 1u64;
+                            self.generation = generation;
+                            moved = true;
+                        }
+                        val right = self.items[slot];
+                        self.items[slot] = self.items[slot - 1u64];
+                        self.items[slot - 1u64] = right;
+                        slot -= 1u64;
+                    } else {
+                        break;
+                    }
+                }
+                index += 1u64;
+            }
+        }
+    }
+}

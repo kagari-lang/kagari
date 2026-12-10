@@ -1,21 +1,38 @@
 struct Counter {
-    var value: i32
+    var step: i32
 }
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
-        if self.value < 22 {
-            self.value = self.value + 1;
-            Some(self.value)
-        } else {
-            None
+        self.step += 1;
+        match self.step {
+            1 => Some(6),
+            2 => Some(7),
+            4 => Some(21),
+            _ => None
         }
     }
 }
 
+fn resumes(counter: Counter) -> bool {
+    match counter.next() {
+        Some(value) => value == 21,
+        None => false
+    }
+}
+
 fn main() -> i32 {
-    val list = Vec<i32>::from_iter(Counter { value: 19 });
-    val total = i32::sum(list);
-    total - 21
+    val terms = Counter { step: 0 };
+    val total = terms.sum::<i32>();
+    if total != 13 || !resumes(terms) {
+        return -1;
+    }
+    val factors = Counter { step: 0 };
+    val product = factors.product::<i32>();
+    if !resumes(factors) {
+        return -2;
+    }
+    product
 }

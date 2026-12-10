@@ -1,0 +1,17 @@
+pub trait Forward<Source> {
+    fn route<M>(value: Source, route: M) -> Self;
+}
+
+pub trait Reverse<Destination> {
+    type Output;
+
+    fn route<M>(self, route: M) -> Destination;
+}
+
+impl<Source, Destination> Reverse<Destination> for Source where Destination: Forward<Source> {
+    type Output = Destination;
+
+    pub fn route<M>(self, route: M) -> Destination {
+        <Destination as Forward<Source>>::route::<M>(self, route)
+    }
+}

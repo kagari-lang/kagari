@@ -1,0 +1,8 @@
+#[uninstalled(fake)]
+pub fn bound<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    bound(1);
+}

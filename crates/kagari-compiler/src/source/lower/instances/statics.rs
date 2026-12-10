@@ -7,98 +7,19 @@ use crate::source::lower::{
     },
     statics::static_contract,
 };
-use kagari_common::{
-    identity::{DefinitionKind, mapping::DefinitionMappingError, table::DefinitionId},
-    span::Span,
-};
-use kagari_contract::statics::StaticDescriptor;
-use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::statics::StaticDescriptor;
+use kagari_hir::hir::item::Item;
 use kagari_mir::ids::{InstanceId, ModuleSlotId};
-use kagari_syntax::{lexer::lex_with_cancellation, token::TokenKind};
-use std::collections::hash_map::Entry;
+use kagari_sema::resolver::resolved::ResolvedName;
 
 impl InstancePlanner<'_> {
-    /// Use an initializer-relative token position, not an arena index or byte offset.
-    /// Nested generated bodies retain `InstanceBody::Static`, so they use the same
-    /// lexical coordinates while their parent identity keeps each scope distinct.
-    pub(super) fn static_lexical_position(
-        &mut self,
-        parent: &Instance,
-        site: Span,
-    ) -> Result<Option<u32>, MirLoweringError> {
-        let InstanceBody::Static(id) = parent.body else {
-            return Ok(None);
-        };
-        self.check()?;
-        let source = self.origin(parent);
-        let initializer =
-            source
-                .static_initializer_span(id)
-                .ok_or(MirLoweringError::MissingBinding(
-                    "static initializer lexical span",
-                ))?;
-        if site.start < initializer.start || site.end > initializer.end {
-            return Err(MirLoweringError::MissingBinding(
-                "static generated body lexical site",
-            ));
-        }
-        let tokens = match self.static_lexical_tokens.entry((parent.origin, id)) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let text = source
-                    .source()
-                    .text()
-                    .get(initializer.start..initializer.end)
-                    .ok_or(MirLoweringError::MissingBinding(
-                        "static initializer source",
-                    ))?;
-                let tokens = lex_with_cancellation(text, &self.options.cancel)
-                    .map_err(|_| MirLoweringError::Cancelled)?;
-                let mut meaningful = Vec::new();
-                for token in tokens {
-                    self.options
-                        .cancel
-                        .check()
-                        .map_err(|_| MirLoweringError::Cancelled)?;
-                    if !matches!(
-                        token.kind,
-                        TokenKind::Whitespace
-                            | TokenKind::LineComment
-                            | TokenKind::BlockComment
-                            | TokenKind::Eof
-                    ) {
-                        meaningful.push(Span {
-                            start: initializer.start + token.span.start,
-                            end: initializer.start + token.span.end,
-                        });
-                    }
-                }
-                entry.insert(meaningful)
-            }
-        };
-        let position = tokens.partition_point(|token| token.end <= site.start);
-        if tokens
-            .get(position)
-            .is_none_or(|token| token.start != site.start)
-        {
-            return Err(MirLoweringError::MissingBinding(
-                "static generated body token",
-            ));
-        }
-        Ok(Some(u32::try_from(position).map_err(|_| {
-            MirLoweringError::MissingBinding("static generated body token index")
-        })?))
-    }
-
     pub(crate) fn enqueue_statics(&mut self) -> Result<(), MirLoweringError> {
         let module = self.module;
-        let root = self
-            .context
-            .intern_root(module.source().module_identity())
-            .map_err(DefinitionMappingError::from)?;
+
         // This prefix is shared by all importing planners. No layout/adapter work
         // may enqueue a callable until every initializer has its reserved index.
-        for item in module.headers().statics {
+        for item in &module.headers().statics {
             self.check()?;
             let span = module
                 .declaration_span(Item::Static(item.id))
@@ -110,28 +31,21 @@ impl InstancePlanner<'_> {
                     span,
                 )));
             }
-            let declaration = self
-                .context
-                .intern_child(
-                    root,
-                    DefinitionKind::Function,
-                    &format!("$static_init_{}", item.name),
-                    0,
-                )
-                .map_err(DefinitionMappingError::from)?;
+            let contract = static_contract(module, self.module_catalog, item.id);
             let key = InstanceKey {
-                declaration,
+                generated: None,
+                declaration: contract.declaration.clone(),
                 arguments: Vec::new(),
             };
             let id = InstanceId::new(self.instances.len());
             self.keys.insert(key.clone(), id);
             self.instances.push(Instance {
                 classification: InstanceClassification::StaticInitializer(
-                    static_contract(module, item.id).declaration,
+                    contract.declaration.clone(),
                 ),
                 callable: None,
-                resume: false,
-                origin: self.owner_handle(),
+
+                origin: self.owner_identity().clone(),
                 id,
                 body: InstanceBody::Static(item.id),
                 key,
@@ -140,11 +54,11 @@ impl InstancePlanner<'_> {
                 protocol: None,
             });
             self.static_slots.push(StaticDescriptor {
-                contract: static_contract(module, item.id),
+                contract,
                 initializer: id,
             });
         }
-        for item in module.headers().statics {
+        for item in &module.headers().statics {
             self.record_layout_root(
                 &module.environment().signatures().statics()[&item.id],
                 &Default::default(),
@@ -168,9 +82,11 @@ impl InstancePlanner<'_> {
         {
             return Ok(ModuleSlotId::new(index));
         }
-        let supplier = *self.modules.get(&self.module_handle(declaration)).ok_or(
-            MirLoweringError::MissingBinding("static supplier source module"),
-        )?;
+        let supplier =
+            self.declaration_module(&declaration)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "static supplier source module",
+                ))?;
         let Some(ResolvedName::Static(id)) = supplier
             .environment()
             .declarations()
@@ -186,7 +102,8 @@ impl InstancePlanner<'_> {
             .iter()
             .position(|item| item.id == id)
             .ok_or(MirLoweringError::MissingBinding("static initializer index"))?;
-        let contract = static_contract(supplier, id);
+        let scoped = self.source_catalog(supplier)?;
+        let contract = static_contract(supplier, scoped.view(), id);
         let span = supplier
             .declaration_span(Item::Static(id))
             .expect("admitted static span");

@@ -2,7 +2,7 @@
 
 use std::iter;
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 use crate::{
     ast::{
@@ -10,14 +10,15 @@ use crate::{
         item::{Visibility, VisibilityKind},
         misc::{
             AssociatedTypeBinding, CallableTrait, Field, FieldList, GenericArgList,
-            GenericArgument, GenericParam, GenericParamList, Name, Param, ParamList, ParameterType,
-            Path, TraitApplication, TraitBoundList, TraitRef, TuplePayload, Variant, VariantList,
-            WhereClause, WherePredicate, Writeability,
+            GenericArgument, GenericParam, GenericParamList, Name, NamedPayload, Param, ParamList,
+            ParameterType, Path, PayloadField, TraitApplication, TraitBoundList, TraitRef,
+            TuplePayload, Variant, VariantList, VariantPayload, WhereClause, WherePredicate,
+            Writeability,
         },
         site::Required,
         tokens::Token,
         ty::TypeSyntax,
-        views::TypeView,
+        views::{GenericArgumentView, TypeView},
     },
     token::TokenKind,
 };
@@ -89,32 +90,29 @@ impl<'a> Ast<'a, GenericParam> {
 }
 
 impl<'a> Ast<'a, GenericArgList> {
-    pub fn args(self) -> impl Iterator<Item = Ast<'a, TypeSyntax>> {
+    /// Present arguments in authored order, skipping missing list entries.
+    pub fn arguments(self) -> impl Iterator<Item = GenericArgumentView<'a>> {
         self.list(&self.node.arguments)
-            .filter_map(|argument| match argument.node {
-                GenericArgument::Type(ty) => Some(argument.with(ty)),
-                GenericArgument::Binding(_) => None,
+            .map(|argument| match argument.node {
+                GenericArgument::Type(ty) => GenericArgumentView::Type(argument.with(ty)),
+                GenericArgument::Binding(binding) => {
+                    GenericArgumentView::Binding(argument.with(binding))
+                }
             })
+    }
+
+    pub fn args(self) -> impl Iterator<Item = Ast<'a, TypeSyntax>> {
+        self.arguments().filter_map(|argument| match argument {
+            GenericArgumentView::Type(ty) => Some(ty),
+            GenericArgumentView::Binding(_) => None,
+        })
     }
 
     pub fn bindings(self) -> impl Iterator<Item = Ast<'a, AssociatedTypeBinding>> {
-        self.list(&self.node.arguments)
-            .filter_map(|argument| match argument.node {
-                GenericArgument::Binding(binding) => Some(argument.with(binding)),
-                GenericArgument::Type(_) => None,
-            })
-    }
-
-    pub fn positional_after_binding(self) -> bool {
-        let mut binding = false;
-        for argument in self.list(&self.node.arguments) {
-            match argument.node {
-                GenericArgument::Binding(_) => binding = true,
-                GenericArgument::Type(_) if binding => return true,
-                GenericArgument::Type(_) => {}
-            }
-        }
-        false
+        self.arguments().filter_map(|argument| match argument {
+            GenericArgumentView::Binding(binding) => Some(binding),
+            GenericArgumentView::Type(_) => None,
+        })
     }
 }
 
@@ -312,11 +310,34 @@ impl<'a> Ast<'a, VariantList> {
 
 impl<'a> Ast<'a, Variant> {
     required_child!(name, Name, name);
-    optional_child!(payload_types, TuplePayload, payload);
+    pub fn payload_types(self) -> Option<Ast<'a, TuplePayload>> {
+        match self.node.payload.as_ref()? {
+            VariantPayload::Tuple(payload) => Some(self.with(payload)),
+            VariantPayload::Named(_) => None,
+        }
+    }
+
+    pub fn named_payload(self) -> Option<Ast<'a, NamedPayload>> {
+        match self.node.payload.as_ref()? {
+            VariantPayload::Named(payload) => Some(self.with(payload)),
+            VariantPayload::Tuple(_) => None,
+        }
+    }
 
     pub fn name_text(self) -> Option<String> {
         self.name()?.text()
     }
+}
+
+impl<'a> Ast<'a, NamedPayload> {
+    pub fn fields(self) -> impl Iterator<Item = Ast<'a, PayloadField>> {
+        self.list(&self.node.fields)
+    }
+}
+
+impl<'a> Ast<'a, PayloadField> {
+    required_child!(name, Name, name);
+    required_child!(ty, TypeSyntax, ty);
 }
 
 impl<'a> Ast<'a, TuplePayload> {

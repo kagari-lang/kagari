@@ -1,0 +1,5 @@
+pub trait Identity {
+    fn identity<T>(self, value: T) -> T;
+}
+
+pub native fn invoke<S: Identity, T>(source: S, value: T) -> T;

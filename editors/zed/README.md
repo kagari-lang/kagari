@@ -1,18 +1,33 @@
-# Kagari syntax support for Zed
+# Kagari support for Zed
 
-This declarative extension needs no Rust extension crate, `kg`, analyzer, project
-manifest or language-server registration. Maintain its configuration and queries
-only in [languages/kagari](languages/kagari/); staging copies disposable products
-from that owner, never a second maintained query implementation.
+This extension registers Kagari syntax and launches `kagari-analyzer` over stdio.
+Zed's built-in commands use the server for diagnostics, navigation, formatting
+and code actions. The configuration and queries live in
+[languages/kagari](languages/kagari/), and the launcher lives in [src](src/).
 
 ## Prerequisites
 
 Use the parent npm workspace's pinned Node dependencies and generated **ABI 15**
 parser. Native capture tests need Python and a C/C++ toolchain (VS 2022 on Windows).
-The inspected host is **Zed 1.24.2**, commit
-`fb69067729cb16a7f6135e2c1600c26a28c59659`; its grammar builder uses **WASI SDK 34.0**.
-Native system clang and the native Node binding do not replace that SDK. No
-Emscripten or Rust WASM extension target is needed for this syntax-only extension.
+The reproducible grammar build uses **WASI SDK 34.0** and the Rust launcher builds
+for `wasm32-wasip2`. Install the target with `rustup target add wasm32-wasip2`.
+
+Build the analyzer from the repository root with
+`cargo build --locked --release -p kagari-analyzer`. Put the resulting
+`kagari-analyzer` on the PATH visible to Zed or use its language server settings.
+An explicit path takes precedence over worktree PATH discovery. Zed passes
+arguments and environment variables directly to the executable.
+
+```json
+{
+  "lsp": {
+    "kagari-analyzer": {
+      "binary": { "path": "/absolute/path/to/kagari-analyzer" },
+      "settings": { "checkOnSave": { "mode": "off" } }
+    }
+  }
+}
+```
 
 From `editors/`, after `npm ci`:
 
@@ -22,9 +37,8 @@ npm run test:zed
 npm run stage:zed
 ```
 
-The staging suite includes an opt-in WASM test: set `KAGARI_TEST_ZED_WASM=1` and
-`WASI_SDK_PATH` before running it. Without those settings the build test is
-explicitly skipped, not passed. To use a Linux SDK from Windows, additionally set
+Set `KAGARI_TEST_ZED_WASM=1` and `WASI_SDK_PATH` to include the two WASM
+products in the staging test. To use a Linux SDK from Windows, additionally set
 `KAGARI_TEST_ZED_WSL=Ubuntu`; `WASI_SDK_PATH` remains the host-visible SDK root.
 The non-WASM capture/staging/fetch tests require
 neither an SDK nor a running editor.
@@ -45,6 +59,9 @@ target/editors/zed-stage-<unique>/
     src/{parser.c,scanner.c,grammar.json,node-types.json,tree_sitter/*.h}
   extension/
     extension.toml
+    Cargo.toml
+    Cargo.lock
+    src/lib.rs
     languages/kagari/{config.toml,*.scm}
   stage.json
 ```
@@ -58,11 +75,11 @@ The staged manifest's `repository` becomes an escaped absolute `file://` URL and
 Machine-specific paths are never committed to maintained configuration.
 
 In the intended editor instance, choose **Extensions → Install Dev Extension**
-and select the printed directory. Zed fetches the literal revision, appends the
-monorepo subpath and builds `grammars/kagari.wasm`. Keep the whole staging directory
-while installed; the manifest references its sibling grammar repository. Restage
-and reinstall after grammar or query changes. A separate maintained grammar
-repository is not required: the pinned builder supports subdirectory `path`.
+and select the printed directory. Zed fetches the literal grammar revision, then
+builds `grammars/kagari.wasm` and the Rust `extension.wasm`. Keep the whole
+staging directory while installed because the manifest references its sibling
+grammar repository. Restage and reinstall after changing the adapter, grammar or
+queries.
 
 For scripting, `stageZed({ directory })` is exported by
 [stage-zed.mjs](../scripts/stage-zed.mjs). An explicit output directory must be an
@@ -105,42 +122,49 @@ clang -fPIC -shared -Os -Wl,--export=tree_sitter_kagari
   <checked-out grammar>/src/parser.c <checked-out grammar>/src/scanner.c
 ```
 
-It checks the WebAssembly module, exported grammar entrypoint and `dylink.0`
-section, then writes `build.json`. This proves a real build, not UI installation.
-Missing SDKs or failed downloads fail the check instead of producing a placeholder.
+The script checks the grammar's exported entrypoint and `dylink.0` section.
+It builds the Rust adapter from its staged manifest with the locked dependencies,
+checks the WASM component header and Zed's API-version section, and records the
+two artifacts in `build.json`.
 
-## Isolated editor probe and manual acceptance
+## Isolated native editor smoke
 
 ```sh
-npm run test:zed-host -- --sdk=<WASI-SDK-34-root> --duration-ms=20000
+npm run test:zed-host -- --sdk=<WASI-SDK-34-root>
 # Reuse an actual build rather than compiling again:
 npm run test:zed-host -- --build-json=<absolute-path-to-build.json>
 # Metadata-only diagnostic; this intentionally cannot pass full acceptance:
 npm run test:zed-host -- --index-only --duration-ms=15000
 ```
 
-The probe requires the pinned editor, supports explicit `--cli=<executable>`, and
-never downloads an editor. It launches the actual app binary, not the singleton-
-routing CLI, with `ZED_STATELESS=1` and a fresh `--user-data-dir` below
-`target/editors/`. On Windows it adds `--foreground`. This matters because the
-pinned Windows singleton is release-channel-wide, not keyed by the data directory.
-The probe refuses macOS because that version's log path ignores the custom data
-directory. Linux host acceptance is not claimed from Windows runs.
+The probe resolves the installed app with `zed --version` or `--cli=<executable>`
+and launches it with `ZED_STATELESS=1` and a fresh `--user-data-dir` below
+`target/editors/`. It stages both WASM files in that profile's installed-extension
+directory and lets Zed rebuild its own index. On macOS, Zed 1.31.0 still routes
+non-terminal logs to its normal log directory. The probe attaches a PTY and
+captures the terminal logs in the disposable tree.
 
-The probe copies the staged extension into the actual installed-extension layout;
-Zed itself rebuilds the index. Configuration, logs, temporary files and a standalone
-Unicode/CRLF sample stay in the isolated tree. Updates, AI, telemetry and the Kagari
-language server are disabled. Cleanup targets only the spawned PID tree, never
-all Zed processes. The probe records loader start/finish events and rejects actual
-language/grammar/query errors in WASM mode; finish events alone are not success
-because Zed also emits them on failure.
+The default analyzer is `target/release/kagari-analyzer`. Override it with
+`--analyzer=<executable>`. A stdio relay records the actual exchange in
+`lsp.jsonl`. It is found on the worktree PATH on macOS and Linux. Use
+`--binary-setting` to exercise Zed's explicit binary and arguments settings.
+Windows uses that mode by default. On macOS the Swift helper sends F12 to the
+spawned Zed PID when Accessibility permits. Use `--manual` to press F12 in the
+isolated fixture window yourself. The Linux and Windows probes use the same
+manual input and protocol assertions.
 
-The runner returns **2 for incomplete/manual acceptance**, even when indexing and
-loading succeed, or **1 for an execution failure**. No external Zed API exposes
-buffer language, rendered colors or key-edit assertions. Inspect the isolated
-instance and selected shared examples manually:
+Success requires the native grammar loader, successful LSP initialization,
+configuration forwarding, a definition request at the caller, the exact
+cross-file declaration range and Zed opening that file in response. The
+`--index-only` diagnostic exits **2** after metadata indexing. A failed probe
+exits **1**. Shutdown targets only the spawned process tree.
 
-1. `.kgr` selects Kagari without an analyzer process.
+## Manual editing checks
+
+Inspect selected shared examples in an isolated instance.
+
+1. `.kgr` selects Kagari and syntax highlighting remains available whenever the
+   analyzer is absent.
 2. Light/dark themes render representative and incomplete inputs correctly.
 3. Toggle line/block comments and exercise `()`, `{}`, `[]` and double quotes in
    code, strings, nested comments and interpolation holes. No global `<`/`>` or
@@ -153,8 +177,7 @@ instance and selected shared examples manually:
 
 The parent guide records [validation scope](../README.md#validation-scope), and the
 [roadmap](../../docs/implementation-roadmap.md#toolchain-distribution-and-modes)
-owns pending CI/platform acceptance. Successful metadata indexing alone is not a
-claim of successful grammar loading or editor acceptance.
+owns pending CI/platform acceptance.
 
 Pairing has two independent gates in the pinned host: the smallest matching editing
 scope must allow a pair, and the following character must allow insertion. Kagari
@@ -165,6 +188,10 @@ suppress pairing, including before whitespace. An empty interpolation override
 restores code pairing; it does not inherit the surrounding string's disabled pairs.
 
 ## Pinned implementation references
+
+The Rust adapter uses the [Zed extension API](https://zed.dev/docs/extensions/developing-extensions)
+and the [language-server extension registration](https://zed.dev/docs/extensions/languages).
+The native smoke follows the [Zed 1.31.0 stateless and PTY startup](https://github.com/zed-industries/zed/blob/v1.31.0/crates/zed/src/main.rs).
 
 These primary sources use Zed commit `fb69067729cb16a7f6135e2c1600c26a28c59659`:
 

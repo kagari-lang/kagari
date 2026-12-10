@@ -24,36 +24,33 @@ use crate::{
 
 impl Parser<'_> {
     pub(crate) fn expr_starts(&self) -> bool {
-        matches!(
-            self.current_kind(),
-            TokenKind::Ident
-                | TokenKind::Lt
-                | TokenKind::CrateKw
-                | TokenKind::SelfKw
-                | TokenKind::SuperKw
-                | TokenKind::Number
-                | TokenKind::Float
-                | TokenKind::String
-                | TokenKind::Char
-                | TokenKind::ByteChar
-                | TokenKind::ByteString
-                | TokenKind::FormatStart
-                | TokenKind::TrueKw
-                | TokenKind::FalseKw
-                | TokenKind::IfKw
-                | TokenKind::MatchKw
-                | TokenKind::LoopKw
-                | TokenKind::LParen
-                | TokenKind::LBracket
-                | TokenKind::Minus
-                | TokenKind::Bang
-                | TokenKind::Pipe
-                | TokenKind::PipePipe
-                | TokenKind::AsyncKw
-                | TokenKind::DotDot
-                | TokenKind::DotDotEq
-                | TokenKind::LBrace
-        )
+        self.value_path_starts()
+            || matches!(
+                self.current_kind(),
+                TokenKind::Lt
+                    | TokenKind::Number
+                    | TokenKind::Float
+                    | TokenKind::String
+                    | TokenKind::Char
+                    | TokenKind::ByteChar
+                    | TokenKind::ByteString
+                    | TokenKind::FormatStart
+                    | TokenKind::TrueKw
+                    | TokenKind::FalseKw
+                    | TokenKind::IfKw
+                    | TokenKind::MatchKw
+                    | TokenKind::LoopKw
+                    | TokenKind::LParen
+                    | TokenKind::LBracket
+                    | TokenKind::Minus
+                    | TokenKind::Bang
+                    | TokenKind::Pipe
+                    | TokenKind::PipePipe
+                    | TokenKind::AsyncKw
+                    | TokenKind::DotDot
+                    | TokenKind::DotDotEq
+                    | TokenKind::LBrace
+            )
     }
 
     pub(crate) fn parse_expr(&mut self) -> Built<Expr> {
@@ -405,11 +402,8 @@ impl Parser<'_> {
 
     fn parse_atom(&mut self) -> Built<Expr> {
         match self.current_kind() {
-            TokenKind::Ident
-            | TokenKind::CrateKw
-            | TokenKind::SelfKw
-            | TokenKind::SuperKw
-            | TokenKind::Lt => self.parse_path_or_struct(),
+            TokenKind::Lt => self.parse_path_or_struct(),
+            _ if self.value_path_starts() => self.parse_path_or_struct(),
             TokenKind::Number
             | TokenKind::Float
             | TokenKind::String
@@ -508,7 +502,7 @@ impl Parser<'_> {
             );
         }
         let mark = self.begin();
-        let path = self.parse_path();
+        let path = self.parse_started_path();
         let mut cursor = self.cursor();
         let first = self.nth_nontrivia_kind_from(&mut cursor);
         let separator = first == Some(TokenKind::ColonColon);
@@ -532,7 +526,7 @@ impl Parser<'_> {
             Built::present(
                 PathExpr::Applied(Box::new(AppliedPath {
                     site,
-                    path,
+                    path: Required::Present(path),
                     application_separator,
                     arguments,
                     member,
@@ -541,13 +535,7 @@ impl Parser<'_> {
             )
         } else {
             self.end(mark);
-            Built {
-                node: match path {
-                    Required::Present(path) => Required::Present(PathExpr::Plain(path)),
-                    Required::Missing { at } => Required::Missing { at },
-                },
-                depth: self.completed_depth,
-            }
+            Built::present(PathExpr::Plain(path), self.completed_depth)
         }
     }
 
@@ -560,7 +548,16 @@ impl Parser<'_> {
             && self.nth_nontrivia_kind_from(&mut cursor) == Some(TokenKind::LBrace);
         if self.allow_struct_literals && (generic_struct || self.at(TokenKind::LBrace)) {
             let mark = self.begin_at(self.first(&path, self.cursor()), path.depth);
-            let arguments = generic_struct.then(|| Box::new(self.parse_generic_arg_list().0));
+            let arguments = if generic_struct
+                && matches!(&path.node, Required::Present(PathExpr::Applied(_)))
+            {
+                self.position(1, 0); // The rejected list occupies StructExpr.arguments.
+                self.error_here(DiagnosticKind::RepeatedConstructorTypeArguments);
+                self.rejected(Self::parse_generic_arg_list);
+                None
+            } else {
+                generic_struct.then(|| Box::new(self.parse_generic_arg_list().0))
+            };
             let (fields, _) = self.parse_field_initializers();
             let site = self.end(mark);
             Built::present(
@@ -575,7 +572,7 @@ impl Parser<'_> {
         } else {
             Built {
                 node: match path.node {
-                    Required::Present(path) => Required::Present(Expr::PathExpr(Box::new(path))),
+                    Required::Present(path) => Required::Present(Expr::PathExpr(path)),
                     Required::Missing { at } => Required::Missing { at },
                 },
                 depth: path.depth,

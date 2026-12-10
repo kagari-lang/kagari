@@ -1,26 +1,27 @@
 //! Import solver work accounting and completion boundary.
 use crate::{
+    collections::{HashMap, HashSet},
     hir::item::module::ImportLeaf,
+    imports::scope::NameTable,
     imports::{
-        BindingOrigin, DirectiveId, DirectiveResolution, LocalName, ModuleImportFacts, NamespaceId,
-        SourceUnit,
+        BindingCandidate, BindingOrigin, DirectiveId, DirectiveResolution, LocalName,
+        ModuleImportFacts, NamespaceId, SourceUnit,
         bindings::LookupOutcome,
-        builder::{candidate, location},
+        builder::{candidate, source_location},
         catalog::NamespaceCatalog,
         resolve::{ResolutionInputs, resolve_imports},
     },
     lower::LoweredModule,
-    resolver::table::NameTable,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::DefinitionTableError,
+    identity::references::DefinitionReferenceError,
 };
 use kagari_source::identity::FileSpan;
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, VecDeque},
     sync::Arc,
 };
 
@@ -46,7 +47,7 @@ impl SolverLimits {
             .saturating_add(
                 sources
                     .iter()
-                    .map(|m| m.module.imports.len())
+                    .map(|m| m.module.headers.imports.len())
                     .sum::<usize>(),
             )
             .saturating_add(
@@ -66,8 +67,8 @@ impl SolverLimits {
 /// A failed solve never publishes a graph or authorizes code generation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImportSolveError {
-    #[error("invalid module identity: {0}")]
-    Identity(#[from] DefinitionTableError),
+    #[error("invalid source definition: {0}")]
+    Identity(DefinitionReferenceError),
     #[error("invalid package environment: {0}")]
     Packages(String),
     #[error("import resolution cancelled")]
@@ -93,6 +94,15 @@ impl From<Cancelled> for ImportSolveError {
     }
 }
 
+impl From<DefinitionReferenceError> for ImportSolveError {
+    fn from(error: DefinitionReferenceError) -> Self {
+        match error {
+            DefinitionReferenceError::Cancelled => Self::Cancelled,
+            error => Self::Identity(error),
+        }
+    }
+}
+
 /// Counts module evaluations and the binding contributions they produce.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SolverWork {
@@ -107,10 +117,16 @@ pub(super) struct SolvedImports {
     pub work: SolverWork,
 }
 
-/// Exact, bounded history; hash collisions cannot be mistaken for a repeated state.
+/// Only namespaces whose glob membership is still unsettled have an entry.
+pub(super) type PendingGlobs = HashMap<NamespaceId, Arc<[BindingCandidate]>>;
+
+/// Exact, bounded semantic history; hash collisions cannot denote a repeated state.
+/// Scope candidates retain selected targets, support and provenance. Together with
+/// observations they determine lookup behavior; editor prefix hits are not state.
 #[derive(PartialEq, Eq)]
 struct Checkpoint {
     facts: Vec<Arc<ModuleImportFacts>>,
+    pending_globs: PendingGlobs,
     observations: Vec<HashSet<Observation>>,
     queue: BTreeSet<usize>,
     closed: HashSet<(DirectiveId, NameNamespace)>,
@@ -137,15 +153,22 @@ pub(super) fn solve(
     let limits = limits.unwrap_or_else(|| SolverLimits::for_inputs(sources, &base));
     let units = sources
         .iter()
-        .map(|module| SourceUnit::of(module, &base.definitions))
+        .map(|module| {
+            base.unit_for_lowering(module)
+                .expect("indexed source module")
+        })
         .collect::<Vec<_>>();
     let mut catalog = base.clone();
+    let mut pending_globs = PendingGlobs::default();
     let mut facts = Vec::with_capacity(sources.len());
     for (module, unit) in sources.iter().zip(&units) {
         cancel.check()?;
-        let ns = NamespaceId::Module(unit.clone());
+        let ns = NamespaceId::Module(*unit);
         let mut scope = (*catalog.namespaces[&ns].names).clone();
-        reserve(module, &mut scope, cancel)?;
+        let reserved = reserve(module, &mut scope, cancel)?;
+        if !reserved.is_empty() {
+            pending_globs.insert(ns, reserved.into());
+        }
         let scope = Arc::new(scope);
         catalog
             .namespaces
@@ -158,9 +181,9 @@ pub(super) fn solve(
         }));
     }
     let mut queue = (0..sources.len()).collect::<BTreeSet<_>>();
-    let mut observed = vec![HashSet::new(); sources.len()];
-    let mut watchers = HashMap::<Observation, BTreeSet<usize>>::new();
-    let mut closed = HashSet::new();
+    let mut observed = vec![HashSet::default(); sources.len()];
+    let mut watchers = HashMap::<Observation, BTreeSet<usize>>::default();
+    let mut closed = HashSet::default();
     let mut history = VecDeque::<Checkpoint>::new();
     let mut work = SolverWork::default();
     loop {
@@ -173,20 +196,29 @@ pub(super) fn solve(
                     imports: failure_sites(sources, [index]),
                 });
             }
-            let observations = RefCell::new(HashSet::new());
-            let next = resolve_imports(
+            let observations = RefCell::new(HashSet::default());
+            let (next, pending) = resolve_imports(
                 sources[index],
                 &ResolutionInputs {
                     base: &base,
                     catalog: &catalog,
-                    sources,
                     cancel,
                     closed: &closed,
                     observations: &observations,
+                    pending_globs: &pending_globs,
                 },
             )?;
-            let ns = NamespaceId::Module(units[index].clone());
-            let changed = catalog.namespaces[&ns].names != next.scope;
+            let ns = NamespaceId::Module(units[index]);
+            // Releasing a barrier can change lookup even when no named entry changed.
+            let barriers_changed = pending_globs.get(&ns).map_or(&[][..], Arc::as_ref) != pending;
+            if barriers_changed {
+                if pending.is_empty() {
+                    pending_globs.remove(&ns);
+                } else {
+                    pending_globs.insert(ns, pending.into());
+                }
+            }
+            let changed = barriers_changed || catalog.namespaces[&ns].names != next.scope;
             work.evaluated(&next.scope, changed);
             if work.candidate_work > limits.candidate_work {
                 return Err(ImportSolveError::Exhausted {
@@ -221,6 +253,7 @@ pub(super) fn solve(
             if work.module_visits.is_multiple_of(sources.len().max(1)) && !queue.is_empty() {
                 let state = Checkpoint {
                     facts: facts.clone(),
+                    pending_globs: pending_globs.clone(),
                     observations: observed.clone(),
                     queue: queue.clone(),
                     closed: closed.clone(),
@@ -249,7 +282,7 @@ pub(super) fn solve(
                 for (namespace, outcome) in outcomes {
                     if *outcome == LookupOutcome::Pending {
                         pending_owners.insert(index);
-                        if closed.insert((directive.id.clone(), namespace)) {
+                        if closed.insert((directive.id, namespace)) {
                             queue.insert(index);
                         }
                     }
@@ -258,8 +291,8 @@ pub(super) fn solve(
         }
         if pending_owners.is_empty() {
             // Directive settlement must agree with the actual published tiers.
-            if let Some((index, _)) = facts.iter().enumerate().find(|(_, module)| {
-                !module.scope.pending_globs.is_empty()
+            if let Some((index, _)) = facts.iter().enumerate().find(|(index, module)| {
+                pending_globs.contains_key(&NamespaceId::Module(units[*index]))
                     || module
                         .scope
                         .entries
@@ -303,12 +336,13 @@ fn reserve(
     module: &LoweredModule,
     names: &mut NameTable,
     cancel: &CancellationToken,
-) -> Result<(), Cancelled> {
-    let unit = names.unit.as_ref().expect("source scope").clone();
-    for (slot, import) in module.module.imports.iter().enumerate() {
+) -> Result<Vec<BindingCandidate>, Cancelled> {
+    let mut pending = Vec::new();
+    let unit = names.unit.expect("source scope");
+    for (slot, (import, site)) in module.module.imports_with_sites().enumerate() {
         cancel.check()?;
         let id = DirectiveId {
-            unit: unit.clone(),
+            unit,
             slot: u32::try_from(slot).expect("import capacity"),
         };
         let origin = match import.kind {
@@ -320,24 +354,18 @@ fn reserve(
             None,
             origin,
             import.visibility,
-            Some(location(module, import.span)),
+            source_location(module, Some(site.leaf)),
         );
         binding.resolution = LookupOutcome::Pending;
         if let Some(name) = import.local_name().and_then(LocalName::new) {
             for namespace in NameNamespace::ALL {
-                if module
-                    .native_import_namespaces
-                    .get(&slot)
-                    .is_none_or(|selected| *selected == namespace)
-                {
-                    names.add(namespace, name.clone(), binding.clone());
-                }
+                names.add(namespace, name.clone(), binding.clone());
             }
-        } else {
-            names.pending_globs.push(binding);
+        } else if matches!(import.kind, ImportLeaf::Glob) {
+            pending.push(binding);
         }
     }
-    Ok(())
+    Ok(pending)
 }
 
 impl SolverWork {
@@ -366,9 +394,8 @@ fn failure_sites(
             let module = sources[index];
             module
                 .module
-                .imports
-                .iter()
-                .map(move |import| location(module, import.span))
+                .imports_with_sites()
+                .filter_map(move |(_, site)| source_location(module, Some(site.leaf)))
         })
         .take(16)
         .collect()

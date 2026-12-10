@@ -1,6 +1,6 @@
 use std::slice;
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::{
     diagnostic::Severity,
     identity::{FileId, FileSpan, Revision},

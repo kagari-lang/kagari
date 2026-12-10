@@ -1,22 +1,30 @@
-//! Exhaustive typed-syntax lowering and separate path/name/terminal navigation sites.
+//! Exhaustive typed-syntax lowering; source maps retain whole-node origins.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_syntax::ast::{
     borrow::Ast,
-    misc::{GenericArgList, Name, Path, TuplePayload},
+    misc::{GenericArgList, Path as AstPath, TuplePayload},
     site::Required,
     ty::{QualifiedType, TypeSyntax},
-    views::TypeView,
+    views::{GenericArgumentView, TypeView},
 };
 use smallvec::SmallVec;
 
 use crate::{
     hir::{
         ids::TypeRefId,
-        ty::{TypeData, TypeKind},
+        path::Path,
+        ty::{LoweredType, LoweredTypeArgument, LoweredTypeArguments},
     },
-    lower::context::{Lowerer, syntax_span, token_span},
+    lower::context::{Lowerer, syntax_span},
 };
+
+pub(super) fn lower_path(path: Option<Ast<'_, AstPath>>) -> Path<'_> {
+    path.into_iter()
+        .flat_map(|path| path.segments())
+        .map(|name| name.source_text())
+        .collect()
+}
 
 impl Lowerer {
     pub(crate) fn lower_payload_types(
@@ -29,96 +37,62 @@ impl Lowerer {
                 Required::Present(ty) => self.lower_type(&ty),
                 Required::Missing { at } => self.alloc_type(
                     Span::new(at as usize, at as usize),
-                    TypeData {
-                        kind: TypeKind::Named("<missing>".into()),
-                    },
+                    LoweredType::named("<missing>"),
                 ),
             })
             .collect()
     }
 
     pub(crate) fn lower_type(&mut self, ty: &Ast<'_, TypeSyntax>) -> TypeRefId {
-        let (kind, path, terminal) = match ty.view() {
+        let kind = match ty.view() {
             TypeView::Grouped(grouped) => {
                 return grouped
                     .ty()
                     .map(|inner| self.lower_type(&inner))
                     .unwrap_or_else(|| {
-                        self.alloc_type(
-                            syntax_span(ty),
-                            TypeData {
-                                kind: TypeKind::Named("<missing>".into()),
-                            },
-                        )
+                        self.alloc_type(syntax_span(ty), LoweredType::named("<missing>"))
                     });
             }
-            TypeView::Named(path) => (
-                TypeKind::Named(path.text().unwrap_or_default()),
-                Some(path),
-                None,
-            ),
+            TypeView::Named(path) => LoweredType::Named(lower_path(Some(path))),
             TypeView::Applied(applied) => {
-                let arguments = applied.arguments();
-                let path = applied.path();
-                let kind = TypeKind::Generic {
-                    name: path.and_then(|path| path.text()).unwrap_or_default(),
-                    args: arguments.args().map(|ty| self.lower_type(&ty)).collect(),
-                    bindings: self.lower_associated_bindings(&arguments),
-                    callable_syntax: false,
-                    positional_after_binding: arguments.positional_after_binding(),
-                };
-                (kind, path, None)
+                self.applied_type_kind(applied.path(), applied.arguments())
             }
-            TypeView::Never(_) => (TypeKind::Named("!".into()), None, None),
-            TypeView::Tuple(tuple) => (
-                TypeKind::Tuple(
-                    tuple
-                        .element_types()
-                        .map(|ty| self.lower_type(&ty))
-                        .collect::<SmallVec<[_; 4]>>(),
-                ),
-                None,
-                None,
+            TypeView::Never(_) => LoweredType::named("!"),
+            TypeView::Tuple(tuple) => LoweredType::Tuple(
+                tuple
+                    .element_types()
+                    .map(|ty| self.lower_type(&ty))
+                    .collect::<SmallVec<[_; 4]>>(),
             ),
-            TypeView::Array(array) => (
-                TypeKind::Array(
-                    array
-                        .element_type()
-                        .map(|ty| self.lower_type(&ty))
-                        .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
-                ),
-                None,
-                None,
+            TypeView::Array(array) => LoweredType::Array(
+                array
+                    .element_type()
+                    .map(|ty| self.lower_type(&ty))
+                    .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
             ),
-            TypeView::Function(function) => (
-                TypeKind::Function {
-                    params: function.params().map(|ty| self.lower_type(&ty)).collect(),
-                    result: function
-                        .result()
-                        .map(|ty| self.lower_type(&ty))
-                        .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
-                },
-                None,
-                None,
-            ),
-            TypeView::Qualified(qualified) => {
-                (self.projection_kind(&qualified), None, qualified.member())
-            }
-            TypeView::Error(_) => (TypeKind::Named("<missing>".into()), None, None),
+            TypeView::Function(function) => LoweredType::Function {
+                params: function.params().map(|ty| self.lower_type(&ty)).collect(),
+                result: function
+                    .result()
+                    .map(|ty| self.lower_type(&ty))
+                    .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
+            },
+            TypeView::Qualified(qualified) => self.projection_kind(&qualified),
+            TypeView::Error(_) => LoweredType::named("<missing>"),
         };
-        self.written_type(kind, syntax_span(ty), path, terminal)
+        self.alloc_type(syntax_span(ty), kind)
     }
 
     pub(crate) fn lower_qualified_type(&mut self, qualified: &Ast<'_, QualifiedType>) -> TypeRefId {
         let kind = self.projection_kind(qualified);
-        self.written_type(kind, syntax_span(qualified), None, qualified.member())
+        self.alloc_type(syntax_span(qualified), kind)
     }
 
-    fn projection_kind(&mut self, qualified: &Ast<'_, QualifiedType>) -> TypeKind {
-        TypeKind::Projection {
+    fn projection_kind<'a>(&mut self, qualified: &Ast<'a, QualifiedType>) -> LoweredType<'a> {
+        LoweredType::Projection {
             arguments: qualified
                 .generic_args()
-                .map(|arguments| arguments.args().map(|ty| self.lower_type(&ty)).collect())
+                .map(|arguments| self.lower_type_arguments(arguments))
                 .unwrap_or_default(),
             receiver: qualified
                 .receiver()
@@ -135,52 +109,32 @@ impl Lowerer {
         }
     }
 
-    fn written_type(
+    pub(super) fn applied_type_kind<'a>(
         &mut self,
-        kind: TypeKind,
-        span: Span,
-        path: Option<Ast<'_, Path>>,
-        terminal: Option<Ast<'_, Name>>,
-    ) -> TypeRefId {
-        let id = self.alloc_type(span, TypeData { kind });
-        let mut prefix = String::new();
-        let mut sites = Vec::new();
-        if let Some(path) = path {
-            for segment in path.segments() {
-                if let Some(name) = segment.text() {
-                    if !prefix.is_empty() {
-                        prefix.push_str("::");
-                    }
-                    prefix.push_str(&name);
-                    sites.push((prefix.clone(), token_span(&segment)));
-                }
-            }
+        path: Option<Ast<'a, AstPath>>,
+        list: Ast<'_, GenericArgList>,
+    ) -> LoweredType<'a> {
+        LoweredType::Generic {
+            path: lower_path(path),
+            arguments: self.lower_type_arguments(list),
+            callable_syntax: false,
         }
-        self.source_map.insert_type_path(id, sites);
-        if let Some(span) = path
-            .map(|path| token_span(&path))
-            .or_else(|| terminal.map(|name| token_span(&name)))
-        {
-            self.source_map.insert_type_name(id, span);
-        }
-        if let Some(name) = path.and_then(|path| path.segments().last()).or(terminal) {
-            self.source_map.insert_type_terminal(id, token_span(&name));
-        }
-        id
     }
 
-    pub(crate) fn lower_associated_bindings(
-        &mut self,
-        list: &Ast<'_, GenericArgList>,
-    ) -> Vec<(String, TypeRefId)> {
-        list.bindings()
-            .map(|binding| {
-                let name = binding.name_text().unwrap_or_default();
-                let ty = binding
-                    .ty()
-                    .map(|ty| self.lower_type(&ty))
-                    .unwrap_or_else(|| self.synthetic_named_type("<missing>"));
-                (name, ty)
+    fn lower_type_arguments(&mut self, list: Ast<'_, GenericArgList>) -> LoweredTypeArguments {
+        list.arguments()
+            .map(|argument| match argument {
+                GenericArgumentView::Type(ty) => {
+                    LoweredTypeArgument::Positional(self.lower_type(&ty))
+                }
+                GenericArgumentView::Binding(binding) => {
+                    let name = binding.name_text().unwrap_or_default();
+                    let ty = binding
+                        .ty()
+                        .map(|ty| self.lower_type(&ty))
+                        .unwrap_or_else(|| self.synthetic_named_type("<missing>"));
+                    LoweredTypeArgument::Binding(name, ty)
+                }
             })
             .collect()
     }

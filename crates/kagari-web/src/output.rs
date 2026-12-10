@@ -1,16 +1,8 @@
 //! Explicit script output, copied only up to the remaining transport budget.
-use crate::protocol::prefix;
-use kagari::{engine::KagariEngine, error::EmbeddingError};
-use kagari_runtime::{
-    host::{HostCallContext, HostError},
-    native::{builder::ModuleBuilder, declarations::FunctionDecl, host, types::Type},
-    value::view::ValueView,
-};
-use kagari_stdlib as stdlib;
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    scalar::BuiltinType,
-};
+use crate::protocol::{Response, WebError, prefix};
+use kagari_runtime::host::HostError;
+use kagari_stdlib::io;
+
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -28,15 +20,25 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    pub(crate) fn push(&mut self, text: &str) {
+    fn push(&mut self, text: &str, suffix: &str) {
         if self.messages.len() == OUTPUT_MESSAGES || self.bytes == OUTPUT_BYTES {
             self.truncated = true;
             return;
         }
-        let kept = prefix(text, MESSAGE_BYTES.min(OUTPUT_BYTES - self.bytes));
-        self.truncated |= kept.len() < text.len();
-        self.bytes += kept.len();
-        self.messages.push(kept.to_owned());
+        let budget = MESSAGE_BYTES.min(OUTPUT_BYTES - self.bytes);
+        let kept_text = prefix(text, budget);
+        let kept_suffix = if kept_text.len() == text.len() {
+            prefix(suffix, budget - kept_text.len())
+        } else {
+            ""
+        };
+        self.truncated |= kept_text.len() < text.len() || kept_suffix.len() < suffix.len();
+        let kept_bytes = kept_text.len() + kept_suffix.len();
+        let mut message = String::with_capacity(kept_bytes);
+        message.push_str(kept_text);
+        message.push_str(kept_suffix);
+        self.bytes += kept_bytes;
+        self.messages.push(message);
     }
 
     pub(crate) fn drain(&mut self) -> (Vec<String>, bool) {
@@ -45,55 +47,28 @@ impl Output {
     }
 }
 
-pub(crate) fn engine(output: Arc<Mutex<Output>>) -> Result<KagariEngine, EmbeddingError> {
-    let registration = |error| EmbeddingError::Registration { error };
-    let mut builder = KagariEngine::builder().map_err(registration)?;
-    builder
-        .install_all(stdlib::modules().map_err(registration)?)
-        .map_err(registration)?;
-    // The adapter owns this lexical root; memory:// inputs never access a filesystem.
-    #[cfg(feature = "source")]
-    builder.source_root("/kagari-browser")?;
-    let mut module = ModuleBuilder::new("web", builder.declarations()).map_err(registration)?;
-    let print = module
-        .define_function(
-            FunctionDecl::new("print")
-                .parameter("text", Type::scalar(BuiltinType::String))
-                .host_policy(HostCallPolicy {
-                    passing: vec![HostPassingStyle::Owned],
-                    effects: HostFunctionEffects {
-                        may_trap: true,
-                        may_mutate_host_state: true,
-                        ..Default::default()
-                    },
-                }),
-        )
-        .map_err(registration)?;
-    module
-        .bind(
-            print,
-            host::callback(
-                move |context: &mut HostCallContext<'_>, args: &[ValueView<'_>]| {
-                    let [text] = args else {
-                        return Err(HostError::new("web::print requires String"));
-                    };
-                    // Lock outside the payload loan. Copy only the admitted output
-                    // prefix; the whole script String stays in its original source.
-                    let mut output = output
-                        .lock()
-                        .map_err(|_| HostError::new("output queue poisoned"))?;
-                    context
-                        .read_string(text, |text| output.push(text))
-                        .map_err(|error| HostError::new(error.to_string()))?;
-                    Ok(ValueView::unit())
-                },
-            ),
-        )
-        .map_err(registration)?;
-    builder
-        .install(module.finish().map_err(registration)?)
-        .map_err(registration)?;
-    builder.build()
+pub(crate) fn bindings(output: Arc<Mutex<Output>>) -> io::OutputBindings {
+    io::bindings(move |text, suffix| {
+        output
+            .lock()
+            .map_err(|_| HostError::new("output queue poisoned"))?
+            .push(text, suffix);
+        Ok(())
+    })
+}
+
+pub(crate) fn respond(output: &Mutex<Output>, mut response: Response) -> String {
+    match output.lock() {
+        Ok(mut output) => (response.output, response.output_truncated) = output.drain(),
+        Err(_) => {
+            response.status = "error";
+            response.error = Some(WebError::new(
+                "WEB_OUTPUT_POISONED",
+                "output queue poisoned; replace the instance",
+            ));
+        }
+    }
+    response.json()
 }
 
 #[cfg(test)]
@@ -103,11 +78,14 @@ mod tests {
     #[test]
     fn output_is_utf8_bounded_and_drain_resets_the_budget() {
         let mut queue = Output::default();
-        queue.push(&"\u{1f600}".repeat(MESSAGE_BYTES));
-        assert_eq!(queue.messages[0].len(), MESSAGE_BYTES);
-        for _ in 0..OUTPUT_MESSAGES * 2 {
-            queue.push(&"x".repeat(MESSAGE_BYTES));
+        let text = "x".repeat(MESSAGE_BYTES - 1);
+        queue.push(&format!("{text}😀"), "\n");
+        assert_eq!(queue.messages[0], text);
+        for _ in 1..OUTPUT_BYTES / MESSAGE_BYTES {
+            queue.push(&text, "\n");
         }
+        queue.push("", "\n");
+        queue.push("not kept", "");
         assert_eq!(queue.bytes, OUTPUT_BYTES);
         let (messages, truncated) = queue.drain();
         assert!(truncated);
@@ -115,13 +93,18 @@ mod tests {
             messages.iter().map(String::len).sum::<usize>(),
             OUTPUT_BYTES
         );
+        assert_eq!(messages[1], format!("{text}\n"));
+        assert_eq!(messages.last().unwrap(), "\n");
         for _ in 0..OUTPUT_MESSAGES + 1 {
-            queue.push("");
+            queue.push("", "");
         }
         let (messages, truncated) = queue.drain();
         assert_eq!(messages.len(), OUTPUT_MESSAGES);
         assert!(truncated);
-        queue.push("new");
+        let full = "x".repeat(MESSAGE_BYTES);
+        queue.push(&full, "\n");
+        assert_eq!(queue.drain(), (vec![full], true));
+        queue.push("new", "");
         assert_eq!(queue.drain(), (vec!["new".to_owned()], false));
     }
 }

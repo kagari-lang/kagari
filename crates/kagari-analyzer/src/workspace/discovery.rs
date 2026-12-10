@@ -1,0 +1,374 @@
+//! Detached discovery for a registry of independent workspace roots.
+
+use super::{
+    local::PackageGraph,
+    project::{
+        Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
+        display_error, path_text,
+    },
+};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_package::{
+    filesystem::FilesystemSources,
+    identity::PackageSelection,
+    manifest::MANIFEST_NAME,
+    modules::{ModuleLimits, SourceInput},
+};
+use kagari_source::{
+    identity::FileId,
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceSnapshot, normalize_source_name},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// How to handle a configured export directory missing during capture.
+#[derive(Clone, Copy, Default)]
+pub enum DeclarationScan {
+    /// Initial acquisition or explicit reload requires the configured directory.
+    #[default]
+    RequireConfigured,
+    /// A publisher may temporarily remove the directory while rebuilding it.
+    AllowMissing,
+}
+
+/// A complete replacement for one root's graph, plus physical disk observations.
+/// Dropping it has no effect on the shared database. Only `commit` assigns live IDs.
+pub struct DiscoveredGraphDelta {
+    root: PathBuf,
+    graph: PackageGraph<String>,
+    manifests: BTreeSet<String>,
+    declarations: Option<Declarations>,
+    exports: BTreeMap<String, ModuleIdentity>,
+    export_inputs: ExportInputs,
+    bases: BTreeMap<String, Option<String>>,
+}
+
+/// One root's bindings into the shared physical database; this does not own the texts.
+pub struct CommittedProjectGraph {
+    root: PathBuf,
+    graph: PackageGraph<FileId>,
+    paths: BTreeSet<String>,
+    manifests: BTreeSet<String>,
+    declarations: Option<Declarations>,
+    exports: BTreeMap<FileId, ModuleIdentity>,
+    export_inputs: ExportInputs,
+}
+
+/// Which input closure to assemble. The caller routes rootless files separately.
+pub enum ProjectContext<'a> {
+    Package(&'a PackageSelection),
+    /// The caller supplies the open loose files assigned to this root, after resolving
+    /// nested-root routing. Package-owned and unrelated physical files are not included.
+    Loose(&'a BTreeSet<FileId>),
+}
+
+/// Read a root's manifests, module trees, and exports without a live source database.
+/// Supply overlays by normalized absolute key; even overlays of external dependencies
+/// must be supplied if open. Open local files get separate disk-base observations (or
+/// absence) so closing an overlay never reveals its unsaved text as the base.
+///
+/// `previous` is the last committed graph of this root, if any. Paths no longer in the
+/// graph lose their base only if disk absence is observed, not merely on detachment.
+/// All refreshes currently discover the full root. Syntax and missing modules remain
+/// recoverable editor inputs; manifest, declaration-tree and disk-read errors abort.
+pub fn discover_project(
+    root: &Path,
+    overlays: &BTreeMap<String, Arc<SourceFile>>,
+    previous: Option<&CommittedProjectGraph>,
+    declaration_scan: DeclarationScan,
+    cancel: &CancellationToken,
+) -> Result<DiscoveredGraphDelta, String> {
+    let root = PathBuf::from(absolute_key(root)?);
+    if previous.is_some_and(|previous| previous.root != root) {
+        return Err("previous discovery graph belongs to a different root".into());
+    }
+    let manifest = absolute_key(&root.join(MANIFEST_NAME))?;
+    let capture = capture_project(&root, Some(overlays), cancel)?;
+    let mut bases = BTreeMap::new();
+    let mut exports = BTreeMap::new();
+    let (graph, manifests, declarations) = if let Some(capture) = capture {
+        let required = capture.declarations.required
+            && matches!(declaration_scan, DeclarationScan::RequireConfigured);
+        let declarations = capture
+            .declarations
+            .load_exports(&capture.graph, required)?;
+        for path in capture.graph.owners.keys() {
+            check_cancel(cancel)?;
+            let text = if overlays.contains_key(path) {
+                read_base(&capture.disk, &capture.volume, path, cancel)?
+            } else {
+                capture.texts.get(path).map(ToString::to_string)
+            };
+            bases.insert(path.clone(), text);
+        }
+        for export in declarations {
+            check_cancel(cancel)?;
+            let path = absolute_key(Path::new(&export.key))?;
+            // A declared local module takes precedence over the export at the same path.
+            if !capture.graph.owners.contains_key(&path) {
+                if exports.insert(path.clone(), export.module).is_some() {
+                    return Err(format!("{path}: duplicate export path"));
+                }
+                bases.insert(path, Some(export.text));
+            }
+        }
+        (capture.graph, capture.manifests, Some(capture.declarations))
+    } else {
+        (
+            PackageGraph {
+                nodes: BTreeMap::new(),
+                owners: BTreeMap::new(),
+            },
+            [manifest].into(),
+            None,
+        )
+    };
+    let mut loose = overlays
+        .keys()
+        .filter(|path| {
+            let path = Path::new(path);
+            path.is_absolute() && path.starts_with(&root)
+        })
+        .filter(|path| !bases.contains_key(*path))
+        .peekable();
+    if loose.peek().is_some() {
+        let volume = root.ancestors().last().expect("absolute path has a root");
+        let disk = FilesystemSources::new(volume).map_err(display_error)?;
+        let observed = loose
+            .map(|path| Ok((path.clone(), read_base(&disk, volume, path, cancel)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        bases.extend(observed);
+    }
+    if let Some(previous) = previous {
+        for path in &previous.paths {
+            check_cancel(cancel)?;
+            if bases.contains_key(path) {
+                continue;
+            }
+            match fs::metadata(path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    bases.insert(path.clone(), None);
+                }
+                Err(error) => return Err(format!("{path}: {error}")),
+                Ok(_) => {} // A path can leave this root's graph while another root still owns it.
+            }
+        }
+    }
+    let modules: BTreeSet<_> = exports.values().collect();
+    if modules.len() != exports.len() {
+        return Err("multiple exports have the same module identity".into());
+    }
+    let export_inputs =
+        ExportInputs::new(modules.iter().copied(), |module| modules.contains(module))?;
+    check_cancel(cancel)?;
+    Ok(DiscoveredGraphDelta {
+        root,
+        graph,
+        manifests,
+        declarations,
+        exports,
+        export_inputs,
+        bases,
+    })
+}
+
+impl DiscoveredGraphDelta {
+    /// The normalized absolute workspace folder this delta was captured for.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Disk paths observed by this scan, including explicit absence. The caller
+    /// can reject a conflicting concurrent observation before committing the batch.
+    pub fn observed_bases(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.bases
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_deref()))
+    }
+
+    /// Configured export directory for the worker's watch probe, if any.
+    pub fn declaration_directory(&self) -> Option<&Path> {
+        self.declarations
+            .as_ref()
+            .map(|declarations| declarations.directory.as_path())
+    }
+
+    /// Install the validated observations without I/O or parsing. The single writer
+    /// must check the root and its current discovery ID **before** calling this method.
+    /// An error leaves the database unchanged. Replace the old graph only on success.
+    /// Roots sharing a physical path share its latest accepted disk observation; the
+    /// caller must route disk changes to every affected root.
+    pub fn commit(
+        self,
+        sources: &mut SourceDatabase,
+        cancel: &CancellationToken,
+    ) -> Result<CommittedProjectGraph, String> {
+        let paths = self
+            .graph
+            .owners
+            .keys()
+            .chain(self.exports.keys())
+            .cloned()
+            .collect();
+        let ids = sources
+            .apply_physical_bases(self.bases, cancel)
+            .map_err(display_error)?;
+        let exports = self
+            .exports
+            .into_iter()
+            .map(|(path, module)| (ids[&path], module))
+            .collect();
+        Ok(CommittedProjectGraph {
+            root: self.root,
+            graph: self.graph.bind_files(&ids),
+            paths,
+            manifests: self.manifests,
+            declarations: self.declarations,
+            exports,
+            export_inputs: self.export_inputs,
+        })
+    }
+}
+
+impl CommittedProjectGraph {
+    /// The normalized absolute workspace folder, even when it has no project manifest.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Package selections that directly bind this file (not selections that merely import it).
+    pub fn owners(&self, file: FileId) -> &[PackageSelection] {
+        self.graph.owners.get(&file).map_or(&[], Vec::as_slice)
+    }
+
+    /// All available package contexts, including external local dependencies.
+    pub fn selections(&self) -> impl Iterator<Item = &PackageSelection> {
+        self.graph.nodes.keys()
+    }
+
+    /// Physical package and exported declaration bindings in this committed root.
+    /// Some paths may have no current source; check the matching physical snapshot.
+    pub fn bound_files(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.graph.owners.keys().chain(self.exports.keys()).copied()
+    }
+
+    /// Physical members of this package, without dependencies or exports. May include a
+    /// reserved root whose text is missing from the current physical snapshot.
+    pub fn owned_files(
+        &self,
+        selection: &PackageSelection,
+    ) -> Option<impl Iterator<Item = FileId> + '_> {
+        self.graph
+            .nodes
+            .get(selection)
+            .map(|node| node.files.keys().copied())
+    }
+
+    /// Whether this path is a graph member, manifest input, or under the export directory.
+    /// Unowned loose paths are routed by the caller using `root` instead.
+    pub fn contains_path(&self, name: &str) -> bool {
+        normalize_source_name(name).is_ok_and(|name| {
+            self.paths.contains(&name)
+                || self.manifests.contains(&name)
+                || self.contains_declaration_path(&name)
+        })
+    }
+
+    /// Whether this absolute path or local file URI was a manifest input (including the
+    /// root's manifest path when there is no manifest yet).
+    pub fn contains_manifest_path(&self, name: &str) -> bool {
+        normalize_source_name(name).is_ok_and(|name| self.manifests.contains(&name))
+    }
+
+    /// The declaration directory to watch, when a project manifest was loaded.
+    pub fn declaration_directory(&self) -> Option<&Path> {
+        self.declarations
+            .as_ref()
+            .map(|declarations| declarations.directory.as_path())
+    }
+
+    /// Whether the path is at or below this root's configured/default declaration directory.
+    pub fn contains_declaration_path(&self, name: &str) -> bool {
+        let Some(directory) = self
+            .declaration_directory()
+            .and_then(|path| absolute_key(path).ok())
+        else {
+            return false;
+        };
+        normalize_source_name(name).is_ok_and(|name| Path::new(&name).starts_with(directory))
+    }
+
+    /// Assemble an immutable context from a matching shared physical snapshot. Package
+    /// contexts include only their local dependency closure, and loose contexts only the
+    /// supplied in-root files. Both include this root's published exports and foundation.
+    /// Text, physical IDs and file revisions are preserved; logical bindings and package
+    /// scopes (including manifest aliases) are local to the returned snapshot.
+    pub fn project_inputs(
+        &self,
+        physical: &SourceSnapshot,
+        context: ProjectContext<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<SourceSnapshot, String> {
+        let (selections, loose) = match context {
+            ProjectContext::Package(selection) => (self.graph.closure(selection, cancel)?, None),
+            ProjectContext::Loose(files) => (BTreeSet::new(), Some(files)),
+        };
+        // Shared bases can be removed by another root's newer disk observation. Don't
+        // offer an alias or prelude from an export that isn't present in this snapshot.
+        let exports;
+        let export_inputs = if self.exports.keys().all(|id| physical.file(*id).is_some()) {
+            &self.export_inputs
+        } else {
+            let present: BTreeSet<_> = self
+                .exports
+                .iter()
+                .filter(|(id, _)| physical.file(**id).is_some())
+                .map(|(_, module)| module)
+                .collect();
+            exports =
+                ExportInputs::new(present.iter().copied(), |module| present.contains(module))?;
+            &exports
+        };
+        Projection {
+            graph: &self.graph,
+            declarations: self.declarations.as_ref(),
+            exports: export_inputs,
+        }
+        .snapshot(
+            physical,
+            selections,
+            |file| {
+                self.exports.get(&file.id()).cloned().or_else(|| {
+                    (loose.is_some_and(|ids| ids.contains(&file.id()))
+                        && Path::new(file.name()).starts_with(&self.root))
+                    .then(|| file.module_identity().clone())
+                })
+            },
+            cancel,
+        )
+    }
+}
+
+fn read_base(
+    disk: &FilesystemSources,
+    volume: &Path,
+    path: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, String> {
+    let relative = Path::new(path)
+        .strip_prefix(volume)
+        .map_err(display_error)?;
+    let relative = path_text(relative)?.replace('\\', "/");
+    disk.read(&relative, ModuleLimits::default().max_file_bytes, cancel)
+        .map(|source| source.map(|source| source.text.to_string()))
+        .map_err(display_error)
+}
+
+#[cfg(test)]
+mod tests;

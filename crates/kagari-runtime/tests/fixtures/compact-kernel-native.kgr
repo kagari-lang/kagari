@@ -1,0 +1,25 @@
+use alloc::string::String;
+
+native fn mix<T>(left: T, right: i32) -> i32;
+
+native fn label(value: i32, prefix: String, next: i32, suffix: String) -> String;
+
+fn bias() -> i32 {
+    4
+}
+
+pub fn run(left: i32) -> i32 {
+    mix(left, bias())
+}
+
+pub fn text(value: i32, prefix: String) -> String {
+    label(value, prefix, value + 1, "!")
+}
+
+pub fn make() -> fn(i32) -> i32 {
+    |left: i32| mix(left, bias())
+}
+
+pub fn invoke(f: fn(i32) -> i32, left: i32) -> i32 {
+    f(left)
+}

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target" / "identity-measurements"
 BASELINE = ROOT / "target" / "identity-baseline"
 BASELINE_REVISION = "7857fd8a"
+STRUCTURED_DRIVER = "4256e3282"
 EXAMPLE = Path("crates/kagari/examples/definition_pipeline.rs")
 # The pinned historical revision predates the SDK rename.
 BASELINE_EXAMPLE = Path("crates/kagari-embed/examples/definition_pipeline.rs")
@@ -25,11 +26,11 @@ def command(args: list[str], cwd: Path = ROOT) -> str:
     return subprocess.check_output(args, cwd=cwd, text=True, encoding="utf-8").strip()
 
 
-def build(cwd: Path, label: str, package: str, example: str) -> float:
+def build(cwd: Path, label: str, package: str, example: str, *options: str) -> float:
     start = time.perf_counter()
     with (OUTPUT / f"{label}-build.log").open("w", encoding="utf-8") as log:
         subprocess.run(
-            ["cargo", "build", "--release", "--locked", "-p", package, "--example", example],
+            ["cargo", "build", "--release", "--locked", "-p", package, "--example", example, *options],
             cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=True,
         )
     seconds = time.perf_counter() - start
@@ -43,20 +44,24 @@ def run() -> None:
         subprocess.run(["git", "worktree", "add", "--detach", str(BASELINE), BASELINE_REVISION], cwd=ROOT, check=True)
     expected = command(["git", "rev-parse", BASELINE_REVISION])
     assert command(["git", "rev-parse", "HEAD"], BASELINE) == expected
-    # Only the SDK import spelling differs; the measured workload stays identical.
+    # The historical SDK cannot install authored providers. Preserve the structured
+    # driver for it; the candidate uses the same script workload through its own API.
     probe = (ROOT / EXAMPLE).read_bytes()
-    baseline_probe = probe.replace(b"kagari::", b"kagari_embed::")
+    structured = subprocess.check_output(
+        ["git", "--no-pager", "show", f"{STRUCTURED_DRIVER}:{EXAMPLE.as_posix()}"], cwd=ROOT,
+    )
+    baseline_probe = structured.replace(b"kagari::", b"kagari_embed::")
     (BASELINE / BASELINE_EXAMPLE).write_bytes(baseline_probe)
     metadata = {
         "baseline": expected,
         "candidate": command(["git", "rev-parse", "HEAD"]),
         "probe_sha256": hashlib.sha256(probe).hexdigest(),
         "baseline_probe_sha256": hashlib.sha256(baseline_probe).hexdigest(),
-        "baseline_adaptation": "SDK import spelling only: kagari to kagari_embed",
+        "baseline_adaptation": f"Structured driver from {STRUCTURED_DRIVER}; SDK import kagari_embed",
         "toolchain": command(["rustc", "-Vv"]),
         "os": platform.platform(),
         "profile": "workspace release, default Cargo parallelism and target directories",
-        "features": "SDK default source/native",
+        "features": "baseline SDK default source/native; candidate also enables stdlib",
         "cache": "build cache reported separately; execution warmed once per operation",
         "timing": "7 samples per process, destruction outside timed interval; inactive counting allocator remains installed",
         "allocations": "separate warmed pass: allocation/reallocation calls, gross requested bytes, live/peak deltas; excludes allocator bookkeeping",
@@ -68,8 +73,7 @@ def run() -> None:
     suffix = ".exe" if platform.system() == "Windows" else ""
     metadata["build_seconds"] = {
         "baseline": build(BASELINE, "baseline", "kagari-embed", "definition_pipeline"),
-        "candidate": build(ROOT, "candidate", "kagari", "definition_pipeline"),
-        "table_probe": build(ROOT, "table-probe", "kagari-common", "definition_identity"),
+        "candidate": build(ROOT, "candidate", "kagari", "definition_pipeline", "--features", "stdlib"),
     }
     for index, label in enumerate(metadata["order"], 1):
         cwd = BASELINE if label == "baseline" else ROOT
@@ -78,8 +82,7 @@ def run() -> None:
         result = command([str(binary)], cwd)
         (OUTPUT / f"{index}-{label}.log").write_text(result + "\n", encoding="utf-8")
         print(f"{index}-{label}: checked probe finished in {time.perf_counter() - start:.2f}s", flush=True)
-    table_binary = ROOT / "target" / "release" / "examples" / f"definition_identity{suffix}"
-    (OUTPUT / "table-probe.log").write_text(command([str(table_binary)]) + "\n", encoding="utf-8")
+
     (OUTPUT / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 

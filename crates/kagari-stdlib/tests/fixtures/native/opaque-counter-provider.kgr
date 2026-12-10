@@ -1,0 +1,11 @@
+pub native struct Counter;
+
+pub native struct Other;
+
+pub native struct Edge<T>;
+
+pub native fn new(value: i32) -> Counter;
+
+pub native fn read(counter: Counter) -> i32;
+
+pub native fn wrap_payload<T>(value: T) -> Edge<T>;

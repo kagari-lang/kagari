@@ -1,0 +1,36 @@
+mod provider {
+    pub trait Readout<T> {
+        native fn read(self, value: T, adjust: fn(i32) -> i32) -> i32;
+    }
+}
+
+mod implementer {
+    use crate::provider::Readout;
+    pub struct Reading<T> {
+        pub val seed: T
+    }
+    impl<T> Readout<T> for Reading<T> {}
+    pub fn make() -> Readout<i32> {
+        Reading { seed: 0 }
+    }
+}
+
+use crate::implementer::Reading;
+
+use crate::provider::Readout;
+
+fn tune(value: i32) -> i32 {
+    value * 2
+}
+
+pub fn direct(value: i32) -> i32 {
+    Reading { seed: 0 }.read(value, |n: i32| tune(n))
+}
+
+pub fn bind(view: Readout<i32>) -> fn(i32) -> i32 {
+    |value: i32| view.read(value, |n: i32| tune(n))
+}
+
+pub fn invoke(bound: fn(i32) -> i32, value: i32) -> i32 {
+    bound(value)
+}

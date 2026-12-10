@@ -1,6 +1,4 @@
-use std::collections::{ Map, map_content_equal };
-
-use std::iter::CollectionCursor;
+use std::collections::{Map, map_content_equal};
 
 struct Key {
     val tag: i32
@@ -30,8 +28,8 @@ struct Pairs {
 
 impl Iterable for Pairs {
     type Item = (Key, Value);
-    type Iter = CollectionCursor<(Key, Value)>;
-    fn iter(self) -> CollectionCursor<(Key, Value)> {
+
+    fn iter(self) -> Iterator<Item = (Key, Value)> {
         self.entries.iter()
     }
 }
@@ -40,9 +38,11 @@ impl Map<Key, Value> for Pairs {
     fn len(self) -> u64 {
         self.entries.len()
     }
+
     fn is_empty(self) -> bool {
         self.entries.is_empty()
     }
+
     fn get(self, key: Key) -> Option<Value> {
         for (stored, value) in self.entries {
             if stored.tag == key.tag {
@@ -51,6 +51,7 @@ impl Map<Key, Value> for Pairs {
         }
         None
     }
+
     fn contains_key(self, key: Key) -> bool {
         for (stored, value) in self.entries {
             if stored.tag == key.tag {

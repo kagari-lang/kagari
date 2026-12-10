@@ -14,6 +14,7 @@ trait Run {
     fn run<F: Fn () -> i32>(self, callback: F) -> i32 {
         invoke(callback)
     }
+
     fn keep<T>(self, value: T) -> fn() ->(T, i32) {
         retain((value, 1), 2)
     }
@@ -29,13 +30,14 @@ struct Callback {
 
 impl Fn<()> for Callback {
     type Output = i32;
+
     fn call(self, args: ()) -> i32 {
         self.value
     }
 }
 
 fn main() -> i32 {
-    val source: Run = Source {};
+    val source = Source {};
     val get = source.keep(Callback { value: 20 });
     val pair = get();
     source.run(pair[0]) + source.run(|| 21) + pair[1]

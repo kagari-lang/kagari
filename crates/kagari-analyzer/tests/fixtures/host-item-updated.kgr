@@ -1,0 +1,6 @@
+/// updated
+pub host struct Item;
+
+pub native fn make() -> right::Item;
+
+pub native fn take(value: Item) -> i32;

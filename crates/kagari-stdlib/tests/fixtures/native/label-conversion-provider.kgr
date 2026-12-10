@@ -1,0 +1,7 @@
+pub enum Label {
+    Text(String)
+}
+
+impl Label {
+    pub native fn append(self, suffix: (String, String)) -> String;
+}

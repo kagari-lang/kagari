@@ -1,20 +1,26 @@
 //! Declared module-tree discovery shared by virtual and filesystem sources.
 
-use crate::{error::PackageError, path};
-use kagari_common::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_SEGMENTS};
+use crate::{error::PackageError, identity::validate_source_id, path};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
+};
 use kagari_source::{diagnostic::Diagnostic, source::SourceFile};
 use kagari_syntax::{
     ast::{borrow::Ast, item::ModuleDef, views::ItemView},
     parser::{ParseOptions, parse},
 };
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// One immutable source acquired from an approved input root.
 #[derive(Debug, Clone)]
 pub struct SourceText {
-    /// Canonical provider key, used to reject physical aliases within a module tree.
+    /// Canonical provider key for duplicate detection and manifest-based package identity.
     pub key: String,
-    /// Display origin used by diagnostics; not a portable package identity.
+    /// Display origin used by diagnostics, never for identity.
     pub origin: String,
     pub text: Arc<str>,
 }
@@ -37,6 +43,7 @@ pub trait SourceInput {
 #[derive(Debug, Clone, Default)]
 pub struct VirtualSources {
     pub(crate) files: BTreeMap<String, Arc<str>>,
+    source_id: Option<String>,
 }
 
 impl VirtualSources {
@@ -57,7 +64,30 @@ impl VirtualSources {
             }
         }
         cancel.check()?;
-        Ok(Self { files: result })
+        Ok(Self {
+            files: result,
+            source_id: None,
+        })
+    }
+
+    /// Assigns the caller's stable identity for this virtual project tree.
+    ///
+    /// Raw source reads and exact host packages do not need a source ID. A project
+    /// needs one; use the same ID for later captures of the same tree and a different
+    /// ID for an independent tree. Returns an error for an invalid ID.
+    pub fn with_source_id(mut self, source_id: &str) -> Result<Self, PackageError> {
+        validate_source_id(source_id)?;
+        self.source_id = Some(source_id.into());
+        Ok(self)
+    }
+
+    pub(crate) fn project_source_id(&self) -> Result<&str, PackageError> {
+        self.source_id.as_deref().ok_or_else(|| {
+            PackageError::input(
+                "virtual project",
+                "virtual project acquisition requires a source ID",
+            )
+        })
     }
 }
 
@@ -102,19 +132,18 @@ impl Default for ModuleLimits {
     }
 }
 
-/// A module's source location. Inline ranges cover the complete `mod name { ... }`.
+/// A physical module's source location. HIR derives inline views from the containing file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleSource {
     /// Key into [`ModuleTree::files`]; a portable input-root-relative source path.
     pub file: String,
-    pub inline_range: Option<Range<usize>>,
 }
 
 /// A complete declared module tree, with the unnamed root at `Vec::new()`.
 ///
 /// `mod foo;` loads `foo.kgr` or `foo/mod.kgr` relative to the module directory.
 /// Both present is an error. `mod foo { mod bar; }` searches `foo/bar.kgr` and
-/// `foo/bar/mod.kgr`. Inline nodes reuse their containing file's immutable text.
+/// `foo/bar/mod.kgr`, but only physical locations are retained in `modules`.
 #[derive(Debug, Clone)]
 pub struct ModuleTree {
     pub modules: BTreeMap<Vec<String>, ModuleSource>,
@@ -125,6 +154,7 @@ pub struct ModuleTree {
 #[derive(Debug, Clone)]
 pub struct ModuleDiscovery {
     tree: ModuleTree,
+    logical_count: usize,
     /// Syntax diagnostics paired with the exact captured source that owns their ranges.
     diagnostics: Vec<(SourceFile, Vec<Diagnostic>)>,
     /// Unavailable, ambiguous or otherwise invalid module inputs.
@@ -137,9 +167,14 @@ impl ModuleDiscovery {
         &self.tree.files
     }
 
-    /// Discovered module locations; missing children may remain undiscovered.
+    /// Discovered physical module locations; missing children may remain undiscovered.
     pub fn modules(&self) -> &BTreeMap<Vec<String>, ModuleSource> {
         &self.tree.modules
+    }
+
+    /// Number of distinct module paths reserved during discovery, including inline modules.
+    pub fn logical_module_count(&self) -> usize {
+        self.logical_count
     }
 
     pub fn diagnostics(&self) -> &[(SourceFile, Vec<Diagnostic>)] {
@@ -190,9 +225,11 @@ impl ModuleDiscovery {
                     modules: BTreeMap::new(),
                     files: BTreeMap::new(),
                 },
+                logical_count: 0,
                 diagnostics: Vec::new(),
                 errors: Vec::new(),
             },
+            seen: BTreeSet::new(),
             physical: BTreeMap::new(),
             total_bytes: 0,
         };
@@ -201,6 +238,7 @@ impl ModuleDiscovery {
             loader.file(Vec::new(), &root, path::parent(&root), source)
         });
         loader.retain(result)?;
+        loader.discovery.logical_count = loader.seen.len();
         cancel.check()?;
         Ok(loader.discovery)
     }
@@ -223,6 +261,7 @@ struct Loader<'a, T> {
     limits: ModuleLimits,
     cancel: &'a CancellationToken,
     discovery: ModuleDiscovery,
+    seen: BTreeSet<Vec<String>>,
     physical: BTreeMap<String, String>,
     total_bytes: usize,
 }
@@ -239,23 +278,17 @@ impl<T: SourceInput> Loader<'_, T> {
         )
     }
 
-    fn register(&mut self, module: Vec<String>, source: ModuleSource) -> Result<(), PackageError> {
+    fn reserve(&mut self, module: &[String], file: &str) -> Result<(), PackageError> {
         self.cancel.check()?;
-        if module.len() > MAX_IDENTITY_PATH_SEGMENTS
-            || self.discovery.tree.modules.len() >= self.limits.max_modules
-        {
-            return Err(PackageError::input(
-                &source.file,
-                "module tree exceeds limit",
-            ));
+        if module.len() > MAX_IDENTITY_PATH_SEGMENTS || self.seen.len() >= self.limits.max_modules {
+            return Err(PackageError::input(file, "module tree exceeds limit"));
         }
-        if self.discovery.tree.modules.contains_key(&module) {
+        if !self.seen.insert(module.to_vec()) {
             return Err(PackageError::input(
-                &source.file,
+                file,
                 format!("duplicate module {}", module.join("::")),
             ));
         }
-        self.discovery.tree.modules.insert(module, source);
         Ok(())
     }
 
@@ -266,13 +299,11 @@ impl<T: SourceInput> Loader<'_, T> {
         directory: &str,
         source: SourceText,
     ) -> Result<(), PackageError> {
-        self.register(
-            module.clone(),
-            ModuleSource {
-                file: file.into(),
-                inline_range: None,
-            },
-        )?;
+        self.reserve(&module, file)?;
+        self.discovery
+            .tree
+            .modules
+            .insert(module.clone(), ModuleSource { file: file.into() });
         if let Some(previous) = self.physical.insert(source.key.clone(), file.into()) {
             return Err(PackageError::input(
                 &source.origin,
@@ -340,18 +371,20 @@ impl<T: SourceInput> Loader<'_, T> {
         let name = declaration
             .name_text()
             .ok_or_else(|| PackageError::input(file, "module name missing"))?;
+        let parent_bytes = parent.iter().map(String::len).sum::<usize>();
+        if name.len() > MAX_IDENTITY_PATH_BYTES - parent_bytes {
+            let span = declaration.name().expect("named module").body_span();
+            return Err(PackageError::Input {
+                origin: self.discovery.tree.files[file].origin.clone(),
+                range: Some(span.start..span.end),
+                message: ModuleIdentityError::PathByteLimit.to_string(),
+            });
+        }
         let mut module = parent.to_vec();
         module.push(name.clone());
         let child_directory = path::join(directory, &name, file)?;
         if let Some(block) = declaration.body() {
-            let range = declaration.body_span();
-            self.register(
-                module.clone(),
-                ModuleSource {
-                    file: file.into(),
-                    inline_range: Some(range.start..range.end),
-                },
-            )?;
+            self.reserve(&module, file)?;
             self.items(block.items(), &module, file, &child_directory)?;
         } else {
             let flat = format!("{child_directory}.kgr");

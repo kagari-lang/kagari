@@ -1,24 +1,16 @@
-//! Object emission retains symbolic metadata, never executable process addresses.
-use crate::{BackendConfiguration, BackendFunctionInput, diagnostic::BackendCompileError};
-use kagari_contract::native::ExecutableFunctionArtifact;
+//! Relocatable Compact code and address-free body metadata.
 
 #[derive(Debug)]
 pub struct NativeObjectProduct {
-    pub artifact: ExecutableFunctionArtifact,
     pub bytes: Vec<u8>,
+    /// Indexed by the exact input Compact function index; `None` has no entry.
+    pub bodies: Vec<Option<ObjectBody>>,
 }
 
-/// Trusted native object compiler consuming the same verified facts as JIT.
-///
-/// # Safety
-/// Objects must implement the exact selected function and native ABI when linked
-/// for the declared target. Symbolic metadata must describe that code faithfully.
-/// Emission must not embed process addresses or execute script code.
-pub unsafe trait ObjectBackend {
-    fn configuration(&self) -> BackendConfiguration;
-
-    fn emit_object(
-        &mut self,
-        input: BackendFunctionInput<'_>,
-    ) -> Result<NativeObjectProduct, BackendCompileError>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectBody {
+    /// Native stack bound before entering a Runtime helper.
+    pub stack_bytes: u32,
+    /// Emitted machine text bytes, including the prologue.
+    pub code_bytes: u32,
 }

@@ -10,17 +10,34 @@ Completed phases and command logs belong in Git history, not this queue.
 The checked source-to-MIR/bytecode pipeline, source-free loading, explicit native
 registration, nominal enums/propagation, runtime-owned roots, pinned reload,
 typed host access and host-driven async execution are implemented. Builtin `[T]`
-arrays have construction-time fixed length; Vec is distinct. Iterable defaults
-provide lazy adapters, terminal operations and explicit FromIterator collection.
-Collection cursors check structural revisions on reads; retaining or parking a
-cursor does not block source edits.
+arrays have construction-time fixed length. The [authored language core](../library/core/)
+provides 26 language protocols, nine ordinary traits, `Option` and `Result` without
+stdlib. `Iterable` supplies `iter`; `Iterator` supplies lazy adapters and terminals.
+Third-party collections can support direct `for` and `collect` with their own storage.
+Native operations require a matching installed provider, not just a declaration.
 The interpreter uses compact values and prepared execution/call/layout contracts.
-Semantic processing uses scoped DefinitionId records from registration and HIR
-through specialization, portable codecs and runtime adoption. Exact paths and
-file-local references stay at their explicit boundaries; verification, retained
-snapshots and generation-pinned execution remain separate contracts. See
+Registration, HIR, specialization and runtime linking share canonical
+`DefinitionId` names. Declaration inventories and checked dependency closures
+establish membership; the binary codecs still use file-local references. Retained
+source snapshots and generation-pinned execution remain separate contracts. See
 [definition identity ownership](architecture.md#definition-identity-ownership).
 These capabilities are foundations to reuse, not migrations to replay.
+
+## Compact module identities: pending CI
+
+The [representation plan](module-identity-representation-design.md#local-outcome-and-remaining-acceptance)
+records the migrated callers, local validation, and three outstanding package-test
+failures. Full workspace and platform tests remain pending CI.
+
+## Source-defined language core: pending CI
+
+Local acceptance exercised a zero-provider script collection and an independent
+frontend-free `Point` consumer (`scripts/check_features.py --core-only`). Full
+workspace tests and feature/backend/platform matrices remain pending CI. The
+bundled collection, map-alias and documentation-example cases passed with the
+restored providers at `5a492b0c7`; see [collection status](#library-owned-native-collections).
+For current ownership and installation see the
+[declaration input contract](spec/standard-declarations.md#ownership-and-installation).
 
 ## Strongly typed syntax CI acceptance
 
@@ -228,6 +245,13 @@ and platform acceptance remain in CI; HIR redesign is not activated.
 
 ### Typed AST performance follow-up
 
+The [syntax optimization plan](syntax-optimization-plan.md) records the `SY01`
+decision to keep the eager trivia map, and the measured `SY02` changes to share
+parser recovery scratch and inline expression paths. The `SY03` line-comment
+prototype helped comment-heavy parsing but missed the ordinary-input performance
+gate, so the lexer is unchanged. The `SY04` allocation and layout evidence does
+not justify activating arena storage.
+
 The [Windows diagnostic study](performance-baseline.md#current-typed-ast-diagnostics-windows-2026-11-05)
 compares current typed syntax with itself. A one-entry inline list builder saved
 only about 3% of parse allocation requests on generated functions, with unchanged
@@ -300,7 +324,7 @@ Development caches are disposable and distinct from explicitly exported bytecode
 or platform-specific AOT deployment products; deployment loads the selected product,
 not a guessed development cache. Input paths converge on shared runtime contracts,
 while bytecode validation and trusted native-code loading retain different checks.
-Cache units, invalidation, identity remapping, disk validation, atomic/concurrent
+Cache units, invalidation, validation, atomic/concurrent
 publication and cleanup remain undecided. This is a direction to revisit, not an
 implemented capability or an approved cache design. It does not block or expand the
 [completed compilation/startup work](#fast-compilation-and-eager-startup): the
@@ -328,84 +352,65 @@ Restore account-level Actions access, trigger checks on the latest PR revision,
 and merge only after they pass; local results do not replace that acceptance.
 This maintenance does not activate deferred native expansion phases.
 
-[Scalar AOT deployment](spec/aot.md) is implemented for x86_64 Windows MSVC.
-JIT and object emission share lowering and invocation context. Build hosts emit
-an immutable bytecode/DLL/manifest bundle; compiler-free hosts load and install it
-through existing runtime version and lifetime checks. Wider native coverage and
-the call-stack decision remain deferred independently.
-
-Focused local deployment, ABI, JIT preparation, VM and CLI checks passed, including
-an independent loader process with no source/MIR/compiler/Cranelift dependencies.
-The Windows AOT CI job and exhaustive workspace/feature/platform matrix remain
-pending CI execution; focused local checks are not complete CI acceptance.
+[Multi-body AOT deployment](spec/aot.md) uses the shared Compact JIT lowering and
+Runtime ingress on x86_64 Windows MSVC. Build hosts emit an immutable
+bytecode/DLL/manifest bundle. A separate compiler-free host proved both caller
+and callee execute from the DLL. The Windows deployment job and JIT platform
+matrix still require remote CI execution.
 
 Linux AOT, cross-compilation, LLVM and wider native language coverage remain queued.
 Before registry publication of an AOT-enabled Rust SDK, replace its conservative
 workspace-source build fingerprint inputs with an explicit packaged build contract;
 deployed host binaries already need no source checkout. Publication and that
-packaging change are not activated by scalar deployment support.
+packaging change are not activated by Windows deployment support.
 
 ## Cranelift synchronous execution
 
-[The Cranelift expansion plan](cranelift-expansion-plan.md) owns J01-J06:
-general native ABI, scalar/control-flow coverage, verified calls, rooted objects,
-closures/interfaces and installed host/library operations. The execution plan is
-recorded; implementation and the call-stack decision are deferred until the
-interpreter is stable. Current behavior remains the narrow
-scalar baseline in [JIT](spec/jit.md).
+[The Cranelift expansion plan](cranelift-expansion-plan.md) owns `J01`–`J06`,
+rebased onto the Compact split-bank runtime: verified Compact bodies projected
+through `kagari-exec` to Cranelift CLIF under a dedicated source-free `jit` SDK
+feature (preserving strict `kagari-runtime` / `kagari-codegen*` / `aot-load`
+crate boundaries), native stack + shadow-frame execution behind stable public
+handles (`Engine` / `LinkedProgram` / `Actor` / `TypedFunction`), shared
+Runtime admission/poll reuse in `J01`, `CodeLease::JitImage` compiled on
+initial link and both update entrypoints (`prepare_update` /
+`prepare_update_with`), `Scratch.refs` GC root windows, scalar/control-flow/
+aggregate/closure/interface/Native/Host coverage, panic containment, and `J06`
+multi-body Windows x86_64 `ObjectModule` AOT mount-protocol cutover.
+`J01`–`J05` provide opt-in synchronous JIT behind existing SDK handles:
+scalar control flow, reload-aware calls, rooted reference operations, and
+closures, interfaces and installed Native/Host effects through Runtime.
+`kg run --jit` uses the same SDK path. The
+[JIT plan ledger](cranelift-expansion-plan.md#8-progress-ledger) records local
+acceptance and pending CI. `J06` replaces the separate single-entry ABI with
+multi-body Windows AOT and adds the [47-workload comparison](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot).
 
-Native acceptance requires actual compiled script bodies and separately identified
-runtime helpers/mixed callees, with source-free artifacts, GC/reentry, cancellation
-and pinned reload evidence. Async suspension, native debugging, automatic hotness,
-LLVM, AOT and machine-code persistence are outside J01-J06; the separate
-[AOT contract](spec/aot.md) describes the implemented scalar deployment route. NC remains an independent
-migration; reuse implemented host registration contracts without expanding scope.
+JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
+eligibility (`allow_jit`) is tracked separately from local transfer `budget`
+and inherited by synchronous reentry: unobserved top-level `Runtime::call` /
+`run_entry` (and reentry entered from them) enable JIT, while all
+scheduler-sliced tasks (`drive_ready` and `drive_bounded`, including
+`kagari-web`, and reentry entered from them) stay on the interpreter in v1.
+Native acceptance requires observed per-frame native execution, separately
+identified runtime helpers/mixed callees, source-free `.kbc` inputs,
+GC/reentry/panic containment, cancellation, and pinned `v1 → v2` reload
+evidence across macOS ARM64 (CI-gated) and Windows x86_64 (plus standalone
+compiler-free Windows AOT deployment acceptance and 47-workload 3-way
+comparisons in `J06`). Async state-machine compilation, Tiered/hotness
+compilation, non-Windows AOT dynamic loaders, LLVM, and speculative
+deoptimization remain outside `J01`–`J06`. NC remains an independent migration.
 
 ### Deferred native execution API boundary review
 
-User direction, recorded 2026-10-25: hosts execute scripts through stable public
-handles. Interpreter, runtime JIT and loaded AOT code are execution choices owned
-by the implementation. Hosts must not need to prepare, retain, replace or pass
-version-specific machine-code entries to keep ordinary calls working after a
-compatible hot update. Execution-strategy configuration and trusted deployment
-artifact loading remain distinct from managing individual callable code products.
-
-The current [SDK preparation](../crates/kagari/src/program/native.rs) exposes
-`NativeCompiler::prepare` and `NativeCode::install`, while [SDK execution](../crates/kagari/src/runtime.rs)
-accepts an explicit `PreparedNativeEntry` through `execute_prepared`.
-[AOT installation](../crates/kagari/src/aot.rs) also returns that product-specific
-entry. The runtime selects a current function but rejects an explicitly supplied
-older product. That check protects exact code/function correspondence; exposing
-its cache/version management to ordinary SDK callers is the boundary problem.
-Recent CI test repairs establish that existing rejection behavior, not acceptance
-of the desired public API. Do not remove the low-level correspondence check merely
-to make an old product callable as a new implementation.
-
-Required outcome: retained InstalledProgram/Module/function/member bindings continue to
-select the current implementation after compatible publication, without rebinding
-or caller cache maintenance. Select and retain the matching internal code product
-after normal declaration/application admission. Preserve runtime/installation
-ownership, frozen ABI/type contracts, arguments/results, host loans, cancellation,
-roots and cleanup. Already admitted frames, actual closures and Futures retain
-their selected computation bodies; their ordinary inner calls still use current
-implementations. Old code remains alive for its actual owners, without granting
-new ordinary calls permission to execute a superseded body.
-
-Before implementation, reconcile the JIT/AOT public API, compiler/product ownership,
-version-aware lookup and publication/reclamation paths across ordinary, typed,
-method/interface and callback calls. Review explicit preparation sets and the
-no-runtime-compilation assumptions in the [Cranelift plan](cranelift-expansion-plan.md)
-against this user requirement. JIT scheduling, backend configuration and the
-concrete replacement API remain undecided. Reconcile the older retained-native-
-handle wording in [JIT lifetime documentation](spec/jit.md#code-lifetime-and-reload)
-with [ordinary call selection](spec/module-activation.md#live-installations-and-call-selection).
-
-Acceptance must exercise the same public handle before and after successful and
-rejected updates, with actual JIT/AOT selection where supported, and preserve
-source-free loading and old-computation/code-owner cleanup. Interpreter fallback
-alone is not native acceptance. This issue is recorded only: no implementation,
-JIT scheduling, backend coverage expansion or J01-J06 activation is authorized by
-this checkpoint; the user explicitly deferred changes for this turn.
+Pending acceptance under [cranelift-expansion-plan.md](cranelift-expansion-plan.md)
+(`J01`–`J06`, which is the sole owner of JIT/AOT architecture, `Engine`
+configuration, the CLI and legacy SDK JIT cutover in `J03`, and the old AOT
+mount cutover in `J06`): hosts execute scripts through stable public handles
+(`Engine`, `LinkedProgram`, `Actor`, `TypedFunction`) without managing
+version-specific machine-code products across compatible hot updates. Acceptance
+exercises the same public handle before and after successful and rejected
+updates with observed native execution (not silent interpreter fallback) and
+preserves source-free loading and retained-generation cleanup.
 
 ## Toolchain distribution and modes
 
@@ -454,23 +459,27 @@ expression simplification and measured performance advice. Each requires its own
 semantic justification for exports, trait lookup, traps and side effects; none is
 part of the six-rule release.
 
-The stdio analyzer and syntax adapters are implemented; current ownership belongs
-in [architecture](architecture.md#language-server-foundation), and the
-[editor guide](../editors/README.md) owns installation and selected local validation.
+The [LSP plan](lsp-implementation-plan.md) records implementation and acceptance
+for the language server and both editor clients. Current ownership belongs in
+[architecture](architecture.md#language-server-foundation). The
+[editor guide](../editors/README.md) owns launch and installation, including
+the packaged VSIX and staged Zed extension. Marketplace publication is out of scope.
+Both installed hosts resolved exact definitions locally on macOS arm64. The
+VS Code host and Zed checklist now expect single-quote pairing for character
+literals. Theme token-inspector and editing coverage still have their own scope.
 The complete editor-tooling CI job, full syntax-example inventory, clean Linux
-installation and broader editor/platform matrix remain pending CI. Windows local
-acceptance does not establish those results. Semantic IDE features, editor
-server-launch integration and marketplace publication remain deferred.
+installation and broader editor/platform matrix remain pending CI.
 
-Before the next actual-editor acceptance, reconcile the pre-existing single-quote
-oracle drift: `editors/tests/vscode-host/index.cjs` expects no apostrophe autoclose,
-while `editors/vscode/language-configuration.json` enables character-quote pairing.
-The VS Code host README and Zed manual checklist also retain the old no-single-quote
-wording despite current pairing configuration. Resolve those oracles/checklists
-against the current character-literal contract, then run the real host checks;
-this source-level mismatch is not a reproduced current-host failure. It was not
-silently fixed or counted as passing by the test-organization migration. Zed's
-actual-host probe exit 2 remains incomplete even after successful grammar loading.
+The [100k/300k LSP baseline](performance-baseline.md#lsp05-stdio-at-100k-and-300k-loc-on-macos-arm64)
+found latency above the interactive and diagnostics budgets after the editor
+integration. Benchmark follow-up starts with package-tree acquisition and lazy
+type-surface imports. Workspace discovery still captures and parses a complete
+root for an ordinary body edit. Preserve exact overlay, module, package and Host
+export observations when isolating topology changes. Sema still expands import
+visibility for every module in the lazy signature stage after contract replay.
+Any granularity change must preserve source provenance, exact signatures and
+diagnostics, and cooperative cancellation across the interactive and diagnostic
+lanes. Remeasure the stdio cohorts after each ownership change.
 
 Old analyzer repository retirement remains a separately authorized administrative
 action. Its public tree at `4a05bc564dd56c5e32f68c7f0138ddc83840cec2` and public
@@ -488,11 +497,13 @@ default CLI environment; hosts orchestrate custom-service fixtures through share
 testing capabilities. Design is authorized; implementation is unstarted and
 separate from TT01-TT05. Test-mode check/lint options belong to that later work.
 
-`kg repl` remains a separate unimplemented mode. Explicit public-function selection
-and argument forwarding, standalone dependency/host declaration policy and
-file-versus-project discovery for the remaining execution modes
-need concrete mode contracts before implementation. Current private `main` handling
-remains the separate verified entry capability.
+`kg repl` remains a separate unimplemented mode, now specified in the
+[interactive REPL design](repl-design.md) (`R01`–`R02`, sharing
+`SnippetCompiler` with [debugger Tier 2 evaluation](debugger-design.md)).
+Explicit public-function selection and argument forwarding, standalone
+dependency/host declaration policy and file-versus-project discovery for the
+remaining execution modes need concrete mode contracts before implementation.
+Current private `main` handling remains the separate verified entry capability.
 
 A proposed REPL keeps analysis/runtime state and explicit GC-owned bindings/results:
 `val x = 10;` followed by `x + 2` displays `12`. Invalid syntax/types must not commit
@@ -506,7 +517,7 @@ separately proposed debug/DAP modes.
 
 ## KBC disassembly
 
-The delivered [offline `kg disasm` contract](spec/toolchain-tools.md#kbc-disassembly)
+The delivered [offline `kg inspect` contract](spec/toolchain-tools.md#kbc-disassembly)
 provides full instruction rendering, a compact function directory and exact
 name/artifact-slot selection. [Bytecode output](spec/bytecode.md#disassembly-output)
 owns scoped references, entry/physical/semantic facts, recorded nontransitive
@@ -640,15 +651,15 @@ HIR aggregate normalization. The performance record retains the sample weights,
 workload growth, memory results and limits of that diagnosis. This is not proof of
 an R7 specialization-round or R16 flow-scheduling cause. Subsequent bounded
 analysis work below resolves R16 without reclassifying this latency goal. Further
-frontend work requires a separately authorized scope. Full incremental compilation,
-permanent engine reuse, R7/R8 changes, global caches, artifact pruning and AOT
+frontend work requires a separately authorized scope. Persistent incremental
+compilation, permanent engine reuse, global caches, artifact pruning and AOT
 expansion remain separate.
 
 ## HIR ownership and compiler handoff
 
-HIR separates temporary checker state, immutable declaration/body facts and the
-fixed `CheckedCompilation` input. The compiler consumes owner-checked body views,
-expands short-lived semantic operations, plans instantiated calls and constructs
+Sema separates temporary checker state, immutable declaration/body facts and
+owner-checked source views. The compiler pairs those views with executable evidence
+in `CheckedCompilation`, expands short-lived semantic operations, plans instantiated calls and constructs
 MIR through one production path. SourceEvidence retains authored/static provenance;
 unused whole-record identity conversion is removed. Private tests are grouped
 under their owning modules, with source-to-data examples and navigable rustdoc.
@@ -659,9 +670,9 @@ records workload-specific timing, memory and the single candidate-filter experim
 Focused boundary tests, HIR doctests, strict rustdoc, rendered documentation,
 structure/fmt and workspace all-target Clippy are locally validated. Full workspace
 and complete feature/backend/platform acceptance remain CI-only and unrun here.
-[R8](review.md#architecture-findings) retains finer semantic versus
-navigation invalidation; physical per-body arenas, union-find, general constraint
-work queues and persistent query frameworks are outside this completed migration.
+FA06 separates semantic reuse from navigation refresh (see below).
+Physical per-body arenas were delivered by FA04, not this migration. Union-find,
+general constraint work queues and persistent query frameworks remain separate.
 No runtime, GC, language or backend ownership change is implied.
 
 Integration with main at `4a9446d7` preserves the checked compilation handoff and
@@ -687,6 +698,199 @@ operation verification. Source/syntax/HIR doctests and strict private-item rustd
 guide file-link checks, structure, fmt, workspace Clippy and diff checks pass.
 Complete workspace/platform matrices and fuzz campaigns remain CI-only; no
 performance improvement or exhaustive documentation coverage is claimed.
+
+### HIR storage and attribute refactor
+
+HR00–HR08 implementation is complete; required acceptance remains open. The
+[HIR architecture](architecture/hir.md) owns current structures and contracts: owned ID-linked
+`Module`/`HirNodes`, function-local parameters, typed attributes, canonical binding records,
+analyzer `.queries()` views and demand-built editor indexes, and private lint projections.
+That migration retained module-wide node storage. [FA04](frontend-and-identity-architecture-plan.md#fa04-completion--compact-body-storage-and-scoped-local-acceptance)
+later replaced it with per-body arenas, compact local slots and paired source
+maps. The external-arena/direct-reference migration was withdrawn.
+HC01–HC04 temporarily removed cross-request source-stage reuse; FA06 restores
+bounded reuse without changing snapshot ownership.
+The completed execution plan is removed; Git history retains its phase ledger.
+
+**Local evidence:** 144 analyzer library, 19 lint and four stdio tests pass.
+Focused HIR/compiler/source-free cases cover import settlement/cancellation, captures,
+rebinding, stale identities, reuse and checked artifact boundaries. Dependency/compile-route
+audits find no production HIR/compiler/SDK → analyzer edge or eager editor-index preparation.
+This samples the affected boundaries, not the full workspace/backend/platform matrix, and
+makes no speedup claim. HR08 additionally passes 52 selected identity/staged-analysis,
+compiler/admission and actual-native reload tests, affected all-target checks, SDK native-only
+library check, scoped Clippy, structure and changed-file formatting. A read-only review found
+no actionable introduced bug in the binding, scope, navigation or member-checking boundaries;
+its focused tests also pass. Strict private-item HIR/analyzer rustdoc, all four HIR
+doctests, final diff and documentation-link checks pass.
+
+**Acceptance limits:** the historical dropped-snapshot assertion, syntax formatting, placement
+Clippy and Runtime documentation test-consumer blockers were repaired during the Native frontend
+integration. The reuse scenario now distinguishes dropped-graph rebuilding from retained-snapshot
+reuse while preserving transitive invalidation and a fresh-analysis oracle. Current required local
+quality gates and directly affected regressions pass. Full workspace and exhaustive feature/backend/
+platform coverage remain CI-only and pending; local acceptance is not a full CI claim.
+
+SO00–SO03 is implemented and locally validated. Record slots now issue HIR IDs. Nodes and declaration
+records carry their origins, with optional exact name and static-initializer ranges. Local and
+generic records own names and binder bounds, and each trait method ID selects an owner-relative
+slot. The current lowering retains the authored source and its module; records retain their
+source origins. See [HIR storage and IDs](architecture/hir.md#storage-and-ids).
+[HIR reverse lookup](hir-model-review.md#deferred-hir-reverse-lookup) remains deferred. The
+[visibility follow-up](hir-model-review.md#hir-visibility-follow-up) records candidate API
+restrictions; the origin identity fix rejects foreign IDs in source-backed records without
+changing those APIs.
+
+Structure, workspace formatting, workspace all-target Clippy and diff checks pass. Final
+focused validation has 12 passing test executions covering HIR admission and reuse, structured
+origin validation, analyzer name navigation, actual Native reload, closure captures and execution
+of the same artifact with and without SDK source support. All four HIR doctests and strict
+HIR/analyzer rustdoc pass. Full workspace and exhaustive matrices remain CI scope.
+
+Import provenance now leaves physical sites absent for source-less declarations and re-exports.
+The focused HIR import selection passes (46 passed, one measurement ignored), including both a
+written import with an exact site and its resolved source-less standard-library re-export.
+`cargo test -p kagari-analyzer --lib imports_provenance` reports two passes and two existing
+navigation failures, also reproduced with a retained pre-change test binary. The grouped-directive
+and repeated-`super` tests return hits where a prefix should have none; the grouped-directive test's
+exact leaf/root ranges pass before its navigation assertion fails. Analyzer prefix navigation is
+separate follow-up; those assertions were not changed by the location migration.
+
+The compiler's `aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions` hits
+`CompileLimitExceeded` at limit 4. It also fails on clean `4665f274c`. The
+[generic instance worklist](#program-owned-generic-instance-worklist) owns compiler-side review.
+Reproduce with
+`cargo test -p kagari-compiler --lib tests::lower::aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions -- --exact`.
+
+The SDK's `provider_callback_retains_captures_partial_output_and_heap_results` fails during
+parsing with `KG_PARSE_EXPECTED_USE_ALIAS`. The fixture uses the reserved `native` keyword as an
+import alias. The first diagnostic reproduces in a pre-SO00 SDK test binary. The SDK embedding
+fixture owns that follow-up. Reproduce with
+`cargo test -p kagari --lib provider_callback_retains_captures_partial_output_and_heap_results`.
+
+The [immutable compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff)
+separates source declarations from typed executable identities. FA06 changes the
+query entrypoints, not compiler ownership of executable admission.
+
+[Generic substitution and trait resolution](hir-model-review.md#generic-substitution-and-trait-resolution)
+records the current inference, normalization and proof paths, the rustc comparison and a proposed
+shared applicability boundary. It is a design review, not an activated implementation phase.
+
+**Historical single-run frontend (HC01–HC04):** Requests prepared source facts at
+the requested depth without consulting earlier results. Inline modules still
+shared a physical parse within the request and retained results stayed readable.
+Focused local tests covered selected-body isolation/eligibility, imported
+signature edits, inline diagnostic ownership, sidecars, cancellation, compiler
+handoff, retained analyzer queries and source-free execution. Structure,
+formatting, workspace all-target Clippy and diff checks passed; full workspace
+and feature/backend/platform matrices remain CI-only.
+
+[Matched measurements](performance-baseline.md#single-run-hir-frontend-macos) show no material
+change to fresh HIR or minimal browser compile/load on the tested Mac. The browser candidate is
+271.6 ms median, below the 500 ms target on this workload. Repeat full snapshots with a retained
+old result were substantially slower. These are measurements of the single-run
+implementation, not of FA06. Incremental parsing and LSP scheduling remain separate.
+
+### FA06 semantic views and in-memory reuse
+
+FA06 implements `SemanticDb` and the read-only `ProjectView`/`ModuleView`/`BodyView`
+API. It replaces the stage wrappers and six analyzer adapters with one query
+adapter, preserves declaration/signature/body query depth and diagnostic-only
+recovery, and adds bounded in-memory reuse for exact source views, semantic
+signatures and constant owners, and per-body facts. Retained views keep their
+own source-bound facts. [`CheckedProgram::source_function`](../crates/kagari-sema/src/program.rs)
+validates the full source unit before indexed function lookup. The unused
+`TypeTable::implementation_method` bridge is gone; `CheckedAnalysis::to_unverified`
+is internal to Sema tests. The bounded protocol search now uses the caller's
+budget; broader native selection and normalization are outside the fix.
+
+The [FA06 completion record](frontend-and-identity-architecture-plan.md#fa06-completion--fallible-views-and-bounded-semantic-reuse)
+records implementation, scoped local acceptance and matched workload evidence.
+Full workspace and exhaustive feature/backend/platform acceptance remain pending CI.
+
+The [FA05 checkpoint](frontend-and-identity-architecture-plan.md#fa05-completion--unified-type-values-and-semantic-ownership)
+records four pre-existing SDK source-module failures reproduced on FA04:
+`dependency_generic_implementation_overlap_respects_trait_arguments` (missing
+root impl diagnostic), `dependency_generic_implementation_checks_specialized_bounds`
+(expected successful compilation),
+`source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layouts`
+(expected `kagari-core` artifact membership), and
+`wildcard_import_follows_a_public_standard_module_alias` (unknown `pkg::facade::cmp`).
+They remain SDK source-module follow-up, not claimed fixed by FA06. The distinct
+[FA02 baseline SDK regressions](frontend-and-identity-architecture-plan.md#local-acceptance)
+also carry forward: `complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline`
+(incompatible-update error category) and `async_failure_provenance_contract`
+(snapshot setup lacks task/prelude bindings).
+
+### Sema catalog and body-checking performance
+
+`SE01`–`SE04` are implemented and locally validated; see the
+[Sema engine plan](sema-engine-redesign-plan.md#se04-local-acceptance) for the
+paired evidence and CI scope. The checker uses indexed candidates, pass-scoped
+visibility, scoped trait-query memoization and body-local union-find inference.
+Context-typed bodies can complete in one checked traversal; bodies needing
+non-local inference retry with the existing solver. The full deferred-obligation
+engine is unscheduled pending real-workload evidence.
+
+### Post-FA06 on-disk red-green cache
+
+Deferred, not part of FA06 acceptance. Sema owns semantic dependency tracking and
+rebinds reused facts; the compiler owns MIR, compiled-instance and package products.
+Start with selectively persisting checked bodies by `DefinitionId`, with module
+header/signature fingerprints and package `.kbc` reuse. Key persisted MIR and
+bytecode/Cranelift units by `ConcreteFunctionIdentity`, including concrete type
+arguments and complete parent instances for adapters. Do not persist expression
+or trait-goal queries.
+
+- **Keys and dependencies:** use stable module, package, declaration and concrete
+  instance identities and deterministic BLAKE3 fingerprints of canonical inputs
+  and outputs. Record reads via `SemaQueries`, including candidate-set dependencies
+  for failed trait/method lookups. Verify dependencies recursively; recompute a
+  changed dependency and cut off invalidation only when its result fingerprint
+  matches. Partition by compiler/ABI version, analysis limits, lowering/codegen
+  options and target.
+- **Rebind and validate:** persist no process-local IDs or absolute source spans.
+  Resolve stable identities against the current lowering and declarations before
+  reuse; rebuild positional and navigation records and project `BodyAnchor`
+  diagnostics through the current `BodySourceMap`. Recompute when rebinding or anchor geometry is
+  unsafe. Require the normal checked and executable admission paths on reuse.
+- **Acceptance:** treat missing, incompatible, truncated or corrupt data as a cold
+  miss. Publish cache generations atomically and retain only reachable entries.
+  Compare recomputed green hits and clean-build results across processes. Cover
+  body and signature edits, newly visible impls invalidating failed lookups,
+  generic/adapter key separation, diagnostic reprojection and cold fallback.
+
+Reference mechanism: Rust `5f4effd5795`'s [dependency graph](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/dep_graph/graph.rs#L34-L100)
+and [selective persisted queries](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/queries.rs#L733-L735).
+
+### HIR hash collection policy
+
+HIR now uses centralized `HashMap`/`HashSet` aliases backed by `rustc-hash` 2.1.3, including
+string and structural type keys, as requested. Existing ordered collections and other crates'
+hash policies are unchanged. The shared `type_valid` validator accepts a caller-selected
+BuildHasher, and the compiler constructs HIR GenericBounds through Default; these are boundary
+adaptations, not migrations of those crates' own maps. No feature, per-engine policy or measured
+performance gain is included in this checkpoint.
+
+[The HIR policy owner](architecture/hir.md#hash-collection-policy) records trusted-input assumptions,
+unspecified iteration and the matching Rust mechanism. Adversarial-input/HashDoS treatment is
+explicitly deferred: it must assess source, identity interning, structural keys and source-free
+verification entrypoints, rather than treating randomized Fx seeds or a Cargo feature as a security
+boundary. Preserve validation/cancellation and canonical output order during future changes.
+
+Selected local validation passes: HIR all-target checking; 40 HIR import-solver, substitution,
+constraint, signature/declaration-cache, identity and compiler-admission tests (one existing explicit
+measurement test remains ignored); four HIR doctests; 10 compiler source-package/source-free-visibility
+tests; five SDK session/installation tests; structure, workspace formatting, workspace all-target Clippy
+and diff checks. No full-workspace tests or exhaustive matrices ran. The optional blake3 build-script
+warning is resolved under [dependency maintenance](#dependency-maintenance). Embedded Kagari source,
+literals and comments were preserved.
+
+The analyzer Native-facade revision-invalidation failure exposed by the hash selection is resolved
+at the [Native input dependency boundary](#native-model-replacement), not by changing the hasher.
+Cross-provider dependency inference no longer queries another provider's type in the requesting
+module's independent identity table. Existing query/signature/documentation assertions remain;
+this repair adds no registration privilege, binding check or hash-policy change.
 
 ## Compilation cancellation polling
 
@@ -735,7 +939,7 @@ workspace all-target Clippy and diff checks. Full workspace tests and the comple
 feature/backend/platform matrix remain pending CI. The completed plan is removed;
 Git history owns its phase ledger. Two baseline-confirmed shared-body admission
 failures are recorded in [review](review.md#shared-body-admission-follow-ups).
-R8, artifact pruning, generated tuple-bridge update correspondence and GC remain
+Artifact pruning, generated tuple-bridge update correspondence and GC remain
 separate; neither those defects nor broader frontend latency work are closed here.
 
 ## Bounded analysis and MIR compaction
@@ -753,7 +957,7 @@ regressions. Current direct source and explicit artifact paths both execute the
 representative input correctly; those current-only timings are not an end-to-end
 before/after claim. Full workspace tests and feature/backend/platform matrices remain
 pending CI; browser acceptance was not run. No push/deployment was authorized.
-R19 coloring, R7/R8, runtime lifetime work and existing CS/BO/IP latency gaps remain
+R19 coloring, runtime lifetime work and existing CS/BO/IP latency gaps remain
 separate. Do not use these results as evidence that those performance gates passed.
 
 ## Runtime storage, parking and version identity
@@ -778,10 +982,9 @@ Structure, formatting, workspace/all-target Clippy, diagnostics-feature Clippy a
 diff checks passed. Full-workspace/backend/feature/platform acceptance remains CI-only;
 these results do not close BO04/IP12/CS timing gaps or establish an end-to-end speedup.
 
-R19/R14 and R13's version-marker subfinding are resolved. The measured decision is
-to retain installation-scoped identity writers for the documented lifetime, not
-promise cheap unbounded names/snapshots. Type/layout-only holders still retain retired
-code at 1/16/128 generations; [review](review.md) keeps that R13 follow-up for a
+R19/R14 and R13's version-marker subfinding are resolved. RL03's identity-writer
+retention measurements apply to that baseline, not the current shared-name model.
+Type/layout-only holders still retain retired code at 1/16/128 generations; [review](review.md) keeps that R13 follow-up for a
 separately scoped ownership split. No session/domain or type/code migration is
 activated. The Windows AOT check used an existing process-local MSVC linker override;
 no persisted toolchain changes, push or deployment were performed.
@@ -867,36 +1070,69 @@ model that bounds sparse overhead without a second fallback engine; no grouping
 implementation is queued automatically. The measured model does not prove all
 future designs impossible.
 
-DC/NC inventories reflect the accepted storage owners without activating either.
-Their activation must still recheck current APIs and freeze their own relevant
-baseline. Downcast, collection-library migration, collector changes and call-lifecycle
-optimization remain separate scopes. Git history owns the completed OM ledger.
+Downcast, further collection-library work, collector changes and call-lifecycle
+optimization remain separate scopes. The [downcast plan](interface-downcast-plan.md)
+rechecks current storage APIs on activation. Git history owns the completed OM ledger.
 
 ## Library-owned native collections
 
-[NC01-NC06](native-collections-plan.md) are queued and unstarted. Runtime/Host
-organization and kagari-gc integration are implemented; the
-[NC handoff](native-collections-plan.md#runtime-and-gc-handoff) owns restoration of
-withdrawn providers and their original source/artifact/performance consumers.
-Rebase the historical NC/PG pairing and inventory before activation. Do not replay
-collector or Runtime integration phases, privileged storage or the removed
-extraction API. Current contracts belong to the [Runtime map](architecture/runtime.md)
-and [GC provider design](gc-implementation-design.md).
+NC01–NC05 implemented the [public Native lane boundary](architecture/runtime.md#open-generic-native-storage),
+Core array and bounded integer range iteration, and the
+[concrete Std collections and cursors](spec/collection-access.md). Std binds
+methods directly and uses ordinary interfaces and Script helpers rather than a
+privileged Runtime adapter. At `5a492b0c7`, consumers were reconnected to the
+restored APIs, the external provider exercised real node splits without private
+Runtime access, and the [original `arrays` and `maps` Lua comparison](performance-baseline.md#frozen-original-collection-baseline-windows-2026-12-10)
+was restored without replacing its workloads. The
+[historical enum workload](../crates/kagari/tests/compact_composition/enum_storage.rs)
+has a source-free Compact quota/GC witness at the original input size, not a
+rerun of v1 counters.
 
-Libraries own concrete storage/algorithms. Runtime supplies checked dynamic access,
-accounting, GC, scoped operation protection, revisions and current/retained call
-selection. NC01 identifies concrete remaining constructor/edit/Host evidence gaps
-against that proven public boundary. Vec/HashMap/HashSet, base cursors, Rust/Serde
-adapters, source-free consumers and the public external BTreeMap<i32, T> fixture
-remain NC work. Builtin Array stays separate. Restore original inherited GC
-workloads/gates after provider admission works; passing standalone/call controls
-are not replacements. Full standard-library reconstruction remains unstarted.
+### Native collections final acceptance
 
-The separate [standard library inventory](standard-library-inventory.md) records
-current APIs, missing conveniences and requested IndexMap/IndexSet/BTreeMap/BTreeSet
-products, alongside pure extensions and host services. It is a scope checklist,
-not another execution ledger or authorization to enlarge PG/NC acceptance. Those
-products remain separate from the fixed-i32 external collection fixture.
+**NC06: locally complete on top of `5a492b0c7`.** The
+[parked `Vec<String>` cursor](../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs)
+keeps its collection and element across quota-forced GC: alias replacement is
+visible on resume, while structural mutation makes the first resumed read trap.
+The [retained zipper](../crates/kagari-stdlib/src/tests/execution/library_collections/library_mapping.rs)
+keeps old closure bodies and their captured `Vec` across publication and GC,
+but its ordinary inner calls use the new implementation. The hash reload case
+still selects current key callbacks without rebuilding existing entries. The
+[Std Host fixture](../crates/kagari-stdlib/src/tests/execution/library_collections/host_containment.rs)
+reaches source-free linking and rejects a nested tuple Host lane with
+`UnsupportedLaneType`; a separate Runtime test rejects a scoped capability
+hidden behind an otherwise admitted reference at dynamic ingress.
+
+Local checks passed: 40 Std execution/documentation cases, three external
+provider cases, two SDK GC/DTO cases, independent frontend-free Std `.kbc`,
+bundled image/map `--check`, fixture format, structure, workspace formatting,
+workspace all-target Clippy and diff checks. On Windows, 28 Runtime cases passed
+with `MIRIFLAGS=-Zmiri-strict-provenance cargo +nightly miri test --locked -p
+kagari-runtime --lib --`, selecting `heap::storage::native`,
+`vm::native::generic::tests`, `vm::native::generic::lanes::tests` and
+`code::native::storage::tests`. Those cases check the same backing storage and
+Native scope mechanisms used by Std. The additional full Std artifact test
+under Miri timed out after eight minutes, after reaching test execution; it
+passed natively but is not Miri evidence. Full-workspace tests and exhaustive
+feature/backend/platform matrices remain CI scope. The completed plan is in Git
+history; performance work is separate.
+
+### Collection follow-ups
+
+The [Std expansion plan](stdlib-expansion-plan.md) owns new library features and
+keeps the deferred content protocols and list fixtures separate from acceptance.
+The [library inventory](standard-library-inventory.md) records requested
+IndexMap/IndexSet/BTreeMap/BTreeSet products; the external fixed-key B-tree is
+not one of them. Transparent collection serialization and Serde sequence/map
+codecs are not part of the [Host/Serde delivery](#host-api-and-update-execution).
+
+Primitive callback shortcuts and layout changes are not activated. Any future
+shortcut must prove the exact selected executable recipe, not just a
+`ProtocolAdapter` origin, preserve current-call, cancellation and user-key
+behavior, and show stable paired gains on the frozen workloads. Attribute
+callback reentry, result materialization and lane traffic before changing hash
+layout. Provider builder, paired-borrow and specialized key API conveniences
+need concrete provider use cases before widening the public boundary.
 
 ## Test execution cost
 
@@ -1039,6 +1275,14 @@ the sole IP08-IP12 ledger rather than maintaining another decision list here. Ke
 transfers and exact installed primitives; do not add workload recognition, a second
 semantic path or unchecked boundaries.
 
+On 2026-12-09 the [remediation checklist](interpreter-remediation-checklist.md)
+added IP13 to the same plan for the Compact interpreter's dispatch and call
+protocol. Its first checkpoint implements IE01, IE12, IE04 and IE03 and measured
+`calls` 0.43 and `fibonacci` 0.46 of `be1b772cb`
+([measurement](performance-baseline.md#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09));
+the checklist's decisions D2-D5 are open. It is independent of IP12's lifecycle
+gate and does not change Lua parity, which `fibonacci` still misses.
+
 
 Independent-session segmentation and abandoned-owner discovery remain deferred
 outside IP08-IP12. The [earlier attribution](performance-baseline.md#conditional-decisions-and-remaining-attribution)
@@ -1169,13 +1413,388 @@ preparation; it does not eliminate invocation-time value/ownership/generation ch
 or establish general zero-allocation execution or speedups. Collection storage,
 host facade redesign and VM/backend expansion remain independent work.
 
+## Native model replacement
+
+**Phases 1–3 are implemented; complete acceptance remains open.** The authorized scope was common
+core-input ownership, ordinary defaults and binding-free HIR with its compiler/linking consumers.
+The [Native boundary contracts](native-model-design.md#9-frontend-and-linking-boundary-remediation),
+[HIR inputs/origins](architecture/hir.md#native-declaration-inputs-and-origins),
+[Native declarations](spec/standard-declarations.md#declaration-analysis-inputs) and
+[embedding](spec/embedding-api.md) describe the resulting owners. Completed implementation steps
+are not a second pending queue.
+
+**HIR declaration input is authored source only.** The compiler and independent editor
+analyze `.kgr` with one `PackageEnvironment` per `SourceSnapshot` and share the
+[HIR graph and type checker](architecture/hir.md#native-declaration-inputs-and-origins).
+The [declaration contract](spec/standard-declarations.md#source-visible-declarations-and-executable-evidence)
+distinguishes a visible Host handle from a managed object without granting a binding.
+Executable admission checks independent provider evidence; Runtime-only registration
+remains available but is not an analysis input.
+
+**Host declaration disk export: review fixes implemented and checked locally.** The [export and editor design](native-model-design.md#host-build-exports-independent-editor-reads) specifies shared manifest-based directory resolution for SDK and LSP, alongside explicit-directory export. Compilation does not read the export directory. The SDK validates authored syntax, owner identities and output layout before rebuilding the dedicated directory directly; a write failure can leave partial output. The editor observes ordinary filesystem changes. Exported files use the ordinary editable overlay, including diagnostics. Opening and scanning the same path share a file identity; scans replace only disk bases, leaving open buffers and retained snapshots intact. Logical module segments and reserved names are checked at the common input boundaries.
+
+The [package rules](spec/packages.md#checking-and-host-entries) distinguish dependencies available by name from the referenced package closure that contributes implementations. In a three-crate Rust 2024 comparison (rustc 1.100.0), listing the extension only in the manifest gave E0599; `use extension as _;` made the same call succeed without importing its public names. Kagari source analysis follows that rule. An authored reference uses the importing package's named dependency; ordinary resolution and type checking select the definition and enforce access. Following [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) and [rust-analyzer's crate graph](https://rust-analyzer.github.io/book/non_cargo_based_projects.html), workspace dependency names target exact selections. Independent members can navigate to different versions; Kagari still requires [one selection per family within a program](spec/packages.md#graph-resolution-and-locking).
+
+The [cross-process acceptance](../scripts/test_declaration_export.py) checks real-file definition ranges after the exporter exits, later callers without re-export, unsaved edits during removal/recreation, fresh-reader behavior after pre-write rejection and compilation without an export tree. On Windows, Zed 1.30.2 also discovered the first export beneath an initially absent, Git-ignored target directory, including when ancestors were created in steps. Deleting and recreating the output updated diagnostics without restarting Zed or changing client settings. Local checks cover the affected contracts, structure, formatting and workspace all-targets Clippy; full workspace tests and exhaustive platform/backend combinations remain CI-only.
+
+**Dedicated Native and Host identities.** `DefinitionKind::NativeType` and
+`DefinitionKind::HostType` distinguish ordinary Native storage from Host handles.
+Builtin `String` and Range retain their reserved canonical `NativeType` identities.
+[Common typeck](architecture/hir.md#native-declaration-inputs-and-origins) resolves
+written type and associated-member references and enforces arity, visibility and bounds.
+Declaration queries can still return names after a signature error; reachable signature
+errors block executable admission. Admission maps portable provider evidence into the
+checked scope and validates it against the authored owners and their accessible namespace.
+Export copies authored text after syntax and layout checks; it does not resolve types or
+render a second declaration. Runtime still rejects type-namespace collisions independently
+of exact identity; Host lifetime and access rules are unchanged. MIR and bytecode verify
+exact array element type identities even without a semantic fact for the destination.
+
+Format and runtime ABI version identifiers are unchanged. The legacy standalone core
+fixture was retired with structured frontend inputs; current source-free consumers
+check independently emitted products. Local regressions sampled source kind and
+arity edits with an unchanged registration, exact member selection, preview and export,
+Host compiler ABI, source-free loading and array operands. Structure, formatting,
+workspace all-target Clippy and diff checks passed. Full workspace tests and exhaustive
+platform/backend combinations remain CI-only.
+
+The following selected failures reproduce on archived `b80c9cd8c`, before the identity
+change. Reproduce with `cargo test -p <package> --lib <test>`:
+
+- `kagari-types` / `trait_members_require_the_retained_scope_and_exact_parent` is rejected
+  by the package orphan rule before reaching member validation.
+- `kagari-runtime` / `case_5_trait_provenance` accepts a cleared source trait-reference
+  list at bytecode verification; executable trait provenance owns this gap.
+- `kagari-stdlib` / `nested_signature_types_must_be_bound_before_program_publication`
+  fails on the final load with `source trait references differ from their installed module
+  contracts`; installed trait-contract comparison owns this failure.
+- `kagari-hir` / `bare_receiver_cannot_override_standard_formatting` receives the orphan
+  diagnostic `uncovered impl parameter before the first local type` instead of the expected
+  formatting-override diagnostic.
+- Runtime `native::` sampling finds three additional existing orphan-rule failures:
+  `canonical_member_docs_inherit_in_both_orders_without_overwriting_explicit_prose`,
+  `script_interface_admission_is_installation_scoped_across_conversion_and_reload`, and
+  `shared_native_interfaces_keep_nested_script_trait_provenance`. The last two also
+  report `make_shared` returning `i32` instead of `Shared<i32>`.
+
+**Needs rebasing, not implemented:** [declaration error ownership](native-model-design.md#proposed-declaration-error-ownership)
+was proposed against the old structured frontend. Review it against the surviving
+boundaries before considering implementation.
+
+Broader filters reconfirmed unrelated failures on clean `cce3143b7`: the analyzer's
+`inferred_foreign_fields_invalidate_through_unchanged_function_facades` (cross-snapshot
+lowering IDs differ), Runtime's
+`source_only_inventory_imports_without_reverification_and_honors_cancellation`
+(source function query unavailable), and SDK's
+`structural_agreement_does_not_authorize_an_unknown_or_wrong_native_entry`
+(bytecode Host implementation validation fails before provider loading). Reproduce
+with `cargo test -p kagari-analyzer --lib <test>`, `cargo test -p kagari-runtime --lib <test>`
+or `cargo test -p kagari --lib <test>` respectively. Their owners are analyzer
+invalidation, Runtime source inspection and executable Host validation, not disk export.
+
+**Authored input cutover implemented and checked locally.** SDK `ModuleDecl`, editor
+exports, and source-enabled CLI/Web feed the same ordinary lowering. The structured
+lowerer, renderers, `LibraryPaths`, per-module overrides and SDK structured preparation
+were removed. The solver's import scope remains a result. SDK compilation borrows
+callback-free evidence from a reusable installation; source-disabled clients use the
+verified bundled provider image independently of application bytes. Runtime registration
+still provides checked execution authority. The lasting contracts are in the
+[HIR architecture](architecture/hir.md) and [embedding spec](spec/embedding-api.md#authored-source-providers).
+The combined library cutover places [complete snapshot assembly and standard import
+selection](architecture/hir-flow.md#4-how-hir-prepares-import-inputs) outside HIR.
+The [editor export contract](spec/packages.md#editor-declaration-exports) owns
+published prelude discovery and recovery. The local results below predate this
+combined cutover. Declaration builders, declaration error ownership and
+signature/body redesign remain separate.
+
+### Source-input review checkpoints
+
+The review of `20f941ac6` covered SDK and LSP inputs through HIR namespace seeding,
+before `ModuleGraph` builds dependency edges. Keep one complete `SourceSnapshot`
+with one effective `PackageEnvironment` as the HIR input. All three checkpoints
+and the library selection follow-ups from `a82c7afd9` are implemented and verified
+locally; full workspace tests and exhaustive matrices remain CI-only.
+
+1. **Library ownership, shared assembly and frontend selection implemented.**
+   The [library source input design](native-model-design.md#library-source-input-ownership)
+   owns crate placement, data, assembly, provider matching and acceptance. Core owns
+   foundation documents and aliases; std's source crate owns the complete optional
+   authored inventory, independently of Rust adapters. `kagari-source` validates
+   composition without knowing concrete libraries and applies defaults only to the
+   recipients it is given.
+   Convenience source defaults are now selected at input preparation
+   (`KagariEngine::prepare_snapshot`, `KagariEngine::prepare_session_snapshot` and
+   `ProgramInputs::default_import_recipients`), while general analysis (`analyze`,
+   `compile_snapshot`, `declarations`, `signatures`, `body`) honors the snapshot's
+   explicit scopes regardless of installed bundles. Host-supplied Script packages
+   receive neither the implicit `std` alias nor `std::prelude` across `analyze_package`
+   or `analyze` unless explicitly selected. Editor default alias selection uses
+   `LibrarySource::offered_aliases_for` against published export modules so an
+   I/O-only export (`alias: None`) preserves an explicit local `std` binding while
+   alias-providing standard contributions still offer `std` without a published
+   prelude.
+   At this checkpoint, the separate full-feature graph check still rejected
+   HIR's `kagari-contract`/`kagari-abi` dependencies. The current
+   [shared-crate boundary](architecture.md#crate-responsibility-target) keeps
+   executable dependencies out of HIR.
+2. **Package prefixes seed the Type slot.**
+   [`add_package_prefixes`](../crates/kagari-hir/src/imports/builder.rs) now checks
+   only `NameNamespace::Type`, allowing a child module prefix (such as
+   `pkg::api::child::Token`) to coexist with a same-named Value declaration
+   (`pub fn child()` in `pkg::api`).
+3. **Editor module bindings refresh on edits.**
+   [`LocalGraph`](../crates/kagari-analyzer/src/workspace/disk_project/local.rs) and
+   [editor operations](../crates/kagari-analyzer/src/workspace.rs) now re-discover
+   only the package trees owning the edited file using effective overlay/disk text,
+   without a whole-workspace rescan or replacing open overlays. Adding unsaved
+   `mod child;` enables navigation to an existing open `child.kgr`, and removing it
+   or closing the root overlay revokes ownership while keeping `FileId`s and retained
+   snapshots valid.
+
+**Source preparation cleanup:**
+
+- [Package discovery](../crates/kagari-package/src/modules.rs) retains only
+  physical module bindings. It still walks into `mod a { mod b; }` to locate `b`
+  and counts inline paths toward the same budgets and duplicate checks. SDK and
+  editor capture consume the physical bindings; Sema discovers inline views before
+  HIR lowering.
+- [Sema source preparation](../crates/kagari-sema/src/db/source_preparation.rs)
+  emits one `PreparedSource` per logical module without an intermediate whole-snapshot
+  `PreparedSyntax` batch. `ParsedModule` retains the shared physical parse, exact
+  logical location and diagnostic ownership.
+- The [SDK source query example](../crates/kagari/examples/source_queries.rs)
+  prepares a snapshot once per edited revision before querying types and bodies.
+  The bounded Host trait test explicitly selects standard defaults for the authored
+  contract scope and reuses it for provider and caller checks. General snapshot
+  queries still consume the supplied scopes as-is.
+
+Validation on the FA01 baseline passed 28 focused tests: package discovery and
+capture (including recovery and inline path limits), HIR preparation and prefix
+precedence, editor overlay refresh and diagnostic publication, and SDK default
+selection and bounded Host traits. The `source_queries` example ran successfully.
+Workspace Clippy, formatting, structure and diff checks passed. Full workspace
+tests and backend/platform matrices remain CI-only.
+
+**Deferred:** Share thin syntax-level declaration traversal only where acquisition
+and HIR rules agree; do not add a cross-layer parse cache. Pair each
+`LoweredModule` with its `SourceUnit` at graph indexing and reuse the pair inside
+that graph, keeping conflict sources distinct and local IDs scoped to their
+lowering.
+
+### Prior validation and related checkpoints
+
+Local sampling passed CLI Task storage/cancellation, Web source and artifact routes,
+independent export/LSP processes, source-free Host interface and installed-trait
+contracts, authored Native defaults and overrides, and reload/GC boundaries. The
+migrated `native_schema` target passes all 16 cases. The broader
+`cargo test -p kagari-stdlib --lib --no-fail-fast -- native_boundary runtime_boundary`
+reports 184 passes and 12 failures; all 12 named failures also fail on exact
+`4256e3282` (56 failures in that filter). Nine depend on the absent concrete
+collections. The others are `typed_reentry_traps_cancellation_and_depth_exhaustion_release_execution_state`
+(expected depth error), `root_scanning_traces_only_gc_managed_boundaries` (9 vs 7
+live objects), and `string_slice_preserves_wide_range_and_utf8_errors` (valid slice
+representation). Their owners are reentry, GC storage accounting and string/range
+admission, respectively. The two analyzer invalidation failures also reproduce on
+`4256e3282` and still fail.
+
+**Workspace migration audit (explicit local run).** The full run found a Native
+result fixture still installing declarations through the execution-only route.
+It now supplies authored provider source and an importer-local alias, then binds
+Rust storage and callbacks separately. A private managed field can select its
+owner's type parameter without duplicating the declaration; the Runtime checks
+the index before installing the descriptor. The audit also corrected the authored
+source-retention/reload test, the primitive-formatting witness, a stale same-package
+orphan expectation, and the recursion-root and foundation-JIT fixtures that used
+unavailable `Vec` despite not testing resizable storage.
+
+Reproduce in CI order: `uv run python scripts/check_features.py --emit-mixed`, then
+`cargo test --workspace --no-fail-fast`. After the fixes, 3,475 tests pass, 39 fail
+across eight targets, and 58 are ignored on macOS arm64. All 34 `artifact_features`
+and 16 `native_schema` tests pass, including the canonical-byte comparison and the
+source-free execution routes. The source-only SDK runs all seven Native result
+cases; `scripts/check_features.py --mixed-only` verifies the standalone source-free
+graph and ten artifact cases. Structure, Rust and fixture formatting, workspace
+all-target Clippy with `-D warnings`, and diff checks pass. No new failing test names
+appeared in the rerun. The remaining failures are:
+
+- SDK detached package-batch lowering and the two analyzer invalidation cases
+  recorded in this section.
+- Runtime source inspection, installed trait provenance and documentation/orphan
+  fixtures, plus Types retained-scope/orphan coverage, as recorded above. The
+  Contract linked-inventory coherence witness also fails on orphan ownership before
+  reaching overlap validation; keep the verifier rule and repair the witness there.
+- Trait-member recovery (`kagari-syntax --test typed_fields`) and fuzz seed replay
+  disagree on the recovery slot and token order. The parser owns both failures.
+- Stdlib: 23 collection-dependent cases were blocked at this checkpoint. The
+  later [collection restoration](#library-owned-native-collections) records the
+  provider and consumer scope.
+  Of the six others, three are the reentry/roots/slice failures identified above.
+  The two GC safepoint cases and wide-repeat conformance also fail in the archived
+  `af720f54c` stdlib build, but at an earlier installed-trait check. Their current
+  failures (collection not completed and `AllocationFailure` for backing capacity)
+  are owned by GC test pressure and runtime conformance, not shown to be the same
+  failure mechanism as that baseline.
+
+Exhaustive feature/backend/platform acceptance remains CI scope.
+
+**Package acquisition follows source identity.** Local package owners are derived from
+canonical manifests rather than a required `namespace` setting. Locks retain portable
+workspace-relative locators and exact host pins; moving a checkout retains its lock,
+not its compiled local IDs. See [package identity](spec/packages.md#package-identity).
+The workspace fixture lock has been regenerated; older unpublished locks and matching
+compile products should be rebuilt. This does not change the executable ABI or add a
+version solver. Local checks sampled package acquisition/locking, CLI/SDK use, exact
+editor selection and independent export/LSP processes. The
+[authored SDK regression](../crates/kagari/src/engine/tests/package_inputs.rs)
+explicitly selects its importer and checks both detached replay and independent
+Runtime rejection of a mismatched trait.
+The package batch rejection still failed on `32a08c729` with MIR
+`MissingBinding("requested output module")` before reload validation; update lowering
+owns that follow-up. Full-workspace tests remain CI-only.
+
+The [unified declaration input review](hir-model-review.md#unified-declaration-input-review)
+records two renderer findings resolved by replacement and a trailing-`where` gap fixed
+in syntax. Items 4–9 retain open work; in item 6 the positional-name comparison remains
+in Runtime-only registration, not in authored source checking.
+
+**P0/P1 correctness and syntax checkpoint.** Before the renderer was removed, publication
+was fixed to select visible names without capturing generic binders and to preserve trait
+predicates. Ordinary struct/enum/trait headers accept trailing `where`, including composite targets. Enum matches
+must cover variants and payloads without relying on a guard staying true or mutable state
+staying unchanged. The [language spec](spec/syntax.md) owns named enum fields, early-exit
+bindings, signed literal and positional rest patterns; [associated constants](spec/traits.md)
+include inherent scalar members. Field labels survive source-free loading and participate in
+interface compatibility; regenerate disposable artifacts built with the previous payload layout.
+
+Local checks sampled publisher/client equivalence, valid and invalid header applications,
+mutable guards, signed/rest pattern positions, binding failure scope, imported constants and
+public payload field rename rejection. The three SDK examples (named variants, positional
+patterns, binding `else`) run through source and decoded artifacts. Exhaustive workspace and
+backend matrices remain CI-only. A separate baseline regression, `imported_constant_edits_invalidate_value_facts_without_retargeting_aliases`,
+reproduces at `341662b37` (an expression ID is reused across independent lowerings); it was not
+changed here. Cross-module references in consumer-side const initializers and the optional
+remaining pattern extensions are outside this checkpoint.
+
+Package-analysis coverage for implementation-only dependencies now uses
+orphan-legal source fixtures. `extension` owns the first trait input, and
+`conflict` owns the second input of an application covered by the blanket impl.
+The client imports neither package's names. The test distinguishes selection,
+missing implementation, and rejection of an overlap unused by the client's call.
+
+`LoweredModule` retains the authored source and module. `Module.nodes` uses `HirNodes`,
+and records carry their origins. The graph solves imports from the source and package
+projection. Native signatures have one static kind without installed entries. Ordinary
+Script bodies replace dedicated default recipes; compiler ABI/templates derive from checked
+facts and admitted provider evidence. Runtime independently matches demanded implementations
+and authenticates installed Script expression contracts, including inherited defaults, against
+actual executable behavior. Portable origins and instruction certificates alone establish
+consistency, not independent library semantics. Runtime retains real bindings; no
+Runtime-to-HIR edge or Runtime trait solver was introduced.
+
+[Private core Native bindings](native-registration.md#private-core-native-bindings)
+now link authored Range and Result declarations without a second module owner.
+The HIR name fallback and old script helpers are gone. A
+[script reflection API](spec/reflection.md#optional-script-reflection), moving
+String methods, and measuring Native call fast paths remain separate follow-ups.
+
+The linkage migration was checked locally with selected HIR/analyzer resolution,
+source reuse and diagnostics, compiler/codec verification, typed and Host access,
+Range/Result execution, and the SDK's converted-Result artifact with default
+features disabled. The core fixture was regenerated. A broader stdlib selection
+reported 187 passes and 61 failures; sampled failures still reach `InvalidImports`
+or `UnknownName` for unavailable collection declarations. This does not establish
+an unchanged failure set. The existing collection, enum and managed-payload
+follow-ups below and the full CI matrix remain open.
+
+**Phases 1–3 local validation (before the authored-only cutover):** structure checking,
+workspace formatting, workspace all-target Clippy with `-D warnings`, fixture formatting and
+diff checks passed. Selected owner-level tests passed for common
+imports/alias precedence, captured/replayed environments, independent language/conversion shapes,
+canonical constructors without sidecars, Host policy binders, structured/parsed equivalence,
+checked admission, generic ABI/default selection, exact helper selection under parameter shadowing,
+Native direct/interface/callable-requirement and associated-method execution, inherited-default forgery
+rejection, portable round trips, linking, SDK Host/interfaces/results and analyzer/lint consumers.
+These selections cover changed mechanisms and direct downstream consumers, not every combination.
+IDE `build_project` repeatedly timed out at the MCP context server; Cargo test builds and Clippy
+completed. The optional blake3 build-script warning is resolved under
+[dependency maintenance](#dependency-maintenance).
+
+**Dependency-scope repair:** Native dependency inference uses the selected provider's portable
+module identity rather than looking up its type in another input's independent DefinitionTable.
+For example, changing an independently authored `demo::echo` result from i32 to String previously
+failed snapshot preparation with `missing registered native identity`, before semantic diagnostics
+or editor invalidation could run. The dependency edge now reaches the actual String provider;
+ordinary identity/shape/access checking and binding-free HIR are unchanged. The existing analyzer
+regression retains old/new signatures, call results, documentation and snapshot-reuse assertions;
+no duplicate test or relaxed assertion was added.
+
+Selected repair validation passes: 11 HIR tests covering declaration-cache lifecycle/cancellation,
+independent provider adoption, structured/parsed equivalence and exact-type access/arity/foreign-scope
+rejection; 11 analyzer Native facade/path/offline tests; six SDK session/installation and unchanged-
+environment reuse tests. Reproduce the original regression with
+`cargo test -p kagari-analyzer --lib query_tests::native_facade::facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation -- --exact`.
+Structure, workspace formatting, workspace all-target Clippy with `-D warnings` and diff checks pass.
+At that checkpoint, Ref/RefMut remained recognition-only in scope; no reference implementation or
+restriction changed. The selection samples the changed dependency path and its direct consumers, not the full
+workspace or backend/platform matrix. Those matrices remain CI-only. The unrelated baseline suite
+below was not rerun for this repair; its owning follow-ups and previous evidence remain open.
+
+**Known baseline failures:** the phases 1–3 run of
+`cargo test -p kagari-stdlib --lib native_boundary -- --nocapture` reported **120 passed / 35 failed**. An isolated pre-change baseline at
+`0cbeb0d636553a5e3505db8d90de87de1519e518` reported 117 passed / 38 failed; the current failure-name
+set is a subset, with no new failing names. Three enum lifecycle/bound tests now pass. This is not
+an all-green suite or proof that the other failures are harmless. Representative existing failures:
+
+- Collection-dependent scenarios fail before execution on `UnknownName { name: "Vec::from" }`,
+  `Vec::new` or `UnknownTypeAnnotation { type_name: "Vec<i32>" }`; missing collection declarations
+  were the blocker at that checkpoint, before [provider restoration](#library-owned-native-collections).
+  The interface-result test can be selected with
+  `cargo test -p kagari-stdlib --lib interface_method_results_use_existing_native_and_inherited_adapters`.
+- Enum admission still fails the expected foreign-layout rejection assertion in
+  `enum_factories_preserve_nominal_identity_payloads_and_empty_unit_distinction`.
+- Managed payload/accounting scenarios retain baseline value mismatches, for example
+  `managed_construction_and_replacement_require_every_checked_field` reports 10 versus 7,
+  and `applied_native_handles_preserve_the_supplied_nominal_layout_scope` reports 8 versus 6.
+  Their enum and managed-storage/accounting test owners must diagnose these independently; no
+  assertions were weakened and this migration does not claim their underlying causes are fixed.
+
+The 35 failures remain acceptance follow-up here; temporary baseline logs are not documentation
+inputs. Complete workspace tests and exhaustive feature/backend/platform, frontend-disabled SDK,
+actual-editor/WASM-host and backend matrices remain CI-only and have not been rerun for this change.
+Earlier NM evidence applies only to unchanged code, not to this implementation's unrun matrices.
+
+**Deferred:** [the existing design](native-model-design.md#4-checked-libraries-and-rust-providers)
+retains registration/provider products, prebuild binary versus generated-code representation,
+standalone MIR/shared libraries, HOST/TARGET producer/bootstrap, preparation/link caches and
+automatic discovery of published declarations. New Native field adapters, concrete reference
+access/runtime design, library output/inspection and broader LSP scheduling were outside these
+three phases. Unpublished affected products are disposable; no compatibility reader, routine format/ABI bump or
+general provider installation redesign was added.
+
+**9G implementation:** [Remove script Ref/RefMut views](native-model-design.md#g-remove-script-reference-views).
+The two built-in names, their scoped-view behavior and SDK lending entrypoints are removed without
+placeholders. Independent Host/Opaque access and checked loans remain. Any replacement, including
+per-type view declarations and their Runtime invocation, remains deferred. This does not activate
+the former phases 4–5.
+
+Local 9G acceptance sampled each changed boundary: both declaration inputs and ordinary same-named
+user generics; valid source-free aggregates and SDK execution; manual Host roots and paths; and
+Opaque receiver access, reload, cancellation, and cleanup. Retired KBC/MIR representations were
+checked during migration without retaining historical-encoding tests. The affected unpublished
+fixture was regenerated from source for the source-free execution check. These regressions, the
+Opaque example, and the required structure, formatting, workspace all-target Clippy, and diff gates
+passed. The earlier baseline failures above
+were not revalidated. Full workspace tests and exhaustive feature/backend/platform matrices remain
+CI-only and were not run for 9G.
+
 ## Numeric standard library
 
-The installed numeric foundation delivers 17 integer-policy variants across eight
-types (132 concrete bindings), 15 float-utility names and 11 extended-math names at
-each of two widths (30 and 22 bindings). These are ordinary canonical `core::num`
-methods using the completed module-owned registration, shared integer kernels and
-width-matched float bindings. Ordinary checked operators remain unchanged.
+The implemented numeric library has 17 integer-policy variants across eight types
+(132 concrete bindings), 15 float-utility names and 11 extended-math names at each
+of two widths (30 and 22 bindings). Runtime-backed `core::num` owns integer policies
+and float utilities; optional `std::math::FloatMath` owns extended math. The numeric
+checkpoint evidence below predates the split; see the [core/alloc/std review](review.md#core-alloc-and-std-library-boundary)
+for current validation status. Ordinary checked operators remain unchanged.
 
 Lasting contracts live in the [numeric API inventory](spec/builtins.md#numeric-scalar-methods),
 [value semantics](spec/value-semantics.md#floating-point-utilities-and-math),
@@ -1202,8 +1821,8 @@ second free-function math catalog.
 
 ## Host registration and interop delivery
 
-Unified registration, Rust DTO/Serde conversion, runtime-owned Opaque and scoped
-Ref/RefMut are implemented. Common NativeModule declarations, explicit bind and
+Unified registration, Rust DTO/Serde conversion, runtime-owned Opaque and checked
+external Host roots/paths are implemented. Common NativeModule declarations, explicit bind and
 atomic installation serve stdlib, application and live-host consumers. The former
 host aggregate/format and parallel registration/invocation APIs are removed.
 The HR01-HR03, RI00-RI05 and RF01-RF06 plans are retired; Git history retains their
@@ -1213,31 +1832,24 @@ Current contracts live in [host interop](spec/host-interop.md),
 [the embedding guide](spec/embedding-api.md#typed-native-registration),
 [runtime ownership](spec/runtime.md), [traits](spec/traits.md),
 [artifacts](spec/artifacts.md) and [reload](spec/module-activation.md).
-The [scoped SDK example](../crates/kagari/examples/scoped_host.rs) registers one
-method set for Opaque, Ref and RefMut and demonstrates checked read/edit loans
-and shared identity. [DTO/Opaque](../crates/kagari/examples/value_interop.rs),
+The [Opaque SDK example](../crates/kagari/examples/scoped_host.rs) registers shared
+and mutable Opaque methods and demonstrates checked read/edit loans and alias identity. [DTO/Opaque](../crates/kagari/examples/value_interop.rs),
 [optional Serde](../crates/kagari/examples/serde_interop.rs) and
 [cold source-free registration](../crates/kagari-runtime/examples/offline_host.rs)
 provide the other runnable boundary cases. No implicit Rust trait exposure or GC
 object reinterpretation supplies host references.
 
-Focused local declaration/proof/codec/installation, VM and SDK contract checks,
+Before 9G, focused local declaration/proof/codec/installation, VM and SDK contract checks,
 production lifetime compile-pass/compile-fail evidence and actual generated-field
 Miri passed. The final Miri selection used nightly-2026-07-27 on
 aarch64-apple-darwin with MIRIFLAGS unset and default target/profile/parallelism.
 Full workspace, feature/backend/platform and broader Miri acceptance remains
 CI-owned and unrun locally; focused checks are not complete CI acceptance.
-Focused interop review coverage includes cross-generation scoped native calls,
-borrow cleanup/ownership, source reflection diagnostics and applied reference
-signatures, with ordinary reflection and propagation as adjacent regression cases.
-No known selected local integration or safety failure remains.
+That review also covered the now-removed script wrapper path. Its results do not
+validate the 9G implementation.
 
-Remaining scope stays separate: general view trait forwarding, borrowed returns,
-reflective access to scoped views, retaining references across suspension,
-packed/union/variant/index projections,
-unrestricted editing/extraction of managed script-edge payloads and wider native
-reference execution are not implemented. Current unsupported native reference
-bodies select the interpreter before entry. Automatic derive/Serde supports the
+General Rust-backed projections, borrowed returns, unrestricted payload editing
+and payload extraction are not part of this delivery. Automatic derive/Serde supports the
 finite subset documented in the embedding guide. [Call preparation costs](review.md#call-boundary-cost-follow-up)
 remain a bounded follow-up with no speedup claim; NC and the Host API facade
 remain independently queued.
@@ -1258,6 +1870,14 @@ without another poll; ticket drop requests cancellation through runtime driving.
 No public Driver, mandatory executor, compatibility Runtime alias or parallel heap
 execution was added. Explicit backend-owned staging remains for tooling, low-level
 contracts and the browser's sliced ordinary-main protocol, not normal SDK calls.
+
+The [core Future declaration](../library/core/core/future.kgr) now ships as authored
+source; Runtime supplies storage and checks the compiled declaration before
+publication. The standard facade only re-exports it. A bare SDK source-free
+round trip runs nested script awaits and releases its roots. Selected frontend-free
+SDK tests also pass for Native waits, wake delivery and structured composition.
+`Task` and `TaskScope` still belong to the existing provider; their ownership is a
+separate design question.
 
 Focused local validation covers async syntax/capture/control flow, real wake routing,
 structured IO/failure/cleanup, original Err provenance, Task dependency cycles,
@@ -1455,9 +2075,7 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
   preparation already avoids mandatory encode/decode; do not reimplement it.
   Immutable Send + Sync Program products and per-Runtime bindings are implemented;
   their [bounded sharing measurements](performance-baseline.md#shared-program-and-prepared-reload-acceptance-windows-2026-11-09) do not establish production capacity.
-- [Generated tuple bridges in source updates](review.md#generated-tuple-bridges-in-source-updates)
-  remain an unresolved compiler planner/correspondence defect. Review owns the cause,
-  reproduction, affected API and repair acceptance; implementation remains deferred.
+
 - Host generic expansion: open-alias application, broader host type reflection and
   missing executable application preparation are outside the finite
   [object-binding contract](spec/embedding-api.md#public-object-types-and-binding-errors).
@@ -1522,7 +2140,7 @@ Remaining owners and recovery conditions:
 
 | Work | Owner and condition |
 | --- | --- |
-| Missing Vec/HashMap/HashSet, array/range iteration, String traversal/split, library wrappers and dependent source/artifact fixtures | NC01-NC06 in native-collections-plan.md. Rebase on the proven public ManagedStorage/NativeCall/GC protocol, then restore the original programs and inherited integrated performance denominators. No privileged providers or reduced replacement workloads. |
+| Library expansion and gated collection performance follow-up | [SL01–SL04](stdlib-expansion-plan.md) own String traversal/split and additional APIs; [collection follow-ups](#collection-follow-ups) keep performance experiments separate from completed acceptance. No privileged providers or reduced replacement workloads. |
 | Type/layout provenance retaining retired whole code | R13 in review.md; physical graph integration does not solve it. |
 | Managed/mutual/async/general tail replacement | Runtime execution follow-up here. Requires checked lowering/verification, safe argument/result/root handoff, current-target fallback, diagnostic/cancellation behavior and measured benefit. First scalar scope is complete; broader work is not activated. |
 | Native public-entry review, broader compiled operations and deoptimization/continuations | Existing deferred native API review, cranelift-expansion-plan.md and review.md native expansion gates. No new optimizing tier or native tail path is activated. |
@@ -1635,11 +2253,20 @@ skipped-base preparation, optimizing tiers and native continuations/deoptimizati
 remain separate. Whole-old-call-graph freezing and conservative draining are not
 additional reload modes.
 
-Deferred [declaration/instance identity review](review.md#shared-declaration-identity-and-runtime-local-instance-identity)
-records the 2026-11-09 direction to share immutable declaration keys while keeping
-Runtime object, installation and host-binding authority local. Evaluate preparation/
-linking correspondence and redundant local interning separately; the current
-DefinitionAdmission model remains implemented, and no identity migration is activated.
+The [declaration/instance identity review](review.md#shared-declaration-identity-and-runtime-local-instance-identity)
+records the original direction. The [current identity model](architecture.md#definition-identity-ownership)
+shares declaration names without sharing Runtime object, installation or host-binding
+authority. [FA01](frontend-and-identity-architecture-plan.md#fa01-checkpoint--complete-cutover-and-local-acceptance)
+passed local acceptance; the full test and platform/feature matrices remain in CI.
+[FA02](frontend-and-identity-architecture-plan.md#fa02-completion) completed the
+HIR/compiler boundary and typed executable identity cutover with local acceptance.
+[FA03](frontend-and-identity-architecture-plan.md#fa03b--crate-consolidation-renames--boundary-enforcement)
+completed the shared-crate split and dependency gates. [FA04](frontend-and-identity-architecture-plan.md#fa04-completion--compact-body-storage-and-scoped-local-acceptance)
+completed compact per-body HIR with scoped local acceptance. [FA05a–c](frontend-and-identity-architecture-plan.md#6-phase-fa05--unified-ty-typeflags-split-semantic-tables--kagari-sema-extraction)
+is implemented: shared `Ty`, per-body semantic facts and the `kagari-sema` crate.
+The active plan owns [FA05's scoped checks](frontend-and-identity-architecture-plan.md#validation-fa05).
+[FA06](#fa06-semantic-views-and-in-memory-reuse) completes the unified query API
+and in-memory reuse. Full matrices remain CI-only.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output
@@ -1743,20 +2370,17 @@ diagnostic code; no production optimization or API migration was committed.
 The [HIR architecture and module review](review.md#hir-architecture-and-module-organization)
 at `75a8b7ee` on `refactor/hir-architecture` is complete. It inventoried all source
 modules and traced representative dependencies, stage/public interfaces, file
-responsibilities and test owners against the final HA0-HA5 design. Two public-API
-characterization probes confirmed P2 findings: protocol adaptation starts fresh
-search budgets/tokens inside a bounded lookup, and declaration attribute errors
-are validated only during full body-analysis aggregation. The review also records
-P3 shared-utility ownership and unused public-surface issues, plus remaining
-facade/query/test placement debt. The focused query-module organization is complete;
-its lasting ownership contract lives in the [HIR architecture](architecture/hir.md#module-responsibilities).
-The remaining findings are open; their repairs are not activated.
+responsibilities and test owners against the final HA0-HA5 design. The bounded
+protocol-budget issue, declaration attribute staging and unused public bridges no
+longer remain open. The review retains shared-utility and completion test
+placement findings. Broader native selection and normalization stay with Sema's
+[trait-resolution review](hir-model-review.md#generic-substitution-and-trait-resolution).
+These remaining findings are not activated.
 
 The review retains the implemented checked handoff, immutable facts and temporary
 body expansion, and records the primary-source comparison, bounded repair owners
 and validation limits. Full-workspace and backend acceptance remain CI-only.
-General solver changes, physical arenas, cache capacity and R8 remain outside
-this review.
+General solver changes remain outside this review.
 
 The five authorized syntax/HIR contract repairs from the 2026-11-06 review
 were originally implemented at `e027d2a0` on `fix/syntax-hir-review-contracts`
@@ -1817,9 +2441,8 @@ general flow/model migrations remain outside this repair.
 
 Full-workspace tests and the complete feature/backend/platform matrix remain
 CI-owned and unrun locally. The remaining
-[syntax/HIR follow-ups](review.md#syntax-and-hir-follow-ups), including historical
-selected-body cache retention and ambiguous comma-separated lookahead costs, and
-SA11 remain outside these repairs.
+[syntax/HIR follow-up](review.md#syntax-and-hir-follow-ups) for ambiguous
+comma-separated lookahead and SA11 remain outside these repairs.
 
 The authorized R15 -> R11 -> R12 repairs are implemented. The
 [debugger observation contract](spec/debugger.md#safe-debug-points) keeps scalar
@@ -1868,7 +2491,7 @@ Full-workspace tests and the complete feature/backend/platform matrix were not
 run locally and remain CI-owned. This scoped handoff is not a
 whole-runtime audit or performance acceptance. The
 [runtime review](review.md#runtime-architecture-review) retains R13 type-only code ownership;
-R8 and unrelated open findings are not activated by that runtime repair. R7 is
+unrelated open findings are not activated by that runtime repair. R7 is
 locally resolved by the [separate scheduling work](#program-owned-generic-instance-worklist).
 
 [Architecture findings](review.md#architecture-findings)
@@ -1906,8 +2529,13 @@ callback effects/cleanup, pinned reload and source-free loading. Full workspace
 and exhaustive feature/backend acceptance remain unrun locally and belong to CI.
 The completed plan and resolved findings are retained in Git history.
 
-Source interface impl targets, blanket impls, derive additions and NC
-migration remain outside this work; their completion is not implied. Host
+BI01–BI04 implement [conditional blanket trait impls](spec/traits.md#blanket-trait-implementations)
+and [library conversion forwarding](spec/builtins.md#conversion-protocols). Focused local checks cover
+unused header conflicts, generic caller evidence, installed Script authentication, reload, and
+once-only forwarding with the declared error in a frontend-free artifact consumer. Full workspace
+and exhaustive feature/backend checks remain CI-only.
+
+Source interface impl targets, derive additions and NC migration remain outside this work. Host
 registration/interop is implemented separately as described above.
 
 ## Interface type tests and downcast
@@ -1919,7 +2547,7 @@ checked type environments, roots and pinned versions; no Any trait is added.
 The [runtime storage predecessor](#runtime-storage-redesign) is locally complete.
 Refresh DC01's implementation inventory against its shared descriptions before activation.
 Ordinary read-only interfaces may explicitly recover their concrete storage,
-while host access restrictions and scoped-reference exclusion remain intact.
+while Host access restrictions and scope-bound Host exclusions remain intact.
 
 DC01 closes intrinsic/member resolution, target eligibility and cross-version
 recovery/call provenance before implementation. Later phases own source-independent
@@ -2083,8 +2711,14 @@ Focused checks cover traps, depth exhaustion, cancellation and GC cleanup;
 structure, formatting, workspace all-target Clippy and diff checks pass.
 Complete workspace and backend/feature/platform acceptance remain pending CI.
 The LF01-LF06 plan is retired; Git history owns the phase ledger. SA11 remains
-deferred and unstarted. R8 owns finer invalidation for modules containing local
-functions; this delivery conservatively rechecks changed revisions.
+deferred and unstarted. FA06 keys cached local function facts by their enclosing
+body's structural fingerprint so edits to a sibling signature cannot leave them
+stale.
+
+**Open syntax gap: block-local `struct` declarations.** A helper type used by
+only one function still needs a module-level declaration. Block-local structs
+remain a separate follow-up to [named local functions](spec/syntax.md#blocks-and-statements);
+name visibility and type identity for such declarations are not yet specified.
 
 Structured import paths (SA15) are implemented. The
 [HIR guide](architecture/hir.md#structured-import-paths-and-source-sites) and model
@@ -2098,7 +2732,7 @@ retired and Git history owns its phase ledger.
 Important ordering constraints and limits:
 
 - SA11 must preserve the implemented local-function reservation/finalization,
-  source-map alignment and separate body ownership when reviewing self IDs.
+  record origins and separate body ownership when reviewing self IDs.
 - Inline syntax views preserve written import segments and physical source
   identities. Module handles do not replace either of those inputs.
 - SA21 consumes ordinary trait declarations and checked interface operations.
@@ -2108,20 +2742,14 @@ Important ordering constraints and limits:
   Checked host initializers preserve their access contract; any future direct
   host/view destructuring requires an explicit scope decision and checked field
   projections rather than resolving/extracting patterns again in a backend.
-- [Native collections](native-collections-plan.md) remain a separate NC01-NC06
-  work breakdown from the host track, coordinated with the GC replacement for
-  opaque registration, the general payload protocol and collection integration.
-  NC01 reuses the implemented content protocols/helpers and ordinary interface
-  contracts while replacing concrete storage. Reconcile the shared
-  NativeStorage/access API contract before NC changes to it. Reuse implemented
-  host registration; do not require persistent borrowed returns for NC or expand
-  its scope into host facade or call-cost work.
-- SA21 typed Rust `&T`/`&mut T` inputs and generated field projections have an
-  [execution contract](spec/host-interop.md#borrowed-host-values) for scoped
-  handles and disjoint mutable fields. It also owns the passing matrix and explicit
-  host method/trait registration. The bounded root/typed-call cost follow-up remains
-  queued at [SA21](review.md#call-boundary-cost-follow-up). Persistent borrowed
-  returns remain a separate extension.
+- [Library-owned Native collections](#library-owned-native-collections) use
+  ordinary interfaces and the installed Native lane API. They do not depend on
+  persistent borrowed returns, host facade expansion or call-cost work.
+- SA21's retained [Host interop contract](spec/host-interop.md) owns Opaque receiver
+  loans, checked Host roots/paths and explicit host method/trait registration. The
+  bounded root/typed-call cost follow-up remains queued at
+  [SA21](review.md#call-boundary-cost-follow-up). 9G does not add borrowed returns
+  or replace the removed script reference views.
 - [Focused validation policy](../AGENTS.md#verification-and-tooling) applies
   throughout: reuse already implemented preparation. Coordinate any further
   preparation changes with the existing [test preparation task](test-preparation-plan.md),
@@ -2131,6 +2759,17 @@ Important ordering constraints and limits:
   unmeasured speedups.
 
 ## Dependency maintenance
+
+The user-requested compiler-warning cleanup is limited to emitted warnings, not a dependency audit.
+The SDK's blake3 build dependency is required for AOT fingerprints; Cargo activates same-named normal
+and build dependencies together, so source-only builds also enable it. Build helpers now compile
+whenever that dependency is enabled and execute fingerprint generation only when
+`CARGO_FEATURE_AOT_LOAD` is present. This removes the conditional unused-dependency warning without
+suppressing diagnostics, deleting the AOT hasher or changing dependency activation. Default SDK,
+AOT-load-only and featureless library checks plus workspace all-target Clippy pass without that
+warning. Structure, formatting and diff checks pass; no runtime tests or exhaustive matrices are
+required or claimed for this build-script-only change. Affected unpublished AOT build fingerprints
+change with their tracked build-script input; old products are disposable, with no ABI bump.
 
 The 2026-10-13 refresh selects Cranelift 0.136.2, Rowan 0.17.0, mlua 0.12.2,
 SmallVec 1.16.3 and Serde 1.0.229, with their resolved transitive updates.
@@ -2170,10 +2809,10 @@ that share those discovery groups (122 SDK and two HIR); the single Lua boundary
 test also pauses its passing scalar subworkloads. Runtime's test harness and
 production code are untouched. SDK/HIR/compiler retain 526/562/248 listed cases;
 all 16 independently repaired SDK regressions remain registered, allowing for
-rstest case renumbering. The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
-owns restoration of the original tests/imports and full coverage. Stdlib's own
-targets remain active: workspace verification still needs `--exclude kagari-stdlib`
-during this pause. Commented tests are absent, not reported as passing or ignored.
+rstest case renumbering. Stdlib's own targets remained active and the audit
+excluded them with `--exclude kagari-stdlib`. Commented tests were absent, not
+reported as passing or ignored. See the later
+[consumer restoration](#library-owned-native-collections) for current scope.
 
 The four affected consumer test targets build. Selected retained SDK, HIR UI and
 compiler pass regressions report 11/74/13 passing tests, respectively; this is not
@@ -2197,11 +2836,11 @@ Post-repair `cargo test -p kagari -p kagari-runtime --lib --no-fail-fast` report
 Runtime **656 passed, 0 failed, 2 ignored** and SDK **648 passed, 192 failed**,
 with no newly failing SDK names. Compiler's 13 pass-owner tests, all 20 Cranelift
 and all 10 web tests pass. Exact-name reruns of the original compiler/HIR/benchmark
-failures leave 14/65/1 failures respectively. These and 191 SDK failures are blocked
-by the existing NC01-NC06 provider scope; the remaining SDK fixed-array/resizable
-provider witness mismatch is recorded in the
-[native collections handoff](native-collections-plan.md#runtime-and-gc-handoff).
-Thus 272 failures remain outside the Runtime repair, not a green workspace claim.
+failures left 14/65/1 failures respectively. At that checkpoint, those and 191
+SDK failures were blocked by missing concrete providers, and one SDK witness
+conflated fixed arrays with resizable storage. That was 272 failures outside
+the Runtime repair, not a current workspace result; see the later
+[consumer restoration](#library-owned-native-collections).
 Tests remain enabled; no missing provider is replaced with a reduced workload.
 The directly affected SDK integration targets `artifact_features`, `async_execution`
 and `async_facade` pass all 45 tests, including decoded artifacts, actual Cranelift,
@@ -2436,35 +3075,51 @@ activated by this record.
 
 ## GC library redesign
 
-The [implementation design](gc-implementation-design.md) and [crate guide](../crates/kagari-gc/README.md)
-own implemented typed/dynamic providers, branded access, Root/Edge/RootDriver,
-resumable mutation/scanning, metadata reclamation and incremental service.
-Runtime uses that library as its sole collector and complete execution source.
-[Measurements](performance-baseline.md#rr05-parked-root-admission-and-collector-characterization-macos-2026-11-14)
-retain actual integration/standalone results and their different denominators.
-The [benchmark guide](../crates/kagari-gc/BENCHMARKS.md#acceptance-requirements)
-owns inherited PG00 numerical mappings, exact finite recipes and paired estimation.
+The [actor heap](spec/runtime.md#gc-heap) and
+[Runtime architecture](architecture/runtime.md) own the implemented paged
+collector, tracing, Host capability and allocation boundaries. Historical GC
+measurements refer to the previous standalone collector and keep that scope.
+The current collector's allocation, pressure and page reuse measurements use
+its own workload and denominators.
 
-The remaining finite work is:
+[Open-generic Native lanes](architecture/runtime.md#open-generic-native-storage)
+are the safe path for collections. An arbitrary Rust payload holding traced
+edges remains deferred as a separate unsafe-provider contract, not an extension
+of `NativeData`. Its authoring review needs explicit tracing, source protection,
+accounting and unwind evidence. Remaining collector characterization includes
+sparse and mixed pages, destructor tails and sustained pressure with equivalent
+roots.
 
-- NC01-NC06 restores missing public collection providers and original Vec/Map/
-  graph consumers, then executes their inherited integrated construction/access/
-  mutation/collection/normal-step/memory gates. Those recipes currently fail source
-  admission; standalone or fixed-array measurements do not replace them.
-- Collector performance follow-up characterizes first-white-target barriers,
-  mixed/sparse pages and retained-high-water scanning, real destructor tails,
-  complete allocator/RSS and longer sustained service under equivalent pressure.
-  RR05's repeated-target publication regressions and allocation/collection code-
-  layout diagnosis remain in the performance owner; no unfrozen row is a gate pass.
-- Provider authoring retains unsafe GcObject/raw initialization/mutation obligations.
-  A future builder/derive or erased registration surface must prove field-complete
-  tracing, source protection, publish/repair/accounting and unwind behavior before
-  becoming safe. It must not add blanket mutable access or payload extraction.
-- Verification owns broader coverage-guided fuzzing/reduction, sanitizer and full
-  CI/platform/backend/Miri acceptance. Existing deterministic graph and scoped
-  provenance witnesses establish only their executed paths. Longer tail streams
-  need at least 10,000 events per process before acceptance percentiles.
+## Compact Runtime follow-ups
 
-R13 remains at review.md. New GC pacing policy, generations, backend deoptimization
-and enum layouts are separate scope decisions. The superseded GCR/PG migration
-ledgers are not additional integration phases; completed history stays in Git.
+The Runtime links source-free Compact v2 using independently sealed Core/Alloc
+and optional Std providers. Current contracts live in the
+[Runtime architecture](architecture/runtime.md), [execution](spec/execution.md),
+[Host interop](spec/host-interop.md) and [module activation](spec/module-activation.md).
+
+The public Compact path historically rejects implicit callable-object adaptation,
+open Native vtable applications and generic associated implementation type
+families. Independently verified MIR retains their checked distinctions where
+implemented. Explicit closures, closed typed dynamic applications and exact
+associated outputs have active Compact execution tests. Support for more generated
+roles or dynamic applications requires producer, full verifier, retained-demand,
+attachment and execution evidence together. Concrete collection restoration remains
+in its own plan.
+
+The shared `kagari-exec` crate retains production validators at distinct declaration,
+ABI, named identity, proof, and publication boundaries. Future simplification
+needs evidence of an actual duplicate owner. Broader native codegen, modular
+bytecode archive/delta reload, persistent on-disk incremental builds and optional
+Option representation changes retain separate acceptance and migration boundaries.
+
+Full workspace tests, platform/sanitizer matrices and Windows x64 AOT deployment
+remain CI acceptance. See the [measurements](performance-baseline.md) for the
+matched release workloads, explicit historical differences and local gate scope.
+
+RE03 public cutover and RE04 legacy retirement passed their local acceptance.
+Release throughput retained the RE03 behavior and comparison envelope across
+all 16 paired workloads. Both Wasm products and their Chromium/Worker harnesses
+passed locally, with source-free rejection of an actual earlier artifact also
+checked. The [Compact retirement measurements](performance-baseline.md#compact-runtime-retirement-on-macos-2026-12-09)
+retain the direct gates, five matched cumulative comparisons, old source-forms
+failure, heap/density checks and package verification measurements.

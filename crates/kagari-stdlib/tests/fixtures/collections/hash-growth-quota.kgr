@@ -1,0 +1,88 @@
+use std::collections::HashMap;
+
+use std::hash::Hash;
+
+struct Key {
+    val number: i32
+}
+
+static var TABLE: HashMap<Key, i32> = HashMap::new();
+
+static var INCOMING: Key = Key { number: 48 };
+
+static var CURSOR: Option<Iterator<Item = (Key, i32)>> = None;
+
+static var HASH_CALLS: i32 = 0;
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        HASH_CALLS += 1;
+        self.number as i64
+    }
+}
+
+pub fn start() -> u64 {
+    for number in 0..48 {
+        TABLE.insert(Key { number: number }, number * 10 + 1);
+    }
+    CURSOR = Some(TABLE.iter());
+    // Initialize the incoming key before the quota-sensitive call.
+    TABLE.contains_key(INCOMING);
+    HASH_CALLS = 0;
+    TABLE.len()
+}
+
+pub fn grow() {
+    TABLE.insert(INCOMING, 481);
+}
+
+pub fn hash_calls() -> i32 {
+    HASH_CALLS
+}
+
+pub fn entries_match(grown: bool) -> bool {
+    val expected_len = if grown {
+        49u64
+    } else {
+        48u64
+    };
+    if TABLE.len() != expected_len {
+        return false;
+    }
+    for number in 0..48 {
+        if TABLE.get(Key { number: number }) != Some(number * 10 + 1) {
+            return false;
+        }
+    }
+    val expected = if grown {
+        Some(481)
+    } else {
+        None
+    };
+    TABLE.get(INCOMING) == expected
+}
+
+pub fn read_old_cursor() -> bool {
+    if val Some(cursor) = CURSOR {
+        val seen = [false; 48];
+        var visited = 0;
+        while val Some((key, value)) = cursor.next() {
+            val number = key.number;
+            if number < 0 || number >= 48 || seen[number] || value != number * 10 + 1 {
+                return false;
+            }
+            seen[number] = true;
+            visited += 1;
+        }
+        return visited == 48;
+    }
+    false
+}

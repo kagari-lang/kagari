@@ -1,0 +1,8 @@
+use witness::cell::Cell;
+
+pub fn answer() -> i32 {
+    val left = Cell::new(40);
+    val right = Cell::new(0);
+    right.set(2);
+    left.get() + right.get()
+}

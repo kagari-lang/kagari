@@ -5,22 +5,29 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+authored-source = ["dep:kagari-std-source"]
+
 [dependencies]
-kagari-common.workspace = true
-kagari-types.workspace = true
-kagari-contract.workspace = true
-kagari-runtime.workspace = true
-kagari-gc.workspace = true
 kagari-bytecode.workspace = true
+kagari-core-image.workspace = true
+kagari-std-source = { workspace = true, optional = true }
+kagari-base.workspace = true
+kagari-exec.workspace = true
+kagari-types.workspace = true
+kagari-runtime.workspace = true
+serde.workspace = true
+serde_json = "1"
 
 [dev-dependencies]
+kagari-core-source.workspace = true
+kagari-std-source.workspace = true
+kagari-analyzer.workspace = true
 kagari-runtime = { workspace = true, features = ["serde"] }
-serde.workspace = true
 kagari-derive.workspace = true
 kagari-mir.workspace = true
 rstest.workspace = true
-kagari-abi.workspace = true
-kagari-hir.workspace = true
+kagari-sema.workspace = true
 kagari-source.workspace = true
 
 kagari-compiler = { workspace = true, features = ["source"] }
@@ -32,7 +39,3 @@ path = "tests/native_schema.rs"
 [[test]]
 name = "allocation_contracts"
 path = "tests/allocation_contracts/main.rs"
-
-[[test]]
-name = "library_measurements"
-path = "tests/library_measurements.rs"

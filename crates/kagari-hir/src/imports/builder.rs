@@ -1,19 +1,23 @@
 //! Mutable fixed-point preparation; immutable publication contains no pending edges.
+
 use crate::{
-    hir::{item::function::FunctionKind, ty::TypeKind},
+    collections::HashMap,
+    hir::item::{Item, function::FunctionKind},
+    imports::declared::{DeclarationBudget, SourceDeclarations},
+    imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
         bindings::LookupOutcome,
-        catalog::{NamespaceCatalog, NamespaceTable},
+        catalog::{CatalogId, NamespaceCatalog, NamespaceTable},
+        participation,
         solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
     },
     lower::LoweredModule,
-    resolver::table::NameTable,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{PackageId, map::DefinitionContext, table::module::ModuleHandle},
+    identity::{ModuleIdentity, PackageId},
     span::Span,
 };
 use kagari_source::{
@@ -21,10 +25,9 @@ use kagari_source::{
     identity::FileSpan,
     package::PackageEnvironment,
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    iter,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -33,216 +36,41 @@ impl ModuleGraph {
     ///
     /// Seeds declarations once, then solves observed namespace dependencies.
     /// No draft is returned on cancellation, exhaustion or non-convergence.
-    pub(crate) fn build<'a>(
+    pub fn build<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
-        definitions: &DefinitionContext,
+
         cancel: &CancellationToken,
     ) -> Result<Self, ImportSolveError> {
-        Self::build_with_limits(
-            sources,
-            definitions,
-            &PackageEnvironment::default(),
-            cancel,
-            None,
-        )
+        Self::build_with_limits(sources, &PackageEnvironment::default(), cancel, None)
     }
 
-    pub(crate) fn build_with_limits<'a>(
+    pub fn build_with_limits<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
-        definitions: &DefinitionContext,
+
         packages: &PackageEnvironment,
         cancel: &CancellationToken,
         limits: Option<SolverLimits>,
     ) -> Result<Self, ImportSolveError> {
-        let mut sources = sources.into_iter().collect::<Vec<_>>();
-        sources.sort_by(|a, b| {
-            a.source
-                .module_identity()
-                .cmp(b.source.module_identity())
-                .then_with(|| a.source.id().cmp(&b.source.id()))
-        });
-        for module in &sources {
-            cancel.check()?;
-            for identity in
-                iter::once(module.source.module_identity()).chain(&module.native_dependencies)
-            {
-                definitions
-                    .intern_module(identity)
-                    .map_err(ImportSolveError::Identity)?;
-            }
-        }
-        let mut base = NamespaceCatalog::new(definitions.snapshot(), packages.clone());
-        for module in &sources {
-            cancel.check()?;
-            let unit = SourceUnit::of(module, &base.definitions);
-            base.modules
-                .entry(unit.module)
-                .or_default()
-                .push(unit.clone());
-            if module.registered_native_api {
-                let package = &module.source.module_identity().package;
-                base.native_dependencies.insert(
-                    unit.module,
-                    module
-                        .native_dependencies
-                        .iter()
-                        .map(|id| {
-                            base.definitions
-                                .lookup_module(id)
-                                .expect("registered dependency")
-                        })
-                        .collect(),
-                );
-                base.native_trait_references.insert(
-                    unit.module,
-                    module
-                        .native_trait_references
-                        .keys()
-                        .map(|id| {
-                            module
-                                .native_definitions
-                                .as_ref()
-                                .and_then(|definitions| definitions.resolve(*id).ok())
-                                .map(|view| view.to_path())
-                                .ok_or_else(|| {
-                                    ImportSolveError::Packages(
-                                        "invalid checked source trait reference".into(),
-                                    )
-                                })
-                        })
-                        .collect::<Result<_, _>>()?,
-                );
-                for alias in module
-                    .native_package_alias
-                    .iter()
-                    .chain(iter::once(&package.0))
-                {
-                    base.installed_aliases
-                        .entry(alias.clone())
-                        .or_default()
-                        .insert(package.clone());
-                }
-            }
-        }
-        for (package, scope) in packages.scopes() {
-            if !base
-                .definitions
-                .lookup_module_path(package, &[])
-                .is_some_and(|root| base.modules.contains_key(&root))
-            {
-                return Err(ImportSolveError::Packages(format!(
-                    "missing root of {}",
-                    package.0
-                )));
-            }
-            if scope
-                .dependencies
-                .keys()
-                .any(|alias| base.installed_aliases.contains_key(alias))
-            {
-                return Err(ImportSolveError::Packages(
-                    "source dependency alias conflicts with installed provider".into(),
-                ));
-            }
-            if sources.iter().any(|source| {
-                source.registered_native_api && &source.source.module_identity().package == package
-            }) {
-                return Err(ImportSolveError::Packages(
-                    "source package collides with installed provider".into(),
-                ));
-            }
-        }
-        for module in &sources {
-            add_declarations(&mut base, module, cancel)?;
-        }
-        add_installed_prefixes(&mut base, &sources, cancel)?;
-        let SolvedImports {
-            catalog,
-            facts: resolved,
-            work: _work,
-        } = solve(&sources, base, cancel, limits)?;
-        // A package hub retains the complete module set without a quadratic clique.
-        // Normalized packages have an empty-path root; manually bound analysis inputs
-        // use their first deterministic module as the same traversal anchor.
-        let mut members: BTreeMap<PackageId, Vec<ModuleHandle>> = BTreeMap::new();
-        let mut order = catalog.modules.keys().copied().collect::<Vec<_>>();
-        order.sort_by(|a, b| catalog.identity(*a).cmp(catalog.identity(*b)));
-        for identity in &order {
-            members
-                .entry(catalog.identity(*identity).package.clone())
-                .or_default()
-                .push(*identity);
-        }
-        let mut nodes = BTreeMap::new();
-        let mut source_facts = HashMap::new();
-        for (unit, mut facts) in resolved {
-            cancel.check()?;
-            let identity = &unit.module;
-            let package = &members[&catalog.identity(*identity).package];
-            let hub = &package[0];
-            if identity == hub {
-                facts
-                    .dependencies
-                    .extend(package.iter().filter(|member| *member != identity).cloned());
-                if let Some(scope) = packages.scope(&catalog.identity(*identity).package) {
-                    for target in scope.dependencies.values() {
-                        facts.dependencies.push(members[target][0]);
-                    }
-                }
-            } else {
-                facts.dependencies.push(*hub);
-            }
-            facts
-                .dependencies
-                .sort_by(|a, b| catalog.identity(*a).cmp(catalog.identity(*b)));
-            facts.dependencies.dedup();
-            let units = &catalog.modules[identity];
-            if units.len() > 1 {
-                facts.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                        name: catalog.identity(*identity).to_string(),
-                    })
-                    .with_span(Span::default()),
-                );
-            }
-            let facts = Arc::new(facts);
-            if unit == units[0] {
-                nodes.insert(
-                    *identity,
-                    ModuleNode {
-                        file: unit.file,
-                        revision: unit.revision,
-                        imports: facts.clone(),
-                    },
-                );
-            }
-            source_facts.insert(unit, facts);
-        }
-        Ok(Self {
-            nodes,
-            order,
-            source_facts,
-            catalog: Arc::new(catalog),
-            #[cfg(test)]
-            work: _work,
-        })
+        let (units, mut base) = index_modules(sources, packages, cancel)?;
+
+        seed_namespaces(&units.sources, &mut base, cancel)?;
+        let solved = solve(&units.sources, base, cancel, limits)?;
+        Ok(finish_graph(units, solved, cancel)?)
     }
 
     /// Returns facts for an exact source unit, retaining duplicate logical modules separately.
-    pub(crate) fn imports_for(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
+    pub fn imports_for(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
         self.source_facts.get(unit)
     }
 
     /// Finds the representative graph node for a logical identity, or `None` if absent.
-    pub fn node(&self, module: &ModuleHandle) -> Option<&ModuleNode> {
+    pub fn node(&self, module: &ModuleIdentity) -> Option<&ModuleNode> {
         self.nodes.get(module)
     }
 
     /// Visits representative nodes in ordered logical-identity order.
-    pub fn modules(&self) -> impl Iterator<Item = (&ModuleHandle, &ModuleNode)> {
-        self.order
-            .iter()
-            .map(|module| (module, &self.nodes[module]))
+    pub fn modules(&self) -> impl Iterator<Item = (&ModuleIdentity, &ModuleNode)> {
+        self.nodes.iter()
     }
 
     /// Collects the root and transitive dependencies in sorted identity order.
@@ -252,23 +80,14 @@ impl ModuleGraph {
     ///
     /// # Errors
     ///
-    /// Returns a missing-node, foreign/later identity, invalid-import or cancellation error.
+    /// Returns a missing-node, invalid-import or cancellation error.
     pub fn reachable_order(
         &self,
-        root: &ModuleHandle,
+        root: &ModuleIdentity,
         cancel: &CancellationToken,
-    ) -> Result<Vec<ModuleHandle>, ModuleOrderError> {
-        if !self.nodes.contains_key(root) {
-            return Err(ModuleOrderError::Missing(
-                self.catalog
-                    .definitions
-                    .module_identity(*root)
-                    .map_err(ModuleOrderError::Identity)?
-                    .clone(),
-            ));
-        }
+    ) -> Result<Vec<ModuleIdentity>, ModuleOrderError> {
         let mut reachable = BTreeSet::new();
-        let mut pending = vec![*root];
+        let mut pending = vec![root];
         while let Some(module) = pending.pop() {
             cancel.check().map_err(|_| ModuleOrderError::Cancelled)?;
             if !reachable.insert(module) {
@@ -276,27 +95,142 @@ impl ModuleGraph {
             }
             let node = self
                 .nodes
-                .get(&module)
-                .ok_or_else(|| ModuleOrderError::Missing(self.catalog.identity(module).clone()))?;
+                .get(module)
+                .ok_or_else(|| ModuleOrderError::Missing(module.clone()))?;
             if !node.imports.diagnostics.is_empty() {
-                return Err(ModuleOrderError::InvalidImports(
-                    self.catalog.identity(module).clone(),
-                ));
+                return Err(ModuleOrderError::InvalidImports(module.clone()));
             }
-            pending.extend(node.dependencies().iter().cloned());
+            pending.extend(node.dependencies());
         }
-        let mut order = reachable.into_iter().collect::<Vec<_>>();
-        order.sort_by(|a, b| self.catalog.identity(*a).cmp(self.catalog.identity(*b)));
-        Ok(order)
+        Ok(reachable.into_iter().cloned().collect())
     }
 }
 
-pub(super) fn location(module: &LoweredModule, span: Span) -> FileSpan {
-    module.source.span(span).unwrap_or(FileSpan {
-        file: module.source.origin_id(),
-        revision: module.source.revision(),
-        range: span,
+struct IndexedModules<'a> {
+    sources: Vec<&'a LoweredModule>,
+    members: BTreeMap<PackageId, Vec<ModuleIdentity>>,
+}
+
+fn index_modules<'a>(
+    sources: impl IntoIterator<Item = &'a LoweredModule>,
+
+    packages: &PackageEnvironment,
+    cancel: &CancellationToken,
+) -> Result<(IndexedModules<'a>, NamespaceCatalog), ImportSolveError> {
+    let mut sources = sources.into_iter().collect::<Vec<_>>();
+    sources.sort_by(|a, b| {
+        a.source
+            .module_identity()
+            .cmp(b.source.module_identity())
+            .then_with(|| a.source.id().cmp(&b.source.id()))
+    });
+    let catalog = CatalogId::fresh();
+    let mut declarations = HashMap::default();
+    let mut budget = DeclarationBudget::default();
+    let mut modules = BTreeMap::<_, Vec<_>>::new();
+    let mut members = BTreeMap::<_, Vec<_>>::new();
+    for module in &sources {
+        cancel.check()?;
+        let unit = SourceUnit::of(module, catalog);
+        let identity = module.source.module_identity();
+        let units = modules.entry(identity.clone()).or_default();
+        if units.is_empty() {
+            members
+                .entry(module.source.module_identity().package().clone())
+                .or_default()
+                .push(identity.clone());
+        }
+        units.push(unit);
+        declarations.insert(
+            unit,
+            Arc::new(SourceDeclarations::collect(module, &mut budget, cancel)?),
+        );
+    }
+    Ok((
+        IndexedModules { sources, members },
+        NamespaceCatalog::new(catalog, declarations, budget, modules, packages),
+    ))
+}
+
+fn seed_namespaces(
+    sources: &[&LoweredModule],
+    catalog: &mut NamespaceCatalog,
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
+    for module in sources {
+        add_declarations(catalog, module, cancel)?;
+    }
+    add_package_prefixes(catalog, sources, cancel)
+}
+
+fn finish_graph(
+    units: IndexedModules<'_>,
+    solved: SolvedImports,
+    cancel: &CancellationToken,
+) -> Result<ModuleGraph, Cancelled> {
+    let IndexedModules { sources, members } = units;
+    let SolvedImports {
+        catalog,
+        facts: mut resolved,
+        work: _work,
+    } = solved;
+    let mut nodes = BTreeMap::new();
+    let mut source_facts = HashMap::default();
+    for module in sources {
+        cancel.check()?;
+        let unit = catalog
+            .unit_for_lowering(module)
+            .expect("indexed source module");
+        let mut facts = resolved.remove(&unit).expect("solved module");
+        participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
+        facts.method_traits = participation::method_traits(&facts, &catalog, cancel)?;
+        // A package hub avoids a quadratic clique. Rootless packages use their
+        // first logical module rather than requiring a physical root source.
+        let identity = module.source.module_identity();
+        let package = &members[identity.package()];
+        let hub = &package[0];
+        if identity == hub {
+            facts.dependencies.extend_from_slice(&package[1..]);
+        } else {
+            facts.dependencies.push(hub.clone());
+        }
+        facts.dependencies.sort();
+        facts.dependencies.dedup();
+        let units = &catalog.modules[identity];
+        if units.len() > 1 {
+            facts.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                    name: identity.to_string(),
+                })
+                .with_span(Span::default()),
+            );
+        }
+        let facts = Arc::new(facts);
+        if unit == units[0] {
+            nodes.insert(
+                identity.clone(),
+                ModuleNode {
+                    file: unit.file,
+                    revision: unit.revision,
+                    imports: facts.clone(),
+                },
+            );
+        }
+        source_facts.insert(unit, facts);
+    }
+    cancel.check()?;
+
+    Ok(ModuleGraph {
+        nodes,
+        source_facts,
+        catalog: Arc::new(catalog),
+        #[cfg(test)]
+        work: _work,
     })
+}
+
+pub(super) fn source_location(module: &LoweredModule, span: Option<Span>) -> Option<FileSpan> {
+    module.source.span(span?)
 }
 
 pub(super) fn candidate(
@@ -310,7 +244,7 @@ pub(super) fn candidate(
         resolution: target.map_or(LookupOutcome::Absent, LookupOutcome::Resolved),
         support: Default::default(),
         origin,
-        owner: unit.module,
+        owner: *unit,
         visibility,
         location,
     }
@@ -322,22 +256,19 @@ fn add_source(
     name: &str,
     item: SourceItem,
     visibility: Visibility,
-    location: FileSpan,
+    location: Option<FileSpan>,
 ) {
     if let Some(name) = LocalName::new(name) {
-        let source = SourceDeclRef {
-            unit: unit.clone(),
-            item,
-        };
+        let source = SourceDeclRef { unit: *unit, item };
         names.add(
             item.namespace(),
             name,
             candidate(
                 unit,
-                Some(ResolvedTarget::Source(source.clone())),
+                Some(ResolvedTarget::Source(source)),
                 BindingOrigin::Declaration(source),
                 visibility,
-                Some(location),
+                location,
             ),
         );
     }
@@ -348,9 +279,12 @@ fn add_declarations(
     module: &LoweredModule,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    let unit = SourceUnit::of(module, &catalog.definitions);
-    let mut names = NameTable::for_unit(unit.clone());
-    for item in &module.module.functions {
+    let unit = catalog
+        .unit_for_lowering(module)
+        .expect("indexed source module");
+    let identity = module.source.module_identity();
+    let mut names = NameTable::for_unit(unit);
+    for item in &module.module.headers.functions {
         cancel.check()?;
         if item.kind == FunctionKind::User {
             add_source(
@@ -359,11 +293,14 @@ fn add_declarations(
                 &item.name,
                 SourceItem::Function(item.id),
                 item.visibility,
-                location(module, module.source_map.function_span(item.id)),
+                source_location(
+                    module,
+                    Some(module.module.item_site(Item::Function(item.id)).full),
+                ),
             );
         }
     }
-    for item in &module.module.consts {
+    for item in &module.module.headers.consts {
         cancel.check()?;
         if item.owner.is_none() {
             add_source(
@@ -372,11 +309,14 @@ fn add_declarations(
                 &item.name,
                 SourceItem::Const(item.id),
                 item.visibility,
-                location(module, module.source_map.const_span(item.id)),
+                source_location(
+                    module,
+                    Some(module.module.item_site(Item::Const(item.id)).full),
+                ),
             );
         }
     }
-    for item in &module.module.statics {
+    for item in &module.module.headers.statics {
         cancel.check()?;
         add_source(
             &mut names,
@@ -384,10 +324,13 @@ fn add_declarations(
             &item.name,
             SourceItem::Static(item.id),
             item.visibility,
-            location(module, module.source_map.static_span(item.id)),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Static(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.structs {
+    for item in &module.module.headers.structs {
         cancel.check()?;
         add_source(
             &mut names,
@@ -395,10 +338,13 @@ fn add_declarations(
             &item.name,
             SourceItem::Struct(item.id),
             item.visibility,
-            location(module, module.source_map.struct_span(item.id)),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Struct(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.enums {
+    for item in &module.module.headers.enums {
         cancel.check()?;
         add_source(
             &mut names,
@@ -406,21 +352,27 @@ fn add_declarations(
             &item.name,
             SourceItem::Enum(item.id),
             item.visibility,
-            location(module, module.source_map.enum_span(item.id)),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Enum(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.opaque_types {
+    for item in &module.module.headers.native_types {
         cancel.check()?;
         add_source(
             &mut names,
             &unit,
             &item.name,
-            SourceItem::OpaqueType(item.id),
+            SourceItem::NativeType(item.id),
             item.visibility,
-            location(module, module.source_map.opaque_type_span(item.id)),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::NativeType(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.type_aliases {
+    for item in &module.module.headers.type_aliases {
         cancel.check()?;
         add_source(
             &mut names,
@@ -428,10 +380,13 @@ fn add_declarations(
             &item.name,
             SourceItem::TypeAlias(item.id),
             item.visibility,
-            location(module, module.source_map.type_alias_span(item.id)),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::TypeAlias(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.traits {
+    for item in &module.module.headers.traits {
         cancel.check()?;
         add_source(
             &mut names,
@@ -439,12 +394,15 @@ fn add_declarations(
             &item.name,
             SourceItem::Trait(item.id),
             item.visibility,
-            location(module, module.source_map.trait_span(item.id)),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Trait(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.modules {
+    for item in &module.module.headers.modules {
         cancel.check()?;
-        let child = catalog.definitions.module_child(unit.module, &item.name);
+        let child = identity.child(&item.name).ok();
         let targets = child
             .and_then(|identity| catalog.modules.get(&identity))
             .map_or_else(
@@ -452,11 +410,7 @@ fn add_declarations(
                 |units| {
                     units
                         .iter()
-                        .map(|child| {
-                            Some(ResolvedTarget::Namespace(NamespaceId::Module(
-                                child.clone(),
-                            )))
-                        })
+                        .map(|child| Some(ResolvedTarget::Namespace(NamespaceId::Module(*child))))
                         .collect()
                 },
             );
@@ -470,21 +424,21 @@ fn add_declarations(
                         &unit,
                         target,
                         BindingOrigin::ModuleDeclaration {
-                            unit: unit.clone(),
+                            unit,
                             module: item.id,
                         },
                         item.visibility,
-                        Some(location(module, module.source_map.module_span(item.id))),
+                        source_location(
+                            module,
+                            Some(module.module.item_site(Item::Module(item.id)).full),
+                        ),
                     ),
                 );
             }
         }
     }
-    for item in &module.module.impls {
-        names.insert_impl(item.id);
-    }
     let mut associated = BTreeMap::<String, (SourceItem, Visibility, NameTable)>::new();
-    for item in &module.module.structs {
+    for item in &module.module.headers.structs {
         cancel.check()?;
         associated.insert(
             item.name.clone(),
@@ -495,18 +449,18 @@ fn add_declarations(
             ),
         );
     }
-    for item in &module.module.opaque_types {
+    for item in &module.module.headers.native_types {
         cancel.check()?;
         associated.insert(
             item.name.clone(),
             (
-                SourceItem::OpaqueType(item.id),
+                SourceItem::NativeType(item.id),
                 item.visibility,
                 NameTable::default(),
             ),
         );
     }
-    for item in &module.module.enums {
+    for item in &module.module.headers.enums {
         cancel.check()?;
         let mut table = NameTable::default();
         for variant in &item.variants {
@@ -516,7 +470,10 @@ fn add_declarations(
                 &variant.name,
                 SourceItem::Variant(variant.id),
                 item.visibility,
-                location(module, module.source_map.variant_span(variant.id)),
+                source_location(
+                    module,
+                    Some(module.module.variant_site(variant.id).name_or_full()),
+                ),
             );
         }
         associated.insert(
@@ -524,7 +481,7 @@ fn add_declarations(
             (SourceItem::Enum(item.id), item.visibility, table),
         );
     }
-    for implementation in &module.module.impls {
+    for implementation in &module.module.headers.impls {
         cancel.check()?;
         if implementation.trait_ref.is_some() {
             continue;
@@ -532,8 +489,12 @@ fn add_declarations(
         let Some(reference) = implementation.for_type else {
             continue;
         };
-        let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) =
-            &module.module.type_ref(reference).kind
+        let Some(name) = module
+            .module
+            .type_ref(reference)
+            .kind
+            .path()
+            .and_then(|path| path.single_name())
         else {
             continue;
         };
@@ -543,6 +504,7 @@ fn add_declarations(
         for method in &implementation.methods {
             let Some(function) = module
                 .module
+                .headers
                 .functions
                 .iter()
                 .find(|f| f.id == method.function)
@@ -555,18 +517,18 @@ fn add_declarations(
                 &method.name,
                 SourceItem::Function(function.id),
                 function.visibility,
-                location(module, module.source_map.function_span(function.id)),
+                source_location(
+                    module,
+                    Some(module.module.item_site(Item::Function(function.id)).full),
+                ),
             );
         }
     }
     for (_, (item, _, table)) in associated {
         catalog.namespaces.insert(
-            NamespaceId::Associated(SourceDeclRef {
-                unit: unit.clone(),
-                item,
-            }),
+            NamespaceId::Associated(SourceDeclRef { unit, item }),
             NamespaceTable {
-                owner: unit.module,
+                owner: identity.clone(),
                 names: Arc::new(table),
                 glob_allowed: matches!(item, SourceItem::Enum(_)),
             },
@@ -582,9 +544,9 @@ fn add_declarations(
             .sort_by_key(|candidate| candidate.location.map_or(0, |span| span.range.start));
     }
     catalog.namespaces.insert(
-        NamespaceId::Module(unit.clone()),
+        NamespaceId::Module(unit),
         NamespaceTable {
-            owner: unit.module,
+            owner: identity.clone(),
             names: Arc::new(names),
             glob_allowed: true,
         },
@@ -592,44 +554,33 @@ fn add_declarations(
     Ok(())
 }
 
-fn add_installed_prefixes(
+fn add_package_prefixes(
     catalog: &mut NamespaceCatalog,
     sources: &[&LoweredModule],
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
-    let native_units = sources
-        .iter()
-        .filter(|module| module.registered_native_api)
-        .map(|module| SourceUnit::of(module, &catalog.definitions))
-        .collect::<HashSet<_>>();
-    for module in sources.iter().filter(|m| m.registered_native_api) {
-        let unit = SourceUnit::of(module, &catalog.definitions);
+    for module in sources {
+        let unit = catalog
+            .unit_for_lowering(module)
+            .expect("indexed source module");
         let portable = module.source.module_identity();
-        for len in 0..portable.path.len() {
+        for (len, component) in portable.segments().enumerate() {
             cancel.check()?;
-            let identity = catalog
-                .definitions
-                .lookup_module_path(&portable.package, &portable.path[..len])
-                .expect("registered prefix");
+            let identity =
+                ModuleIdentity::new(portable.package().clone(), portable.segments().take(len))
+                    .expect("source module prefix");
             let namespace = match catalog.modules.get(&identity).map(Vec::as_slice) {
-                Some([parent]) if native_units.contains(parent) => {
-                    NamespaceId::Module(parent.clone())
-                }
+                Some([parent]) => NamespaceId::Module(*parent),
                 Some(_) => continue,
-                None => NamespaceId::InstalledPrefix(identity),
+                None => catalog.install_prefix(&identity, unit),
             };
-            let child = catalog
-                .definitions
-                .module_child(identity, &portable.path[len])
-                .expect("registered child");
-            let target = catalog
-                .modules
-                .get(&child)
-                .and_then(|units| units.first())
-                .map_or_else(
-                    || NamespaceId::InstalledPrefix(child),
-                    |unit| NamespaceId::Module(unit.clone()),
-                );
+            let child = identity.child(component).expect("source module child");
+            let target =
+                if let Some(first) = catalog.modules.get(&child).and_then(|units| units.first()) {
+                    NamespaceId::Module(*first)
+                } else {
+                    catalog.install_prefix(&child, unit)
+                };
             let table = catalog
                 .namespaces
                 .entry(namespace)
@@ -639,15 +590,15 @@ fn add_installed_prefixes(
                     glob_allowed: true,
                 });
             let names = Arc::make_mut(&mut table.names);
-            let name = LocalName::new(&portable.path[len]).expect("installed module component");
-            if !names.entries.contains_key(&name) {
+            let name = LocalName::new(component).expect("installed module component");
+            if names.candidates(component, NameNamespace::Type).is_none() {
                 names.add(
                     NameNamespace::Type,
                     name,
                     candidate(
                         &unit,
                         Some(ResolvedTarget::Namespace(target)),
-                        BindingOrigin::Package(portable.package.clone()),
+                        BindingOrigin::Package(portable.package().clone()),
                         Visibility::Public,
                         None,
                     ),

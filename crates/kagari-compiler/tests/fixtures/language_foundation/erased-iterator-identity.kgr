@@ -1,0 +1,56 @@
+use core::iter::{Iterable, Iterator, IteratorExt};
+
+use core::option::{None, Option, Some};
+
+pub fn advance(cursor: Iterator<Item = i32>) -> Option<i32> {
+    cursor.iter().next()
+}
+
+pub trait CursorSource: Iterable<Item = i32> {}
+
+pub fn advance_source(source: CursorSource) -> Option<i32> {
+    val iterable: Iterable<Item = i32> = source;
+    iterable.iter().next()
+}
+
+struct Once {
+    var ready: bool
+}
+
+impl Iterator for Once {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        if !self.ready {
+            return None;
+        }
+        self.ready = false;
+        Some(21)
+    }
+}
+
+impl Iterable for Once {
+    type Item = i32;
+
+    fn iter(self) -> Iterator<Item = i32> {
+        self
+    }
+}
+
+impl CursorSource for Once {}
+
+pub fn source(ready: bool) -> CursorSource {
+    Once { ready: ready }
+}
+
+fn mapped<I: Iterator<Item = i32>>(cursor: I) -> Option<bool> {
+    cursor.map(|_value| true).next()
+}
+
+pub fn map_all(cursor: Iterator<Item = i32>) ->(Option<bool>, Option<bool>, Option<bool>) {
+    (
+        Once { ready: true }.map(|value| value == 21).next(),
+        mapped(Once { ready: true }),
+        cursor.map(|_value| true).next()
+    )
+}

@@ -1,0 +1,11 @@
+use right::Item as Related;
+
+pub host struct Item {
+    pub val related: Related,
+}
+
+pub native fn make(id: i32) -> Item;
+
+pub native fn rhs() -> i32;
+
+pub native fn readonly(value: Related) -> Related;

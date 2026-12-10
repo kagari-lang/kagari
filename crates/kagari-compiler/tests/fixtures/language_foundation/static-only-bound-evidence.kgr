@@ -1,0 +1,49 @@
+trait Algorithms {
+    fn fixed(value: i32) -> i32;
+
+    fn apply<U>(self, input: U) -> U;
+}
+
+struct Value {}
+
+impl Algorithms for Value {
+    fn fixed(value: i32) -> i32 {
+        value
+    }
+
+    fn apply<U>(self, input: U) -> U {
+        input
+    }
+}
+
+struct Wrap<T> {
+    val value: T
+}
+
+trait Read {
+    fn read(self) -> i32;
+}
+
+impl<T: Algorithms> Read for Wrap<T> {
+    fn read(self) -> i32 {
+        T::fixed(12) + self.value.apply(30)
+    }
+}
+
+trait Consume<T, U> {
+    fn consume(self, input: T) -> i32 where T: Read, U: Algorithms;
+}
+
+struct Consumer {}
+
+impl<T, U> Consume<T, U> for Consumer {
+    fn consume(self, input: T) -> i32 where T: Read, U: Algorithms {
+        val erased: Read = input;
+        erased.read()
+    }
+}
+
+fn main() -> i32 {
+    val consumer: Consume<Wrap<Value>, Value> = Consumer {};
+    consumer.consume(Wrap { value: Value {} })
+}

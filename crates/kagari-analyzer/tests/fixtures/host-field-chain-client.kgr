@@ -1,0 +1,15 @@
+struct Box {
+    val host: left::Item,
+}
+
+struct Outer {
+    val inner: Box,
+}
+
+fn read(value: Outer) -> i32 {
+    value.inner.host.related.count
+}
+
+fn write(value: Outer) {
+    value.inner.host.related.count = 1;
+}

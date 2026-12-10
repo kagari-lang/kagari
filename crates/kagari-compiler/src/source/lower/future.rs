@@ -1,6 +1,6 @@
 //! Async callables lower to an ordinary cold factory and a private resume body.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
+
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::{
     ids::InstanceId,
@@ -10,7 +10,7 @@ use kagari_types::ty::Ty;
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn mark_resume(&mut self) {
-        if self.instance.resume {
+        if self.instance.is_future_body() {
             self.effects.may_suspend = true;
             self.function.name.push_str("$resume");
         }
@@ -22,23 +22,7 @@ impl FunctionLowerer<'_, '_> {
             .enqueue_resume(&self.instance, self.function.debug.source_span)?;
         let mut arguments = ValueBuffer::new();
         for parameter in self.function.params.clone() {
-            let value = self.alloc_temp(parameter.ty);
-            let ty = self
-                .function
-                .semantic
-                .locals
-                .get(&parameter.local.index())
-                .cloned()
-                .ok_or(MirLoweringError::MissingBinding("Future parameter type"))?;
-            self.function
-                .semantic
-                .registers
-                .insert(value.temp.index(), ty);
-            self.emit(Instruction::LoadLocal {
-                dst: value,
-                local: parameter.local,
-            });
-            arguments.push(value);
+            arguments.push(self.load_local(parameter.local)?);
         }
         let future = self
             .function
@@ -57,11 +41,7 @@ impl FunctionLowerer<'_, '_> {
         arguments: ValueBuffer,
         future: Ty,
     ) -> MirValue {
-        let dst = self.alloc_temp(ValueType::HeapObject);
-        self.function
-            .semantic
-            .registers
-            .insert(dst.temp.index(), future.clone());
+        let dst = self.alloc_temp(future.clone());
         self.emit(Instruction::MakeFuture {
             dst,
             function,
@@ -76,7 +56,7 @@ impl FunctionLowerer<'_, '_> {
         site: ExprId,
         operand: ExprId,
     ) -> Result<MirValue, MirLoweringError> {
-        if !self.instance.resume {
+        if !self.instance.is_future_body() {
             return Err(MirLoweringError::MissingBinding("await resume body"));
         }
         let value = self.lower_expr(operand)?;
@@ -87,7 +67,7 @@ impl FunctionLowerer<'_, '_> {
             .expression_type(operand)
             .ok_or(MirLoweringError::MissingExprType(operand))?;
         let future = self.semantic_type(&ty)?;
-        let dst = self.alloc_temp(self.expr_type(site)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(site)?);
         self.emit(Instruction::Await { dst, value, future });
         Ok(dst)
     }

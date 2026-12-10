@@ -1,0 +1,9 @@
+//! Optional values: Some contains a value; None represents absence.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn absent() -> Option<i32> { None }
+//! ```
+
+pub use core::option::Option;

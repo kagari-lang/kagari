@@ -1,4 +1,4 @@
-use example::calls::{ Step, repeat };
+use example::calls::{Step, repeat};
 
 struct Counter {
     val amount: i32
@@ -24,7 +24,6 @@ struct Source {}
 
 impl Runner for Source {}
 
-pub fn shared() -> i32 {
-    val source: Runner = Source {};
-    source.run(Counter { amount: 14 })
+pub fn specialized() -> i32 {
+    Source {}.run(Counter { amount: 14 })
 }

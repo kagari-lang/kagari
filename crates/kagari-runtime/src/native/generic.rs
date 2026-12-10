@@ -1,0 +1,771 @@
+//! Exact carrier schemas for open-generic Native adapters.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use kagari_bytecode::program::SlotBank;
+use kagari_exec::{declarations::NativeDeclaration, native_import::NativeImport};
+use kagari_types::{
+    callable::Signature,
+    language::binding::option_declaration,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
+use crate::{
+    code::aggregate::field_position,
+    native::{
+        binding::{
+            NativeFault, NativeLinkFault, ResultEncoding,
+            storage::{ManagedStorage, PreparedStorage},
+        },
+        managed::NativeTarget,
+    },
+    vm::native::generic::{GenericCtx, GenericOutput},
+};
+
+/// The exact carrier an open-generic provider expects after substitution.
+#[derive(Clone, Copy, Debug)]
+pub enum GenericParam {
+    /// A concrete application argument at this zero-based index.
+    TypeParam(usize),
+    /// An array whose exact element type is the application argument at this index.
+    Array(usize),
+    /// An exact builtin type, including `Unit` and the reference type `String`.
+    Builtin(BuiltinType),
+    /// A lane-backed Native storage application with the given type argument indices.
+    Managed {
+        target: NativeTarget,
+        arguments: &'static [usize],
+    },
+    /// An exact authored function carrier, with dependent parameter and result types.
+    Function {
+        params: &'static [GenericParam],
+        result: &'static GenericParam,
+    },
+}
+
+impl GenericParam {
+    fn valid(self, arity: usize) -> bool {
+        match self {
+            Self::TypeParam(index) | Self::Array(index) => index < arity,
+            Self::Builtin(builtin) => builtin != BuiltinType::Never,
+            Self::Managed { arguments, .. } => arguments.iter().all(|&index| index < arity),
+            Self::Function { params, result } => {
+                params.iter().all(|param| param.valid(arity)) && result.valid(arity)
+            }
+        }
+    }
+
+    fn matches(
+        self,
+        ty: &Ty,
+        argument_matches: impl Fn(usize, &Ty) -> bool + Copy,
+        is_managed: impl Fn(&Ty) -> bool + Copy,
+    ) -> bool {
+        match self {
+            Self::TypeParam(index) => argument_matches(index, ty),
+            Self::Array(index) => {
+                matches!(ty.kind(), TyKind::Array(element) if argument_matches(index, element))
+            }
+            Self::Builtin(builtin) => {
+                matches!(ty.kind(), TyKind::Builtin(actual) if *actual == builtin)
+            }
+            Self::Managed {
+                target,
+                arguments: indices,
+            } => {
+                let TyKind::NativeObject(nominal) = ty.kind() else {
+                    return false;
+                };
+                nominal.declaration == target.declaration()
+                    && nominal.associated_types.is_empty()
+                    && nominal.arguments.len() == indices.len()
+                    && nominal
+                        .arguments
+                        .iter()
+                        .zip(indices)
+                        .all(|(ty, &index)| argument_matches(index, ty))
+                    && is_managed(ty)
+            }
+            Self::Function { params, result } => {
+                let TyKind::Function {
+                    params: actual,
+                    result: actual_result,
+                } = ty.kind()
+                else {
+                    return false;
+                };
+                params.len() == actual.len()
+                    && params
+                        .iter()
+                        .zip(actual)
+                        .all(|(param, ty)| param.matches(ty, argument_matches, is_managed))
+                    && result.matches(actual_result, argument_matches, is_managed)
+            }
+        }
+    }
+}
+
+/// A direct return or a Core `Option` constructed by the Runtime.
+#[derive(Clone, Copy, Debug)]
+pub enum GenericResult {
+    Value(GenericParam),
+    Option(GenericParam),
+    /// Core `Option<(T, U)>`, with exact, ordered application argument indices.
+    OptionPair(usize, usize),
+    /// Core `Option<(T, U)>`, with exact, ordered scalar types.
+    OptionScalarPair(BuiltinType, BuiltinType),
+}
+
+impl GenericResult {
+    fn valid(self, arity: usize) -> bool {
+        match self {
+            Self::Value(schema) | Self::Option(schema) => schema.valid(arity),
+            Self::OptionPair(first, second) => first < arity && second < arity,
+            Self::OptionScalarPair(first, second) => [first, second]
+                .into_iter()
+                .all(|ty| !matches!(ty, BuiltinType::String | BuiltinType::Never)),
+        }
+    }
+
+    fn matches_payload(
+        self,
+        ty: &Ty,
+        argument_matches: impl Fn(usize, &Ty) -> bool + Copy,
+        is_managed: impl Fn(&Ty) -> bool + Copy,
+    ) -> bool {
+        match self {
+            Self::Value(schema) | Self::Option(schema) => {
+                schema.matches(ty, argument_matches, is_managed)
+            }
+            Self::OptionPair(first, second) => pair_fields(ty).is_some_and(|[left, right]| {
+                argument_matches(first, left) && argument_matches(second, right)
+            }),
+            Self::OptionScalarPair(first, second) => pair_fields(ty).is_some_and(|fields| {
+                fields.iter().zip([first, second]).all(|(field, builtin)| {
+                    GenericParam::Builtin(builtin).matches(field, argument_matches, is_managed)
+                })
+            }),
+        }
+    }
+
+    fn needs_authored_match(self) -> bool {
+        match self {
+            Self::Value(schema) | Self::Option(schema) => needs_authored_match(schema),
+            Self::OptionPair(..) | Self::OptionScalarPair(..) => true,
+        }
+    }
+
+    fn payload(self, ty: &Ty) -> Option<(&Ty, ResultEncoding)> {
+        match self {
+            Self::Value(_) => Some((ty, ResultEncoding::Direct)),
+            Self::Option(_) | Self::OptionPair(..) | Self::OptionScalarPair(..) => {
+                let TyKind::Enum(nominal) = ty.kind() else {
+                    return None;
+                };
+                let [payload] = nominal.arguments.as_slice() else {
+                    return None;
+                };
+                (nominal.declaration == option_declaration() && nominal.associated_types.is_empty())
+                    .then_some((payload, ResultEncoding::Option))
+            }
+        }
+    }
+}
+
+fn needs_authored_match(schema: GenericParam) -> bool {
+    matches!(
+        schema,
+        GenericParam::Function { .. } | GenericParam::Array(_)
+    )
+}
+
+fn pair_fields(ty: &Ty) -> Option<&[Ty; 2]> {
+    let TyKind::Tuple(fields) = ty.kind() else {
+        return None;
+    };
+    fields.as_slice().try_into().ok()
+}
+
+/// One synchronous checked Native implementation shared by its concrete applications.
+///
+/// The provider never receives raw reference slots. The linker checks the
+/// carrier schema against the installed declaration and each verified import.
+pub trait GenericNativeFn: 'static {
+    const PARAMETERS: &'static [GenericParam];
+    const RESULT: GenericResult;
+
+    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault>;
+}
+
+type Invoke =
+    for<'call, 'vm> fn(&mut GenericCtx<'call, 'vm>) -> Result<GenericOutput<'call>, NativeFault>;
+
+#[derive(Debug)]
+pub(super) struct GenericAdapter {
+    params: &'static [GenericParam],
+    result: GenericResult,
+    invoke: Invoke,
+}
+
+impl GenericAdapter {
+    pub(super) fn new<N: GenericNativeFn>(
+        decl: &NativeDeclaration,
+    ) -> Result<Self, NativeLinkFault> {
+        let signature = &decl.function.signature;
+        let arity = signature.generic_params.len();
+        let authored_argument = |index, ty: &Ty| {
+            matches!(ty.kind(), TyKind::Parameter(actual)
+                if signature.generic_params.get(index) == Some(actual))
+        };
+        if decl.function.host_policy.is_some()
+            || decl.function.method_policy.receiver_access.is_some()
+            || decl.concrete_result.is_some()
+            || N::PARAMETERS.len() != signature.params.len()
+            || !N::PARAMETERS.iter().all(|param| param.valid(arity))
+            || !N::RESULT.valid(arity)
+            || !N::PARAMETERS
+                .iter()
+                .zip(&signature.params)
+                .all(|(&schema, param)| {
+                    !needs_authored_match(schema)
+                        || schema.matches(&param.ty, authored_argument, |_| true)
+                })
+            || (N::RESULT.needs_authored_match()
+                && !N::RESULT
+                    .payload(&signature.return_type)
+                    .is_some_and(|(ty, _)| {
+                        N::RESULT.matches_payload(ty, authored_argument, |_| true)
+                    }))
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        Ok(Self {
+            params: N::PARAMETERS,
+            result: N::RESULT,
+            invoke: N::call,
+        })
+    }
+
+    pub(super) fn prepare(
+        &self,
+        import: &NativeImport,
+        storage: &ManagedStorage,
+    ) -> Option<(PreparedGenericCall, ResultEncoding)> {
+        if import.result_adapter.is_some() || import.receiver_access.is_some() {
+            return None;
+        }
+        let signature = &import.signature;
+        let argument_matches = |index, ty: &Ty| import.instance.arguments.get(index) == Some(ty);
+        let is_managed = |ty: &Ty| storage.generic(ty).is_some();
+        let (result_ty, encoding) = self.result.payload(&signature.result)?;
+        if self.params.len() != signature.params.len()
+            || !self
+                .params
+                .iter()
+                .zip(&signature.params)
+                .all(|(&schema, ty)| schema.matches(ty, argument_matches, is_managed))
+            || !self
+                .result
+                .matches_payload(result_ty, argument_matches, is_managed)
+        {
+            return None;
+        }
+        let (closures, arrays) = prepare_access(
+            signature.params.iter().chain([result_ty]).chain(
+                import
+                    .callables
+                    .iter()
+                    .flat_map(|call| call.signature.params.iter().chain([&call.signature.result])),
+            ),
+            storage,
+        );
+        let access_prepared = |schema, ty: &Ty| match schema {
+            GenericParam::Function { .. } => storage
+                .type_token(ty)
+                .is_some_and(|token| closures.contains_key(&token)),
+            GenericParam::Array(_) => storage
+                .type_token(ty)
+                .is_some_and(|token| arrays.contains_key(&token)),
+            _ => true,
+        };
+        if !self
+            .params
+            .iter()
+            .zip(&signature.params)
+            .all(|(&schema, ty)| access_prepared(schema, ty))
+        {
+            return None;
+        }
+        let result = match self.result {
+            GenericResult::Value(schema) | GenericResult::Option(schema) => {
+                if !access_prepared(schema, result_ty) {
+                    return None;
+                }
+                PreparedGenericResult::Single(PreparedValue::prepare(result_ty, storage)?)
+            }
+            GenericResult::OptionPair(..) | GenericResult::OptionScalarPair(..) => {
+                PreparedGenericResult::OptionPair(PreparedPair::prepare(
+                    pair_fields(result_ty)?,
+                    storage,
+                )?)
+            }
+        };
+        let callbacks = import
+            .callables
+            .iter()
+            .map(|callback| PreparedCallbackSignature::prepare(&callback.signature, storage))
+            .collect::<Option<_>>()?;
+        Some((
+            PreparedGenericCall {
+                invoke: self.invoke,
+                params: prepare_values(&signature.params, storage)?,
+                result,
+                callbacks,
+                closures,
+                arrays,
+            },
+            encoding,
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedGenericCall {
+    pub(crate) invoke: Invoke,
+    pub(crate) params: Box<[PreparedValue]>,
+    pub(crate) result: PreparedGenericResult,
+    pub(crate) callbacks: Box<[PreparedCallbackSignature]>,
+    pub(crate) closures: HashMap<u32, PreparedCallbackSignature>,
+    pub(crate) arrays: HashMap<u32, PreparedValue>,
+}
+
+#[derive(Debug)]
+pub(crate) enum PreparedGenericResult {
+    Single(PreparedValue),
+    OptionPair(PreparedPair),
+}
+
+impl PreparedGenericResult {
+    pub(crate) fn single(&self) -> Option<&PreparedValue> {
+        match self {
+            Self::Single(value) => Some(value),
+            Self::OptionPair(_) => None,
+        }
+    }
+}
+
+/// A structural tuple has no nominal layout record. Derive its offsets by
+/// the same rule as verified tuple construction and field access.
+#[derive(Debug)]
+pub(crate) struct PreparedPair {
+    pub(crate) fields: [PreparedValue; 2],
+    pub(crate) positions: [(SlotBank, usize); 2],
+    pub(crate) counts: [usize; 2],
+}
+
+impl PreparedPair {
+    fn prepare([first, second]: &[Ty; 2], storage: &ManagedStorage) -> Option<Self> {
+        let mut counts = [0; 2];
+        Some(Self {
+            fields: [
+                PreparedValue::prepare(first, storage)?,
+                PreparedValue::prepare(second, storage)?,
+            ],
+            positions: [first, second].map(|ty| field_position(&mut counts, ty)),
+            counts,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedCallbackSignature {
+    pub(crate) params: Box<[PreparedValue]>,
+    pub(crate) result: PreparedValue,
+}
+
+impl PreparedCallbackSignature {
+    fn prepare(signature: &Signature, storage: &ManagedStorage) -> Option<Self> {
+        Self::prepare_types(&signature.params, &signature.result, storage)
+    }
+
+    fn prepare_types(params: &[Ty], result: &Ty, storage: &ManagedStorage) -> Option<Self> {
+        Some(Self {
+            params: prepare_values(params, storage)?,
+            result: PreparedValue::prepare(result, storage)?,
+        })
+    }
+}
+
+/// Prepare access only through exact carriers reachable by this context.
+/// A value such as `T = fn(Host) -> Unit` may still be transported opaquely.
+fn prepare_access<'a>(
+    types: impl Iterator<Item = &'a Ty>,
+    storage: &'a ManagedStorage,
+) -> (
+    HashMap<u32, PreparedCallbackSignature>,
+    HashMap<u32, PreparedValue>,
+) {
+    let mut pending: Vec<_> = types.collect();
+    let mut seen = HashSet::new();
+    let mut closures = HashMap::new();
+    let mut arrays = HashMap::new();
+    while let Some(ty) = pending.pop() {
+        let Some(token) = storage.type_token(ty).filter(|&token| seen.insert(token)) else {
+            continue;
+        };
+        match ty.kind() {
+            TyKind::Function { params, result } => {
+                if let Some(signature) =
+                    PreparedCallbackSignature::prepare_types(params, result, storage)
+                {
+                    closures.insert(token, signature);
+                    pending.extend(params);
+                    pending.push(result);
+                }
+            }
+            TyKind::Array(element) => {
+                if let Some(value) = PreparedValue::prepare(element, storage) {
+                    arrays.insert(token, value);
+                    pending.push(element);
+                }
+            }
+            TyKind::NativeObject(_) => {
+                if let Some(owner) = storage.generic(ty) {
+                    pending.extend(&owner.lanes);
+                }
+            }
+            _ => {}
+        }
+    }
+    (closures, arrays)
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedValue {
+    pub(crate) ty: Ty,
+    pub(crate) token: u32,
+    pub(crate) storage: Option<Arc<PreparedStorage>>,
+}
+
+impl PreparedValue {
+    fn prepare(ty: &Ty, storage: &ManagedStorage) -> Option<Self> {
+        if ty.is_never() || matches!(ty.kind(), TyKind::Host(_)) {
+            return None;
+        }
+        Some(Self {
+            ty: ty.clone(),
+            token: storage.type_token(ty)?,
+            storage: storage.generic(ty).cloned(),
+        })
+    }
+}
+
+fn prepare_values(types: &[Ty], storage: &ManagedStorage) -> Option<Box<[PreparedValue]>> {
+    types
+        .iter()
+        .map(|ty| PreparedValue::prepare(ty, storage))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+    use kagari_exec::{
+        declarations::{FnDecl, callable::CallableImplementation},
+        exec_types::ConcreteFunctionIdentity,
+        native_import::binding_id,
+    };
+    use kagari_types::{
+        declaration::{FnSignatureCore, Param},
+        language::binding::option,
+        ty::GenericParam as TypeParameter,
+    };
+
+    use super::*;
+
+    struct KeySelector;
+
+    impl GenericNativeFn for KeySelector {
+        const PARAMETERS: &'static [GenericParam] = &[GenericParam::Function {
+            params: &[GenericParam::TypeParam(0)],
+            result: &GenericParam::TypeParam(1),
+        }];
+        const RESULT: GenericResult =
+            GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
+
+        fn call<'call>(_: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+            unreachable!("schema test does not execute the provider")
+        }
+    }
+
+    struct EchoArray;
+
+    impl GenericNativeFn for EchoArray {
+        const PARAMETERS: &'static [GenericParam] = &[GenericParam::Array(0)];
+        const RESULT: GenericResult = GenericResult::Value(GenericParam::Array(0));
+
+        fn call<'call>(
+            cx: &mut GenericCtx<'call, '_>,
+        ) -> Result<GenericOutput<'call>, NativeFault> {
+            cx.arg(0).map(GenericOutput::Value)
+        }
+    }
+
+    #[test]
+    fn array_schema_checks_authored_binders_and_exact_linked_elements() {
+        let cancel = CancellationToken::default();
+        let binding =
+            binding_id(&ModuleIdentity::single_file("generic-array-schema"), "echo").unwrap();
+        let [t, u] = [0, 1].map(|position| TypeParameter {
+            owner: binding.clone().into(),
+            position,
+        });
+        let array = |ty| Ty::array(Box::new(ty));
+        let mut decl = NativeDeclaration {
+            declaration: binding.clone(),
+            concrete_result: None,
+            callable_requirements: vec![],
+            function: FnDecl {
+                host_policy: None,
+                method_policy: Default::default(),
+                implementation: CallableImplementation::Native(binding.clone()),
+                signature: FnSignatureCore {
+                    name: "echo".into(),
+                    generic_params: vec![t.clone(), u.clone()],
+                    bounds: vec![],
+                    params: vec![Param {
+                        name: "source".into(),
+                        ty: array(t.as_type()),
+                        mutable: false,
+                    }],
+                    return_type: array(t.as_type()),
+                },
+            },
+        };
+        let adapter = GenericAdapter::new::<EchoArray>(&decl).unwrap();
+        decl.function.signature.params[0].ty = array(u.as_type());
+        assert!(matches!(
+            GenericAdapter::new::<EchoArray>(&decl),
+            Err(NativeLinkFault::Mismatch)
+        ));
+        assert!(!GenericParam::Array(2).valid(2));
+
+        let i32_type = Ty::builtin(BuiltinType::I32);
+        let u32_type = Ty::builtin(BuiltinType::U32);
+        let signed = array(i32_type.clone());
+        let unsigned = array(u32_type.clone());
+        let mut storage = ManagedStorage::default();
+        for ty in [&i32_type, &u32_type, &signed, &unsigned] {
+            storage.prepare_type_token(ty, &cancel).unwrap();
+        }
+        let mut import = NativeImport {
+            receiver_access: None,
+            result_adapter: None,
+            instance: ConcreteFunctionIdentity {
+                declaration: binding.clone(),
+                arguments: vec![i32_type.clone(), u32_type],
+                generated: None,
+            },
+            binding,
+            signature: Signature {
+                params: vec![signed.clone()],
+                result: signed.clone(),
+            },
+            requirements: vec![],
+            callables: vec![],
+        };
+        let (prepared, _) = adapter.prepare(&import, &storage).unwrap();
+        let element = &prepared.arrays[&prepared.params[0].token];
+        assert_eq!(element.ty, i32_type);
+        assert_eq!(Some(element.token), storage.type_token(&i32_type));
+        import.signature.params[0] = unsigned.clone();
+        assert!(adapter.prepare(&import, &storage).is_none());
+        import.signature.params[0] = signed;
+        import.signature.result = unsigned;
+        assert!(adapter.prepare(&import, &storage).is_none());
+    }
+
+    struct ReturnPair;
+
+    impl GenericNativeFn for ReturnPair {
+        const PARAMETERS: &'static [GenericParam] = &[];
+        const RESULT: GenericResult = GenericResult::OptionPair(0, 1);
+
+        fn call<'call>(_: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+            unreachable!("schema test does not execute the provider")
+        }
+    }
+
+    #[test]
+    fn option_pair_schema_checks_authored_binders_arity_and_exact_linked_fields() {
+        let cancel = CancellationToken::default();
+        let binding =
+            binding_id(&ModuleIdentity::single_file("generic-pair-schema"), "pair").unwrap();
+        let [first, second] = [0, 1].map(|position| TypeParameter {
+            owner: binding.clone().into(),
+            position,
+        });
+        let option_pair = |a, b| option(Ty::tuple(vec![a, b]));
+        let mut decl = NativeDeclaration {
+            declaration: binding.clone(),
+            concrete_result: None,
+            callable_requirements: vec![],
+            function: FnDecl {
+                host_policy: None,
+                method_policy: Default::default(),
+                implementation: CallableImplementation::Native(binding.clone()),
+                signature: FnSignatureCore {
+                    name: "pair".into(),
+                    return_type: option_pair(first.as_type(), second.as_type()),
+                    generic_params: vec![first.clone(), second.clone()],
+                    bounds: vec![],
+                    params: vec![],
+                },
+            },
+        };
+        let adapter = GenericAdapter::new::<ReturnPair>(&decl).unwrap();
+        decl.function.signature.return_type = option_pair(second.as_type(), first.as_type());
+        assert!(matches!(
+            GenericAdapter::new::<ReturnPair>(&decl),
+            Err(NativeLinkFault::Mismatch)
+        ));
+        assert!(!GenericResult::OptionPair(0, 2).valid(2));
+
+        let signed = Ty::builtin(BuiltinType::I32);
+        let unsigned = Ty::builtin(BuiltinType::U32);
+        let string = Ty::builtin(BuiltinType::String);
+        let mut storage = ManagedStorage::default();
+        for ty in [&signed, &unsigned, &string] {
+            storage.prepare_type_token(ty, &cancel).unwrap();
+        }
+        let mut import = NativeImport {
+            receiver_access: None,
+            result_adapter: None,
+            instance: ConcreteFunctionIdentity {
+                declaration: binding.clone(),
+                arguments: vec![signed.clone(), string.clone()],
+                generated: None,
+            },
+            binding,
+            signature: Signature {
+                params: vec![],
+                result: option_pair(signed.clone(), string.clone()),
+            },
+            requirements: vec![],
+            callables: vec![],
+        };
+        let (prepared, encoding) = adapter.prepare(&import, &storage).unwrap();
+        assert!(matches!(encoding, ResultEncoding::Option));
+        let PreparedGenericResult::OptionPair(pair) = prepared.result else {
+            panic!("expected pair plan");
+        };
+        assert_eq!(pair.fields[0].ty, signed);
+        assert_eq!(pair.fields[1].ty, string);
+        assert_eq!(
+            pair.fields.each_ref().map(|field| Some(field.token)),
+            [&signed, &string].map(|ty| storage.type_token(ty))
+        );
+        assert_eq!(pair.positions, [(SlotBank::Scalar, 0), (SlotBank::Ref, 0)]);
+        assert_eq!(pair.counts, [1, 1]);
+        for bad in [
+            Ty::tuple(vec![signed.clone(), string.clone()]),
+            option(Ty::tuple(vec![
+                signed.clone(),
+                string.clone(),
+                string.clone(),
+            ])),
+            option_pair(string.clone(), signed),
+            option_pair(unsigned, string),
+        ] {
+            import.signature.result = bad;
+            assert!(adapter.prepare(&import, &storage).is_none(), "{import:?}");
+        }
+    }
+
+    #[test]
+    fn function_schema_checks_authored_binders_and_prepares_exact_application_tokens() {
+        let cancel = CancellationToken::default();
+        let binding = binding_id(
+            &ModuleIdentity::single_file("generic-function-schema"),
+            "key",
+        )
+        .unwrap();
+        let [t, k] = [0, 1].map(|position| TypeParameter {
+            owner: binding.clone().into(),
+            position,
+        });
+        let unit = Ty::builtin(BuiltinType::Unit);
+        let function = |param, result| {
+            Ty::new(TyKind::Function {
+                params: vec![param],
+                result: Box::new(result),
+            })
+        };
+        let mut decl = NativeDeclaration {
+            declaration: binding.clone(),
+            concrete_result: None,
+            callable_requirements: vec![],
+            function: FnDecl {
+                host_policy: None,
+                method_policy: Default::default(),
+                implementation: CallableImplementation::Native(binding.clone()),
+                signature: FnSignatureCore {
+                    name: "key".into(),
+                    generic_params: vec![t.clone(), k.clone()],
+                    bounds: vec![],
+                    params: vec![Param {
+                        name: "selector".into(),
+                        ty: function(t.as_type(), k.as_type()),
+                        mutable: false,
+                    }],
+                    return_type: unit.clone(),
+                },
+            },
+        };
+        let adapter = GenericAdapter::new::<KeySelector>(&decl).unwrap();
+        decl.function.signature.params[0].ty = function(k.as_type(), t.as_type());
+        assert!(matches!(
+            GenericAdapter::new::<KeySelector>(&decl),
+            Err(NativeLinkFault::Mismatch)
+        ));
+
+        let element = Ty::builtin(BuiltinType::I32);
+        let key = Ty::builtin(BuiltinType::U32);
+        let callable = function(element.clone(), key.clone());
+        let reversed = function(key.clone(), element.clone());
+        let mut storage = ManagedStorage::default();
+        for ty in [&unit, &element, &key, &callable, &reversed] {
+            storage.prepare_type_token(ty, &cancel).unwrap();
+        }
+        let mut import = NativeImport {
+            receiver_access: None,
+            result_adapter: None,
+            instance: ConcreteFunctionIdentity {
+                declaration: binding.clone(),
+                arguments: vec![element.clone(), key.clone()],
+                generated: None,
+            },
+            binding,
+            signature: Signature {
+                params: vec![callable],
+                result: unit,
+            },
+            requirements: vec![],
+            callables: vec![],
+        };
+        let (prepared, _) = adapter.prepare(&import, &storage).unwrap();
+        let signature = &prepared.closures[&prepared.params[0].token];
+        assert_eq!(
+            Some(signature.params[0].token),
+            storage.type_token(&element)
+        );
+        assert_eq!(Some(signature.result.token), storage.type_token(&key));
+        assert_ne!(signature.params[0].token, signature.result.token);
+        import.signature.params[0] = reversed;
+        assert!(adapter.prepare(&import, &storage).is_none());
+    }
+}

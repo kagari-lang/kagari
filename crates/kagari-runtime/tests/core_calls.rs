@@ -1,23 +1,39 @@
-//! Core call contracts and matched workloads use explicitly authored providers.
-#[path = "support/bytecode.rs"]
-mod bytecode_fixture;
+//! Core execution contracts and matched call workloads.
+#[path = "support/authored.rs"]
+mod authored_fixture;
+mod compact_facade;
+#[path = "support/compact.rs"]
+mod compact_fixture;
+mod core_foundation;
 mod internal_calls;
 mod native_allocations_counter;
 mod native_scope;
-use crate::bytecode_fixture::load_bytecode;
-use crate::native_allocations_counter::{measured, verify_counter};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_runtime::{
-    Runtime,
-    native::{
-        binding::NativeResult, builder::ModuleBuilder, catalog::DeclarationCatalog,
-        declarations::FunctionDecl, typed::NativeContext, types::Type,
-    },
-};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
-use std::{hint::black_box, sync::Arc, time::Instant};
+use std::{hint::black_box, slice, time::Instant};
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_runtime::compact::{HostPackage, NativeCtx, NativeFault, NativeFn, Runtime};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::{
+    authored_fixture::{compile, function, native_decl},
+    native_allocations_counter::{measured, verify_counter},
+};
+
+struct Echo;
+
+impl NativeFn for Echo {
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (value,): (i32,)) -> Result<i32, NativeFault> {
+        Ok(value)
+    }
+}
 
 type CallCase<'a> = (&'a str, &'a dyn Fn(&mut Runtime));
 
@@ -25,61 +41,41 @@ type CallCase<'a> = (&'a str, &'a dyn Fn(&mut Runtime));
 #[ignore = "manual call performance evidence; compilation and binding are excluded"]
 fn core_only_script_and_native_calls() {
     verify_counter();
-    let mut builder = ModuleBuilder::new("example::core", &DeclarationCatalog::default()).unwrap();
-    let echo = builder
-        .define_function(
-            FunctionDecl::new("echo")
-                .parameter("value", Type::i32())
-                .returns(Type::i32()),
-        )
-        .unwrap();
-    builder
-        .bind(
-            echo,
-            |_: &mut NativeContext<'_>, (value,): (i32,)| -> NativeResult<i32> { Ok(value) },
-        )
-        .unwrap();
-    let provider = builder.finish().unwrap();
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "core.kgr",
-            include_str!("fixtures/core_only_calls.kgr").into(),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(provider.to_declaration())]);
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-    let mut runtime = Runtime::default();
-    provider.install(&mut runtime).unwrap();
-    let program = load_bytecode(&mut runtime, "core", bytecode.into_unverified()).unwrap();
-    let mut vm = runtime;
-    let empty = vm
-        .bind_function::<(), ()>(&program.root(), "empty")
-        .unwrap();
-    let script = vm
-        .bind_function::<(), i32>(&program.root(), "script")
-        .unwrap();
-    let native = vm
-        .bind_function::<(), i32>(&program.root(), "main")
-        .unwrap();
+    let cancel = CancellationToken::default();
+    let identity = ModuleIdentity::new("example", ["core"]).unwrap();
+    let echo = function(&DefinitionId::root(identity.clone()).unwrap(), "echo");
+    let kind = Ty::builtin(BuiltinType::I32);
+    let provider = ExecutableModule {
+        identity,
+        native_declarations: vec![native_decl(echo.clone(), [("value", kind.clone())], kind)],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let product = compile(
+        "core.kgr",
+        include_str!("fixtures/core_only_calls.kgr"),
+        &provider,
+        include_str!("fixtures/providers/core-echo.kgr"),
+        &cancel,
+    );
+    let engine = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
+        package.bind_native::<Echo>(&echo)
+    })
+    .unwrap()
+    .0;
+    let program = engine.link(product, &cancel).unwrap();
+    let mut actor = program.runtime(Default::default());
+    let empty = program.bind::<(), ()>("empty").unwrap();
+    let script = program.bind::<(), i32>("script").unwrap();
+    let native = program.bind::<(), i32>("main").unwrap();
     let cases: [CallCase<'_>; 3] = [
-        ("empty", &|vm| vm.call(&empty, ()).unwrap()),
-        ("script", &|vm| {
-            assert_eq!(black_box(vm.call(&script, ()).unwrap()), 42)
+        ("empty", &|actor| actor.call(empty, (), &cancel).unwrap()),
+        ("script", &|actor| {
+            assert_eq!(black_box(actor.call(script, (), &cancel).unwrap()), 42)
         }),
-        ("native", &|vm| {
-            assert_eq!(black_box(vm.call(&native, ()).unwrap()), 42)
+        ("native", &|actor| {
+            assert_eq!(black_box(actor.call(native, (), &cancel).unwrap()), 42)
         }),
     ];
     const CALLS: usize = 10_000;
@@ -87,7 +83,7 @@ fn core_only_script_and_native_calls() {
         for sample in 0..14 {
             let start = Instant::now();
             for _ in 0..CALLS {
-                call(&mut vm);
+                call(&mut actor);
             }
             let elapsed = start.elapsed().as_nanos();
             if sample >= 3 {
@@ -97,7 +93,7 @@ fn core_only_script_and_native_calls() {
                 );
             }
         }
-        let (counts, _) = measured(|| call(&mut vm));
+        let (counts, _) = measured(|| call(&mut actor));
         println!("core case={name} allocations={counts:?}");
     }
 }

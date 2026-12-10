@@ -1,0 +1,44 @@
+[
+  {
+    "code": "KG_TYPE_INVALID_CONST_INITIALIZER",
+    "labels": [
+      {
+        "message": "primary",
+        "span": {
+          "end": 53,
+          "path": "test.kg",
+          "start": 0
+        }
+      }
+    ],
+    "message": "invalid const initializer in const `ROOT`: const type `((i32, bool), bool)` is heap-backed; const supports value types only",
+    "notes": [],
+    "primary": {
+      "end": 53,
+      "path": "test.kg",
+      "start": 0
+    },
+    "severity": "error"
+  },
+  {
+    "code": "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
+    "labels": [
+      {
+        "message": "primary",
+        "span": {
+          "end": 81,
+          "path": "test.kg",
+          "start": 71
+        }
+      }
+    ],
+    "message": "invalid assignment target: assignment target type could not be resolved",
+    "notes": [],
+    "primary": {
+      "end": 81,
+      "path": "test.kg",
+      "start": 71
+    },
+    "severity": "error"
+  }
+]

@@ -1,35 +1,32 @@
-use super::{collect_module_abi, const_abi_value};
-use crate::source::lower::support::lower_scalar;
+use super::const_abi_value;
+use crate::source::lower::{module_contract, support::lower_scalar};
 use crate::tests::common::compilation;
-use kagari_common::identity::{DefinitionKind, map::DefinitionContext};
-use kagari_contract::{
-    types as abi,
-    types::{PublicItem, inherent::native_signatures_match, named::verify as named_verify, verify},
-};
-use kagari_hir::{
-    aggregates::traits::MethodDefault, analysis::AnalysisDatabase,
-    native::NativeBinding as HirNativeBinding, typeck::scalar::ScalarValue,
-};
-use kagari_mir::instruction::Constant;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_stdlib::catalog as foundation_catalog;
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        TypeDefKind,
-        native::{NativeStorageLayout, NativeTypeConstructor},
+use crate::tests::standard::capture;
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    declarations::{
+        TraitDef, TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout,
         verify::validate_native_declarations,
     },
-    language::Protocol,
-    reference::ReferenceAccess,
+    exec_types as abi,
+    exec_types::{
+        PublicItem, inherent::native_signatures_match, named::verify as named_verify, verify,
+    },
+};
+use kagari_mir::instruction::Constant;
+use kagari_sema::{aggregates::traits::MethodDefault, db::SemanticDb, typeck::scalar::ScalarValue};
+use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_types::{
+    language::{Protocol, binding, constructors::NativeTypeConstructor, schema::CoreEnum},
+    range::RangeKind,
     scalar::IntegerType,
-    ty::{NominalTy, Ty, inheritance::trait_closure},
+    ty::{NominalTy, Ty, TyKind, inheritance::trait_closure},
 };
 use std::{collections::BTreeMap, slice};
 
 #[test]
 fn char_constants_preserve_scalar_domain_and_canonical_public_encoding() {
-    let definitions = DefinitionContext::new().unwrap().snapshot();
     for (value, encoded) in [
         ('\0', "const-v1:char:00000000"),
         ('\u{d7ff}', "const-v1:char:0000d7ff"),
@@ -38,14 +35,13 @@ fn char_constants_preserve_scalar_domain_and_canonical_public_encoding() {
         ('\u{10ffff}', "const-v1:char:0010ffff"),
     ] {
         let scalar = ScalarValue::Char(value);
-        assert_eq!(const_abi_value(&scalar, &definitions), encoded);
+        assert_eq!(const_abi_value(&scalar), encoded);
         assert_eq!(lower_scalar(scalar), Constant::Char(value));
     }
 }
 
 #[test]
 fn unified_integers_preserve_constant_encoding_and_physical_lowering() {
-    let definitions = DefinitionContext::new().unwrap().snapshot();
     for (ty, value, encoded, constant) in [
         (
             IntegerType::I8,
@@ -93,7 +89,7 @@ fn unified_integers_preserve_constant_encoding_and_physical_lowering() {
         ),
     ] {
         let scalar = ScalarValue::integer(value, ty).unwrap();
-        assert_eq!(const_abi_value(&scalar, &definitions), encoded);
+        assert_eq!(const_abi_value(&scalar), encoded);
         assert_eq!(lower_scalar(scalar), constant);
     }
 }
@@ -104,40 +100,74 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
     sources
         .set("native-abi.kgr", "fn main() {}".into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = SemanticDb::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
-    let mut seen_references = BTreeMap::new();
+
+    let language_types = [
+        ("String", TypeDefKind::Native(NativeTypeConstructor::String)),
+        (
+            "Range",
+            TypeDefKind::Native(NativeTypeConstructor::Range(RangeKind::Exclusive)),
+        ),
+        (
+            "Future",
+            TypeDefKind::NativeStorage(NativeStorageLayout::Future),
+        ),
+        (
+            "Task",
+            TypeDefKind::NativeStorage(NativeStorageLayout::Task),
+        ),
+        (
+            "TaskScope",
+            TypeDefKind::NativeStorage(NativeStorageLayout::TaskScope),
+        ),
+    ];
+    let mut seen_language_types = language_types.map(|_| false);
     let mut seen_result = false;
     let mut seen_spawn_error = false;
     let mut seen_char_error = false;
-    for declared in snapshot.declaration_snapshot().files() {
+    for declared in snapshot.modules() {
         if !matches!(
-            declared.source().module_identity().package.0.as_str(),
-            "kagari-core" | "kagari-alloc" | "std"
+            declared.source().module_identity().package().as_str(),
+            "kagari-core" | "kagari-alloc" | "kagari-std"
         ) {
             continue;
         }
-        let analyzed = snapshot.file(declared.source().id()).unwrap();
+        let analyzed = snapshot.module(declared.source().id()).unwrap();
         assert!(
-            analyzed.result().diagnostics().is_empty(),
+            analyzed
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{}: {:?}",
             declared.source().name(),
-            analyzed.result().diagnostics()
+            analyzed.analyze(&Default::default()).unwrap().diagnostics()
         );
         let program = snapshot
             .check_program(declared.source().id(), &Default::default())
             .unwrap();
         let input = compilation(&program);
-        let abi = collect_module_abi(input.module(input.root()).unwrap());
-        let native: Vec<_> = abi.public_items.into_iter().filter(|item| {
-            matches!(item, PublicItem::Type(ty) if matches!(ty.kind, TypeDefKind::Native(_) | TypeDefKind::Enum | TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)))
-        }).collect();
+        let abi =
+            module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
+        assert!(!abi.public_items.iter().any(|item| {
+            matches!(item, PublicItem::Type(ty) if matches!(ty.name.as_str(), "Ref" | "RefMut"))
+        }));
+        let native: Vec<_> = abi
+            .public_items
+            .into_iter()
+            .filter(|item| {
+                matches!(item, PublicItem::Type(ty) if matches!(
+                    ty.kind,
+                    TypeDefKind::Native(_) | TypeDefKind::Enum | TypeDefKind::NativeStorage(_)
+                ))
+            })
+            .collect();
         verify::validate(
             &native,
             declared.source().module_identity(),
             &Default::default(),
-            analyzed.definitions(),
         )
         .unwrap();
         for item in &native {
@@ -145,17 +175,37 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                 unreachable!()
             };
             assert!(ty.fields.is_empty());
+            if let Some((index, (_, expected))) = language_types
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| *name == ty.name)
+            {
+                assert_eq!(
+                    ty.kind, *expected,
+                    "executable representation of {}",
+                    ty.name
+                );
+                let module =
+                    DefinitionId::root(declared.source().module_identity().clone()).unwrap();
+                let native = module
+                    .child(DefinitionKind::NativeType, &ty.name, 0)
+                    .unwrap();
+                assert!(
+                    snapshot
+                        .module(declared.source().id())
+                        .unwrap()
+                        .analyze(&Default::default())
+                        .unwrap()
+                        .facts()
+                        .aggregates
+                        .scope(&Default::default())
+                        .unwrap()
+                        .native_type(&native)
+                        .is_some()
+                );
+                seen_language_types[index] = true;
+            }
             match ty.kind {
-                TypeDefKind::Native(NativeTypeConstructor::Reference(access)) => {
-                    assert_eq!(ty.name, access.name());
-                    assert_eq!(ty.generic_params.len(), 1);
-                    assert!(ty.variants.is_empty());
-                    let owner = declared.source().module_identity();
-                    assert_eq!(owner.package.0, "kagari-core");
-                    assert_eq!(owner.path, ["host"]);
-                    assert!(seen_references.insert(ty.name.clone(), access).is_none());
-                }
-
                 TypeDefKind::Enum if ty.name == "Result" => {
                     assert_eq!(ty.name, "Result");
                     assert_eq!(ty.generic_params.len(), 2);
@@ -169,6 +219,13 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                     assert_eq!(ty.variants[0].payload, [ty.generic_params[0].as_type()]);
                     assert_eq!(ty.variants[1].payload, [ty.generic_params[1].as_type()]);
                     seen_result = true;
+                }
+                TypeDefKind::NativeStorage(NativeStorageLayout::Future) => {
+                    let canonical = binding::future_declaration();
+                    assert_eq!(declared.source().module_identity(), canonical.module());
+                    assert_eq!(ty.name, "Future");
+                    assert_eq!(ty.generic_params.len(), 1);
+                    assert!(ty.variants.is_empty());
                 }
                 TypeDefKind::Enum if ty.name == "SpawnError" => {
                     assert!(ty.generic_params.is_empty());
@@ -184,8 +241,8 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                 }
                 TypeDefKind::Enum if ty.name == "CharTryFromError" => {
                     let owner = declared.source().module_identity();
-                    assert_eq!(owner.package.0, "kagari-core");
-                    assert_eq!(owner.path, ["char"]);
+                    assert_eq!(owner.package().as_str(), "kagari-core");
+                    assert!(owner.path_eq(&["char"]));
                     assert!(ty.generic_params.is_empty());
                     assert_eq!(ty.variants.len(), 1);
                     assert_eq!(ty.variants[0].name, "InvalidScalar");
@@ -196,13 +253,10 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
             }
         }
     }
-    assert_eq!(
-        seen_references,
-        BTreeMap::from([
-            ("Ref".into(), ReferenceAccess::Shared),
-            ("RefMut".into(), ReferenceAccess::Mutable),
-        ])
-    );
+
+    for ((name, _), seen) in language_types.into_iter().zip(seen_language_types) {
+        assert!(seen, "missing language type {name}");
+    }
     assert!(seen_result && seen_spawn_error && seen_char_error);
 }
 
@@ -212,63 +266,114 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
     let root = sources
         .set("trait-abi.kgr", "fn main() {}".into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = SemanticDb::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     let root = snapshot
-        .file(root)
+        .module(root)
         .unwrap()
-        .to_unverified(&Default::default())
-        .unwrap();
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let mut contracts = BTreeMap::new();
-    for declared in snapshot.declaration_snapshot().files() {
-        if declared.source().module_identity().package.0 != "kagari-core" {
+    for declared in snapshot.modules() {
+        if declared.source().module_identity().package().as_str() != "kagari-core" {
             continue;
         }
-        let analyzed = snapshot.file(declared.source().id()).unwrap();
+        let analyzed = snapshot.module(declared.source().id()).unwrap();
         assert!(
-            analyzed.result().diagnostics().is_empty(),
+            analyzed
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{}: {:?}",
             declared.source().name(),
-            analyzed.result().diagnostics()
+            analyzed.analyze(&Default::default()).unwrap().diagnostics()
         );
         let program = snapshot
             .check_program(declared.source().id(), &Default::default())
             .unwrap();
         let input = compilation(&program);
-        let module = collect_module_abi(input.module(input.root()).unwrap());
+        let checked = input.module(input.root()).unwrap();
+        let module = module_contract(checked, &Default::default()).unwrap();
+        if declared.source().module_identity() == &Protocol::From.module() {
+            // The declaration of TryInto retains Self::Error even though its blanket
+            // implementation returns the destination's TryFrom::Error.
+            let trait_named = |name| {
+                module
+                    .public_items
+                    .iter()
+                    .find_map(|item| match item {
+                        PublicItem::Trait(record) if record.name == name => Some(record),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            for name in ["From", "Into", "TryFrom", "TryInto"] {
+                let [method] = trait_named(name).methods.as_slice() else {
+                    panic!("{name} must retain its required method");
+                };
+                assert_eq!(method.implementation, CallableImplementation::Required);
+            }
+            let record = trait_named("TryInto");
+            let [parameter] = record.generic_params.as_slice() else {
+                panic!("TryInto has one destination parameter");
+            };
+            let [error] = record.associated_types.as_slice() else {
+                panic!("TryInto has one associated error");
+            };
+            let owner = parameter.owner.authored().expect("authored TryInto binder");
+            assert_eq!(
+                owner
+                    .child(DefinitionKind::AssociatedType, "Error", 0)
+                    .unwrap(),
+                error.declaration
+            );
+            let TyKind::Enum(result) = record.methods[0].signature.return_type.kind() else {
+                panic!("try_into returns the source-owned Result");
+            };
+            assert_eq!(CoreEnum::Result.declaration(), result.declaration);
+            assert_eq!(
+                result.arguments,
+                [
+                    parameter.as_type(),
+                    Ty::new(TyKind::Projection {
+                        arguments: vec![],
+                        receiver: Box::new(Ty::self_type(owner.clone())),
+                        interface: Box::new(NominalTy {
+                            declaration: owner.clone(),
+                            arguments: vec![parameter.as_type()],
+                            associated_types: BTreeMap::new(),
+                        }),
+                        member: error.declaration.clone(),
+                    })
+                ]
+            );
+        }
         for kind in Protocol::ALL {
-            let id = kind.definition(analyzed.definitions()).unwrap();
-            let definitions = analyzed.definitions();
-            let owner = definitions.resolve(id).unwrap().module();
+            let id = kind.definition();
+            let owner = id.module();
             if owner != declared.source().module_identity() {
                 continue;
             }
-            let record = abi::trait_contract(
-                owner,
-                &module.public_items,
-                &module.trait_contracts,
-                &id,
-                definitions,
-            )
-            .expect("lowered source trait");
-            let source = root.records().facts().aggregates.trait_(&id).unwrap();
+            let record =
+                abi::trait_contract(owner, &module.public_items, &module.trait_contracts, &id)
+                    .expect("lowered source trait");
+            let catalog = root.facts().aggregates.scope(&Default::default()).unwrap();
+            let source = catalog.trait_(&id).unwrap();
             assert_eq!(record.generic_params.len(), source.generic_params.len());
             assert_eq!(record.methods.len(), source.methods.len());
             for (slot, method) in source.methods.iter().enumerate() {
-                assert_eq!(record.methods[slot].name, method.name);
+                assert_eq!(record.methods[slot].signature.name, method.name);
                 let expected = match &method.default {
                     None => CallableImplementation::Required,
                     Some(MethodDefault::Script) => CallableImplementation::Script,
-                    Some(MethodDefault::Native(HirNativeBinding::Entry(binding))) => {
-                        CallableImplementation::Native(*binding)
-                    }
-                    Some(MethodDefault::Native(HirNativeBinding::Default(application))) => {
-                        CallableImplementation::NativeDefault(application.clone())
+                    Some(MethodDefault::Native) => {
+                        CallableImplementation::Native(method.id.clone())
                     }
                 };
                 assert_eq!(record.methods[slot].implementation, expected);
-                assert_eq!(record.methods[slot].method_policy, method.policy);
             }
             assert!(contracts.insert(id, record.clone()).is_none());
         }
@@ -276,7 +381,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
     assert_eq!(contracts.len(), Protocol::ALL.len());
     for (id, record) in &contracts {
         let interface = NominalTy {
-            declaration: *id,
+            declaration: id.clone(),
             arguments: record
                 .generic_params
                 .iter()
@@ -285,32 +390,34 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
             associated_types: BTreeMap::new(),
         };
         assert!(
-            trait_closure(&interface, &Ty::SelfType(*id), &Default::default(), &|id| {
-                contracts.get(id)
-            })
+            trait_closure(
+                &interface,
+                &Ty::self_type(id.clone()),
+                &Default::default(),
+                &|id| contracts.get(id).map(TraitDef::ancestry)
+            )
             .is_ok(),
             "{}",
             record.name
         );
     }
-    let add = Protocol::Add.definition(root.definitions()).unwrap();
+    let add = Protocol::Add.definition();
     let method = &contracts[&add].methods[0];
-    assert_eq!(method.params[0].ty, Ty::SelfType(add));
-    let Ty::Projection {
+    assert_eq!(method.signature.params[0].ty, Ty::self_type(add.clone()));
+    let TyKind::Projection {
         receiver,
         interface,
         member,
         arguments,
-    } = &method.return_type
+    } = method.signature.return_type.kind()
     else {
         panic!("source-owned operator output projection");
     };
-    assert_eq!(**receiver, Ty::SelfType(add));
+    assert_eq!(**receiver, Ty::self_type(add.clone()));
     assert_eq!(interface.declaration, add);
     assert_eq!(
         *member,
-        root.definitions()
-            .lookup_child(add, DefinitionKind::AssociatedType, "Output", 0)
+        add.child(DefinitionKind::AssociatedType, "Output", 0)
             .unwrap()
     );
     assert!(arguments.is_empty());
@@ -326,22 +433,21 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = analysis_database()
-        .snapshot(sources.snapshot(), &Default::default())
+    let snapshot = SemanticDb::default()
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
-    for declared in snapshot.declaration_snapshot().files() {
-        let analyzed = snapshot.file(declared.source().id()).unwrap();
+    for declared in snapshot.modules() {
         let program = snapshot
             .check_program(declared.source().id(), &Default::default())
             .unwrap();
         let input = compilation(&program);
-        let abi = collect_module_abi(input.module(input.root()).unwrap());
+        let abi =
+            module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
         let identity = declared.source().module_identity();
         named_verify::validate(
             &abi.named_declarations,
             &abi.public_items,
             identity,
-            analyzed.definitions(),
             &Default::default(),
         )
         .unwrap_or_else(|error| panic!("invalid named inventory {identity}: {error:?}"));
@@ -350,7 +456,6 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
                 validate_native_declarations(
                     slice::from_ref(declaration),
                     identity,
-                    analyzed.definitions(),
                     &Default::default()
                 )
                 .is_ok(),
@@ -370,33 +475,14 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
                 );
             }
             assert!(
-                verify::validate(
-                    &context,
-                    identity,
-                    &Default::default(),
-                    analyzed.definitions()
-                )
-                .is_ok(),
+                verify::validate(&context, identity, &Default::default()).is_ok(),
                 "invalid public declaration {identity}: {item:#?}"
             );
         }
-        verify::validate(
-            &abi.public_items,
-            identity,
-            &Default::default(),
-            analyzed.definitions(),
-        )
-        .unwrap();
+        verify::validate(&abi.public_items, identity, &Default::default()).unwrap();
         assert!(native_signatures_match(
             &abi.public_items,
             &abi.native_declarations,
-            analyzed.definitions()
         ));
     }
-}
-
-fn analysis_database() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(foundation_catalog::shared().unwrap());
-    database
 }

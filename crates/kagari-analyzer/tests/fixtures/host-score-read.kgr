@@ -1,0 +1,6 @@
+pub host struct Item {
+    /// Offline score documentation
+    pub val score: i32,
+}
+
+pub native fn make() -> Item;

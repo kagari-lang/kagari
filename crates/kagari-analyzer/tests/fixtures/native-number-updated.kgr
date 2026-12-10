@@ -1,0 +1,3 @@
+pub native fn added() -> i32;
+
+pub native fn number() -> i32;

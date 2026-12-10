@@ -2,8 +2,16 @@ use crate::{
     identity::{FileId, FileSpan, Revision},
     line_index::{LineIndex, Position, PositionEncoding},
 };
-use kagari_common::{identity::ModuleIdentity, span::Span};
-use std::sync::Arc;
+use kagari_base::{
+    identity::{ModuleIdentity, ModuleIdentityError},
+    span::Span,
+};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
+use thiserror::Error;
 
 #[derive(Debug, Clone)]
 struct CopiedSource {
@@ -18,35 +26,131 @@ struct SourceContent {
     lines: LineIndex,
 }
 
-#[derive(Debug, Clone)]
+/// One edit to a buffer, in the coordinates after any preceding edits.
+pub enum Utf16Edit {
+    Full(String),
+    Range {
+        range: Range<Position>,
+        text: String,
+    },
+}
+
+/// A batch contains an invalid UTF-16 text edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum Utf16EditError {
+    #[error("text edit range is reversed")]
+    ReversedRange,
+    #[error("invalid UTF-16 text edit position at line {line}, character {character}")]
+    InvalidPosition { line: usize, character: usize },
+}
+
+/// The logical part of the physical text represented by a [`SourceFile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceExtent {
+    /// The entire source; its logical and physical file IDs are the same.
+    Whole,
+    /// An inline module body in the physical source's original byte coordinates.
+    Inline {
+        /// File containing the physical text, even for nested inline modules.
+        origin: FileId,
+        /// Module content range, excluding its enclosing braces.
+        range: Span,
+    },
+}
+
+/// A copied fragment could not be recorded as source provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SourceCopyError {
+    #[error("invalid copy range")]
+    InvalidLocalRange,
+    #[error("source copy must be exact, disjoint and directly authored")]
+    OriginalTextMismatch,
+    #[error("source copy must be exact, disjoint and directly authored")]
+    OverlappingLocalRange,
+    #[error("source copy must be exact, disjoint and directly authored")]
+    NotDirectlyAuthored,
+}
+
+#[derive(Debug)]
 pub struct SourceFile {
     id: FileId,
-    origin: FileId,
-    inline_range: Option<Span>,
+    extent: SourceExtent,
     revision: Revision,
     module: ModuleIdentity,
     name: String,
     content: Arc<SourceContent>,
     copies: Vec<CopiedSource>,
+    projections: OnceLock<Mutex<BTreeMap<ModuleIdentity, Weak<SourceFile>>>>,
+}
+
+impl Clone for SourceFile {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            extent: self.extent,
+            revision: self.revision,
+            module: self.module.clone(),
+            name: self.name.clone(),
+            content: self.content.clone(),
+            copies: self.copies.clone(),
+            projections: OnceLock::new(),
+        }
+    }
 }
 
 impl SourceFile {
     pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
-        let text = text.into();
         let name = name.into();
-        let id = FileId::fresh();
+        let module = ModuleIdentity::single_file(name.clone());
+        Self::whole(
+            name,
+            text.into(),
+            module,
+            FileId::fresh(),
+            Revision::default(),
+        )
+    }
+
+    /// Creates a whole document with a fresh file identity and an explicit logical owner.
+    /// The name is a display origin, not a lookup key; it is retained as supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModuleIdentityError`] if `module` is not a valid source owner.
+    pub fn new_in_module(
+        name: impl Into<String>,
+        text: impl Into<String>,
+        module: ModuleIdentity,
+    ) -> Result<Self, ModuleIdentityError> {
+        module.validate_source()?;
+        Ok(Self::whole(
+            name.into(),
+            text.into(),
+            module,
+            FileId::fresh(),
+            Revision::default(),
+        ))
+    }
+
+    pub(crate) fn whole(
+        name: String,
+        text: String,
+        module: ModuleIdentity,
+        id: FileId,
+        revision: Revision,
+    ) -> Self {
         Self {
             id,
-            origin: id,
-            inline_range: None,
-            revision: Revision::default(),
-            module: ModuleIdentity::single_file(name.clone()),
+            extent: SourceExtent::Whole,
+            revision,
+            module,
             name,
             content: Arc::new(SourceContent {
                 lines: LineIndex::new(&text),
                 text,
             }),
             copies: vec![],
+            projections: OnceLock::new(),
         }
     }
 
@@ -66,31 +170,53 @@ impl SourceFile {
         self.id
     }
 
+    /// The whole source or the inline module body selected within its physical text.
+    pub fn extent(&self) -> SourceExtent {
+        self.extent
+    }
+
     /// The physical source containing this file's text ranges. Generated inline
     /// module sources preserve byte offsets and line endings from their origin.
     pub fn origin_id(&self) -> FileId {
-        self.origin
+        match self.extent {
+            SourceExtent::Whole => self.id,
+            SourceExtent::Inline { origin, .. } => origin,
+        }
     }
 
     /// Creates a logical child sharing immutable physical text and line indexing.
-    /// Byte ranges retain parent coordinates; no source text is rewritten or parsed.
-    pub fn inline_module(parent: &Self, name: &str, id: FileId, inline_range: Span) -> Self {
-        let mut module = parent.module.clone();
-        module.path.push(name.to_owned());
-        Self {
+    /// Byte ranges retain physical coordinates; no source text is rewritten or parsed.
+    /// A supplied range is checked against the syntax when preparing analysis input.
+    /// Returns an error if the child path exceeds the byte representation limit;
+    /// source segment-count validation remains the responsibility of analysis.
+    pub fn inline_module(
+        parent: &Self,
+        name: &str,
+        id: FileId,
+        range: Span,
+    ) -> Result<Self, ModuleIdentityError> {
+        let module = parent.module.child(name)?;
+        Ok(Self {
             id,
-            origin: parent.origin,
-            inline_range: Some(inline_range),
+            extent: SourceExtent::Inline {
+                origin: parent.origin_id(),
+                range,
+            },
             revision: parent.revision,
             module,
             name: parent.name.clone(),
             content: parent.content.clone(),
             copies: parent.copies.clone(),
-        }
+            projections: OnceLock::new(),
+        })
     }
 
+    /// The body range for an inline module, in physical byte coordinates.
     pub fn inline_range(&self) -> Option<Span> {
-        self.inline_range
+        match self.extent {
+            SourceExtent::Whole => None,
+            SourceExtent::Inline { range, .. } => Some(range),
+        }
     }
 
     pub fn revision(&self) -> Revision {
@@ -110,7 +236,7 @@ impl SourceFile {
             ));
         }
         Some(FileSpan {
-            file: self.origin,
+            file: self.origin_id(),
             revision: self.revision,
             range,
         })
@@ -124,27 +250,31 @@ impl SourceFile {
         local: Span,
         source: Arc<SourceFile>,
         original: Span,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), SourceCopyError> {
         let text = self
             .content
             .text
             .get(local.start..local.end)
-            .ok_or("invalid copy range")?;
-        if source.content.text.get(original.start..original.end) != Some(text)
-            || self
-                .copies
-                .iter()
-                .any(|copy| local.start < copy.local.end && copy.local.start < local.end)
-            || source.id != source.origin
-            || !source.copies.is_empty()
+            .ok_or(SourceCopyError::InvalidLocalRange)?;
+        if source.content.text.get(original.start..original.end) != Some(text) {
+            return Err(SourceCopyError::OriginalTextMismatch);
+        }
+        if self
+            .copies
+            .iter()
+            .any(|copy| local.start < copy.local.end && copy.local.start < local.end)
         {
-            return Err("source copy must be exact, disjoint and directly authored");
+            return Err(SourceCopyError::OverlappingLocalRange);
+        }
+        if source.extent != SourceExtent::Whole || !source.copies.is_empty() {
+            return Err(SourceCopyError::NotDirectlyAuthored);
         }
         self.copies.push(CopiedSource {
             local,
             original,
             source,
         });
+        self.projections.take();
         Ok(())
     }
 
@@ -154,7 +284,7 @@ impl SourceFile {
 
     /// Translate a navigation location back into this analysis view.
     pub fn local_range(&self, location: FileSpan) -> Option<Span> {
-        if location.file == self.origin && location.revision == self.revision {
+        if location.file == self.origin_id() && location.revision == self.revision {
             return (self.span(location.range)? == location).then_some(location.range);
         }
         self.copies.iter().find_map(|copy| {
@@ -183,23 +313,88 @@ impl SourceFile {
             .offset(&self.content.text, position, encoding)
     }
 
-    pub(crate) fn with_identity(
-        mut self,
-        id: FileId,
-        revision: Revision,
-        module: ModuleIdentity,
-    ) -> Self {
-        self.id = id;
-        self.origin = id;
-        self.revision = revision;
-        self.module = module;
-        self
+    /// Apply an ordered batch to the physical text and return the resulting buffer.
+    /// Positions beyond a line's end clamp to that end. Nonexistent lines, reversed
+    /// ranges and positions inside a surrogate pair reject the batch. The file's
+    /// stored text and identity remain unchanged.
+    pub fn apply_utf16_edits(
+        &self,
+        edits: impl IntoIterator<Item = Utf16Edit>,
+    ) -> Result<String, Utf16EditError> {
+        let mut staged: Option<String> = None;
+        for edit in edits {
+            match edit {
+                Utf16Edit::Full(text) => staged = Some(text),
+                Utf16Edit::Range { range, text } => {
+                    let bytes = match staged.as_deref() {
+                        Some(current) => utf16_edit_range(&LineIndex::new(current), current, range),
+                        None => utf16_edit_range(&self.content.lines, self.text(), range),
+                    }?;
+                    staged
+                        .get_or_insert_with(|| self.text().to_owned())
+                        .replace_range(bytes, &text);
+                }
+            }
+        }
+        Ok(staged.unwrap_or_else(|| self.text().to_owned()))
+    }
+
+    /// Reuse a live binding from this exact allocation. The physical source never
+    /// keeps an obsolete context alive, and a copied or edited source starts fresh.
+    pub(crate) fn project(self: &Arc<Self>, module: ModuleIdentity) -> Arc<Self> {
+        if self.module == module {
+            return self.clone();
+        }
+        let mut projections = self.projections.get_or_init(Mutex::default).lock().unwrap();
+        if let Some(projected) = projections.get(&module).and_then(Weak::upgrade) {
+            return projected;
+        }
+        projections.retain(|_, projected| projected.strong_count() != 0);
+        let projected = Arc::new(Self {
+            module: module.clone(),
+            ..self.as_ref().clone()
+        });
+        projections.insert(module, Arc::downgrade(&projected));
+        projected
     }
 }
+
+fn utf16_edit_range(
+    lines: &LineIndex,
+    text: &str,
+    range: Range<Position>,
+) -> Result<Range<usize>, Utf16EditError> {
+    if range.start > range.end {
+        return Err(Utf16EditError::ReversedRange);
+    }
+    let offset = |position: Position| {
+        lines
+            .offset_utf16_clamped(text, position)
+            .ok_or(Utf16EditError::InvalidPosition {
+                line: position.line,
+                character: position.character,
+            })
+    };
+    Ok(offset(range.start)?..offset(range.end)?)
+}
+
+#[cfg(test)]
+mod edits_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicitly_owned_source_rejects_an_invalid_module_path() {
+        let module = ModuleIdentity::single_file("owner")
+            .child("bad/name")
+            .unwrap();
+        assert!(matches!(
+            SourceFile::new_in_module("memory://api", "", module),
+            Err(ModuleIdentityError::InvalidSegment(segment)) if segment == "bad/name"
+        ));
+    }
 
     #[test]
     fn exact_copies_preserve_authored_navigation_and_analysis_offsets() {
@@ -214,17 +409,25 @@ mod tests {
         assert_eq!(location, original.span(Span::new(12, 15)).unwrap());
         assert_eq!(view.local_range(location), Some(Span::new(19, 22)));
         assert_eq!(view.copied_sources().next().unwrap().id(), original.id());
-        assert!(view.add_copy(local, original.clone(), authored).is_err());
-        assert!(
-            view.add_copy(Span::new(0, 4), original.clone(), Span::new(12, 15))
-                .is_err()
+        assert_eq!(
+            view.add_copy(local, original.clone(), authored),
+            Err(SourceCopyError::OverlappingLocalRange)
         );
-        let inline = Arc::new(SourceFile::inline_module(
-            &original,
-            "nested",
-            FileId::fresh(),
-            authored,
-        ));
+        assert_eq!(
+            view.add_copy(Span::new(0, 4), original.clone(), Span::new(12, 15)),
+            Err(SourceCopyError::OriginalTextMismatch)
+        );
+        assert_eq!(
+            view.add_copy(
+                Span::new(0, view.text().len() + 1),
+                original.clone(),
+                authored
+            ),
+            Err(SourceCopyError::InvalidLocalRange)
+        );
+        let inline = Arc::new(
+            SourceFile::inline_module(&original, "nested", FileId::fresh(), authored).unwrap(),
+        );
         assert!(Arc::ptr_eq(&inline.content, &original.content));
         assert_eq!(inline.span(authored), original.span(authored));
         for encoding in [PositionEncoding::Utf8, PositionEncoding::Utf16] {
@@ -233,7 +436,10 @@ mod tests {
             assert_eq!(inline.offset(position, encoding), Some(authored.start));
         }
         let mut other_view = SourceFile::new("other.kgr", view.text());
-        assert!(other_view.add_copy(local, inline, authored).is_err());
+        assert_eq!(
+            other_view.add_copy(local, inline, authored),
+            Err(SourceCopyError::NotDirectlyAuthored)
+        );
         let mut stale = location;
         stale.revision = Revision(1);
         assert!(view.local_range(stale).is_none());

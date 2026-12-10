@@ -2,25 +2,27 @@ use crate::{
     analysis::FunctionAnalysis,
     function::{MirFunction, MirModule},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{MirValue, Terminator},
-    verify::analysis::Budget,
+    instruction::{Constant, MirValue, Terminator},
+    program::bridges,
+    verify::{
+        analysis::Budget,
+        ssa::{Definitions, TupleFields},
+    },
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, metadata::DefinitionMetadata, table::DefinitionTable},
-    span::Span,
-};
-use kagari_contract::{
-    contracts,
-    contracts::ContractError,
+use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_exec::{
+    abi::representation::ValueType,
+    contracts::{self, ContractError},
     effects::EffectSet,
-    types::{
+    exec_types::{
         inherent::executable_signature_matches,
         named::verify::{SignatureScope, signature_matches},
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    scalar::BuiltinType as Builtin,
+    ty::{Ty, TyKind},
+};
 use std::{collections::HashSet, ops::Deref};
 
 mod analysis;
@@ -29,8 +31,12 @@ mod flow;
 mod layout;
 mod operation;
 pub(crate) mod ownership;
+mod ssa;
 pub(crate) mod statics;
 mod suspension;
+#[cfg(test)]
+mod tests;
+mod types;
 
 /// Owns a checked module. Mutating a copy requires verifying it again.
 ///
@@ -47,7 +53,7 @@ mod suspension;
 /// ```
 #[derive(Debug, Clone)]
 pub struct VerifiedMirModule {
-    metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     analyses: Vec<FunctionAnalysis>,
 }
 
@@ -55,13 +61,13 @@ impl Deref for VerifiedMirModule {
     type Target = MirModule;
 
     fn deref(&self) -> &Self::Target {
-        self.metadata.records()
+        &self.module
     }
 }
 
 /// Ephemeral verifier state; it cannot be submitted to a backend.
 pub(crate) struct ValidatedMirModule {
-    pub(crate) metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     pub(crate) analyses: Vec<FunctionAnalysis>,
 }
 
@@ -69,7 +75,7 @@ impl ValidatedMirModule {
     /// Seal a module only after the owning verifier has completed its checks.
     pub(crate) fn seal(self) -> VerifiedMirModule {
         VerifiedMirModule {
-            metadata: self.metadata,
+            module: self.module,
             analyses: self.analyses,
         }
     }
@@ -79,11 +85,16 @@ impl Deref for ValidatedMirModule {
     type Target = MirModule;
 
     fn deref(&self) -> &Self::Target {
-        self.metadata.records()
+        &self.module
     }
 }
 
 impl VerifiedMirModule {
+    /// Transfer editable records while discarding the verification seal.
+    pub fn into_unverified(self) -> MirModule {
+        self.module
+    }
+
     /// Facts belong to this immutable module revision and cannot survive mutation.
     pub fn analysis(&self, function: InstanceId) -> Option<&FunctionAnalysis> {
         self.analyses.get(function.index())
@@ -124,6 +135,12 @@ pub enum MirVerificationErrorKind {
     MissingTerminator,
     InvalidDebugMetadata,
     InvalidParameterLayout,
+    InvalidBlockParameters,
+    EdgeArity {
+        expected: usize,
+        found: usize,
+    },
+    DuplicateTempDefinition(TempId),
     InvalidTemp(TempId),
     InvalidLocal(LocalId),
     UninitializedTemp(TempId),
@@ -134,7 +151,6 @@ pub enum MirVerificationErrorKind {
         found: usize,
     },
     UnsupportedCall,
-    ReadOnlyPath,
     MissingEffects,
     Contract(ContractError),
 }
@@ -163,6 +179,11 @@ impl MirVerificationError {
             MirVerificationErrorKind::MissingTerminator => "KG_IR_MISSING_TERMINATOR",
             MirVerificationErrorKind::InvalidDebugMetadata => "KG_IR_INVALID_DEBUG_METADATA",
             MirVerificationErrorKind::InvalidParameterLayout => "KG_IR_INVALID_PARAMETER_LAYOUT",
+            MirVerificationErrorKind::InvalidBlockParameters => "KG_IR_INVALID_BLOCK_PARAMETERS",
+            MirVerificationErrorKind::EdgeArity { .. } => "KG_IR_EDGE_ARITY",
+            MirVerificationErrorKind::DuplicateTempDefinition(_) => {
+                "KG_IR_DUPLICATE_TEMP_DEFINITION"
+            }
             MirVerificationErrorKind::InvalidTemp(_) => "KG_IR_INVALID_TEMP",
             MirVerificationErrorKind::InvalidLocal(_) => "KG_IR_INVALID_LOCAL",
             MirVerificationErrorKind::UninitializedTemp(_) => "KG_IR_UNINITIALIZED_TEMP",
@@ -170,22 +191,30 @@ impl MirVerificationError {
             MirVerificationErrorKind::InvalidCall(_) => "KG_IR_INVALID_CALL",
             MirVerificationErrorKind::CallArity { .. } => "KG_IR_CALL_ARITY",
             MirVerificationErrorKind::UnsupportedCall => "KG_IR_UNSUPPORTED_CALL",
-            MirVerificationErrorKind::ReadOnlyPath => "KG_IR_READ_ONLY_PATH",
             MirVerificationErrorKind::MissingEffects => "KG_IR_MISSING_EFFECTS",
             MirVerificationErrorKind::Contract(_) => "KG_IR_OPERATION_CONTRACT",
         }
     }
 }
 
-/// Validates representation contracts and definite initialization before any
-/// narrowing of IDs or flattening of control flow into bytecode offsets.
-/// Input metadata owns reference validation only. ABI-owned names must already
-/// be present in its table; this function neither interns names nor imports IDs.
+/// Validates SSA definitions, edge and operation contracts, and definite
+/// initialization before lowering to a backend representation.
+/// Checks local declaration membership. Imported names are not authenticated here;
+/// only linked program verification can prove their exact dependency membership.
 pub fn verify_mir(
-    metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirModule, MirVerificationError> {
-    let checked = verify_with_budget(metadata, cancel, &mut VerificationBudget::default())?;
+    verify_local_with_budget(module, cancel, &mut VerificationBudget::default())
+}
+
+pub(crate) fn verify_local_with_budget(
+    module: MirModule,
+    cancel: &CancellationToken,
+    budget: &mut VerificationBudget,
+) -> Result<VerifiedMirModule, MirVerificationError> {
+    let checked = verify_with_budget(module, cancel, budget)?;
+    ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok(checked.seal())
 }
 
@@ -194,13 +223,11 @@ pub fn verify_mir(
 pub(crate) struct VerificationBudget(Budget);
 
 pub(crate) fn verify_with_budget(
-    metadata: DefinitionMetadata<MirModule>,
+    module: MirModule,
     cancel: &CancellationToken,
     budget: &mut VerificationBudget,
 ) -> Result<ValidatedMirModule, MirVerificationError> {
-    let module = metadata.records();
     let context = Context {
-        definitions: metadata.definitions(),
         function: None,
         block: None,
         instruction: None,
@@ -208,7 +235,7 @@ pub(crate) fn verify_with_budget(
         cancel,
     };
     context.check_cancel()?;
-    layout::verify(module, context)?;
+    layout::verify(&module, context)?;
     context.limit(
         module.interface_instances.len(),
         4096,
@@ -218,17 +245,8 @@ pub(crate) fn verify_with_budget(
     for instance in &module.interface_instances {
         context.check_cancel()?;
         if !interfaces.insert(instance.clone())
-            || !instance.arguments.iter().enumerate().all(|(position, ty)| {
-                ty.is_concrete()
-                    || matches!(ty, Ty::Parameter { owner, position: index }
-                    if *owner == instance.declaration && *index == position)
-            })
-            || context
-                .definitions
-                .resolve(instance.declaration)
-                .ok()
-                .and_then(|view| view.last())
-                .is_none_or(|part| part.kind != DefinitionKind::Impl)
+            || !instance.arguments.iter().all(Ty::is_concrete)
+            || !instance.key.valid()
         {
             return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
         }
@@ -239,7 +257,7 @@ pub(crate) fn verify_with_budget(
         context.check_cancel()?;
         // A table may retain a default from another module. Linked validation
         // authenticates the target against that owner's declaration and closure.
-        if !target.structurally_valid(context.definitions) || !native.insert(&target.instance) {
+        if !target.structurally_valid() || !native.insert(&target.instance) {
             return Err(context.error(MirVerificationErrorKind::InvalidNativeTarget));
         }
     }
@@ -262,12 +280,10 @@ pub(crate) fn verify_with_budget(
         };
         context.check_cancel()?;
         if function.id.index() != index
-            || context
-                .definitions
-                .resolve(function.instance.declaration)
-                .map_err(|_| context.error(MirVerificationErrorKind::InvalidInstance))?
-                .module()
-                != &module.identity
+            || !function.instance.valid_placement(&module.identity)
+            || !function
+                .instance
+                .matches_suspension(function.effects.may_suspend)
             || !function
                 .instance
                 .arguments
@@ -278,13 +294,27 @@ pub(crate) fn verify_with_budget(
             return Err(context.error(MirVerificationErrorKind::InvalidInstance));
         }
     }
-    if !statics::valid_module(module, None, context.definitions, context.cancel) {
+    for function in &module.functions {
+        context.check_cancel()?;
+        if function
+            .instance
+            .enclosing()
+            .is_some_and(|parent| !keys.contains(parent))
+        {
+            return Err(Context {
+                function: Some(function.id),
+                ..context
+            }
+            .error(MirVerificationErrorKind::InvalidInstance));
+        }
+    }
+    if !statics::valid_module(&module, None, context.cancel) {
         return Err(context.error(MirVerificationErrorKind::InvalidModuleSlot));
     }
     let mut analyses = Vec::new();
     for function in &module.functions {
         analyses.push(verify_function(
-            module,
+            &module,
             function,
             Context {
                 function: Some(function.id),
@@ -294,12 +324,37 @@ pub(crate) fn verify_with_budget(
             &mut budget.0,
         )?);
     }
-    Ok(ValidatedMirModule { metadata, analyses })
+    let valid_bridges = bridges::valid(&module, cancel)
+        .map_err(|_| context.error(MirVerificationErrorKind::Cancelled))?;
+    if !valid_bridges {
+        return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
+    }
+    Ok(ValidatedMirModule { module, analyses })
+}
+
+/// Exact scalar literals share a physical encoding with the other widths in their bank.
+pub(crate) fn constant_fits(constant: &Constant, ty: &Ty) -> bool {
+    match (constant, ty.kind()) {
+        (Constant::I32(value), TyKind::Builtin(Builtin::I8)) => i8::try_from(*value).is_ok(),
+        (Constant::I32(value), TyKind::Builtin(Builtin::I16)) => i16::try_from(*value).is_ok(),
+        (Constant::I64(value), TyKind::Builtin(Builtin::U8)) => u8::try_from(*value).is_ok(),
+        (Constant::I64(value), TyKind::Builtin(Builtin::U16)) => u16::try_from(*value).is_ok(),
+        (Constant::I64(value), TyKind::Builtin(Builtin::U32)) => u32::try_from(*value).is_ok(),
+        (Constant::Unit, TyKind::Builtin(Builtin::Unit))
+        | (Constant::Bool(_), TyKind::Builtin(Builtin::Bool))
+        | (Constant::I32(_), TyKind::Builtin(Builtin::I32))
+        | (Constant::I64(_), TyKind::Builtin(Builtin::I64))
+        | (Constant::U64(_), TyKind::Builtin(Builtin::U64))
+        | (Constant::F32(_), TyKind::Builtin(Builtin::F32))
+        | (Constant::F64(_), TyKind::Builtin(Builtin::F64))
+        | (Constant::Str(_), TyKind::Builtin(Builtin::String))
+        | (Constant::Char(_), TyKind::Builtin(Builtin::Char)) => true,
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Context<'a> {
-    definitions: &'a DefinitionTable,
     function: Option<InstanceId>,
     block: Option<BlockId>,
     instruction: Option<usize>,
@@ -379,26 +434,48 @@ fn verify_function(
         &module.abi.public_items,
         &function.instance,
         &function.semantic,
-        context.definitions,
     ) || !signature_matches(
         SignatureScope::Local,
         &module.abi.named_declarations,
         &function.instance,
         &function.semantic,
-        context.definitions,
         context.cancel,
-    ) || !function.semantic.types_valid(
-        Some(&function.instance),
-        context.cancel,
-        context.definitions,
-    ) || !function.semantic.generic_layout_valid(
-        function.params.iter().map(|param| param.ty),
-        function.locals.iter().map(|local| local.ty),
-        function.temps.iter().map(|temp| temp.ty),
-        function.return_type,
-    ) {
+    ) || !function
+        .semantic
+        .protocol_adapter_valid(Some(&function.instance))
+        || !function
+            .semantic
+            .types_valid(Some(&function.instance), context.cancel)
+        || function.return_type == ValueType::Generic
+        || function
+            .params
+            .iter()
+            .any(|param| param.ty == ValueType::Generic)
+        || function
+            .locals
+            .iter()
+            .any(|local| local.ty == ValueType::Generic)
+        || function
+            .temps
+            .iter()
+            .any(|temp| temp.ty == ValueType::Generic)
+    {
         return Err(context.error(MirVerificationErrorKind::InvalidParameterLayout));
     }
+    verify_frame(function, context)?;
+    types::verify_frame(function, context)?;
+    let tuple_fields = verify_body(function, module, context, budget)?;
+    let mut analysis = derive_analysis(function, context, budget)?;
+    for (block, point, field) in tuple_fields {
+        context.check_cancel()?;
+        analysis.blocks[block.index()].points[point].tuple_field = Some(field);
+    }
+    suspension::verify(function, &analysis, context, budget)?;
+    Ok(analysis)
+}
+
+fn verify_frame(function: &MirFunction, context: Context<'_>) -> Result<(), MirVerificationError> {
+    context.check_cancel()?;
     for (count, name) in [
         (function.params.len(), "parameters"),
         (function.locals.len(), "locals"),
@@ -472,7 +549,16 @@ fn verify_function(
             return Err(context.error(MirVerificationErrorKind::InvalidDebugMetadata));
         }
     }
-    debug::verify(function, context)?;
+    debug::verify(function, context)
+}
+
+fn verify_body(
+    function: &MirFunction,
+    module: &MirModule,
+    context: Context<'_>,
+    budget: &mut Budget,
+) -> Result<TupleFields, MirVerificationError> {
+    let mut definitions = Definitions::new(function, context, budget)?;
     let mut effects = EffectSet::default();
     let mut count = 0usize;
     for (index, block) in function.blocks.iter().enumerate() {
@@ -492,7 +578,7 @@ fn verify_function(
                 .instruction_scopes
                 .iter()
                 .chain(block.terminator_scope.iter())
-                .any(|scope| *scope >= scopes.len())
+                .any(|scope| *scope >= function.debug.lexical_scopes.len())
         {
             return Err(context.error(MirVerificationErrorKind::InvalidDebugMetadata));
         }
@@ -500,6 +586,20 @@ fn verify_function(
             .terminator
             .as_ref()
             .ok_or_else(|| context.error(MirVerificationErrorKind::MissingTerminator))?;
+        if !block.parameters.is_empty() {
+            let context = Context {
+                span: block
+                    .instruction_spans
+                    .first()
+                    .copied()
+                    .or(block.terminator_span),
+                ..context
+            };
+            if index == function.entry.index() {
+                return Err(context.error(MirVerificationErrorKind::InvalidBlockParameters));
+            }
+            definitions.parameters(function, &block.parameters, context, budget)?;
+        }
         for (index, instruction) in block.instructions.iter().enumerate() {
             let context = Context {
                 instruction: Some(index),
@@ -507,57 +607,75 @@ fn verify_function(
                 ..context
             };
             context.check_cancel()?;
-            for value in instruction.inputs() {
+            let operands = instruction.inputs();
+            for &value in &operands {
                 context.value(function, value)?;
             }
-            if let Some(dst) = instruction.output() {
+            let output = instruction.output();
+            if let Some(dst) = output {
                 context.value(function, dst)?;
+                definitions.instruction(function, instruction, dst, context, budget)?;
             }
             operation::verify(module, function, instruction, context)?;
+            types::verify_instruction(function, instruction, &operands, output, context)?;
             effects = effects.union(instruction.effects());
         }
         let context = Context {
             span: block.terminator_span,
             ..context
         };
-        for target in terminator.successors() {
-            if target.index() >= function.blocks.len() {
-                return Err(context.error(MirVerificationErrorKind::InvalidBlock(target)));
-            }
-        }
-        match terminator {
-            Terminator::Return(value) => {
-                if function.return_type == ValueType::Never {
-                    return Err(context.error(MirVerificationErrorKind::Contract(
-                        ContractError::InvalidOperation {
-                            reason: "Never function cannot return",
-                        },
-                    )));
-                }
-                if let Some(value) = value {
-                    context.value(function, *value)?;
-                }
-                context.expect(
-                    value.map_or(ValueType::Unit, |v| v.ty),
-                    function.return_type,
-                    "return value",
-                )?;
-            }
-            Terminator::Branch { cond, .. } => {
-                context.value(function, *cond)?;
-                context.expect(cond.ty, ValueType::Bool, "branch condition")?;
-            }
-            _ => {}
+        ssa::verify_edges(function, terminator, &block.edge_arguments, context, budget)?;
+        verify_terminator(function, terminator, context)?;
+        if let Some(value) = terminator.input() {
+            types::value(function, value, context)?;
+            types::verify_terminator(function, terminator, value, context)?;
         }
         effects = effects.union(terminator.effects());
     }
     if function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));
     }
+    definitions.verify_tuple_reads(function, context, budget)
+}
+
+fn verify_terminator(
+    function: &MirFunction,
+    terminator: &Terminator,
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    match terminator {
+        Terminator::Return(value) => {
+            if function.return_type == ValueType::Never {
+                return Err(context.error(MirVerificationErrorKind::Contract(
+                    ContractError::InvalidOperation {
+                        reason: "Never function cannot return",
+                    },
+                )));
+            }
+            if let Some(value) = value {
+                context.value(function, *value)?;
+            }
+            context.expect(
+                value.map_or(ValueType::Unit, |v| v.ty),
+                function.return_type,
+                "return value",
+            )
+        }
+        Terminator::Branch { cond, .. } => {
+            context.value(function, *cond)?;
+            context.expect(cond.ty, ValueType::Bool, "branch condition")
+        }
+        _ => Ok(()),
+    }
+}
+
+fn derive_analysis(
+    function: &MirFunction,
+    context: Context<'_>,
+    budget: &mut Budget,
+) -> Result<FunctionAnalysis, MirVerificationError> {
     flow::check_size(function, context)?;
     analysis::reserve(function, context, budget)?;
     let initialized = flow::verify(function, context, budget)?;
-    let analysis = analysis::build(function, initialized, context, budget)?;
-    suspension::verify(function, &analysis, context, budget)?;
-    Ok(analysis)
+    analysis::build(function, initialized, context, budget)
 }

@@ -1,0 +1,49 @@
+use core::cmp::PartialOrd;
+
+pub fn arithmetic_f32(value: f32, scale: f32, offset: f32) -> f32 {
+    -(value * scale + offset - value) / scale
+}
+
+pub fn remainder_f32(left: f32, right: f32) -> f32 {
+    left % right
+}
+
+pub fn remainder_f64(left: f64, right: f64) -> f64 {
+    left % right
+}
+
+pub fn unordered(left: f64, right: f64) -> bool {
+    !(left <= right || left > right)
+}
+
+pub fn equal(left: f64, right: f64) -> bool {
+    left == right
+}
+
+pub fn f64_to_i64(value: f64) -> i64 {
+    value as i64
+}
+
+pub fn f64_to_u64(value: f64) -> u64 {
+    value as u64
+}
+
+pub fn f32_to_u8(value: f32) -> u8 {
+    value as u8
+}
+
+pub fn f64_to_f32(value: f64) -> f32 {
+    value as f32
+}
+
+pub fn f32_to_f64(value: f32) -> f64 {
+    value as f64
+}
+
+pub fn i64_to_f64(value: i64) -> f64 {
+    value as f64
+}
+
+pub fn u64_to_f32(value: u64) -> f32 {
+    value as f32
+}

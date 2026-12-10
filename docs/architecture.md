@@ -7,28 +7,23 @@ explicitly marked and do not describe implemented behavior.
 
 For source-level data structures and ID lookup, start with the
 [HIR reading guide](architecture/hir.md).
-For Runtime ownership, data structures and value lifetimes, start with the
-[Runtime execution map](architecture/runtime.md). Its
-[bytecode call](architecture/runtime/calls.md) and
-[hot reload](architecture/runtime/reload.md) walkthroughs describe prepared final
-calls, Runtime-local current publication and detached immutable Program preparation.
-Retained computations keep exact bodies while their ordinary inner calls select
-current implementations. ManagedMemory/RootDriver owns the sole managed graph
-and execution source; compact frames, prepared Native adapters, VM-byte limits
-and verified scalar self-tail replacement use that model. Deferred work remains
-in the [roadmap](implementation-roadmap.md#runtime-execution-model-review).
+The [Runtime architecture](architecture/runtime.md) maps the linked program,
+actor-local values and paged collector. The [call walkthrough](architecture/runtime/calls.md)
+and [publication](architecture/runtime/reload.md) show how exact admitted bodies
+retain their code while ordinary calls select current implementations.
 
 ## Architectural Principles
 
 - Kagari is a statically typed, GC-backed language for Rust-hosted applications.
 - Recoverable syntax/HIR supports incomplete source and tooling. Only checked
   facts enter executable lowering; backends do not resolve syntax or traits.
-- Verified MIR is the common backend handoff; bytecode is its interpreter target.
+- Verified MIR feeds Compact emission. Native entry compilation consumes an
+  independently checked Compact projection.
 - Executable loading and verification work without source analysis.
 - Rust host state and the script heap have separate ownership and access rules.
 - Ordinary calls select current implementations within a live installation;
   created closures/Futures and admitted frames/queues retain exact computation bodies.
-  Publication requires a serialized host-top-level synchronous boundary. See
+  Shared program publication serializes an atomic metadata change. See
   [live installations and publication](#live-installations-and-publication).
 - Left-to-right once-only evaluation, checked arithmetic, trap order, completed
   effects and cleanup are preserved across interpreter and native execution.
@@ -77,19 +72,30 @@ configuration and output behavior. Ownership follows the existing source pipelin
 | `kagari-package` | Workspace selection, recoverable module discovery and complete closure capture |
 | `kagari-source` | Retained text/revisions and presentation-only diagnostic records |
 | `kagari-syntax` / `kagari-format` | Lossless grammar; syntax-to-layout rules, comment attachment and width printing |
-| `kagari-hir` | Shared semantic analysis, positive eligibility and identity-based usage facts |
+| `kagari-hir` | Structural lowering, source maps and module namespaces |
+| `kagari-sema` | Declaration-first project views, demand-driven checking, lexical bindings and positive body eligibility |
 | `kagari-lint` | Six static rules, documented exemptions, levels and suppression validation |
 | SDK source API | `SourceAnalysis` handoff under sealed native declarations; strict checked-program gate |
 | `kagari-cli` | Arguments/config, input/output, terminal/JSON rendering and guarded file replacement |
 
-`analyze_source` and `analyze_package` return a retained `SourceAnalysis`. Its
-`check` method requires an error-free closure, while optional lint consumes the
-same snapshot, including eligible facts from a partially erroneous program. Neither
-step reparses or type-checks a second time. Changing lint levels does not change
-analysis inputs. The SDK retains a checked program; source compilation admits its
+Source operations report typed failures for literal decoding, source-name
+normalization, database updates, package-environment validation and copied source
+provenance. File reads retain the normalized path and underlying I/O error.
+Cancellation stays distinct from malformed literals and failed capture validation.
+Diagnostic codes and messages belong to the reporting boundary, not to internal
+control flow.
+
+`analyze_source` and `analyze_package` return a `SourceAnalysis` retaining a Sema
+`ProjectView` and a root. The view eagerly prepares syntax, lowering, imports and
+declarations. Its deeper queries are fallible: `check` checks the reachable closure
+as needed and requires it to be error-free; lint can ask the same view for eligible
+facts from a partially erroneous program. These consumers share completed work in
+the view. Changing lint levels does not change analysis inputs. See the
+[query and cache contract](architecture/hir.md#query-work-reuse-and-publication).
+The SDK retains a checked program; source compilation admits its
 complete dependency closure as `CheckedCompilation`, expands short-lived checked
 bodies, plans instances and builds MIR. See the [HIR handoff](architecture/hir.md#checked-handoff-and-registered-inputs).
-The SDK, HIR and runtime have no production dependency on the lint/format crates.
+The SDK, HIR, Sema and runtime have no production dependency on the lint/format crates.
 
 `ModuleDiscovery` and `ProjectDiscovery` retain acquisition diagnostics and
 independent root outcomes. Their strict conversions refuse incomplete inputs;
@@ -101,16 +107,15 @@ and [formatter architecture](architecture/syntax.md#formatting).
 
 ## Offline bytecode inspection
 
-[`kg disasm`](spec/toolchain-tools.md#kbc-disassembly) is separate from both source
+[`kg inspect`](spec/toolchain-tools.md#kbc-disassembly) is separate from both source
 tools and runtime preparation. The bytecode crate owns selection, identity/type
 presentation, reference resolution and instruction rendering; CLI owns file IO,
 arguments, buffering, final flush and diagnostics.
 
 `kagari_bytecode::disassembly::PreparedDisassembly::from_bytes` reuses bounded KBC
-decoding, scope-preserving identity import and complete envelope/bytecode verification
-under current compatibility defaults. It owns an immutable `VerifiedBytecodeProgram`
-with its retained definition scope, a small header summary and a MIR-presence flag.
-Decoded envelopes, temporary import contexts and optional opaque MIR buffers are
+decoding and complete envelope/bytecode verification under current compatibility
+defaults. It owns an immutable `VerifiedBytecodeProgram`, a small header summary
+and a MIR-presence flag. The decoded envelope and optional opaque MIR buffer are
 released before preparation returns. It does not clone the whole verified program
 just to preserve the header, construct a runtime, install providers or depend on
 source analysis, compiler lowering, MIR interpretation or code generation. The CLI
@@ -159,31 +164,38 @@ shows the CLI and SDK handoffs.
 `kagari-package` acquires and resolves sources before compilation. `ProjectInputs`
 combines workspace discovery, member selection, whole-workspace locking and isolated
 source capture. It returns a candidate lock; filesystem publication remains explicit.
-SDK `KagariEngine::compile_package` publishes one capture to its source session and
+SDK `SourceSession::compile_package` publishes one capture to its source session and
 uses the existing checked-program and artifact pipeline. A source-enabled engine
 captures its source root at construction; `builder.source_root(...)` supplies an
 explicit absolute lexical root without filesystem IO. Otherwise native construction
 captures the current directory. Fresh sessions inherit the engine root rather than
-consulting the current directory again. Native-declaration analysis uses an empty
-snapshot and captures generated sources against that same explicit root. Virtual
-`memory://` source identities remain independent of the root. Browser hosts use
+consulting the current directory again. Authored providers use a checked capture
+with explicit package scopes. Virtual `memory://` source identities
+remain independent of the root. Browser hosts use
 this boundary rather than a fabricated working directory or filesystem emulator. Checked results retain their
 source acquisition provenance; no package acquisition runs during execution.
 CLI project commands use these same inputs, select roots before execution and publish
 one shared workspace lock. Each selected package produces a separate Program.
-Generated declaration views and immutable outputs share the workspace build directory;
-outputs include checked-input and emitted-content identity and do not bypass source
+CLI source commands do not publish declaration views. Immutable build outputs
+include checked-input and emitted-content identity and do not bypass source
 checking. See [CLI loading](spec/module-loading.md#cli-loading) for selectors and the
 command-line filesystem policy.
 
-`ModuleDecl::compiler_input_bytes` encodes the complete native declaration contract
-using the existing portable definition/wire records. `AnalysisDatabase` owns and
-caches the provider/settings fingerprint, invalidating it at environment setters.
-It includes offline Host contracts and parser/constant/diagnostic limits, excluding
-runtime callback captures and physical tooling origins. The SDK combines this with
-the exact package source/selection/alias closure and compiler contract identifier;
-`CheckedModule` retains the identity of what was checked. This is input identity,
-not executable evidence or a promise to reuse products across compiler revisions.
+The Sema environment fingerprint covers analysis settings, including parser,
+constant and diagnostic limits. All request documents, including bundled core and
+alloc, and their effective `PackageEnvironment` belong to the source snapshot.
+The SDK inputs also identify the exact package source, selection
+and alias closure, callback-free authored provider contracts when applicable, and
+the compiler contract. Callback captures and physical tooling origins are not
+semantic input identity. A fingerprint is not executable evidence or a promise
+of reuse across compiler revisions.
+
+Source lowering records a checked manifest of the authored closure. Executable
+loading does not require source text. Artifact `retain_source` is opt-in; source
+packages and exact-splice updates require the original manifest.
+A product without one cannot gain it by attaching editor exports or other text.
+Whole-file updates use retained compilation inputs, not an executable lease or a
+reconstructed source package. See [source updates](spec/embedding-api.md#source-updates).
 
 SDK `PackageBuildSet` compares each selected root's complete immutable closure key.
 An implementation, generic body, constant, alias, exact selection or provider change
@@ -195,11 +207,11 @@ no cross-Program atomic publication is implied, and admitted computations retain
 exact bodies while ordinary inner calls select current implementations.
 
 Immutable `ProgramInputs` retains one exact dependency closure and hands external/root files
-to `kagari-source`; HIR derives inline modules from those same captured bytes.
-Inline units share immutable source content, line indexing and an attached physical
-parse while retaining independent module identities and HIR arenas. The
-[HIR query contract](architecture/hir.md#query-work-reuse-and-publication) owns
-logical traversal, diagnostic projection and physical parse validity.
+to `kagari-source`; Sema discovers inline modules from those same captured bytes.
+Inline units share immutable source content, line indexing and one physical
+parse of their exact document while retaining independent module identities and HIR
+arenas. See the [HIR query contract](architecture/hir.md#query-work-reuse-and-publication)
+for logical traversal, diagnostic projection and physical parse validity.
 `SourceDatabase::replace_captured` publishes the complete batch and package scopes
 atomically, preserves unchanged file IDs/revisions, and keeps diagnostic origins
 separate from stable logical keys. Invalid or cancelled batches leave old inputs
@@ -209,11 +221,13 @@ usable. Retained source and analysis snapshots own their previous scopes and byt
 aliases and opaque selection fingerprints. It carries no filesystem or acquisition
 policy. HIR resolves `crate`, `self` and `super` against structured module identities;
 the root path is empty. Installed native aliases remain separately registered inputs.
-Complete package membership and direct dependency edges determine body checking and
-trait candidates. Module traversal uses a package hub rather than all-to-all member
-edges. Source visibility still controls name lookup independently of closure membership.
-Namespace/type/callable comparisons guard incremental reuse when bytes, bindings or
-exact selections change. Native provider contracts remain separate analysis inputs.
+An importer-local alias selects an available package; the binding alone does not
+activate impls. Resolved references and explicit module edges determine the
+participating closure. A package hub includes every member without all-to-all
+edges, so uncalled bodies in participating packages are still checked. Source visibility still controls name lookup independently of closure membership.
+Each request computes namespaces, types and callable facts from its captured inputs
+at the requested analysis depth. Authored provider documents supply declarations to
+HIR; their checked binding and Host contracts enter separately at executable admission.
 Checked Programs also own the public namespace graph and canonical function
 declarations, plus a separate root `main` capability. Module aliases
 retain finite graph edges, including cycles; lookup bounds path length. Public generic
@@ -228,16 +242,16 @@ their contracts, available executable applications, and the separate zero-argume
 root entry. Declaration discovery is not evidence that an application can execute.
 Bytecode carries the same graph through canonical encoding and identity traversal.
 Its verifier binds retained declarations to exact module/function slots and keeps
-those bindings with suspension evidence. Runtime import remaps graph and binding IDs
-together without rescanning names, preserving the supplying Program version.
+those bindings with suspension evidence. Runtime linking uses the retained graph
+and bindings without renaming declarations or changing the supplying Program version.
 `ExecutableModule::exported_function` resolves executable Program-root public paths
 even on a child executable handle; `exported_function_declaration` also resolves
 unspecialized declarations. `entry_function` separately retains the root entry.
 Reload retains existing module ABI/path checks and additionally compares public
 namespace/function paths and the separate entry signature. Function targets can
 change when the public paths and semantic parameter/result types remain compatible.
-Signatures enter one temporary identity context before comparison; nominal types
-are never compared by unrelated scoped ID numbers. Namespace equivalence joins
+Signature comparison uses canonical declaration names and checked reload
+correspondence for the declarations and binders involved. Namespace equivalence joins
 matching states, preserving cycles without flattening or product-graph expansion.
 Typed runtime `bind_function` consumes checked export evidence and retains a live
 call route; explicit declaration/application binding continues to consume installed
@@ -252,123 +266,102 @@ harness sharing production execution mechanics; they do not grant host entry acc
 
 | Crate | Current responsibility |
 | --- | --- |
-| kagari-common | Portable definition identities/tables/mappings, debug spans, cancellation and bounded decoding |
-| kagari-types | Semantic types, declarations, symbolic defaults, generic checks, numeric/range semantics and offline host schemas |
+| kagari-base | Portable definition identities and their codec, debug spans, identifiers, cancellation and shared bounded-decoding mechanisms |
+| kagari-types | Source-independent types and semantic declaration headers, generic checks, language roles and numeric/range semantics |
 | kagari-source | Source documents/revisions, immutable package scopes, diagnostics, literal grammar, line indices and navigation provenance |
 | kagari-syntax | Lexer, parser, CST and AST views |
-| kagari-package | Compilation-only manifests/workspaces, portable package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
-| kagari-hir | Recoverable analysis, resolution, typing and tooling queries |
-| kagari-abi | Physical value representations, helper ABI, native code descriptors and memory lifetime |
-| kagari-contract | Executable envelopes, checked call/layout/operation contracts, physical lowering and linked verification |
+| kagari-package | Compilation-only manifests/workspaces, source-derived package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
+| kagari-hir | Owned ID-linked HIR, exact source declarations and module import graph |
+| kagari-sema | `SemanticDb` and immutable `ProjectView`s, recoverable lexical resolution, signatures, type checking and checked source inputs |
+| kagari-lint | Optional rules and private binding-usage/attribute-policy projections |
+| kagari-exec | Executable declarations and envelopes, checked call/layout/operation contracts, linked verification and the physical `abi` module |
 | kagari-mir | Typed CFGs, verification, bounded analyses/passes and portable encoding |
 | kagari-compiler | Checked source lowering, specialization, bytecode emission and native input correspondence |
-| kagari-bytecode | Interpreter model, independent verification, codec and artifact envelope |
-| kagari-codegen | Compilation-only verified MIR interface |
+| kagari-bytecode | Compact words, independent verification, bounded v2 codec and artifact envelope |
+| kagari-codegen | Compilation-only interface for projected Compact native facts |
 | kagari-codegen-cranelift | Shared scalar JIT/object emission and executable code ownership |
-| kagari-runtime | Canonical Program/Runtime, interpreter/debugger, sessions/tasks, values, GC, Host/Native APIs and reload |
-| kagari | Source/MIR/backend preparation, artifacts and SDK composition; exact Runtime facade |
+| kagari-runtime | Linked program, actor VM, paged heap, Host and Native boundaries, and task driver |
+| kagari | Source requests, executable preparation, provider composition and the public Runtime facade |
 | kagari-cli | Arguments, filesystem IO and presentation |
-| kagari-analyzer | Stdio LSP lifecycle, URI adaptation and document synchronization over source-owned text/identities |
+| kagari-analyzer | Protocol-neutral editor query library and demand-built indexes; stdio LSP lifecycle, URI adaptation and document synchronization |
 
-Runtime and bytecode have no production dependency on MIR, source/syntax/HIR or
-codegen. Types depends only on common among workspace crates. MIR depends on
-contract/ABI/types/common. Contract depends on ABI/types/common; ABI
-depends only on Serde and has no semantic model, foundation catalog or renderer.
-Compiler core works without `source`.
-Backends depend on codegen/MIR/ABI and backend libraries, not runtime, compiler,
-bytecode or SDK. ABI has no frontend/build-time source generator dependency.
-Source-based dev-dependencies do not change those production constraints.
-LLVM remains deferred; no placeholder backend crate is required. Scalar AOT uses
-Cranelift object output and platform linking. SDK `aot-load` gates trusted DLL
-loading independently of source/MIR/compiler dependencies; `aot-build` adds object
-orchestration. Contract owns bounded persistent metadata, ABI owns invocation
-context/helper layout, and runtime retains the existing installation/lifetime
-boundary. See [AOT deployment](spec/aot.md), including the unpublished workspace
-build-fingerprint policy.
+Runtime and bytecode have no production dependency on MIR, source/syntax/HIR/Sema
+or codegen. Among shared workspace crates, `kagari-types` depends only on
+`kagari-base`, and `kagari-exec` depends on both. The `abi` module is inside
+`kagari-exec` shares concrete declaration, layout, proof, source, update and
+ABI contracts. Runtime checks live bindings and actor ownership at their
+respective boundaries. Bytecode verifies complete Compact executable inventory.
+Compiler core can build without source analysis. Concrete backends use a checked
+scalar projection and shared ABI records without depending on source, compiler,
+Bytecode or Runtime. SDK `aot-load` admits a trusted platform image separately
+from compilation. See [AOT deployment](spec/aot.md).
 
-Native artifacts split physical `kagari-abi::native::NativeArtifact` from
-contract-owned executable function identity, logical stack maps and debug metadata.
-`NativeCompilationProduct` retains the executable page owner alongside that checked
-envelope. Native `ExecutableStackMapLocation::Register/Local` entries name MIR's
-logical temporaries/locals, not bytecode storage banks or a physical native GC
-protocol. Bytecode's separate unified-slot semantic projection belongs to compiler
-lowering; shared semantic validation belongs to contract. Native `.kgr` rendering
-belongs to HIR tooling and the SDK's `source` feature; runtime installations expose
-checked declaration records without generating text.
+The [shared-crate boundaries](#crate-responsibility-target) distinguish semantic
+headers from similarly named executable declarations. Module declaration validation
+also receives an explicit receiver-ownership lookup; installed declaration providers
+supply canonical ownership without an implicit standard-library fallback.
 
-Shared declaration records belong to types, including `FnDecl`, `TraitDef`,
-`TypeDef`, `ModuleDecl` and native callable requirement templates. Implementation
-tags retain symbolic declaration/default links; they contain no Rust entry,
-physical signature or selected callback. Contract owns concrete native imports,
-interface execution tables, selected instances and linked proof catalogs. Types
-checks declarations, binders, substitutions, trait ancestry and applications
-against explicitly supplied records. Module declaration validation also receives
-an explicit receiver-ownership lookup; installed declaration providers supply
-canonical ownership without an implicit standard-library fallback.
-
-Shared substitution, implementation matching and trait ancestry operate on scoped
-`DefinitionId` records. Pure substitution preserves caller/family binders and
-replaces one binder layer; it does not import identities or grant verification
-evidence. Scope validation and interface instantiation require the retained
-`DefinitionTable`. Bound substitution delegates merging and ordering to the shared
-canonical bound normalizer: if two parameters both become `i32`, their constraints
+Shared substitution, implementation matching and trait ancestry use canonical
+`DefinitionId` names. Pure substitution preserves caller/family binders and
+replaces one binder layer; it does not establish declaration membership or grant
+verification evidence. Interface instantiation uses the applicable declarations
+and proofs from its explicit environment. Bound substitution delegates merging and
+ordering to the shared canonical bound normalizer: if two parameters both become `i32`, their constraints
 merge and sort by exact definition identity, independently of ID allocation order.
 Source lowering, linked proofs and Native builders consume that same result.
 
-HIR depends only on source, syntax, types and common among workspace crates.
-`AnalysisDatabase::default()` has no installed library. Callers supply the complete
-registration closure with `set_native_modules`; `analyze_source` takes the same
-explicit provider vector, and `native::render::declaration_source` takes its
-provider slice. Installed package aliases, an explicitly marked prelude and array
-interfaces come from these records. Language-role validation compares checked
-signatures with the supplied registration declarations. The SDK and independent
-producers install the bundled foundation explicitly; `kagari-stdlib` owns its
-concrete declarations, documentation and implementations. Older snapshots retain
-their declarations when the current database replaces its registration inputs.
+The source layer assembles the complete `SourceSnapshot` and one
+`PackageEnvironment` before calling Sema. [Packaged core and alloc](../library/core/src/lib.rs)
+arrive as ordinary authored documents alongside user and selected provider source.
+Neither HIR nor Sema acquires library source or project import scopes. HIR solves
+module namespaces; Sema checks language roles by canonical identity and signature.
+Retained snapshots keep the original documents, effective scopes and checked facts.
 
 ## Reusable preparation and independent sessions
 
-Runtime's `NativeInstallation` prepares a closed module batch through the same
-transactional installer used for ordinary registration. The SDK builder retains
-that result. Creating a runtime copies its checked registry into fresh runtime
-state instead of repeating module/dependency/callable validation. Construction
-supplies that registry before creating the Host registry, so both use the same
-append-only definition context. Replacing one after construction would split
-identity ownership. Loading and linking each executable still check its contracts
-against the installed entries.
-Subsequent registration remains transactional and local to that runtime.
+The linked `Engine` owns the sealed Rust bindings and Host schema authority.
+`SourceSession` owns its source and environment. Multiple independent source
+sessions can use the same selected provider contracts. A frozen checked capture
+retains its own package scopes, text revisions and query settings. Source
+preparation returns independently verified code; linking that code creates the
+program that supplies actor construction and callable binding.
 
-Registration records and Rust callback captures retain their existing shared
-ownership. Script heaps, loaded generations, host registries, roots, borrows,
-observers and execution/cancellation state are independent. A fresh runtime does
-not duplicate mutable Rust state deliberately captured by a native callback;
-applications needing different captures must prepare different registrations.
+## Lowered source ownership
 
-HIR analysis databases can fork their query state while sharing immutable results
-and an append-only definition identity context. Existing input/revision/dependency
-checks still govern reuse. The SDK retains a native-only analysis baseline after
-validating generated declarations. `KagariEngine::new_session(config)` starts with
-empty user sources and this baseline; it does not copy another session's user
-files, host declarations, parser limits or later query settings. Baselines belong
-to their exact provider set and origin metadata, not a process-wide cache keyed
-by module names. Their lifetime is bounded by the owning engines/sessions.
+Each `LoweredModule` retains the exact authored source and its `Module`.
+`Module.headers` holds span-free `ModuleItems`; `ModuleSourceMap` holds header
+sites. `HirNodes` holds declaration type syntax and a directory of frozen,
+span-free bodies paired with their `BodySourceMap`s. Function, constant and
+static-initializer roots come only from `HirNodes::body_root`, not from the
+headers. Named local functions have their own bodies; closures stay within the
+body that contains them.
+
+Stored node links are compact owner-relative slots. Borrowed node views qualify
+those slots with the lowering and owner, and source lookups use the paired map
+from that same lowering. On-demand item and body fingerprints describe lowered
+structure independently of source ranges. They neither establish checked
+identity nor enable cross-request reuse on their own. See
+[HIR storage and IDs](architecture/hir.md#storage-and-ids) for layout and lookup.
 
 ## Source namespaces and import ownership
 
-HIR source analysis publishes one immutable `NamespaceCatalog` owned by
+HIR import solving publishes one immutable `NamespaceCatalog` owned by
 `ModuleGraph`. Each module's `ModuleImportFacts.scope` shares the catalog's exact
 `Arc<NameTable>`; declaration and body resolution use that table. The catalog
 owns unfiltered namespace candidates and never points back to the graph, import
 facts, declarations or lowerings. Lookup supplies the importer, host declarations
 and cancellation token, then checks visibility at each path component.
 
-`SourceUnit` identifies the logical module, file, revision and HIR arena.
-`SourceDeclRef` pairs that unit with a declaration item; imports and module headers
-are not declaration items. `NamespaceId` distinguishes source modules, associated
-member containers, host modules and installed package prefixes. Aliases and public
-re-exports share canonical targets. Lowering to a local HIR ID requires the complete
-current source unit to match; retained targets cannot index a newer arena. Duplicate
-logical modules remain ambiguous while each source unit retains its own facts.
+`SourceUnit` records the file, revision, lowering and owning catalog. The catalog
+maps it to the logical module. `SourceDeclRef` pairs it with a declaration item;
+imports and module headers are not declaration items. `NamespaceId` distinguishes source modules,
+associated member containers, host modules and installed package prefixes. Aliases
+and public re-exports share canonical targets. The catalog projects foreign
+declaration targets to `DefinitionId`, so moving a declaration to a different
+slot does not change its semantic reference. Navigation and admission still use
+the exact source address: indexing a local declaration requires the complete
+matching source unit. Duplicate logical modules remain ambiguous while each source
+unit retains its own facts.
 
 A real import leaf produces one `ImportDirective` with its written path segments,
 named/glob kind, optional explicit alias, leaf/root source ranges, resolution state
@@ -390,51 +383,50 @@ Import, expression and type path prefixes retain physical source sites for tooli
 executable lowering consumes qualified checked declarations and graph dependencies,
 not syntax provenance. Source-free artifact loading and native backends do not
 consume the HIR catalog. Signature projections follow declarations reachable from
-the local scope and use independently checked callee signatures. Cache reuse checks
-reachable namespace surfaces and the relevant body/signature inputs; local arena
-reuse still goes through the existing explicit remappers. Older snapshots retain
-their immutable catalogs and continue answering old queries.
+the local scope and use the checked callee signatures prepared in that request.
+Older snapshots retain their immutable catalogs and continue answering old queries
+without participating in new analysis.
 
 Checked imported constants are source-owned prerequisites, not alias-owned
-initializer syntax. During body-environment preparation, the ordinary constant
-checker/evaluator runs for each declaring module before statics and function
-bodies. [`CheckedConstants`](../crates/kagari-hir/src/typeck/constant_facts.rs)
-retains types, scalar values, the type table and diagnostics for that exact
-lowering. Body checking reuses those facts instead of evaluating the initializers
-again. There is no interpolation-specific evaluator or new cross-module
-constant-initializer dependency model.
+initializer syntax. During body-environment preparation, Sema checks constants
+once per required owner module in a batch, or reuses eligible checked facts. A
+full-module batch over all supplied modules prepares every owner; a selected-module
+environment prepares its own constants and owners of reachable
+constant declarations and visible inherent constants. This is owner selection,
+not a filter on which constants were used inside the chosen function: the owner
+pass still checks unused constants and local dependencies and detects cycles.
+[`CheckedConstants`](../crates/kagari-sema/src/typeck/constant_facts.rs) retains
+types, scalar values, a view of per-body facts and diagnostics for that exact
+lowering. No second evaluation runs for aliases or consumers in the same batch.
+The [semantic cache](architecture/hir.md#query-work-reuse-and-publication) can reuse
+detached constant facts across views; it does not schedule cross-module evaluation.
 
-[`ImportedConstants`](../crates/kagari-hir/src/imports/constants.rs) projects only
+[`ImportedConstants`](../crates/kagari-sema/src/typed_imports/constants.rs) projects only
 reachable declarations whose complete SourceUnit matches the prepared owner.
 The owner's constant prerequisites must have no error diagnostics, and the checked
 value type must match its declared/inferred type; recovery facts cannot become
-valid imported values. Each SourceDeclRef maps to the checked scalar and original
-Declaration, so aliases share canonical identity and navigation. Definition
-remapping visits both source keys and declaration sites; scalar payloads are not
-reinterpreted from spelling.
+valid imported values. The projection is keyed by `DefinitionId` and carries the
+checked scalar and original `Declaration`, so aliases share canonical identity
+and navigation. Scalar payloads are not reinterpreted from spelling.
 
-Full-file and per-body reuse compare imported constant facts alongside the other
-semantic dependencies, not just import names or signatures. For example, changing
-`pub const CODE: i32 = 7` to `9` must invalidate a consumer's checked value even
-when its `use ...::CODE as code` binding is unchanged. New analysis sees 9 while
-retained snapshots keep 7 and navigation still targets the declaring constant.
-The source revision/arena and existing explicit remapping rules bound reuse;
-there is no process-wide cache keyed by the alias.
+Both whole-module and selected-body analysis use constants from the view's inputs.
+For example, changing `pub const CODE: i32 = 7` to `9` makes the new analysis see 9
+although the consumer's `use ...::CODE as code` binding is unchanged. A retained
+snapshot still sees 7 and navigates to its matching declaring constant.
 
 Import solving is dependency-driven: namespace observations and reverse watchers
 schedule affected modules. At quiescence the solver closes pending dependencies,
 rejects self-supporting cyclic derivations and publishes only complete graphs.
 Cancellation, exhaustion and non-convergence are distinct failures. The
 [HIR guide](architecture/hir.md#an-alias-through-a-public-glob) explains the proof
-and publication boundaries. Inline AST reuse and compact module handles remain
-open in [the review](review.md); no universal resolution speedup is claimed.
+and publication boundaries. No universal resolution speedup is claimed.
 
 ## Compilation Pipeline
 
 ```text
-source database / snapshots
-  -> syntax and recoverable HIR analysis
-  -> checked program
+authored documents + one PackageEnvironment
+  -> parse -> HIR lowering and namespaces -> recoverable Sema analysis
+  -> CheckedProgram -> CheckedSourceModule views -> compiler executable admission
   -> compiler source lowering and bounded reachable monomorphization
   -> verified concrete MIR with sealed analyses
        -> compiler core bytecode emission -> verified bytecode
@@ -448,13 +440,23 @@ source database / snapshots
   -> interpreter, or explicit native preparation/install/execute
 ```
 
-HIR owns source meaning and incomplete-source queries. MIR owns concrete typed
-operations, explicit CFG/effects/origins and checked execution facts. Compiler owns
+HIR owns authored structure and exact source addresses. Sema owns recoverable
+semantic facts: [signature and per-body records](architecture/hir.md#one-function-through-the-tables)
+project qualified handles and diagnostics against the matching snapshot. Analyzer
+borrows those facts for position-based editor queries; lint derives optional usage
+and policy projections. Compilation prepares neither editor scope histories nor
+path-hit indexes; see [editor query views](architecture/hir.md#editor-query-views-and-indexes).
+A recoverable result is not compiler input. Sema checks the reachable closure and
+validates source views (roots, completion, ownership and scoped references); the
+compiler matches independent executable provider and reload provenance evidence
+before elaborating those views without rechecking source types.
+MIR owns concrete typed operations, explicit CFG/effects/origins and checked execution facts.
+Compiler owns
 lowering, not script execution. Backends consume the verified handoff without
 recovering semantics from bytecode or re-resolving syntax. Runtime owns shared
 execution services; the VM supplies the interpreter frame driver.
 
-HIR scalar facts represent every integer, including i32, as an i128 payload with
+Sema scalar facts represent every integer, including i32, as an i128 payload with
 an integer-only `kagari-types::scalar::IntegerType` tag. Checked construction
 enforces the selected type's range; constant evaluation uses the shared integer
 operations. Compiler lowering selects physical constants from that checked tag.
@@ -473,18 +475,19 @@ envelope metadata from the same sealed graph. See the [source preparation API](s
 
 Graph admission first validates every module's local structure, then builds one
 operation-owned set of proof resources and module/declaration/receiver indexes.
-`kagari-contract::types::proofs::resources::ProgramProofs` shares immutable records;
+`kagari-exec::exec_types::proofs::resources::ProgramProofs` shares immutable records;
 each module's catalog selects its exact dependency closure. Carried trait contracts
 record all supplying modules, and equal duplicate records share structural validation.
-Neither a global index nor a declaration's nominal owner grants visibility. Native
+Neither a global index nor a declaration's nominal owner grants visibility. Callable/
 default obligations, associated-output proofs and function-local dataflow retain
 their own scoped checks and budgets. MIR and bytecode graph resources reuse linked
 catalog and override admission only for identical sorted dependency closures in
 the same immutable graph; cancellation is checked on reuse. These entries are
 discarded when verification finishes. Local assumptions and proof queries remain
-uncached. Bytecode lowering prepares its full-program native-default catalog once
-and passes a borrowed view to module emission. Unused malformed contracts still
-reject. There is no process-wide proof cache or first-call verification.
+uncached. Ordinary defaults use checked callable/body contracts and interface
+materialization; [bytecode emission](../crates/kagari-compiler/src/bytecode.rs) has no
+dedicated native-default catalog. Unused malformed contracts still reject. There is
+no process-wide proof cache or first-call verification.
 
 Read-only type-limit checks use the codec's shared depth/node/arity rules without
 constructing wire vectors. The traversal admits at most 64 levels and 4096 nodes;
@@ -497,8 +500,8 @@ seal. Synchronous encoding/fingerprinting remains a bounded, separate operation.
 
 [Source program lowering](../crates/kagari-compiler/src/source/program.rs) owns one
 compilation's retained module states and demand inventory. It initializes ordinary
-function/method/static and declaration obligations once, delivers new function,
-shared-application, interface and layout requests, and drains only pending work.
+function/method/static and declaration obligations once, delivers concrete
+function, table and layout requests, and drains only pending work.
 Single-module lowering uses the same lifecycle; there is no whole-module rebuild
 fallback, process-global cache or separate generic implementation.
 
@@ -512,11 +515,11 @@ identities and outgoing planner-body references remain stable after later demand
 
 The [discovery owner](../crates/kagari-compiler/src/source/program/discovery.rs)
 extracts callable uses and construction summaries only from new bodies/imports.
-MIR owns extraction; contract owns the existing construction-closure algorithm.
+MIR owns extraction; `kagari-exec` owns the construction-closure algorithm.
 At closure barriers, method selection is refreshed over borrowed product views and
 closure runs over retained summaries. Late target availability therefore remains
-visible without rescanning old instructions. Shared applications can create new
-concrete evidence without creating another shared body.
+visible without rescanning old instructions. Generic declarations retain their
+binders; reachable executable bodies, calls and table applications are closed.
 
 [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
 snapshots unoptimized products only after demand closure, completes dependencies
@@ -536,8 +539,8 @@ for a duplicate request or candidate copy.
 
 This follows the operation-owned root/use graph and visited-state principles of
 [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs),
-not Rust's linkage/drop rules or root selection. Kagari preserves shared bodies,
-source diagnostics, checked witnesses and live-update demand closure. The
+not Rust's linkage/drop rules or root selection. Kagari preserves source
+diagnostics, checked concrete selections and live-update demand closure. The
 [bounded measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
 establish removed regeneration on those workloads, not universal linear complexity
 or a change to the runtime call-selection contract.
@@ -596,17 +599,20 @@ runtime models, a universal single-pass verifier or measured speedups.
 Runtime `VerifiedProgram` adopts this bytecode-owned seal and shares immutable code
 across runtime instances. Host bindings, heap state, authority and installed native
 handles remain local to each runtime. Editable bytecode extraction discards the
-seal while retaining the IDs and their immutable definition-table snapshot; decoded
+seal while retaining ordinary records and their declaration names; decoded
 or changed inputs are bounded, validated and sealed again. See
 [artifacts](spec/artifacts.md) and [module loading](spec/module-loading.md).
 
 ## Language contracts and native implementations
 
-`kagari-stdlib` owns explicit core/alloc/std declarations, language-role enums,
-protocol recipes and native library bodies. Runtime and SDK construction install
-no providers. Hosts install exactly the required modules; language-role use needs
-the corresponding checked declarations. Empty scalar/script/Native execution can
-run without stdlib. See [builtins](spec/builtins.md) for the reduced current bundle
+The [core/alloc/std review](review.md#core-alloc-and-std-library-boundary)
+records the rationale and validation status for this boundary.
+
+The [source bundle](../library/core/) defines the language traits and their supporting
+types. For example, `core::cmp::PartialEq` can be imported, implemented and used in a
+generic comparison without stdlib. Sema checks the canonical declaration and the
+compiler selects its `eq` method for `==`. The resulting Script call needs no Rust
+binding. A call to an installed native implementation still requires a matching provider. See [builtins](spec/builtins.md) for the reduced current bundle
 and [collection access](spec/collection-access.md) for the deferred library surface.
 
 `[T]` is a builtin fixed-length array, independent of nominal library declarations.
@@ -621,43 +627,53 @@ raw/primitive, flat call-context or owned typed adapters against the same author
 Kagari signature. Rust signatures do not infer Kagari traits. Immediate builders
 check the complete module at `finish`; module-owned batches separate semantic
 sealing from native preparation. Installation validates dependencies and publishes
-atomically. Runtime construction starts empty. Hosts explicitly install standard modules through the same builder path as
-application modules, retaining independent heaps, host state and generations.
+atomically. Runtime starts with core/alloc bindings; hosts explicitly select optional
+stdlib for source or via its portable installation for artifact-only use. Each
+Runtime retains independent heap and generation state.
 
-All 41 standard traits are explicit registrations owned by `kagari-stdlib`.
-Complete generated modules pass through the declaration parser and ordinary HIR
-lowering. The renderer records identity/range mappings while producing source;
-parsed attribute nodes identify language roles on their owning declarations.
-There is no handwritten-core extraction, source splice or declaration binary.
-Header collection binds LangRole to declaration IDs;
-signature completion validates installed origin, uniqueness, required roles,
-binders, parents and member types before body selection. The 26 core signatures
-belong to explicit standard registrations, checked against the installed records
-and the compiler requirements.
-Module-owned recipes in `kagari-stdlib::foundation` author the contracts and Rust
-implementation associations. `kagari-stdlib::catalog` exposes their sealed semantic
-projection for declaration views using the ordinary parser and HIR lowering. Non-trivia syntax is
-checked against authoritative registrations before native storage, bindings and
-default metadata attach. Core traits retain role/shape validation. Artifacts carry
-declarations, native imports, signatures and selected witnesses; loading checks
-them against installed implementations without parsing source. The ownership model below preserves source-free execution.
-See [native declarations](spec/standard-declarations.md) for registration contracts
+[`library/core`](../library/core/) is the sole source owner of `kagari-core` and
+`kagari-alloc`. It owns the language traits, Script bodies for propagation,
+blanket conversions and iterator adapters, and declarations for scalar operations,
+fixed-array protocols and tasks. `alloc::string` owns `String`, `Default for String`
+and inherent methods such as `trim`. [`library/std`](../library/std/) supplies only
+`kagari-std`: facades, prelude, collection interfaces, `std::math::FloatMath` and
+separately selected `std::io`.
+
+SDK, CLI and editor analysis use the same packaged text, module identities and
+stable source URIs. Checked `std` re-exports resolve to the authored definitions,
+member spans and documentation. Other inputs cannot add to or replace modules in
+core or alloc. Replay freezes these documents with the rest of the source snapshot;
+a new snapshot does not change an admitted program.
+
+`kagari-core-image` verifies the shared [`core.kbc`](../crates/kagari-core-image/core.kbc)
+and exposes callback-free evidence for compiler admission; Sema still sees only
+source. Image generation emits that bytecode and Runtime's exact
+[`core.map`](../crates/kagari-core-image/core.map) selector map together from
+checked `library/core` source. Runtime uses the same verified image, checks the
+map against it, and validates declarations, storage, callables and access before
+publishing its bindings.
+It does not require source, HIR, compiler, stdlib or application bytes to bootstrap
+core. Application linking still checks actual Native imports against installed
+implementations. This is an ordinary verified executable product, not a separate
+binary declaration format. Private `FoundationNative` is unchanged and is not the
+mechanism for the ordinary core/alloc bindings.
+
+See the [core image and binding contract](spec/standard-declarations.md#core-image-and-bindings)
 and the [native registration guide](native-registration.md) for supported authoring
 paths and a complete fluent example.
 
 ### Character pipeline ownership
 
 `kagari-source::literal` owns character decoding; syntax and HIR consume its
-validated scalar rather than defining competing escape policies. HIR owns checked
+validated scalar rather than defining competing escape policies. Sema owns checked
 constant, pattern and operation facts. `kagari-types` retains semantic Char, and
-`kagari-contract::representation` maps it to ABI's explicit Char representation.
+`kagari-exec::abi::representation` maps it to the explicit `ValueType::Char`.
 MIR/bytecode carry those facts through their existing codecs and verifiers;
 executable consumers do not reconstruct source spelling or infer types again.
 Runtime uses the existing scalar bank and compact Value with a distinct Char tag.
 
-`kagari-stdlib`'s `core::char` owner supplies the
-[character declarations](spec/builtins.md#character-scalar), while runtime owns
-[typed host/Serde admission](spec/host-interop.md#character-host-boundary).
+`library/core` supplies the [`core::char` declarations](spec/builtins.md#character-scalar).
+Runtime owns their bindings and [typed host/Serde admission](spec/host-interop.md#character-host-boundary).
 [Executable validation and backend admission](spec/bytecode.md#character-representation-and-validation)
 remain independent of source availability. Character support does not replace
 String decoding, formatting or cursor ownership.
@@ -676,100 +692,133 @@ name resolution and the existing formatting path, not a second expression evalua
 
 ### String traversal ownership
 
-String remains an immutable UTF-8 builtin. The installed library owns len,
-is_empty, contains, starts_with, ends_with, find, slice, trim variants and replace.
+String remains an immutable UTF-8 builtin. `alloc::string` owns len, is_empty,
+contains, starts_with, ends_with, find, slice, trim variants and replace; Runtime
+supplies their bindings independently of stdlib.
 Length and offsets count bytes; slice checks bounds and UTF-8 boundaries.
 StringByteLength is the single retained NativePrimitive and has an exact checked
 String-to-u64 signature. Runtime has no source-container cursor or String traversal
 payload. Chars/bytes/split and array/range traversal await library-owned providers.
 Custom Iterator/Iterable implementations and generic lazy adapters remain ordinary
-checked calls; tracing and publication remain the provider's responsibility under
-the generic Native contract.
+checked calls. Core adapters retain sources and callbacks in traced Script fields;
+any native cursor remains responsible for its own payload and consistency checks.
 
 ## Crate responsibility target
 
-Shared semantic models are separate from executable contracts. HIR depends on
-explicit semantic providers; stdlib owns concrete declarations and implementations.
-The [execution roadmap](implementation-roadmap.md) records implementation work,
-while these boundaries define continuing ownership.
+The three shared crates separate infrastructure, static language semantics and
+executable contracts. Source frontends use the package assembler to supply library
+and user documents to Sema; stdlib owns the optional native library.
+The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 
-| Crate | Target responsibility |
+| Crate | Current responsibility |
 | --- | --- |
-| `kagari-common` | Spans, cooperative cancellation and portable/scoped definition identity, tables and mappings; no host or language API inventory |
-| `kagari-types` | Source-independent types, signatures, traits, generic/member constraints, module declarations/docs, semantic role metadata, offline host schemas, numeric semantics and declaration-level checks |
+| `kagari-base` | Spans, identifiers, cooperative cancellation, canonical declaration names and their portable dictionary codec, shared bounded-decoding machinery; no type or execution policy |
+| `kagari-types` | Source-independent types, declaration headers, generic/member constraints, semantic role metadata, numeric semantics and declaration-level checks |
 | `kagari-source` | Source documents/revisions, line indices, diagnostics, literal grammar and navigation provenance |
+| `kagari-package` | Package acquisition, graph resolution and capture of the selected project sources |
 | `kagari-syntax` | Lexer, parser, CST and AST |
-| `kagari-hir` | Recoverable resolution, inference, trait selection, semantic checking and source queries; rendering explicit registered semantic declarations |
-| `kagari-compiler` | Checked HIR to MIR lowering, bounded specialization, semantic-to-execution conversion, bytecode emission and backend link preparation |
+| `kagari-hir` | Owned HIR, AST lowering, exact declaration addresses and module namespaces |
+| `kagari-sema` | Recoverable lexical resolution, inference/trait selection, semantic snapshots and checked source views |
+| `kagari-analyzer` | Borrowing editor queries and demand-built position/navigation indexes; separate LSP lifecycle |
+| `kagari-lint` | Optional rules, binding usage and attribute-policy projections |
+| `kagari-compiler` | Executable admission for checked source inputs, MIR lowering, bounded specialization, bytecode emission and backend link preparation |
 | `kagari-mir` | Lowered typed CFGs/instructions, analyses, passes, verification and portable MIR encoding |
-| `kagari-contract` | Executable call/native dependencies, logical slots/layouts, operations/effects, semantic-to-physical mapping, executable envelopes and shared linked verification |
-| `kagari-abi` | Physical values, calls, helper ABI, backend descriptors and executable ownership interfaces |
+| `kagari-exec` | Executable declarations, logical slots/layouts, checked operations and calls, linked verification, and `abi` for lowering, physical values/calls, helper signatures, backend descriptors and code ownership interfaces |
 | `kagari-bytecode` | Interpreter instructions/programs, bounded artifact encoding and independent verification |
 | `kagari-codegen` | Compilation-only backend interface over verified MIR and owned native products |
 | `kagari-codegen-cranelift` | Cranelift machine-code emission |
-| `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking and versions |
-| `kagari-stdlib` | Concrete core/alloc/std declarations, docs, exports, Rust bindings and algorithms |
+| `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking, versions and verified core/alloc bootstrap and bindings |
+| `kagari-core-source` | Sole authored source owner for `kagari-core` and `kagari-alloc`, with alias metadata |
+| `kagari-core-image` | Shared verified core bytecode and callback-free executable evidence; no Rust registration or source analysis |
+| `kagari-std-source` | Optional `kagari-std` source and offered prelude metadata, independent of Runtime |
+| `kagari-stdlib` | Optional std Rust bindings, library algorithms and portable installation |
 | `kagari` | Source/MIR/backend preparation, artifacts and Engine composition over the canonical Runtime |
 | `kagari-cli` | Arguments, filesystem IO and presentation |
 
-The names identify responsibilities; reducing dependency count is not an
-acceptance criterion. MIR legitimately connects semantic records and execution
-representations. HIR does not need execution models to understand a declaration.
+The production dependency sketch below emphasizes the shared-crate boundaries;
+it does not list every edge. MIR connects semantic records and execution
+representations. Neither HIR nor Sema needs executable contracts to analyze source.
 
 ```text
-types     -> common
-source    -> common
-syntax    -> source, common
-HIR       -> source, syntax, types, common
-contract  -> types, ABI, common
-MIR       -> types, contract, ABI, common
-bytecode  -> types, contract, ABI, common
-runtime   -> types, contract, ABI, bytecode, common
+types     -> base
+source    -> base
+syntax    -> source, base
+package library assembly -> core-source, source
+HIR       -> source, syntax, types, base
+Sema      -> HIR, source, syntax, types, base
+exec      -> types, base
+MIR       -> exec, types, base
+bytecode  -> exec, types, base
+core-image -> bytecode, exec, types, base
+compiler source -> Sema, HIR, core-image
+runtime   -> exec, types, bytecode, base, core-image
 stdlib    -> types, runtime registration/checked execution API
 ```
 
-Types has no production dependency on ABI, contract, frontend or runtime. Common
-has no reverse semantic dependency. ABI has no semantic, source or runtime
-dependency. HIR has neither direct nor transitive execution-layer dependencies.
-Compiler's source feature consumes HIR; compiler core, backends and runtime keep
-their source-free boundaries. Codegen/backends consume MIR/contracts/ABI, not
-runtime or stdlib. Embed composes the required subsystems and stdlib; standalone
-analysis receives declarations without installing a runtime. Generic runtime,
-HIR, compiler, MIR, bytecode and backends do not depend on concrete stdlib.
+`kagari-base` has no reverse semantic dependency. `kagari-types` depends on
+neither `kagari-exec`, frontend nor runtime. HIR does not depend on Sema;
+neither depends on `kagari-exec` or `bincode`. The compiler's `source` feature
+consumes Sema and HIR; compiler core, `kagari-exec`, backends and runtime keep
+their source-free boundaries.
+Codegen/backends consume MIR and executable contracts, not runtime or stdlib.
+Hosts compose stdlib only when needed; standalone analysis receives authored
+declarations without installing a runtime.
 
-Pure `Ty`, nominal/generic/trait/function/member records, ModuleDecl/docs and
-general type operations belong to types. Collection access, range forms, numeric
-evaluation and offline host declarations belong to focused types modules. Numeric
-evaluation stays shared between constant evaluation and runtime so casts, widths, overflow and trap behavior remain consistent. Span and
-definition identity remain usable by runtime/debug metadata without pulling in
-source documents or analysis.
+[`kagari-types::declaration`](../crates/kagari-types/src/declaration.rs) owns
+semantic headers such as `FnDecl`, `TypeDef`, `TraitDef` and `ImplDecl`.
+It owns `FnSignatureCore`, shared by the semantic and executable callable records.
+[`Ty` and `TyKind`](../crates/kagari-types/src/ty.rs), substitution, trait ancestry,
+generic bounds, language roles and checked numeric rules also belong to
+`kagari-types`. `Ty` is a pointer-width handle to an immutable, `Arc`-backed type
+expression, shared by Sema and source-independent consumers. Equality and order
+are structural; the cached process-local hash and shared leaf allocations are not
+identity. `TypeFlags` summarize the whole tree, so detecting nested `Infer`,
+`Unknown` or `Error` in one `Ty` is constant time. Those recovery types do not
+cross checked boundaries; valid generic templates remain distinct from concrete
+layouts. Type flags do not replace scoped membership, wire shape or cancellation
+checks. Neither semantic headers nor HIR carry installed bindings.
 
-Split mixed records rather than moving entire files mechanically. Declaration
-models can describe symbolic defaults and storage/role capabilities without
-owning selected executable targets, machine representations or Rust pointers.
-Concrete native imports, selected callback/result adapters, interface execution
-tables and linked dependency verification remain in contract. Pure type
-substitution and declaration-level constraint checks belong to types; checks
-that consume executable dependency records remain in contract. Runtime builders
-produce semantic declarations plus separate execution bindings. Host schemas
-describe declared access and passing; actual Rust borrow state remains runtime-local.
-Bounded codecs follow their records rather than creating a shared artifact catalog.
+[`kagari-exec::declarations`](../crates/kagari-exec/src/declarations.rs) owns native
+registration and portable executable declaration records: `ModuleDecl`,
+`ExecutableModule`, Native/Host storage and access policies, paths, retained Script
+expressions and bounded declaration wire records. The executable `FnDecl` uses
+the same `FnSignatureCore` but adds implementation and access policy. For example,
+Sema can check the signature of a Native `read` method without knowing the selected
+binding or receiver access policy. Compiler admission and installation check that
+additional executable evidence; `FnDecl::semantic()` projects the signature and
+callable kind without carrying that policy back into analysis. Actual Rust callbacks,
+storage, borrow state and publication remain runtime-owned.
 
-`Ty` has no execution representation method. Contract exposes explicit
-semantic-to-slot lowering used by compiler and executable verification. HIR's
-inference/unknown/error types remain local; checked portable types describe a
-different stage and need not absorb incomplete-source analysis state. HIR converts
-checked declarations to shared semantic records without depending on execution.
+The executable modules name their roles: `call_contracts` owns checked calls,
+construction evidence and witnesses; `exec_types` owns concrete executable type
+records and linked proofs; `numeric_exec` owns executable numeric contracts and
+scalar payload adapters over shared numeric semantics; `protocol_exec` owns
+executable protocol materialization; `builtin_bridges` owns closed runtime
+primitive identifiers, not library declarations. `declarations::callable` is
+separate from `call_contracts`: it describes implementation selectors and
+receiver policy on declarations, not evidence for executable calls. The
+`kagari-exec::source` module carries authored text and executable associations
+for artifacts; it does not acquire packages, parse or type-check source.
+
+`Ty` is not a runtime type identity. For example, a semantic `Point` type names its
+nominal declaration and arguments, not an admitted instance. Runtime-local
+[`TypeId`](../crates/kagari-runtime/src/metadata.rs) indexes metadata in its
+owning registry; a matching `Ty` confers no installation or generation authority.
+`Ty` also has no physical representation method. Compiler and executable
+verification use `abi::representation` for explicit semantic-to-slot lowering. That module owns
+`ValueType` and the lowering functions; the physical enum itself carries no
+nominal types, binders or proof information. Bounded codecs stay with their
+records; the shared decoding mechanism belongs to `kagari-base`.
 
 ```text
-user KGR + complete generated declaration KGR
-  -> syntax -> HIR checked program
-  -> compiler lowering/specialization -> verified MIR
-       -> compiler bytecode emission -> verified bytecode
-       -> codegen/backend -> owned machine code
+user, packaged core/alloc and provider .kgr + package scopes
+  -> library assembly -> complete SourceSnapshot with one PackageEnvironment
+  -> parse/HIR lowering -> Sema checking -> checked source views -> compiler admission
+    -> compiler lowering/specialization -> verified MIR
+      -> bytecode emission -> verified bytecode
+      -> codegen/backend -> owned machine code
 
-registered semantic declarations -> generated KGR -> HIR
-registered Rust entries/storage  -> runtime installation
+registered Rust entries/storage -> runtime installation
 ```
 
 Place new contracts and algorithms directly in their semantic or execution owner.
@@ -779,106 +828,18 @@ shared native lowerers rather than implementing a second interpretation of them.
 
 ## Unified library registration
 
-The preceding crate boundaries define the semantic and execution split.
-Explicit authored declarations are the authority; generated source and executable
-bindings are products of the same checked registration inputs.
+Core/Alloc and optional Std use independently verified executable images paired
+with exact binding selector maps. The offline producer matches bundled selectors
+and checked signatures, injects callback-free evidence and verifies the encoded
+image. At installation, the Runtime authorizes those exact declarations, policies,
+callable requirements and storage. SDK source profiles independently select the
+authored documents and verify that each provider's source anchors match its image.
 
-Standard and application native libraries supply the same kind of module:
-explicit Kagari declarations, documentation, dependencies and checked Rust
-bindings/storage. Engine construction assembles these modules through one
-registration path. Engine and Runtime construction start without Native providers;
-the host explicitly installs the bundled standard library when it needs it.
-The SDK has no production stdlib dependency, and HIR does not discover or inject
-another foundation catalog.
-Builder-time registration is the initial integration point. Live mutation of an
-already-used engine's registrations is a separate lifecycle decision.
-
-```text
-bundled standard modules       application native modules
-             \                 /
-              Engine registration
-              /                 \
-checked declaration snapshot    runtime-local native installation
-              |                 |
-generated .kgr documents        Rust entries and storage bindings
-              |
-ordinary parser/HIR analysis + cached files for editor navigation
-```
-
-Registration records are the signature authority. The source-enabled engine
-projects its installed declarations into `.kgr` documents before source
-analysis. HIR resolves library and user calls against those documents and checks
-source/registration correspondence before attaching native metadata. Generated
-documents include traits, types, functions, impls, public re-exports, documentation
-and navigation sites. They are analysis views, not executable library bodies.
-Native-only and artifact-only consumers install the same records and entries
-without rendering or parsing source. Successful registration already provides
-their declarations; there is no additional metadata acquisition step.
-
-For editor/LSP use, the tooling host materializes these documents as real `.kgr`
-files in a configurable generated-source cache, for example
-`target/kagari-declarations/kgr-native-v1/<content-hash>.kgr`. The SDK returns
-normalized absolute file paths and precise ranges in the same rendered content;
-LSP adapters encode those paths as file URIs at their protocol boundary. Analysis can retain an
-in-memory snapshot; materialization does not require rereading files to recover
-registered declarations. Filesystem IO belongs to the tooling/host integration,
-not types, contract, HIR's renderer or generic runtime.
-
-Cache identity includes the declaration/documentation content and renderer
-version. Unchanged content reuses a stable path; changed content receives a new
-snapshot path so existing navigation ranges retain their original text. Publish
-complete files before exposing navigation targets and retain files referenced by
-active snapshots. Generated files are disposable views marked as generated;
-editing them does not modify native signatures or Rust bindings. Both standard
-and application modules use this materialization path. In-memory embedding does
-not require filesystem access, while editor integration supplies navigable files.
-
-### Module-owned authoring and preparation
-
-One `ModuleDefinition` owns a canonical module and a consumed recipe. Runtime's
-`ModuleSetBuilder` adopts external providers once into a shared definition context;
-owner-scoped drafts collect explicit signatures, proof facts, prose, storage and
-implementation associations. Same-batch type/trait/member references retain their
-expected scope/category/arity, not fabricated completed contracts. Semantic sealing
-runs the shared native lowerers and catalog checks before publishing a
-`DeclarationSnapshot`; it does not prepare Rust adapters.
-
-The snapshot has no recipes, adapters or runtime roots. Consuming its separate
-`ModuleAssembly` prepares each binding against `SealedPreparation` containing that
-exact sealed declaration and catalog, then returns an all-or-error module vector.
-Preparation is not installation. Failure drops candidate modules and remaining
-pending work; retained declarations survive and external factory side effects
-are not rolled back. Runtime assembly does not itself catch unwinding panics.
-
-Ordinary pending adapters/factories are Local and need no additional `Send` bound.
-Explicit `_send` terminals and consuming `try_into_send` support thread transfer
-of sealed pending work without running factories or sealing again. Recipes and
-configuration callbacks remain local; final native callbacks keep their existing
-thread-safety requirements. No registration operation enables concurrent heap use.
-
-The stdlib's private bundle caches one semantic product and one terminal native
-preparation result. `catalog` owns the immutable projection; `StandardDeclarations`
-reads it without reconstructing another provider cache. Declaration consumers do
-not prepare entries. Concurrent module consumers share the one preparation result;
-ordinary errors and unwinding initializer panics are cached without retry.
-Same-thread recursive initialization rejects; there is no general cross-thread
-wait-cycle detector. Factories must not spawn and join work waiting on their bundle.
-
-Standard contributors keep signatures, prose and Rust algorithms together under
-`foundation` owners (including responsibility-specific submodules). Composition
-owns aliases, explicit exports and prelude selection, not per-method/storage
-routing. An empty facade does not gain a dependency merely from its name:
-`std::array` has neither exports nor dependencies. Nonempty facade dependencies
-are inferred from their actual exports. Each declaration has an independent checked
-binding target even when several declarations reuse one Rust algorithm.
-
-Callbacks capture symbolic handles from their supplied sealed catalog rather than
-querying global declaration caches per invocation or capturing runtime-local roots.
-Loading and execution retain generation, handle, access, selected-call and result
-validation. Assembly has no caller-supplied cancellation token; execution remains
-cooperative, with long native operations polling and preserving roots, cleanup and
-completed effects. The [registration guide](native-registration.md) details these
-boundaries, default-template token provenance and practical authoring.
+Application providers follow the same separation. A source session receives
+authored documents and callback-free contracts. `HostPackage` separately seals the
+engine's Native storage, Native/Host callbacks, Host schemas and fields. Source-free
+linking matches the application's imports against that authorized installation.
+See [embedding](spec/embedding-api.md#authored-source-providers).
 
 ### Numeric scalar library ownership
 
@@ -886,13 +847,14 @@ Runtime's [prepared scalar execution](architecture/runtime/scalar-execution.md)
 uses explicitly generated, committed Rust regions for instruction definitions,
 preparation and dispatch, with a readable handwritten control-flow skeleton.
 
-[`foundation/numeric`](../crates/kagari-stdlib/src/foundation/numeric.rs) owns scalar
-numeric declarations, documentation and bindings. `integer.rs` selects existing
-`IntegerMethodContract` facts and the runtime's shared width-aware integer kernels;
-`float.rs` owns utilities/bit reinterpretation, `math.rs` owns bounded extended math,
-and `binding.rs` shares exact scalar adapters. Each concrete declaration retains an
-independent checked target. Prepared Option symbols and the ordinary pinned
-Option/tuple return handoff preserve GC and generation ownership; generic execution
+`core::num` owns scalar conversions, defaults, parsing, reductions, integer
+policies and float utilities. Runtime binds these declarations using the shared
+width-aware kernels and exact scalar adapters. Optional `std::math::FloatMath`
+owns extended math for `f32` and `f64`; stdlib binds the ordinary trait impls.
+A selected std prelude or `use std::math::FloatMath;` brings that trait into scope.
+Each concrete declaration retains an independent checked target. Prepared Option
+symbols and the ordinary pinned Option/tuple return handoff preserve GC and
+generation ownership; generic execution
 loops do not dispatch numeric method names or acquire another API catalog.
 
 Width-matched Rust operations supply float computation, with local clamp validation
@@ -909,193 +871,90 @@ native bodies still fall back before entry, never replay after a trap.
 
 ### Documentation in registered modules
 
-Documentation is part of the native registration authoring API for standard and
-application modules. Module, trait, type, free-function and method builders expose
-a consistent `documentation(...)` operation accepting full Markdown text. Existing
-registered member kinds, including associated types/constants, fields and enum
-variants, must also carry documentation where exposed. Callers attach docs through
-the owning builder or typed member reference, without editing an internal identity
-map. Multiline literals and `include_str!` of library-owned Markdown are supported
-authoring choices; there is no separate generated documentation authority.
+Authored APIs attach module prose with `//!` and item/member prose with `///`.
+Analyzer reads complete Markdown from the exact retained syntax. Re-export
+navigation preserves the canonical declaration and its docs; explicit impl docs
+take precedence over inherited member docs. Completion may derive a summary
+without replacing the stored text. Document results, mutation and failure rules
+and useful examples, rather than repeating signatures.
 
-Render module documentation as inner `//!` comments and item/member documentation
-as attached `///` comments. Preserve paragraphs, headings, lists, links, blank
-lines and fenced Kagari examples. Extend source documentation queries to recognize
-module docs as well as item docs. The cached file, hover and declaration-document
-queries use the same complete text; a summary may be derived for completion but
-must not replace or truncate the stored documentation. Generated positions account
-for doc lines so navigation still targets the correct declaration/member.
-
-Standard-library docs explain behavior, parameters/results, relevant failure and
-mutation semantics, and useful examples rather than repeating signatures. Preserve
-and extend the existing core docs when converting them to registrations. Trait
-member docs remain available through implementation navigation; explicit impl docs
-take precedence over inherited member docs. Re-export navigation preserves the
-canonical declaration and its documentation. Module overview docs explain how its
-types and functions are used together.
-
-Documentation-only changes invalidate the rendered-source/documentation cache,
-without changing executable type identity, native binding compatibility or ABI
-versions. Keep documentation attached to authoring records; executable validation
-must not depend on Markdown contents. This requirement covers registration APIs,
-generated files and analysis queries; it does not add a documentation website or
-an automatic doctest runner.
+Runtime module builders also retain Markdown for their own authoring records.
+Those records do not provide HIR declarations, syntax or editor locations.
+Documentation does not affect executable type identity or binding compatibility.
 
 ### Registration API
 
-The Engine builder uses the same explicit-signature/binding model as standalone
-native libraries. Registration and configuration operations mutate the builder;
-`build` consumes it and seals the module set.
-
-| API | Behavior |
-| --- | --- |
-| `KagariEngine::builder() -> NativeResult<KagariEngineBuilder>` | Construct an empty registration builder; no providers are installed implicitly |
-| `KagariEngine::new(config)` / `default()` | Seal an empty registration set with the selected/default configuration |
-| `KagariEngine::with_native_modules(config, modules)` | Construct with exactly the supplied checked module batch |
-| `builder.declarations() -> &DeclarationCatalog` | Read the checked providers already registered with this builder; no global foundation fallback |
-| `ModuleBuilder::new(identity, providers)` | Construct one native module using an explicit provider catalog; existing `with_modules` supports additional explicit providers |
-| `ModuleBuilder::from_declaration(...)` | Adopt independently authored scoped declarations for ordinary checked binding/storage registration |
-| `ModuleSetBuilder::new(providers)` | Adopt providers once for module-owned recipes, including same-batch forward references |
-| `ModuleSetBuilder::finish()` | Consume recipes and seal declarations without native adapter preparation |
-| `ModuleAssembly::declarations()` / `into_modules()` | Retain a declaration-only snapshot / consume one-shot native preparation |
-| `builder.install(module) -> NativeResult<()>` | Validate and atomically add one completed module to the builder's registrations |
-| `builder.install_all(modules) -> NativeResult<()>` | Stage a module set and validate its complete dependency closure before publishing, including mutually dependent standard modules |
-| `builder.declaration_cache(path)` (source feature) | Configure SDK tooling materialization of generated KGR files; pure rendering remains in HIR |
-| `builder.build() -> Result<KagariEngine, EmbeddingError>` | Check required language bindings, seal the registration set and prepare source views when enabled |
-| `engine.native_declaration_sources()` (source feature) | Return the complete registered source views and their published locations, including docs and navigation sites |
-
-Use mutable builder operations for registration/configuration. `build` consumes
-the builder. `ModuleBuilder::finish` checks declarations, storage and bindings
-before producing a `NativeModule`. Its provider snapshot must be explicit and
-consistent with the engine's installed providers. Reusable libraries can return
-completed modules for `install`/`install_all`; they need not depend on the SDK.
-Stdlib exposes `modules() -> NativeResult<Vec<NativeModule>>` using runtime's
-registration types and internally staged declarations, with no SDK dependency.
-
-`KagariEngine::new(config)` and `default()` seal an empty provider set through
-the same builder path. The builder is the explicit fallible entrypoint. A host
-that needs the standard library adds a direct `kagari-stdlib` dependency and calls
-`builder.install_all(kagari_stdlib::modules()?)?` before authoring application
-modules against `builder.declarations()`. `with_native_modules` also accepts an
-explicitly composed complete batch. Engine installs exactly its sealed modules
-into each Runtime; there is no hidden standard bundle or reserved library flag.
-
-`NativeInstallation` owns the checked native registration closure and prepared
-host type/path maps in the same definition scope. Creating a runtime copies these
-facts into a fresh `HostRegistry` with independent identity, roots, dirty state and
-borrow tracking; it does not repeat registration preparation. Runtime construction
-owns this registry directly. Loading still validates each program's installed
-contracts, and later registration changes remain local to that runtime. Cloned
-installations share their Rust callbacks and any explicitly captured Rust state,
-but do not share script heaps, sessions or host roots.
-
-Module/trait/type builders expose `documentation(&mut self, text)`; FunctionDecl
-and MethodDecl expose chainable `documentation(self, text) -> Self`. These accept
-full Markdown. Type registration still requires checked NativeStorage and payload
-tracing, and method implementations retain explicit signature/binding checks.
-Methods and associated members keep typed references for configuration; docs must
-survive finalization instead of being discarded when a method lowers its signature.
-Module overview text has an explicit module-level field on ModuleDecl; item docs
-remain attached to their declaration identities in authoring metadata. No Markdown
-fields are added to physical ABI records or executable function signatures.
-
-During `build`, source-enabled SDK tooling renders from the sealed declarations.
-When a cache directory is configured, it publishes complete files and associates
-their URIs with the same analyzed snapshots before exposing navigation. Without a
-directory it retains in-memory documents. Cache IO/errors belong to this SDK
-tooling integration, not to module registration or runtime execution; SDK errors
-retain the failing path and underlying cause. CLI source commands supply `target/kagari-declarations`; LSP hosts configure a
-directory through the builder. Embedded hosts can choose either mode.
-Standalone HIR accepts explicit declaration records and source origins from its
-caller without depending on Engine or stdlib.
+`HostPackage::install` configures a package from exact trusted `ExecutableModule`
+records. The SDK and runtime each validate the facts they consume. The package
+supports typed Native callbacks, explicit receiver loans and checked managed
+storage. Host fields use typed getters and prepared setters with the declared
+mutability, and scoped Host reentry validates actor ownership before resumption.
+The [embedding](spec/embedding-api.md#typed-native-registration) and
+[Host interop](spec/host-interop.md#host-field-registration) specifications own
+public signatures and failure behavior.
 
 ### Responsibility boundaries
 
-| Owner | Target responsibility |
+| Owner | Current responsibility |
 | --- | --- |
-| `kagari-common` | Spans, cancellation and definition identity infrastructure |
-| `kagari-types` | Shared semantic types/declarations/docs, generic constraints, role metadata, offline host schemas and declaration-level validation |
-| `kagari-contract` | Executable call/layout/operation contracts, linked validation, representation conversion and bounded executable encoding |
-| `kagari-abi` | Execution representations, physical native calls, helper signatures and executable ownership interfaces |
-| `kagari-stdlib` | Bundled core/alloc/std module recipes, docs, prelude/re-export inventory, native bindings and owner-local library algorithms |
-| `kagari-runtime` | Generic native module builders, registration checks, linking, heap/host services and execution state |
-| `kagari` | Assemble and validate the engine's module set, supply declarations to analysis and install matching implementations in runtimes |
-| `kagari-hir` | Render registered declarations, analyze generated/user source, collect checked language roles and provide tooling queries |
+| `kagari-base` | Spans, cancellation and definition identity infrastructure |
+| `kagari-types` | Semantic types and declaration headers, generic constraints and role metadata |
+| `kagari-exec` | Executable declarations and Host schemas, call/layout/operation contracts, linked validation and bounded encoding; `abi` covers physical calls and representations |
+| `kagari-std-source` | Authored `kagari-std` source, docs and prelude |
+| `kagari-stdlib` | Optional std Rust adapters and verified portable provider installation |
+| `kagari-runtime` | Core/alloc bootstrap and bindings; generic native module builders, registration checks, linking, heap/host services and execution state |
+| `kagari` | Acquire exact provider inputs, associate checked declarations with Rust implementations, and expose the sealed installation; separately publish authored editor documents |
+| `kagari-hir` | Lower authored syntax and solve module imports |
+| `kagari-sema` | Prepare source snapshots, check types and roles, and publish semantic facts and checked source views |
 
 `TraitDef` is a shared types model; a particular Add or List declaration is an
-instance owned by its library. Neither types nor contract constructs the standard
-library, owns its public API inventory or requires a default global catalog.
+instance owned by its library. Neither `kagari-types` nor `kagari-exec` constructs
+the standard library, owns its public API inventory or requires a default global
+catalog.
 Split semantic and executable fields/algorithms at their actual responsibility
 boundaries; this migration does not create one crate per type or verifier.
 
-The concrete stdlib crate owns the existing declarations and implementations,
-rather than forwarding another crate's catalog. It depends on types and the
-runtime registration API. CLI, web and hosts that select stdlib depend on it
-explicitly; the SDK uses it only for tests/examples. HIR, compiler, bytecode and
-generic runtime have no production dependency on stdlib. Source-only tooling
-receives declaration records from its caller; it does not install an execution
-runtime to discover APIs. Runtime context operations needed by stdlib must remain
-generic checked operations; moving code cannot expose unchecked heap internals.
+CLI, web and hosts select stdlib explicitly; SDK source installation uses its
+optional `stdlib` feature. HIR, compiler, bytecode and generic Runtime have no
+production dependency on stdlib. Source-only tooling receives documents and package
+bindings, not an execution runtime. Standard adapters use generic checked Runtime
+operations, not unchecked heap access. Semantic language-role metadata belongs to
+`kagari-types`; executable role bindings belong to `kagari-exec` where needed for verification.
+Neither is a library API inventory.
 
-LR01 moved the declaration recipes, library-owned namespace inventory, native
-bindings and bundled collection algorithms to `kagari-stdlib`. Runtime construction
-is empty until modules are installed explicitly; hosts select standard modules
-through the mutable registration builder, and Engine construction itself is empty. Namespace
-ownership follows consumer responsibility: public
-library paths belong to stdlib, while executable ownership validation consumes
-checked declaration/representation bindings. Semantic language-role metadata
-belongs to types; primitive execution facts and executable role bindings belong
-to contract when required by source-free verification. Neither is a library API
-inventory. HIR consumes semantic records through explicit provider inputs.
+### Core traits and static declaration checks
 
-### Core traits and registration authority
+The 26 language roles refer to ordinary trait declarations in packaged Kagari
+source. Their signatures and documentation come from that source, not a Native
+registration or a generated view. The optional stdlib implements or re-exports
+these contracts without redeclaring them.
 
-The 26 core trait signatures are ordinary explicit standard-library registrations,
-alongside the other 14 traits. Their KGR analysis views use the same renderer as
-application modules, retaining complete documentation and navigation. There are
-no independent handwritten core trait declarations, embedded declaration binary,
-checked-in generated snapshot or build-time frontend.
+Lowering collects role facts from the owning source declaration and its attributes.
+Checking requires canonical identities, visibility, uniqueness, completeness, binder, parent and member-shape
+checks against [independent language requirements](../crates/kagari-sema/src/language/items/shapes.rs).
+No foundation-admission flag or producer-supplied duplicate trait catalog grants
+eligibility. Forward conversion metadata must match the exposed result type,
+method and associated error contract; unsupported extra supertraits/bounds reject.
+A copied `#[lang]` attribute or same-named application trait is insufficient.
 
-Complete rendered modules use the ordinary declaration parser and HIR lowering.
-Language attributes are recognized through parsed attribute nodes and their
-owning declarations, followed by origin and shape checks. Selection and navigation
-never search for attribute spellings, blank-line delimiters or copied source text.
-
-The renderer records declaration identities and output ranges while producing
-text; parsed syntax nodes supply semantic declaration/member spans. Navigation
-uses those ranges in the exact generated snapshot, including its cached file,
-without searching for attribute spellings or declaration text. Documentation
-paragraphs, fenced examples and blank lines cannot delimit or truncate a trait.
-Compiler-recognized roles still need explicit checks for origin, identity,
-uniqueness, completeness, binders and the members required by language semantics.
-Registration supplies the declarations and checked role/representation bindings;
-HIR collects them from trusted generated views. A copied `#[lang]` attribute or a
-same-named application trait cannot acquire reserved authority. Shape validation
-uses the installed declaration and the compiler's actual semantic requirements,
-not a previous binary product. Ordinary native modules use the same declaration
-and binding checks; only the narrow language-role requirements are additional.
-
-Module builders now receive an explicit `DeclarationCatalog`. The opt-in
-`kagari-stdlib::declarations::StandardDeclarations` helper exposes standard
-references and a checked catalog; the generic runtime does not construct it. Engine publication validates
-the complete dependency closure and rejects duplicates or mismatches atomically.
-Analysis snapshots and runtime installation derive from the same registered module
-set, including bundled adapters such as MapIterator. Existing snapshots and loaded
-programs retain their checked identities and generation ownership.
+Navigation uses the exact retained root or inline AST and physical spans, including
+for bundled declarations reached through a re-export. Core iterator adapters such
+as `MapIterator` are authored Script declarations, not installed providers. Runtime
+installation still requires matching checked bindings for Native operations.
 
 ### Binary products and scope
 
 The former declaration binary, decoder, regeneration example and source/product
-comparison workflow have been removed. Native registration needs no binary
-intermediary. Existing user-program KBC/MIR
-artifacts and their validation remain separate execution features.
+comparison workflow have been removed. Native registration needs no separate
+binary declaration format. The verified core image is bytecode, distinct from the
+optional std provider image and user-program KBC/MIR artifacts.
 
 Crate metadata analogous to `.rmeta` is deferred to a concrete design for Kagari
 crates, separate compilation and build scheduling/parallelism. It must not be
 introduced to carry declarations between an engine and its own registered modules.
-The migration retains the NS01 core/alloc/std paths, canonical re-export identity,
-explicit prelude, Vec, Iterable and existing language/GC semantics. It does not add
-no_std, broader JIT support, new traits or a package manager.
+The core/alloc/std paths, canonical re-export identity, explicit standard prelude
+and existing language/GC semantics do not require a bundled Vec implementation. It does not add
+no_std, broader JIT support, new language roles or a package manager.
 
 ## Synchronous calls and registered storage
 
@@ -1131,9 +990,9 @@ Vec stable sorting edits its actual buffer through a scoped lease. Roots
 protect reference elements during callback reentry. Cleanup restores valid storage
 on every exit; failure may change ordering but preserves the original elements.
 Completed payload mutations remain. No universal collection rollback is promised.
-Lazy native adapters trace source/callback edges and retain checked selections;
-ordinary callback invocation follows current routes, while created closures retain
-exact bodies.
+Lazy core adapters keep their cursor state and callbacks in Script fields and
+closures. Ordinary method calls select current implementations; a captured
+closure retains its selected body.
 Collection cursors check structural revisions on each read; writes commit without
 iteration leases, including while a cursor is parked. Generic execution does not name MapIterator.
 
@@ -1177,23 +1036,15 @@ a separate member-by-member type matcher. Each prepared member pairs its applied
 layout with the complete portable declaration identity resolved at preparation.
 Named construction reads the prepared final segment; portable VariantRef admission
 compares the full identity, including module, segment kinds and occurrences, before
-using that layout. Repeated construction no longer walks the definition table to
-recover names or hash a portable path back into an ID. Independently authored equal
-handles remain valid; same-spelled foreign members fail. Payload scope and generation
+using that layout. Repeated construction reads the retained member identity directly.
+Independently authored equal handles remain valid; same-spelled foreign members fail. Payload scope and generation
 still come from the applied layout, with existing owner and heap checks unchanged.
 These facts belong to TypeArgument's existing lazy member list, adding no separate
 global/call-site admission cache, frame field or executable root.
-Foundation iterator next calls construct through the native function's prepared
-result TypeArgument. The declared-result adapter validates the iterator contract,
-then uses the existing advance/finish/commit kernel: payload roots and mutation
-guards remain live, and checked enum allocation must succeed before cursor progress
-is committed. It does not derive a fresh Option type for every item. General raw
-iterator operations still derive independent result types when no declared native
-result contract is being used; they share the same iterator checks and commit kernel.
-No result type is cached on a cursor or an unscoped primitive type argument, where
-the correct supplying program could differ between callers. Foundation Option
-authoring member handles are prepared from the existing registration catalog before
-bindings are published, removing their duplicate first-execution catalog build.
+Core adapters return `Option<Item>` through their compiled `next` bodies, not a
+native advance/commit kernel. A Native function returning `Option` instead uses
+the checked result type and variant identity for its publication. A symbolic enum
+handle in an authoring catalog is not a cached runtime layout.
 Struct application checks are shared by
 nominal preparation and host object binding; enum preparation belongs to the common
 type-application layer. Its borrowed type view carries
@@ -1268,11 +1119,8 @@ a bounded branch/payload state. The borrow ends before type preparation, allocat
 or reentry; existing argument roots and explicit payload roots retain live values.
 New enum constructors allocate their own required payload containers. Propagation
 preserves result-type failure precedence and forwards failure origin metadata.
-The former owned member-name/payload inspection helper is removed. Standard enum
-authoring handles come from the declaration inventory's existing lazy store through
-`StandardDeclarations::enumeration(name)`; warm lookup no longer constructs a
-temporary StandardDeclarations instance. This declaration cache owns no runtime
-layouts, values or executable versions.
+Standard adapters use canonical enum identities from checked declaration contracts,
+not a second signature inventory.
 
 Linked functions own one layout operand table for struct/enum construction, enum
 patterns and applied field access. Equal operands within a function share one entry;
@@ -1302,40 +1150,36 @@ mutation commit ordering or the collector algorithm.
 ## Interface dispatch
 
 Interface GC objects reference runtime-owned receiver descriptors by checked IDs.
-Rooted calls select a checked ordinal or shared operation without copying the whole
-table. Receiver signatures/operations are prepared on demand and reused; method-local arguments
-and caller witnesses remain per-call. Immutable type facts preserve origins;
-executable environments and parent/operation/application caches use checked IDs.
+Rooted calls select a checked fixed slot without copying the whole table.
+Receiver signatures and operations retain their concrete evidence. Immutable type
+facts preserve origins; executable environments and parent/operation/application
+caches use checked IDs.
 Coordinated tracing reclaims cycles across metadata, heap objects and old programs.
 Inherited calls retain the original root; escaping upcasts publish normal checked
 GC interface values. Metadata sharing does not replace GC roots or code ownership.
 
-Generic methods through interface values use checked shared script/native entries
-with explicit type arguments, operation witnesses and construction capabilities. Static calls retain
-specialization. Native concrete-result adapters carry selected implementation
-proofs, validate the concrete return and box through the pinned interface table.
-Runtime dispatch does not infer types, search implementations or specialize code.
+A trait with a method-local generic member is static-only, including when the
+member is inherited. Static calls specialize; fixed-slot interface calls may
+still carry concrete operation, construction and normalization evidence.
+Native concrete-result adapters validate the return and box it through the
+pinned interface table. Runtime dispatch does not infer types, search
+implementations or specialize code.
 See [traits](spec/traits.md) and [native declarations](spec/standard-declarations.md).
 
 Bound-derived interface construction has one evidence owner in
-[kagari-contract](../crates/kagari-contract/src/callable/construction/evidence.rs).
+[kagari-exec](../crates/kagari-exec/src/call_contracts/construction/evidence.rs).
 A requirement names the source receiver and complete applied interface, separately
 from method requirements. A caller supplies an exact implementation application
-and its dependencies, an existing interface view, or a forwarded capability from
-its own declared bounds. Empty traits require evidence even though they have no
-method slots. HIR selects the proving bound; compiler lowering either specializes
-it through the existing table path or emits a symbolic MakeInterface target.
-MIR and bytecode validate the body scope, receiver/target facts, complete caller
-capabilities and reachable implementation applications without source analysis.
+and its dependencies or an existing interface view. Empty traits require evidence
+even though they have no method slots. Sema selects the proving bound; compiler
+lowering specializes it and emits the concrete table selection. MIR and bytecode
+validate receiver and target identities and selections without source analysis.
 
-Tuple capabilities compose the capabilities of their elements, including nested
-symbolic tuples. They select a canonical generic intrinsic table with one exact
-protocol bound per element; they cannot forward a capability absent from the
-caller's own bounds. Shared forwarding methods call the existing checked tuple
-adapters. Closing an application publishes its table arguments without specializing
-the forwarding body. ABI, MIR and bytecode checks retain the tuple shape, element
-bounds, selected adapter and dependency evidence; intrinsic bridges do not enter
-ordinary implementation search.
+Tuple operations compose element capabilities. Compatible tuple interfaces use
+concrete intrinsic bridges deduplicated by supplying module, receiver and applied
+interface. ABI, MIR and bytecode checks retain the tuple shape, element bounds,
+selected adapter and dependency evidence; intrinsic bridges do not enter ordinary
+implementation search.
 
 [ConstructionScope](../crates/kagari-runtime/src/frame/types/construction.rs)
 retains these exact selections alongside its finite program inventory. Inventory
@@ -1346,8 +1190,8 @@ Associated output TypeArguments retain lexical layout provenance even for
 methodless traits. Immutable type facts contain no executable selection cycle;
 checked environment IDs trace the actual supplying programs and dependencies.
 Construction releases transient frame borrows before allocating through the normal
-interface snapshot/payload validator. Reload does not replace retained evidence,
-and an old shared method can use a new caller's supplied implementation.
+interface snapshot/payload validator. Reload preserves retained type provenance
+while ordinary calls select current code.
 
 The design separates specialized instantiation as in
 [Rust monomorphization](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
@@ -1356,118 +1200,133 @@ from shared type/conformance evidence, following the principle described by
 These living references were consulted on 2026-10-21. Kagari retains its own
 verified artifacts, precise GC, host scopes and generation pinning; neither
 runtime's memory layout or lifetime model is imported. Existing supported native
-paths retain their capability checks and interpreter fallback; shared conversion
+paths retain their capability checks and interpreter fallback; concrete emission
 does not imply new native backend coverage.
 
 
 ## Definition identity ownership
 
-`DefinitionPath` is the exact owned package/module/kind/name/occurrence locator
-used by authoring inputs, fingerprints, debugging and explicit cross-context
-queries. Published native declarations, HIR caches, checked MIR/bytecode and
-runtime metadata use `identity::table::DefinitionId`: an eight-byte Copy handle
-with private process-local table and node indices. Bare handles have no Serde
-codec. Owners retain immutable checked `DefinitionTable` snapshots; builders
-append without changing existing indices. Independent tables reject each other's
-handles, even when the paths are equal. Import resolves exact paths once and maps
-all referenced ancestors into the destination context.
+`ModuleIdentity` names a module independently of any analysis or runtime. Clones
+share immutable storage: a `PackageId`, the concatenated UTF-8 path, and per-segment `u16` end
+offsets. Equality and ordering use package and segment values, not addresses.
+A cached hash accelerates in-memory map lookups; it is not a persistent
+fingerprint. See [module identity and limits](spec/module-loading.md#module-identity-and-package-roots).
 
-`identity::table::module::ModuleHandle` is a checked Copy wrapper around a
-module-root `DefinitionId`, with the same context owner. The definition table
-indexes interned package roots and lexical module children; registering
-`game::combat::damage` also interns its prefixes. `module_child`, `module_parent`
-and `module_of` borrow that owner without constructing copied paths. Lexical
-module ancestry does not change definition-node ancestry: a module root still
-has no definition parent. A registered prefix grants neither module existence
-nor visibility.
+[`DefinitionId`](../crates/kagari-base/src/identity/definition.rs) is the shared,
+immutable declaration name used by HIR, Native/Host declarations, contracts, MIR,
+bytecode and Runtime metadata. A root names a module; each child adds a kind, name
+and occurrence. Clones share the parent chain, but independently constructed equal
+names compare equal. Cached hashes and allocation identity are not persisted.
+Constructing a name checks its path limits, not whether it exists or is accessible.
 
-Source graph construction receives the analysis context, registers source and
-Native dependency paths, then freezes the table retained by `NamespaceCatalog`.
-Source units, namespace/binding owners, dependency edges, checked source exports
-and compiler request/instance indexes carry handles. Lookup never extends the
-writer. An independent context rejects raw handles even for the same lowering;
-old tables reject later appended handles. Portable acquisition and Native
-metadata enter through explicit registration/adoption. Source graphs are rebuilt
-in the destination context, not reused by comparing table contents or silently
-remapping their source arenas.
+Graph nodes, namespace owners, dependency edges, checked source exports and
+compiler request/instance indexes use `ModuleIdentity`. `NamespaceCatalog` owns the
+association from source units to logical owners; a module name alone cannot resolve
+a foreign unit, establish a module's existence or grant access to its members.
+Source references require the matching file, revision and HIR arena. Definition
+roots do not register lexical module prefixes; the namespace catalog owns the
+actual hierarchy. Module order and reachability use the exact logical identities.
 
-Metadata publication visits the local module root and dependency handles and
-checks that the local source unit belongs to its retained catalog. The catalog
-owns its namespace records; source references additionally require file, revision
-and HIR arena matches at lookup.
-Module graph iteration/reachability sorts exact portable identities; executable
-exports and dependencies materialize portable paths at MIR lowering. Canonical
-MIR/KBC codecs retain their existing representation and version identifiers.
-Compiler specialization rounds, source evaluation order and runtime generation
-pins are independent of this logical-module representation.
+### Executable identity
 
-HIR records and shared semantic algorithms use fixed scoped IDs. Reference visitors
-validate retained fields and keys; ID-to-ID remappers rebuild reusable records in
-another context, rejecting collapsed keys and preserving cancellation and limits.
-Shared type, Native/Host declaration, contract, MIR, bytecode and artifact models
-have no identity representation parameter or direct semantic Serde implementation.
-Their scope visitors and ID-to-ID remappers are separate capabilities; vectors
-compose those capabilities without arbitrary representation rebinding. Callable
-proofs, layouts, Native imports and public ABI records use these fixed models.
-Flat codec records share bounded traversal without admitting path-based semantic
-models; only explicit wire records serialize file-local references. Type remapping
-helpers are private to the semantic owner. Common metadata exposes scope validation
-and ID-to-ID imports, with no arbitrary rebinding or whole-record path/file-reference
-projection. Protocol recognition and Host nominal validation require a retained
-table.
-Bytecode verification, linked executable proofs and Host contract validation use
-scoped records directly.
-Bytecode verification checks the complete input reference
-prefix before collecting implicit public declaration names; interning these names
-is separate from validating their ABI. KBC decoding returns scoped unverified
-records with their table, and editable extraction retains that identity ownership
-while discarding executable evidence. Source checking, editor queries and source
-specialization retain their definition scopes. HIR arenas/body handles and runtime
-generations/epochs remain separate safeguards.
+The compiler plans bodies independently of declaration collection. Its instance
+keys lower to [`ConcreteFunctionIdentity`](../crates/kagari-exec/src/exec_types.rs).
+An authored callable uses its declaration and applied arguments; a static
+initializer uses the exact static declaration and has no callable dispatch entry.
+A generated entry uses the module root for placement, not as a function name.
+`GeneratedEntry` describes its role and carries the remaining identity:
 
-Loaded modules in one program share its retained definition table. Public path
-queries resolve once against that table; inherent members, executable-entry
-evidence, constructor selection and nominal layout matching use IDs internally.
-An inherent member exposes its ID together with the retained table for explicit
-queries or exports. ID equality selects a declaration, not a supplying version:
-prepared calls still require closed type arguments, checked callable evidence,
-runtime ownership, borrow admission and generation-pinned receiver compatibility.
+- Closures and async blocks record their exact enclosing instance and a non-trivia
+  token ordinal. Async resume bodies record the exact factory and need no site
+  index; an async block already is a Future body and has no separate factory.
+- A callable adapter records the enclosing instance, site, receiver and applied
+  interface. `run<i32>` and `run<bool>` therefore cannot share an adapter even
+  when both convert the same receiver at the same site. Trivia-only edits keep
+  the identity but update debug spans.
+- A relocated local function keys by receiving module, exact authored local and
+  its own arguments. Separate origin evidence checks its authored signature and
+  preserves source/debug ownership; it does not create a receiving declaration.
+- A generated interface table keys by receiving module and either its closed
+  receiver/interface application or its shared tuple protocol/arity. An authored
+  table keys by its impl declaration. Applications add ordered binder arguments;
+  wrappers add the exact trait member. Helpers, wrappers and tables each keep
+  their own binder scopes. Generated tables do not extend ordinary impl lookup.
 
-Native `ModuleDecl` validation borrows its supplied identity table. Construction
-collects implicit declaration/member names only after checking the input reference
-scope and declaration count; validation never creates a replacement context.
-Trait implementation construction and contract checking share one scoped method
-projection. Merged bounds use exact semantic order, independent of ID allocation.
-Native catalog imports remap documentation keys and collect implicit method/variant
-names that are not necessarily present in the explicit reference closure. Neither
-operation grants declaration or executable authority. Native module editable
-extraction retains the scoped metadata and discards installation evidence.
+Compiled keys are not slot numbers or execution authority. MIR and bytecode
+reconcile `BodyClassification`, exact parent and creation roles against the body
+inventory independently of debug names. Reload compares complete keys, but
+retained closures, Futures and admitted frames still use the selected body and
+type environment; ordinary inner calls still select current implementations.
+
+### Membership and authority
+
+- **Source:** HIR solves module imports; Sema checks uses against the current
+  namespace and declaration records.
+  `CheckedProgram` retains the root's checked module closure; compilation admission
+  checks referenced declarations in their owners and matches provider evidence to
+  the applicable dependencies. Equal names do not make a source address or body
+  fact usable in another lowering or analysis.
+- **Executable:** [MIR](../crates/kagari-mir/src/verify/ownership.rs) and
+  [bytecode](../crates/kagari-bytecode/src/program/identity.rs) check reference
+  membership against inventories derived from actual declaration records (including
+  members derived from their owners), not from layouts, imports or other uses.
+  Standalone bytecode checks local membership; standalone MIR checks its own
+  declarations and can defer foreign references when dependencies are declared.
+  Linked verification checks the supplying owner and its declaration inventory
+  against the referencing module's reachable dependency closure. Retained update
+  evidence uses the body placement's or authored recipe's closure, respectively;
+  the association between an authored source and a materialized body is checked
+  separately. Membership does not replace ABI, visibility, proof, or callable checks.
+- **Native/Host:** `ModuleDecl` and the Native catalog validate against actual local
+  declarations and explicitly supplied providers. An imported requirement is not
+  a declaration or a complete provider. Registration and linking check storage,
+  paths, signatures and bindings against the supplying records before publishing.
+- **Runtime:** Loading shares the immutable verified product and links it to the
+  recipient's providers and installation-owned state. Public paths use the verified
+  export graph; equal declaration names do not identify a product version, a
+  Runtime, or a live installation/generation. Prepared calls and types retain their
+  supplying evidence and still require ownership, borrow and generation checks.
+  Checked [publication correspondence](architecture/runtime/reload.md) can
+  transport selected declaration/binder keys between generations of one installation
+  without rewriting the executable or changing the supplying type provenance.
+
+For example, independently constructing the name `dep::Point` lets a verifier
+look up the same key, but does not make `Point` present. A linked caller must
+reach `dep`, and `dep` must actually declare `Point`. At execution, matching that
+name still cannot admit a receiver from another installation.
+
+### Wire encoding and version identity
 
 Specialization seeds aggregate layout and implementation queues in exact definition
 order. Associated layout dependencies, callable requirements and collected Host
-type declarations use that same semantic ordering; numeric ID-key order is only
-internal storage order. This keeps layout/native slots and emitted bytes stable
-across fresh analysis and retained snapshot reuse without changing source expression
+type declarations use that same semantic ordering. This keeps layout/native slots
+and emitted bytes independent of name allocation order, without changing source expression
 traversal or evaluation order.
 
-Portable KBC/MIR data uses canonical exact tables and four-byte local references.
-Only referenced nodes and ancestors are emitted. Process table numbers, insertion
-order and unrelated interned nodes do not affect canonical bytes or fingerprints;
-ordered arguments, fields and instructions retain their semantic order. Decoding
-rejects invalid/foreign references, duplicate identities, forward/cyclic parents,
-paths above 64 segments and tables above one million records before semantic
-verification and executable adoption. Existing envelope and type limits still apply.
+[`identity::wire`](../crates/kagari-base/src/identity/wire.rs) retains the existing
+portable KBC/MIR identity dictionaries and four-byte file-local references; format
+and ABI identifiers are unchanged. Encoding collects referenced names and their
+ancestors in canonical order. Decoding rejects out-of-range references, duplicate
+identities, invalid parent order, paths above 64 segments and dictionaries above
+one million records. It resolves references to shared names and drops the temporary
+index. Dictionary entries do not declare anything, and decoding is not verification.
+Existing envelope and type limits still apply. Executable keys use a separate
+[flat chain codec](../crates/kagari-exec/src/exec_types/wire/module.rs): at most 64
+entries, each enclosing reference pointing to its immediate predecessor. Terminal
+entries have no parent. Type and node budgets account for the complete key,
+including enclosing instances and typed bridge payloads. Decoding reconstructs
+shared in-memory entries only after the count and parent order checks.
 
 The standalone type-set codec owns private flat node records containing file-local
 references. Encoding orders associated bindings by those references, including their
 paired value subtrees; ID allocation order is not wire order. Serde bounds the flat
 node/binding vectors, then explicit decoding checks shape, depth, canonical binding
-order and references while building scoped types. It creates no execution evidence.
+order and references while building semantic types. It creates no execution evidence.
 The type-set path does not instantiate the semantic type model with file references.
 
 Common native declarations, external type schemas and path requirements use the
 same codec-owned declaration/type records in KBC and portable MIR. Each codec
-visits the scoped reference closure and builds a canonical file table before
+visits the referenced names and builds a canonical file table before
 encoding. Decoding checks that table, resolves file references into IDs and checks
 bounded shapes before semantic verification. Fields, parameters, concrete trait
 arguments and path segments retain their contract order. There is no standalone
@@ -1480,7 +1339,7 @@ with declaration records at kagari-types. Signatures, constraints, trait members
 conversion/default applications and interface/inherent tables encode IDs through
 an explicit canonical table. Type expressions reuse the bounded flat WireType
 codec; nominal associated-output keys and values are encoded together in file-key
-order. Decoding resolves directly into scoped semantic facts without ABI validation
+order. Decoding resolves directly into semantic facts without ABI validation
 or executable evidence. Artifact and reload owners retain their verification and
 publication checks. The fingerprint API accepts specific program, module, artifact
 or public-item inputs rather than arbitrary representation-rebindable records.
@@ -1488,76 +1347,35 @@ or public-item inputs rather than arbitrary representation-rebindable records.
 KBC's private artifact wire records serve file encoding/decoding, encoded-size
 admission and program/module/artifact fingerprints. The same fixed records cover
 functions, instruction operands, interface tables, parent mappings and claimed
-verification summaries, composing the shared contract and Host codecs. Reference
-closure collection and conversion validate the supplied immutable scope before
-implicit declaration collection. Decoding returns unverified facts with their
-table; serialized summary flags grant no executable authority. Header/ABI, resource,
+verification summaries, composing the shared contract and Host codecs. Decoding
+returns unverified records; serialized summary flags grant no executable authority. Header/ABI, resource,
 content hash, graph and loader validation remain at the artifact owners.
 Native-input correspondence requests complete canonical program bytes from this
-wire owner through encode_program_facts, which checks the supplied scope, collection
-and encoded-byte bounds and cancellation. Both the sealed expected program and
+wire owner through `encode_program_facts`, which checks collection and encoded-byte
+bounds and cancellation. Both the sealed expected program and
 fresh MIR lowering use this same fixed conversion. Exact bytes, including floating
 payloads and debug origins, must match; fingerprints do not grant correspondence.
 
 MIR's codec owns fixed module/function/block/instruction records and composes the
 shared layout, Native callable, semantic-slot, module-ABI and Host records at their
 contract owners. It never serializes a semantic MIR model instantiated with file
-references. Encoding reads the verified owner's retained scope and validates the
-bounded wire shape before publishing bytes. Decoding resolves the canonical table
-into scoped unverified facts, explicitly imports them into the verifier context,
-and rebuilds all executable analyses. Shared Host wire conversions accept the
+references. Encoding reads the verified records and checks the bounded wire shape
+before publishing bytes. Decoding resolves the dictionary into unverified records;
+verification rebuilds executable analyses. Shared Host wire conversions accept the
 caller's cancellation token, including member and value-node traversal. Reference
 conversion, record shape checks and executable verification remain separate steps.
 
-Runtime preparation normalizes independent verified inputs into its own context
-while retaining exact immutable version identity and dependency versions.
-`VerifiedProgram` owns a private `Arc<VersionToken>` created at verification;
-`same_version` compares the root and token allocation identity. Clones and
-normalization preserve the token; independently prepared equal bytes do not.
-The token owns neither bytecode nor a definition snapshot and grants no execution
-authority. Source -> A -> B normalization imports from each input's current immutable
-scope, preserving destination references, exports, prepared execution facts and
-accepted-prefix checks. There is no original-only graph or `version_definitions`
-owner. Runtime/epoch admission and actual callable/native dependency leases remain
+`VerifiedProgram` owns a private `Arc<VersionToken>` created at verification.
+`same_version` compares the root and token allocation identity. Clones preserve
+the token; independently prepared equal bytes do not. The token owns no bytecode
+and grants no execution authority.
+authority. Runtime/epoch admission and actual callable/native dependency leases remain
 separate, as specified by the [module store](spec/runtime.md#module-store).
 
-Host registration shares that context with the Native catalog. Function and type
-inputs retain their own checked table until explicit adoption; installed lookup,
-reflection, method binding and path contracts use IDs. A type batch resolves all
-members against a candidate registry and publishes only after the complete batch
-passes validation. Failed adoption may intern identities but publishes no bindings.
-Path descriptor inputs combine scoped semantic segments with runtime-local physical
-type slots; their access, member, schema and canonical fingerprint checks remain
-separate from identity import. Exported Host interfaces retain a table, and foreign
-interfaces validate against their original snapshot before binding comparison.
-Loaded-module Host linking requires the runtime context. Registry replacement is
-not exposed through a mutable runtime accessor.
-
-Runtime/VM interface invocation takes a method ID from the receiver's retained
-execution generation. Explicit Native/storage type resolution likewise takes scoped
-types and checks every reference against the loaded module's immutable prefix before
-preparing type arguments. Later runtime interning cannot enlarge that prefix. External
-path queries resolve through the chosen table at their input boundary; these calls
-never import another scope implicitly. VM reload inputs retain DefinitionMetadata
-through staging and still undergo the runtime's ordinary verification/publication.
-
-Metadata with identity references is copied during contextual normalization;
-reference-free module records can retain their existing Arcs. Implicit public
-names are collected in the destination context by the same bytecode-owned identity
-collector used before verification. Code-image sharing across independent runtimes
-must not be inferred from token sharing. Definition table snapshots share their
-prefix storage, but appending while a snapshot is retained copies the table's
-index containers. The installation-scoped writer deliberately outlives individual
-runtimes and is shared by installation/session clones; independent installations
-provide independent identity lifetimes. Repeated names reuse records, whereas new
-names and retained historical prefixes retain storage until their owners release
-it. The [bounded retention measurements](performance-baseline.md#identity-domain-observations-and-decision)
-support retaining this model for the measured lifetime, not unlimited cheap churn.
-[Snapshot backing evidence](performance-baseline.md#common-owner-snapshot-backing-and-capacity-follow-up)
-separates current capacity, retained COW containers and actual backing release.
-Type/layout holders still retain their supplying program's immutable code after
-executable retirement; [R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
-tracks that separate ownership split, not a new identity writer.
+Retained declaration names keep their own immutable ancestry, not a registry or
+an executable lease. Type/layout holders can still retain their supplying program's
+immutable code after executable retirement; [R13](review.md#r13--type-and-layout-provenance-retains-retired-code)
+tracks that separate ownership issue.
 
 ## Persistent module state
 
@@ -1592,9 +1410,8 @@ an initializer. See [failure semantics](spec/failure-semantics.md#static-initial
 Joint GC traces installation/program bindings to cells, Ready values and pending
 recipes. Immutable descriptor provenance is not an executable root. Clearing a stored
 callback or releasing an installation permits otherwise unreachable code/state cycles
-to retire. Stored Map/Set lookup protocols retain their checked key relationships,
-while script operations and host ScriptMap/ScriptSet handles select current Hash/Eq
-callback bodies per lookup. Users own stable key semantics across updates; publication
+to retire. Stored `HashMap`/`HashSet` lookup protocols retain their checked key
+relationships and select current Hash/Eq callback bodies per lookup. Users own stable key semantics across updates; publication
 neither rehashes tables nor pins old protocol execution. Roots, reentry, cancellation
 and borrow safety remain enforced even when user key semantics are broken.
 Named callable/interface operations use current implementations; retained computation
@@ -1620,766 +1437,54 @@ are necessary for Kagari's shared-state/pinned-code boundary, not performance sh
 
 ## Live installations and publication
 
-`kagari-runtime::module` separates live `InstalledProgram`/`Module` installation handles from
-exact `ExecutableModule` owners. Each load creates independent state and authority,
-even from the same prepared product or display label. Installation identity owns
-statics, script type compatibility and current publication; shutdown retires its
-capabilities. Reload advances it and returns unit rather than replacing live handles.
-
-`ModuleStore` owns installations keyed by checked, nonreused Runtime-local
-`InstallationId`, paired with registry ownership for cross-Runtime admission.
-Members, epochs, static bindings and caches are installation-scoped, not keyed by
-diagnostic labels. `InstalledProgram` shares the installation; `Module` adds a canonical
-logical `ModuleIdentity`, not a physical slot. `ExecutableModule` instead holds
-an immutable `ProgramDescriptor` publication and `ModuleRef` for exact execution.
-There is no legacy `LoadedModule` alias or implicit conversion between these roles.
-
-Runtime's ModuleStore owns a local current-publication map. Identity handles have
-no current cell. `Runtime::module` and binding/source APIs capture one descriptor
-through the supplying Runtime; public graph traversal cannot mix publications.
-`ModuleSnapshot` uses bounded checked module/function/type lookup. HIR owns source
-resolution, compiler lowering owns export/layout demand, contract/MIR/bytecode
-verification owns portable public authority, and Runtime consumes checked facts
-without a frontend. See [public type exports](spec/artifacts.md#public-type-exports)
-and [host paths](spec/embedding-api.md#installed-programs-and-public-paths).
-
-Publication requires a mutable Runtime owner and completes fallible staging,
-provider validation, source association and final normal/retained function links
-before committing current/routes/links together. No callbacks or fallible suffix
-follow visibility; displaced descriptors/tables drop after guards end. Handle-only
-current queries and current-cell synchronization are absent. The exclusive Runtime
-driver remains Send, not Sync; scoped backend views retain dynamic admission.
-
-Binding validates registry ownership, exact installation registration/identity
-and liveness before selecting evidence. Layout/enum/type-argument admission preserves
-installation-qualified nominal identity. `LinkedProgramBindings.shared_traits`
-records actual native imports and immutable `ProgramLayouts` retains that authority;
-a same-named script trait or empty provider cannot substitute for it. Public export
-authority stays distinct from dependency-only private declaration/layout proof.
-Compatible publications reuse checked type authority; independent installations do
-not gain object/static interchange or cross-installation linking.
-
-Exact execution, object/type layouts and native products retain required leases;
-sharing a descriptor or identity handle is not an execution lease. Live handles
-never pin old publications. Type-only payload separation remains the unresolved
-[R13 finding](review.md#r13--type-and-layout-provenance-retains-retired-code): an
-ObjectType can still retain more executable payload than logically needed. Cleanup
-releases records after their actual owners end; namespace completion does not claim
-that split. Immutable products and optional MIR are shared across independent
-Runtime installations; local bindings, statics, heaps and authority remain local.
-
-The ownership precedents are [JVMS 25 搂5.3](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.3)
-(defining owner plus name), the [Rust Reference's public aliases](https://doc.rust-lang.org/reference/items/use-declarations.html)
-(canonical item authority distinct from its containing path), reviewed on 2026-10-24. The
-[reload ownership references](architecture/runtime/reload.md#reference-mechanisms)
-record the separate immutable-product and retained-body precedents.
-Kagari adopts neither loader delegation/initialization nor JVM concurrency or Rust's
-complete source-path rules. Its installation leases and exclusive publication
-boundary remain its own; no performance improvement is inferred from these precedents.
-
-`module::dispatch` owns installation-stable `CallRoute` identities, publication
-mapping and current target tables. Linking captures checked declaration/application
-routes once. Direct/shared/recursive calls, interface dispatch and native callbacks
-select through this owner; they do not perform source lookup or trait inference.
-Alias lookup at binding chooses the declaration once, not a string to re-resolve at
-every call. Named `Function` handles and named script function values carry routes
-without obsolete executable leases. Receiver/type scopes and argument/result checks
-survive transport to the current executable.
-
-Generated closure/Future/resume bodies, admitted frames and queued invocations have
-exact owners. If a v1 Future resumes after v2 publication, its instruction stream
-remains v1 but an ordinary call to a changed helper enters v2. A recursive ordinary
-call also selects current code, not the resumed frame's old dependency set. Exact
-native prepared-code handles retain their separate code/version contract; this is
-not permission to run a mismatched native product.
-
-`publication` owns runtime-wide synchronous activation and exclusive publication
-admission, separately from parked session/frame storage. Callback, observer, reentry,
-driver and cleanup scopes count until they end. Parked work does not block a
-host-top-level publication. `PublicationGuard` rejects execution/resumption, driver
-consumption and another publication while held. Staging builds metadata without
-initializers, callbacks or GC-driven host destruction; commit revalidates the base,
-installation and bindings before one visibility change.
-
-`kagari-contract::updates` owns frozen declaration comparison, retained application
-demands and static-only local initializer comparison. Explicit authored body provenance
-identifies each initializer's own recipe/generated bodies without following ordinary
-callees. Direct expression tokens (excluding trivia), checked bindings and local
-executable facts remain fixed; Hash/Eq and ordinary helper bodies may change.
-There is no protected-root dependency graph or global `Unknown` freeze. Independent
-executable verification still reconciles provenance, canonical bodies, checked
-selections and surviving instructions with inventory, including source-free products.
-Declared signatures, types, layouts, trait relationships and retained demands remain
-separate requirements, not inferred from heap liveness. The
-[activation specification](spec/module-activation.md) owns admission and preserved-state semantics.
-
-SDK `Compilation` explicitly owns immutable compilation inputs, independently
-of Runtime's executable Program. `CheckedInputs` captures bytes/origins, package/
-declaration environment, root and compiler/acquisition identity; `CompilationInputs`
-adds lowering/preparation settings. An update creates a fresh analysis database,
-checks one bounded complete batch and lowers with the canonical Program's retained
-demands. NativeCompiler consumes the explicit Compilation's optional verified MIR;
-its bounded cache and compiled pages remain separate owners. No mutable engine
-session, filesystem acquisition, callback or installation authority lives in the
-inputs. Runtime installation retains only the typed executable product; it neither
-retains source/MIR preparation nor recovers SDK state through a downcast. Cloned
-Compilations may share inputs/MIR by Arc, and their last explicit owner releases
-them while installed bytecode/native pages can remain live. Missing source input
-rejects updates; exact product/native-input and publication checks remain mandatory.
-
-Source text has a separate owner: bytecode verifies an optional source package
-against executable source-manifest anchors, then runtime `source` supplies exact
-snapshots, opaque declaration locators and handle/value/frame observations. These
-retain diagnostics, not code leases or private-call authority. Ordinary preparation
-retains source; artifact export defaults to no source, independently of debug/MIR.
-An artifact source package does not reconstruct a compilation capsule. See the
-[source API](spec/embedding-api.md#exact-source-inspection) and
-[artifact contract](spec/artifacts.md#retained-source-packages).
-
-The comparison with [Java SE 25 Instrumentation.redefineClasses](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html#redefineClasses(java.lang.instrument.ClassDefinition...))
-is limited to active-frame body retention, new-invocation selection and preserved
-static values. Kagari additionally owns cold Futures, closure captures, installation
-identities, explicit roots, frozen contracts and fixed direct initializer recipes; it
-does not adopt JVM class loading, object migration or JVM concurrency. This describes
-ownership and semantics, not a measured performance improvement.
+`Engine::link` creates a linked program with exact installed provider bindings.
+`Program::into_shared` enables compatible publication for its independent actors.
+`SharedProgram::prepare_update` stages and verifies the complete candidate against
+the expected base. Publication atomically changes the selected executable after
+checking retained demands and unchanged declaration contracts. Preparing and
+publishing run no script or Host callbacks. Existing actor-local statics retain
+their value and original lazy initializer contract. See
+[module activation](spec/module-activation.md#live-installations-and-call-selection).
 
 ## Runtime Model
 
-The active [runtime ownership and host object API](runtime-ownership-and-host-api-design.md)
-replaces distributed Rc ownership with central checked stores and automatic host
-leases, and targets exclusive execution in a Send runtime. It also owns typed
-registration, managed object mutation and checked host function/trait calls. The
-following paragraphs describe the implemented ownership, compact values and interpreter storage.
+The [Runtime architecture](architecture/runtime.md) owns the implemented Runtime.
+Its six execution subsystems link code, run the VM, manage the actor heap, guard
+external Host state, install Native adapters and drive tasks. SDK entrypoints
+compose those same owners.
 
-The runtime owns values, the script GC heap, explicit roots, host registry,
-module versions, installed native code owners and execution sessions. The VM
-drives verified bytecode against these services. GC does not scan or own Rust
-host state. Host calls use scoped borrow validation; deep host mutation uses
-checked typed paths rather than retained Rust references or reflective field lookup.
-See [runtime](spec/runtime.md), [host interop](spec/host-interop.md) and
-[typed path mutation](spec/typed-path-mutation.md).
+Checked source lowers to verified MIR and emits `CompactOp(u32)` words. The
+bounded `.kbc` v2 codec carries those words and exact tables. Independent program
+verification checks typed scalar/reference banks, call and branch targets, source
+origins, static recipes, Native/Host contracts and retained publications before
+Runtime linking. A source attachment augments inspection while the executable's
+identity and validation remain the same.
 
-Internal `Value` is a 16-byte `Copy` tagged value. Scalars retain complete payloads;
-strings, immutable tuples/ranges, mutable objects and host descriptors carry checked
-12-byte heap identities (owner, slot, generation). Copying a Value neither copies
-text/aggregate contents nor acquires ownership or a root. Tuple updates allocate a
-replacement tuple while sharing referenced children; mutable children retain alias
-semantics. Host descriptors are heap records, but referenced Rust state remains
-outside the script heap. Runtime-only ephemeral IDs remain a distinct value tag.
-Every heap access still checks owner, generation and object kind. Saturated slot
-generations retire storage; owner/slot exhaustion cannot truncate or wrap identity.
+Each actor has private roots, mutable state and a lazily allocated VM scratch.
+Kagari uses a nonmoving paged heap. `Option<T>` has the boxed enum ABI. Whole
+object-safe dynamic interfaces retain exact associated type applications.
+`Iterable` returns its associated `Iterator<Item = Self::Item>` contract, and
+`IteratorExt` uses ordinary checked iterator calls. Direct Host fields match exact
+registered identities and access. Rust state is external to the heap. Native apps
+and Host reentry use scoped loans and validate carrier, actor and generation.
 
-The heap directory stores generation and a kind/store locator (12 bytes on the
-measured 64-bit target). Runtime-owned native
-records carry their u64 mutation revision next to the erased Rust payload, so other
-object kinds do not pay for native invalidation state. Allocation initializes a new
-native identity's revision even when its payload was copied from a mutated object;
-payload replacement within an existing identity preserves and commits that identity's
-revision. Dense typed stores own each payload family; native
-arrays and custom Rust payloads retain their existing native owner.
-Rare candidate-initialization ownership is keyed by full identity outside the
-common directory slot. Sweep updates private locators when compacting records,
-keeps generation tombstones, shrinks payload capacity with hysteresis and disposes
-only nonempty detached batches outside storage borrows. Exact per-kind retirement
-counts avoid rescanning unchanged stores; a wholly dead store transfers its buffer.
-Native destructor panics remain isolated per payload and quarantine execution
-while cleanup continues. Dead-object discovery walks occupied concrete stores via
-their directory back-references rather than scanning generation tombstones.
-Interface wrappers alone need a narrow occupied-directory index: they retain the
-direct snapshot locator, and the index neither owns metadata nor equates snapshot
-liveness with wrapper liveness. This is not a second all-object liveness table or
-a claim that total GC is O(live); root-table snapshots, marking, metadata scans and
-changed-store compaction retain their separate costs.
-
-`ResourceState` owns aggregate logical occupancy and attributed backing pressure.
-`HeapCharge` carries `logical_units` and `retained_bytes`; each `NativeObject` owns
-its committed payload charge, excluding the heap identity. Preparation samples
-`NativePayload::charge()` once and adds the erased Box's shallow size exactly once.
-Checked storage owners update the record on mutation; relocation preserves it and
-sweep releases it without resampling providers. Strings and native buffers use
-known capacities; hash tables use capacity-based estimates. Shared metadata,
-referenced objects, external host resources and runtime arenas are not attributed
-to a native payload. The byte ledger is deliberately partial, not RSS or a quota;
-[GC accounting](spec/runtime.md#gc-heap) defines its coverage and exclusions.
-
-A reserve can increase byte pressure without increasing logical occupancy. Clear
-or truncate can reduce occupancy while retaining capacity; detached editing still
-charges its buffer. If a later preparation step fails, successfully reserved backing
-remains charged even though no element was published. Release and sealed cleanup
-accounting remain available after termination/quarantine, without allowing new
-execution. Either logical/metadata occupancy or retained-byte pressure can schedule
-collection, only at safepoints. The byte floor defaults to 64 KiB; after collection
-its threshold is `max(floor, 2 * live retained bytes)`. Setting
-`collection_threshold` to None disables both automatic triggers.
-
-The accounting mechanism follows the successful allocation/reallocation delta
-boundary in Lua 5.4.8 [lmem.c](https://github.com/lua/lua/blob/v5.4.8/lmem.c) and
-[lgc.h](https://github.com/lua/lua/blob/v5.4.8/lgc.h): charge retained storage, not a
-requested allocation that failed. Kagari owns Rust buffers and records their
-charges at checked storage transitions; it does not copy Lua's emergency collection
-inside allocation or incremental GC-debt policy.
-
-Script struct records share a closed physical layout and locate their initialized
-bytes in one heap-owned arena. Scalar fields use exact semantic widths, Unit uses
-no bytes, and managed fields store a tag plus the full 12-byte checked identity.
-Point { x: i32, y: i32 } therefore uses eight field bytes, independently of its
-directory/record/shared-description cost. Safe native-endian byte copies support
-unaligned fields and preserve float bits. GC scans only described reference fields.
-Construction admits scalar Values through the closed description and shared scalar
-domain rules; managed fields still check heap ownership and nominal/environment
-compatibility. Admission finishes before accounting or object publication. Rejected
-construction publishes no object or description root. Allocation reserves arena/record
-capacity before publication; collection compacts surviving rows and updates offsets
-under the same exclusive heap borrow. No raw
-address or view survives either operation. General Value/reflection APIs use the
-same field codec; tuple/enum slots and native buffers keep their existing models.
-
-Physical-description lookup reuses canonical layout identities scoped by registry
-and supplying module generation. Canonical identity already includes the full
-shape and nominal argument provenance; detached descriptions retain a structural
-key with those facts. Weak entries neither root executable state nor retain dead
-field storage and are pruned after disposal. Layouts keep immutable type metadata;
-interfaces/closures separately trace their actual executable dependencies.
-
-Interface snapshots keep their receiver and parent-view cells private and share
-an immutable description of the receiver table, methods, applied types, environment
-and lazy operation selections. Equivalence includes the supplying version, table,
-nominal type argument provenance and ordered construction dependencies. Each boxing
-operation still admits its own receiver. The weak registry introduces no root;
-metadata tracing visits a shared description once and traces each receiver/view
-separately. Sharing parent snapshots would incorrectly share receivers and is forbidden.
-
-Heap interface identities locate those snapshots directly through the common
-directory; there is no separate wrapper payload vector. Metadata snapshots retain
-their own full owner/slot/generation IDs. Every live heap wrapper traces its snapshot,
-and collection invalidates dead heap IDs before metadata detaches, so a published
-locator cannot survive snapshot-slot reuse. Checked metadata tokens and caches still
-validate their complete identities. Multiple wrappers may share a snapshot while
-keeping distinct heap identities, and a metadata-only root can outlive every wrapper.
-Rewrapping that snapshot publishes a fresh heap identity. Publication validates the
-full token and receiver, and rejects a snapshot slot that cannot fit the u32 locator.
-Access borrows the metadata owner only long enough to copy the complete ID;
-allocation and sweep obtain logical units from the immutable description through
-that checked ID, rather than widening every transient object view with a count.
-Receiver/description storage is neither cloned nor rooted by the transient view.
-Shared metadata views and mutable heap storage retain their separate borrow owners.
-
-The storage and scalar-transfer kernels use safe Rust. Any future bounded unsafe
-kernel must expose a safe owner-controlled API with enforced bounds, initialization,
-alignment, aliasing and lifetime invariants, and focused validation including Miri
-or applicable sanitizers. Check elision additionally needs measured benefit over
-the safe baseline; it cannot replace host, owner/generation, source-free or reload
-validation with assertions about trusted callers. Full handles remain in struct
-storage: owner elision saved only a projected 0.49% on the frozen node workload and
-was deferred. See the [storage measurements](performance-baseline.md#runtime-storage-2026-10-16).
-
-Canonical `LoadConst` refers to a deduplicated module constant table by checked
-`ConstantId`. Equality of portable float constants uses their exact bits. Shared
-verified programs contain no runtime heap identities. Each runtime module record
-lazily materializes its own string constants and traces them as edges of that
-version. A module-owned ConstantPool uses single-assignment cells shared by its
-runtime-local function links. Frame entry admits the links together with closed
-interface calls; warmed prepared loads address a physical destination and checked
-constant ordinal without resolving the module store again. They retain heap identity
-and destination representation checks. An empty cell exits the cursor, releases all
-transient frame/bank/session borrows, and invokes the same materializer as the checked
-public/native entry. Allocation cannot collect or invoke user code; it publishes the
-module edge before the next safepoint. The active frame roots that exact version
-through materialization and destination publication. The cold transition consumes no
-extra logical instruction and recomputes GC state at the successor. Neither the pool
-nor its function links supply independent roots or live in shared verified code.
-Repeated loads copy only the Value. Reclaiming an obsolete module releases
-its pool; independently rooted escaped strings keep their bytes without retaining
-the old module state. Standard string input operations borrow scoped UTF-8 views;
-owned Rust String conversion remains an explicit copy at the host boundary.
-
-Persistent root values live in a heap-owned generational table. Host/debug handles
-carry Arc leases and checked root identities; value access requires the owning heap
-and validates the exact lease pointer. Final lease Drop sends only the complete
-owner/slot/generation ID through MPSC, including from another thread. The table
-drains releases during registration and collection/snapshot preparation, checking
-the ID and that no strong lease remains before reuse. No registration-wide prune
-scan remains. Snapshot copying still upgrades and temporarily holds weak leases;
-a delayed notification cannot make a dead lease live. The channel retains neither
-values nor runtime ownership, and late drops tolerate receiver destruction.
-
-OpenJDK 25 GA [OopStorage](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/shared/oopStorage.hpp),
-its [iteration](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/shared/oopStorage.inline.hpp)
-and [maintenance](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/gc/shared/oopStorage.cpp)
-provide the applicable mechanisms: occupied-entry traversal and release-driven
-maintenance. OpenJDK clears allocation bits immediately and defers selected block
-list work; it does not use Kagari's root-ID queue. Kagari instead has exclusive
-heap ownership, cross-thread Arc drops, checked generations and existing dense
-stores, not concurrent raw oop access. Neither mechanism removes graph tracing or
-establishes an unmeasured timing improvement.
-
-Execution values instead occupy reusable contiguous runtime-owned frame windows
-in separate scalar and managed banks. Preparation uses layout's physical
-`scalar_type` classification for both allocation and layout: a managed capture
-cell remains managed even when its content type is scalar. `SlotColor` explicitly
-distinguishes managed locations from scalar colors; only scalar intervals enter
-the interference/free-color pool. `FrameLayout` consumes dense scalar colors
-directly, while every managed location stays distinct and rooted. Common logical
-ranges, parameter entry uses, CFG/debug liveness, closed endpoints and public
-reuse guards remain intact. Bounded preparation accounts for classification and
-scratch and falls back to distinct locations when reuse analysis exhausts its
-budget. For example, two non-overlapping scalar lifetimes can share a location
-even with an intervening managed lifetime; genuine debug/CFG overlap still prevents
-reuse. [RL01 measurements](performance-baseline.md#rl01-scalar-storage-class-allocation-2026-10-23)
-separate backing capacity from preparation work; fewer slots do not imply faster
-execution.
-
-Scalar slots hold complete 64-bit payloads
-and explicit initialization flags; managed slots retain ordinary Values and full
-handle identities. GC traces the managed bank and program/environment edges, including suspended
-callers, independently of host leases. Session frames use indexed storage.
-The window table owns a free chain inside vacant identity slots. Backlinks permit
-trailing holes to be trimmed without searching live windows or the free chain.
-Allocation reuses the free head in constant time; owner/index/generation checks
-still reject stale and foreign handles. Retirement immediately drops executable
-dependencies even when the vacant identity slot remains available for reuse.
-`ExecutionStack::execute_region` admits the active session/frame scope and window
-owner/generation, then borrows bounded scalar/managed banks for the closed operation.
-Its cursor is private and cannot escape to callers or accept callbacks/external Values.
-Region admission also selects one immutable ExecutionFunction and borrows its exact
-ExecutableModule and optional LinkedFunction separately from the mutable PC/executing
-position. Scalar, managed, field and index handlers share those views. The scalar
-kernel operates directly on this cursor; it no longer reconstructs a second cursor
-or reselects the function after every managed operation. Field/index ordinal checks
-and lazy scoped-layout transitions remain, and missing runtime links still fail at
-the operation that needs them. No persistent frame field, code clone or extra module
-lease is needed: all views end with the original frame/window borrow.
-Internal operand access reuses these borrows without repeated session or window lookup;
-the region releases them before returning to GC, observation, calls or reentry.
-Scalar execution explicitly checks equal payload/initialization bank lengths at its
-non-inlined segment entry. Admission already projects the same range for both;
-the check exposes that invariant to code generation so indexed access can share
-one bound. Safe slice indexing, initialization and payload-domain checks remain.
-Known-domain comparison entrypoints request inlining into the prepared handler;
-dynamic domain dispatch remains out of line. Both use the same checked comparison
-owner, and machine-code inspection is required to verify the intended call boundary.
-Checked external frame access and region entry still enforce sticky termination and
-quarantine. Internal writes retain heap-value validation, bounds and slot representation
-checks through the same bank access implementation as external frame access.
-Window generation checks continue to reject expired native views.
-
-The VM driver classifies authoritative runtime state on activation/resume and after
-await transitions. Internal call, native-entry and return transitions carry the action
-established by their runtime owner directly to the driver. Ordinary progress retains
-its script action instead of probing pending waits and native entry/return state.
-This action is local control flow, not a second persistent session state; every
-resumed activation classifies again.
-Region exits release operand borrows before observation, collection, native callbacks,
-frame changes or parking. Completed-value publication belongs to the operation owner:
-a successful closed-region slice/safepoint/return records completion while that
-frame is still admitted; cold constant/tuple transitions, field operations and
-fixed native operations record it after successful destination/mutation publication.
-The outer region wrapper does not reacquire the current frame merely to mark
-completion. Failed operations do not publish a completed result, and completion is
-not updated per scalar micro-step. Synchronous native reentry must unwind back to
-its caller; the next region still admits the session/frame/window. Cancellation
-and debugger checks follow actual final executable boundaries, not removed compiler
-transport. Actual waits are polled before the slice check. Native completion publishes its result into the traced frame before
-the driver can park; resume consumes it through the common return protocol without
-repeating the native callback. The removed per-frame native-state probe API and VM
-region-exit forwarding enum have no compatibility replacements.
-
-Compiler bytecode lowering projects MIR semantic locals/temporaries into one
-checked u32 `Slot` namespace. `BytecodeFunction::slot_count`,
-`FunctionMetadata::slots`, explicit `parameter_slots` and `BytecodeSemanticSlots`
-carry counts, physical representations, argument homes and full retained semantic
-facts separately. Homes need not be a prefix. Scoped generic/protocol facts,
-reference access, nominal types, capture-cell roles and exact numeric widths are
-not erased to physical tags. Bounded CFG verification admits only parameter homes
-at entry and proves initialized reads and conservative semantic/access facts through
-writes, joins and loops, independently of source or MIR availability.
-
-Compiler placement forwards proven stable block-local scalar reads and redirects
-eligible adjacent scalar assignments into binding homes when full types and debug
-states agree. Inputs are read before successful commit; failure leaves the old
-home unchanged. Managed/cell/call/await and uncertain snapshots remain explicit.
-Subsequent uses may share that home only while same-block no-clobber and observation
-facts preserve their snapshots. Scalar literals initialize homes directly; eligible
-tail reads return their source slot, retaining the tail's visible names. Final
-fallthrough jumps are removed after constant/predicate selection.
-
-Numeric constant selection may cross blocks when the next retained instruction is
-a same-origin home initializer with the same complete type, literal and debug state.
-That initializer anchors the removed load's observation; only supported immediate
-consumers are rewritten. Other cases retain the existing block-local proof.
-
-MIR's bounded pass pipeline may retain an entry guard and duplicate a closed scalar
-condition onto dominated Jump backedges. The condition's inputs are defined inside
-it, its outputs do not escape, and every copy receives fresh temporaries and the
-original span/scope columns. Suspending functions and effectful conditions are
-declined. Limits are 16 condition instructions and 256 duplicated instructions per
-function, under the existing work/cancellation budget. Fresh MIR verification
-rebuilds facts before deterministic bytecode lowering assigns final PCs; portable
-MIR must still reproduce the complete canonical bytecode. No new terminator or
-runtime instruction decoder is needed. See the
-[bytecode contract](spec/bytecode.md#semantic-projection-and-placement).
-
-Pass order is constants, guarded rotation, copies, verification and dead cleanup.
-Rotation precedes copy propagation so sharing a condition snapshot with the body
-does not unnecessarily make an otherwise closed condition escape. Copy propagation
-then meets facts across the transformed CFG; immutable snapshot semantics stay intact.
-
-VerifiedProgram derives compact physical operations once from sealed bytecode.
-Bounded control-flow liveness, parameter entry, suspension uses and retained binding
-availability produce conservative physical reuse intervals without renaming logical
-slots. Prepared operands directly name bank locations; cold instructions, native
-views and public frame inspection translate logical indices. Named bindings carry
-`LocalLiveRange::binding` identity and `slot` mappings, not fixed debug storage or
-a second local bank. If the preparation budget is exhausted, allocation retains
-distinct locations; this does not decline verification. The work budget is shared
-across the verified program. Immutable runtime FrameLayout locations map logical
-slots to bank offsets, representations and scalar admission domains. Disjoint scalar
-lifetimes may reuse storage; managed slots currently remain distinct. A managed
-capture cell's semantic type describes its content;
-the slot retains the managed physical representation and cell read/write validation.
-Cold host/native/debug access materializes scalar Values on demand and validates
-incoming representations/domains. Unavailable scalar inspection produces Unit;
-executing an uninitialized operand quarantines. Frame entry reserves both banks
-before copying arguments into their explicit homes; release clears managed roots
-and initialization state. `ExecutionFrame::read_slot`, `write_slot` and `jump_to`
-retain runtime/window, range, initialization and representation checks. Reused-slot
-access is limited to its logical lifetime, and arbitrary side entry cannot acquire
-a later value from an earlier physical alias. A successful definition is visible
-at its defining PC once its owner publishes completion, before successor-PC
-preparation. Next-execution, executing/suspended and native-origin positions remain
-separate; see [public frame access](spec/execution.md#public-frame-access).
-
-Statically selected script, shared script/native, interface and closure calls transfer
-arguments directly between disjoint frame banks. Sealed call sites own physical source locations and the
-return destination; the selected callee's layout owns parameter placement and semantic
-admission. There is no duplicate per-call-site callee layout or source/target-pair table.
-Borrowed host values, captures and window sources feed the same argument iterator,
-transactional admission and frame publication; shared/interface/closure calls do not pack a temporary
-Value vector. Window identity, initialization, bounds and scalar domains are checked
-before growing the banks. Scalar-only sources skip heap-reference walks. Concrete scalar
-returns use an opaque packet until the caller slot or public host boundary;
-shared environments and interface adapters retain their full return validation.
-Function/ModuleFunction, Shared, InterfaceMethod and ClosureRegister call sites prepare
-physical arguments and return destinations once. The sealed execution instruction
-selects a dense function-local call ordinal; final bytecode PCs remain executable
-locations, with mandatory origins supplying exact diagnostic identity. The caller's
-exact executable supplies linked route evidence; ordinary callee selection uses the
-installation's current dispatch table.
-Shared calls select their runtime-owned environment and retain caller-scoped
-semantic argument checks before common admission.
-Interface calls retain a `MethodInvocation` containing checked selection/application
-identities. Preparation borrows immutable snapshot/operation facts instead of cloning
-receiver type descriptions. The selected receiver is a borrowed parameter prefix;
-remaining parameters come directly from the caller window. Selection/application edges
-are published with the callee's program, environment and argument roots before any
-safepoint. They remain live even after optional application-cache eviction or caller
-slot replacement. Retirement releases these edges with the window.
-`RootedInterfaceMethod` is the host-retained wrapper around the same descriptor. Host
-entry validates its lease and keeps it alive until window publication; internal dispatch
-does not construct that wrapper or refresh a host root container. Host/internal arguments
-and results use the same method-view signature checks and result adapters.
-Linked members own interface-call contracts containing the expected interface type
-with lexical provenance, method type arguments and operation witnesses, independently
-of receiver values. Sealed call records classify actual environment dependence and
-assign dense function-local ordinals. Closed contracts, including independent calls
-inside generic functions, are prepared before candidate publication. Linking validates
-their graph and proves installation-scoped dependency authority, preserving the
-original lexical evidence while ordinary routes select current code. Function entry
-admits one linked execution record containing the immutable call table, its module's constant pool and layout operands when needed;
-functions with no runtime links need no such record.
-Calls borrow facts directly by ordinal while the active window's program root protects
-the record and its traced edges.
-These code-bounded links are not optional application caches and cannot be evicted.
-Environment-dependent interface contracts use the common bounded descriptor index
-keyed by verified function/call ordinal and exact EnvironmentId, with checked
-publication/GC tracing.
-Changed scopes receive different entries; an expired scope is rejected even if a
-cached descriptor remains. The previous closed-scope dynamic index path is removed.
-Shared-call application entries can retain reusable environments and operation groups
-while their supplying program remains live, independently of escaped closure values.
-Detached Rust snapshots confer no retention: once the program graph is retired, they
-cannot republish a stale environment into a newly published program.
-External program leases use store-owned registration counts, separate from traced
-metadata edges. Each retention kind has a lazy Arc ownership token; one distinct
-registration holds one token reference behind the lease's shared registration.
-Cloning a lease does not add a registration. The last clone releases that reference
-on any thread without borrowing or retaining runtime storage. The store's own token
-reference is excluded from counts, so collection checks bounded per-kind counts
-instead of scanning expired lease records. Whole-program registrations belong to
-the existing program root; member-visible counts include those registrations plus
-local member leases. All member identities are checked before registering a whole
-program. The program graph retains the same generation and member dependencies.
-Receiver selection,
-argument/result checks and cross-version interface compatibility still run per call.
-Application arguments share their prepared exact type identities. Each immutable
-interface method binding derives its structural selection identity once, without
-capturing the receiver or an applied result. The existing application index consumes
-these shared identities; host entry constructs the same argument bundle. No separate
-application solver or result cache is introduced. Canonical applied-layout admission
-and TypeArgument-owned proofs reuse nominal facts; genuine invocation-scoped argument,
-result and dynamic compatibility checks still run at the call boundary.
-Executable environments are published by the runtime after validating their complete
-parent/operation graph. The central environment record retains a flat list of exact
-program dependencies alongside its immutable edges. Frame entry checks the environment's
-owner/slot/generation and current program availability without rebuilding graph traversal
-sets. Abandoned candidate leases can invalidate a dependency even before collection, so
-availability checks remain mandatory. Environment extensions publish new records; GC
-still traces the original edges and atomically validates the graph before detachment.
-The dependency list creates no host lease or independent root and does not prevent
-reclamation of unrooted environments, operation groups or old programs.
-Closure selection and signature admission belong to the runtime call transition. It
-borrows the closure once, compares physical parameters without temporary representation
-vectors, then supplies captures as the same borrowed prefix used for method receivers.
-Host closure entry converges on this policy with a checked value slice. Capture ownership,
-semantic environments and parameter banks are admitted before frame publication; the
-heap borrow ends before script/native execution. Scoped semantic substitution remains
-part of closure signature admission where required.
-Shared verified records contain no runtime-local identities. Admission reuses one
-session/scope check until frame creation, while retaining dynamic argument, depth
-and cancellation checks. A private admission transaction checks candidate membership
-and heap identity in one managed-value traversal without publishing a frame. It defers
-heap rejection until after the original cancellation/depth, signature/environment and
-execution-borrow gates, and never skips later candidate/source-window errors. Reused
-evidence is local to preparation without callbacks, collection or argument mutation;
-physical/domain admission and copy still precede publication.
-All frame returns share retirement, depth release and caller publication, retaining
-one operand-bank borrow across the closed retirement/publication transition. Caller
-locations are resolved after retirement, which may compact other live windows.
-Required environment/interface adapters run before retirement while
-callee roots are live, with no exclusive frame/bank borrow across adaptation.
-Unadapted scalar packets retain raw payload transfers; general Values keep heap
-ownership and destination checks. Root/factory conversion releases both stack and
-operand-bank borrows.
-Bank allocation order is independent of identity-slot reuse. Last-allocated windows
-truncate both banks. Independent out-of-order retirement compacts the banks and
-adjusts only the surviving allocation-order suffix, preserving window identities.
-For A/B/C allocated in that order, retiring B updates C's ranges, even if C reused
-an identity slot numerically below A. Earlier windows and vacant slots need no
-range adjustment; removing two empty ranges needs none at all. No cursor or bank
-view can remain borrowed during compaction. Banks remain runtime-owned rather than
-segmented per session, so non-tail retirement can still move another session's data.
-Native callable frames have prepared signature layouts. Native arithmetic and
-casts admit tagged inputs once and invoke the same payload kernels as scripts.
-Managed results retain their normal allocation/root protocol.
-
-Scalar operations prepare closed typed instructions after sealing. A private
-runtime catalog specializes source widths and RR/RK arithmetic. Comparison
-conditions, shift-count domains and conversion domains remain instruction data;
-KR/KK shapes use shared parameterized arithmetic without Value transport or
-numeric function pointers. `kagari-types::payload` owns direct and shared payload
-adaptation over the existing arithmetic/numeric semantics. Ordinary Value arithmetic
-admits matching full-width carriers once and calls the same typed checked primitives;
-narrow-domain and conversion adapters select `ScalarOperation`. This avoids rebuilding
-prepared operation metadata at a native boundary that already knows its carrier.
-All supported integer widths, floats, comparisons, unary operations, mixed-domain
-shifts and casts remain covered. Checked source-width arithmetic and existing
-conversion/IEEE bit policies are preserved. Prepared variants are runtime data, never serialized artifact operands.
-Native public argument/result adapters remain
-Value interfaces; concrete script transfers remain raw through the caller bank.
-Ordinary and constant scalar operands/contracts are inline. `BinaryOperands` and
-`PredicateBranch` select the same typed family, with immediate bits and store/branch
-destinations directly in the instruction; there is no scalar site array. Typed
-constants retain source widths in the canonical pool and use native-width immediate
-fields on direct paths and domain-bearing raw bits on shared paths after verification.
-Execution retains slot availability and carrier checks,
-loading all slot inputs before domain validation and committing only on success.
-Pure constant predicates become a fixed jump at the same PC; fallible arithmetic
-still executes at its original PC. Predicate polarity swaps branch destinations,
-never substitutes an ordered inverse
-that would change NaN behavior. Non-scalar comparison categories keep their checked
-ordinary path. Identity-bearing types, strings, call arguments and other variable-length
-metadata remain in canonical immutable instruction records. Their final PC is the
-instruction index, not the semantic MIR origin ID. The VM borrows these records at
-slow boundaries instead of cloning wide instructions.
-The runtime cursor supplies a closed nonallocating execution region: it fetches only
-sealed operations and reuses entry authority without admitting caller callbacks
-or external Values. Field instructions reference a dense function-local table of physical receiver/
-value locations, access direction, slots and portable layout IDs. These records
-keep the common instruction stream at 24 bytes. Concrete layouts bind directly to
-the admitted frame's exact version; scoped applications exit the cursor before
-layout preparation, with no operand-bank borrow held. Runtime-linked function
-records retain scoped field type arguments from normalized code; the shared verified
-execution table holds no runtime-local DefinitionIds. Both paths use the same checked
-field storage. Eligible ordinary scalar fields transfer raw payloads directly to
-initialized scalar slots, omitting intermediate Value tags, managed-edge admission
-and generic bank conversion. Prepared slot/domain facts and the closed field codec
-supply those proofs; dynamic receiver identity, compatible layout, mutability,
-scalar domain and execution-state checks remain. Managed fields, host references
-and reflection retain their Value/scoped-borrow adapters. Write operands are read
-before layout preparation and receiver access; reads prepare their layout before
-reading the receiver. Type mismatches preserve VM error categories and trap observation without
-falling back to canonical interpretation. Copying a field value does not allocate, create a root lease or run a
-destructor; the frame and object remain traced at the surrounding safepoints.
-The scalar loop hands prepared managed operations back to the cursor's object
-handlers without releasing its frame/window access. Keeping those handlers outside
-the scalar loop prevents their storage checks from changing its inlining budget;
-the handoff retains the final executable PC and instruction-slice accounting.
-`PreparedManagedOperation` is an opaque sealed record shared by instructions and
-this handoff. Its internal variants cover physical value copies, linked constant loads,
-managed returns, field/index ordinals and runtime-linked native operation ordinals.
-It cannot represent a scalar opcode
-or require an unreachable generic-operation arm. Managed slot copies use
-prepared physical locations and the ordinary bank read/write representation rules,
-retaining heap owner/generation/kind validation without repeating public frame
-admission. Both slots remain traced in the admitted window. Managed returns carry
-the rooted value to common frame retirement; there is no separate VM return decoder.
-The former VM constant/copy/return and aggregate field/index handlers are removed;
-these paths use the admitted runtime cursor and prepared locations. Bytecode no
-longer has local load/store transport opcodes. SDK/reflection field access still
-uses the same checked GC storage kernels.
-Scalar exits explicitly distinguish boundary, slice, safepoint, return and managed
-operation. The region reconstructs payload-free exits directly; only returns and
-managed operations carry data across that internal boundary. A cold constant miss
-additionally carries its destination and ordinal out of the complete cursor, where
-allocation runs after all transient borrows end. PreparedTransition describes the
-constant-materialization, scoped-field and tuple-update requests; a separate
-non-inlined completion handler owns their allocating work. Ordinary region admission
-does not contain those preparation bodies, and the completion
-path cannot accept an already-finished region as a request. Operation failures travel
-through RegionError, separate from successful RegionExit values; the VM maps runtime
-faults, type mismatches and invalid indices to their original error categories before
-trap observation. Detailed RuntimeError data is boxed only on failure, keeping its
-message/trace payload out of ordinary successful region and object-handler results.
-Index descriptors retain physical base/index/access locations without runtime
-identities. Array reads/writes use the checked heap kernels shared with SDK/native
-adapters, retaining current bounds, access, element type and generation checks.
-Tuple writes exit through a compact prepared-operation ordinal and validated index;
-the active frame keeps both operands rooted. Completion rereads those physical
-operands, copies immutable membership and publishes the new tuple before the next
-safepoint. No callback, collection or observation intervenes between cursor exit and
-operand acquisition. There is no extra logical PC or instruction-slice charge.
-NativeBinding distinguishes callback bodies from the runtime-owned
-StringByteLength NativePrimitive. Registration validates its exact signature and
-codecs; linking requires the installed primitive body, prepared signature and no
-selected operations/result adapters. Shared instructions retain native-call
-ordinals; runtime links retain physical String operands. The fixed kernel preserves
-cancellation, current heap identity and result admission without method-name
-recognition or per-call descriptor allocation. Failures publish their detailed
-error outside the closed region. Arbitrary callbacks keep the Native boundary.
-VecIndex/VecSet/VecSetFluent and their prepared bodies are removed.
-
-Builtin array reads/replacement use their checked fixed-storage kernels. Replacement
-copies an already rooted Value without growth; owning conversions retain their own
-roots, limits and safepoints and recheck storage after possible reentry. There is no
-detached collection buffer or automatic nominal collection conversion in Runtime.
-Each scalar segment reuses the region's immutable function and bounded
-scalar/initialization slices. Next/executing PCs stay local until the segment exits;
-the wrapper publishes both on success and failure before diagnostics or managed
-handoffs. Slice exhaustion preserves the last executing point; safepoint preparation
-clears it as before. No external frame access or callback can observe intermediate
-local progress. Automatic-collection policy is captured at segment entry; dynamic
-cancellation, observer and abandonment requests retain per-instruction polling. Fetch borrows one
-immutable instruction; dispatch reads only its selected payload rather than copying
-the complete nested enum before classifying it. Instructions still check operand
-bounds and initialization without recovering the function or bank range. Closed
-managed handoffs keep the same cursor; region exit releases every borrowed view
-before callbacks, collection or arena growth. The separate non-inlined scalar
-kernel keeps object handlers out of its instruction loop and inlining budget.
-The scalar kernel selects bounded or unbounded stepping once at segment entry. Bounded
-execution borrows the remaining count directly; unbounded execution carries no
-countdown state. Both use the same generic instruction loop, so the optional mode
-is not decoded at each logical instruction. Bounded execution retains saturating
-step consumption, the already-admitted first instruction, and the original ordering
-of exhaustion, cancellation, observation and GC checks. Managed handoffs consume no
-second step; successors resume normal boundary checks. The loop owns instruction
-decoding and dispatch directly; it returns only when leaving the scalar segment,
-without a per-instruction progress result or a second continuation dispatch.
-Final canonical instructions remain one-to-one with prepared instructions; runtime
-preparation may not skip or fuse boundaries still present in its verified input.
-Scoped fields use the same physical execution kernel as concrete fields once their
-function/environment's layout operand is ready. Only first-use preparation exits the
-cursor; subsequent accesses keep its admitted frame/window scope. Other unmigrated operations still
-use the ordinary canonical boundary; field migration does not imply their completion.
-The VM owns the
-frame driver, cold dispatch, safepoints and observation. The cursor checks
-cancellation, observer requests and candidate-reclamation notifications at each
-final executable program point. The last unpublished CandidateLease release sets
-a runtime-local atomic request without borrowing or retaining module storage; publication
-disarms that lease. Weak identity/strong-count checks still own program availability.
-Collection consumes the request before discovering roots, restores it if graph
-processing fails, and leaves concurrent releases pending for a later safepoint.
-The signal is conservative and never grants execution authority. External safepoints
-retain module-store borrow validation; the closed region polls the signal without
-reacquiring that borrow or scanning the staged program table. Collector threshold
-eligibility is invariant within the closed
-region and is recomputed on entry after every allocating or reentrant boundary;
-the driver has already checked the first PC before acquiring it. Full safepoints
-and error observation run after releasing the cursor. Values retain full scalar
-precision and complete handle identities; large immutable host descriptors are
-shared out of line rather than inflating every scalar execution slot.
-
-Native arguments borrow their admitted frame's existing root window and prepared
-type arguments. Ordinary nominal payloads use checked access/loans, explicit
-StoredCallable/StoredSelection retention and declared result construction. Runtime
-contains no table lookup, collision policy or automatic Hash/Eq selection capture.
-
-The SDK's default artifact path applies the bounded MIR pass pipeline before both
-bytecode and portable native input emission. Copy forwarding requires equal complete
-semantic contracts and immutable temporary definitions. It retains local stores,
-heap/module/cell reads, checked traps and side effects. Local snapshot facts may
-cross CFG edges only when every processed predecessor agrees on the same immutable
-definition; unprocessed backedges and calls kill forwarding. Named local stores
-remain for debugging; fresh verification rebuilds roots, liveness and provenance.
-Scalar constants are shared
-and moved to the dominating entry block; entry operations retain their order.
-Modified MIR is reverified to rebuild control flow, roots and source/debug facts.
-Explicit diagnostic lowering can disable these MIR passes. The separate bytecode
-selection described above still owns interpreter slot placement and final PCs.
-Ordinary script calls copy checked slot arguments directly between arena windows
-after capacity growth,
-without an intermediate value vector; callers remain rooted during the copy.
-
-Leases can move across threads and outlive runtime teardown without owning heap
-storage. Runtime owns session, frame, program and executable metadata stores by
-value. Borrowed execution/host scopes prevent owner replacement during execution
-and release roots, call depth and borrow leases on every exit. ExecutableModule shares
-immutable verified descriptors; installed native callbacks and layout caches live
-in module records. GC traces executable IDs and exact program dependencies together,
-validates storage before sweeping and disposes of records outside table borrows.
-Object policy publishes references through checked storage paths, including module
-slots, frame/root slots and lazy metadata caches. Runtime and the VM are Send but
-not Sync: ownership can move after borrowed synchronous scopes end. Shared callback
-registrations require Send + Sync, whereas exclusively owned native payloads and
-observers require only Send. Runtime owns the boxed observer/debug session; nested
-drivers borrow it only while reporting events. A Tokio dev-only acceptance test
-owns a runtime across message-receive awaits; no runtime/VM production dependency
-on Tokio or asynchronous script execution is introduced.
-
-Installation determines exposed native/host APIs; declared visibility, writeability,
-storage access, ownership and generations remain checked. Root cancellation and
-resource termination are sticky across calls, callbacks and reentry. `ResourceState`
-owns failure admission and first-termination provenance; conversion/frame producers
-and native/VM boundaries admit failures before unwind. Ordinary observer errors do
-not replace termination; quarantine retains precedence. See the authoritative
-[failure contract](spec/failure-semantics.md). Calls, loops and long native work poll
-at safe boundaries without splitting indivisible commits. Call depth is bounded.
-Hosts own admission and deadlines; runtime provides no hard preemption or generic
-CPU/memory quota. See [execution](spec/execution.md) and [security](spec/security.md).
+An ordinary call selects current code. Created closures and cold Futures, admitted
+frames and queued invocations own the selected body and type environment. Their
+ordinary inner calls select current code after publication. Static values persist
+inside their actor. Compatible updates publish staged executable metadata and run
+no initializers or candidate callbacks. Cancellation is cooperative and does not
+charge execution. Completed operations retain their effects across traps and
+cancellation. See [execution](spec/execution.md), [activation](spec/module-activation.md)
+and [Host interop](spec/host-interop.md).
 
 ## Embedding API
 
-Current entrypoints are KagariEngine, Runtime, Program and
-ExecutionContext. SDK features are independent: no features gives artifact-only
-interpretation; `source` adds the frontend; `native` adds frontend-free MIR/codegen
-preparation. Default features enable both; the host supplies a concrete backend.
-Source-only builds can emit portable MIR for native-only consumers.
-
-Prepare reusable checked products, then link them in each runtime. `execute`
-interprets; `NativeCompiler::prepare` compiles/caches outside Runtime and
-`NativeCode::install` checks/binds exact-version products locally;
-`execute_prepared` consumes that decision. Reload validates a prepared candidate
-before serialized publication and retains exact bodies needed by existing computations.
-The typed facade binds `bind_function`/`bind_async_function` and member descriptors once;
-ordinary named calls use current implementations. `call` returns typed results;
-`call_async` returns a borrowed driving `Call`, while `submit_async` returns a result-only `PendingCall`.
-Both async modes use one runtime-owned scheduler. `poll` supports external host
-integration, `close` acknowledges local cleanup, and `take_task_event` drains bounded
-managed-Task failures. Public function/type binding is relative to live modules and
-requires checked executable evidence; it never specializes missing applications.
-Broader preparation/tooling follow-ups remain in the
-[roadmap](implementation-roadmap.md#host-api-and-update-execution).
-See [embedding](spec/embedding-api.md), [loading](spec/module-loading.md) and
-[activation](spec/module-activation.md).
+The SDK composes `SourceSession`, the Runtime-owned `Engine`, verified `Program`
+and actor-local `Runtime`. `SharedProgram` adds compatible publication. A
+bound `TypedFunc` or `AsyncFunc` can be used by sibling actors, subject to exact
+argument, result and actor-root checks. Application registration and reflection
+use the checked declaration/type/field contract, with scoped access to Rust
+payloads. See [embedding](spec/embedding-api.md).
 
 ## Debugger and Tooling
 
@@ -2394,25 +1499,83 @@ Ordinary reflection stays within declared metadata and member adapters.
 
 ### Language server foundation
 
-`kagari-analyzer` is a binary-only workspace product, launched over stdio with
-`cargo run --locked -p kagari-analyzer` or the built executable. Stdout contains
-only LSP frames; logs/errors use stderr. It advertises UTF-16 positions and
-open/close/full-text synchronization, not diagnostics, semantic IDE queries,
-formatting or editor server-launch integration. Syntax highlighting is a separate
-editor-grammar concern. The [editor guide](../editors/README.md) owns installation
-and validation scope; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
-owns deferred IDE features and pending CI.
+`kagari-analyzer` has a protocol-neutral query library and a separate LSP binary.
+The library's `AnalyzerQueries::queries()` borrows a `ProjectView` as `SnapshotQueries`.
+Declaration, signature, selected-body and whole-module queries use that view's exact
+sources and facts at the required depth. Scope, declaration-site, reference-token
+and navigation indexes are demand-built. Calls, documentation and completion
+presentation live here, while Sema shares semantic member eligibility. No
+HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
+[query contract](architecture/hir.md#editor-query-views-and-indexes).
 
-The analyzer depends on source services and protocol/transport libraries, not on
-SDK/runtime execution. `server` drives transport; `session` owns lifecycle and
-capabilities; `protocol` validates URIs; `documents` tracks original URI, language
-ID and client version by source-owned FileId. Text, source revisions, overlays and
-retained snapshots remain in `kagari-source`. For example, opening an unsaved
-`untitled:Untitled-1` installs an overlay; a full change replaces its text without
-requiring valid syntax. Closing removes current content, retains the identity for
-reopen and leaves earlier snapshots readable. If a base was already retained,
-closing restores it instead. Document versions are independent of source revisions,
-including when a notification leaves text unchanged.
+The binary defaults to stdio; TCP listen/connect are restricted to loopback.
+Stdout contains only LSP frames and trace goes to stderr or a designated file.
+It supports ordered UTF-16 incremental synchronization and complete replacements,
+open-file push diagnostics and lint, definition,
+type definition, document highlights, hover, signature help, completion and resolve,
+document symbols, folding and selection ranges, whole-file and range formatting, and live
+workspace-folder and configuration updates. The [editor guide](../editors/README.md#language-server-development)
+owns launch options; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+owns deferred features, editor integration, and pending CI.
+
+The library depends on Sema, HIR, syntax and source, not SDK/runtime execution.
+The LSP main loop exclusively writes the shared physical `SourceDatabase`, per-root
+package graphs, request state and diagnostic buckets. Detached discovery reads the
+frozen overlays and disk and returns path-keyed observations; only the main loop
+assigns live `FileId`s. It rejects superseded root IDs and retries a scan whose disk
+observations conflict with a sibling root's newer accepted bases, even under a live
+overlay. Published package bindings and Host export identities belong to each context,
+not the shared physical file. A loose file under a root uses its exports; an
+`untitled:` or other rootless file uses only the bundled foundation.
+
+The semantic coordinator initializes and mutates Sema databases and returns
+immutable views. Each live context keeps its database across input revisions.
+Removing a context releases its handle and cancels the outstanding build;
+an in-flight job releases its own handle when it stops.
+Each physical source allocation reuses live projected bindings by logical module
+identity. Sema's exact-provenance document cache touches the active inputs before
+eviction. Signature replay can reuse a matching declaration and participation key
+when recovery errors stay inside balanced executable bodies.
+The main loop publishes ready views alongside the captured physical snapshot. An
+interactive request retains only the source and owning views it actually uses. A
+request awaiting those views occupies no worker and cannot adopt a newer text revision
+or silently switch an already bound root/context. Syntax-only requests use a separate
+interactive worker. The open-file diagnostic lane debounces independently, merges
+Sema and optional `kagari-lint` contributions by context, and rejects mismatched
+run, context or buffer versions. Lint checks only the selected open files and
+inherits policy from the ancestor declarations. `kagari.lintEnabled` defaults
+to true and can change during a session.
+Closing a buffer reveals any retained base without mutating older snapshots. Client
+versions can advance even when bytes, and hence source revisions, are unchanged.
+Each notification applies its edits in order to a temporary buffer before publishing
+one revision. UTF-16 edit columns past the line end clamp to the end, and an invalid
+line or surrogate boundary rejects the batch.
+
+The lexical index updates physical-file summaries on a background worker.
+Its identifier and alias postings narrow cross-file lookups. Semantic references
+and refactorings confirm each site in the retained consumer views, including
+downstream package selections. An incomplete index falls back to checking the
+eligible scope. Workspace symbols use the syntax outlines without preparing
+semantic views. Auto-import actions resolve qualified paths with module
+visibility and both name namespaces checked before inserting a `use`.
+
+The workspace check lane runs on save, manifest or lock change, and
+`kagari/runCheck`. It pins context generations separately from open-file
+diagnostics and reports progress to capable clients. Repeated saves preempt the
+previous check even when the source revision is unchanged. External checker
+diagnostics enter the editor only with a verified receipt for the current
+source closure and its bindings. Ordinary external commands still report
+their run status.
+
+Semantic token clients negotiate a stable legend at initialization. The server
+issues full or viewport results and computes deltas in units of the flat LSP
+integer array. Token history belongs to the open document lifetime. Call
+hierarchy reads checked call sites, including protocol dispatch. Type hierarchy
+reads checked trait and implementation relations. Ranged inlay hints use
+selected-body facts. CodeLens issues syntax-only entries and resolves references
+or implementations on demand. Inlay hints are enabled by default. CodeLens
+counts are enabled independently through `kagari.codeLens.references` and
+`kagari.codeLens.implementations` in the server configuration.
 
 Only `kagari` documents are accepted. Invalid lifecycle requests return protocol
 errors; invalid notifications are logged without responses or partial document
@@ -2422,17 +1585,26 @@ rejected. Non-file URI text is explicitly supplied, never disk-loaded, and retai
 opaque scheme-specific identity; source normalizes only the scheme's case.
 Single-letter prefixes are reserved for Windows drives, so analyzer rejects
 single-letter URI schemes explicitly. Source callers can use `./` to disambiguate
-URI-like relative paths. No project crawling, dependency loading or background
-analysis occurs. There is no second VFS, database, coordinate converter or IDE
-query implementation.
+URI-like relative paths. The LSP adapter uses the same source-owned positions and
+normalization for overlays, definitions and diagnostics. Package acquisition and
+Host export discovery occur off the main loop. The dynamic watcher maintains the
+Host export tree registration; other disk changes can be supplied by the client.
 
-### Editor syntax adapters
+The optional JSON Lines trace is separate from the protocol stream. Its monotonic
+timestamps correlate preparation, reply and workspace-check worker intervals.
+Semantic preparation reports exact-provenance parse cache counts. Document
+responses can report already prepared pure signature reuse, and open-diagnostic
+ready events carry their captured client version. Reproducible wire benchmarks
+live in [frontend benchmarks](frontend-benchmarks.md).
+
+### Editor clients and syntax adapters
 
 The [editor tooling workspace](../editors/README.md) independently owns a
-Tree-sitter grammar, Zed queries/configuration and a VS Code TextMate extension.
-No adapter starts `kagari-analyzer` for basic highlighting or adds Node/editor
-libraries to SDK/runtime dependencies. Compiler syntax/HIR remain authoritative;
-editor grammars do not perform type checking, resolve symbols or feed compilation.
+Tree-sitter grammar, Zed queries and adapter, and a VS Code extension with a
+bundled language client. Both editors launch the separate `kagari-analyzer`
+binary over stdio by default. Grammar-based highlighting and editing remain
+available independently. The compiler's syntax and HIR own typed semantics;
+editor grammars stay outside analysis and compilation.
 
 Tree-sitter's generated ABI15 C/JSON/header assets are built from the same
 repository. Its stateless external scanner handles atomic nested comments and
@@ -2450,10 +1622,10 @@ Local development stages current grammar assets into a disposable, deterministic
 uses a resolved `file://` revision plus the monorepo subpath; no second maintained
 grammar repository or machine-specific committed manifest is required.
 
-VS Code independently uses TextMate/Oniguruma contexts and standard scopes,
-classifying identifiers inside interpolation holes as code rather than String text.
-Its VSIX is declarative and contains no activation code, language client or Node
-dependencies. Both adapters support multiline cooked/raw text; holes accept only
+VS Code independently uses TextMate/Oniguruma contexts and standard scopes.
+Identifiers inside interpolation holes retain code scopes. Its VSIX packages the
+client and activates on Kagari documents. Both adapters support multiline
+cooked/raw text. Holes accept only
 `{name}` or `{name:?}` without whitespace or comments. Raw text never interpolates.
 An unmatched String delimiter or block comment extends to EOF; a newline cannot
 establish an unterminated String or promise recovery to the next declaration.
@@ -2466,78 +1638,49 @@ and selected acceptance boundaries; the roadmap retains unrun CI/platform scope.
 
 ## Baseline Cranelift native execution
 
-The compilation-only CodegenBackend consumes verified MIR and explicit helper
-links. Products own executable pages independently of backend lifetime; installed
-handles retain exact program/dependency generations. Supported functions are
-zero-argument, straight-line Unit/Bool/i32 constants, moves, checked arithmetic,
-supported comparisons and return. Unsupported locals/control flow/calls/GC values
-fall back before entry. Failures after entry never restart interpretation.
-
-Mandatory `FunctionMetadata::origins` maps function-local MIR origin IDs to final
-bytecode PCs, independently of optional debug records or portable MIR. Many-to-one
-groups require an explicit `instruction_origins` actual-origin choice; interpreter
-traces cannot select the first removed transport alias. Native poll/trap arguments
-remain MIR origin IDs. Runtime records both that origin and its mapped final PC;
-source-free AOT validates contiguous origin references/counts against the carried
-bytecode mapping before loading the image. Missing coordinates stay unavailable,
-not borrowed from another origin at the same PC.
-
-Observers, per-instruction checks and nonzero interpreter slices follow the final
-verified executable. Recompilation can remove transport or choose a direct commit;
-it does not preserve old PC numbers, event ordinals or drive counts. Required
-statement/call/loop states, trap order, completed effects and success-only writes
-remain intact. There is no historical micro-step replay, general phase engine or
-cancellation-policy change. These implemented contracts do not imply BO04 performance
-acceptance; the [active plan](bytecode-optimization-plan.md) owns that blocked gate.
-
-Wider native support needs a concrete call/result/status ABI, real native-root
-publication, checked cross-module targets and conservative call effects. Logical
-stack-map schemas alone do not establish GC integration. The outstanding
-[architecture review](review.md#native-expansion-gates)
-records those gates. See [JIT](spec/jit.md), [AOT deployment](spec/aot.md) and
-[backend contract](spec/codegen-backend.md).
+`CompactJitCompiler` receives verified Compact scalar bodies with exact word
+PCs. Cranelift emits an immutable JIT image owned by the verified code lease.
+Runtime selects eligible bodies before entry, including at scalar call sites;
+unsupported callees can interpret. A generated body that has started reports its
+own trap or cancellation and is never restarted by a fallback engine. The
+AOT loader verifies every record of the sparse body table before opening the
+trusted DLL. Both backends enter through the same Runtime admission and call
+boundary. See [backend](spec/codegen-backend.md) and [AOT](spec/aot.md).
 
 ## Contract and common responsibility cleanup
 
-AC01-AC05 established an earlier partition. The
-[crate responsibility target](#crate-responsibility-target) refines it through
-CR01-CR02 and LR01-LR03: ABI owns physical binary interfaces, types owns shared
-semantic declarations and contract owns executable records and linked checks.
-Stdlib owns concrete core/alloc/std declarations and Rust implementations;
-source/tooling utilities belong to source and HIR.
+AC01-AC05 established an earlier partition, refined by CR01-CR02 and LR01-LR03.
+FA03 then split semantic headers from executable declarations and consolidated the
+shared crates. The [current crate boundaries](#crate-responsibility-target) describe
+the resulting ownership; the [shared-crate review](review.md#shared-crates-boundary-and-consolidation-review)
+records the earlier audit and its rationale.
 
 ### Agreed implementation order
 
-The implemented checkpoints separate ABI/contract first (AC01), analyze source
-roles next (AC02), integrate native-generated views and declaration-driven library
-policy (AC03), then migrate loading/tooling/common ownership (AC04). The roadmap
-records final acceptance and phase commits.
-
-Shared types, generic binders/bounds and trait/impl/function declarations belong to
-types. Logical layouts, executable interface/call records and linked validation
-belong to contract; physical runtime/codegen interfaces belong to ABI. A generic
-TraitDef belongs to types, while its particular Add or List definition belongs
-to stdlib registration. ABI never resolves script types or owns those declarations.
+AC01 first separated physical ABI data from executable contracts, followed by
+source roles (AC02), native-generated views and declaration-driven library policy
+(AC03), and loading/tooling ownership (AC04). Later consolidation moved the ABI
+into `kagari-exec` without merging physical descriptors with semantic declarations.
 
 ### Ownership boundaries
 
 | Responsibility | Implemented owner |
 | --- | --- |
-| Physical values, calling conventions, helper symbols/signatures, native entries and physical root locations | Narrow ABI; no semantic catalog, frontend or runtime implementation dependency |
-| Semantic types, declarations and generic/member checks | Types; source-independent and separate from physical/execution facts |
-| Logical layouts, executable imports/interface records and linked verification | Contract; uses types and ABI without a frontend |
-| Syntax-required trait declarations and role selection | Stdlib registration, types role identities and compiler semantics using ordinary parser/HIR |
-| Collection/standard-library traits, types, methods and Rust bodies | Explicit native library ownership; Rust declarations generate `.kgr` for compiler/LSP analysis |
-| Substitution and implementation proofs | Types performs semantic substitution/checks; contract validates linked executable proofs with bounds |
-| Source rendering, navigation and diagnostics | Source owns documents and provenance; HIR tooling owns rendering and queries; no executable dependency on generated text |
+| Physical values, calling conventions, helper symbols/signatures, native entries and physical root locations | `kagari-exec::abi`; no semantic catalog, frontend or runtime implementation |
+| Semantic types, declaration headers and generic/member checks | `kagari-types`; source-independent and separate from executable facts |
+| Logical layouts, executable declarations, imports/interface records and linked verification | `kagari-exec`; consumes semantic and physical facts without a frontend |
+| Syntax-required trait declarations and role selection | Authored core declarations, types role identities and compiler semantics using ordinary parser/HIR |
+| Optional collection interfaces, extension methods and Rust bodies | Explicit native library registration; generated `.kgr` views support navigation |
+| Substitution and implementation proofs | `kagari-types` performs semantic substitution/checks; `kagari-exec` validates linked executable proofs with bounds |
+| Source, navigation and diagnostics | Source owns documents/provenance; Sema owns semantic diagnostics; analyzer owns editor navigation over retained syntax and facts; SDK export copies authored text |
 
 ### Naming policy for the split
 
 Use short, meaning-based names with module ownership, following rustc's distinction
 between types, declarations/definitions, signatures and physical calling data.
-AC01 removes Abi prefixes/suffixes from semantic records. Do not replace
-them with a blanket Contract prefix/suffix. Keep `kagari-abi` as the physical crate
-name; a crate name need not be repeated in every type it owns.
+AC01 removed Abi prefixes/suffixes from semantic records. Do not replace them
+with a blanket Contract prefix/suffix. `kagari-exec::abi` names the physical
+boundary; a module name need not be repeated in every type it owns.
 
 The naming references are rustc's [type model](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_middle/ty/index.html)
 (Ty, TraitDef, FieldDef, VariantDef and FnSig) and
@@ -2566,8 +1709,9 @@ interning, lifetimes, type system or record layouts.
 | ModuleAbi | ModuleContract | Executable module's carried declaration/verification metadata |
 
 ModuleContract names a specific responsibility, not a suffix applied to every
-semantic record. ModuleDecl owns native authoring registrations, documentation and templates;
-ModuleContract carries the checked executable subset. Their responsibilities differ.
+semantic record. The executable `declarations::module::ModuleDecl` owns native
+authoring registrations, documentation and templates; `ModuleContract` carries
+the checked executable subset.
 ImplDecl and TraitContract retain their existing meaningful names;
 PublicAbiItemBuffer is removed in favor of Vec<PublicItem>.
 
@@ -2578,21 +1722,20 @@ only for an actual isolated signature when a consumer needs that structure.
 TypeDefKind describes declarations; TyKind would describe type-expression variants.
 This naming task does not introduce either new wrapper solely to imitate rustc.
 
-ABI keeps descriptive names such as NativeType, NativeHelperSignature, JitValue
-and ExecutableEntryPoint. Apply representation qualifiers where they distinguish
-actual contracts. Migrate direct consumers without forwarding aliases or broad
-re-exports. The table records the completed migration; no compatibility aliases are retained.
+ABI keeps the physical boundary explicit through names such as `ValueType`,
+`JitVmCtx` and `JitEntryFn`. Migrate direct consumers without forwarding aliases
+or broad re-exports.
 
 ### Language items and ordinary trait records
 
 A syntax-required declaration may use `#[lang = "add"]`. Parsing recognizes the
-attribute; HIR collects a role-to-declaration ID and uses normal checked trait
+attribute; Sema collects a role-to-declaration ID and uses normal checked trait
 selection. Executable consumers use selected callable identities/signatures/witnesses.
 Ordinary library traits require no global protocol enum.
 
 #### Core trait inventory
 
-The installed foundation retains 26 of its 41 traits as language items:
+The source-defined core has 26 language traits:
 Try/FromResidual supply propagation; From supplies checked implicit identity and
 lossless conversion adapters. Other roles select syntax or implicit value implementations. Their declarations are ordinary foundation source, analyzed
 through parser/HIR. Language roles select those declarations; builtin or native
@@ -2622,28 +1765,30 @@ Explicit implementations take precedence where specified. The subsequent
 changes equality eligibility separately; it does not require moving every
 remaining intrinsic protocol implementation into a library.
 
-The other 15 traits use ordinary native-library declaration/implementation records:
+The other 15 foundation traits do not carry a language role:
 
 | Library traits | Count | Ownership reason |
 | --- | --- | --- |
 | List, MutableList, Map, MutableMap, Set, MutableSet | 6 | Container interfaces, inheritance and algorithms are library policy |
-| RangeBounds | 1 | Range syntax constructs a value; its bounds interface is a registered implementation |
+| RangeBounds | 1 | Range syntax constructs a value; its bounds interface and implementations are authored in core |
 | Into, TryFrom, TryInto | 3 | Ordinary conversion APIs; Result FromResidual selects From |
 | FromStr | 1 | Parsing API |
 | Default, FromIterator, Sum, Product | 4 | Construction and aggregation APIs |
 
-All 41 traits remain mandatory and available without optional modules. Compiler
-recognition and library availability are separate decisions. Preserve current
-Into/From and TryInto/TryFrom derivation and checked numeric conversions through
-checked implementation/adaptation records. Relocating their declarations alone
-does not itself replace selection. Installed conversion adapter records carry the
-forward trait/method and associated error identities; source and portable proofs
-read those records without recognizing Into/TryFrom/TryInto in the language enum.
-No new source blanket-implementation or coherence feature is introduced.
+Only the six collection interfaces in this table require stdlib. The other nine
+are ordinary core traits available without installation. `core::convert` owns
+the [conditional `Into` and `TryInto` impls](spec/builtins.md#conversion-protocols).
+Sema selects the blanket method; lowering emits that Script body and its ordinary
+forward call, not a reverse-call rewrite or VM instruction. Portable proof needs
+the blanket impl as well as its forward bound. `TryFrom` metadata describes only
+the forward contract; numeric implementations declare their own error outputs.
+[Runtime admission](spec/standard-declarations.md#checked-executable-contracts)
+checks the executable proofs and any demanded Native bindings; a core Script
+blanket impl does not require a Native installation.
 
-The audit evidence is the operator/format/propagation selection in HIR and the
-implicit implementation rules in `kagari-hir/src/language/semantics.rs`. In that
-implementation RangeBounds uses registered engine implementations, while Eq,
+The audit evidence is the operator/format/propagation selection in Sema and the
+implicit implementation rules in [`kagari-sema`](../crates/kagari-sema/src/language/semantics.rs). In that
+implementation RangeBounds uses authored Script implementations, while Eq,
 Hash and Ord participate in implicit eligibility. Use this behavior, rather than
 module placement, to classify ownership.
 
@@ -2658,13 +1803,12 @@ remain ordinary library implementations. IndexMut is not introduced.
 Nominal enums use ordinary library declarations and pinned layouts;
 [trait semantics](spec/traits.md) defines protocol-based propagation. `?` checks
 Try::Output/Residual and the enclosing FromResidual
-obligation in HIR; lowering consumes its checked calls and ControlFlow members.
-Standard Option/Result/ControlFlow policy belongs to registered library bodies.
-Custom source/native carriers use the same selected execution path. Native Result
-conversion carries a checked From callback; implicit adapters include the applied
-source interface in their identity and forwarding preserves supplying generations.
+obligation in Sema; lowering consumes its checked calls and ControlFlow members.
+Standard Option/Result/ControlFlow propagation belongs to the authored core
+implementations. Result conversion selects `From` on the error path. Custom
+source/native carriers use the same checked propagation protocol.
 
-Validate unknown/duplicate/missing roles, installed origin, declaration kind,
+Validate unknown/duplicate/missing roles, canonical owner, declaration kind,
 binder arity and required member shapes. Application attributes or copied names
 cannot acquire reserved roles. Preserve exact scopes and generation checks.
 
@@ -2677,66 +1821,59 @@ parallel model:
 
 | ABI data | Existing structures | Required content |
 | --- | --- | --- |
-| Lowered value representations | ValueType | Scalar slot representations, heap/host references and tagged shared-generic values; no nominal type arguments or collection kinds |
-| Machine helper signatures and links | NativeType, NativeHelperSignature, NativeHelperDeclaration, NativeLinkDescription, NativeHelperTable | Machine parameter/result kinds, portable helper requirements and invocation-time process bindings |
-| Native entry/result convention | JitCompiledFunction, NativeInvocationContext, JitValue, JIT status/value tags | Physical entry signature, `repr(C)` result fields, tags and status codes |
-| Target and executable entry descriptors | BackendId, BackendTarget, ExecutableEntryPoint; physical portions of ExecutableFunctionArtifact | Target triple, pointer width, features, ABI identifiers, entry symbol/address and emitted code offsets |
-| Executable memory lifetime | NativeCodeOwner, physical product portion of NativeCompilationProduct | An opaque owner retaining executable pages while installed code is reachable; no backend implementation or runtime state |
-| Physical safe points and roots | Physical portions of ExecutableSafepoint/ExecutableStackMap when supported | Native code offsets and real machine root locations understood by the runtime/backend |
+| Lowered value representations | ValueType | Scalar slot representations and heap/host references; `Generic` marks declaration metadata, never an executable frame slot |
+| Machine helper signatures | `HelperTable` | Invocation-time bindings to Runtime helpers at verified word PCs |
+| Native entry/result convention | `JitEntryFn`, `JitVmCtx`, native status codes | Shared physical entry ABI for JIT/AOT; scalar results cross the ABI and references remain Runtime-owned |
+| Target and executable entry descriptors | `BackendId`, `BackendTarget`, `JitEntry`, `NativeBody` | Target configuration and admitted per-body metadata; loaded addresses never enter the deployment manifest |
+| Executable memory lifetime | `JitImage`, `NativeCodeOwner` | An immutable body table and opaque owner retaining executable pages while code is reachable |
+| Safepoints and roots | Verified word PCs and Runtime banks | Helper sites retain exact trap and poll origins; the Runtime owns root windows across calls and allocation |
 
-Keep ValueType's BuiltinType/Ty conversion policy in contract-side
-lowering; the ABI enum must not import semantic type definitions. A tagged generic
-representation does not erase generic typing: binders, arguments and proofs remain
-in the contract and are checked before execution.
+`abi::representation` owns both the physical `ValueType` enum and the explicit
+`BuiltinType`/`Ty` lowering functions. A tagged generic representation does not
+itself carry binders, arguments or proofs; executable contracts check them before
+execution.
 
-Split the current native artifact envelope. Function identities, logical
-register/local maps and source/debug metadata belong to executable contract/MIR
-metadata, which may wrap the physical ABI product. Keep only physical facts and
-opaque shared boundary identifiers in ABI; never make ABI depend on contract to
-recover a semantic function or type. Actual memory ownership remains explicit.
-Current ExecutableStackMapLocation::Register/Local entries identify MIR semantic
-temporaries/locals, not unified bytecode slots or a proven native GC root protocol. Preserve their coverage at the
-logical owner; implement physical root publication only with the native feature
-that consumes it.
-
-The current native helper kinds are Pointer/I32/I64, and the current compiled entry
-is zero-argument with Unit/Bool/i32 results. This separation does not claim wider
-calls or GC support. Introduce byte sizes, alignment, field offsets or additional
-machine passing modes only when an implemented backend/helper needs them.
+The verified bytecode retains semantic identities, typed frame slots and
+source/debug metadata. Machine code receives scalar inputs and uses Runtime
+helpers for managed values. Native helpers do not introduce a second GC stack
+map or bind build-process addresses into a persisted image.
 
 The data moved out of ABI is equally explicit:
 
-| Data | Proposed owner |
+| Data | Current owner |
 | --- | --- |
-| AbiType/NominalAbiType, scalar semantic types, generic parameters/bounds, projections and substitutions | Contract type model and focused type operations |
-| Module/Function/Type/Trait/Impl declarations, associated members and semantic native import signatures | Contract declaration model |
-| InterfaceTableAbi, selected call records, generic bodies and implementation witnesses/proofs | Contract callable/interface model and verification |
-| StructLayout/EnumLayout and SemanticSlots | Contract logical layouts and semantic slot metadata; these are not byte-offset layouts |
+| Semantic and scalar types, generic parameters/bounds, projections and substitutions | `kagari-types` |
+| Function/type/trait/impl headers and associated members | `kagari-types::declaration`; executable declarations, module registrations and Native import requirements stay in `kagari-exec` |
+| Interface tables, selected calls, generic bodies and implementation witnesses/proofs | `kagari-exec` callable/interface contracts and linked verification |
+| StructLayout/EnumLayout and SemanticSlots | `kagari-exec` logical layouts and semantic slot metadata; these are not byte-offset layouts |
 | EffectSet and logical RuntimePrimitive/operation contracts | Checked execution/MIR contracts; their machine helper signatures remain ABI |
 | Protocol roles and language trait source | Language foundation and compiler role selection |
 | Native library trait/type definitions, defaults and collection-specific policy | Their native library owner, expressed through ordinary contract records |
-| DeclarationSource/rendering and spans/navigation | Source/tooling owner |
+| Authored documents, spans and navigation | Source/tooling owners |
 
-Bounded decoding, shared numeric behavior, identities and host schemas follow
-their concrete consumers in AC01's module audit. This table does not relocate
-them wholesale into ABI or common. Contract retains source-independent signature,
-layout, access and generic/interface verification; narrowing ABI removes none of
-those loading checks. Keep runtime/helper ABI identifiers distinct from artifact
-format identifiers, without routine unpublished-version bumps.
+`kagari-exec` retains source-independent signature, layout, access and
+generic/interface verification; consolidating the ABI removes none of those loading
+checks. Keep runtime/helper ABI identifiers distinct from artifact format
+identifiers, without routine unpublished-version bumps.
 
 ### Library identities and representation boundaries
 
-Generic HIR, contract and execution consumers read nominal implementation headers,
+Sema, contract and execution consumers read nominal implementation headers,
 declared parents and checked members. Trait declarations carry no storage-access
 marker; legacy Map/Set access descriptors belong to concrete host/storage admission. The language
-Protocol inventory contains only 26 core roles. A private RegistrationTrait enum
-belongs solely to the Rust library catalog. Storage joins/inference, readonly
+Protocol inventory contains only 26 core roles. Storage joins/inference, readonly
 matching, identity/equality and interface dispatch do not recognize collection
-names. NativeTypeKind/NativeTypeConstructor retain representation descriptors;
-ordinary new containers use existing nominal NativeStorage registration without
+names. The [language/type owner](../crates/kagari-sema/src/language/types.rs)
+interprets canonical String/Range constructors with common shape/arity checks;
+ordinary Native declarations retain their own identities, fields and generic
+contracts. Host schemas, paths and receiver loans are registration evidence for
+executable admission, not additional editor inputs; storage and adapters belong to Runtime.
+The removed script reference wrappers have no replacement. Checked Host paths and
+Opaque loans are independent of constructor interpretation. Ordinary new containers
+use nominal NativeStorage registration without
 a new generic type or execution-dispatch variant.
 
-HIR checks [supplied interface conversion targets](spec/traits.md#accepted-interface-conversion-context).
+Sema checks [supplied interface conversion targets](spec/traits.md#accepted-interface-conversion-context).
 Context-free branches neither infer a common interface nor use sibling interfaces
 as coercion targets. Lowering consumes checked conversions. Type syntax does not
 promise allocation-free conversion or change runtime root/version ownership.
@@ -2744,15 +1881,15 @@ promise allocation-free conversion or change runtime root/version ownership.
 The [dynamic compatibility contract](spec/traits.md#interface-compatibility-rules)
 checks the complete applied signatures, bounds, outputs and parents. One
 incompatible member rejects the entire interface application without preventing
-static trait use. HIR's applied catalog and source-independent contract validation
+static trait use. Sema's applied catalog and source-independent contract validation
 share this structural policy. Generic methods remain supported; no role blacklist,
 member omission or name exemption supplies eligibility.
 
-Generic and associated bounds directly contain nominal trait applications:
-`NominalType` in HIR and `NominalTy` in portable declarations. There is no separate
+Generic and associated bounds directly contain shared `NominalTy` trait
+applications in Sema and portable declarations. There is no separate
 builtin-constraint representation or wire tag. Shared canonical normalization
-preserves scoped identities, arguments and associated bindings; it does not grant
-trait proof authority. HIR resolves and selects operations, while source-free
+preserves declaration identities, arguments and associated bindings; it does not grant
+trait proof authority. Sema resolves and selects operations, while source-free
 contract checking independently validates their applications and witnesses.
 
 Implementation-header bounds are proved after the complete aggregate catalog is
@@ -2762,9 +1899,9 @@ types in declarations, layouts and body slots, even when no construction or call
 uses them. MIR and bytecode share that value-type validation.
 
 Library-owned key constraints are ordinary declaration/implementation bounds.
-HIR and source-free verification check those proofs through the complete catalog;
-there is no additional collection-family eligibility predicate. Scoped-reference
-placement retains its independent validation.
+Sema and source-free verification check those proofs through the complete catalog;
+there is no additional collection-family eligibility predicate. Scope-bound Host
+values retain their independent placement validation.
 
 Interface call slot validation checks the applied input/output types separately
 from bound proofs. For `R: FromResidual<A::Residual>`, substitution can leave a
@@ -2785,16 +1922,16 @@ admission query as explicit conversions.
 
 The [value contract](spec/value-semantics.md#accepted-comparison-design) requires
 statically proven PartialEq and known concrete object types for identity operators.
-HIR selects implementations; contract owns independent eligibility proofs. MIR and
+Sema selects implementations; contract owns independent eligibility proofs. MIR and
 bytecode reject primitive equality/hash instructions that lack exact semantic
 type evidence or bypass explicit implementations, and reject interface identity
 operands. Backends consume those checked facts. Runtime primitive comparison has
 no general object equality/hash fallback or interface unwrapping for identity.
 
-Stdlib owns conditional Array PartialEq and concrete collection content protocols,
-plus explicit [cross-implementation helpers](spec/collection-access.md#content-protocols-and-helpers).
-The six collection interfaces provide bounded Debug without PartialEq forwarding.
-`Interface::debug_preview` delegates to bounded formatting. Array equality uses
+`core::array` owns conditional Array PartialEq. Stdlib owns concrete collection
+content protocols and explicit [cross-implementation helpers](spec/collection-access.md#content-protocols-and-helpers).
+The six collection interfaces implement `Debug` as a constant Script preview,
+without invoking hidden receiver methods or forwarding `PartialEq`. Array equality uses
 checked element callbacks with roots, cancellation and ordered short circuiting.
 
 Interface snapshots retain their concrete data, ordinary callable bindings,
@@ -2819,9 +1956,9 @@ witness or authorizes unchecked arithmetic.
 
 Builtin Array typing and MakeArray/RepeatArray lowering own fixed-length syntax
 and element context. Array indexing and indexed assignment carry intrinsic checked
-facts; assignment does not require MutableList. The bounded `builtin::array_bridge`
-retains only independent Array context and installed List indexing roles. Nominal
-Vec and List indexing use checked Index/MutableList contracts. Place lowering
+facts; assignment does not require MutableList. `Ty::array_element` extracts the
+intrinsic element type for contextual inference; it does not consult library interfaces.
+Nominal Vec and List indexing use checked Index/MutableList contracts. Place lowering
 preserves once-only root/index/RHS evaluation and completed effects.
 
 Runtime-owned Array objects have an exact `gc::arrays::ArrayPayload` and a
@@ -2847,71 +1984,71 @@ every engine instruction merely to move declaration ownership.
 
 Existing range syntax remains supported, including `1..3`, `1..=3` and open-bound
 forms. `1..=3` constructs RangeInclusive<i32> under ordinary integer inference;
-its lazy iteration includes both endpoints through Iterable/Iterator. The compiler
-needs range construction/type bindings, while RangeBounds describes the resulting
-value's bounds through a registered implementation. Moving that trait to native
-library ownership neither removes range syntax nor requires a RangeBounds lang item.
+the authored `RangeBounds` implementation returns included bounds for both ends.
+The compiler needs range construction/type bindings, not a `RangeBounds` language
+role. Range construction does not imply an installed iterator provider.
 
 ### Declaration preparation and dependency direction
 
 ```text
-registered semantic declarations -> complete generated declaration source
-  -> ordinary parser/HIR, validated roles and declarations
-  -> checked semantic contracts and selected calls
-  -> verified MIR -> bytecode/native products
+packaged core/alloc, provider and user documents + package scopes
+  -> assemble complete SourceSnapshot with one PackageEnvironment
+  -> parse/lower -> resolve and check roles, declarations and bodies
+  -> compiler admission -> verified MIR -> bytecode/native products
 
 checked executable products + installed Rust implementations
   -> source-independent validation/linking -> execution
 ```
 
-Rust native definitions remain authoritative for ordinary libraries. Generated
-source is not independently editable authority. Check analyzed declaration IDs,
-binders, signatures, bounds, parents and associated members against native records;
-source spans remain analysis data. Remove duplicate injected library catalogs.
-Collect headers/roles before dependent bodies from the explicit provider set.
-Runtime installation never parses generated source.
+Authored declarations own complete Script blocks and Native signatures. Generic
+instance planning materializes selected Script defaults from checked body/call
+facts. A Runtime-only registration can retain a canonical
+[`ScriptExpr`](../crates/kagari-exec/src/declarations/script.rs) for independent
+executable authentication; that expression is not HIR input. An authored Native
+trait default stays Native and inherits the declaring trait's binding unless an
+impl overrides it. A private adapter template does not change the checked member
+identity or create a separate binding for the inherited placement.
 
-Registered trait defaults render as real single-tail-call bodies with explicit
-generic arguments, forwarding parameters in order to typed native helpers. HIR
-checks each body in its declaring context and records its call in
-`TypeTable::native_default_call` only after type/bound checking and registration
-agreement. Source lowering consumes that call and keeps direct native dispatch,
-without an extra script frame. Interface metadata retains the same portable
-recipe; source-free linking independently validates it against registration.
-The SDK checks all provider bodies before publishing generated cache files and
-retains the successful analysis under their final source identities. Signature
-queries remain body-free; invalid or cancelled analysis publishes no checked body.
+Portable interface tables retain authored-member/impl-placement `method_origins`.
+[Executable type checks](../crates/kagari-exec/src/exec_types/verify.rs) verify the canonical
+trait member, its placement and the selected implementation identity, while [materialization checks](../crates/kagari-exec/src/exec_types/materialization.rs)
+tie emitted Script bodies to instruction-validated portable source/body records during
+[bytecode program verification](../crates/kagari-bytecode/src/program.rs), independently
+of an optional authored-source manifest. These establish internal materialization
+provenance, not semantic authentication: a product can change its body and carried
+evidence together. [Runtime Script authentication](../crates/kagari-runtime/src/native/registry/scripts.rs)
+compares the actual bytecode call/value trace against the independently installed
+canonical ScriptExpr and function contract. It applies trait/receiver/method binders
+and normalizes associated outputs/families through the checked applied impl before
+comparison when a product claims an inherited installed Script body. A substituted
+body with the same signature and fresh instruction evidence is not authenticated.
+Omitting the impl method inherits the default; a signature-matching explicit impl
+selects its own body instead. Authored traits without an installed owner need no registration.
+Native materializations preserve applied bounds, ordered requirements, access policy
+and concrete results for independent linking against Runtime implementations. These
+checks require neither HIR nor source parsing. Authored provider preparation checks
+its own selected source capture; Runtime independently validates imports and
+installed contracts before publication. Signature queries remain body-free; cancelled analysis returns
+no partial result, and recovery facts cannot admit invalid bodies to compilation.
 
-The dependency direction is contract -> ABI, never ABI -> contract. Neither has
-syntax/HIR or frontend build dependencies. Semantic type-to-representation lowering
-belongs to contract and uses physical ABI facts. Split logical from physical layouts.
-Choose role/preparation owners from concrete consumers; add no empty/forwarding crates.
+`kagari-source` owns documents, `FileId`/`Revision`/`FileSpan`, diagnostics, line
+indices and literal grammar. Frontend consumers import that owner directly;
+compiler/SDK dependencies are gated by `source`, and backend/VM test dependencies
+do not enter their production graphs. Portable definition identities, debug spans,
+cancellation and shared bounded decoding stay in `kagari-base`. `kagari-types` owns
+shared numeric and range semantics; executable Host schemas stay in `kagari-exec`.
+Neither `kagari-exec` nor runtime requires source analysis or a concrete library API
+catalog to consume those facts.
 
-Audit common by responsibility: source/diagnostic/literal tooling; portable identities
-versus source revisions/spans; shared numeric semantics; portable host schemas;
-cancellation and decode mechanisms. Preserve one checked numeric implementation and
-source-free executable consumers. A shared consumer count is not an ownership rule.
+Core documentation and navigation use the exact packaged source in the analysis
+snapshot. Editor ranges in exported copies likewise belong to the parsed
+documents, not Runtime registration records.
+Source-free loading and reload consume executable evidence for core and validate
+native dependencies against the actual installation. They do not require a native
+registration of every core trait.
 
-AC04 implements the common audit with `kagari-source` owning source documents,
-FileId/Revision/FileSpan, diagnostics, line indices and literal grammar. Frontend
-consumers import that owner directly; compiler/SDK dependencies are gated by
-`source`, and backend/VM test dependencies do not enter their production graphs.
-CR01 leaves portable definition identities, debug spans, cancellation and bounded
-decoding in common. Shared numeric semantics, host schemas, CollectionAccess and
-RangeKind now belong to types; contract and runtime consume these semantic facts
-without source analysis or a concrete library API catalog.
-
-Core and application documentation is authored in registered module/item metadata.
-Complete generated views retain module Markdown, member docs and renderer-recorded
-sites. Analysis snapshots own parsed text and locations; optional SDK cache files
-use those same physical paths and ranges. There is no separate authored-core
-provenance path. Loading and reload compare every reserved core trait and installed storage/conversion capability against the exact
-runtime registration, including private records and products with no native calls.
-The installed core modules collectively expose all 26 required declarations;
-each owning module must expose its assigned roles exactly once.
-
-The eight RuntimePrimitive entries remain checked execution helpers: value
-comparison/equality/hash/formatting, StringPartsJoin and Assert. Their signatures,
+Runtime primitives are checked execution helpers, including value comparison,
+formatting and the origin transfer used by core's authored Result propagation. Their signatures,
 effects and operand facts belong to contract/MIR verification; Rust bodies belong
 to runtime and physical helper calls to ABI/backend. No primitive owns or defines
 a source trait. Existing storage layouts, roots, scoped host borrows, cancellation
@@ -2920,7 +2057,7 @@ and exact admitted computation ownership retain their current owners.
 ### Scope and completion boundary
 
 The [roadmap](implementation-roadmap.md) owns future changes. The current
-boundaries preserve the mandatory foundation, shared generics, storage safety
+boundaries preserve the mandatory foundation, concrete generic applications, storage safety
 and checked reload/retained-body ownership. They do not promise a stable external
 ABI or compatibility readers. Performance effects require measurement. A future kagari-ffi C adapter
 belongs over kagari; internal helper ABI stays separate, and no placeholder
@@ -3034,9 +2171,9 @@ only after it parks. The scheduler rotates group work alongside invocations and
 Tasks; VM branch activations use the same owned executor and shared granted-quanta
 budget. There are no public per-branch Tasks, tickets or failure reports.
 `native::composition::PairContext` exposes checked type/variant and rooted aggregate
-operations, not interpreter entry. The stdlib's `foundation::tasks::composition`
-implements join/try_join normal-output policy; runtime owns claims, readiness,
-termination precedence and cleanup-before-publication. Err rebinding validates
+operations, not interpreter entry. Runtime binds `core::task`'s join/try_join
+normal-output policy and owns claims, readiness, termination precedence and
+cleanup-before-publication. Err rebinding validates
 nominal/payload identity and copies the original optional origin rather than
 recapturing it. Group ancestry carries logical depth and the parent's RNG/host-call
 recording owner. The [execution contract](spec/execution.md#structured-two-input-composition)

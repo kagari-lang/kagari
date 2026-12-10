@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };

@@ -1,0 +1,7 @@
+pub host struct Sink;
+
+native fn use_sink(sink: Sink);
+
+pub fn output(sink: Sink) {
+    use_sink(sink);
+}

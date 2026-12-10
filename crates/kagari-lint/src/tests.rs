@@ -1,19 +1,29 @@
 use super::*;
-use crate::policy::Level;
-use kagari_common::identity::{ModuleIdentity, PackageId};
-use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
+use crate::{policy::Level, usage::binding_usage};
+
+use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     diagnostic::Severity,
-    source_database::{SourceDatabase, SourceLayer},
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
-use kagari_stdlib::catalog;
+use std::{convert::identity, sync::Arc};
+
 use rstest::rstest;
-use std::sync::Arc;
 
 fn analyze(
     files: &[(&str, &str)],
     limit: usize,
-) -> (AnalysisDatabase, SourceDatabase, AnalysisSnapshot, FileId) {
+) -> (SemanticDb, SourceDatabase, ProjectView, FileId) {
+    analyze_with(files, limit, identity)
+}
+
+fn analyze_with(
+    files: &[(&str, &str)],
+    limit: usize,
+    prepare: fn(SourceSnapshot) -> SourceSnapshot,
+) -> (SemanticDb, SourceDatabase, ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let mut root = None;
     for (path, text) in files {
@@ -24,26 +34,37 @@ fn analyze(
         };
         let name = format!("{path}.kgr");
         sources
-            .bind_module(
-                &name,
-                ModuleIdentity {
-                    package: PackageId("test".into()),
-                    path: parts,
-                },
-            )
+            .bind_module(&name, ModuleIdentity::new("test", parts).unwrap())
             .unwrap();
         let id = sources
             .set(&name, (*text).into(), SourceLayer::Base)
             .unwrap();
         root.get_or_insert(id);
     }
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(catalog::shared().unwrap());
+    let mut database = SemanticDb::default();
+
     database.set_max_semantic_diagnostics(limit);
     let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(prepare(sources.snapshot()), &Default::default())
         .unwrap();
     (database, sources, snapshot, root.unwrap())
+}
+
+fn with_core_future(source: SourceSnapshot) -> SourceSnapshot {
+    // Async selects this canonical owner; the fixture's written import also needs its alias.
+    let module = ModuleIdentity::new("kagari-core", ["future"]).unwrap();
+    let aliases = [("core".to_owned(), module.package().clone())].into();
+    let future = SourceFile::new_in_module(
+        "kagari-core:///core/future.kgr",
+        include_str!("../../../library/core/core/future.kgr"),
+        module,
+    )
+    .unwrap();
+    let mut assembly = source.assembly();
+    assembly
+        .add_files([Arc::new(future)])
+        .add_common_aliases(&aliases);
+    assembly.finish(&Default::default()).unwrap()
 }
 
 fn codes(records: &[DiagnosticRecord], code: &str) -> usize {
@@ -55,13 +76,29 @@ fn static_partial_facts_exclude_broken_initializers() {
     let (_, _, snapshot, root) = analyze(
         &[(
             "root",
-            "static val BROKEN: i32 = { val unused = 1; true }; static val HEALTHY: i32 = { val unused = 2; 3 };",
+            include_str!("../tests/fixtures/static-partial-facts.kgr"),
         )],
-        100,
+        0,
     );
     assert!(snapshot.check_program(root, &Default::default()).is_err());
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
+    let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
+    assert_eq!(usage.len(), 2, "{usage:?}");
+    let used = usage
+        .iter()
+        .find(|binding| binding.declaration.name == "used")
+        .unwrap();
+    assert_eq!(used.reads, 1);
+    let unused = usage
+        .iter()
+        .find(|binding| binding.declaration.name == "unused")
+        .unwrap();
+    assert_eq!(unused.reads, 0);
+    assert_eq!(
+        unused.declaration.source_location().unwrap(),
+        records[0].span.unwrap()
+    );
 }
 
 #[rstest]
@@ -109,7 +146,7 @@ fn invalid_child_facts_do_not_authorize_semantic_rules() {
 
 #[test]
 fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed() {
-    let (_, _, snapshot, root) = analyze(
+    let (_, sources, snapshot, root) = analyze(
         &[
             (
                 "root",
@@ -122,11 +159,21 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
         ],
         100,
     );
+    let child = sources.file_id("child.kgr").unwrap();
+    let scoped = lint_files(&snapshot, [child], &Policy::default(), &Default::default()).unwrap();
     // Ordinary language checking treats tool metadata as opaque.
     snapshot.check_program(root, &Default::default()).unwrap();
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     assert_eq!(codes(&records, "unused_parameter"), 2, "{records:?}");
     assert_eq!(codes(&records, "KG_LINT_POLICY"), 1, "{records:?}");
+    assert_eq!(
+        scoped,
+        records
+            .iter()
+            .filter(|item| item.span.is_some_and(|span| span.file == child))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     let mut policy = Policy {
         deny_warnings: true,
         ..Default::default()
@@ -140,8 +187,34 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
 }
 
 #[test]
-fn levels_reuse_the_same_analysis_and_do_not_suppress_language_errors() {
-    let (mut database, sources, snapshot, root) = analyze(
+fn recovered_policy_payload_is_rejected_without_suppressing_findings() {
+    let source = include_str!("../tests/fixtures/recovered-policy.kgr");
+    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    assert!(snapshot.check_program(root, &Default::default()).is_err());
+    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    assert_eq!(codes(&records, "non_upper_camel_case"), 1, "{records:?}");
+    let errors = records
+        .iter()
+        .filter(|record| record.code == "KG_LINT_POLICY")
+        .collect::<Vec<_>>();
+    let [error] = errors.as_slice() else {
+        panic!("one invalid policy diagnostic expected: {records:?}");
+    };
+    assert_eq!(error.severity, Severity::Error);
+    assert_eq!(
+        error.message,
+        "tool::allow expects one or more positional string rule IDs"
+    );
+    let span = error.span.as_ref().unwrap();
+    assert_eq!(
+        &source[span.range.start..span.range.end],
+        "#[tool::allow(\"non_upper_camel_case\" \"unused_binding\")]"
+    );
+}
+
+#[test]
+fn changing_lint_levels_does_not_suppress_language_errors() {
+    let (_, _, snapshot, root) = analyze(
         &[("root", "fn broken()->i32{true} fn healthy(){val unused=1;}")],
         100,
     );
@@ -161,13 +234,6 @@ fn levels_reuse_the_same_analysis_and_do_not_suppress_language_errors() {
             .is_empty()
     );
     assert!(snapshot.check_program(root, &Default::default()).is_err());
-    let next = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    assert!(Arc::ptr_eq(
-        snapshot.file(root).unwrap(),
-        next.file(root).unwrap()
-    ));
 }
 
 #[test]
@@ -182,19 +248,131 @@ fn pre_cancelled_lint_returns_no_findings() {
     snapshot.check_program(root, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
     cancel.cancel();
-    assert!(lint(&snapshot, root, &Policy::default(), &cancel).is_err());
+    assert!(matches!(
+        lint(&snapshot, root, &Policy::default(), &cancel),
+        Err(LintError::Cancelled)
+    ));
 }
 
 #[rstest]
-#[case::reads_shadowing_captures_places(include_str!("../tests/fixtures/rules/reads-shadowing-captures-places.kgr"), &[("unused_binding", 2), ("unused_parameter", 1), ("unnecessary_var", 2)])]
-#[case::patterns_and_struct_update_capture(include_str!("../tests/fixtures/rules/patterns-and-struct-update-capture.kgr"), &[("unused_binding", 1), ("unnecessary_var", 1)])]
-#[case::async_block_capture(include_str!("../tests/fixtures/rules/async-block-capture.kgr"), &[("unused_binding", 1), ("unused_parameter", 0), ("unnecessary_var", 0)])]
-#[case::declaration_naming_and_trait_contracts(include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr"), &[("non_upper_camel_case", 7), ("KG_LINT_POLICY", 0), ("non_upper_case_globals", 1), ("non_snake_case", 5), ("unused_parameter", 0)])]
-#[case::local_function_usage_and_lexical_policy(include_str!("../tests/fixtures/rules/local-function-usage-and-lexical-policy.kgr"), &[("unused_binding", 1), ("unused_parameter", 2), ("non_snake_case", 1)])]
-#[case::eligible_static_initializers(include_str!("../tests/fixtures/rules/eligible-static-initializers.kgr"), &[("non_upper_case_globals", 1), ("non_snake_case", 1), ("unused_binding", 1), ("unnecessary_var", 1), ("KG_LINT_POLICY", 0)])]
-#[case::valid_names_and_malformed_policy(include_str!("../tests/fixtures/rules/valid-names-and-malformed-policy.kgr"), &[("KG_LINT_POLICY", 4), ("non_upper_camel_case", 0), ("non_upper_case_globals", 0), ("non_snake_case", 1), ("unused_parameter", 1), ("unused_binding", 1)])]
-fn ordinary_rules(#[case] source: &str, #[case] expected: &[(&str, usize)]) {
+#[case::unknown("tool::unknown", false)]
+#[case::policy("tool::allow", true)]
+fn external_module_policy_reports_unrepresentable_child(#[case] name: &str, #[case] policy: bool) {
+    let path = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+    let source = format!(r#"#[{name}("non_upper_camel_case")] mod child; struct bad_type {{}}"#);
+    let (_, _, snapshot, root) = analyze(&[(&path, &source)], 100);
+    let result = lint(&snapshot, root, &Policy::default(), &Default::default());
+    if policy {
+        assert!(matches!(
+            result,
+            Err(LintError::ModuleIdentity(
+                ModuleIdentityError::PathByteLimit
+            ))
+        ));
+    } else {
+        let records = result.unwrap();
+        let [finding] = records.as_slice() else {
+            panic!("expected only the independent naming finding: {records:?}");
+        };
+        assert_eq!(finding.code, "non_upper_camel_case");
+    }
+}
+
+#[test]
+fn patterns_and_struct_update_capture_preserve_usage() {
+    let source = include_str!("../tests/fixtures/rules/patterns-and-struct-update-capture.kgr");
     let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    snapshot.check_program(root, &Default::default()).unwrap();
+    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
+    assert_eq!(codes(&records, "unnecessary_var"), 1, "{records:?}");
+    let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
+    for name in ["left", "right"] {
+        let binding = usage
+            .iter()
+            .find(|binding| binding.declaration.name == name)
+            .unwrap();
+        assert!(
+            binding.mutable && binding.initialized && binding.captured,
+            "{binding:?}"
+        );
+        assert_eq!(binding.writes, 1, "{binding:?}");
+        assert!(binding.reads > 0, "{binding:?}");
+    }
+    let base = usage
+        .iter()
+        .find(|binding| binding.declaration.name == "base")
+        .unwrap();
+    assert_eq!(base.reads, 1);
+    assert_eq!(base.writes, 0);
+    assert!(base.captured);
+    let read_only: Vec<_> = usage
+        .iter()
+        .filter(|binding| {
+            binding.declaration.source_location().unwrap().range.start
+                > source.find("fn read_only").unwrap()
+        })
+        .collect();
+    let [readonly] = read_only.as_slice() else {
+        panic!("one read-only binding expected, not a wildcard: {read_only:?}");
+    };
+    assert_eq!(readonly.declaration.name, "readonly");
+    assert!(!readonly.mutable);
+    assert_eq!(readonly.reads, 1);
+    assert_eq!(readonly.writes, 0);
+}
+
+#[test]
+fn declaration_naming_and_trait_contracts() {
+    let source = include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr");
+    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    snapshot.check_program(root, &Default::default()).unwrap();
+    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let mut names: Vec<_> = records
+        .iter()
+        .filter(|record| record.code == "non_upper_camel_case")
+        .map(|record| {
+            let range = record.span.unwrap().range;
+            &source[range.start..range.end]
+        })
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "bad_alias",
+            "bad_alias_param",
+            "bad_enum",
+            "bad_generic",
+            "bad_host",
+            "bad_native",
+            "bad_trait",
+            "bad_type",
+            "bad_variant",
+        ]
+    );
+    for (code, count) in [
+        ("KG_LINT_POLICY", 0),
+        ("non_upper_case_globals", 1),
+        ("non_snake_case", 5),
+        ("unused_parameter", 0),
+    ] {
+        assert_eq!(codes(&records, code), count, "{records:?}");
+    }
+}
+
+#[rstest]
+#[case::reads_shadowing_captures_places(include_str!("../tests/fixtures/rules/reads-shadowing-captures-places.kgr"), &[("unused_binding", 2), ("unused_parameter", 1), ("unnecessary_var", 2)], identity)]
+#[case::async_block_capture(include_str!("../tests/fixtures/rules/async-block-capture.kgr"), &[("unused_binding", 1), ("unused_parameter", 0), ("unnecessary_var", 0)], with_core_future)]
+#[case::local_function_usage_and_lexical_policy(include_str!("../tests/fixtures/rules/local-function-usage-and-lexical-policy.kgr"), &[("unused_binding", 1), ("unused_parameter", 2), ("non_snake_case", 1)], identity)]
+#[case::eligible_static_initializers(include_str!("../tests/fixtures/rules/eligible-static-initializers.kgr"), &[("non_upper_case_globals", 1), ("non_snake_case", 1), ("unused_binding", 1), ("unnecessary_var", 1), ("KG_LINT_POLICY", 0)], identity)]
+#[case::valid_names_and_malformed_policy(include_str!("../tests/fixtures/rules/valid-names-and-malformed-policy.kgr"), &[("KG_LINT_POLICY", 5), ("non_upper_camel_case", 0), ("non_upper_case_globals", 0), ("non_snake_case", 1), ("unused_parameter", 1), ("unused_binding", 1)], identity)]
+fn ordinary_rules(
+    #[case] source: &str,
+    #[case] expected: &[(&str, usize)],
+    #[case] prepare: fn(SourceSnapshot) -> SourceSnapshot,
+) {
+    let (_, _, snapshot, root) = analyze_with(&[("root", source)], 100, prepare);
     snapshot.check_program(root, &Default::default()).unwrap();
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     for &(code, count) in expected {

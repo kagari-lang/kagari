@@ -1,87 +1,93 @@
-//! An application provider implements propagation using public registration APIs.
-use kagari_runtime::{
-    error::RuntimeError,
-    native::{
-        binding::{Codec, NativeBinding, NativeResult},
-        builder::ModuleBuilder,
-        module::NativeModule,
-    },
+//! Authored method contracts selected independently of the consuming artifact.
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::{
+    FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
 };
-use kagari_stdlib::declarations::StandardDeclarations;
-use kagari_types::language::Protocol;
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    language::binding,
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty, TyKind},
+};
 
-pub fn module() -> NativeResult<NativeModule> {
-    let standard = StandardDeclarations::default();
-    let mut module = ModuleBuilder::new("external::try_carrier", &standard.catalog()?)?;
-    let option = StandardDeclarations::enumeration("Option")?;
-    let none = option.variant("None")?;
-    let residual = option.apply([StandardDeclarations::enumeration("Infallible")?.apply([])?])?;
-    let flow = StandardDeclarations::enumeration("ControlFlow")?;
-    let continued = flow.variant("Continue")?;
-    let stopped = flow.variant("Break")?;
-    let mut carrier = module.define_enum("Carrier")?;
-    carrier.documentation("An application-owned propagation carrier with traced payloads.");
-    let item = carrier.type_parameter("T")?;
-    let data = carrier.variant("Data", [item.ty()])?;
-    let stop = carrier.variant("Stop", [])?;
-    carrier.variant_documentation(&data, "Continue with one application item.")?;
-    carrier.variant_documentation(&stop, "Return without an item.")?;
-    let carrier = carrier.finish()?;
-    module.implement(carrier.clone(), |implementation| {
-        let item = implementation.parameter("T")?.ty();
-        implementation.trait_impl(
-            standard
-                .protocol(Protocol::FromResidual)
-                .apply([residual.clone()])?,
-            |methods| {
-                let stop = stop.clone();
-                let none = none.clone();
-                methods.bind(
-                    "from_residual",
-                    NativeBinding::new([option.codec()], carrier.codec(), move |cx| {
-                        if !cx.enum_argument_is(0, &none)? {
-                            return Err(RuntimeError::module_validation("uninhabited residual"));
-                        }
-                        cx.allocate_enum(&cx.result_type_argument()?, &stop, &[])
-                    }),
-                )
-            },
-        )?;
-        implementation.trait_impl(standard.protocol(Protocol::Try).apply([])?, |methods| {
-            methods.associated_type("Output", item)?;
-            methods.associated_type("Residual", residual.clone())?;
-            let from_data = data.clone();
-            methods.bind(
-                "from_output",
-                NativeBinding::new([Codec::Value], carrier.codec(), move |cx| {
-                    let value = cx.argument(0)?;
-                    cx.allocate_enum(&cx.result_type_argument()?, &from_data, &[value])
-                }),
-            )?;
-            methods.documentation(
-                "branch",
-                "Inspect the installed carrier once; preserve its traced item.",
-            )?;
-            methods.bind(
-                "branch",
-                NativeBinding::new([carrier.codec()], flow.codec(), move |cx| {
-                    let result = cx.result_type_argument()?;
-                    cx.collect_garbage()?;
-                    if cx.enum_argument_is(0, &data)? {
-                        let value = cx.enum_argument_field(0, &data, 0)?;
-                        return cx.allocate_enum(&result, &continued, &[value]);
-                    }
-                    if !cx.enum_argument_is(0, &stop)? {
-                        return Err(RuntimeError::module_validation("carrier member"));
-                    }
-                    let applied_residual = cx.type_parameter(&result, 0)?;
-                    let residual = cx.allocate_enum(&applied_residual, &none, &[])?;
-                    // The Native local source protects this intermediate until
-                    // the outer enum is published; it needs no escaping Host root.
-                    cx.allocate_enum(&result, &stopped, &[residual])
-                }),
-            )
+pub(super) const APPLICATION: &str = "feature-artifact";
+
+pub(super) fn owner() -> ModuleIdentity {
+    ModuleIdentity::new("external", ["try_carrier"]).unwrap()
+}
+
+fn root() -> DefinitionId {
+    DefinitionId::root(owner()).unwrap()
+}
+
+pub(super) fn method(name: &str) -> DefinitionId {
+    let implementation = if name == "from_residual" { 0 } else { 1 };
+    root()
+        .child(DefinitionKind::Impl, "", implementation)
+        .and_then(|implementation| implementation.child(DefinitionKind::Method, name, 0))
+        .unwrap()
+}
+
+fn applied(declaration: DefinitionId, arguments: Vec<Ty>) -> Ty {
+    Ty::enumeration(NominalTy {
+        declaration,
+        arguments,
+        associated_types: Default::default(),
+    })
+}
+
+pub(super) fn provider() -> ExecutableModule {
+    let carrier = root().child(DefinitionKind::Enum, "Carrier", 0).unwrap();
+    let residual = binding::option(Ty::builtin(BuiltinType::Never));
+    let native_declarations = ["from_residual", "from_output", "branch"]
+        .map(|name| {
+            let declaration = method(name);
+            let parameter = GenericParam {
+                owner: declaration.parent().unwrap().clone().into(),
+                position: 0,
+            };
+            let item = Ty::new(TyKind::Parameter(parameter.clone()));
+            let carrier = applied(carrier.clone(), vec![item.clone()]);
+            let (parameter_name, input, output) = match name {
+                "from_residual" => ("residual", residual.clone(), carrier),
+                "from_output" => ("output", item, carrier),
+                _ => (
+                    "self",
+                    carrier,
+                    applied(
+                        binding::control_flow_declaration(),
+                        vec![residual.clone(), item],
+                    ),
+                ),
+            };
+            NativeDeclaration {
+                function: FnDecl {
+                    signature: FnSignatureCore {
+                        name: name.into(),
+                        params: vec![Param {
+                            name: parameter_name.into(),
+                            ty: input,
+                            mutable: false,
+                        }],
+                        generic_params: vec![parameter],
+                        bounds: vec![],
+                        return_type: output,
+                    },
+                    implementation: CallableImplementation::Native(declaration.clone()),
+                    host_policy: None,
+                    method_policy: Default::default(),
+                },
+                declaration,
+                concrete_result: None,
+                callable_requirements: vec![],
+            }
         })
-    })?;
-    module.finish()
+        .to_vec();
+    ExecutableModule {
+        identity: owner(),
+        native_declarations,
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    }
 }

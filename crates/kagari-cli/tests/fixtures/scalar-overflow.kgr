@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    val overshot = 2147483647 + 1;
+    overshot - 1
+}

@@ -4,7 +4,7 @@ use crate::{
     comments::{Attachment, Comments, is_comment},
     layout::Doc,
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::{
         views::TypeView,
@@ -42,9 +42,10 @@ impl Context {
             | NodeRef::BlockExpr(_)
             | NodeRef::TraitDef(_)
             | NodeRef::ImplBlock(_) => Self::Block,
-            NodeRef::FieldList(_) | NodeRef::VariantList(_) | NodeRef::MatchArmList(_) => {
-                Self::MemberList
-            }
+            NodeRef::NamedPayload(_)
+            | NodeRef::FieldList(_)
+            | NodeRef::VariantList(_)
+            | NodeRef::MatchArmList(_) => Self::MemberList,
             NodeRef::UseTreeList(_) => Self::UseGroup,
             NodeRef::FieldInitList(_) => Self::StructFields,
             NodeRef::Pattern(_) => Self::Pattern,
@@ -80,6 +81,8 @@ enum PieceKind {
     Token(SyntaxKind),
     Node(Context),
     Attribute,
+    SeparatedSiblingStart,
+    ModuleDocEnd,
 }
 
 struct Piece<'a> {
@@ -95,6 +98,16 @@ pub(crate) fn document(
     cancel: &CancellationToken,
 ) -> Result<Doc, Cancelled> {
     Ok(node(root, comments, cancel)?.map_or(Doc::Concat(Vec::new()), |piece| piece.doc))
+}
+
+pub(crate) fn fragment<'a>(
+    owner: NodeRef<'a>,
+    elements: &[ElementRef<'a>],
+    comments: &Comments,
+    cancel: &CancellationToken,
+) -> Result<Doc, Cancelled> {
+    let pieces = pieces(owner, elements, comments, cancel)?;
+    Ok(sequence(&pieces, Context::of(owner), comments))
 }
 
 fn node<'a>(
@@ -113,13 +126,49 @@ fn node<'a>(
             kind: PieceKind::Node(context),
         }));
     }
+    let pieces = pieces(root, &root.elements(), comments, cancel)?;
+    let Some(first) = pieces.first().map(|piece| piece.first) else {
+        return Ok(None);
+    };
+    let last = pieces.last().expect("nonempty pieces").last;
+    let doc = sequence(&pieces, context, comments);
+    let kind = if matches!(root, NodeRef::Attribute(_)) {
+        PieceKind::Attribute
+    } else {
+        PieceKind::Node(context)
+    };
+    Ok(Some(Piece {
+        first,
+        last,
+        kind,
+        doc,
+    }))
+}
+
+fn pieces<'a>(
+    root: NodeRef<'a>,
+    elements: &[ElementRef<'a>],
+    comments: &Comments,
+    cancel: &CancellationToken,
+) -> Result<Vec<Piece<'a>>, Cancelled> {
     let mut pieces = Vec::new();
-    for element in root.elements() {
+    let mut previous_declaration = None;
+    for &element in elements {
         cancel.check()?;
         match element {
             ElementRef::Node(child) => {
                 if let Some(piece) = node(child, comments, cancel)? {
                     pieces.push(piece);
+                    if declaration_child(root, child) {
+                        mark_declaration_boundary(
+                            root,
+                            &mut pieces,
+                            previous_declaration,
+                            child,
+                            comments,
+                        );
+                        previous_declaration = Some(child);
+                    }
                 }
             }
             ElementRef::Token(token) => {
@@ -142,23 +191,56 @@ fn node<'a>(
             ElementRef::Missing { .. } => unreachable!("formatter rejects malformed source"),
         }
     }
-    if pieces.is_empty() {
-        return Ok(None);
+    Ok(pieces)
+}
+
+fn mark_declaration_boundary(
+    owner: NodeRef<'_>,
+    pieces: &mut [Piece<'_>],
+    previous: Option<NodeRef<'_>>,
+    child: NodeRef<'_>,
+    comments: &Comments,
+) {
+    let (item, prefix) = pieces.split_last_mut().expect("just pushed a declaration");
+    if let Some(previous) = previous {
+        let beside_method =
+            matches!(previous, NodeRef::MethodDef(_)) || matches!(child, NodeRef::MethodDef(_));
+        // Attributes belong to the item; leading comments precede it in the list.
+        let first_comment = prefix
+            .iter_mut()
+            .rev()
+            .take_while(|p| {
+                if beside_method {
+                    comments.attachment(&p.first) == Some(Attachment::Leading)
+                } else {
+                    comments.is_leading_doc(&p.first)
+                }
+            })
+            .last();
+        if let Some(first) = first_comment {
+            first.kind = PieceKind::SeparatedSiblingStart;
+        } else if beside_method {
+            item.kind = PieceKind::SeparatedSiblingStart;
+        }
+    } else if matches!(owner, NodeRef::ModuleBody(_)) {
+        // Module docs belong to the initial trivia, after the opening brace if inline.
+        if let Some(last_doc) = prefix.iter_mut().rev().find(|p| {
+            p.kind == PieceKind::Token(SyntaxKind::LineComment) && p.first.text().starts_with("//!")
+        }) {
+            last_doc.kind = PieceKind::ModuleDocEnd;
+        }
     }
-    let first = pieces.first().expect("nonempty pieces").first;
-    let last = pieces.last().expect("nonempty pieces").last;
-    let doc = sequence(&pieces, context, comments);
-    let kind = if matches!(root, NodeRef::Attribute(_)) {
-        PieceKind::Attribute
-    } else {
-        PieceKind::Node(context)
-    };
-    Ok(Some(Piece {
-        first,
-        last,
-        kind,
-        doc,
-    }))
+}
+
+pub(crate) fn declaration_child(owner: NodeRef<'_>, child: NodeRef<'_>) -> bool {
+    match owner {
+        NodeRef::ModuleBody(_) | NodeRef::FieldList(_) | NodeRef::VariantList(_) => true,
+        NodeRef::TraitDef(_) | NodeRef::ImplBlock(_) => matches!(
+            child,
+            NodeRef::MethodDef(_) | NodeRef::AssociatedType(_) | NodeRef::ConstDef(_)
+        ),
+        _ => false,
+    }
 }
 
 fn sequence(pieces: &[Piece<'_>], owner: Context, comments: &Comments) -> Doc {
@@ -191,7 +273,11 @@ fn sequence(pieces: &[Piece<'_>], owner: Context, comments: &Comments) -> Doc {
                 if block {
                     Doc::hard()
                 } else {
-                    Doc::soft(if brace { " " } else { "" })
+                    Doc::soft(if brace && owner != Context::UseGroup {
+                        " "
+                    } else {
+                        ""
+                    })
                 }
             };
             let inner_doc = sequence(inner, owner, comments);
@@ -236,6 +322,9 @@ fn closing(kind: PieceKind, owner: Context) -> Option<SyntaxKind> {
 fn separator(left: &Piece<'_>, right: &Piece<'_>, owner: Context, comments: &Comments) -> Doc {
     let a = left.last.kind();
     let b = right.first.kind();
+    if left.kind == PieceKind::ModuleDocEnd || right.kind == PieceKind::SeparatedSiblingStart {
+        return Doc::Concat(vec![Doc::hard(), Doc::hard()]);
+    }
     if a == SyntaxKind::LineComment {
         return Doc::RequiredLine;
     }
@@ -299,10 +388,11 @@ fn separator(left: &Piece<'_>, right: &Piece<'_>, owner: Context, comments: &Com
         return Doc::text("");
     }
     if b == SyntaxKind::LParen
-        && matches!(
-            owner,
-            Context::Callable | Context::Pattern | Context::AttributeArgs
-        )
+        && (a == SyntaxKind::PubKw
+            || matches!(
+                owner,
+                Context::Callable | Context::Pattern | Context::AttributeArgs
+            ))
     {
         return Doc::text("");
     }

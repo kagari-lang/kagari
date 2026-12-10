@@ -1,0 +1,3 @@
+use std::collections::List;
+
+pub native fn retain(value: List<i32>) -> List<i32>;

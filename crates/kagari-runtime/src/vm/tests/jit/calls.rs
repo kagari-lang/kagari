@@ -1,0 +1,423 @@
+use std::{cell::Cell, sync::Arc};
+
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_bytecode::{
+    native::jit::project,
+    program::{CompactProgram, ModuleRef, SlotType},
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands, ResultSlot},
+};
+use kagari_exec::{
+    abi::{
+        native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
+        representation::ValueType,
+    },
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper},
+    ids::FunctionRef,
+    jit::{JIT_STATUS_TAIL, JitEntry, JitEntryFn, JitImage, JitVmCtx},
+    updates::BodyClassification,
+};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::Ty,
+};
+
+use crate::{
+    code::{
+        Bindings, CodeLease, StagedProgram,
+        tests::{add_body, emit, empty_product, verify},
+    },
+    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    heap::GcSlot,
+    vm::{
+        Argument, CallFrame, EntryArguments, Fault, FaultOrigin, Limits, SharedProgram, Value, Vm,
+    },
+};
+
+use super::{SHIM_STACK_BYTES, StaticCode, assert_vm_idle, parameter};
+
+const CALLER: usize = 0;
+const EXACT_HELPER: usize = 1;
+const CURRENT_CALLER: usize = 1;
+const EXACT_PC: usize = 3;
+const BASE_RETURN_PC: usize = 6;
+const TAIL_PC: usize = 9;
+const TAIL_RETURN_PC: usize = 11;
+const CURRENT_RETURN_PC: usize = 2;
+const MATCH_INPUT: i32 = 37;
+const NO_RESULT: u64 = 0xfeed;
+
+// v1: if exact_eq(value, 37) { return select(0) }; return false.
+// v2: return value == 0. Restarting v1 instead of calling v2 returns false.
+const OLD_CODE: [(Opcode, Operands); 10] = [
+    (
+        Opcode::LoadImmI,
+        Operands::Imm {
+            dst: 1,
+            imm: MATCH_INPUT,
+        },
+    ),
+    (Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 }),
+    (Opcode::MoveToOutScalar, Operands::Ab { a: 4, b: 1 }),
+    (
+        Opcode::CallHelper,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 3,
+            result: ResultSlot::Scalar(2),
+            target: EXACT_HELPER as u32,
+        },
+    ),
+    (
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 2,
+            offset: 2,
+        },
+    ),
+    (Opcode::ReturnScalar, Operands::A { a: 2 }),
+    (Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 0 }),
+    (Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 1 }),
+    (
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 3,
+            result: ResultSlot::Scalar(2),
+            target: CALLER as u32,
+        },
+    ),
+    (Opcode::ReturnScalar, Operands::A { a: 2 }),
+];
+
+const CURRENT_CODE: [(Opcode, Operands); 3] = [
+    (Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 0 }),
+    (Opcode::EqI32, Operands::Abc { a: 2, b: 0, c: 1 }),
+    (Opcode::ReturnScalar, Operands::A { a: 2 }),
+];
+
+thread_local! {
+    static EXACT_CALL: Cell<Option<(i32, u64)>> = const { Cell::new(None) };
+    static DIRECT_CALL: Cell<Option<(i32, u64)>> = const { Cell::new(None) };
+}
+
+struct RetainedCallShim {
+    current_stack_bytes: usize,
+}
+
+// SAFETY: The shim checks the verified caller's exact instruction sequence and
+// scalar ABI before installing either statically linked entry.
+unsafe impl JitPreparation for RetainedCallShim {
+    fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let invalid = || JitPreparationError::Compile("unexpected retained-call fixture".into());
+        let matches_code = |index, expected: &[(Opcode, Operands)]| {
+            product
+                .instructions(FunctionRef::new(index))
+                .is_some_and(|code| {
+                    code.iter()
+                        .map(|op| (op.opcode, op.operands))
+                        .eq(expected.iter().copied())
+                })
+        };
+        let (index, entry, stack_bytes): (_, JitEntryFn, _) = if matches_code(CALLER, &OLD_CODE) {
+            (CALLER, retained_select, SHIM_STACK_BYTES)
+        } else if matches_code(CURRENT_CALLER, &CURRENT_CODE) {
+            (CURRENT_CALLER, current_select, self.current_stack_bytes)
+        } else {
+            return Err(invalid());
+        };
+        let retained = index == CALLER;
+        let project = |target| {
+            project(product, target, cancel)
+                .map_err(|error| JitPreparationError::Compile(error.to_string()))
+        };
+        let body = project(FunctionRef::new(index))?.ok_or_else(invalid)?;
+        if body.param_count != 1
+            || body.slots != [ValueType::I32, ValueType::I32, ValueType::Bool]
+            || body.outgoing_scalars != if retained { 2 } else { 0 }
+        {
+            return Err(invalid());
+        }
+        let mut entries: Vec<_> = (0..product.program().functions.len())
+            .map(|_| None)
+            .collect();
+        // SAFETY: The verified code and projection match this entry. The inflated
+        // test bound, when requested, only makes admission more conservative.
+        entries[index] = Some(unsafe { JitEntry::new(entry, stack_bytes, 0) });
+        // SAFETY: Entries follow verified body order and the shims live in the test binary.
+        Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
+    }
+}
+
+unsafe extern "C" fn retained_select(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+    // SAFETY: Admission supplies a live context and one readable scalar. Read it
+    // before either helper can relocate the VM banks.
+    let (ctx, mut value) = unsafe { (&*ctx, args.read()) };
+    loop {
+        let mut result = NO_RESULT;
+        let exact = [value, MATCH_INPUT as u64];
+        // SAFETY: The verified exact call takes two scalars from a disjoint window.
+        let status = unsafe { (ctx.call)(ctx.runtime, EXACT_PC, exact.as_ptr(), &mut result) };
+        EXACT_CALL.with(|probe| probe.set(Some((status, result))));
+        if status != JIT_STATUS_OK {
+            return status;
+        }
+        let pc = if result == 0 {
+            BASE_RETURN_PC
+        } else {
+            let outgoing = [0];
+            result = NO_RESULT;
+            // SAFETY: The certified self call takes one scalar from this window.
+            let status =
+                unsafe { (ctx.call)(ctx.runtime, TAIL_PC, outgoing.as_ptr(), &mut result) };
+            DIRECT_CALL.with(|probe| probe.set(Some((status, result))));
+            if status == JIT_STATUS_TAIL {
+                value = 0;
+                continue;
+            }
+            if status != JIT_STATUS_OK {
+                return status;
+            }
+            TAIL_RETURN_PC
+        };
+        // SAFETY: The selected PC is this body's return and `out` is disjoint and writable.
+        return unsafe { return_scalar(ctx, pc, result, out) };
+    }
+}
+
+unsafe extern "C" fn current_select(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+    // SAFETY: Admission supplies the live context and the one readable scalar.
+    let (ctx, value) = unsafe { (&*ctx, args.read()) };
+    // SAFETY: This is the verified current return PC and its writable result slot.
+    unsafe { return_scalar(ctx, CURRENT_RETURN_PC, u64::from(value == 0), out) }
+}
+
+unsafe fn return_scalar(ctx: &JitVmCtx, pc: usize, result: u64, out: *mut u64) -> i32 {
+    // SAFETY: The caller supplies its own context, verified return PC and writable result.
+    let status = unsafe { (ctx.poll)(ctx.runtime, pc) };
+    if status == JIT_STATUS_OK {
+        unsafe { out.write(result) };
+    }
+    status
+}
+
+fn fixture(retained: bool) -> CompactProgram {
+    let mut draft = empty_product("runtime-jit-retained-call");
+    let int = Ty::builtin(BuiltinType::I32);
+    let flag = Ty::builtin(BuiltinType::Bool);
+    if !retained {
+        // Move the named body into the old helper's index, without changing its slot.
+        let decoy = add_body(&mut draft, "decoy", Ty::builtin(BuiltinType::Unit));
+        emit(
+            &mut draft.functions[decoy],
+            Opcode::ReturnUnit,
+            Operands::None,
+        );
+    }
+    let caller = add_body(&mut draft, "select", flag.clone());
+    parameter(&mut draft, caller, "value", &int);
+    let body = &mut draft.functions[caller];
+    body.scalars.extend([int, flag].map(SlotType::Value));
+    body.max_out_scalars = if retained { 2 } else { 0 };
+    let code: &[_] = if retained { &OLD_CODE } else { &CURRENT_CODE };
+    for &(opcode, operands) in code {
+        emit(body, opcode, operands);
+    }
+    add_equality_contract(&mut draft);
+    if retained {
+        add_exact_helper(&mut draft);
+    }
+    draft
+}
+
+fn add_equality_contract(draft: &mut CompactProgram) {
+    let protocol = Protocol::PartialEq;
+    let mut owner = empty_product("comparison-contract").modules.remove(0);
+    owner.identity = protocol.module();
+    owner
+        .contract
+        .public_items
+        .push(PublicItem::Trait(TraitDef {
+            name: protocol.name().into(),
+            associated_consts: vec![],
+            associated_types: vec![],
+            supertraits: vec![],
+            generic_params: vec![],
+            bounds: vec![],
+            methods: vec![FnDecl {
+                signature: FnSignatureCore {
+                    name: "eq".into(),
+                    params: ["self", "other"]
+                        .map(|name| Param {
+                            name: name.into(),
+                            ty: Ty::self_type(protocol.definition()),
+                            mutable: false,
+                        })
+                        .into(),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: Ty::builtin(BuiltinType::Bool),
+                },
+                implementation: CallableImplementation::Required,
+                host_policy: None,
+                method_policy: Default::default(),
+            }],
+            conversion_adapter: None,
+        }));
+    draft.modules[0].dependencies.push(ModuleRef::new(1));
+    draft.modules.push(owner);
+}
+
+fn add_exact_helper(draft: &mut CompactProgram) {
+    let int = Ty::builtin(BuiltinType::I32);
+    let flag = Ty::builtin(BuiltinType::Bool);
+    let helper = add_body(draft, "equality", flag.clone());
+    assert_eq!(helper, EXACT_HELPER);
+    parameter(draft, helper, "left", &int);
+    parameter(draft, helper, "right", &int);
+    draft.modules[0].contract.named_declarations.pop().unwrap();
+    draft.update_evidence.sources.pop().unwrap();
+    let body = &mut draft.functions[helper];
+    body.identity.declaration = DefinitionId::root(draft.modules[0].identity.clone()).unwrap();
+    body.identity.generated = Some(
+        GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+            protocol: Protocol::PartialEq,
+            receiver: int,
+            interface: None,
+        })
+        .into(),
+    );
+    let record = &mut draft.update_evidence.bodies[helper];
+    record.requirement.origin = body.identity.clone();
+    record.classification = BodyClassification::IntrinsicAdapter(body.identity.clone());
+    // The shim leaves this helper interpreted; its reference bank also
+    // contributes to the tight logical admission limit.
+    body.refs
+        .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
+    body.scalars.push(SlotType::Value(flag));
+    emit(body, Opcode::EqI32, Operands::Abc { a: 2, b: 0, c: 1 });
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 2 });
+}
+
+#[test]
+fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admission() {
+    let cancel = CancellationToken::default();
+    // Three caller locals plus the helper's three slots, overlapping both
+    // staged arguments. Admission also needs one ref and two exact leases.
+    let tight = 2 * size_of::<CallFrame>()
+        + 6 * size_of::<u64>()
+        + size_of::<GcSlot>()
+        + 2 * size_of::<Arc<CodeLease>>();
+    for (bytes, current_stack_bytes, fault_pc) in [
+        (tight, SHIM_STACK_BYTES, None),
+        (tight - 1, SHIM_STACK_BYTES, Some(EXACT_PC)),
+        (tight, isize::MAX as usize, Some(TAIL_PC)),
+    ] {
+        let old = verify(fixture(true));
+        let caller = FunctionRef::new(CALLER);
+        let [tail] = old.self_tail_calls(caller).unwrap() else {
+            panic!("the retained direct call must be a certified self-tail site");
+        };
+        assert_eq!((tail.call_pc, tail.return_pc), (TAIL_PC, TAIL_RETURN_PC));
+        let identity = old.function(caller).unwrap().identity.clone();
+        let staged = StagedProgram::link_initial(
+            old,
+            Bindings::default(),
+            &JitPreparationConfig {
+                backend: Some(Arc::new(RetainedCallShim {
+                    current_stack_bytes,
+                })),
+                require_entry: false,
+            },
+            &cancel,
+        )
+        .unwrap();
+        let slot = staged.function_ref(&identity).unwrap();
+        let old_body = staged.image.body_index(slot).unwrap();
+        let old_lease = Arc::clone(&staged.image.code);
+        let retired = Arc::downgrade(&old_lease);
+        let old_id = staged.image.image_id();
+        let shared = SharedProgram::new(staged);
+        let current = shared
+            .committed()
+            .prepare_verified_successor(verify(fixture(false)), &cancel)
+            .unwrap();
+        assert_eq!(current.function_ref(&identity), Some(slot));
+        assert_ne!(current.image.body_index(slot).unwrap(), old_body);
+        shared.publish(current).unwrap();
+        let mut vm = Vm::dedicated(
+            shared.snapshot(),
+            Limits {
+                bytes,
+                frames: 2,
+                ..Limits::default()
+            },
+        );
+        let scoped_base = vm.heap.scoped_base();
+        vm.with_execution([0, 5], &cancel, |execution| {
+            // Named synchronous bodies cannot park. Use real exact admission to
+            // model a v1 activation with v2 now the active ordinary dispatch view.
+            execution
+                .enter_body(
+                    old_body,
+                    Some(old_lease),
+                    None,
+                    EntryArguments::Ingress(&[Argument::Scalar(MATCH_INPUT as u64)]),
+                )
+                .unwrap();
+            let mut origin = FaultOrigin::Instruction;
+            let result = execution.run_loop(&mut origin);
+            let exact = EXACT_CALL.with(Cell::take);
+            let direct = DIRECT_CALL.with(Cell::take);
+            let [frame] = execution.scratch.frames.as_slice() else {
+                panic!("only the caller may be committed at {fault_pc:?}");
+            };
+            assert!(!frame.tail_calls_elided());
+            assert_eq!(execution.scratch.images.len(), 1);
+            assert!(execution.scratch.refs.is_empty());
+            assert_eq!(execution.scratch.scalars.len(), 5);
+            assert_eq!(execution.scratch.scalars[0], MATCH_INPUT as u64);
+            match (fault_pc, result) {
+                (None, Ok(Value::Scalar(1))) => {
+                    assert_eq!(exact, Some((JIT_STATUS_OK, 1)));
+                    assert_eq!(direct, Some((JIT_STATUS_OK, 1)));
+                }
+                (Some(EXACT_PC), Err(Fault::StackOverflow)) => {
+                    assert_eq!(exact, Some((JIT_STATUS_ENGINE_FAULT, NO_RESULT)));
+                    assert_eq!(direct, None);
+                    assert_eq!(execution.scratch.scalars[2], 0);
+                }
+                (Some(TAIL_PC), Err(Fault::NativeStackOverflow)) => {
+                    assert_eq!(exact, Some((JIT_STATUS_OK, 1)));
+                    assert_eq!(direct, Some((JIT_STATUS_ENGINE_FAULT, NO_RESULT)));
+                    assert_eq!(
+                        execution.scratch.scalars[2], 1,
+                        "keep the completed helper result"
+                    );
+                }
+                (expected, Err(fault)) => panic!("unexpected fault at {expected:?}: {fault:?}"),
+                (expected, Ok(_)) => panic!("unexpected retained call result at {expected:?}"),
+            }
+            if let Some(pc) = fault_pc {
+                let location = execution.location(origin).unwrap();
+                assert_eq!(
+                    (location.image_id, location.body, location.pc),
+                    (old_id, old_body, pc)
+                );
+            }
+        });
+        assert_eq!(vm.jit_entries(), if fault_pc.is_none() { 2 } else { 1 });
+        assert_vm_idle(&vm, scoped_base);
+        assert!(
+            retired.upgrade().is_none(),
+            "execution kept the retired lease"
+        );
+    }
+}

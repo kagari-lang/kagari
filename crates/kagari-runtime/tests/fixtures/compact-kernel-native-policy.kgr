@@ -1,0 +1,33 @@
+pub native struct Counter;
+
+impl Counter {
+    native fn read(self) -> i32;
+
+    native fn bump(self, delta: i32) -> i32;
+}
+
+pub native struct Holder;
+
+pub native struct Child;
+
+native fn counter(value: i32) -> Counter;
+
+native fn set_edge(holder: Holder, child: Child);
+
+native fn replace_edge(holder: Holder, child: Child);
+
+pub fn exercise_loans(value: i32) -> i32 {
+    val counter = counter(value);
+    val alias = counter;
+    val before = alias.read();
+    counter.bump(5);
+    before * 10 + alias.read()
+}
+
+pub fn install_child(holder: Holder, child: Child) {
+    set_edge(holder, child);
+}
+
+pub fn replace_child(holder: Holder, child: Child) {
+    replace_edge(holder, child);
+}

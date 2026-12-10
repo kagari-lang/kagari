@@ -1,437 +1,421 @@
-//! Nominal DTO schemas share ordinary declarations and transactional installation.
-// Shared preparation keeps verifier and linker failures observable.
-#[path = "../../kagari-runtime/tests/support/bytecode.rs"]
-mod bytecode_fixture;
-use crate::bytecode_fixture::load_bytecode;
+//! Derived DTOs use ordinary source contracts and independently admitted products.
+
+mod native_schema_callbacks;
 mod native_schema_derive;
 mod native_schema_serde;
-use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_derive::KagariValue;
-use kagari_hir::compile_input::program::CheckedCompilation;
-use kagari_hir::{analysis::AnalysisDatabase, native::render::declaration_source};
-use kagari_runtime::{
-    Runtime, RuntimeConfig,
-    error::context::ErrorLocation,
-    execution::memory::GcHeapConfig,
-    frame::types::arguments::TypeArgument,
-    native::{
-        binding::NativeResult,
-        builder::ModuleBuilder,
-        catalog::DeclarationCatalog,
-        conversion::{
-            FromKagari, IntoKagari, KagariType,
-            context::{ConversionContext, ConversionLimits},
-        },
-        module::NativeModule,
-        schema::{TypeRegistration, ValueField},
-        types::Type,
-    },
-    value::{carriers::RootedValue, view::ValueView},
-};
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::ty::Ty;
-#[path = "../../kagari-runtime/tests/support/schema_leaf.rs"]
-mod leaf;
-use leaf::Leaf;
 
 use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
+    slice,
     sync::Arc,
 };
 
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+};
+use kagari_core_source::include_foundation;
+use kagari_derive::KagariValue;
+use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_runtime::{
+    compact::{
+        CompactProviders, DtoLimits, DtoReader, DtoRecord, DtoRoot, DtoSchema, DtoWriter, Engine,
+        HostPackage, InstallError, Limits, LinkError, NamedDto, NativeFault, Parameter, Program,
+    },
+    error::RuntimeErrorKind,
+};
+use kagari_sema::db::SemanticDb;
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+use kagari_types::ty::TyKind;
+
+#[derive(Debug, Clone, PartialEq, KagariValue)]
+struct Leaf {
+    value: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, KagariValue)]
 struct Tree {
-    leaf: Leaf,
-    children: Option<Box<Tree>>,
+    leaf: NamedDto<LeafSchema, Leaf>,
+    children: Option<Box<NamedDto<TreeSchema, Tree>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, KagariValue)]
 enum Choice {
     Empty,
-    Leaf(Leaf),
+    Leaf(NamedDto<LeafSchema, Leaf>),
 }
 
-fn module(name: &str) -> NativeModule {
-    let providers = kagari_stdlib::declarations::StandardDeclarations::default()
-        .catalog()
-        .unwrap();
-    let mut builder = ModuleBuilder::new(name, &providers).unwrap();
-    builder.register_type::<Tree>().unwrap();
-    builder.register_type::<Choice>().unwrap();
-    assert!(builder.register_type::<Leaf>().is_err());
-    builder.finish().unwrap()
+struct LeafSchema;
+
+struct TreeSchema;
+
+struct ChoiceSchema;
+
+struct OtherLeafSchema;
+
+impl DtoSchema for LeafSchema {
+    fn declaration() -> DefinitionId {
+        declaration("data", DefinitionKind::Struct, "Leaf")
+    }
 }
 
-#[test]
-fn offline_schemas_reserve_recursive_headers_and_render_ordinary_writable_fields() {
-    let module = module("game::data");
-    let metadata = Arc::new(module.to_declaration());
-    let source = declaration_source(&metadata, std::slice::from_ref(&metadata)).unwrap();
-    assert!(source.text.contains("pub struct Tree"));
-    assert!(source.text.contains("pub var leaf: Leaf"));
-    assert!(source.text.contains("pub enum Choice"));
-    assert_eq!(module.declaration().types.len(), 3);
-    assert!(module.declaration().functions.is_empty());
-    assert!(module.declaration().implementations.is_empty());
-    let catalog = module.catalog();
-    assert!(Tree::kagari_type(&catalog).is_ok());
-    assert!(Leaf::kagari_type(&catalog).is_ok());
+impl DtoSchema for TreeSchema {
+    fn declaration() -> DefinitionId {
+        declaration("data", DefinitionKind::Struct, "Tree")
+    }
 }
 
-#[test]
-fn catalog_local_rust_identity_rejects_duplicate_module_install_atomically() {
-    let first = module("game::first");
-    let second = module("game::second");
-    let first_type = Tree::kagari_type(&first.catalog()).unwrap();
-    let second_type = Tree::kagari_type(&second.catalog()).unwrap();
-    let owner = |ty: &Type| {
-        let Ty::Struct(nominal) = ty.abi() else {
-            panic!("struct schema")
-        };
-        ty.definitions()
-            .unwrap()
-            .resolve(nominal.declaration)
-            .unwrap()
-            .module()
-            .clone()
-    };
-    assert_ne!(owner(&first_type), owner(&second_type));
-    let mut runtime = Runtime::default();
-    let providers = kagari_stdlib::modules().unwrap();
-    NativeModule::install_all(&providers, &mut runtime).unwrap();
-    assert!(NativeModule::install_all(&[first.clone(), second], &mut runtime).is_err());
-    // The rejected batch did not install the first module either.
-    first.install(&mut runtime).unwrap();
+impl DtoSchema for ChoiceSchema {
+    fn declaration() -> DefinitionId {
+        declaration("data", DefinitionKind::Enum, "Choice")
+    }
 }
 
-fn program(module: &NativeModule) -> DefinitionMetadata<BytecodeProgram> {
-    program_for_source(module, include_str!("fixtures/native/schema_tree.kgr"))
+impl DtoSchema for OtherLeafSchema {
+    fn declaration() -> DefinitionId {
+        declaration("other", DefinitionKind::Struct, "Leaf")
+    }
 }
 
-fn program_for_source(module: &NativeModule, text: &str) -> DefinitionMetadata<BytecodeProgram> {
-    let mut modules = kagari_stdlib::modules().unwrap();
-    modules.push(module.clone());
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(
-        modules
-            .iter()
-            .map(|m| Arc::new(m.to_declaration()))
-            .collect(),
+fn declaration(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(ModuleIdentity::new("game", [module]).unwrap())
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
+}
+
+fn product(
+    module: &str,
+    source: &str,
+    script: &str,
+    provider: Option<&ExecutableModule>,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let owner = provider.map_or_else(
+        || ModuleIdentity::new("game", [module]).unwrap(),
+        |provider| provider.identity.clone(),
     );
-    let mut sources = SourceDatabase::default();
-    let file = sources
-        .set("schema.kgr", text.into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(file, &Default::default()).unwrap();
-    let context = DefinitionContext::new().unwrap();
-    let bytecode = lower_program_to_bytecode(
-        &lower_program_to_mir(
-            &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-            &Default::default(),
-        )
-        .unwrap(),
-        &Default::default(),
+    let client = ModuleIdentity::root("schema-client");
+    let packages = PackageEnvironment::new(
+        [
+            (owner.package().clone(), PackageScope::default()),
+            (
+                client.package().clone(),
+                PackageScope {
+                    dependency_aliases: [(
+                        owner.package().as_str().into(),
+                        owner.package().clone(),
+                    )]
+                    .into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
     )
-    .map(|program| program.into_unverified())
-    .unwrap()
-    .import_into(&context, &Default::default())
-    .unwrap()
-    .into_records();
-    let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records()
-        .into_verified(&Default::default(), &context, &Default::default())
-        .unwrap()
-        .into_bytecode()
-        .into_unverified()
-}
-
-#[test]
-fn source_free_loading_checks_registered_schema_without_native_calls() {
-    let module = module("game::data");
-    let program = program(&module);
-    let mut runtime = Runtime::default();
-    let mut modules = kagari_stdlib::modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
-    load_bytecode(&mut runtime, "valid", program.clone()).unwrap();
-    // Compile a separately valid provider with the same identity but a changed
-    // field capability. This reaches installed-contract validation rather than
-    // only proving that bytecode rejects an internally inconsistent layout.
-    let metadata = modules.last().unwrap().to_declaration();
-    let definitions = metadata.definitions().clone();
-    let mut declaration = metadata.into_records();
-    declaration
-        .types
-        .iter_mut()
-        .find(|ty| ty.name == "Leaf")
-        .unwrap()
-        .fields[0]
-        .mutable = false;
-    let providers = kagari_stdlib::declarations::StandardDeclarations::default()
-        .catalog()
-        .unwrap();
-    let altered = ModuleBuilder::from_declaration(
-        DefinitionMetadata::checked(definitions, declaration, &Default::default()).unwrap(),
-        &providers,
-        BTreeMap::new(),
-    )
-    .unwrap()
-    .finish()
     .unwrap();
-    let failure = load_bytecode(&mut runtime, "corrupt", self::program(&altered)).unwrap_err();
+    let script =
+        Arc::new(SourceFile::new_in_module("memory://client.kgr", script, client).unwrap());
+    let authored =
+        Arc::new(SourceFile::new_in_module("memory://provider.kgr", source, owner).unwrap());
+    let sources = SourceSnapshot::single_file(Arc::clone(&script))
+        .include_files([authored], cancel)
+        .unwrap()
+        .with_packages(packages);
+    let sources = include_foundation(sources, cancel).unwrap();
+    let checked = SemanticDb::default()
+        .snapshot(sources, cancel)
+        .unwrap()
+        .check_program(script.id(), cancel)
+        .unwrap();
+    let evidence = provider.map(|provider| (&provider.identity, provider));
+    let input = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        evidence.as_slice(),
+        cancel,
+    )
+    .unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let valid =
+        VerifiedCompactProgram::new(compact_emit::emit(&mir, cancel).unwrap(), cancel).unwrap();
+    let bytes = CompactArtifact::from_verified(valid, cancel)
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap();
+    drop(checked);
+    let (product, source) = CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    product
+}
+
+fn install(
+    provider: Option<&ExecutableModule>,
+    cancel: &CancellationToken,
+    configure: impl FnOnce(&mut HostPackage<'_>) -> Result<(), InstallError>,
+) -> Result<Engine, InstallError> {
+    HostPackage::install_with_providers(
+        CompactProviders::core(cancel).unwrap(),
+        provider.map_or(&[], slice::from_ref),
+        cancel,
+        configure,
+    )
+    .map(|(engine, ())| engine)
+}
+
+type TreeValue = NamedDto<TreeSchema, Tree>;
+type ChoiceValue = NamedDto<ChoiceSchema, Choice>;
+
+const DATA: &str = include_str!("fixtures/native/schema-tree-provider.kgr");
+const CLIENT: &str = include_str!("fixtures/native/schema_tree.kgr");
+
+fn program(cancel: &CancellationToken) -> Program {
+    let engine = install(None, cancel, |package| {
+        package.bind_derived_dto::<TreeSchema, Tree>()
+    })
+    .unwrap();
+    engine
+        .link(product("data", DATA, CLIENT, None, cancel), cancel)
+        .unwrap()
+}
+
+fn tree() -> TreeValue {
+    NamedDto::new(Tree {
+        leaf: NamedDto::new(Leaf { value: 42 }),
+        children: Some(Box::new(NamedDto::new(Tree {
+            leaf: NamedDto::new(Leaf { value: 7 }),
+            children: None,
+        }))),
+    })
+}
+
+#[test]
+fn source_free_registration_reconciles_recursive_fields_and_exact_mutability() {
+    let cancel = CancellationToken::default();
+    let program = program(&cancel);
+    let inspect = program
+        .bind::<(DtoRoot<TreeValue>,), i32>("inspect")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let root = actor
+        .encode_dto(tree(), Default::default(), &cancel)
+        .unwrap();
+    assert_eq!(actor.call(inspect, (&root,), &cancel).unwrap(), 42);
+
+    let TyKind::Struct(reference) = DtoRoot::<TreeValue>::ty().kind().clone() else {
+        panic!("expected the declared struct");
+    };
+    assert_eq!(reference.declaration, TreeSchema::declaration());
+
+    let engine = install(None, &cancel, |package| {
+        package.bind_derived_dto::<TreeSchema, Tree>()
+    })
+    .unwrap();
+    let readonly = include_str!("fixtures/native/schema-tree-readonly-provider.kgr");
+    let alternate_client = include_str!("fixtures/native/schema_tree_readonly.kgr");
+    let candidate = product("data", readonly, alternate_client, None, &cancel);
+    assert!(matches!(
+        engine.link(candidate, &cancel),
+        Err(LinkError::DtoSchema(id)) if id == LeafSchema::declaration()
+    ));
+}
+
+#[test]
+fn failed_batch_does_not_publish_the_prior_rust_mapping() {
+    let cancel = CancellationToken::default();
+    let failed = install(None, &cancel, |package| {
+        package.bind_derived_dto::<LeafSchema, Leaf>()?;
+        package.bind_derived_dto::<OtherLeafSchema, Leaf>()
+    });
     assert!(
-        failure.to_string().contains("registered value schema"),
-        "{failure}"
+        matches!(failed, Err(InstallError::DtoSchema(id)) if id == OtherLeafSchema::declaration())
+    );
+    assert!(
+        install(None, &cancel, |package| package
+            .bind_derived_dto::<OtherLeafSchema, Leaf>())
+        .is_ok()
+    );
+    assert_ne!(
+        DtoRoot::<NamedDto<LeafSchema, Leaf>>::ty(),
+        DtoRoot::<NamedDto<OtherLeafSchema, Leaf>>::ty(),
     );
 }
 
-impl IntoKagari for Leaf {
-    fn into_kagari<'call>(
-        self,
-        cx: &mut ConversionContext<'call>,
-        expected: &TypeArgument,
-    ) -> NativeResult<ValueView<'call>> {
-        let mut fields = cx.write_struct(expected)?;
-        fields.field("value", self.value)?;
-        fields.finish()
-    }
-}
-
-thread_local! {
-    static REWRITE_PARENT: RefCell<Option<RootedValue>> = const { RefCell::new(None) };
-    static PANIC_IN_LEAF: Cell<bool> = const { Cell::new(false) };
-}
-
-impl FromKagari for Leaf {
-    fn from_kagari(
-        cx: &mut ConversionContext<'_>,
-        expected: &TypeArgument,
-        value: &ValueView<'_>,
-    ) -> NativeResult<Self> {
-        if let Some(parent) = REWRITE_PARENT.with(|slot| slot.borrow_mut().take()) {
-            let empty = cx.encode(None::<Box<Tree>>)?;
-            let _ = cx
-                .runtime_mut()
-                .reflect_set_field(&parent, "children", &empty)?;
-            cx.runtime_mut().collect_garbage()?;
-        }
-        assert!(!PANIC_IN_LEAF.replace(false), "DTO child conversion unwind");
-        let mut fields = cx.read_struct(expected, value)?;
-        Ok(Self {
-            value: fields.field("value")?,
-        })
-    }
-}
-
-fn conversion_fixture() -> (Runtime, kagari_runtime::module::ExecutableModule) {
-    let module = module("game::data");
-    let program = program(&module);
-    let mut runtime = Runtime::new(RuntimeConfig {
-        gc: GcHeapConfig {
-            collection_threshold: Some(1),
-            ..Default::default()
-        },
+#[test]
+fn owned_recursive_values_and_enum_payloads_survive_script_mutation_and_collection() {
+    let cancel = CancellationToken::default();
+    let engine = install(None, &cancel, |package| {
+        package.bind_derived_dto::<ChoiceSchema, Choice>()
+    })
+    .unwrap();
+    let choices = engine
+        .link(product("data", DATA, CLIENT, None, &cancel), &cancel)
+        .unwrap();
+    let program = program(&cancel);
+    let edit = program.bind::<(DtoRoot<TreeValue>,), ()>("edit").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
         ..Default::default()
     });
-    let mut modules = kagari_stdlib::modules().unwrap();
-    modules.push(module);
-    NativeModule::install_all(&modules, &mut runtime).unwrap();
-    let owner_program = load_bytecode(&mut runtime, "dto", program).unwrap();
-    let owner = runtime.select_program(&owner_program).unwrap();
-    runtime.collect_garbage().unwrap();
-    (runtime, owner)
-}
-
-#[test]
-fn char_host_conversions_preserve_domains_in_scalars_and_generic_containers() {
-    let (mut runtime, owner) = conversion_fixture();
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    for ch in ['\0', 'é', '🙂', char::MAX] {
-        let root = cx.encode(ch).unwrap();
-        assert_eq!(root.as_char(), Some(ch));
-        assert_eq!(cx.decode::<char>(&root).unwrap(), ch);
-        assert!(cx.decode::<u32>(&root).is_err());
-        let integer = cx.encode(u32::from(ch)).unwrap();
-        assert!(cx.decode::<char>(&integer).is_err());
-    }
-    let expected = (('\0', 'é', '🙂'), Some('a'), Ok::<char, char>(char::MAX));
-    let root = cx.encode(expected).unwrap();
-    cx.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(
-        cx.decode::<((char, char, char), Option<char>, Result<char, char>)>(&root)
-            .unwrap(),
-        expected
-    );
-    assert!(
-        cx.decode::<((u32, u32, u32), Option<char>, Result<char, char>)>(&root)
-            .is_err()
-    );
-}
-
-#[test]
-fn nested_dtos_and_enum_payloads_round_trip_with_owned_isolation_and_collection() {
-    let (mut runtime, owner) = conversion_fixture();
-    let baseline = runtime.gc_stats();
-    let input = Tree {
-        leaf: Leaf { value: 42 },
-        children: Some(Box::new(Tree {
-            leaf: Leaf { value: 7 },
-            children: None,
-        })),
-    };
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    let root = cx.encode(input.clone()).unwrap();
-    let mut decoded: Tree = cx.decode(&root).unwrap();
-    decoded.leaf.value = 99;
-    assert_eq!(cx.decode::<Tree>(&root).unwrap(), input);
-    let leaf = cx.runtime_mut().reflect_get_field(&root, "leaf").unwrap();
-    let _ = cx
-        .runtime_mut()
-        .reflect_set_field(&leaf, "value", &RootedValue::from(12i32))
+    let before = tree();
+    let root = actor
+        .encode_dto(before.clone(), Default::default(), &cancel)
         .unwrap();
-    drop(leaf);
-    assert_eq!(decoded.leaf.value, 99);
-    assert_eq!(cx.decode::<Tree>(&root).unwrap().leaf.value, 12);
-    for input in [Choice::Empty, Choice::Leaf(Leaf { value: 23 })] {
-        let root = cx.encode(input.clone()).unwrap();
-        cx.runtime_mut().collect_garbage().unwrap();
-        assert_eq!(cx.decode::<Choice>(&root).unwrap(), input);
+    let mut copy = actor
+        .decode_dto(&root, Default::default(), &cancel)
+        .unwrap();
+    copy.0.leaf.0.value = 99;
+    assert_eq!(
+        actor
+            .decode_dto(&root, Default::default(), &cancel)
+            .unwrap(),
+        before
+    );
+    actor.call(edit, (&root,), &cancel).unwrap();
+    for _ in 0..256 {
+        actor
+            .encode_dto(before.clone(), Default::default(), &cancel)
+            .unwrap();
     }
-    assert!(cx.runtime().gc_stats().completed_cycles > 0);
-    drop(root);
-    cx.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(
-        cx.runtime().gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-    assert_eq!(cx.runtime().gc_stats().objects, baseline.objects);
+    let captured = actor
+        .decode_dto(&root, Default::default(), &cancel)
+        .unwrap();
+    assert_eq!(captured.0.leaf.0.value, 12);
+    assert_eq!(captured.0.children, before.0.children);
+    assert_eq!(copy.0.leaf.0.value, 99);
+
+    let mut actor = choices.runtime(Default::default());
+    for input in [
+        Choice::Empty,
+        Choice::Leaf(NamedDto::new(Leaf { value: 23 })),
+    ] {
+        let root = actor
+            .encode_dto(ChoiceValue::new(input.clone()), Default::default(), &cancel)
+            .unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&root, Default::default(), &cancel)
+                .unwrap()
+                .0,
+            input
+        );
+    }
 }
 
 #[test]
-fn dto_limits_and_incomplete_initializers_release_unpublished_roots() {
-    let (mut runtime, owner) = conversion_fixture();
-    let baseline = runtime.gc_stats();
-    let input = Tree {
-        leaf: Leaf { value: 42 },
-        children: Some(Box::new(Tree {
-            leaf: Leaf { value: 7 },
-            children: None,
-        })),
-    };
-    let mut cx = ConversionContext::with_limits(
-        &mut runtime,
-        &owner,
-        ConversionLimits {
-            max_depth: 3,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let error = cx.encode(input.clone()).unwrap_err();
-    assert!(error.to_string().contains("field leaf"), "{error}");
-    assert!(
-        error
-            .locations()
-            .iter()
-            .any(|position| matches!(position, ErrorLocation::Field(name) if name == "leaf"))
-    );
-    cx.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(cx.runtime().gc_stats().objects, baseline.objects);
-    assert_eq!(
-        cx.runtime().gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-    drop(cx);
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    let expected = cx.type_for::<Tree>().unwrap();
-    let mut fields = cx.write_struct(&expected).unwrap();
-    fields.field("leaf", Leaf { value: 1 }).unwrap();
-    assert!(fields.finish().unwrap_err().to_string().contains("missing"));
-    cx.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(cx.runtime().gc_stats().objects, baseline.objects);
-    assert_eq!(
-        cx.runtime().gc_stats().root_registrations,
-        baseline.root_registrations
-    );
-    let mut fields = cx.write_struct(&expected).unwrap();
-    fields.field("leaf", Leaf { value: 1 }).unwrap();
-    assert!(
-        fields
-            .field("leaf", Leaf { value: 2 })
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate")
-    );
-    drop(fields);
-    let root = cx.encode(input).unwrap();
-    let mut restricted = ConversionContext::with_limits(
-        cx.runtime_mut(),
-        &owner,
-        ConversionLimits {
-            max_depth: 3,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(restricted.decode::<Tree>(&root).is_err());
-    restricted.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(
-        restricted.runtime().gc_stats().root_registrations,
-        baseline.root_registrations + 1
-    );
-    drop(root);
-    restricted.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(restricted.runtime().gc_stats().objects, baseline.objects);
-    restricted.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(
-        restricted.runtime().gc_stats().root_registrations,
-        baseline.root_registrations
-    );
+fn char_structural_dtos_preserve_their_generic_container_applications() {
+    type Chars = ((char, char, char), Option<char>, Result<char, char>);
+
+    let cancel = CancellationToken::default();
+    let linked = program(&cancel);
+    let call = linked
+        .bind::<(DtoRoot<Chars>,), DtoRoot<Chars>>("chars")
+        .unwrap();
+    let mut actor = linked.runtime(Default::default());
+    for input in [
+        (('\0', 'é', '🙂'), Some('a'), Ok(char::MAX)),
+        (('\'', '0', '雪'), None, Err('!')),
+    ] {
+        let rooted = actor
+            .encode_dto(input, Default::default(), &cancel)
+            .unwrap();
+        let copied = actor.call(call, (&rooted,), &cancel).unwrap();
+        assert_eq!(
+            actor
+                .decode_dto(&copied, Default::default(), &cancel)
+                .unwrap(),
+            input
+        );
+    }
+}
+
+struct Incomplete {
+    duplicate: bool,
+    panic: bool,
+}
+
+impl DtoRecord for Incomplete {
+    fn write(self, fields: &mut DtoWriter<'_, '_, '_>) -> Result<(), NativeFault> {
+        fields.field("leaf", NamedDto::<LeafSchema, _>::new(Leaf { value: 1 }))?;
+        assert!(!self.panic, "DTO child conversion unwind");
+        if self.duplicate {
+            fields.field("leaf", NamedDto::<LeafSchema, _>::new(Leaf { value: 2 }))?;
+        }
+        Ok(())
+    }
+
+    fn read(_: &mut DtoReader<'_, '_, '_>) -> Result<Self, NativeFault> {
+        unreachable!()
+    }
 }
 
 #[test]
-fn dto_snapshot_survives_alias_mutation_collection_and_child_unwind() {
-    let (mut runtime, owner) = conversion_fixture();
-    let baseline = runtime.gc_stats();
-    let mut cx = ConversionContext::new(&mut runtime, &owner).unwrap();
-    let input = Tree {
-        leaf: Leaf { value: 1 },
-        children: Some(Box::new(Tree {
-            leaf: Leaf { value: 2 },
-            children: None,
-        })),
+fn dto_exits_retire_failed_conversion_roots_without_consuming_the_actor() {
+    let cancel = CancellationToken::default();
+    let program = program(&cancel);
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
+        ..Default::default()
+    });
+    let restricted = DtoLimits {
+        max_depth: 2,
+        ..Default::default()
     };
-    let root = cx.encode(input.clone()).unwrap();
-    REWRITE_PARENT.with(|slot| *slot.borrow_mut() = Some(root.clone()));
-    assert_eq!(cx.decode::<Tree>(&root).unwrap(), input);
-    assert!(cx.decode::<Tree>(&root).unwrap().children.is_none());
-    PANIC_IN_LEAF.set(true);
-    assert!(catch_unwind(AssertUnwindSafe(|| cx.decode::<Tree>(&root))).is_err());
-    cx.runtime_mut().collect_garbage().unwrap();
+    let original = actor
+        .encode_dto(tree(), Default::default(), &cancel)
+        .unwrap();
+    let error = actor.encode_dto(tree(), restricted, &cancel).err().unwrap();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert!(error.to_string().contains("field children"));
     assert_eq!(
-        cx.runtime().gc_stats().root_registrations,
-        baseline.root_registrations + 1
+        actor
+            .decode_dto(&original, restricted, &cancel)
+            .err()
+            .unwrap()
+            .kind(),
+        RuntimeErrorKind::ResourceLimitExceeded,
     );
-    assert!(cx.decode::<Tree>(&root).unwrap().children.is_none());
-    drop(root);
-    cx.runtime_mut().collect_garbage().unwrap();
-    assert_eq!(cx.runtime().gc_stats().objects, baseline.objects);
+    for (duplicate, message) in [(false, "missing DTO"), (true, "duplicate DTO")] {
+        let failure = actor
+            .encode_dto(
+                NamedDto::<TreeSchema, _>::new(Incomplete {
+                    duplicate,
+                    panic: false,
+                }),
+                Default::default(),
+                &cancel,
+            )
+            .err()
+            .unwrap();
+        assert!(failure.to_string().contains(message), "{failure}");
+    }
+    for _ in 0..100 {
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| actor.encode_dto(
+                NamedDto::<TreeSchema, _>::new(Incomplete {
+                    duplicate: false,
+                    panic: true
+                }),
+                Default::default(),
+                &cancel,
+            )))
+            .is_err()
+        );
+    }
     assert_eq!(
-        cx.runtime().gc_stats().root_registrations,
-        baseline.root_registrations
+        actor
+            .decode_dto(&original, Default::default(), &cancel)
+            .unwrap(),
+        tree()
     );
 }

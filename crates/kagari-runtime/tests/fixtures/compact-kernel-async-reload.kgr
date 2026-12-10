@@ -1,0 +1,14 @@
+use core::future::Future;
+
+pub fn helper(value: i32) -> i32 {
+    value + 10
+}
+
+pub async fn delayed(pending: Future<i32>, checked: bool) -> i32 {
+    val value = pending.await;
+    val selected = helper(value) + 100;
+    if checked {
+        return selected + 2147483513;
+    }
+    selected
+}

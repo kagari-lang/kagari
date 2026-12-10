@@ -1,28 +1,19 @@
-pub(crate) mod cancellation;
 pub(crate) mod common;
-mod local_functions;
 mod lower;
-mod patterns;
-mod recovery;
-mod resolver;
-mod text_literals;
-mod typeck;
-mod ui;
+mod storage;
 
-// Source owns the strict schema/projection shared with syntax, without a
-// production test-serialization API or an extra test-support crate.
-#[path = "../../kagari-source/tests/support/diagnostics.rs"]
-mod ui_diagnostics;
+use kagari_base::identity::ModuleIdentity;
+use kagari_source::{
+    identity::FileId,
+    source_database::{SourceDatabase, SourceLayer},
+};
 
-pub(crate) mod native;
-
-use crate::analysis::AnalysisDatabase;
-use kagari_stdlib::catalog;
-
-pub(crate) fn test_analysis() -> AnalysisDatabase {
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(catalog::shared().unwrap());
-    database
+pub(crate) fn import_test_identity(name: &str) -> ModuleIdentity {
+    ModuleIdentity::new("pkg", name.split("::")).unwrap()
 }
 
-mod language_contracts;
+pub(crate) fn insert_import_test_source(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {
+    let path = format!("mem://{name}");
+    db.bind_module(&path, import_test_identity(name)).unwrap();
+    db.set(&path, text.into(), SourceLayer::Base).unwrap()
+}

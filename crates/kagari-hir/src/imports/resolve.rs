@@ -1,30 +1,29 @@
 //! Rebuild one module's contributions from an immutable catalog observation.
 use crate::{
+    collections::HashSet,
     hir::item::module::ImportLeaf,
+    imports::scope::NameTable,
     imports::{
-        BindingOrigin, DirectiveId, DirectiveResolution, ImportDirective, ImportKind, LocalName,
-        ModuleImportFacts, NamespaceId, ResolvedTarget, SourceUnit,
+        BindingCandidate, BindingOrigin, DirectiveId, DirectiveResolution, ImportDirective,
+        ImportKind, LocalName, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceUnit,
         bindings::{LookupOutcome, PerNamespace},
-        builder::{candidate, location},
+        builder::{candidate, source_location},
         catalog::{LookupContext, LookupHit, LookupResult, NamespaceCatalog, NamespaceResult},
-        solver::Observation,
+        solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
-    resolver::table::NameTable,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
-    identity::table::module::ModuleHandle,
+    identity::ModuleIdentity,
     span::Span,
 };
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
-use std::{
-    cell::RefCell,
-    collections::{BTreeSet, HashSet},
-    slice,
-    sync::Arc,
+use kagari_source::{
+    diagnostic::{Diagnostic, DiagnosticKind},
+    identity::FileSpan,
 };
+use kagari_types::{names::NameNamespace, visibility::Visibility};
+use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
 struct ImportContext<'a> {
     lookup: LookupContext<'a>,
@@ -36,48 +35,42 @@ struct ImportContext<'a> {
 pub(super) struct ResolutionInputs<'a> {
     pub base: &'a NamespaceCatalog,
     pub catalog: &'a NamespaceCatalog,
-    pub sources: &'a [&'a LoweredModule],
     pub cancel: &'a CancellationToken,
     pub closed: &'a HashSet<(DirectiveId, NameNamespace)>,
     pub observations: &'a RefCell<HashSet<Observation>>,
+    pub pending_globs: &'a PendingGlobs,
 }
 
 pub(super) fn resolve_imports(
     module: &LoweredModule,
     inputs: &ResolutionInputs<'_>,
-) -> Result<ModuleImportFacts, Cancelled> {
+) -> Result<(ModuleImportFacts, Vec<BindingCandidate>), ImportSolveError> {
     let ResolutionInputs {
         base,
         catalog,
-        sources,
         cancel,
         closed,
         observations,
+        pending_globs,
     } = inputs;
-    let unit = SourceUnit::of(module, &catalog.definitions);
-    let ctx = LookupContext {
-        importer: &unit.module,
-        observations: Some(observations),
-        avoid: None,
-    };
+    let unit = catalog
+        .unit_for_lowering(module)
+        .expect("indexed source module");
+    let prelude = catalog.source_prelude(module.source.module_identity())?;
     let context = ImportContext {
-        lookup: ctx,
+        lookup: LookupContext::draft(&unit, observations, pending_globs),
         catalog,
         unit: &unit,
         cancel,
     };
-    let mut names = (*base.namespaces[&NamespaceId::Module(unit.clone())].names).clone();
+    let mut names = (*base.namespaces[&NamespaceId::Module(unit)].names).clone();
     let mut result = ModuleImportFacts::default();
-    let mut dependencies = BTreeSet::from_iter(module.native_dependencies.iter().map(|id| {
-        catalog
-            .definitions
-            .lookup_module(id)
-            .expect("registered dependency")
-    }));
-    for (slot, import) in module.module.imports.iter().enumerate() {
+    let mut next_pending_globs = Vec::new();
+    let mut dependencies = BTreeSet::new();
+    for (slot, (import, site)) in module.module.imports_with_sites().enumerate() {
         cancel.check()?;
         let id = DirectiveId {
-            unit: unit.clone(),
+            unit,
             slot: u32::try_from(slot).expect("import capacity"),
         };
         let kind = match &import.kind {
@@ -87,11 +80,11 @@ pub(super) fn resolve_imports(
             ImportLeaf::Glob => ImportKind::Glob,
         };
         let mut directive = ImportDirective {
-            id: id.clone(),
+            id,
             segments: import.segments.clone(),
             kind,
-            span: location(module, import.span),
-            root_span: location(module, import.root_span),
+            span: source_location(module, Some(site.leaf)),
+            root_span: source_location(module, Some(site.root)),
             visibility: import.visibility,
             resolution: match import.kind {
                 ImportLeaf::Named { .. } => DirectiveResolution::Named(PerNamespace {
@@ -103,26 +96,16 @@ pub(super) fn resolve_imports(
             direct_dependencies: BTreeSet::new(),
         };
         let path = &directive.segments;
-        catalog.path_dependencies(&unit.module, path, &mut directive.direct_dependencies);
-        let categories: &[NameNamespace] =
-            if let Some(namespace) = module.native_import_namespaces.get(&slot) {
-                slice::from_ref(namespace)
-            } else if matches!(import.kind, ImportLeaf::Glob) {
-                &[NameNamespace::Type]
-            } else {
-                &NameNamespace::ALL
-            };
+        catalog.path_dependencies(&unit, path, &mut directive.direct_dependencies);
+        let categories: &[NameNamespace] = if matches!(import.kind, ImportLeaf::Glob) {
+            &[NameNamespace::Type]
+        } else {
+            &NameNamespace::ALL
+        };
         for &namespace in categories {
-            let lookup_context = LookupContext {
-                importer: &unit.module,
-                observations: Some(observations),
-                avoid: Some((id.clone(), namespace)),
-            };
             let directive_context = ImportContext {
-                lookup: lookup_context,
-                catalog,
-                unit: &unit,
-                cancel,
+                lookup: context.lookup.excluding(id, namespace),
+                ..context
             };
             let ctx = &directive_context.lookup;
             let mut lookup = catalog.absolute(ctx, path, namespace, cancel)?;
@@ -135,20 +118,15 @@ pub(super) fn resolve_imports(
             {
                 lookup = LookupResult::NotNamespace;
             }
-            let mut support = HashSet::new();
+            let mut support = HashSet::default();
             let outcome = match lookup {
                 LookupResult::Found(hit)
                     if matches!(import.kind, ImportLeaf::Glob)
-                        || reexport_allowed(
-                            catalog,
-                            &hit.target,
-                            import.visibility,
-                            &unit.module,
-                        ) =>
+                        || reexport_allowed(catalog, &hit.target, import.visibility, &unit) =>
                 {
                     support = hit.support.clone();
-                    support.insert((id.clone(), namespace));
-                    add_dependencies(&hit, &mut directive.direct_dependencies);
+                    support.insert((id, namespace));
+                    add_dependencies(catalog, &hit, &mut directive.direct_dependencies);
                     if matches!(import.kind, ImportLeaf::Glob)
                         && expand_glob(
                             &directive_context,
@@ -156,7 +134,7 @@ pub(super) fn resolve_imports(
                             &hit,
                             &mut names,
                             &mut result.diagnostics,
-                            closed.contains(&(id.clone(), namespace)),
+                            closed.contains(&(id, namespace)),
                         )?
                     {
                         LookupOutcome::Pending
@@ -165,7 +143,7 @@ pub(super) fn resolve_imports(
                     }
                 }
                 LookupResult::Missing => LookupOutcome::Absent,
-                LookupResult::Unresolved if closed.contains(&(id.clone(), namespace)) => {
+                LookupResult::Unresolved if closed.contains(&(id, namespace)) => {
                     LookupOutcome::Absent
                 }
                 LookupResult::Unresolved => LookupOutcome::Pending,
@@ -182,11 +160,11 @@ pub(super) fn resolve_imports(
                 let mut binding = candidate(
                     &unit,
                     None,
-                    BindingOrigin::NamedImport(id.clone()),
+                    BindingOrigin::NamedImport(id),
                     import.visibility,
-                    Some(directive.span),
+                    directive.span,
                 );
-                binding.resolution = outcome.clone();
+                binding.resolution = outcome;
                 binding.support = support;
                 names.add(namespace, name, binding);
             }
@@ -194,12 +172,12 @@ pub(super) fn resolve_imports(
                 let mut binding = candidate(
                     &unit,
                     None,
-                    BindingOrigin::GlobImport(id.clone()),
+                    BindingOrigin::GlobImport(id),
                     import.visibility,
-                    Some(directive.span),
+                    directive.span,
                 );
                 binding.resolution = LookupOutcome::Pending;
-                names.pending_globs.push(binding);
+                next_pending_globs.push(binding);
             }
             match &mut directive.resolution {
                 DirectiveResolution::Named(outcomes) => outcomes[namespace] = outcome,
@@ -248,57 +226,45 @@ pub(super) fn resolve_imports(
         result.diagnostics.extend(
             failures
                 .into_iter()
-                .map(|kind| Diagnostic::error(kind).with_span(directive.span.range)),
+                .map(|kind| import_error(kind, directive.span)),
         );
-        // Prefix navigation is Type-only; a named terminal retains every category.
-        for (end, span) in module.source_map.import_path(slot) {
-            let prefix = path.get(..*end).expect("lowered import prefix end");
-            let terminal = *end == path.len();
+        // Prefix lookup observes namespaces even when the terminal fails (including
+        // relative-root underflow). Keep those watcher inputs, not navigation hits.
+        for end in 1..=path.len() {
+            let prefix = &path[..end];
+            let terminal = end == path.len();
             for &namespace in if terminal {
                 categories
             } else {
                 &[NameNamespace::Type]
             } {
-                let ctx = LookupContext {
-                    importer: &unit.module,
-                    observations: Some(observations),
-                    avoid: Some((
-                        id.clone(),
-                        if matches!(directive.kind, ImportKind::Glob) {
-                            NameNamespace::Type
-                        } else {
-                            namespace
-                        },
-                    )),
-                };
-                if let Some(mut hit) = catalog.absolute(&ctx, prefix, namespace, cancel)?.hit() {
-                    hit.via.insert(
-                        0,
-                        if matches!(directive.kind, ImportKind::Glob) {
-                            BindingOrigin::GlobImport(id.clone())
-                        } else {
-                            BindingOrigin::NamedImport(id.clone())
-                        },
-                    );
-                    result.path_hits.push((location(module, *span), hit));
-                }
+                let ctx = context.lookup.excluding(
+                    id,
+                    if matches!(directive.kind, ImportKind::Glob) {
+                        NameNamespace::Type
+                    } else {
+                        namespace
+                    },
+                );
+                catalog.absolute(&ctx, prefix, namespace, cancel)?;
             }
         }
         dependencies.extend(directive.direct_dependencies.iter().cloned());
         result.directives.push(directive);
     }
-    diagnose_bindings(&mut names, &mut result, &mut dependencies);
-    add_implicit(
-        module,
-        sources,
-        &context,
-        &mut names,
-        &mut result,
-        &mut dependencies,
-    )?;
+    diagnose_bindings(catalog, &mut names, &mut result, &mut dependencies);
+    if let Some(prelude) = prelude {
+        add_prelude(
+            &context,
+            prelude,
+            &mut names,
+            &mut result,
+            &mut dependencies,
+        )?;
+    }
     result.dependencies = dependencies.into_iter().collect();
     result.scope = Arc::new(names);
-    Ok(result)
+    Ok((result, next_pending_globs))
 }
 
 fn expand_glob(
@@ -317,43 +283,30 @@ fn expand_glob(
     } = context;
     let ns = catalog.namespace_of(ctx, &hit.target, cancel)?;
     if let NamespaceResult::Found(namespace) = &ns {
-        ctx.observe(namespace);
+        ctx.observe(Observation::Namespace(*namespace));
     }
-    let members: BTreeSet<_> = match &ns {
-        NamespaceResult::Found(ns)
-            if catalog
-                .namespaces
-                .get(ns)
-                .is_some_and(|table| table.glob_allowed) =>
-        {
-            catalog.namespaces[ns]
-                .names
-                .entries
-                .keys()
-                .map(|name| name.as_str().to_owned())
-                .collect()
-        }
-        _ => {
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::InvalidGlobTarget {
-                    path: directive.segments.join("::"),
-                })
-                .with_span(directive.span.range),
-            );
-            return Ok(false);
-        }
-    };
-    let NamespaceResult::Found(ns) = ns else {
-        unreachable!()
-    };
-    let mut pending = !closed
-        && catalog
+    let target = match ns {
+        NamespaceResult::Found(ns) => catalog
             .namespaces
             .get(&ns)
-            .is_some_and(|table| !table.names.pending_globs.is_empty());
+            .filter(|table| table.glob_allowed)
+            .map(|table| (ns, table)),
+        _ => None,
+    };
+    let Some((ns, table)) = target else {
+        diagnostics.push(import_error(
+            DiagnosticKind::InvalidGlobTarget {
+                path: directive.segments.join("::"),
+            },
+            directive.span,
+        ));
+        return Ok(false);
+    };
+    let members: BTreeSet<_> = catalog.namespace_names(&ns, &table.names).collect();
+    let mut pending = !closed && !ctx.pending_globs(&ns).is_empty();
     for name in members {
         for namespace in NameNamespace::ALL {
-            let lookup = catalog.lookup_member(ctx, &ns, &name, namespace, cancel)?;
+            let lookup = catalog.lookup_member(ctx, &ns, name, namespace, cancel)?;
             if matches!(lookup, LookupResult::Unresolved) {
                 pending |= !closed;
             }
@@ -361,35 +314,33 @@ fn expand_glob(
                 let mut binding = candidate(
                     unit,
                     None,
-                    BindingOrigin::GlobImport(directive.id.clone()),
+                    BindingOrigin::GlobImport(directive.id),
                     directive.visibility,
-                    Some(directive.span),
+                    directive.span,
                 );
                 binding.resolution = LookupOutcome::Ambiguous;
                 names.add(
                     namespace,
-                    LocalName::new(&name).expect("member name"),
+                    LocalName::new(name).expect("member name"),
                     binding,
                 );
             }
             if let Some(member) = lookup.hit()
-                && reexport_allowed(catalog, &member.target, directive.visibility, &unit.module)
+                && reexport_allowed(catalog, &member.target, directive.visibility, unit)
             {
                 let mut binding = candidate(
                     unit,
                     Some(member.target),
-                    BindingOrigin::GlobImport(directive.id.clone()),
+                    BindingOrigin::GlobImport(directive.id),
                     directive.visibility,
-                    Some(directive.span),
+                    directive.span,
                 );
                 binding.support = member.support;
-                binding.support.extend(hit.support.iter().cloned());
-                binding
-                    .support
-                    .insert((directive.id.clone(), NameNamespace::Type));
+                binding.support.extend(hit.support.iter().copied());
+                binding.support.insert((directive.id, NameNamespace::Type));
                 names.add(
                     namespace,
-                    LocalName::new(&name).expect("member name"),
+                    LocalName::new(name).expect("member name"),
                     binding,
                 );
             }
@@ -398,10 +349,18 @@ fn expand_glob(
     Ok(pending)
 }
 
+fn import_error(kind: DiagnosticKind, site: Option<FileSpan>) -> Diagnostic {
+    Diagnostic {
+        span: site.map(|site| site.range),
+        ..Diagnostic::error(kind)
+    }
+}
+
 fn diagnose_bindings(
+    catalog: &NamespaceCatalog,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
-    dependencies: &mut BTreeSet<ModuleHandle>,
+    dependencies: &mut BTreeSet<ModuleIdentity>,
 ) {
     for (name, slots) in &mut names.entries {
         for namespace in NameNamespace::ALL {
@@ -426,19 +385,17 @@ fn diagnose_bindings(
                     .any(|c| matches!(c.origin, BindingOrigin::NamedImport(_)))
             };
             if conflict && imported {
-                result.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::DuplicateImport {
+                let site = entry
+                    .strong
+                    .last()
+                    .or(entry.globs.last())
+                    .and_then(|c| c.location);
+                result.diagnostics.push(import_error(
+                    DiagnosticKind::DuplicateImport {
                         name: name.as_str().into(),
-                    })
-                    .with_span(
-                        entry
-                            .strong
-                            .last()
-                            .or(entry.globs.last())
-                            .and_then(|c| c.location)
-                            .map_or(Span::default(), |site| site.range),
-                    ),
-                );
+                    },
+                    site,
+                ));
             }
             for candidate in &mut entry.strong {
                 if strong_conflict
@@ -453,38 +410,27 @@ fn diagnose_bindings(
                     if let Some(ResolvedTarget::Namespace(NamespaceId::Module(child))) =
                         candidate.resolution.target()
                     {
-                        dependencies.insert(child.module);
+                        dependencies.extend(catalog.module_for_unit(child).cloned());
                     } else {
-                        result.diagnostics.push(
-                            Diagnostic::error(DiagnosticKind::UnknownName {
+                        result.diagnostics.push(import_error(
+                            DiagnosticKind::UnknownName {
                                 name: name.as_str().into(),
-                            })
-                            .with_span(
-                                candidate
-                                    .location
-                                    .map_or(Span::default(), |site| site.range),
-                            ),
-                        );
+                            },
+                            candidate.location,
+                        ));
                     }
                 }
             }
         }
     }
-    result.path_hits.retain(|(_, hit)| !hit.via.iter().any(|origin| {
-        let BindingOrigin::NamedImport(id) = origin else { return false; };
-        names.unit.as_ref() == Some(&id.unit) && result.directives.get(id.slot as usize).is_some_and(|directive| {
-            matches!(&directive.resolution, DirectiveResolution::Named(outcomes) if outcomes[hit.namespace] == LookupOutcome::Ambiguous)
-        })
-    }));
 }
 
-fn add_implicit(
-    module: &LoweredModule,
-    sources: &[&LoweredModule],
+fn add_prelude(
     context: &ImportContext<'_>,
+    source: SourceUnit,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
-    dependencies: &mut BTreeSet<ModuleHandle>,
+    dependencies: &mut BTreeSet<ModuleIdentity>,
 ) -> Result<(), Cancelled> {
     let ImportContext {
         lookup: ctx,
@@ -492,87 +438,62 @@ fn add_implicit(
         unit,
         cancel,
     } = context;
-    for source in sources.iter().filter(|source| source.registered_native_api) {
-        let installed = SourceUnit::of(source, &catalog.definitions);
-        if !module.registered_native_api {
-            dependencies.insert(installed.module);
-        }
-        let alias = source
-            .native_package_alias
-            .as_deref()
-            .unwrap_or(&catalog.identity(installed.module).package.0);
-        if let Some(name) = LocalName::new(alias) {
-            let root = catalog
-                .definitions
-                .lookup_module_path(&catalog.identity(installed.module).package, &[])
-                .expect("registered package");
-            let ns = match catalog.modules.get(&root).map(Vec::as_slice) {
-                Some([unit]) => NamespaceId::Module(unit.clone()),
-                _ => NamespaceId::InstalledPrefix(root),
-            };
-            let candidate = candidate(
-                unit,
-                Some(ResolvedTarget::Namespace(ns)),
-                BindingOrigin::Package(catalog.identity(installed.module).package.clone()),
-                Visibility::Private,
-                None,
-            );
-            if !names.entries.entry(name.clone()).or_default()[NameNamespace::Type]
-                .implicit
-                .contains(&candidate)
-            {
-                names.add(NameNamespace::Type, name, candidate);
-            }
-        }
+    let owner = catalog
+        .module_for_unit(&source)
+        .expect("selected prelude source");
+    if !catalog.module_accessible(ctx, owner, cancel)? {
+        result.diagnostics.push(
+            Diagnostic::error(DiagnosticKind::ImportNotPublic {
+                path: owner.to_string(),
+            })
+            .with_span(Span::default()),
+        );
+        return Ok(());
     }
-    if !module.registered_native_api {
-        let preludes = sources
-            .iter()
-            .filter(|source| source.native_prelude)
-            .collect::<Vec<_>>();
-        if let [prelude] = preludes.as_slice() {
-            let ns = NamespaceId::Module(SourceUnit::of(prelude, &catalog.definitions));
-            ctx.observe(&ns);
-            for name in catalog.namespaces[&ns].names.entries.keys() {
-                for namespace in NameNamespace::ALL {
-                    if let Some(hit) = catalog
-                        .lookup_member(ctx, &ns, name.as_str(), namespace, cancel)?
-                        .hit()
-                    {
-                        let mut binding = candidate(
-                            unit,
-                            Some(hit.target),
-                            BindingOrigin::Prelude(ns.clone()),
-                            Visibility::Private,
-                            None,
-                        );
-                        binding.support = hit.support;
-                        names.add(namespace, name.clone(), binding);
-                    }
-                }
+    dependencies.insert(owner.clone());
+    let ns = NamespaceId::Module(source);
+    let ctx = ctx.public_only();
+    // Even an empty draft can gain exports when a re-export or glob settles.
+    ctx.observe(Observation::Namespace(ns));
+    for name in catalog.namespace_names(&ns, &catalog.namespaces[&ns].names) {
+        for namespace in NameNamespace::ALL {
+            if let Some(hit) = catalog
+                .lookup_member(&ctx, &ns, name, namespace, cancel)?
+                .hit()
+            {
+                let mut binding = candidate(
+                    unit,
+                    Some(hit.target),
+                    BindingOrigin::Prelude(ns),
+                    Visibility::Private,
+                    None,
+                );
+                binding.support = hit.support;
+                names.add(
+                    namespace,
+                    LocalName::new(name).expect("prelude member name"),
+                    binding,
+                );
             }
-        } else if preludes.len() > 1 {
-            result.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                    name: "installed prelude".into(),
-                })
-                .with_span(Span::default()),
-            );
         }
     }
     Ok(())
 }
 
-fn add_dependencies(hit: &LookupHit, dependencies: &mut BTreeSet<ModuleHandle>) {
+fn add_dependencies(
+    catalog: &NamespaceCatalog,
+    hit: &LookupHit,
+    dependencies: &mut BTreeSet<ModuleIdentity>,
+) {
     for origin in &hit.via {
         match origin {
             BindingOrigin::Declaration(source) => {
-                dependencies.insert(source.unit.module);
+                dependencies.extend(catalog.module_for_unit(&source.unit).cloned());
             }
             BindingOrigin::ModuleDeclaration { unit, .. }
             | BindingOrigin::NamedImport(DirectiveId { unit, .. })
             | BindingOrigin::GlobImport(DirectiveId { unit, .. }) => {
-                dependencies.insert(unit.module);
+                dependencies.extend(catalog.module_for_unit(unit).cloned());
             }
             _ => {}
         }
@@ -580,10 +501,10 @@ fn add_dependencies(hit: &LookupHit, dependencies: &mut BTreeSet<ModuleHandle>) 
     match &hit.target {
         ResolvedTarget::Source(source)
         | ResolvedTarget::Namespace(NamespaceId::Associated(source)) => {
-            dependencies.insert(source.unit.module);
+            dependencies.extend(catalog.module_for_unit(&source.unit).cloned());
         }
         ResolvedTarget::Namespace(NamespaceId::Module(unit)) => {
-            dependencies.insert(unit.module);
+            dependencies.extend(catalog.module_for_unit(unit).cloned());
         }
         _ => {}
     }
@@ -593,8 +514,11 @@ fn reexport_allowed(
     catalog: &NamespaceCatalog,
     target: &ResolvedTarget,
     visibility: Visibility,
-    exporter: &ModuleHandle,
+    exporter: &SourceUnit,
 ) -> bool {
+    let Some(exporter) = catalog.module_for_unit(exporter) else {
+        return false;
+    };
     let candidates = catalog
         .namespaces
         .values()
@@ -610,10 +534,8 @@ fn reexport_allowed(
         .collect::<Vec<_>>();
     candidates.is_empty()
         || candidates.iter().any(|c| {
-            c.visibility.allows_reexport(
-                catalog.identity(c.owner),
-                visibility,
-                catalog.identity(*exporter),
-            )
+            catalog
+                .module_for_unit(&c.owner)
+                .is_some_and(|owner| c.visibility.allows_reexport(owner, visibility, exporter))
         })
 }

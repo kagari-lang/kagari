@@ -50,7 +50,7 @@ export async function workerCase(name) {
   try {
     if (name === 'cooperative-loop-reset-effects') {
       const client = make({ slice: 100 });
-      const source = 'use web::print; fn main() { val retained = ["rooted 😀"]; val values = Vec::from([1, 2]); for value in values { print(retained[0]); loop {} } }';
+      const source = 'use std::io::print; fn main() { val retained = ["rooted 😀"]; print(retained[0]); while !retained[0].is_empty() {} }';
       let ticks = 0;
       const timer = setInterval(() => { ticks += 1; }, 5);
       try {
@@ -60,7 +60,7 @@ export async function workerCase(name) {
           try { client.run('fn main() {}'); } catch (error) { if (/busy/u.test(error.message)) busy += 1; }
         }
         equal(busy, 100, 'bounded admission before posting');
-        await until(() => output().includes('rooted 😀'), 'loop reaches retained root and collection cursor');
+        await until(() => output().includes('rooted 😀'), 'loop reaches retained root');
         await delay(60);
         check(ticks >= 3, 'main event loop remains responsive');
         check(client.cancel(), 'first cancel accepted');
@@ -69,7 +69,7 @@ export async function workerCase(name) {
         equal(cancelled.response.error.code, 'KG_RUNTIME_CANCELLED', 'driver terminal cancellation');
         equal(output(), ['rooted 😀'], 'completed effects exactly once');
         const generation = client.workerGeneration;
-        for (let index = 0; index < 3; index += 1) assertResult(await client.run('fn main() -> i32 { val values = Vec::from([40, 2]); values[0] + values[1] }'));
+        for (let index = 0; index < 3; index += 1) assertResult(await client.run('fn main() -> i32 { val values = [40, 2]; values[0] + values[1] }'));
         equal(client.workerGeneration, generation, 'normal cancellation reuses healthy WASM instance');
         const active = client.run(source);
         await until(() => output().length === 2, 'second live loop');
@@ -79,7 +79,7 @@ export async function workerCase(name) {
         equal((await reset).response.status, 'idle', 'reset acknowledgement');
         assertResult(await client.run('fn main() -> i32 { 42 }'));
         return { mainTaskTicks: ticks, busyRejected: busy, cancellation: cancelled.response.error.code, sameWorkerRecovery: true,
-          boundary: 'Live retained array/String and collection cursor cancelled through real SDK; exact root/loan counts are not exported by BrowserSession.' };
+          boundary: 'Live retained array/String cancelled through real SDK; exact root/loan counts are not exported by BrowserSession.' };
       } finally { clearInterval(timer); }
     }
     if (name === 'diagnostics-lossless-results-trap-order') {
@@ -92,7 +92,7 @@ export async function workerCase(name) {
       equal(location.start, { offset: 26, line: 1, character: 19 }, 'UTF-16 CRLF position');
       const wide = await client.run('fn main() -> u64 { 18446744073709551615u64 }');
       equal(wide.response.result, { tag: 'u64', value: '18446744073709551615' }, 'lossless integer');
-      const trapped = await client.run('use web::print; fn base(values: [i32]) -> [i32] { print("base"); values } fn index() -> u64 { print("index"); 18446744073709551615u64 } fn replacement() -> i32 { print("replacement"); 9 } fn main() { val values = [7]; base(values)[index()] = replacement(); print("after"); }');
+      const trapped = await client.run('use std::io::print; fn base(values: [i32]) -> [i32] { print("base"); values } fn index() -> u64 { print("index"); 18446744073709551615u64 } fn replacement() -> i32 { print("replacement"); 9 } fn main() { val values = [7]; base(values)[index()] = replacement(); print("after"); }');
       equal(trapped.response.status, 'error', 'checked trap');
       equal(output(), ['base', 'index', 'replacement'], 'left-to-right once-only effects before trap');
       assertResult(await client.run('fn main() -> i32 { 42 }'));
@@ -100,22 +100,22 @@ export async function workerCase(name) {
     }
     if (name === 'cumulative-output-message-and-byte-bounds') {
       const client = make({ slice: 100 });
-      const count = await client.run('use web::print; fn main() { for i in 0..300 { print("x"); } }');
+      const count = await client.run('use std::io::print; fn main() { var i = 0; while i < 300 { print("x"); i += 1; } }');
       equal(count.response.status, 'complete', 'count workload completes');
       equal(output().length, LIMITS.outputMessages, 'cumulative messages across small slices');
       check(output().every((text) => text === 'x'), 'count output contents');
       equal(count.response.output_truncated, true, 'visible count truncation');
       const countEvents = events.length;
       events.length = 0;
-      const text = '😀'.repeat(1025);
-      const bytes = await client.run(`use web::print; fn main() { for i in 0..20 { print("${text}"); } }`);
+      const half = '😀'.repeat(512);
+      const bytes = await client.run(`use std::io::print; fn main() { val half = "${half}"; val text = "{half}{half}😀"; var i = 0; while i < 20 { print(text); i += 1; } }`);
       equal(bytes.response.status, 'complete', 'byte workload completes');
       equal(output().reduce((sum, item) => sum + byteLength(item), 0), LIMITS.outputBytes, 'cumulative UTF-8 bytes');
       equal(output().length, 16, 'byte-limited message count');
       check(output().every((item) => item === '😀'.repeat(1024)), 'UTF-8 codepoints preserved');
       equal(bytes.response.output_truncated, true, 'visible byte truncation');
       events.length = 0;
-      await client.run('use web::print; fn main() { print("fresh"); }');
+      await client.run('use std::io::print; fn main() { print("fresh"); }');
       equal(output(), ['fresh'], 'quota resets for next run');
       let rejected = false;
       try { client.run('😀'.repeat(65537)); } catch (error) { rejected = error instanceof RangeError; }
@@ -129,7 +129,7 @@ export async function workerCase(name) {
         events.push(event); trace(event);
         if (event.type === 'progress') return gate;
       } });
-      const run = client.run('use web::print; fn main() { loop { print("effect"); } }');
+      const run = client.run('use std::io::print; fn main() { loop { print("effect"); } }');
       await until(() => events.length === 1, 'first response holds credit');
       await delay(350);
       equal(events.length, 1, 'no flood while response consumer is blocked');
@@ -146,7 +146,7 @@ export async function workerCase(name) {
       // With credit flowing, saturated output must also become quiet instead of
       // emitting empty per-slice/per-timer progress forever.
       events.length = 0;
-      const flood = client.run('use web::print; fn main() { loop { print("effect"); } }');
+      const flood = client.run('use std::io::print; fn main() { loop { print("effect"); } }');
       await until(() => events.some((event) => event.response?.output_truncated), 'run quota reached');
       const saturated = events.length;
       await delay(150);

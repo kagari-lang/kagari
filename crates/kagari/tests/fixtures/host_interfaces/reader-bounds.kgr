@@ -1,0 +1,7 @@
+pub trait Describe<T> {
+    fn number(self) -> i32;
+}
+
+pub trait Reader {
+    type Item: Describe<Self>;
+}

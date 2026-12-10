@@ -3,19 +3,19 @@
 use crate::{
     CliError,
     args::ProjectArgs,
+    compact::source_session,
     project::locate,
     read_source,
     report::{MessageFormat, Report},
-    source_engine,
     tool_config::ToolConfig,
 };
 use kagari::{
-    engine::{KagariEngine, source::analysis::SourceAnalysis},
+    engine::source::{SourceSession, analysis::SourceAnalysis},
     error::EmbeddingError,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{
-    lint,
+    LintError, lint,
     policy::Policy,
     registry::{LintId, RULES},
 };
@@ -26,10 +26,37 @@ use kagari_package::{
     workspace::MemberSelection,
 };
 use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
+use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
 
 pub(crate) fn source(path: &Path, format: MessageFormat) -> Result<(), CliError> {
     source_report(path, None).finish(format)
+}
+
+pub(crate) fn syntax_only(path: &Path, format: MessageFormat) -> Result<(), CliError> {
+    let mut report = Report::new("check");
+    let result = (|| {
+        let source = read_source(path)?;
+        let parsed = parse(&source, ParseOptions::default(), &Default::default())
+            .expect("fresh cancellation token");
+        let mut failed = false;
+        for diagnostic in parsed.diagnostics() {
+            failed |= diagnostic.severity == Severity::Error;
+            report.source_diagnostic(
+                source.name(),
+                DiagnosticRecord::from_diagnostic(diagnostic.clone(), &source),
+                &source,
+            );
+        }
+        if failed {
+            report.summary.failed += 1;
+        } else {
+            report.summary.succeeded += 1;
+        }
+        Ok(())
+    })();
+    request_error(&mut report, result);
+    report.finish(format)
 }
 
 pub(crate) fn lint_source(
@@ -44,13 +71,13 @@ fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
     let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
     let result = (|| {
         let source = read_source(path)?;
-        let engine = source_engine("target/kagari-declarations")?;
         let cancel = CancellationToken::default();
+        let session = source_session(&cancel)?;
         analyze(
             &mut report,
             &path.display().to_string(),
-            &engine,
-            engine.analyze_source(source, &cancel),
+            &session,
+            session.analyze_source(source, &cancel),
             policy,
             &cancel,
         );
@@ -93,7 +120,7 @@ pub(crate) fn rule_help(rule: Option<LintId>) {
 fn analyze(
     report: &mut Report,
     context: &str,
-    engine: &KagariEngine,
+    session: &SourceSession,
     analysis: Result<SourceAnalysis, EmbeddingError>,
     policy: Option<&Policy>,
     cancel: &CancellationToken,
@@ -105,23 +132,34 @@ fn analyze(
             if let Err(error) = analysis.check(cancel) {
                 failed = true;
                 cancelled = matches!(error, EmbeddingError::Cancelled);
-                semantic_error(report, context, engine, error);
+                semantic_error(report, context, session, error);
             }
             if let Some(policy) = policy
                 && !cancelled
             {
                 match lint(analysis.snapshot(), analysis.root(), policy, cancel) {
                     Ok(diagnostics) => {
-                        let sources = engine.source_snapshot();
+                        let sources = session.source_snapshot();
                         for diagnostic in diagnostics {
                             failed |= diagnostic.severity == Severity::Error;
                             report.diagnostic(context, diagnostic, &sources);
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
                         failed = true;
-                        cancelled = true;
-                        semantic_error(report, context, engine, EmbeddingError::Cancelled);
+                        let error = match error {
+                            LintError::Cancelled => {
+                                cancelled = true;
+                                EmbeddingError::Cancelled
+                            }
+                            LintError::Analysis(error) => EmbeddingError::Source {
+                                message: error.to_string(),
+                            },
+                            LintError::ModuleIdentity(error) => EmbeddingError::Source {
+                                message: error.to_string(),
+                            },
+                        };
+                        semantic_error(report, context, session, error);
                     }
                 }
             }
@@ -129,7 +167,7 @@ fn analyze(
         Err(error) => {
             failed = true;
             cancelled = matches!(error, EmbeddingError::Cancelled);
-            semantic_error(report, context, engine, error);
+            semantic_error(report, context, session, error);
         }
     }
     if failed {
@@ -196,14 +234,14 @@ fn project_into(
             )
             .map_err(|error| CliError::message(1, error.to_string()))?;
     }
-    let engine = source_engine(workspace.join("target/kagari/declarations"))?;
+    let session = source_session(&cancel)?;
     for (member, capture) in &project.roots {
         if let Some(inputs) = &capture.program {
             if analyze(
                 report,
                 member,
-                &engine,
-                engine.analyze_package(inputs, &cancel),
+                &session,
+                session.analyze_package(inputs, &cancel),
                 policy.as_ref(),
                 &cancel,
             ) {
@@ -245,11 +283,11 @@ fn acquisition_error(report: &mut Report, context: &str, error: &PackageError) {
 fn semantic_error(
     report: &mut Report,
     context: &str,
-    engine: &KagariEngine,
+    session: &SourceSession,
     error: EmbeddingError,
 ) {
     if let EmbeddingError::Diagnostics { diagnostics } = error {
-        let sources = engine.source_snapshot();
+        let sources = session.source_snapshot();
         for diagnostic in diagnostics {
             report.diagnostic(context, diagnostic, &sources);
         }

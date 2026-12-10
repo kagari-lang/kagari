@@ -1,0 +1,17 @@
+pub trait Payload {
+    fn value(self) -> i32;
+
+    fn next(self) -> Payload;
+}
+
+pub trait Snapshot {
+    fn copy(self) -> Payload;
+
+    native fn snapshot(self) -> Payload where Self: Snapshot;
+}
+
+impl<T: Payload> Snapshot for T {
+    fn copy(self) -> Payload {
+        self.next()
+    }
+}

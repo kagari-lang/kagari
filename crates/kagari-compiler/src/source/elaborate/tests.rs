@@ -6,21 +6,21 @@ use crate::source::{
         CheckedCallTarget, CheckedExprKind, CheckedPlaceKind, Conversion, ValueBinding,
     },
     lower::instances::MirLoweringOptions,
-    program::lower_program_to_mir,
+    program::lower_program_with_demands,
 };
 use crate::tests::common::compilation;
-use kagari_abi::representation::ValueType;
-use kagari_contract::representation::semantic_representation;
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::{body::bindings::BindingId, program::CheckedCompilation},
-    program::CheckedProgram,
-    typeck::scalar::ScalarValue,
-    types::{TypeId, semantic::lower_type},
-};
+use crate::tests::standard::capture;
+use kagari_exec::abi::representation::{ValueType, semantic_representation};
 use kagari_mir::instruction::{CallTarget as MirCallTarget, Constant, Instruction};
+use kagari_sema::{
+    compile_input::body::bindings::BindingId, db::SemanticDb, program::CheckedProgram,
+    typeck::scalar::ScalarValue,
+};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::collections::HashSet;
 
 fn checked(text: &str) -> CheckedProgram {
@@ -28,10 +28,9 @@ fn checked(text: &str) -> CheckedProgram {
     let root = sources
         .set("elaborate.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(kagari_stdlib::catalog::shared().unwrap());
+    let mut analysis = SemanticDb::default();
     analysis
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()
@@ -51,13 +50,10 @@ fn captured(x: i32) -> fn(i32) -> i32 { |y: i32| x + y }
 fn mutable(x: i32) -> fn() -> i32 { var x = x; || { x = x + 1; x } }
 "#,
     );
-    let mir = lower_program_to_mir(&compilation(&program), &MirLoweringOptions::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let compilation = compilation(&program);
+    let mir =
+        lower_program_with_demands(&compilation, &MirLoweringOptions::default(), None).unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let emitted_module = mir
         .modules()
         .iter()
@@ -157,13 +153,9 @@ use self::data::VALUE as CURRENT;
 fn main() -> i32 { CURRENT += STEP; CURRENT }
 "#,
     );
-    let mir = lower_program_to_mir(&compilation(&program), &Default::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let compilation = compilation(&program);
+    let mir = lower_program_with_demands(&compilation, &Default::default(), None).unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let input = module
         .bodies()
         .find(|input| {
@@ -183,25 +175,13 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
         .iter()
         .find(|slot| slot.contract.name == "VALUE")
         .unwrap();
-    let identity = emitted_module
-        .definitions()
-        .resolve(slot.contract.declaration)
-        .unwrap()
-        .to_path();
+    let identity = slot.contract.declaration.clone();
     let mut read = false;
     let mut constant = false;
     for operation in &body.operations {
         match &operation.kind {
             CheckedExprKind::Read(ValueBinding::Static(declaration)) => {
-                assert_eq!(
-                    input
-                        .environment()
-                        .definitions()
-                        .resolve(*declaration)
-                        .unwrap()
-                        .to_path(),
-                    identity
-                );
+                assert_eq!(declaration.clone(), identity);
                 assert_eq!(
                     &module.source().text()[operation.span.start..operation.span.end],
                     "CURRENT"
@@ -216,20 +196,14 @@ fn main() -> i32 { CURRENT += STEP; CURRENT }
     let target = body
         .places
         .values()
-        .find_map(|place| match place.kind {
-            CheckedPlaceKind::Binding(ValueBinding::Static(declaration)) => Some(declaration),
+        .find_map(|place| match &place.kind {
+            CheckedPlaceKind::Binding(ValueBinding::Static(declaration)) => {
+                Some(declaration.clone())
+            }
             _ => None,
         })
         .unwrap();
-    assert_eq!(
-        input
-            .environment()
-            .definitions()
-            .resolve(target)
-            .unwrap()
-            .to_path(),
-        identity
-    );
+    assert_eq!(target, identity);
     let main = emitted_module
         .functions
         .iter()
@@ -273,19 +247,14 @@ fn main() -> i32 {
 }
 "#,
     );
-    let mir = lower_program_to_mir(&compilation(&program), &Default::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&program, &Default::default()).unwrap();
-    let module = compilation
-        .modules()
-        .iter()
-        .find(|module| module.handle() == compilation.root())
-        .unwrap();
+    let compilation = compilation(&program);
+    let mir = lower_program_with_demands(&compilation, &Default::default(), None).unwrap();
+    let module = compilation.module(compilation.root()).unwrap();
     let emitted_module = mir
         .modules()
         .iter()
         .find(|emitted| &emitted.identity == module.source().module_identity())
         .unwrap();
-    let definitions = module.environment().definitions();
     let source = module.source().text();
     let mut seen = HashSet::new();
     for input in module.bodies() {
@@ -321,10 +290,7 @@ fn main() -> i32 {
                 panic!("expected one emitted call for {spelling}: {emitted:?}");
             };
             assert_eq!(dst.unwrap().ty, ValueType::I32);
-            assert_eq!(
-                call.signature.return_type,
-                TypeId::Builtin(BuiltinType::I32)
-            );
+            assert_eq!(call.signature.return_type, Ty::builtin(BuiltinType::I32));
             assert_eq!(args.len(), call.signature.params.len());
             let operand_spellings = call
                 .operands
@@ -343,30 +309,19 @@ fn main() -> i32 {
                         panic!("direct call: {target:?}");
                     };
                     let callee = &emitted_module.functions[instance.index()];
-                    assert_eq!(
-                        definitions.resolve(*declaration).unwrap().to_path(),
-                        mir.definitions()
-                            .resolve(callee.instance.declaration)
-                            .unwrap()
-                            .to_path()
-                    );
+                    assert_eq!(declaration.clone(), callee.instance.declaration.clone());
                     assert_eq!(arguments.len(), callee.instance.arguments.len());
                     for (argument, emitted) in arguments.iter().zip(&callee.instance.arguments) {
-                        let (TypeId::Struct(argument), Ty::Struct(emitted)) = (argument, emitted)
+                        let (TyKind::Struct(argument), TyKind::Struct(emitted)) =
+                            (argument.kind(), emitted.kind())
                         else {
                             panic!("expected the concrete Number application");
                         };
-                        assert_eq!(
-                            definitions.resolve(argument.declaration).unwrap().to_path(),
-                            mir.definitions()
-                                .resolve(emitted.declaration)
-                                .unwrap()
-                                .to_path()
-                        );
+                        assert_eq!(argument.declaration.clone(), emitted.declaration.clone());
                     }
 
                     for (ty, argument) in call.signature.params.iter().zip(args.iter()) {
-                        assert_eq!(semantic_representation(&lower_type(ty)), argument.ty);
+                        assert_eq!(semantic_representation(ty), argument.ty);
                     }
                     assert_eq!(
                         operand_spellings,
@@ -385,7 +340,7 @@ fn main() -> i32 {
                     );
                     assert!(!call.operands.contains(callee));
                     assert_eq!(operand_spellings, ["2"]);
-                    assert_eq!(call.signature.params, [TypeId::Builtin(BuiltinType::I32)]);
+                    assert_eq!(call.signature.params, [Ty::builtin(BuiltinType::I32)]);
                     let MirCallTarget::Closure {
                         params,
                         return_type,
@@ -404,28 +359,26 @@ fn main() -> i32 {
                     arguments,
                     ..
                 } => {
-                    let selected = input
+                    let catalog = input
                         .environment()
                         .aggregates()
-                        .trait_method(method)
+                        .scope(&Default::default())
                         .unwrap();
+                    let selected = catalog.trait_method(method).unwrap();
                     assert_eq!(selected.name, "read");
                     assert_eq!(selected.owner, interface.declaration);
                     assert_eq!(operand_spellings, ["value", "3"]);
                     assert!(arguments.is_empty());
-                    let TypeId::Generic(parameter) = receiver else {
+                    let TyKind::Parameter(parameter) = receiver.kind() else {
                         panic!("bound receiver lost binder");
                     };
                     assert_eq!(parameter.position, 0);
                     assert_eq!(
-                        definitions.resolve(parameter.owner).unwrap().to_path(),
-                        mir.definitions()
-                            .resolve(caller.instance.declaration)
-                            .unwrap()
-                            .to_path()
+                        parameter.owner.authored(),
+                        Some(&caller.instance.declaration)
                     );
                     assert_eq!(&call.signature.params[0], receiver);
-                    assert_eq!(call.signature.params[1], TypeId::Builtin(BuiltinType::I32));
+                    assert_eq!(call.signature.params[1], Ty::builtin(BuiltinType::I32));
                     // Only the old instance planner substitutes Number and selects its implementation.
                     let MirCallTarget::Function(instance) = target else {
                         panic!("instantiated bound call: {target:?}");

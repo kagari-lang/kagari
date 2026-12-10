@@ -1,29 +1,32 @@
-use crate::source::elaborate::model::CheckedBody;
-use crate::source::lower::{
-    MirLoweringError,
-    debug::capture_origin,
-    instances::{Instance, InstancePlanner},
-};
-use kagari_abi::representation::ValueType;
-use kagari_common::span::Span;
-use kagari_contract::effects::EffectSet;
-use kagari_hir::{
-    compile_input::{
-        body::bindings::BindingId, environment::CheckedEnvironment, program::CheckedModule,
+use crate::source::{
+    admission::CheckedModule,
+    elaborate::model::CheckedBody,
+    lower::{
+        MirLoweringError,
+        debug::capture_origin,
+        instances::{Instance, InstancePlanner},
+        value_types::{slot_representation, verify_exact_types},
     },
-    hir::ids::{LocalId as HirLocalId, ParamId},
-    semantic::signatures::{TypedFunction, TypedParameter},
-    typeck::GenericBounds,
-    types::TypeId,
 };
+use kagari_base::span::Span;
+use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
+use kagari_hir::hir::ids::{LocalId as HirLocalId, ParamId};
 use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
-    function::{BasicBlock, MirFunction, MirLocal, MirParameter, MirTemp, ParameterBuffer},
+    function::{
+        BasicBlock, MirCarrier, MirFunction, MirLocal, MirParameter, MirTemp, ParameterBuffer,
+    },
     ids::{BlockId, LocalId, TempId},
     instruction::{Instruction, MirValue, Terminator},
 };
+use kagari_sema::{
+    aggregates::CatalogView,
+    compile_input::body::bindings::BindingId,
+    semantic::signatures::{TypedFunction, TypedParameter},
+    typeck::GenericBounds,
+};
 use kagari_source::source::SourceFile;
-use kagari_types::ty::Ty;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     collections::{HashMap, HashSet},
     slice,
@@ -33,7 +36,7 @@ use std::{
 pub(super) struct LoweringSignature {
     pub name: String,
     pub params: Vec<TypedParameter>,
-    pub return_type: TypeId,
+    pub return_type: Ty,
     pub bounds: GenericBounds,
 }
 
@@ -56,7 +59,7 @@ pub(crate) struct LoopScope {
 }
 
 pub(crate) struct FunctionLowerer<'a, 'p> {
-    pub(crate) environment: CheckedEnvironment<'a>,
+    pub(crate) catalog: &'p CatalogView<'a>,
     pub(crate) source: &'a SourceFile,
     /// Generated adapters have no authored operation tree.
     pub(crate) body: Option<CheckedBody>,
@@ -78,30 +81,27 @@ pub(crate) struct FunctionLowerer<'a, 'p> {
 impl<'a, 'p> FunctionLowerer<'a, 'p> {
     pub(crate) fn new(
         module: &'a CheckedModule<'a>,
+        catalog: &'p CatalogView<'a>,
         signature: &LoweringSignature,
         body: Option<CheckedBody>,
         instance: Instance,
         planner: &'p mut InstancePlanner<'a>,
     ) -> Result<Self, MirLoweringError> {
         if body.as_ref().is_some_and(|body| {
-            body.key.module != module.handle() || body.key.owner != instance.body.owner()
+            Some(body.key.owner) != instance.body.owner() || module.body(body.key).is_none()
         }) {
             return Err(MirLoweringError::MissingBinding(
                 "expanded body belongs to another instance owner",
             ));
         }
         let entry = BlockId::new(0);
-        let span = instance.body.span(module);
+        let span = instance.body.diagnostic_span(module);
         let value_type = |ty| planner.value_type(ty, &instance.substitution, span);
         let mut function = MirFunction {
             semantic: Default::default(),
+            carriers: Default::default(),
             id: instance.id,
-            instance: instance.lower(
-                planner.catalog,
-                planner.options,
-                &planner.definitions(),
-                span,
-            )?,
+            instance: instance.lower(planner.catalog, planner.options, span)?,
             name: if instance.key.arguments.is_empty() {
                 signature.name.clone()
             } else {
@@ -112,6 +112,8 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             locals: Vec::new(),
             temps: Vec::new(),
             blocks: vec![BasicBlock {
+                parameters: Vec::new(),
+                edge_arguments: Default::default(),
                 instructions: Vec::new(),
                 instruction_spans: Vec::new(),
                 instruction_scopes: Vec::new(),
@@ -125,6 +127,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
                 source: None,
                 source_module: Some(module.source().module_identity().clone()),
                 source_span: span,
+                statement_spans: Vec::new(),
                 locals: Vec::new(),
                 captured_bindings: Vec::new(),
                 lexical_scopes: vec![MirLexicalScope {
@@ -134,7 +137,10 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             },
         };
 
-        let input = module.body_for(instance.body.owner());
+        let input = instance
+            .body
+            .owner()
+            .and_then(|owner| module.body_for(owner));
         let cell_locals = body
             .as_ref()
             .map(|body| body.cell_locals.clone())
@@ -164,7 +170,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             params.insert(param.id, local);
         }
 
-        let concrete = |ty: &TypeId| {
+        let concrete = |ty: &Ty| {
             let ty = planner
                 .arguments(slice::from_ref(ty), &instance.substitution, span)?
                 .remove(0);
@@ -187,8 +193,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         } else {
             &signature.bounds
         };
-        function.semantic.generic =
-            instance.shared_body(scope_bounds, planner.catalog, &planner.definitions());
         for (index, param) in signature.params.iter().enumerate() {
             function.semantic.params.insert(index, concrete(&param.ty)?);
             function.semantic.locals.insert(index, concrete(&param.ty)?);
@@ -196,7 +200,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         let implementation_bounds =
             planner.implementation_bounds(scope_bounds, &instance.substitution)?;
         Ok(Self {
-            environment: module.environment(),
+            catalog,
             source: module.source(),
             body,
             instance,
@@ -222,7 +226,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             .expect("authored operation lowering requires a source body")
     }
 
-    pub(crate) fn semantic_type(&self, ty: &TypeId) -> Result<Ty, MirLoweringError> {
+    pub(crate) fn semantic_type(&self, ty: &Ty) -> Result<Ty, MirLoweringError> {
         let concrete = self
             .planner
             .arguments(
@@ -235,18 +239,27 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
     }
 
     pub(crate) fn finish(mut self) -> Result<MirFunction, MirLoweringError> {
+        verify_exact_types(&self.function, &self.planner.options.cancel)?;
         self.function.effects = self.effects;
-        self.function.debug.source = Some(capture_origin(
+        self.function
+            .debug
+            .statement_spans
+            .sort_unstable_by_key(|span| (span.start, span.end));
+        self.function.debug.statement_spans.dedup();
+
+        self.function.debug.source = capture_origin(
             &self.function,
-            self.source,
+            Some(self.source),
             &self.planner.options.cancel,
-        )?);
+        )?;
         Ok(self.function)
     }
 
     pub(crate) fn new_block(&mut self) -> BlockId {
         let id = BlockId::new(self.function.blocks.len());
         self.function.blocks.push(BasicBlock {
+            parameters: Vec::new(),
+            edge_arguments: Default::default(),
             instructions: Vec::new(),
             instruction_spans: Vec::new(),
             instruction_scopes: Vec::new(),
@@ -335,13 +348,72 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         }
     }
 
-    pub(crate) fn alloc_temp(&mut self, ty: ValueType) -> MirValue {
+    /// Pass already evaluated values to the destination's ordered SSA parameters.
+    pub(crate) fn jump_with_arguments(&mut self, target: BlockId, values: &[(MirValue, MirValue)]) {
+        if values.is_empty() {
+            self.set_terminator(Terminator::Jump(target));
+            return;
+        }
+        let span = self
+            .current_debug_span
+            .unwrap_or(self.function.debug.source_span);
+        for _ in values {
+            self.planner.charge_instruction(span);
+        }
+        self.set_terminator(Terminator::Jump(target));
+        if self.planner.check().is_err() {
+            return;
+        }
+        let mut values = values.to_vec();
+        values.sort_unstable_by_key(|(parameter, _)| parameter.temp.index());
+        let parameters = &mut self.function.blocks[target.index()].parameters;
+        if parameters.is_empty() {
+            parameters.extend(values.iter().map(|&(parameter, _)| parameter));
+        }
+        debug_assert!(
+            parameters
+                .iter()
+                .copied()
+                .eq(values.iter().map(|&(parameter, _)| parameter))
+        );
+        self.function.blocks[self.current_block.index()].edge_arguments[0] =
+            values.into_iter().map(|(_, argument)| argument).collect();
+    }
+
+    pub(crate) fn alloc_temp(&mut self, semantic: Ty) -> MirValue {
+        self.alloc_carried_temp(semantic, None)
+    }
+
+    pub(crate) fn alloc_builtin(&mut self, ty: BuiltinType) -> MirValue {
+        self.alloc_temp(Ty::builtin(ty))
+    }
+
+    pub(crate) fn alloc_carried_temp(
+        &mut self,
+        semantic: Ty,
+        carrier: Option<MirCarrier>,
+    ) -> MirValue {
         let id = TempId::new(self.function.temps.len());
+        let ty = slot_representation(&semantic, carrier);
         self.function.temps.push(MirTemp { ty });
+        self.function
+            .semantic
+            .registers
+            .insert(id.index(), semantic);
+        if let Some(carrier) = carrier {
+            self.function.carriers.registers.insert(id.index(), carrier);
+        }
         MirValue { temp: id, ty }
     }
 
-    pub(crate) fn alloc_local(&mut self, name: String, ty: ValueType, span: Span) -> LocalId {
+    pub(crate) fn alloc_local(
+        &mut self,
+        name: String,
+        semantic: Ty,
+        span: Span,
+        carrier: Option<MirCarrier>,
+    ) -> LocalId {
+        let ty = slot_representation(&semantic, carrier);
         let id = LocalId::new(self.function.locals.len());
         self.function.locals.push(MirLocal {
             name: name.clone(),
@@ -354,7 +426,32 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             ty,
             is_parameter: false,
         });
+        self.function.semantic.locals.insert(id.index(), semantic);
+        if let Some(carrier) = carrier {
+            self.function.carriers.locals.insert(id.index(), carrier);
+        }
         id
+    }
+
+    pub(crate) fn add_parameter(
+        &mut self,
+        name: String,
+        semantic: Ty,
+        span: Span,
+        carrier: Option<MirCarrier>,
+    ) -> LocalId {
+        let local = self.alloc_local(name.clone(), semantic.clone(), span, carrier);
+        self.function.debug.locals[local.index()].is_parameter = true;
+        self.function
+            .semantic
+            .params
+            .insert(self.function.params.len(), semantic);
+        self.function.params.push(MirParameter {
+            name,
+            ty: self.function.locals[local.index()].ty,
+            local,
+        });
+        local
     }
 
     pub(crate) fn with_debug_span<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -364,7 +461,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         result
     }
 
-    pub(crate) fn value_type(&self, ty: &TypeId) -> Result<ValueType, MirLoweringError> {
+    pub(crate) fn value_type(&self, ty: &Ty) -> Result<ValueType, MirLoweringError> {
         self.planner.value_type(
             ty,
             &self.instance.substitution,

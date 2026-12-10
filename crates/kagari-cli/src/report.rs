@@ -1,6 +1,7 @@
 //! Terminal and JSON rendering use only presentation records and retained text.
 
 use crate::CliError;
+use clap::ValueEnum;
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, line_index::PositionEncoding,
     presentation::DiagnosticRecord, source::SourceFile, source_database::SourceSnapshot,
@@ -12,7 +13,7 @@ use std::{
     io::{self, Write},
 };
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum MessageFormat {
     #[default]
     Human,
@@ -303,7 +304,7 @@ fn render_location(text: &mut String, location: &Location, label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::span::Span;
+    use kagari_base::span::Span;
     use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
     #[test]

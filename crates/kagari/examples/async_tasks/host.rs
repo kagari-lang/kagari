@@ -1,182 +1,145 @@
-//! This same host is exercised by the independent source-free feature consumer.
-use super::provider::FakeIo;
-use kagari::{engine::KagariEngine, error::EmbeddingError, program::Program, runtime::Runtime};
-use kagari_runtime::{
-    error::RuntimeErrorKind,
-    native::{completion::CompletionStatus, objects::Object},
-    scheduler::tasks::TaskEvent,
-    task::{CancellationCause, value::TaskScope},
-};
+//! Drive the stripped executable using only the installed providers and runtime.
 use std::{
-    error::Error,
     sync::{
         Arc,
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Receiver, SyncSender},
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Wake, Waker},
     time::Duration,
 };
 
-type HostResult<T> = Result<T, Box<dyn Error>>;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_runtime::{
+    compact::{DriveStatus, HostError, Runtime, TaskScopeRoot},
+    error::RuntimeErrorKind,
+};
 
-fn diagnostic(error: impl Into<EmbeddingError>) -> Box<dyn Error> {
-    let error = error.into();
-    format!("{error:?}").into()
-}
+use super::{
+    HostResult,
+    provider::{self, FakeIo},
+};
 
 struct Notify(SyncSender<()>);
 
 impl Wake for Notify {
     fn wake(self: Arc<Self>) {
-        match self.0.try_send(()) {
-            Ok(()) | Err(TrySendError::Full(())) => {}
-            Err(TrySendError::Disconnected(())) => panic!("host event loop disconnected"),
-        }
+        // Capacity one coalesces notifications until the actor drives again.
+        let _ = self.0.try_send(());
     }
 }
 
-// The capacity-one mailbox coalesces, rather than discarding, readiness. The host
-// closes the runtime on receive failure; Waker itself cannot report disconnection.
-fn turn(runtime: &mut Runtime, wake: &Waker, ready: &Receiver<()>) -> HostResult<()> {
-    if let Err(error) = ready.recv_timeout(Duration::from_secs(2)) {
-        runtime.close().map_err(diagnostic)?;
-        return Err(error.into());
-    }
-    match runtime.poll(&mut Context::from_waker(wake)) {
-        Poll::Pending => Ok(()),
-        Poll::Ready(Err(error)) => Err(diagnostic(error)),
-        Poll::Ready(Ok(())) => Err("runtime unexpectedly closed".into()),
-    }
-}
-
-fn settle(runtime: &mut Runtime, wake: &Waker, ready: &Receiver<()>) -> HostResult<()> {
-    // A bounded scheduler turn can re-notify itself before reaching its IO wait.
-    // Consume only genuine notifications, never drive Tasks by their IDs.
-    for _ in 0..1000 {
-        if ready.try_recv().is_err() {
-            return Ok(());
-        }
-        match runtime.poll(&mut Context::from_waker(wake)) {
-            Poll::Pending => {}
-            Poll::Ready(result) => {
-                result.map_err(diagnostic)?;
-                return Err("closed runtime".into());
-            }
+fn turn(runtime: &mut Runtime, io: &FakeIo, ready: &Receiver<()>) -> HostResult<DriveStatus> {
+    ready.recv_timeout(Duration::from_secs(2))?;
+    // Runnable work needs another turn without waiting for an external event.
+    for _ in 0..32 {
+        let status = io.drive(|| runtime.drive_bounded(32))?;
+        if status != DriveStatus::Runnable {
+            return Ok(status);
         }
     }
-    Err("demo exceeded notification bound".into())
+    Err("demo exceeded the work allowed per event".into())
 }
 
-pub fn run(engine: KagariEngine, program: Program, io: FakeIo) -> HostResult<()> {
-    let mut runtime = engine.runtime(Default::default());
-    let module = runtime
-        .load_program(&program, Default::default())
-        .map_err(diagnostic)?;
-    runtime.collect_garbage()?;
-    let baseline = runtime.gc_stats();
+pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> {
+    let (product, source) = CompactArtifact::from_bytes(bytes, cancel)?.into_parts();
+    assert!(source.is_none());
+    let program = provider::engine(cancel)?.link(product, cancel)?;
+    let mut runtime = program.runtime(Default::default());
+    let io = FakeIo::default();
     let (send, ready) = mpsc::sync_channel(1);
     let wake = Waker::from(Arc::new(Notify(send)));
-    assert!(runtime.poll(&mut Context::from_waker(&wake)).is_pending());
-    let scope = runtime.create_task_scope(&module).map_err(diagnostic)?;
-    let make = runtime
-        .bind_function::<(), Object>(&module.root(), "job")
-        .map_err(diagnostic)?;
-    let handler = runtime
-        .bind_function::<(TaskScope, Object), bool>(&module.root(), "handle")
-        .map_err(diagnostic)?;
-    let ping = runtime
-        .bind_function::<(), i32>(&module.root(), "ping")
-        .map_err(diagnostic)?;
-    let job = runtime.call(&make, ()).map_err(diagnostic)?;
-    let total = runtime
-        .bind_field::<i32>(job.object_type(), "total")
-        .map_err(diagnostic)?;
+    let scope = runtime.task_scope();
+    let scope_handle = scope.handle(&mut runtime)?;
+    let make = program.bind_struct::<()>("job", "Job", &[])?;
+    let handle = program.bind::<(TaskScopeRoot,), bool>("handle")?;
+    let observed = program.bind_async::<(TaskScopeRoot,), i32>("handle_observed")?;
+    let ping = program.bind::<(), i32>("ping")?;
+    let job = runtime.call_struct(&make, (), cancel)?;
+
+    assert!(runtime.call(handle, (&scope_handle,), cancel)?);
     assert!(
-        runtime
-            .call(&handler, (scope.handle(), job.clone()))
-            .map_err(diagnostic)?
+        io.take_request().is_none(),
+        "admission runs no Native producer"
     );
-    assert_eq!(
-        io.started(),
-        0,
-        "handler returns before starting its factory"
-    );
-    turn(&mut runtime, &wake, &ready)?;
-    settle(&mut runtime, &wake, &ready)?;
-    for (index, (service, input, reply)) in [
+    runtime.set_task_waker(wake.clone());
+    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
+    for (service, input, reply) in [
         ("demo::rpc", 1, 10),
         ("demo::database", 10, 100),
         ("demo::rpc", 2, 20),
         ("demo::database", 20, 200),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
         let request = io.take_request().ok_or("missing fake request")?;
         assert_eq!((request.service, request.input), (service, input));
-        assert_eq!(runtime.call(&ping, ()).map_err(diagnostic)?, 42);
-        assert_eq!(
-            request.completion.complete(Ok(reply)),
-            CompletionStatus::Accepted
+        assert_eq!(runtime.call(ping, (), cancel)?, 42);
+        runtime.set_task_waker(wake.clone());
+        assert!(request.completion.complete(reply)?);
+        assert!(!request.completion.complete(-1)?);
+        assert!(request.cancellation.check().is_ok());
+        assert!(
+            io.take_request().is_none(),
+            "readiness alone does not resume script"
         );
+        let status = turn(&mut runtime, &io, &ready)?;
         assert_eq!(
-            io.started(),
-            index + 1,
-            "readiness alone cannot resume script"
+            status,
+            if reply == 200 {
+                DriveStatus::Idle
+            } else {
+                DriveStatus::Waiting
+            }
         );
-        turn(&mut runtime, &wake, &ready)?;
-        settle(&mut runtime, &wake, &ready)?;
     }
-    assert_eq!(runtime.get(&job, &total).map_err(diagnostic)?, 300);
-    assert!(runtime.take_task_event().is_none());
+    assert_eq!(
+        runtime.reflect_get_field::<i32>(&job, "total", cancel)?,
+        300
+    );
     println!("Task completed with 300 after two RPC/database pairs");
 
-    assert!(
-        runtime
-            .call(&handler, (scope.handle(), job.clone()))
-            .map_err(diagnostic)?
-    );
-    turn(&mut runtime, &wake, &ready)?;
-    settle(&mut runtime, &wake, &ready)?;
+    let task = runtime.submit(observed, (&scope_handle,), cancel)?;
+    runtime.set_task_waker(wake.clone());
+    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
     let late = io.take_request().ok_or("missing cancellable request")?;
-    scope.close();
-    assert!(
-        !scope.is_closed(),
-        "cancellation request is not cleanup acknowledgement"
-    );
-    turn(&mut runtime, &wake, &ready)?;
-    settle(&mut runtime, &wake, &ready)?;
-    assert!(scope.is_closed());
-    let Some(TaskEvent::Failed(event)) = runtime.take_task_event() else {
-        return Err("missing cancellation event".into());
-    };
-    assert_eq!(event.scope, scope.id());
-    assert_eq!(event.failure.source_task, event.task);
-    assert_eq!(event.failure.error.kind(), RuntimeErrorKind::Cancelled);
+    runtime.set_task_waker(wake.clone());
+    scope.close(&mut runtime)?;
+    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Idle);
+    let outcome = task.outcome().ok_or("missing cancelled task outcome")?;
     assert_eq!(
-        event.failure.cancellation,
-        Some(CancellationCause::ScopeClose)
+        outcome.result().unwrap_err().kind(),
+        RuntimeErrorKind::Cancelled
     );
-    assert_eq!(io.cancelled(), 1);
-    assert_eq!(late.completion.complete(Ok(999)), CompletionStatus::Stale);
+    assert!(late.cancellation.check().is_err());
+    assert!(!late.completion.complete(999)?);
+    assert!(cancel.check().is_ok());
+    assert!(!runtime.call(handle, (&scope_handle,), cancel)?);
+    assert_eq!(
+        runtime.reflect_get_field::<i32>(&job, "total", cancel)?,
+        300
+    );
+    assert_eq!(runtime.call(ping, (), cancel)?, 42);
     println!("Task cancelled by scope close; late reply rejected");
-    drop((scope, job, make, handler, ping, total));
-    // Current publication owns prepared environments and String constants. Its
-    // cold equivalent lets the host check execution cleanup independently.
-    let selected = runtime.select_program(&module).map_err(diagnostic)?;
-    let replacement = runtime
-        .stage_reload_verified_program(&module, None, selected.verified_program().clone())
-        .map_err(diagnostic)?;
-    runtime
-        .publish_staged_reload(replacement)
-        .map_err(diagnostic)?;
-    runtime.collect_garbage()?;
-    assert!(runtime.validate_executable_module(&selected).is_err());
+
+    let scope = runtime.task_scope();
+    let scope_handle = scope.handle(&mut runtime)?;
+    let task = runtime.submit(observed, (&scope_handle,), cancel)?;
+    runtime.set_task_waker(wake.clone());
+    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
+    let failed = io.take_request().ok_or("missing failing request")?;
+    runtime.set_task_waker(wake);
+    assert!(failed.completion.fail(HostError::new("RPC disconnected")));
+    assert!(!failed.completion.complete(5)?);
+    assert!(task.outcome().is_none());
+    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Idle);
+    let outcome = task.outcome().ok_or("missing host failure")?;
+    let error = outcome.result().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("RPC disconnected"));
+    assert!(error.location().is_some());
     assert_eq!(
-        runtime.gc_stats().root_registrations,
-        baseline.root_registrations
+        runtime.reflect_get_field::<i32>(&job, "total", cancel)?,
+        300
     );
-    assert_eq!(runtime.gc_stats().objects, baseline.objects);
-    runtime.close().map_err(diagnostic)?;
+    scope.close(&mut runtime)?;
     Ok(())
 }

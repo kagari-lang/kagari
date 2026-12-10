@@ -1,0 +1,100 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::option::{Option, Some, None};
+
+use core::result::{Result, Ok, Err};
+
+use core::task::{TaskScope, Task, join, try_join};
+
+pub async fn ordered(left: Future<i32>, right: Future<bool>) -> i32 {
+    val (value, flag) = join(left, right).await;
+    if flag {
+        value + 100
+    } else {
+        value
+    }
+}
+
+pub async fn deferred(left: Future<i32>, right: Future<i32>, trigger: Future<bool>) -> i32 {
+    val pair = join(left, right);
+    trigger.await;
+    val (a, b) = pair.await;
+    a + b
+}
+
+pub async fn take(future: Future<i32>) -> i32 {
+    future.await
+}
+
+pub async fn scoped(scope: TaskScope, a: Future<i32>, b: Future<i32>, c: Future<i32>) -> i32 {
+    match scope.spawn(join(a, join(b, c))) {
+        Ok(task) => {
+            val (x, (y, z)) = task.await;
+            x * 100 + y * 10 + z
+        },
+        Err(_) => -1,
+    }
+}
+
+pub fn transfer_check(scope: TaskScope, a: Future<i32>, b: Future<i32>) -> i32 {
+    match scope.spawn(join(a, b)) {
+        Ok(_) => {
+            scope.spawn(a);
+            0
+        },
+        Err(_) => -1,
+    }
+}
+
+struct CycleLink {
+    var parent: Option<Task<i32>>
+}
+
+async fn await_parent(link: CycleLink) -> i32 {
+    match link.parent {
+        Some(task) => task.await,
+        None => -1,
+    }
+}
+
+async fn cycle_parent(link: CycleLink) -> i32 {
+    val (value, _) = join(
+        await_parent(link),
+        async {
+            0
+        }
+    ).await;
+    value
+}
+
+pub async fn cycle(scope: TaskScope) -> i32 {
+    val link = CycleLink { parent: None };
+    match scope.spawn(cycle_parent(link)) {
+        Ok(task) => {
+            link.parent = Some(task);
+            task.await
+        },
+        Err(_) => -1,
+    }
+}
+
+async fn blocked(left: Future<i32>, right: Future<i32>) -> Result<i32, String> {
+    val (a, b) = join(left, right).await;
+    Ok(a + b)
+}
+
+async fn fail(trigger: Future<bool>) -> Result<bool, String> {
+    if trigger.await {
+        Err("right failed")
+    } else {
+        Ok(false)
+    }
+}
+
+pub async fn short_circuit(a: Future<i32>, b: Future<i32>, trigger: Future<bool>) -> Result<
+    (i32, bool), String
+> {
+    try_join(blocked(a, b), fail(trigger)).await
+}

@@ -1,0 +1,25 @@
+use test::context::probe;
+
+pub fn reentry() -> i32 {
+    1
+}
+
+pub async fn grouped() -> i32 {
+    probe();
+    val (a, b) = core::task::join(
+        async {
+            probe()
+        },
+        async {
+            probe()
+        }
+    ).await;
+    probe() + a + b
+}
+
+pub async fn serial() -> i32 {
+    probe();
+    val a = probe();
+    val b = probe();
+    probe() + a + b
+}

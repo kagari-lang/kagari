@@ -1,294 +1,326 @@
-//! Offline inspection of fully validated KBC artifacts.
-//!
-//! Preparation checks the entire envelope and bytecode graph without source files,
-//! native providers or a runtime. It does not authenticate signatures, establish
-//! host linkability or interpret the optional portable MIR payload.
+//! Offline inspection of independently verified Compact artifacts.
 
-mod body;
 mod descriptors;
-mod instructions;
 mod presentation;
-mod resolution;
 mod selection;
 
-#[cfg(test)]
-mod tests;
+use std::{
+    io::{self, Write},
+    ops::Range,
+};
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef};
+use thiserror::Error;
 
 use crate::{
-    artifact::{
-        ArtifactCodecError, ArtifactCompatibility, ArtifactHeader, ArtifactValidationError,
-        KbcArtifact,
-    },
-    disassembly::{
-        descriptors::References,
-        presentation::{DisplayContext, quoted},
-        resolution::Resolution,
-    },
-    program::verified::VerifiedBytecodeProgram,
+    artifact::{CompactArtifact, CompactArtifactError},
+    program::{CompactFunction, Origin, SlotBank, SlotType},
+    verify::VerifiedCompactProgram,
+    word::{DecodedInstruction, Opcode, Operands},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{map::DefinitionContext, mapping::DefinitionMappingError},
-};
-use std::{
-    error::Error,
-    fmt,
-    io::{self, Write},
+use kagari_types::ty::Ty;
+
+use self::{
+    presentation::{DisplayContext, quoted, values},
+    selection::definition_name,
 };
 
-/// A verified bytecode program and the small envelope summary needed for inspection.
-///
-/// The program owns its definition scope. Decoded envelopes, import contexts and
-/// optional MIR buffers are released before preparation returns.
+/// A source-free view of one fully checked `.kbc` v2 envelope.
 #[derive(Debug)]
 pub struct PreparedDisassembly {
-    program: VerifiedBytecodeProgram,
-    header: ArtifactHeader,
-    has_portable_mir: bool,
+    program: VerifiedCompactProgram,
+    fingerprint: u64,
+    attached_source: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum DisassemblyError {
+    #[error("cannot inspect Compact artifact: {}", quoted(&.0.to_string()))]
+    Artifact(#[from] CompactArtifactError),
+
+    #[error("cannot write disassembly: {}", quoted(&.0.to_string()))]
+    Io(#[from] io::Error),
+
+    #[error("invalid function slot {}; expected an in-range @<function-index>", quoted(.0))]
+    InvalidSelector(String),
+
+    #[error("function not found: {}", quoted(.0))]
+    FunctionNotFound(String),
+
+    #[error("ambiguous function {}\n  {}", quoted(.selector), .candidates.join("\n  "))]
+    AmbiguousFunction {
+        selector: String,
+        candidates: Vec<String>,
+    },
 }
 
 impl PreparedDisassembly {
-    /// Decodes, imports and verifies a complete bounded artifact offline.
-    ///
-    /// Uses the codec's byte/count/depth limits and current compatibility defaults.
-    /// Every function is validated before any selection or output is possible.
-    /// Returns decode, identity-import or envelope/bytecode validation errors;
-    /// optional MIR is retained only as a presence flag, not semantically checked.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DisassemblyError> {
-        let decoded = KbcArtifact::from_bytes(bytes).map_err(DisassemblyError::Decode)?;
-        let context =
-            DefinitionContext::new().map_err(|error| DisassemblyError::Identity(error.into()))?;
-        let imported = decoded
-            .import_into(&context, &CancellationToken::default())
-            .map_err(DisassemblyError::Identity)?;
-        drop(decoded);
-        let artifact = imported.into_records();
-        let header = artifact.header.clone();
-        let has_portable_mir = artifact.portable_mir.is_some();
-        let program = artifact
-            .into_verified(
-                &ArtifactCompatibility::default(),
-                &context,
-                &Default::default(),
-            )
-            .map_err(|error| DisassemblyError::Validation(Box::new(error)))?
-            .into_bytecode();
+    /// Check the full envelope and every body before accepting any filter.
+    /// Neither verification nor inspection needs a host or opens source paths.
+    pub fn from_bytes(bytes: &[u8], cancel: &CancellationToken) -> Result<Self, DisassemblyError> {
+        let artifact = CompactArtifact::from_bytes(bytes, cancel)?;
+        let fingerprint = artifact.executable_fingerprint();
+        let (program, source) = artifact.into_parts();
         Ok(Self {
             program,
-            header,
-            has_portable_mir,
+            fingerprint,
+            attached_source: source.is_some(),
         })
     }
 
-    /// Writes selected function bodies and their referenced descriptors offline.
-    ///
-    /// Resolves the optional exact name or `@m:f` selector before emitting anything.
-    /// All bytecode was validated during preparation, including unselected bodies.
-    /// Instruction numbers are function-local indices, not encoded byte offsets.
-    /// Returns selection or writer errors immediately; the caller owns flushing.
+    /// Report the artifact summary and body signatures in global function-table order.
+    pub fn write_directory(&self, writer: &mut impl Write) -> io::Result<()> {
+        self.write_summary(writer)?;
+        for index in 0..self.program.program().functions.len() {
+            writeln!(writer, "{}", self.header(index))?;
+        }
+        Ok(())
+    }
+
+    /// Resolve the exact qualified name or artifact-local `@<function-index>`
+    /// before writing output. Instruction locations are function-local word PCs.
     pub fn write_disassembly(
         &self,
         writer: &mut impl Write,
         selector: Option<&str>,
     ) -> Result<(), DisassemblyError> {
         let selected = self.select(selector)?;
-        let program = self.program.program();
-        let context = DisplayContext {
-            definitions: self.program.definitions(),
-        };
-        self.write_summary(writer).map_err(DisassemblyError::Io)?;
-        let resolution = Resolution::new(program, context.definitions);
-        let references = References::collect(&resolution, &selected);
-        references
-            .write(writer, &context, &resolution)
-            .map_err(DisassemblyError::Io)?;
-        let mut previous_module = None;
-        for (m, f) in selected {
-            if previous_module != Some(m) {
-                writeln!(
-                    writer,
-                    "\nmodule @{m}: {}",
-                    context.module(&program.modules[m].identity)
-                )
-                .map_err(DisassemblyError::Io)?;
-                previous_module = Some(m);
-            }
-            body::write_body(writer, &context, &resolution, m, f).map_err(DisassemblyError::Io)?;
-        }
-        Ok(())
-    }
-
-    /// Borrows immutable bytecode evidence, including its retained definition table.
-    pub fn program(&self) -> &VerifiedBytecodeProgram {
-        &self.program
-    }
-
-    /// Writes the envelope summary and one compact header per script function.
-    ///
-    /// Includes private/generated bodies in stored module/function order, but no
-    /// instruction bodies, detailed slot tables or native-provider implementations.
-    /// Stops at the first IO error; buffering and flushing belong to the caller.
-    pub fn write_directory(&self, writer: &mut impl Write) -> io::Result<()> {
         self.write_summary(writer)?;
-        let context = DisplayContext {
-            definitions: self.program.definitions(),
-        };
-        for (m, module) in self.program.program().modules.iter().enumerate() {
-            writeln!(
-                writer,
-                "\nmodule @{m}: {}",
-                context.module(&module.identity)
-            )?;
-            for (f, function) in module.functions.iter().enumerate() {
-                writeln!(
-                    writer,
-                    "{}",
-                    selection::function_header(&context, module, function, m, f)
-                )?;
-            }
+        descriptors::write(writer, &self.program, selected.clone())?;
+        for index in selected {
+            writeln!(writer, "\n{}", self.header(index))?;
+            self.write_body(writer, index)?;
         }
         Ok(())
     }
 
-    /// Writes deterministic encoded provenance, validation scope and root/count facts.
-    ///
-    /// The content hash identifies content, not authenticity or a live generation.
-    /// The root module is not an assertion about public exports or an entry function.
-    /// Artifact text is escaped; no source paths are opened. Stops on the first IO
-    /// error without flushing the caller's writer.
-    pub fn write_summary(&self, writer: &mut impl Write) -> io::Result<()> {
-        let header = &self.header;
-        writeln!(
-            writer,
-            "artifact: format={} language={} validation=envelope+bytecode",
-            header.format_version,
-            quoted(&header.language_version)
-        )?;
-        writeln!(writer, "compiler: {}", quoted(&header.compiler_fingerprint))?;
-        writeln!(
-            writer,
-            "runtime_abi: {} helper_abi: {}",
-            quoted(&header.runtime_abi_version),
-            quoted(&header.runtime_helper_abi_version)
-        )?;
-        writeln!(writer, "content_hash: {}", header.content_hash.to_hex())?;
-        let program = self.program.program();
-        let context = DisplayContext {
-            definitions: self.program.definitions(),
+    fn select(&self, selector: Option<&str>) -> Result<Range<usize>, DisassemblyError> {
+        let functions = &self.program.program().functions;
+        let Some(selector) = selector else {
+            return Ok(0..functions.len());
         };
+        if let Some(index) = selector.strip_prefix('@') {
+            let invalid = || DisassemblyError::InvalidSelector(selector.to_owned());
+            if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            let index = index.parse::<usize>().map_err(|_| invalid())?;
+            return (index < functions.len())
+                .then(|| index..index + 1)
+                .ok_or_else(invalid);
+        }
+        let mut named = functions.iter().enumerate().filter(|(_, body)| {
+            body.identity.generated.is_none()
+                && definition_name(&body.identity.declaration) == selector
+        });
+        let Some((first, _)) = named.next() else {
+            return Err(DisassemblyError::FunctionNotFound(selector.to_owned()));
+        };
+        let Some((second, _)) = named.next() else {
+            return Ok(first..first + 1);
+        };
+        let candidates = [first, second]
+            .into_iter()
+            .chain(named.map(|(index, _)| index))
+            .map(|index| self.header(index))
+            .collect();
+        Err(DisassemblyError::AmbiguousFunction {
+            selector: selector.to_owned(),
+            candidates,
+        })
+    }
+
+    fn write_summary(&self, writer: &mut impl Write) -> io::Result<()> {
+        let program = self.program.program();
+        let context = DisplayContext;
         writeln!(
             writer,
-            "root: @{} {}",
-            program.root.index(),
-            context.module(&header.module_identity)
+            "artifact: format=2 validation=envelope+bytecode source={}",
+            if self.attached_source {
+                "attached"
+            } else {
+                "stripped"
+            }
+        )?;
+        writeln!(writer, "executable_fingerprint: {:016x}", self.fingerprint)?;
+        writeln!(
+            writer,
+            "root: {}",
+            context.module(&program.modules[program.root.index()].identity)
+        )?;
+        writeln!(
+            writer,
+            "entry: {}",
+            program
+                .exports
+                .entry
+                .as_ref()
+                .map_or_else(|| "none".into(), |id| context.definition(id))
         )?;
         writeln!(
             writer,
             "modules: {}, functions: {}",
             program.modules.len(),
-            program
-                .modules
-                .iter()
-                .map(|module| module.functions.len())
-                .sum::<usize>()
-        )?;
-        writeln!(
-            writer,
-            "portable_mir: {}",
-            if self.has_portable_mir {
-                "present, not semantically checked"
-            } else {
-                "absent"
-            }
+            program.functions.len()
         )
     }
 
-    /// Resolves all functions, an exact underlying qualified name, or `@m:f`.
-    ///
-    /// Returned pairs are artifact-local module/function buffer indices, not stable
-    /// definition IDs. `None` returns all slots in stored order. Names use raw text
-    /// (not display escapes) and exclude instance arguments; ambiguous names fail
-    /// with deterministic candidate headers including their concrete arguments.
-    /// Malformed/out-of-range numeric selectors and absent names return errors.
-    pub fn select(&self, selector: Option<&str>) -> Result<Vec<(usize, usize)>, DisassemblyError> {
-        selection::selected_slots(&self.program, selector)
-    }
-}
-
-/// An offline preparation or exact function-selection failure.
-///
-/// Display escapes artifact/selector text, including nested validation diagnostics.
-/// Full disassembly wraps IO errors; summary/directory methods return them directly.
-#[derive(Debug)]
-pub enum DisassemblyError {
-    Io(io::Error),
-    Decode(ArtifactCodecError),
-    Identity(DefinitionMappingError),
-    Validation(Box<ArtifactValidationError>),
-    InvalidSelector(String),
-    FunctionNotFound(String),
-    AmbiguousFunction {
-        selector: String,
-        /// Escaped compact headers in artifact slot order.
-        candidates: Vec<String>,
-    },
-}
-
-impl fmt::Display for DisassemblyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(
-                f,
-                "cannot write disassembly: {}",
-                quoted(&error.to_string())
-            ),
-            Self::Decode(error) => write!(
-                f,
-                "disassembly decode failed: {}",
-                quoted(&error.to_string())
-            ),
-            Self::Identity(error) => write!(
-                f,
-                "disassembly identity import failed: {}",
-                quoted(&error.to_string())
-            ),
-            Self::Validation(error) => write!(
-                f,
-                "disassembly validation failed: {}",
-                quoted(&error.to_string())
-            ),
-            Self::InvalidSelector(selector) => write!(
-                f,
-                "invalid function slot {}; expected an in-range @<module-index>:<function-index>",
-                quoted(selector)
-            ),
-            Self::FunctionNotFound(selector) => {
-                write!(f, "function not found: {}", quoted(selector))
-            }
-            Self::AmbiguousFunction {
-                selector,
-                candidates,
-            } => {
-                write!(f, "ambiguous function {}", quoted(selector))?;
-                for candidate in candidates {
-                    write!(f, "\n  {candidate}")?;
+    fn header(&self, index: usize) -> String {
+        let context = DisplayContext;
+        let body = &self.program.program().functions[index];
+        let identity = &body.identity;
+        let name = context
+            .protocol_helper(identity)
+            .or_else(|| context.relocated_local(identity))
+            .unwrap_or_else(|| {
+                if let Some(GeneratedEntry::Closure { owner, site, kind }) =
+                    identity.generated.as_deref()
+                {
+                    format!(
+                        "{}::{kind:?}@{site}",
+                        context.definition(&owner.declaration)
+                    )
+                } else {
+                    context.definition(&identity.declaration)
                 }
-                Ok(())
+            });
+        let arguments = if identity.arguments.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", context.type_list(&identity.arguments))
+        };
+        let instructions = self
+            .program
+            .instructions(FunctionRef::new(index))
+            .expect("verified body index")
+            .len();
+        let prefix = if body.is_async { "async " } else { "" };
+        let role = if identity.initializes_static(&identity.declaration) {
+            " role=static-initializer"
+        } else {
+            ""
+        };
+        format!(
+            "{prefix}fn @{index} {name}{arguments}({}) -> {} ; instructions={instructions} words={}{role}",
+            context.type_list(&body.signature.params),
+            context.ty(&body.signature.result),
+            body.words.len()
+        )
+    }
+
+    fn write_body(&self, writer: &mut impl Write, index: usize) -> io::Result<()> {
+        let program = self.program.program();
+        let body = &program.functions[index];
+        let function = FunctionRef::new(index);
+        write_banks(writer, body)?;
+        if let Some(closure) = self.program.closure_entry(function) {
+            let (refs, scalars) = closure.capture_counts();
+            writeln!(writer, "  captures: {refs} refs, {scalars} scalars")?;
+        }
+        let owner = self
+            .program
+            .owner_module(function)
+            .expect("verified body owner");
+        let mut origins = body.debug.origins.iter().peekable();
+        for instruction in self
+            .program
+            .instructions(function)
+            .expect("verified body index")
+        {
+            write!(writer, "  {instruction}")?;
+            descriptors::write_operand_names(writer, body, owner.index(), instruction)?;
+            writeln!(writer)?;
+            write_switch_cases(writer, body, instruction)?;
+            while let Some(record) =
+                origins.next_if(|record| (record.pc as usize) < instruction.next_pc)
+            {
+                match &record.origin {
+                    Origin::Synthetic => writeln!(writer, "    origin @{}: synthetic", record.pc)?,
+                    Origin::Source { file, span } => {
+                        let manifest = program
+                            .source_manifest
+                            .as_ref()
+                            .expect("verified origin manifest");
+                        let document = &manifest.documents[*file as usize];
+                        writeln!(
+                            writer,
+                            "    origin @{}: {}:{}..{}",
+                            record.pc,
+                            quoted(&document.uri),
+                            span.start,
+                            span.end
+                        )?;
+                    }
+                }
             }
         }
+        Ok(())
     }
 }
 
-impl Error for DisassemblyError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            Self::Decode(error) => Some(error),
-            Self::Identity(error) => Some(error),
-            Self::Validation(error) => Some(error.as_ref()),
-            Self::InvalidSelector(_)
-            | Self::FunctionNotFound(_)
-            | Self::AmbiguousFunction { .. } => None,
+fn write_switch_cases(
+    writer: &mut impl Write,
+    body: &CompactFunction,
+    instruction: &DecodedInstruction,
+) -> io::Result<()> {
+    let (Opcode::Switch, Operands::Index { index, .. }) =
+        (instruction.opcode, instruction.operands)
+    else {
+        return Ok(());
+    };
+    let table = &body.switches[index as usize];
+    let target = |offset: i32| {
+        instruction
+            .start_pc
+            .checked_add_signed(offset as isize)
+            .expect("verified Switch target")
+    };
+    let context = DisplayContext;
+    for case in &table.cases {
+        write!(
+            writer,
+            "    case -> {:04}: type={} literal=",
+            target(case.offset),
+            context.ty(&Ty::builtin(case.choice.ty))
+        )?;
+        values::literal(writer, &case.choice.value)?;
+    }
+    writeln!(writer, "    default -> {:04}", target(table.default))
+}
+
+fn write_banks(writer: &mut impl Write, body: &CompactFunction) -> io::Result<()> {
+    let context = DisplayContext;
+    for (name, slots, outgoing) in [
+        ("ref", &body.refs, body.max_out_refs),
+        ("scalar", &body.scalars, body.max_out_scalars),
+    ] {
+        writeln!(
+            writer,
+            "  {name}: {} locals, {outgoing} outgoing",
+            slots.len()
+        )?;
+        for (index, slot) in slots.iter().enumerate() {
+            let ty = context.ty(slot.semantic_type());
+            match slot {
+                SlotType::Value(_) => writeln!(writer, "    {name}[{index}]: {ty}")?,
+                SlotType::Cell(_) => writeln!(writer, "    {name}[{index}]: cell<{ty}>")?,
+            }
         }
     }
+    for local in &body.debug.locals {
+        let bank = match local.bank {
+            SlotBank::Ref => "ref",
+            SlotBank::Scalar => "scalar",
+        };
+        writeln!(
+            writer,
+            "  local {}: {bank}[{}] words {}..{}",
+            quoted(&local.name),
+            local.slot,
+            local.pcs.start,
+            local.pcs.end
+        )?;
+    }
+    Ok(())
 }

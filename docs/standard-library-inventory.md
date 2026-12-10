@@ -6,19 +6,11 @@ implementation authorization or release promise. IndexMap/IndexSet and
 BTreeMap/BTreeSet are requested expansion targets, not installed APIs.
 
 The [roadmap](implementation-roadmap.md) owns activation and sequencing. The
-[GC follow-up owner](implementation-roadmap.md#gc-library-redesign) and
-[native collections plan](native-collections-plan.md#sequencing-and-phases) retain
-their scope. The external BTreeMap<i32, T> fixture is not a production
-generic BTreeMap. This inventory neither enlarges PG/NC acceptance nor reopens
-cancellation-policy design.
-
-Detachment status, 2026-11-11: concrete Vec/hash/cursor providers and their
-dependent String traversal/split and List edit algorithms are withdrawn. Entries
-for these surfaces retain proposed signatures for NC reconstruction; older
-`Implemented` labels there do not imply current executable availability. Primitive,
-String non-traversal, enum/async, builtin array index/equality and generic protocol
-providers remain. Runtime/SDK installation is explicit. See the
-[current boundary](architecture/runtime.md#test-ownership).
+[collection contract](spec/collection-access.md) describes the installed Std
+providers; the [Std expansion plan](stdlib-expansion-plan.md) owns queued String
+traversal/split and other additions. The external `BTreeMap<i32, T>` fixture is
+not a production generic BTreeMap. This inventory does not enlarge acceptance
+or reopen cancellation policy.
 
 ## How to read the signatures
 
@@ -55,7 +47,7 @@ sketches, not existing declarations.
 6. [Array, Vec, HashMap and HashSet](#6-array-vec-hashmap-and-hashset)
 7. [IndexMap and IndexSet](#7-indexmap-and-indexset)
 8. [BTreeMap and BTreeSet](#8-btreemap-and-btreeset)
-9. [Other collection candidates](#9-other-collection-candidates)
+9. [VecDeque and other collections](#9-vecdeque-and-other-collections)
 10. [Iteration, algorithms and grouping](#10-iteration-algorithms-and-grouping)
 11. [Ranges](#11-ranges)
 12. [Async, time and randomness](#12-async-time-and-randomness)
@@ -65,24 +57,29 @@ sketches, not existing declarations.
 
 ### Authority and installation
 
-Current signatures were checked against the
-[module contributors](../crates/kagari-stdlib/src/foundation.rs),
-[composition/prelude](../crates/kagari-stdlib/src/assembly/composition.rs),
-[declaration catalog](../crates/kagari-stdlib/src/catalog.rs) and the owners
-linked below. [Standard declarations](spec/standard-declarations.md),
+The defining sources are the [packaged core and alloc modules](../library/core/)
+and the [authored standard declarations](../library/std/),
+including the [official prelude](../library/std/std/prelude.kgr).
+[Standard declarations](spec/standard-declarations.md),
 [builtins](spec/builtins.md), [collection access](spec/collection-access.md) and
 [value semantics](spec/value-semantics.md) own their detailed contracts. An internal
 Rust container or an old prospective name is not evidence of an installed API.
 
-Keep existing canonical core/alloc owners and identity-preserving std facades.
-The SDK installs the foundation; low-level Runtime consumers install native
-modules explicitly. Additional pure modules may be optional. Clocks, entropy,
+Source frontends include bundled core and alloc, with 26 language traits, nine
+ordinary traits and no implicit prelude. SDK and Runtime constructors install no
+Native providers. Explicit SDK stdlib installation adds the six collection
+interfaces, identity-preserving `std` facades, the official prelude and native
+operations. The editor instead reads the [published declarations](spec/packages.md#editor-declaration-exports)
+without those bindings. Source-free execution uses verified programs and any
+demanded bindings, not the `.kgr` files or a global stdlib catalog. Additional pure
+modules may be optional. Clocks, entropy,
 logging, IO and application services require host providers. New products do not
 automatically enter the prelude. These names do not imply Rust no_std semantics.
 
 ## 1. Protocols and conversions
 
-**Implemented** — [protocol declarations](../crates/kagari-stdlib/src/foundation/protocols.rs).
+**Implemented in core** — see [comparison](../library/core/core/cmp.kgr),
+[conversion](../library/core/core/convert.kgr) and [operators](../library/core/core/ops.kgr).
 
 ```text
 trait PartialEq {
@@ -118,10 +115,11 @@ trait FromStr {
 }
 ```
 
-`Into` is derived from `From`, and `TryInto` from `TryFrom`; direct implementations
-of the reverse traits are rejected. `Infallible` represents impossible conversion
-failure. Implementations are type-specific: the existence of Default or FromStr
-does not give every type that capability.
+Core supplies conditional Script impls of `Into` for `From` and `TryInto` for
+`TryFrom`. The reverse methods call the selected forward implementation. Use `!`
+for the error type when a conversion cannot return an error. Implementations are
+type-specific: the existence of `Default` or `FromStr` does not give every type
+that capability.
 
 **Implemented** — operator/call/index protocols. Each declares `type Output`;
 this compact listing shows its method, not a single combined trait.
@@ -169,8 +167,8 @@ match Rust's trait count or simulate constants through compiler-recognized names
 
 ## 2. Option, Result and ControlFlow
 
-**Implemented** — [enums](../crates/kagari-stdlib/src/foundation/enumerations.rs)
-and [propagation](../crates/kagari-stdlib/src/foundation/propagation.rs):
+**Implemented in core** — [Option](../library/core/core/option.kgr),
+[Result](../library/core/core/result.kgr) and [propagation protocols](../library/core/core/ops.kgr):
 
 ```text
 Option<T> = Some(T) | None
@@ -254,7 +252,8 @@ A standard Error display/source-chain protocol remains a separate design choice.
 
 ## 3. Numbers and booleans
 
-Current owner: [numeric library](../crates/kagari-stdlib/src/foundation/numeric.rs).
+See the [numeric API contract](spec/builtins.md#numeric-scalar-methods) for the split
+between `core::num` and optional `std::math::FloatMath`.
 `I` below means each concrete integer type: i8/i16/i32/i64/u8/u16/u32/u64.
 `F` means f32 or f64. These are catalog abbreviations, **not numeric traits**.
 
@@ -276,6 +275,9 @@ I {
     saturating_add(self, rhs: I) -> I
     saturating_sub(self, rhs: I) -> I
     saturating_mul(self, rhs: I) -> I
+    checked_pow(self, exponent: u32) -> Option<I>
+    wrapping_pow(self, exponent: u32) -> I
+    saturating_pow(self, exponent: u32) -> I
     rotate_left(self, count: u32) -> I
     rotate_right(self, count: u32) -> I
 }
@@ -299,6 +301,15 @@ F {
     is_nan(self) -> bool
     is_infinite(self) -> bool
     is_finite(self) -> bool
+}
+f32 { to_bits(self) -> u32; from_bits(bits: u32) -> f32 }
+f64 { to_bits(self) -> u64; from_bits(bits: u64) -> f64 }
+```
+
+Optional `std::math::FloatMath` for each `F` (std prelude or explicit import):
+
+```text
+FloatMath for F {
     sin(self) -> F
     cos(self) -> F
     tan(self) -> F
@@ -310,14 +321,37 @@ F {
     ln(self) -> F
     powf(self, exponent: F) -> F
     powi(self, exponent: i32) -> F
+    log2(self) -> F
+    log10(self) -> F
+    log(self, base: F) -> F
+    exp2(self) -> F
+    exp_m1(self) -> F
+    ln_1p(self) -> F
+    cbrt(self) -> F
+    hypot(self, other: F) -> F
+    sinh(self) -> F
+    cosh(self) -> F
+    tanh(self) -> F
+    asinh(self) -> F
+    acosh(self) -> F
+    atanh(self) -> F
+    signum(self) -> F
+    to_radians(self) -> F
+    to_degrees(self) -> F
+    lerp(self, target: F, t: F) -> F
 }
-f32 { to_bits(self) -> u32; from_bits(bits: u32) -> f32 }
-f64 { to_bits(self) -> u64; from_bits(bits: u64) -> f64 }
+std::math {
+    gcd(left: i64, right: i64) -> u64
+    lcm(left: i64, right: i64) -> u64
+}
 ```
+
+The width-specific `std::math::f32` and `std::math::f64` modules supply `PI`,
+`TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
 
 Numeric types and bool implement FromStr with ParseError; parsing does not
 implicitly trim. Potentially failing integer conversions use TryFromIntError;
-lossless TryFrom conversions use Infallible. Floats retain IEEE-style PartialEq
+lossless `TryFrom` conversions use `!`. Floats retain IEEE-style PartialEq
 and do not automatically implement Eq/Hash.
 
 **Draft — gap** — integer utility surface, expanded per applicable concrete type:
@@ -327,7 +361,6 @@ I {
     min(self, other: I) -> I
     max(self, other: I) -> I
     clamp(self, min: I, max: I) -> I
-    checked_pow(self, exponent: u32) -> Option<I>
     checked_div_euclid(self, rhs: I) -> Option<I>
     checked_rem_euclid(self, rhs: I) -> Option<I>
     checked_ilog(self, base: I) -> Option<u32>
@@ -360,20 +393,10 @@ must be specified. ParseError::InvalidRadix is not evidence of a current parser.
 ```text
 F {
     total_cmp(self, other: F) -> Ordering
-    signum(self) -> F
     is_sign_positive(self) -> bool
     is_sign_negative(self) -> bool
     is_normal(self) -> bool
     is_subnormal(self) -> bool
-    hypot(self, other: F) -> F
-    exp2(self) -> F
-    log2(self) -> F
-    log10(self) -> F
-    to_radians(self) -> F
-    to_degrees(self) -> F
-    sinh(self) -> F
-    cosh(self) -> F
-    tanh(self) -> F
     mul_add(self, multiplier: F, addend: F) -> F
 }
 bool {
@@ -388,34 +411,14 @@ rational types are optional candidates, not automatic arithmetic promotion.
 
 ## 4. Strings, characters and bytes
 
-**Implemented** — [String](../crates/kagari-stdlib/src/foundation/string.rs):
+**Implemented** — [`alloc::string`](../library/core/alloc/string.kgr) owns
+immutable UTF-8 `String`, `Utf8Error`, `StringBuilder` and six lazy cursors.
+See the [text and traversal contracts](spec/builtins.md#primitive-operations-and-formatting)
+for search, checked slicing, UTF-8 construction, case mapping and traversal.
+Length/search/slice offsets are in bytes; `char_count` counts Unicode scalars.
+String itself has neither implicit `Iterable` nor indexing.
 
-```text
-String {
-    default() -> String
-    len(self) -> u64
-    is_empty(self) -> bool
-    contains(self, pattern: String) -> bool
-    starts_with(self, prefix: String) -> bool
-    ends_with(self, suffix: String) -> bool
-    find(self, pattern: String) -> Option<u64>
-    slice(self, start: u64, end: u64) -> String
-    trim(self) -> String
-    trim_start(self) -> String
-    trim_end(self) -> String
-    replace(self, from: String, to: String) -> String
-    split(self, separator: String) -> List<String>
-    chars(self) -> CollectionCursor<char>
-    char_indices(self) -> CollectionCursor<(u64, char)>
-    bytes(self) -> CollectionCursor<u8>
-}
-```
-
-String is immutable UTF-8. Length/search/slice indices are byte offsets; slice
-checks boundaries and copies today. `split` is eager. Explicit traversal methods
-are lazy; String itself has neither implicit Iterable nor indexing.
-
-**Implemented** — [char](../crates/kagari-stdlib/src/foundation/character.rs):
+[Character contracts](spec/builtins.md#character-scalar) in `core::char`:
 Unicode scalar comparison/hash/default; `From<char>` for u32 and String;
 `TryFrom<u32>` for char with CharTryFromError. Display/Debug and identifier
 interpolation already provide basic formatting. String + String is not currently
@@ -438,7 +441,7 @@ values. Preserve left-to-right, once-only operand evaluation. The implementation
 should construct the result in O(left.len() + right.len()) time and output space,
 with checked combined length and ordinary allocation-failure handling. Repeated
 concatenation in a loop can still copy a growing prefix on each iteration; this
-is not a substitute for the candidate builder below. No special compiler operator
+is not a substitute for `StringBuilder`. No special compiler operator
 or GC container mechanism is required beyond the selected Add implementation.
 
 **Draft — gap** — other text utilities:
@@ -446,20 +449,7 @@ or GC container mechanism is required beyond the selected Add implementation.
 ```text
 String {
     parse<T: FromStr>(self) -> Result<T, T::Err>
-    rfind(self, pattern: String) -> Option<u64>
-    split_once(self, separator: String) -> Option<(String, String)>
-    rsplit_once(self, separator: String) -> Option<(String, String)>
-    splitn(self, limit: u64, separator: String) -> List<String>
-    lines(self) -> List<String>
-    split_whitespace(self) -> List<String>
-    strip_prefix(self, prefix: String) -> Option<String>
-    strip_suffix(self, suffix: String) -> Option<String>
-    to_ascii_lowercase(self) -> String
-    to_ascii_uppercase(self) -> String
-    to_lowercase(self) -> String
-    to_uppercase(self) -> String
-    repeat(self, count: u64) -> String
-    from_utf8<I: Iterable<Item = u8>>(bytes: I) -> Result<String, Utf8Error>
+
     from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String
 }
 char {
@@ -481,34 +471,19 @@ char {
 }
 ```
 
-Utf8Error is proposed. Unicode case mapping can expand into several scalars,
-hence String results for char mappings. New eager splitting matches the current
-split contract; a streaming alternative needs a distinct return type/contract.
-
-**Draft — candidate** — construction without repeated concatenation:
-
-```text
-StringBuilder {
-    new() -> StringBuilder
-    with_capacity(bytes: u64) -> StringBuilder
-    push_str(self, text: String) -> ()
-    push_char(self, value: char) -> ()
-    clear(self) -> ()
-    to_string(self) -> String
-}
-```
-
-The candidate builder's result would be an immutable snapshot, not an escaping
-borrow; aliases keep referring to the builder. Rich format specifications and a
-writer abstraction need separate selection. `[u8]` and compact Vec<u8> already
-provide byte storage; no separate Bytes type is implied. Checked byte readers,
-endian access and codecs may build on these. **Deferred:** zero-copy shared views,
+Unicode case mapping can expand into several scalars, hence String results
+for character mappings. A bounded `splitn` extension should compose with the current lazy cursors,
+not introduce parallel eager containers. Rich format
+specifications and a writer abstraction need separate selection. `[u8]` and
+compact `Vec<u8>` already provide byte storage; `String::bytes()` exposes a
+cursor, not a byte container. Checked byte readers, endian access and codecs
+may build on the existing containers. **Deferred:** zero-copy shared views,
 normalization, graphemes, locale/collation and regex. Byte, scalar and grapheme
 units must never be interchanged implicitly.
 
 ## 5. Collection interfaces
 
-**Implemented** — [collection protocols](../crates/kagari-stdlib/src/foundation/protocols/collections.rs).
+**Implemented** — [authored collection interfaces](../library/std/std/collections.kgr).
 These are shared capabilities, not storage layouts. Readonly interfaces are live,
 shallow views and do not prohibit mutation through another alias.
 
@@ -525,6 +500,7 @@ trait MutableList<T>: List<T> {
     remove(self, index: u64) -> Option<T>
     clear(self) -> ()
     set(self, index: u64, value: T) -> ()
+    sort_by(self, compare: fn(T, T) -> Ordering) -> ()
 }
 trait Map<K, V>: Iterable<Item = (K, V)> {
     len(self) -> u64
@@ -609,45 +585,46 @@ Hash bound to generic Set.
 
 ### Array: fixed length
 
-**Implemented** — [Array](../crates/kagari-stdlib/src/foundation/arrays.rs):
+Fixed-length array operations in [`core::array`](spec/builtins.md#namespaces-and-prelude):
 
 ```text
 [T] {
     len(self) -> u64
     is_empty(self) -> bool
     index(self, index: u64) -> T
-    iter(self) -> CollectionCursor<T>
     eq(self, other: [T]) -> bool where T: PartialEq
 }
 ```
 
 Construction uses literal/repeat syntax; indexed assignment is language syntax.
-Array is Iterable, not List/MutableList. It has no installed new/from/default/
-from_iter/get/set method surface and no Eq/Hash implementation.
+Core supplies array `Iterable`; arrays are not `List`/`MutableList`. They have
+no installed `new`/`from`/`default`/`from_iter`/`get`/`set` methods or `Eq`/`Hash`.
 
 ### Vec: growable sequence and stack
 
-**Deferred after detachment** — `crates/kagari-stdlib/src/foundation/vector.rs` (retired):
-implements MutableList, Iterable and the algorithms in section 10.
+**Implemented** in [Std collections](../library/std/std/collections.kgr):
+implements `MutableList`, `Iterable` and the concrete Vec algorithms in section 10.
 
 ```text
 Vec<T> {
     new() -> Vec<T>
     from(array: [T]) -> Vec<T>
-    default() -> Vec<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> Vec<T>
-    iter(self) -> CollectionCursor<T>
+    iter(self) -> VecIter<T>
+    reserve(self, additional: u64) -> ()
 
     push(self, value: T) -> Vec<T>
     insert(self, index: u64, value: T) -> Vec<T>
-    set(self, index: u64, value: T) -> Vec<T>
-    clear(self) -> Vec<T>
+    set(self, index: u64, value: T) -> ()
+    swap(self, left: u64, right: u64) -> ()
+    clear(self) -> ()
 }
 ```
 
-`from(array)` is inherent, not an implementation of From<[T]>. Default needs no
-`T: Default`. The four concrete mutators return the same receiver; the corresponding
-interface methods return unit. Read/removal methods have the signatures in section 5.
+`from(array)` is inherent, not an implementation of `From<[T]>`. Vec does not
+implement `Default`. Concrete `push` and `insert` return the same receiver;
+the corresponding interface methods return unit. Read/removal methods have
+the signatures in section 5.
 
 **Draft — gap**:
 
@@ -655,7 +632,6 @@ interface methods return unit. Read/removal methods have the signatures in secti
 Vec<T> {
     with_capacity(capacity: u64) -> Vec<T>
     capacity(self) -> u64
-    reserve(self, additional: u64) -> ()
     try_reserve(self, additional: u64) -> Result<(), ReserveError>
     shrink_to_fit(self) -> ()
     shrink_to(self, minimum_capacity: u64) -> ()
@@ -678,8 +654,8 @@ shares that object; resize_with invokes a generator for each new element.
 
 ### HashMap and HashSet: unordered membership
 
-**Deferred after detachment** — `crates/kagari-stdlib/src/foundation/hash.rs` (retired).
-Other methods come from MutableMap/MutableSet and Iterable:
+**Implemented** in [Std collections](../library/std/std/collections.kgr).
+Other methods include the shared read, membership, removal and iteration surface:
 
 ```text
 HashMap<K: Eq + Hash, V> {
@@ -687,7 +663,7 @@ HashMap<K: Eq + Hash, V> {
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> HashMap<K, V>
     insert(self, key: K, value: V) -> HashMap<K, V>
     clear(self) -> HashMap<K, V>
-    iter(self) -> CollectionCursor<(K, V)>
+    iter(self) -> HashMapIter<K, V>
 }
 HashSet<T: Eq + Hash> {
     new() -> HashSet<T>
@@ -695,7 +671,7 @@ HashSet<T: Eq + Hash> {
     from_iter<I: Iterable<Item = T>>(source: I) -> HashSet<T>
     insert(self, value: T) -> HashSet<T>
     clear(self) -> HashSet<T>
-    iter(self) -> CollectionCursor<T>
+    iter(self) -> HashSetIter<T>
 }
 ```
 
@@ -729,8 +705,8 @@ HashSet<T: Eq + Hash> {
 ```
 
 Capacity is a concrete-storage capability, not a universal Map/Set requirement.
-Existing concrete Vec/HashMap/HashSet content PartialEq/Eq/Hash implementations are
-conditional; membership bounds do not alone grant every content protocol.
+Concrete Vec/HashMap/HashSet content `PartialEq` is conditional. Content `Eq`
+and `Hash` are deferred; membership bounds do not grant them.
 
 ## 7. IndexMap and IndexSet
 
@@ -851,9 +827,11 @@ algorithm or audited adaptation, never a hidden global context or panic as the
 ordinary comparison error channel. Content equality/hash are separate conditional
 contracts. **Deferred:** split_off/append/merge, editable entries and rank/select.
 
-## 9. Other collection candidates
+## 9. VecDeque and other collections
 
-**Draft — candidate** — no comparison requirement for a deque:
+### VecDeque: double-ended sequence
+
+**Implemented** in [Std collections](../library/std/std/collections.kgr):
 
 ```text
 VecDeque<T> {
@@ -865,13 +843,24 @@ VecDeque<T> {
     front(self) -> Option<T>
     back(self) -> Option<T>
     get(self, index: u64) -> Option<T>
-    push_front(self, value: T) -> ()
-    push_back(self, value: T) -> ()
+    push_front(self, value: T) -> VecDeque<T>
+    push_back(self, value: T) -> VecDeque<T>
     pop_front(self) -> Option<T>
     pop_back(self) -> Option<T>
     clear(self) -> ()
-    iter(self) -> Iterator<T>
+    iter(self) -> DequeIter<T>
 }
+```
+
+Deque implements `Iterable`, `FromIterator` and `Default`, with `PartialEq`,
+`Eq` and `Debug` conditional on the corresponding element protocols. It does
+not implement `List` or `MutableList`. See the [collection contract](spec/collection-access.md#concrete-std-surface).
+
+### BinaryHeap
+
+**Draft — candidate**:
+
+```text
 BinaryHeap<T: Ord> {
     new() -> BinaryHeap<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> BinaryHeap<T>
@@ -895,7 +884,7 @@ Such APIs need concrete demand and traced lifetime/partial-consumption contracts
 
 ### Iteration and construction
 
-**Implemented** — [iteration](../crates/kagari-stdlib/src/foundation/iteration.rs):
+**Implemented** — [iteration](../library/core/core/iter.kgr):
 
 ```text
 trait Iterator {
@@ -904,8 +893,7 @@ trait Iterator {
 }
 trait Iterable {
     type Item
-    type Iter: Iterator<Item = Self::Item>
-    iter(self) -> Self::Iter
+    iter(self) -> Iterator<Item = Self::Item>
 }
 trait FromIterator<T> {
     from_iter<I: Iterable<Item = T>>(source: I) -> Self
@@ -918,13 +906,14 @@ trait Product<T> {
 }
 ```
 
-Iterator receives identity Iterable. Generic iterables do not have to return
-CollectionCursor. In the blocks below, `T` abbreviates `Self::Item`.
+Core's identity `Iterable` implementation returns the same iterator at its current
+position. A collection supplies its own cursor type; no `CollectionCursor` or
+stdlib registration is required. In the blocks below, `T` abbreviates `Self::Item`.
 
-**Implemented** — shared Iterable adapters and consumers:
+**Implemented** — shared Iterator adapters and consumers. Call `iter()` first on an Iterable container:
 
 ```text
-Iterable<Item = T> {
+Iterator<Item = T> {
     map<U>(self, transform: fn(T) -> U) -> MapIterator<T, U>
     filter(self, predicate: fn(T) -> bool) -> FilterIterator<T>
     filter_map<U>(self, transform: fn(T) -> Option<U>) -> FilterMapIterator<T, U>
@@ -945,7 +934,8 @@ Iterable<Item = T> {
 }
 ```
 
-Adapters are lazy; consumers drive traversal. Copies of existing cursors share
+The eight adapters are ordinary Script objects. Consumers drive traversal;
+no universal reentry guard rejects a nested `next`. Copies of existing cursors share
 progress; arbitrary iterators are not universally fused. Zip pulls left before
 right and does not undo a left read when the right side ends. Structural mutations
 commit before invalidating subsequent affected reads; short-circuit consumers do
@@ -953,23 +943,20 @@ not make an extra read merely to detect invalidation.
 
 ### Sorting, filtering and content comparison
 
-**Deferred after detachment** — `crates/kagari-stdlib/src/foundation/lists.rs` (retired):
+**Implemented** in [Std collections](../library/std/std/collections.kgr):
 
 ```text
-List<T> {
+ListExt<T> for List<T> {
     sorted(self) -> List<T> where T: Ord
     sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T>
     sorted_by_key<K: Ord>(self, key: fn(T) -> K) -> List<T>
-    reversed(self) -> List<T>
-    distinct(self) -> List<T> where T: Eq
 }
 MutableList<T> {
-    sort(self) -> () where T: Ord
     sort_by(self, compare: fn(T, T) -> Ordering) -> ()
+}
+MutableListExt<T> for MutableList<T> {
+    sort(self) -> () where T: Ord
     sort_by_key<K: Ord>(self, key: fn(T) -> K) -> ()
-    reverse(self) -> ()
-    retain(self, predicate: fn(T) -> bool) -> ()
-    dedup(self) -> () where T: Eq
 }
 list_content_equal<T: PartialEq>(left: List<T>, right: List<T>) -> bool
 set_content_equal<T: Eq>(left: Set<T>, right: Set<T>) -> bool
@@ -979,8 +966,9 @@ map_content_equal<K: Eq, V: PartialEq>(left: Map<K, V>, right: Map<K, V>) -> boo
 - Sort mutates and returns unit, including on Vec. Sorted returns List, not a
   concrete Vec in its declaration. Sorting is stable.
 - Key selectors run during comparisons, not through a hidden cached-key prepass.
-- Distinct keeps first occurrences globally under Eq; Eq-only distinct is not
-  promised linear-time hashing. Dedup removes only consecutive equal elements.
+- Generic `reversed`, `distinct`, `reverse`, `retain`, and `dedup` remain
+  deferred. Concrete `Vec.retain` and `Vec.dedup` are available; `dedup` removes
+  only consecutive equal elements.
 - A struct needs Ord for sort(), but sort_by can supply a comparator directly.
   Hash containers require Eq + Hash, trees Ord; merely storing a struct in Vec
   or applying for_each/retain does not require those protocols.
@@ -1070,7 +1058,7 @@ entire source to simulate a capability it does not have.
 
 ## 11. Ranges
 
-**Implemented** — [ranges](../crates/kagari-stdlib/src/foundation/ranges.rs):
+**Implemented in core** — [ranges and their bounds](../library/core/core/ops.kgr):
 
 ```text
 Bound<T> = Included(T) | Excluded(T) | Unbounded
@@ -1087,8 +1075,8 @@ a..     : RangeFrom<T>
 ..      : RangeFull
 ```
 
-Construction is syntax, not registered new/start/end field access. Supported
-integer ranges with a starting bound are iterable; RangeFull is not generic.
+Construction is syntax, not a registered constructor. RangeFull is not generic.
+Range traversal awaits a library cursor; range construction does not install one.
 
 **Draft — gap**:
 
@@ -1108,8 +1096,7 @@ floating ranges and bound-transformation utilities without a concrete consumer.
 
 ### Existing task foundation
 
-**Implemented** — [tasks](../crates/kagari-stdlib/src/foundation/tasks.rs) and
-[future composition](../crates/kagari-stdlib/src/foundation/future.rs):
+`core::task` owns task declarations and [Future composition](spec/builtins.md#structured-future-combinators):
 
 ```text
 TaskScope {
@@ -1177,35 +1164,33 @@ optional separately scoped packages.
 
 ### Randomness
 
-**Draft — candidate** — explicit state; Rng is a provisional type name:
+**Implemented** in [`std::random`](../library/std/std/random.kgr):
 
 ```text
 Rng {
     from_seed(seed: u64) -> Rng
     next_u64(self) -> u64
-    random_f64(self) -> f64
-    range_u64(self, start: u64, end: u64) -> Result<u64, RandomError>
-    shuffle<T>(self, values: MutableList<T>) -> ()
-    choose<T>(self, values: List<T>) -> Option<T>
+    next_f64(self) -> f64
+    next_bool(self) -> bool
+    range_i64(self, min: i64, max: i64) -> i64
 }
+shuffle<T>(rng: Rng, values: Vec<T>) -> ()
 ```
 
-RandomError is proposed. Specify unbiased ranges, float interval and a concrete
-algorithm/version before promising reproducible sequences. Host entropy may seed
-an RNG through a separate installed provider; no implicit global RNG or
-cryptographic guarantee. Cryptographic RNG is a separate security scope.
+See [deterministic random streams](spec/builtins.md#deterministic-random-streams)
+for range errors, reproducibility and cancellation. An entropy provider or
+cryptographic RNG is not installed by this module.
 
 ## 13. Formats and optional packages
 
-**Draft — candidate** — illustrative module signatures only. JsonValue, JsonError
-and DecodeError are proposed data/error models, not aliases for runtime Value or
-host-side Serde. All listed modules are absent from the installed script library.
+**Implemented** — [`std::json`](spec/json.md): bounded `JsonValue` and
+`JsonError`, `parse`, `parse_with_limits`, `stringify`, `stringify_pretty`, and
+explicit `ToJson` / `FromJson` conversions. JSON values are ordinary script data,
+not Runtime reflection values or host-side Serde DTOs.
+
+**Draft — candidate** — these codec modules and `DecodeError` are not installed:
 
 ```text
-json {
-    parse(text: String) -> Result<JsonValue, JsonError>
-    stringify(value: JsonValue) -> Result<String, JsonError>
-}
 hex {
     encode<I: Iterable<Item = u8>>(bytes: I) -> String
     decode(text: String) -> Result<Vec<u8>, DecodeError>
@@ -1216,10 +1201,8 @@ base64 {
 }
 ```
 
-JSON needs a number model, duplicate-key/order policy, depth limits and cycle
-rejection before its types can be approved. Typed conversion requires an explicit
-serialization protocol, not unrestricted reflection over Rust host state. Codec
-alphabet/padding, strict versus lenient decoding and error offsets also need rules.
+Codec alphabet/padding, strict versus lenient decoding and error offsets need
+rules before these codecs are installed.
 
 Remaining families are intentionally a scope list rather than fabricated APIs:
 
@@ -1240,24 +1223,19 @@ host/runtime handles are not portable data by default.
 ## 14. Host services and tooling
 
 **Implemented boundary, not ordinary generic library declarations:** typed Native
-registration, scoped Ref/RefMut host access, retained opaque objects and host waits.
-The composition installs core::host/std::host and prelude Ref/RefMut. This does not
-install a filesystem, network stack or unrestricted Rust references.
+registration, checked Host root/path access, retained opaque objects and host waits.
+The standard library does not install generic script reference wrappers, a filesystem,
+a network stack or unrestricted Rust references.
 
-Existing compiler/host bridges, shown separately to avoid inventing generic methods:
+There is no script reflection module. The legacy compiler helpers were retired
+without replacement. Existing Rust Host and debugger inspection remains separate;
+[script reflection](spec/reflection.md#optional-script-reflection) needs its own design.
 
-```text
-type_of(value) -> String
-print(message: String) -> ()                 requires installed host::log
-get_field(base, "literal_field_name")         compiler-checked field result
-set_field(base, "literal_field_name", value)  compiler-checked; returns base
-set_index(base, index, value)                 compiler-checked; returns base
-```
-
-These sketches are not arbitrary reflective access signatures. Field names must
-be literals and accesses remain checked; type_of currently returns String, not a
-new TypeInfo product. CLI/browser output adapters are provider examples, not
-universal ambient output availability.
+**Separately installed text output:** `std::io::print(message: String)` writes
+without adding a newline; `std::io::println(message: String)` adds one. Both
+return Unit. An embedding supplies the sink; CLI and browser adapters install
+one explicitly. The standard bundle does not install `std::io`, and neither
+function is in the prelude.
 
 **Host-provided / deferred signature design:**
 

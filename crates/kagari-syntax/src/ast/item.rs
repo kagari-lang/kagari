@@ -59,7 +59,7 @@ pub enum Item {
     TraitDef(Box<TraitDef>),
     ImplBlock(Box<ImplBlock>),
     TypeAlias(Box<TypeAlias>),
-    OpaqueTypeDef(Box<OpaqueTypeDef>),
+    NativeTypeDef(Box<NativeTypeDef>),
     Error(SyntaxSite),
 }
 
@@ -352,9 +352,12 @@ node!(
     ///
     /// The sketch abbreviates present required slots and child nodes. Attributes
     /// belong to this declaration; [`FunctionBody`] distinguishes blocks from signatures.
+    /// `native fn id<T>(x: T) -> T;` has a present `native_keyword` and a
+    /// declaration body instead; parsing it grants no installation authority.
     FnDef {
         attributes: Attributes,
         visibility: Visibility,
+        native_keyword: Option<Token<tokens::NativeKw>>,
         async_keyword: Option<Token<tokens::AsyncKw>>,
         keyword: Required<Token<tokens::FnKw>>,
         name: Required<Name>,
@@ -370,7 +373,7 @@ node!(
 ///
 /// `fn f() {}` stores a required [`BlockExpr`] in `Block`; an admitted
 /// `fn f();` signature stores its semicolon in `Declaration`. A missing block
-/// is distinct from a declaration; parser mode and context govern admission.
+/// is distinct from a declaration; explicit Native syntax and context govern admission.
 #[derive(Debug)]
 pub enum FunctionBody {
     Block(Required<Box<BlockExpr>>),
@@ -449,6 +452,7 @@ node!(
         keyword: Required<Token<tokens::StructKw>>,
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,
+        where_clause: Option<Box<WhereClause>>,
         fields: Required<FieldList>,
     }
 );
@@ -465,6 +469,7 @@ node!(
         keyword: Required<Token<tokens::EnumKw>>,
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,
+        where_clause: Option<Box<WhereClause>>,
         variants: Required<VariantList>,
     }
 );
@@ -487,7 +492,9 @@ node!(
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,
         supertraits: Option<Supertraits>,
+        where_clause: Option<Box<WhereClause>>,
         open: Required<Token<tokens::LBrace>>,
+        #[recovery_slot(MEMBERS_FIELD)]
         members: Vec<Member>,
         close: Required<Token<tokens::RBrace>>,
     }
@@ -523,6 +530,7 @@ node!(
         target: Required<TypeSyntax>,
         where_clause: Option<Box<WhereClause>>,
         open: Required<Token<tokens::LBrace>>,
+        #[recovery_slot(MEMBERS_FIELD)]
         members: Vec<Member>,
         close: Required<Token<tokens::RBrace>>,
     }
@@ -558,9 +566,12 @@ node!(
     /// receiver and explicit parameter, `result` stores `-> T`, and `body` is a block.
     /// [`ParamList`] owns parentheses and commas; [`FunctionBody`] also represents
     /// semicolon-only declarations. Attributes and visibility belong to this method.
+    /// A `native fn get(self) -> T;` method retains its `native_keyword` separately
+    /// from the semicolon, distinguishing it from an ordinary Required trait method.
     MethodDef {
         attributes: Attributes,
         visibility: Visibility,
+        native_keyword: Option<Token<tokens::NativeKw>>,
         async_keyword: Option<Token<tokens::AsyncKw>>,
         keyword: Required<Token<tokens::FnKw>>,
         name: Required<Name>,
@@ -615,21 +626,33 @@ pub enum AliasTarget {
     },
 }
 
+/// The single written modifier before `struct` in a provider-owned declaration.
+#[derive(Debug)]
+pub enum NativeTypeModifier {
+    Native(Token<tokens::NativeKw>),
+    Host(Token<tokens::HostModifier>),
+}
+
 node!(
-    /// A declaration-mode type without an alias target.
+    /// A managed Native or external Host struct declaration, with no alias target.
     ///
-    /// For `type Handle<T>: Resource;`, `name` is `Handle`, `generics` stores `<T>`,
-    /// `bounds` stores `: Resource`, and `terminator` holds `;`. An optional
-    /// `where_clause` precedes the terminator. No equals token or target type is invented.
-    OpaqueTypeDef {
+    /// In `native struct Cell<T>: Resource;`, `modifier` is `Native`, `keyword`
+    /// retains `struct`, `generics` stores `<T>`, `bounds` stores `: Resource`,
+    /// and `terminator` holds `;`. In `host struct Player { pub var score: i32 }`,
+    /// `modifier` is `Host`, `fields` holds the field list, and `terminator` is absent.
+    /// An optional `where_clause` precedes either form. Semantic restrictions such
+    /// as the prohibition on Host generic parameters are checked separately.
+    NativeTypeDef {
         attributes: Attributes,
         visibility: Visibility,
-        keyword: Required<Token<tokens::TypeKw>>,
+        modifier: NativeTypeModifier,
+        keyword: Required<Token<tokens::StructKw>>,
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,
         bounds: Option<Supertraits>,
         where_clause: Option<Box<WhereClause>>,
-        terminator: Required<Token<tokens::Semi>>,
+        fields: Option<FieldList>,
+        terminator: Option<Required<Token<tokens::Semi>>>,
     }
 );
 

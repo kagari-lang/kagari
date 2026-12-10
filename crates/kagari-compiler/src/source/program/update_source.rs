@@ -1,14 +1,14 @@
 //! Validate source-owned provenance against the complete named inventory.
 
-use kagari_common::{
+use crate::source::{
+    admission::CheckedModule,
+    provenance::update::{SourceBodyKind, SourceEvidence},
+};
+use kagari_base::{
     cancellation::CancellationToken,
-    identity::mapping::{DefinitionMappingError, check_cancel},
+    identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_contract::types::named::{NamedContract, NamedDeclaration};
-use kagari_hir::{
-    compile_input::program::CheckedModule,
-    update_source::{SourceBodyKind, SourceEvidence},
-};
+use kagari_exec::exec_types::named::{NamedContract, NamedDeclaration};
 
 /// Require authored function/constant owners in the named declaration inventory.
 /// Statics retain their separate owning contracts. Admission owns the shared budget.
@@ -16,7 +16,7 @@ pub fn collect<'a>(
     module: &'a CheckedModule<'_>,
     inventory: &[NamedDeclaration],
     cancel: &CancellationToken,
-) -> Result<&'a SourceEvidence, DefinitionMappingError> {
+) -> Result<&'a SourceEvidence, DefinitionReferenceError> {
     let evidence = module.provenance();
     check_cancel(cancel)?;
     for body in &evidence.bodies {
@@ -38,7 +38,7 @@ pub fn collect<'a>(
                         )
                 )
         }) {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
     }
     Ok(evidence)
@@ -49,25 +49,29 @@ mod tests {
     use super::*;
     use crate::source::lower::module_contract;
     use crate::tests::common::{compilation, program_ok};
-    use kagari_common::cancellation::CancellationToken;
+    use kagari_base::cancellation::CancellationToken;
 
     #[test]
     fn source_adapter_checks_provenance_inventory_without_collecting_function_contents() {
-        let program = program_ok("fn unused<T>(x: T) -> T { x } static val N: i32 = ((1 + 2));");
+        let program = program_ok(include_str!(
+            "../../../tests/fixtures/updates/initializer-evidence.kgr"
+        ));
         let input = compilation(&program);
         let module = input.module(input.root()).unwrap();
         let cancel = CancellationToken::default();
         assert_eq!(
             collect(module, &[], &cancel),
-            Err(DefinitionMappingError::InvalidContract)
+            Err(DefinitionReferenceError::InvalidContract)
         );
         let inventory = module_contract(module, &cancel).unwrap();
-        let records = collect(module, &inventory.records().named_declarations, &cancel).unwrap();
+        let records = collect(module, &inventory.named_declarations, &cancel).unwrap();
         assert_eq!(records.initializers.len(), 1);
         let function = records
             .bodies
             .iter()
-            .find(|body| body.kind == SourceBodyKind::Function)
+            .find(|body| {
+                body.kind == SourceBodyKind::Function && body.declaration.name() == Some("unused")
+            })
             .unwrap();
         assert!(function.tokens.is_empty());
         assert!(function.facts.is_empty());

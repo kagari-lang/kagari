@@ -1,0 +1,57 @@
+use std::collections::{HashMap, HashSet};
+
+use std::hash::Hash;
+
+struct Key {
+    val number: i32
+}
+
+static var TABLE: HashMap<Key, i32> = HashMap::new();
+
+static var LITERALS: HashSet<String> = HashSet::new();
+
+static var HASH_EFFECT: i32 = 0;
+
+static var EQ_EFFECT: i32 = 0;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        HASH_EFFECT += 1;
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        EQ_EFFECT += 1;
+        self.number == other.number
+    }
+}
+
+impl Eq for Key {}
+
+pub fn start() {
+    TABLE.insert(Key { number: 1 }, 10).insert(Key { number: 2 }, 42);
+    LITERALS.insert("old image only: 魏");
+}
+
+pub fn lookup() -> Option<i32> {
+    TABLE.get(Key { number: 2 })
+}
+
+pub fn effects() ->(i32, i32) {
+    (HASH_EFFECT, EQ_EFFECT)
+}
+
+pub fn heap_pressure() -> i32 {
+    var sum = 0;
+    for value in 1..=32 {
+        val scratch = [value; 256];
+        sum += scratch[value];
+    }
+    sum
+}
+
+pub fn stored_literal() -> Option<String> {
+    LITERALS.iter().next()
+}

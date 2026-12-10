@@ -1,17 +1,18 @@
 use crate::source::elaborate::model::{CheckedLocal, CheckedMatchArm, CheckedPatternKind};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer, support::lower_scalar};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
-use kagari_contract::{operations::BinaryOp, representation::semantic_representation};
-use kagari_hir::{
-    hir::ids::{ExprId, PatternId},
-    types::{TypeId, semantic::lower_type},
-};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::operations::BinaryOp;
+use kagari_hir::hir::ids::{ExprId, PatternId};
 use kagari_mir::{
+    function::MirCarrier,
     ids::BlockId,
     instruction::{Constant, Instruction, MirValue, Terminator},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_sema::types::TyExt;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::collections::HashMap;
 
 /// A checked leaf value staged outside lexical locals until extraction succeeds.
@@ -31,7 +32,7 @@ impl FunctionLowerer<'_, '_> {
         if self.current_block_terminated() {
             return Ok(scrutinee_temp);
         }
-        let result = self.alloc_temp(self.expr_type(expr_id)?);
+        let result = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         let exit_block = self.new_block();
         let fail_block = self.new_block();
         let mut decision_block = self.current_block;
@@ -77,11 +78,7 @@ impl FunctionLowerer<'_, '_> {
                 MirLoweringError::MissingBinding("reachable match arm value"),
             )?)?;
             if !self.current_block_terminated() {
-                self.emit(Instruction::Move {
-                    dst: result,
-                    src: arm_value,
-                });
-                self.set_terminator(Terminator::Jump(exit_block));
+                self.jump_with_arguments(exit_block, &[(result, arm_value)]);
             }
 
             self.current_scope = outer_scope;
@@ -103,7 +100,7 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         pattern: PatternId,
         value: MirValue,
-        expected: &TypeId,
+        expected: &Ty,
         fail: Option<BlockId>,
         bindings: &mut Vec<PatternBinding>,
     ) -> Result<(), MirLoweringError> {
@@ -112,12 +109,7 @@ impl FunctionLowerer<'_, '_> {
                 "irrefutable pattern without failure continuation",
             ));
         }
-        let semantic = self.semantic_type(expected)?;
-        self.function
-            .semantic
-            .registers
-            .entry(value.temp.index())
-            .or_insert(semantic);
+
         match self.source_body().patterns[&pattern].kind.clone() {
             CheckedPatternKind::Variant {
                 declaration,
@@ -147,10 +139,10 @@ impl FunctionLowerer<'_, '_> {
                 let fail = fail.ok_or(MirLoweringError::MissingBinding(
                     "range pattern failure continuation",
                 ))?;
-                let start_ty = semantic_representation(&lower_type(&start.ty()));
-                let end_ty = semantic_representation(&lower_type(&end.ty()));
-                let start = self.lower_constant(lower_scalar(start), start_ty);
-                let end = self.lower_constant(lower_scalar(end), end_ty);
+                let start_ty = start.ty();
+                let end_ty = end.ty();
+                let start = self.lower_typed_constant(lower_scalar(start), start_ty);
+                let end = self.lower_typed_constant(lower_scalar(end), end_ty);
                 for (op, bound) in [
                     (BinaryOp::Ge, start),
                     (
@@ -162,7 +154,7 @@ impl FunctionLowerer<'_, '_> {
                         end,
                     ),
                 ] {
-                    let cond = self.alloc_temp(ValueType::Bool);
+                    let cond = self.alloc_builtin(BuiltinType::Bool);
                     self.emit(Instruction::Binary {
                         dst: cond,
                         op,
@@ -185,16 +177,9 @@ impl FunctionLowerer<'_, '_> {
                 let fail = fail.ok_or(MirLoweringError::MissingBinding(
                     "literal pattern failure continuation",
                 ))?;
-                let semantic = self.semantic_type(&scalar.ty())?;
-                let literal =
-                    self.lower_constant(lower_scalar(scalar), semantic_representation(&semantic));
-                // Pattern constants bypass expression lowering, but still need the
-                // checked domain: physical I64 alone cannot distinguish u8 from i64.
-                self.function
-                    .semantic
-                    .registers
-                    .insert(literal.temp.index(), semantic);
-                let cond = self.alloc_temp(ValueType::Bool);
+                let ty = scalar.ty();
+                let literal = self.lower_typed_constant(lower_scalar(scalar), ty);
+                let cond = self.alloc_builtin(BuiltinType::Bool);
                 self.emit(Instruction::Binary {
                     dst: cond,
                     op: BinaryOp::Eq,
@@ -210,27 +195,23 @@ impl FunctionLowerer<'_, '_> {
                 self.switch_to_block(next);
             }
             CheckedPatternKind::Tuple(elements) => {
-                if elements.is_empty() && *expected == TypeId::Builtin(BuiltinType::Unit) {
+                if elements.is_empty() && *expected == Ty::builtin(BuiltinType::Unit) {
                     return Ok(());
                 }
-                let TypeId::Tuple(types) = expected else {
+                let TyKind::Tuple(types) = expected.kind() else {
                     return Err(MirLoweringError::MissingBinding("checked tuple pattern"));
                 };
-                let elements = elements.clone();
-                let types = types.clone();
-                if elements.len() != types.len() {
-                    return Err(MirLoweringError::MissingBinding(
-                        "checked tuple pattern arity",
-                    ));
-                }
-                for (index, (element, ty)) in elements.into_iter().zip(types.iter()).enumerate() {
+                for (index, element) in elements {
+                    let ty = types.get(index).ok_or(MirLoweringError::MissingBinding(
+                        "checked tuple pattern slot",
+                    ))?;
                     if !self.pattern_requires_value(element) {
                         continue;
                     }
                     let index = i32::try_from(index)
                         .map_err(|_| MirLoweringError::MissingBinding("tuple pattern index"))?;
-                    let index = self.lower_constant(Constant::I32(index), ValueType::I32);
-                    let field = self.alloc_temp(self.value_type(ty)?);
+                    let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
+                    let field = self.alloc_temp(self.semantic_type(ty)?);
                     self.emit(Instruction::ReadAggregateIndex {
                         dst: field,
                         base: value,
@@ -245,10 +226,10 @@ impl FunctionLowerer<'_, '_> {
                         continue;
                     }
                     let field_ref = self.aggregate_field_ref(&declaration, expected)?;
-                    let signature = self.environment.aggregates().field(&declaration).ok_or(
+                    let signature = self.catalog.field(&declaration).ok_or(
                         MirLoweringError::MissingBinding("struct pattern field signature"),
                     )?;
-                    let TypeId::Struct(owner) = expected else {
+                    let TyKind::Struct(owner) = expected.kind() else {
                         return Err(MirLoweringError::MissingBinding(
                             "checked struct pattern type",
                         ));
@@ -264,8 +245,8 @@ impl FunctionLowerer<'_, '_> {
                         .cloned()
                         .zip(owner.arguments.iter().cloned())
                         .collect();
-                    let ty = signature.ty.instantiate(&substitution);
-                    let member = self.alloc_temp(self.value_type(&ty)?);
+                    let ty = signature.ty.substitute(&substitution);
+                    let member = self.alloc_temp(self.semantic_type(&ty)?);
                     self.emit(Instruction::ReadAggregateField {
                         dst: member,
                         base: value,
@@ -282,7 +263,7 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         mut alternatives: Vec<PatternId>,
         value: MirValue,
-        expected: &TypeId,
+        expected: &Ty,
         fail: Option<BlockId>,
         bindings: &mut Vec<PatternBinding>,
     ) -> Result<(), MirLoweringError> {
@@ -319,6 +300,7 @@ impl FunctionLowerer<'_, '_> {
                     "checked alternative bindings",
                 ));
             }
+            let mut arguments = Vec::with_capacity(branch_bindings.len());
             for PatternBinding { binding, value } in branch_bindings {
                 let merged = if let Some(merged) = canonical.get(&binding.name) {
                     *merged
@@ -330,11 +312,7 @@ impl FunctionLowerer<'_, '_> {
                     }
 
                     let semantic = self.semantic_type(&binding.ty)?;
-                    let merged = self.alloc_temp(value.ty);
-                    self.function
-                        .semantic
-                        .registers
-                        .insert(merged.temp.index(), semantic);
+                    let merged = self.alloc_temp(semantic);
                     canonical.insert(binding.name.clone(), merged);
                     bindings.push(PatternBinding {
                         binding,
@@ -342,12 +320,9 @@ impl FunctionLowerer<'_, '_> {
                     });
                     merged
                 };
-                self.emit(Instruction::Move {
-                    dst: merged,
-                    src: value,
-                });
+                arguments.push((merged, value));
             }
-            self.set_terminator(Terminator::Jump(success));
+            self.jump_with_arguments(success, &arguments);
             if !last {
                 self.switch_to_block(
                     next.ok_or(MirLoweringError::MissingBinding("alternative continuation"))?,
@@ -365,7 +340,7 @@ impl FunctionLowerer<'_, '_> {
             CheckedPatternKind::Wildcard => false,
             CheckedPatternKind::Tuple(elements) => elements
                 .iter()
-                .any(|element| self.pattern_requires_value(*element)),
+                .any(|(_, element)| self.pattern_requires_value(*element)),
             CheckedPatternKind::Struct(fields) => fields
                 .iter()
                 .any(|(_, pattern)| self.pattern_requires_value(*pattern)),
@@ -416,7 +391,7 @@ impl FunctionLowerer<'_, '_> {
                     pending.extend(alternatives.first().copied())
                 }
                 CheckedPatternKind::Tuple(fields) | CheckedPatternKind::Variant { fields, .. } => {
-                    pending.extend(fields.iter().rev().copied())
+                    pending.extend(fields.iter().rev().map(|(_, pattern)| *pattern))
                 }
                 CheckedPatternKind::Struct(fields) => {
                     pending.extend(fields.iter().rev().map(|(_, pattern)| *pattern))
@@ -444,7 +419,8 @@ impl FunctionLowerer<'_, '_> {
         for PatternBinding { binding, value } in bindings {
             let local = self.bind_local(&binding)?;
             let value = if self.cell_locals.contains(&binding.id) {
-                let cell = self.alloc_temp(ValueType::HeapObject);
+                let cell = self
+                    .alloc_carried_temp(self.local_type(local)?.clone(), Some(MirCarrier::Cell));
                 self.emit(Instruction::MakeCell { dst: cell, value });
                 cell
             } else {
@@ -467,9 +443,9 @@ impl FunctionLowerer<'_, '_> {
     fn lower_enum_pattern(
         &mut self,
         declaration: DefinitionId,
-        fields: Vec<PatternId>,
+        fields: Vec<(usize, PatternId)>,
         value: MirValue,
-        expected: &TypeId,
+        expected: &Ty,
         fail: BlockId,
         bindings: &mut Vec<PatternBinding>,
     ) -> Result<(), MirLoweringError> {
@@ -483,8 +459,8 @@ impl FunctionLowerer<'_, '_> {
             .catalog
             .enumeration(&signature.owner)
             .ok_or(MirLoweringError::MissingBinding("enum pattern layout"))?;
-        let arguments = match expected {
-            TypeId::Enum(owner) if owner.declaration == enumeration.id => &owner.arguments,
+        let arguments = match expected.kind() {
+            TyKind::Enum(owner) if owner.declaration == enumeration.id => &owner.arguments,
             _ => {
                 return Err(MirLoweringError::MissingBinding(
                     "checked enum pattern type",
@@ -505,14 +481,10 @@ impl FunctionLowerer<'_, '_> {
         let payload = signature
             .payload
             .iter()
-            .map(|ty| ty.instantiate(&substitution))
+            .map(|ty| ty.substitute(&substitution))
             .collect::<Vec<_>>();
         let slot = signature.slot;
-        if fields.len() != payload.len() {
-            return Err(MirLoweringError::MissingBinding(
-                "checked enum pattern arity",
-            ));
-        }
+
         let cond = self.test_enum_variant(expected, value, slot)?;
         let next = self.new_block();
         self.set_terminator(Terminator::Branch {
@@ -521,7 +493,10 @@ impl FunctionLowerer<'_, '_> {
             else_block: fail,
         });
         self.switch_to_block(next);
-        for (index, (field, ty)) in fields.into_iter().zip(payload.iter()).enumerate() {
+        for (index, field) in fields {
+            let ty = payload.get(index).ok_or(MirLoweringError::MissingBinding(
+                "checked variant pattern slot",
+            ))?;
             if !self.pattern_requires_value(field) {
                 continue;
             }

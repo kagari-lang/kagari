@@ -8,9 +8,9 @@ use crate::{
     test_support as support,
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_source::source_database::SourceDatabase;
+use kagari_base::cancellation::CancellationToken;
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
+use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) -> ProgramInputs {
@@ -19,7 +19,6 @@ fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) ->
     let workspace = WorkspaceInputs::load(
         &input,
         "",
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &cancel,
@@ -45,13 +44,13 @@ fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) ->
         .unwrap()
 }
 
-fn rules(namespace: &str, body: &str) -> Arc<HostPackage> {
+fn rules(source_id: &str, body: &str) -> Arc<HostPackage> {
     Arc::new(
         HostPackage::new(
-            PackageFamily::new(namespace, "", "rules").unwrap(),
+            PackageFamily::host(source_id, "rules").unwrap(),
             "rev1",
             "[package]\nname = 'rules'\nversion = '1.0.0'",
-            support::sources(&[("src/lib.kgr", body)]),
+            support::sources_with_id(source_id, &[("src/lib.kgr", body)]),
             &CancellationToken::default(),
         )
         .unwrap(),
@@ -79,7 +78,7 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\n[dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }",
                 ),
                 ("src/lib.kgr", body),
                 (
@@ -108,12 +107,12 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
         let root = source
             .files()
             .find(|file| {
-                file.module_identity().package == input.root().family.package_id()
-                    && file.module_identity().path.is_empty()
+                file.module_identity().package() == &input.root().family.package_id()
+                    && file.module_identity().is_root()
             })
             .unwrap()
             .id();
-        let analysis = AnalysisDatabase::default()
+        let analysis = SemanticDb::default()
             .snapshot(source, &Default::default())
             .unwrap();
         let result = analysis.check_program(root, &Default::default());
@@ -121,13 +120,18 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
             result.is_ok(),
             accepted,
             "{:?}",
-            analysis.file(root).unwrap().result().diagnostics()
+            analysis
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
         );
     }
 }
 
 #[test]
-fn declared_unused_dependency_bodies_and_all_module_bodies_are_checked() {
+fn acquired_bodies_are_checked_but_only_participating_errors_block_the_program() {
     for (root, child, dependency) in [
         ("fn main() {}", "", "fn broken() -> i32 { true }"),
         ("mod child; fn main() {}", "fn broken() -> i32 { true }", ""),
@@ -136,7 +140,7 @@ fn declared_unused_dependency_bodies_and_all_module_bodies_are_checked() {
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\n[dependencies]\ndep = { path = 'dep' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\ndep = { path = 'dep' }",
                 ),
                 ("src/lib.kgr", root),
                 ("src/child.kgr", child),
@@ -153,13 +157,40 @@ fn declared_unused_dependency_bodies_and_all_module_bodies_are_checked() {
             .unwrap();
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| {
+                file.module_identity().package() == &input.root().family.package_id()
+                    && file.module_identity().is_root()
+            })
             .unwrap()
             .id();
-        let analysis = AnalysisDatabase::default()
+        let analysis = SemanticDb::default()
             .snapshot(source, &Default::default())
             .unwrap();
-        assert!(analysis.check_program(root, &Default::default()).is_err());
+        let broken = analysis
+            .modules()
+            .find(|file| file.source().text().contains("fn broken"))
+            .unwrap();
+        assert!(
+            broken
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .iter()
+                .any(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
+        );
+        let program = analysis.check_program(root, &Default::default());
+        if child.is_empty() {
+            program.unwrap();
+        } else {
+            let Err(ProgramCheckError::Diagnostics(errors)) = program else {
+                panic!("expected the child body's error")
+            };
+            assert!(errors.iter().any(|error| error.file == broken.source().id()
+                && matches!(
+                    error.diagnostic.kind,
+                    DiagnosticKind::ReturnTypeMismatch { .. }
+                )));
+        }
     }
 }
 
@@ -167,10 +198,7 @@ fn declared_unused_dependency_bodies_and_all_module_bodies_are_checked() {
 fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_modules() {
     let input = capture(
         &[
-            (
-                "Kagari.toml",
-                "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'",
-            ),
+            ("Kagari.toml", "[package]\nname = 'app'\nversion = '1.0.0'"),
             (
                 "src/lib.kgr",
                 "pub(crate) fn base() -> i32 { 1 } mod a; mod b { pub(crate) fn call() -> i32 { super::base() } } pub fn run() -> i32 { self::a::call() }",
@@ -187,10 +215,10 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
         .unwrap();
     let root = source
         .files()
-        .find(|file| file.module_identity().path.is_empty())
+        .find(|file| file.module_identity().is_root())
         .unwrap()
         .id();
-    let analysis = AnalysisDatabase::default()
+    let analysis = SemanticDb::default()
         .snapshot(source, &Default::default())
         .unwrap();
     let errors = analysis
@@ -198,9 +226,10 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
         .modules()
         .flat_map(|(_, node)| {
             analysis
-                .file(node.file)
+                .module(node.file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .to_vec()
         })
@@ -212,7 +241,7 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
 #[test]
 fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_root_edits() {
     let mut database = SourceDatabase::default();
-    let mut analysis_database = AnalysisDatabase::default();
+    let mut analysis_database = SemanticDb::default();
     let mut old = None;
     let mut root_revision = None;
     for (body, accepted) in [
@@ -223,7 +252,7 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
             &[
                 (
                     "Kagari.toml",
-                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\n[dependencies]\ndep = { path = 'dep' }",
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\ndep = { path = 'dep' }",
                 ),
                 ("src/lib.kgr", "pub fn run() -> i32 { dep::value() }"),
                 (
@@ -239,7 +268,7 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
             .unwrap();
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| file.module_identity().package() == &input.root().family.package_id())
             .unwrap();
         if let Some(previous) = root_revision {
             assert_eq!(root.revision(), previous);
@@ -253,7 +282,12 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
             snapshot.check_program(root, &Default::default()).is_ok(),
             accepted,
             "{:?}",
-            snapshot.file(root).unwrap().result().diagnostics()
+            snapshot
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
         );
         if accepted {
             old = Some((snapshot, root));
@@ -266,7 +300,7 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
 #[test]
 fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_snapshots() {
     let mut database = SourceDatabase::default();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let mut previous = None;
     for (key, body, accepted) in [
         ("integer", "pub fn value() -> i32 { 1 }", true),
@@ -277,7 +311,7 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
                 (
                     "Kagari.toml",
                     &format!(
-                        "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'\n[dependencies]\ndep = {{ package = 'rules', host = '{key}' }}"
+                        "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\ndep = {{ package = 'rules', host = '{key}' }}"
                     ),
                 ),
                 ("src/lib.kgr", "pub fn run() -> i32 { dep::value() }"),
@@ -290,7 +324,7 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
         assert_eq!(source.files().count(), 2);
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| file.module_identity().package() == &input.root().family.package_id())
             .unwrap()
             .id();
         let snapshot = analysis.snapshot(source, &Default::default()).unwrap();
@@ -298,7 +332,12 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
             snapshot.check_program(root, &Default::default()).is_ok(),
             accepted,
             "{:?}",
-            snapshot.file(root).unwrap().result().diagnostics()
+            snapshot
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
         );
         if accepted {
             previous = Some((snapshot, root));
@@ -309,37 +348,58 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
 }
 
 #[test]
-fn implementation_only_dependencies_participate_in_selection_and_conflict_checks() {
-    for (dependencies, accepted) in [
+fn referenced_packages_supply_impls_without_importing_their_names() {
+    #[derive(Debug)]
+    enum Expected {
+        Selected,
+        MissingImpl,
+        Overlap,
+    }
+
+    for (references, expected) in [
+        ("", Expected::MissingImpl),
         (
-            "model = { path = 'model' }\nextension = { path = 'extension' }",
-            true,
+            "mod extension { pub struct Tag {} } fn local(value: extension::Tag) {}",
+            Expected::MissingImpl,
         ),
-        ("model = { path = 'model' }", false),
+        ("use extension::Tag;", Expected::Selected),
+        ("use extension as _; use model as _;", Expected::Selected),
+        ("fn witness(value: extension::Tag) {}", Expected::Selected),
+        ("fn witness() { extension::marker(); }", Expected::Selected),
         (
-            "model = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }",
-            false,
+            "fn witness() -> model::Message { extension::Event { n: 1 } }",
+            Expected::Selected,
         ),
+        (
+            "fn witness(message: model::Message) -> i32 { match message { extension::Event { n } => n } }",
+            Expected::Selected,
+        ),
+        ("fn witness(value: bridge::Token) {}", Expected::Selected),
+        ("use extension as _; use conflict as _;", Expected::Overlap),
     ] {
         let input = capture(
             &[
                 (
                     "Kagari.toml",
-                    &format!(
-                        "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/app'\nmembers = ['model', 'extension', 'conflict']\n[dependencies]\n{dependencies}"
-                    ),
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nmembers = ['model', 'extension', 'conflict', 'bridge']\n[dependencies]\nmodel = { path = 'model' }\nextension = { path = 'extension' }\nconflict = { path = 'conflict' }\nbridge = { path = 'bridge' }",
                 ),
                 (
                     "src/lib.kgr",
-                    "use model::{Read, Data}; pub fn run() -> i32 { Data {}.read() }",
+                    include_str!("../../tests/fixtures/implementation-only/app.kgr"),
                 ),
+                ("src/inputs.kgr", references),
+                (
+                    "bridge/Kagari.toml",
+                    "[package]\nname = 'bridge'\nversion = '1.0.0'\n[dependencies]\nextension = { path = '../extension' }",
+                ),
+                ("bridge/src/lib.kgr", "pub use extension::Tag as Token;"),
                 (
                     "model/Kagari.toml",
                     "[package]\nname = 'model'\nversion = '1.0.0'",
                 ),
                 (
                     "model/src/lib.kgr",
-                    "pub trait Read { fn read(self) -> i32; } pub struct Data {}",
+                    include_str!("../../tests/fixtures/implementation-only/model.kgr"),
                 ),
                 (
                     "extension/Kagari.toml",
@@ -347,15 +407,15 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
                 ),
                 (
                     "extension/src/lib.kgr",
-                    "use model::{Read, Data}; impl Read for Data { fn read(self) -> i32 { 1 } }",
+                    include_str!("../../tests/fixtures/implementation-only/extension.kgr"),
                 ),
                 (
                     "conflict/Kagari.toml",
-                    "[package]\nname = 'conflict'\nversion = '1.0.0'\n[dependencies]\nmodel = { path = '../model' }",
+                    "[package]\nname = 'conflict'\nversion = '1.0.0'\n[dependencies]\nmodel = { path = '../model' }\nextension = { path = '../extension' }",
                 ),
                 (
                     "conflict/src/lib.kgr",
-                    "use model::{Read, Data}; impl Read for Data { fn read(self) -> i32 { 2 } }",
+                    include_str!("../../tests/fixtures/implementation-only/conflict.kgr"),
                 ),
             ],
             BTreeMap::new(),
@@ -365,18 +425,33 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
             .unwrap();
         let root = source
             .files()
-            .find(|file| file.module_identity().package == input.root().family.package_id())
+            .find(|file| {
+                file.module_identity().package() == &input.root().family.package_id()
+                    && file.module_identity().is_root()
+            })
             .unwrap()
             .id();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(source, &Default::default())
             .unwrap();
-        assert_eq!(
-            snapshot.check_program(root, &Default::default()).is_ok(),
-            accepted,
-            "{:?}",
-            snapshot.file(root).unwrap().result().diagnostics()
-        );
+        match (expected, snapshot.check_program(root, &Default::default())) {
+            (Expected::Selected, Ok(_)) => {}
+            (Expected::MissingImpl, Err(ProgramCheckError::Diagnostics(diagnostics))) => assert!(
+                matches!(diagnostics.as_slice(), [error] if error.file == root && matches!(
+                    &error.diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "read"
+                )),
+                "{diagnostics:?}"
+            ),
+            (Expected::Overlap, Err(ProgramCheckError::Diagnostics(diagnostics))) => assert!(
+                diagnostics.iter().any(|error| error.file == root && matches!(
+                    &error.diagnostic.kind,
+                    DiagnosticKind::InvalidTraitImpl { trait_name, reason, .. }
+                        if trait_name == "Read" && reason.starts_with("overlapping implementations")
+                )),
+                "{diagnostics:?}"
+            ),
+            (expected, result) => panic!("expected {expected:?}, got {result:?}"),
+        }
     }
 }
 
@@ -384,10 +459,7 @@ fn implementation_only_dependencies_participate_in_selection_and_conflict_checks
 fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry() {
     let input = capture(
         &[
-            (
-                "Kagari.toml",
-                "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/exports'",
-            ),
+            ("Kagari.toml", "[package]\nname = 'app'\nversion = '1.0.0'"),
             (
                 "src/lib.kgr",
                 "mod hidden { pub fn calculate() -> i32 { 7 } } pub use crate::hidden::calculate as damage; pub mod api { pub fn tick() -> bool { true } } pub fn api() -> i32 { 0 } pub use crate as again; fn main() {} fn secret() {} pub(crate) fn sibling() {} pub fn generic<T>(value: T) -> T { value } pub fn concrete() -> i32 { generic(3) }",
@@ -400,20 +472,14 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
         .unwrap();
     let root = source
         .files()
-        .find(|file| file.module_identity().path.is_empty())
+        .find(|file| file.module_identity().is_root())
         .unwrap()
         .id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(source, &Default::default())
         .unwrap();
     let program = snapshot.check_program(root, &Default::default()).unwrap();
-    let identity = &program
-        .root()
-        .names
-        .catalog
-        .definitions()
-        .lookup_module(program.root().lowered.source.module_identity())
-        .unwrap();
+    let identity = program.root().lowered.source.module_identity();
     let exports = program.exports();
     let damage = exports.function(identity, "damage").unwrap();
     assert_eq!(program.source_function(damage).unwrap().1.name, "calculate");
@@ -421,7 +487,14 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
         exports.function(identity, "again::again::damage"),
         Some(damage)
     );
-    assert!(exports.function(identity, "api::tick").is_some());
+    let api = identity.child("api").unwrap();
+    assert_eq!(
+        exports.function(identity, "api::tick").unwrap(),
+        exports.function(&api, "tick").unwrap(),
+    );
+    let hidden = identity.child("hidden").unwrap();
+    assert!(program.dependencies(&hidden).is_some());
+    assert!(exports.function(&hidden, "calculate").is_none());
     assert!(exports.function(identity, "api").is_some());
     assert!(exports.function(identity, "concrete").is_some());
     let generic = exports.function(identity, "generic").unwrap();

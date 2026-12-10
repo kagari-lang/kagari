@@ -1,3 +1,9 @@
+use alloc::string::String;
+
+use core::option::{Option, Some};
+
+use core::result::{Ok, Result};
+
 use demo as api;
 
 fn main() ->([i32], (String, bool), String, Option<i32>, Result<i32, String>) {

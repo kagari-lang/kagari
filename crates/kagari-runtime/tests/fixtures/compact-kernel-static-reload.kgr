@@ -1,0 +1,13 @@
+pub fn seed() -> i32 {
+    10
+}
+// Introduced in B.
+struct Counter {
+    val value: i32
+}
+
+static val COUNT: Counter = Counter { value: seed() + 1 };
+
+pub fn read_count() -> i32 {
+    COUNT.value
+}

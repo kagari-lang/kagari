@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use crate::parser::{ParseOptions, parse};
 
-use {kagari_common::cancellation::CancellationToken, kagari_source::source::SourceFile};
+use {kagari_base::cancellation::CancellationToken, kagari_source::source::SourceFile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Checkpoint {

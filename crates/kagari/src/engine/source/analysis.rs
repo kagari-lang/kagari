@@ -4,34 +4,42 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{CheckedModule, inputs::CheckedInputs},
+        source::{CheckedModule, analysis_error, inputs::CheckedInputs},
+        source_providers::ProviderSelection,
     },
     error::EmbeddingError,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_hir::{
-    analysis::AnalysisSnapshot, imports::ModuleOrderError, program::ProgramCheckError,
+use kagari_base::cancellation::CancellationToken;
+use kagari_hir::imports::ModuleOrderError;
+use kagari_sema::{
+    db::{ModuleView, ProjectView},
+    program::ProgramCheckError,
 };
-use kagari_source::{identity::FileId, presentation::DiagnosticRecord};
+use kagari_source::{diagnostic::Diagnostic, identity::FileId, presentation::DiagnosticRecord};
 use std::sync::Arc;
+
+fn diagnostic_record(diagnostic: Diagnostic, file: ModuleView<'_>) -> DiagnosticRecord {
+    DiagnosticRecord::from_diagnostic(diagnostic, file.source())
+}
 
 /// A recoverable root analysis under the engine's sealed native declarations.
 /// Retains the same facts for optional tools and strict checking; changing tool
 /// severity does not parse or type-check source again.
 #[derive(Debug)]
 pub struct SourceAnalysis {
-    pub(super) snapshot: AnalysisSnapshot,
+    pub(super) snapshot: ProjectView,
     pub(super) root: FileId,
     pub(super) inputs: Arc<CheckedInputs>,
 }
 
 impl SourceAnalysis {
-    pub(crate) fn new(
-        snapshot: AnalysisSnapshot,
+    pub(super) fn capture(
+        snapshot: ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
+        source_providers: ProviderSelection,
     ) -> CompileResult<Self> {
-        let inputs = CheckedInputs::capture(&snapshot, root, provenance)?;
+        let inputs = CheckedInputs::capture(&snapshot, root, provenance, source_providers)?;
         Ok(Self {
             snapshot,
             root,
@@ -43,7 +51,7 @@ impl SourceAnalysis {
         &self.inputs
     }
 
-    pub fn snapshot(&self) -> &AnalysisSnapshot {
+    pub fn snapshot(&self) -> &ProjectView {
         &self.snapshot
     }
 
@@ -52,11 +60,11 @@ impl SourceAnalysis {
     }
 
     /// Requires an error-free closure using the existing HIR checked-program gate.
-    /// No parsing, type checking, lowering or executable emission is repeated.
+    /// Uses the project's exact lowering and lazily checks the reachable source bodies.
     pub fn check(&self, cancel: &CancellationToken) -> CompileResult<CheckedModule> {
         let analysis = self
             .snapshot
-            .file(self.root)
+            .module(self.root)
             .ok_or_else(|| EmbeddingError::Source {
                 message: "file is absent from this source snapshot".into(),
             })?;
@@ -67,20 +75,25 @@ impl SourceAnalysis {
             .check_program(self.root, cancel)
             .map_err(|error| match error {
                 ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
+                ProgramCheckError::Preparation(error) => analysis_error(error),
                 ProgramCheckError::Exports(message) => EmbeddingError::Source { message },
-                ProgramCheckError::Identity(error) => EmbeddingError::Source {
-                    message: format!("invalid analysis definition metadata: {error}"),
-                },
+
                 ProgramCheckError::MissingFile(file) => EmbeddingError::Source {
                     message: format!("missing source file {file:?}"),
+                },
+                ProgramCheckError::InvalidSourceUnit(file) => EmbeddingError::Source {
+                    message: format!("invalid source unit for file {file:?}"),
+                },
+                ProgramCheckError::UnresolvedTypes(file) => EmbeddingError::Source {
+                    message: format!("unresolved signature types for file {file:?}"),
                 },
                 ProgramCheckError::Diagnostics(records) => EmbeddingError::Diagnostics {
                     diagnostics: records
                         .into_iter()
                         .map(|record| {
-                            DiagnosticRecord::from_diagnostic(
+                            diagnostic_record(
                                 record.diagnostic,
-                                snapshot.file(record.file).expect("checked source").source(),
+                                snapshot.module(record.file).expect("checked module"),
                             )
                         })
                         .collect(),
@@ -88,11 +101,6 @@ impl SourceAnalysis {
                 ProgramCheckError::Graph(error) => {
                     let failed = match error {
                         ModuleOrderError::Cancelled => return EmbeddingError::Cancelled,
-                        ModuleOrderError::Identity(error) => {
-                            return EmbeddingError::Source {
-                                message: format!("invalid module identity: {error}"),
-                            };
-                        }
                         ModuleOrderError::InvalidImports(module) => vec![module],
                         ModuleOrderError::Missing(module) => {
                             return EmbeddingError::Source {
@@ -104,21 +112,16 @@ impl SourceAnalysis {
                     for module in failed {
                         let node = snapshot
                             .module_graph()
-                            .node(
-                                &snapshot
-                                    .module_graph()
-                                    .catalog
-                                    .definitions()
-                                    .lookup_module(&module)
-                                    .expect("failed module identity"),
-                            )
+                            .node(&module)
                             .expect("failed graph node");
-                        let file = snapshot.file(node.file).expect("graph source");
-                        diagnostics.extend(node.imports.diagnostics.iter().cloned().map(
-                            |diagnostic| {
-                                DiagnosticRecord::from_diagnostic(diagnostic, file.source())
-                            },
-                        ));
+                        let file = snapshot.module(node.file).expect("graph source");
+                        diagnostics.extend(
+                            node.imports
+                                .diagnostics
+                                .iter()
+                                .cloned()
+                                .map(|diagnostic| diagnostic_record(diagnostic, file)),
+                        );
                     }
                     EmbeddingError::Diagnostics { diagnostics }
                 }

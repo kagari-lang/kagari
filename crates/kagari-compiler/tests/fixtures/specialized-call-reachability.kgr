@@ -1,0 +1,20 @@
+struct Payload<T> {
+    val value: T,
+}
+
+fn late<T>(value: Payload<T>) -> Payload<T> {
+    value
+}
+
+fn finish<T>(first: T, second: Payload<i32>) -> i32 {
+    second.value
+}
+
+fn collect<T>(callback: fn() -> T) -> i32 {
+    finish(callback(), late(Payload { value: 7 }))
+}
+
+fn main() -> i32 {
+    val callback: fn() -> ! = || loop {};
+    collect(callback)
+}

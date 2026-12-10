@@ -1,0 +1,5 @@
+pub trait Reader {
+    type Item;
+
+    fn read(self, amount: i32) -> Self::Item;
+}

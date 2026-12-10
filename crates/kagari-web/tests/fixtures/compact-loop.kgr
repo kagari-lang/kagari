@@ -1,0 +1,10 @@
+use std::io::println;
+
+fn spin() {
+    loop {}
+}
+
+fn main() {
+    println("before spin");
+    spin();
+}

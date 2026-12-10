@@ -1,28 +1,25 @@
-//! O1 architecture baseline; run with default source/native features.
-//! `cargo run -p kagari --example architecture_baseline`
+//! O1 architecture baseline; run with the JIT backend and standard library.
+//! `cargo run -p kagari --example architecture_baseline --features stdlib,jit`
 //! Timings include the counting allocator's atomic bookkeeping overhead.
-#[cfg(feature = "native")]
-use kagari::program::native::NativeCompiler;
-use kagari_abi::native::NativeLinkDescription;
-use kagari_runtime::module::entry::ProgramEntry;
-use kagari_stdlib as stdlib;
 mod memory;
 
 use kagari::{
-    context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
-    program::Compilation,
+    Engine,
+    engine::{
+        source::{SourceSession, export},
+        with_jit,
+    },
 };
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
-use kagari_codegen::{BackendFunctionInput, CodegenBackend};
-use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::map::DefinitionContext;
-use kagari_compiler::source::program::lower_program_to_mir;
-use kagari_contract::native::NativeCompilationProduct;
-use kagari_hir::compile_input::program::CheckedCompilation;
-use kagari_mir::{ids::InstanceId, verify::verify_mir};
-use kagari_runtime::execution::JitExecutionStatus;
-use kagari_source::source::SourceFile;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
+use kagari_mir::verify::verify_mir;
+use kagari_sema::db::SemanticDb;
+use kagari_source::{
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer},
+};
+use kagari_stdlib::portable;
 use memory::{CountingAllocator, live_bytes};
 use std::{hint::black_box, time::Instant};
 
@@ -47,81 +44,68 @@ fn sample(mut action: impl FnMut(), label: &str, count: usize) {
     );
 }
 
-fn prepare(bytes: &[u8]) -> Compilation {
-    Compilation::from_artifact(
-        KbcArtifact::from_bytes(bytes).unwrap(),
-        &Default::default(),
-        &Default::default(),
-    )
-    .unwrap()
+fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let (verified, attachment) = CompactArtifact::from_bytes(bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(attachment.is_none());
+    verified
 }
 
-fn context() -> ExecutionContext {
-    ExecutionContext::default()
-}
-
-fn sharing(bytes: &[u8], count: usize, shared: bool) {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
-    let mut runtimes = Vec::with_capacity(count);
-    let mut programs = Vec::with_capacity(count);
+fn sharing(engine: &Engine, bytes: &[u8], count: usize, shared: bool, cancel: &CancellationToken) {
+    let mut actors = Vec::with_capacity(count);
     let before = live_bytes();
-    if shared {
-        programs.push(prepare(bytes));
-    }
+    let program = shared.then(|| engine.link(decode(bytes, cancel), cancel).unwrap());
     for _ in 0..count {
-        if !shared {
-            programs.push(prepare(bytes));
-        }
-        let program = programs.last().unwrap();
-        let mut runtime = engine.runtime(context());
-        let loaded = runtime
-            .load_program(program.program(), Default::default())
-            .unwrap();
-        runtimes.push((runtime, loaded));
+        let actor = match &program {
+            Some(program) => program.runtime(Default::default()),
+            None => engine
+                .link(decode(bytes, cancel), cancel)
+                .unwrap()
+                .runtime(Default::default()),
+        };
+        actors.push(actor);
     }
     let bytes = live_bytes() - before;
-    let first = runtimes[0].0.select_program(&runtimes[0].1).unwrap();
-    for (index, (runtime, loaded)) in runtimes.iter().enumerate() {
-        let selected = runtime.select_program(loaded).unwrap();
-        assert_eq!(
-            selected
-                .verified_program()
-                .same_version(first.verified_program()),
-            shared || index == 0
-        );
+    for actor in &mut actors {
+        assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
     }
-    println!("retained_rust_heap_bytes={bytes} runtimes={count} shared_preparation={shared}");
-    black_box((&programs, &runtimes));
+    println!("retained_rust_heap_bytes={bytes} actors={count} shared_program={shared}");
+    black_box((&program, &actors));
 }
 
 fn main() {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
+    let cancel = CancellationToken::default();
+    let emit = || {
+        let session = SourceSession::standard(None, &cancel).unwrap();
+        let checked = session
+            .compile_source(SourceFile::new("baseline.kgr", SOURCE))
+            .unwrap();
+        export(&checked, Default::default()).unwrap()
+    };
     sample(
         || {
-            black_box(
-                KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap())
-                    .unwrap()
-                    .compile_to_artifact(
-                        SourceFile::new("baseline.kgr", SOURCE),
-                        Default::default(),
-                    )
-                    .unwrap(),
-            );
+            black_box(emit());
         },
-        "cold_engine_source_to_artifact",
+        "cold_source_session_to_artifact",
         21,
     );
-    let checked = engine
-        .compile_source(SourceFile::new("baseline.kgr", SOURCE))
+    // Measure diagnostic MIR analysis on the provider-free scalar body.
+    let mut sources = SourceDatabase::default();
+    let root = sources
+        .set("baseline.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let input = CheckedCompilation::from_program(checked.program(), &Default::default()).unwrap();
-    let program = lower_program_to_mir(&input, &Default::default()).unwrap();
-    let mir = program
+    let checked = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir_program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let mir = mir_program
         .modules()
         .iter()
-        .find(|module| &module.identity == program.root())
+        .find(|module| &module.identity == mir_program.root())
         .unwrap();
     let mut analysis_times = Vec::new();
     for _ in 0..101 {
@@ -136,157 +120,88 @@ fn main() {
         "mir_verify_analysis_median_ns={} samples=101 clone_excluded=true",
         analysis_times[50]
     );
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new("baseline.kgr", SOURCE), Default::default())
-        .unwrap();
-    let bytes = artifact.records().to_bytes(artifact.definitions()).unwrap();
-    let definitions = DefinitionContext::new().unwrap();
-    let artifact = artifact
-        .import_into(&definitions, &Default::default())
-        .unwrap();
-    let bytecode_only = KbcArtifact::from_program(
-        artifact.records().program.clone(),
-        ArtifactBuildOptions::default(),
-        &definitions,
-        &Default::default(),
-    )
-    .unwrap()
-    .to_bytes(&definitions.snapshot())
-    .unwrap();
-    println!(
-        "artifact_bytes={} bytecode_only_bytes={} portable_mir_payload_bytes={}",
-        bytes.len(),
-        bytecode_only.len(),
-        artifact
-            .records()
-            .portable_mir
-            .as_ref()
-            .unwrap()
-            .bytes
-            .len()
-    );
+    let bytes = emit().to_bytes(&cancel).unwrap();
+    println!("artifact_bytes={}", bytes.len());
     sample(
         || {
-            black_box(prepare(&bytes));
+            black_box(decode(&bytes, &cancel));
         },
-        "decode_and_native_verify",
+        "decode_and_verify_bytecode",
         101,
     );
-    let program = prepare(&bytes);
+    let install_engine = || {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    };
+    let engine = install_engine();
+    let mut products_to_link: Vec<_> = (0..102).map(|_| decode(&bytes, &cancel)).collect();
     sample(
         || {
-            let mut runtime = engine.runtime(context());
             black_box(
-                runtime
-                    .load_program(program.program(), Default::default())
+                engine
+                    .link(products_to_link.pop().unwrap(), &cancel)
                     .unwrap(),
             );
         },
-        "new_runtime_and_shared_program_link",
+        "link_verified_program",
         101,
     );
-    let links = NativeLinkDescription::scalar();
-    let input = BackendFunctionInput::new(mir, InstanceId::new(0), &links).unwrap();
-    let mut backend = CraneliftBackend::for_host().unwrap();
-    // Retain products outside timed calls so page freeing is not compile time.
-    let mut products: Vec<NativeCompilationProduct> = Vec::with_capacity(22);
+    let interpreted = engine.link(decode(&bytes, &cancel), &cancel).unwrap();
     sample(
         || {
-            products.push(backend.compile_function(input).unwrap());
+            black_box(interpreted.runtime(Default::default()));
         },
-        "native_compile",
+        "new_actor_on_linked_program",
+        101,
+    );
+
+    let jit_engine = with_jit(install_engine()).unwrap().require_jit_entry();
+    let mut products = Vec::with_capacity(22);
+    // Linking consumes the verified inputs. Exclude their transient storage
+    // from the retained-program delta while still keeping decoding off the clock.
+    let before_native = live_bytes();
+    let mut products_to_compile: Vec<_> = (0..22).map(|_| decode(&bytes, &cancel)).collect();
+    sample(
+        || {
+            products.push(
+                jit_engine
+                    .link(products_to_compile.pop().unwrap(), &cancel)
+                    .unwrap(),
+            )
+        },
+        "compile_and_link_native_entry",
         21,
     );
-    drop(products);
-    let context = context();
-    let native_context = ExecutionContext {
-        jit_policy: JitPolicy::Enabled,
-        ..context.clone()
-    };
-    let mut runtime = engine.runtime(native_context.clone());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
-        .unwrap();
-    let before_native = live_bytes();
-    let native = NativeCompiler::default()
-        .prepare(
-            &program,
-            ProgramEntry::Main,
-            &mut backend,
-            &Default::default(),
-        )
-        .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-        .unwrap();
-    let cache_and_install_bytes = live_bytes() - before_native;
-    drop(native);
-    let cache_bytes = live_bytes() - before_native;
+    drop(products_to_compile);
+    let live = live_bytes() - before_native;
     println!(
-        "native_cache_rust_heap_bytes={cache_bytes} cache_plus_install_bytes={cache_and_install_bytes} executable_mappings_excluded=true"
+        "native_programs={} retained_rust_heap_bytes={live} executable_mappings_excluded=true",
+        products.len()
     );
-    sample(
-        || {
-            black_box(
-                {
-                    let native_code = NativeCompiler::default().prepare(
-                        &program,
-                        ProgramEntry::Main,
-                        &mut backend,
-                        &Default::default(),
-                    );
-                    native_code.and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-                }
-                .unwrap(),
-            );
-        },
-        "cached_preparation_and_install",
-        101,
-    );
-    let native = NativeCompiler::default()
-        .prepare(
-            &program,
-            ProgramEntry::Main,
-            &mut backend,
-            &Default::default(),
-        )
-        .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-        .unwrap();
-    for use_native in [false, true] {
+    let native = products.pop().unwrap();
+    drop(products);
+    for (label, program, expected_jit_entries) in [
+        ("interpreter_entry", interpreted, 0),
+        ("native_entry", native, 10_002),
+    ] {
+        let mut actor = program.runtime(Default::default());
         let mut checksum = 0;
         sample(
             || {
-                let report = if use_native {
-                    runtime
-                        .execute_prepared(
-                            &loaded,
-                            ProgramEntry::Main,
-                            &[],
-                            &native_context,
-                            &native,
-                        )
-                        .unwrap()
-                } else {
-                    runtime
-                        .execute(&loaded, ProgramEntry::Main, &[], &context)
-                        .unwrap()
-                };
-                if use_native {
-                    assert_eq!(report.jit.unwrap().status, JitExecutionStatus::Native);
-                }
-                assert_eq!(report.return_value.as_i32(), Some(42));
-                checksum += 42;
-                black_box(report.return_value.as_i32());
+                let value = actor.run_entry(&cancel).unwrap().scalar::<i32>().unwrap();
+                assert_eq!(value, 42);
+                checksum += value;
+                black_box(value);
             },
-            if use_native {
-                "sdk_native_call"
-            } else {
-                "sdk_interpreter_call"
-            },
+            label,
             10_001,
         );
         assert_eq!(checksum, 42 * 10_002);
+        assert_eq!(actor.jit_entries(), expected_jit_entries);
     }
     for count in [1, 8, 32] {
-        sharing(&bytes, count, true);
-        sharing(&bytes, count, false);
+        sharing(&engine, &bytes, count, true, &cancel);
+        sharing(&engine, &bytes, count, false, &cancel);
     }
 }

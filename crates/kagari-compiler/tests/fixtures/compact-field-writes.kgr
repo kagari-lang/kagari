@@ -1,0 +1,20 @@
+mod records {
+    pub struct Item {
+        pub var count: i32,
+        pub val fixed: i32,
+        pub var spare: i32,
+        var hidden: i32,
+    }
+    pub struct Boxed {
+        pub var current: Item,
+    }
+    pub fn replace(boxed: Boxed, next: Item) -> i32 {
+        boxed.current = next;
+        2
+    }
+}
+
+fn compound(boxed: records::Boxed, next: records::Item, _not_count: bool) -> i32 {
+    boxed.current.count += records::replace(boxed, next);
+    boxed.current.count
+}

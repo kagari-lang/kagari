@@ -214,12 +214,14 @@
           }
         },
         {
-          "match": "\\b(val|var|const)([ \\t]+)([A-Za-z_][A-Za-z0-9_]*)([ \\t]*)(:)([ \\t]*)(?!fn\\b)([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(?:(const)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)|(val|var)[ \\t]+([A-Za-z_][A-Za-z0-9_]*))[ \\t]*(:)[ \\t]*(?!fn\\b)([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.kagari" },
-            "3": { "name": "variable.other.kagari" },
+            "2": { "name": "variable.other.constant.kagari" },
+            "3": { "name": "storage.type.kagari" },
+            "4": { "name": "variable.other.kagari" },
             "5": { "name": "punctuation.separator.type.kagari" },
-            "7": { "name": "entity.name.type.kagari" }
+            "6": { "name": "entity.name.type.kagari" }
           }
         },
         {
@@ -236,7 +238,12 @@
         { "match": "\\b(true|false)\\b", "name": "constant.language.boolean.kagari" },
         { "match": "\\b(as|async|await|break|continue|else|for|if|in|loop|match|return|use|where|while)\\b", "name": "keyword.control.kagari" },
         { "match": "\\b(const|enum|fn|impl|mod|struct|trait|type|val|var)\\b", "name": "storage.type.kagari" },
-        { "match": "\\b(pub|static)\\b", "name": "storage.modifier.kagari" },
+        {
+          "comment": "Only color host before struct; look ahead through same-line nested block comments.",
+          "match": "\\bhost\\b(?=(?:\\s|(?<comment>/\\*(?:[^*/]++|/(?!\\*)|\\*(?!/)|\\g<comment>)*\\*/))*\\bstruct\\b)",
+          "name": "storage.modifier.kagari"
+        },
+        { "match": "\\b(native|pub|static)\\b", "name": "storage.modifier.kagari" },
         { "match": "\\b(crate|self|super)\\b", "name": "variable.language.kagari" }
       ]
     },

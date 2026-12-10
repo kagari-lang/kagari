@@ -1,0 +1,47 @@
+use alloc::string::String;
+
+use core::ops::ControlFlow;
+
+use core::option::{Option, None, Some};
+
+use core::result::{Result, Err, Ok};
+
+fn convert_residual(value: Result<i32, i32>) -> Result<String, i64> {
+    value?;
+    Ok("unreachable")
+}
+
+fn flow_residual(value: ControlFlow<i32, i32>) -> ControlFlow<i32, String> {
+    value?;
+    ControlFlow::Continue("unreachable")
+}
+
+fn option_residual(value: Option<i32>) -> Option<String> {
+    value?;
+    Some("unreachable")
+}
+
+pub fn standard_residual_values() -> i32 {
+    match convert_residual(Err(42)) {
+        Err(error) => match flow_residual(ControlFlow::Break(42)) {
+            ControlFlow::Break(value) => match option_residual(None) {
+                None => if error == 42i64 {
+                    value
+                } else {
+                    0
+                },
+                Some(_) => 0
+            },
+            ControlFlow::Continue(_) => 0
+        },
+        Ok(_) => 0
+    }
+}
+
+fn origin_residual() -> Result<i32, i32> {
+    Err(42)
+}
+
+fn main() -> Result<String, i64> {
+    convert_residual(origin_residual())
+}

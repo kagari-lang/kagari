@@ -1,19 +1,19 @@
 //! Export-only layout roots use the same source ownership and budgets as body roots.
 
-use super::{checked, insert};
-use crate::tests::common::compilation;
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_to_mir},
-    },
+use super::{checked, insert, stripped};
+use crate::source::{
+    lower::{MirLoweringError, instances::MirLoweringOptions},
+    program::{SourceProgramError, lower_program_with_demands},
 };
-use kagari_contract::exports::TypeExport;
-use kagari_hir::{analysis::AnalysisDatabase, program::ProgramCheckError};
-use kagari_mir::codec::{decode_program, encode_program};
+use crate::tests::common::compilation;
+use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
+
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
-use kagari_types::{declaration::TypeDefKind, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use rstest::rstest;
 
 const BOUNDED_PRIVATE_APPLICATION: &str =
@@ -31,49 +31,39 @@ fn public_generic_layouts_keep_private_argument_contracts(
 ) {
     let mut sources = SourceDatabase::default();
     let root = insert(&mut sources, "root", source);
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
-    let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let bytes = encode_program(&program, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let exports = &decoded.exports().namespaces[decoded.root()];
+    let program =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let decoded = stripped(&program, &Default::default());
+    let decoded = decoded.program();
+    let owner = &decoded.modules[decoded.root.index()];
+    let exports = &decoded.exports.namespaces[&owner.identity];
     assert!(matches!(exports.types["Cell"], TypeExport::Declaration(_)));
     for private in ["Hidden", "Nested", "Tag"] {
         assert!(!exports.types.contains_key(private));
-        assert!(decoded.modules().iter().all(|module| {
+        assert!(decoded.modules.iter().all(|module| {
             module
-                .abi
+                .contract
                 .public_items
                 .iter()
                 .all(|item| item.name() != private)
         }));
     }
-    let owner = decoded
-        .modules()
-        .iter()
-        .find(|module| &module.identity == decoded.root())
-        .unwrap();
     let hidden = owner
-        .abi
+        .contract
         .private_types
         .iter()
         .find(|record| record.definition.name == "Hidden")
         .unwrap();
     assert_eq!(hidden.definition.kind, TypeDefKind::Struct);
-    assert_eq!(
-        decoded
-            .definitions()
-            .resolve(hidden.declaration)
-            .unwrap()
-            .module(),
-        decoded.root()
-    );
+    assert_eq!(hidden.declaration.module(), &owner.identity);
     if bounded {
         let nested = owner
-            .abi
+            .contract
             .private_types
             .iter()
             .find(|record| record.definition.name == "Nested")
@@ -82,7 +72,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
         for record in [hidden, nested] {
             let parameters = &record.definition.generic_params;
             assert_eq!(parameters.len(), 1);
-            assert_eq!(parameters[0].owner, record.declaration);
+            assert_eq!(parameters[0].owner.authored(), Some(&record.declaration));
             assert_eq!(parameters[0].position, 0);
             let bounds = &record.definition.bounds;
             assert_eq!(bounds.len(), 1);
@@ -90,12 +80,12 @@ fn public_generic_layouts_keep_private_argument_contracts(
             assert_eq!(bounds[0].constraints.len(), 1);
         }
     }
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
-    let bytecode = bytecode.program();
-    assert_eq!(
-        bytecode.modules[bytecode.root.index()].private_types,
-        owner.abi.private_types
-    );
+    let mir_owner = program
+        .modules()
+        .iter()
+        .find(|module| module.identity == owner.identity)
+        .unwrap();
+    assert_eq!(owner.contract.private_types, mir_owner.abi.private_types);
 }
 
 #[test]
@@ -106,7 +96,7 @@ fn private_nested_argument_bounds_are_checked_before_export_lowering() {
         "root",
         &BOUNDED_PRIVATE_APPLICATION.replace("value: 1", "value: true"),
     );
-    let error = AnalysisDatabase::default()
+    let error = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
@@ -133,29 +123,26 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
         include_str!("../../../tests/fixtures/type_exports/enum-bound-alias.kgr"),
     );
     let checked = checked(&sources, root);
-    let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let bytes = encode_program(&program, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        bytes,
-        encode_program(&decoded, &Default::default()).unwrap()
-    );
-    let TypeExport::Closed(Ty::Enum(wrapper)) =
-        &decoded.exports().namespaces[decoded.root()].types["Exported"]
+    let program =
+        lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
+    let decoded = stripped(&program, &Default::default());
+    let decoded = decoded.program();
+    let root = &decoded.modules[decoded.root.index()];
+    let TypeExport::Closed(wrapper) = &decoded.exports.namespaces[&root.identity].types["Exported"]
     else {
         panic!("export remains a non-object enum application")
     };
-    let Ty::Enum(option) = &wrapper.arguments[0] else {
+    let TyKind::Enum(wrapper) = wrapper.kind() else {
+        panic!("export remains a non-object enum application")
+    };
+    let TyKind::Enum(option) = wrapper.arguments[0].kind() else {
         panic!("structural Eq proof requires the concrete Option payload layout")
     };
-    assert_eq!(option.arguments, [Ty::Builtin(BuiltinType::I32)]);
+    assert_eq!(option.arguments, [Ty::builtin(BuiltinType::I32)]);
     for application in [wrapper, option] {
-        let identity = decoded
-            .definitions()
-            .resolve(application.declaration)
-            .unwrap();
+        let identity = &application.declaration;
         let owner = decoded
-            .modules()
+            .modules
             .iter()
             .find(|module| &module.identity == identity.module())
             .unwrap();
@@ -164,16 +151,13 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
                 && layout.arguments == application.arguments
         }));
     }
-    let root = decoded
-        .modules()
-        .iter()
-        .find(|module| &module.identity == decoded.root())
-        .unwrap();
     assert!(
-        root.functions.is_empty(),
+        decoded
+            .functions
+            .iter()
+            .all(|body| body.identity.module() != &root.identity),
         "type proofs do not demand executable bodies"
     );
-    lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
 }
 
 #[test]
@@ -194,25 +178,26 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         "root",
         include_str!("../../../tests/fixtures/type_exports/nested-root.kgr"),
     );
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap();
+    // The three closed Cell applications each require a matching Inner layout.
     let options = MirLoweringOptions {
         max_generic_instances: 6,
         ..Default::default()
     };
-    let program = lower_program_to_mir(&compilation(&checked), &options).unwrap();
+    let program = lower_program_with_demands(&compilation(&checked), &options, None).unwrap();
     let owner = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["types"])
+        .find(|module| module.identity.path_eq(&["types"]))
         .unwrap();
     let root = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["root"])
+        .find(|module| module.identity.path_eq(&["root"]))
         .unwrap();
     let exports = &program.exports().namespaces[&root.identity];
     assert_eq!(exports.types["Int"], exports.types["Again"]);
@@ -228,7 +213,10 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         6,
         "two object aliases, one nested struct application and their private field layouts"
     );
-    let TypeExport::Closed(Ty::Tuple(wrapped)) = &exports.types["Wrapped"] else {
+    let TypeExport::Closed(wrapped) = &exports.types["Wrapped"] else {
+        panic!("non-object alias retains its checked type")
+    };
+    let TyKind::Tuple(wrapped) = wrapped.kind() else {
         panic!("non-object alias retains its checked type")
     };
     let TypeExport::Closed(int) = &exports.types["Int"] else {
@@ -238,7 +226,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         panic!("closed alias")
     };
     for ty in [int, boolean, &wrapped[0]] {
-        let Ty::Struct(ty) = ty else {
+        let TyKind::Struct(ty) = ty.kind() else {
             panic!("closed script struct export")
         };
         let layout = owner
@@ -246,7 +234,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
             .iter()
             .find(|layout| layout.declaration == ty.declaration && layout.arguments == ty.arguments)
             .unwrap();
-        let Ty::Struct(inner) = &layout.fields[0].ty else {
+        let TyKind::Struct(inner) = layout.fields[0].ty.kind() else {
             panic!("transitive private field")
         };
         let inner = owner
@@ -263,7 +251,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         owner
             .structures
             .iter()
-            .all(|layout| layout.arguments != [Ty::Builtin(BuiltinType::U32)])
+            .all(|layout| layout.arguments != [Ty::builtin(BuiltinType::U32)])
     );
     assert!(
         program
@@ -275,24 +263,25 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         program
             .modules()
             .iter()
-            .filter(|module| module.identity.path != ["types"])
+            .filter(|module| !module.identity.path_eq(&["types"]))
             .all(|module| module
                 .structures
                 .iter()
                 .all(|layout| layout.arguments.is_empty()))
     );
 
-    let error = lower_program_to_mir(
+    let error = lower_program_with_demands(
         &compilation(&checked),
         &MirLoweringOptions {
-            max_generic_instances: 5,
+            max_generic_instances: options.max_generic_instances - 1,
             ..options
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(error, SourceProgramError::Lowering {
-        error: MirLoweringError::Diagnostic(diagnostic), ..
-    } if matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
+        module, error: MirLoweringError::Diagnostic(diagnostic)
+    } if module.path_eq(&["types"]) && matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
         resource: "generic instances", limit: 5
     })));
 }

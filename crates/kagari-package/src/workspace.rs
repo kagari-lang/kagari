@@ -6,7 +6,7 @@ mod loader;
 use crate::{
     error::PackageError, identity::PackageFamily, input::InputTree, manifest::PackageManifest,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Resource limits for configuration discovery, independent of source-body limits.
@@ -27,7 +27,7 @@ impl Default for WorkspaceLimits {
     }
 }
 
-/// A normalized workspace member, with its portable logical source identity.
+/// A normalized workspace member, with its provider-derived source identity.
 #[derive(Debug, Clone)]
 pub struct WorkspacePackage {
     pub family: PackageFamily,
@@ -42,7 +42,6 @@ pub struct WorkspacePackage {
 #[derive(Debug, Clone)]
 pub struct WorkspaceInputs {
     pub directory: String,
-    pub namespace: String,
     pub members: BTreeMap<String, WorkspacePackage>,
     pub default_members: BTreeSet<String>,
     /// The package selected by the invoking directory, if invocation is below the root.
@@ -74,15 +73,15 @@ impl WorkspaceInputs {
     /// Parent search stops at the approved input root. Explicit `package.workspace`
     /// paths use the member directory as their base. All members are normalized
     /// before a result is returned, even when the caller will select only one member.
+    /// Virtual sources must carry an explicit source ID.
     pub fn load(
         input: &impl InputTree,
         directory: &str,
-        namespace: Option<&str>,
         limits: WorkspaceLimits,
         discovery: MemberDiscovery,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
-        loader::load(input, directory, namespace, limits, discovery, cancel)
+        loader::load(input, directory, limits, discovery, cancel)
     }
 
     /// Returns deterministic selected roots, rejecting unknown or empty explicit selections.

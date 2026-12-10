@@ -1,0 +1,8 @@
+declarations_dir = 'src/lib.kgr'
+
+[package]
+name = 'strict-authored-provider-caller'
+version = '1.0.0'
+
+[dependencies]
+provider = { host = 'host-number', package = 'number' }

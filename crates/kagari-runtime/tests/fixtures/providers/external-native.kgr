@@ -1,0 +1,1 @@
+pub native struct External;

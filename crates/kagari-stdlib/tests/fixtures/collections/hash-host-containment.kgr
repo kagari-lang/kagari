@@ -1,0 +1,8 @@
+use std::collections::HashMap;
+
+pub host struct Ticket;
+
+pub fn append(ticket: Ticket) {
+    val entries: HashMap<i32, ((Ticket, i32), bool)> = HashMap::new();
+    entries.insert(7, ((ticket, 42), true));
+}

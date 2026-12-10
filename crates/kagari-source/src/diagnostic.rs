@@ -1,6 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -64,6 +64,7 @@ pub enum DiagnosticKind {
     ExpectedParameterTypeSeparator,
     ExpectedFieldTypeSeparator,
     ExpectedStructLiteralBodyStart,
+    RepeatedConstructorTypeArguments,
     ExpectedMatchBodyStart,
     ExpectedMatchPattern,
     ExpectedMatchArmArrow,
@@ -93,8 +94,8 @@ pub enum DiagnosticKind {
     InvalidGlobTarget {
         path: String,
     },
-    InvalidHostPath {
-        reason: String,
+    GenericHostType {
+        name: String,
     },
     InvalidReference {
         reason: &'static str,
@@ -116,12 +117,7 @@ pub enum DiagnosticKind {
     InvalidCallTarget {
         type_name: String,
     },
-    InvalidClosureCapture {
-        type_name: String,
-    },
-    InvalidAsyncCapture {
-        type_name: String,
-    },
+
     AwaitOutsideAsync,
     InvalidAwaitOperand {
         type_name: String,
@@ -197,15 +193,11 @@ pub enum DiagnosticKind {
     ConstCycle {
         const_name: String,
     },
-    ConstWriteNotAllowed {
-        const_name: String,
-    },
     CallArityMismatch {
         function_name: String,
         expected: usize,
         found: usize,
     },
-    ReflectionFieldNameNotConstant,
     ArgumentTypeMismatch {
         function_name: String,
         parameter_name: String,
@@ -220,6 +212,7 @@ pub enum DiagnosticKind {
     InvalidAssignmentTarget {
         reason: String,
     },
+    CompoundAssignmentToHostField,
     AssignmentTypeMismatch {
         expected: String,
         found: String,
@@ -290,11 +283,16 @@ pub enum DiagnosticKind {
         expected: String,
         found: String,
     },
+    NonExhaustiveEnumMatch {
+        enum_name: String,
+        uncovered_variants: Vec<String>,
+    },
     ReturnTypeMismatch {
         function_name: String,
         expected: String,
         found: String,
     },
+    BindingElseMustDiverge,
     BreakOutsideLoop,
     ContinueOutsideLoop,
 }
@@ -380,6 +378,9 @@ impl DiagnosticKind {
             Self::ExpectedParameterTypeSeparator => "KG_PARSE_EXPECTED_PARAMETER_TYPE_SEPARATOR",
             Self::ExpectedFieldTypeSeparator => "KG_PARSE_EXPECTED_FIELD_TYPE_SEPARATOR",
             Self::ExpectedStructLiteralBodyStart => "KG_PARSE_EXPECTED_STRUCT_LITERAL_BODY_START",
+            Self::RepeatedConstructorTypeArguments => {
+                "KG_PARSE_REPEATED_CONSTRUCTOR_TYPE_ARGUMENTS"
+            }
             Self::ExpectedMatchBodyStart => "KG_PARSE_EXPECTED_MATCH_BODY_START",
             Self::ExpectedMatchPattern => "KG_PARSE_EXPECTED_MATCH_PATTERN",
             Self::ExpectedMatchArmArrow => "KG_PARSE_EXPECTED_MATCH_ARM_ARROW",
@@ -400,15 +401,14 @@ impl DiagnosticKind {
             Self::UnsupportedAttribute { .. } => "KG_ATTRIBUTE_UNSUPPORTED",
             Self::UnsupportedSyntax { .. } => "KG_SYNTAX_UNSUPPORTED",
             Self::InvalidGlobTarget { .. } => "KG_RESOLVE_INVALID_GLOB_TARGET",
-            Self::InvalidHostPath { .. } => "KG_HOST_PATH_INVALID",
+            Self::GenericHostType { .. } => "KG_TYPE_GENERIC_HOST_TYPE",
             Self::InvalidReference { .. } => "KG_TYPE_INVALID_REFERENCE",
             Self::DuplicateImport { .. } => "KG_RESOLVE_DUPLICATE_IMPORT",
             Self::UnknownTypeAnnotation { .. } => "KG_TYPE_UNKNOWN_ANNOTATION",
             Self::InvalidNumericCast { .. } => "KG_TYPE_INVALID_NUMERIC_CAST",
             Self::InvalidNativeSignature { .. } => "KG_NATIVE_SIGNATURE_INVALID",
             Self::InvalidCallTarget { .. } => "KG_TYPE_INVALID_CALL_TARGET",
-            Self::InvalidClosureCapture { .. } => "KG_TYPE_INVALID_CLOSURE_CAPTURE",
-            Self::InvalidAsyncCapture { .. } => "KG_TYPE_INVALID_ASYNC_CAPTURE",
+
             Self::AwaitOutsideAsync => "KG_AWAIT_OUTSIDE_ASYNC",
             Self::InvalidAwaitOperand { .. } => "KG_TYPE_INVALID_AWAIT_OPERAND",
             Self::InvalidValueTarget { .. } => "KG_TYPE_INVALID_VALUE_TARGET",
@@ -431,14 +431,13 @@ impl DiagnosticKind {
             Self::InvalidLiteral { .. } => "KG_TYPE_INVALID_LITERAL",
             Self::PatternTypeMismatch { .. } => "KG_TYPE_PATTERN_MISMATCH",
             Self::ConstCycle { .. } => "KG_TYPE_CONST_CYCLE",
-            Self::ConstWriteNotAllowed { .. } => "KG_TYPE_CONST_WRITE_NOT_ALLOWED",
             Self::CallArityMismatch { .. } => "KG_TYPE_CALL_ARITY_MISMATCH",
-            Self::ReflectionFieldNameNotConstant => "KG_TYPE_REFLECTION_FIELD_NAME_NOT_CONSTANT",
             Self::ArgumentTypeMismatch { .. } => "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
             Self::StandardConstraintNotSatisfied { .. } => {
                 "KG_TYPE_STANDARD_CONSTRAINT_NOT_SATISFIED"
             }
             Self::InvalidAssignmentTarget { .. } => "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
+            Self::CompoundAssignmentToHostField => "KG_TYPE_COMPOUND_ASSIGNMENT_TO_HOST_FIELD",
             Self::AssignmentTypeMismatch { .. } => "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
             Self::ConditionTypeMismatch { .. } => "KG_TYPE_CONDITION_TYPE_MISMATCH",
             Self::BinaryOperandTypeMismatch { .. } => "KG_TYPE_BINARY_OPERAND_TYPE_MISMATCH",
@@ -456,7 +455,9 @@ impl DiagnosticKind {
             Self::TraitMethodMismatch { .. } => "KG_TYPE_TRAIT_METHOD_MISMATCH",
             Self::IfBranchTypeMismatch { .. } => "KG_TYPE_IF_BRANCH_TYPE_MISMATCH",
             Self::MatchArmTypeMismatch { .. } => "KG_TYPE_MATCH_ARM_TYPE_MISMATCH",
+            Self::NonExhaustiveEnumMatch { .. } => "KG_TYPE_NON_EXHAUSTIVE_ENUM_MATCH",
             Self::ReturnTypeMismatch { .. } => "KG_TYPE_RETURN_TYPE_MISMATCH",
+            Self::BindingElseMustDiverge => "KG_TYPE_BINDING_ELSE_MUST_DIVERGE",
             Self::BreakOutsideLoop => "KG_TYPE_BREAK_OUTSIDE_LOOP",
             Self::ContinueOutsideLoop => "KG_TYPE_CONTINUE_OUTSIDE_LOOP",
         }
@@ -524,6 +525,10 @@ impl Display for DiagnosticKind {
                 write!(f, "expected `:` after parameter name")
             }
             Self::ExpectedFieldTypeSeparator => write!(f, "expected `:` after field name"),
+            Self::RepeatedConstructorTypeArguments => write!(
+                f,
+                "constructor type arguments were already supplied on the owner; remove the second argument list"
+            ),
             Self::ExpectedStructLiteralBodyStart => {
                 write!(f, "expected `{{` to start struct literal")
             }
@@ -559,7 +564,9 @@ impl Display for DiagnosticKind {
             Self::InvalidGlobTarget { path } => {
                 write!(f, "wildcard import target `{path}` is not a module")
             }
-            Self::InvalidHostPath { reason } => write!(f, "invalid host field path: {reason}"),
+            Self::GenericHostType { name } => {
+                write!(f, "host struct `{name}` cannot declare generic parameters")
+            }
             Self::InvalidReference { reason } => write!(f, "invalid scoped reference: {reason}"),
             Self::DuplicateImport { name } => {
                 write!(f, "import `{name}` conflicts with another declaration")
@@ -575,14 +582,7 @@ impl Display for DiagnosticKind {
             Self::InvalidCallTarget { type_name } => {
                 write!(f, "value of type `{type_name}` cannot be called")
             }
-            Self::InvalidClosureCapture { type_name } => write!(
-                f,
-                "cannot capture host value of type `{type_name}` in a closure or async block"
-            ),
-            Self::InvalidAsyncCapture { type_name } => write!(
-                f,
-                "async parameter of type `{type_name}` cannot be retained in a cold Future"
-            ),
+
             Self::AwaitOutsideAsync => write!(
                 f,
                 "`.await` requires an async function, async closure or async block"
@@ -667,12 +667,7 @@ impl Display for DiagnosticKind {
             Self::ConstCycle { const_name } => {
                 write!(f, "cyclic const dependency involving `{const_name}`")
             }
-            Self::ConstWriteNotAllowed { const_name } => {
-                write!(
-                    f,
-                    "cannot perform write-like operation on const `{const_name}`"
-                )
-            }
+
             Self::CallArityMismatch {
                 function_name,
                 expected,
@@ -681,9 +676,7 @@ impl Display for DiagnosticKind {
                 f,
                 "call arity mismatch in `{function_name}`: expected {expected} arguments, found {found}"
             ),
-            Self::ReflectionFieldNameNotConstant => {
-                write!(f, "reflection field name must be a compile-time String")
-            }
+
             Self::ArgumentTypeMismatch {
                 function_name,
                 parameter_name,
@@ -704,6 +697,11 @@ impl Display for DiagnosticKind {
             Self::InvalidAssignmentTarget { reason } => {
                 write!(f, "invalid assignment target: {reason}")
             }
+            Self::CompoundAssignmentToHostField => f.write_str(
+                "compound assignment is not supported on Host fields; for a writable field, \
+                 use explicit read-compute-write (for example, `world.tick = world.tick + 1`), \
+                 which performs two independent accesses. Use a Host method for an atomic update",
+            ),
             Self::AssignmentTypeMismatch { expected, found } => write!(
                 f,
                 "assignment type mismatch: expected `{expected}`, found `{found}`"
@@ -790,6 +788,14 @@ impl Display for DiagnosticKind {
                 f,
                 "match arm type mismatch: expected `{expected}`, found `{found}`; supply a result type for interface conversion"
             ),
+            Self::NonExhaustiveEnumMatch {
+                enum_name,
+                uncovered_variants,
+            } => write!(
+                f,
+                "non-exhaustive match on `{enum_name}`: uncovered values of {}",
+                uncovered_variants.join(", ")
+            ),
             Self::ReturnTypeMismatch {
                 function_name,
                 expected,
@@ -798,6 +804,9 @@ impl Display for DiagnosticKind {
                 f,
                 "return type mismatch in function `{function_name}`: expected `{expected}`, found `{found}`"
             ),
+            Self::BindingElseMustDiverge => {
+                write!(f, "binding `else` block must not complete normally")
+            }
             Self::BreakOutsideLoop => write!(f, "`break` used outside of a loop"),
             Self::ContinueOutsideLoop => write!(f, "`continue` used outside of a loop"),
         }

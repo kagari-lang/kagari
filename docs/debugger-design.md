@@ -1,278 +1,324 @@
-# Interactive Debugger Design
+# Interactive Debugger Architecture (`D01`–`D04`)
 
-Status: queued proposal; implementation has not started. The user confirmed
-synchronous debugger waiting on the executing host thread. This document records
-that decision and a bounded implementation proposal, not implemented APIs or an
-instruction to start work. The [roadmap](implementation-roadmap.md#other-queued-designs)
-owns activation. Recheck the inventory below when this work is activated.
+**Status:** architecture rebased onto the Compact runtime and Cranelift JIT
+dispatch model on 2026-12-10; design review ready, implementation not yet
+started (`D01`–`D04` queued). The user confirmed synchronous host-thread
+waiting and the complete Java/IntelliJ-grade feature scope (Launch + TCP
+Attach, full scopes & lazy object expansion, `setVariable`, conditional/hit/log
+& trap breakpoints, Tier 1 + Tier 2 expression evaluation, async tasks as
+threads, live hot reload, and per-function JIT coexistence). The
+[roadmap](implementation-roadmap.md#other-queued-designs) owns activation.
 
-## Decision and observable behavior
+## 1. Goals & Target Experience (Java JDWP / IntelliJ Parity)
 
-At a safe debug point, stop advancing the script and wait for debugger commands
-inside the current synchronous call chain. Preserve the Rust stack, script frames,
-host borrow scopes, GC roots and pinned code generations. Continuing exits the
-debug wait and resumes the existing execution; it does not replay the entry.
+Target developer experience: debugging Kagari in VS Code, Zed, Neovim or
+IntelliJ (via standard DAP) should feel like debugging Java/Kotlin in IntelliJ
+IDEA—including **live remote attach**, **instant object tree inspection**,
+**full-language expression evaluation**, **coroutines/async task stacks**,
+**hot reload without losing source fidelity**, and **near-zero overhead on
+non-breakpoint code**.
 
-For example:
+### Confirmed Behavioral Contracts
 
-```text
-Host: begin skill operation
-  -> Script: compute damage
-       -> breakpoint: inspect damage, wait for continue
-  -> Host: apply returned damage
-  -> Host: broadcast result
+1. **Synchronous host-thread pause (preserving Rust call chains):**
+   - At a safe debug point, the VM pauses *inside* the current synchronous call
+     chain on the executing host thread, preserving the Rust stack, outer Host
+     borrow scopes, GC roots and pinned `CodeLease` generations.
+   - Example: `Host: begin_skill → Script: compute_damage → breakpoint →
+     Host: apply_damage`. Pausing does not unwind the stack, replay earlier
+     effects, or allow `apply_damage` to run before `Continue`.
+   - Pausing stops only the executing actor's host thread, never the whole
+     process; other actors/host threads continue normally.
+2. **Launch & Java-style Remote Attach (explicit opt-in):**
+   - **Launch mode (`kg debug` / `kg dap` over `stdio`):** IDE launches a script
+     directly.
+   - **Attach mode (`Engine::with_debug_server("127.0.0.1:5005")`):** explicitly
+     enabled by the embedding host (disabled by default for security). IDEs can
+     attach to a live game engine or server over TCP, set breakpoints, inspect
+     live state, hot reload, and detach cleanly without restarting the host.
+3. **Zero-overhead unattached & per-function JIT coexistence:**
+   - Unattached actors execute 100% at native Cranelift JIT speed.
+   - Even while attached, **functions without active breakpoints keep running
+     in JIT** via the Cranelift `dispatch_table` (see [Section 5](#5-hot-reload-async-tasks--jit-coexistence)).
+   - Inside the interpreter, a per-`BodyIndex` breakpoint table/bitset ensures
+     the debug controller is entered only on a matching breakpoint PC, active
+     step, trap breakpoint, or explicit pause flag—not on every opcode.
+4. **Never bypass runtime safety:**
+   - Inspection, `setVariable`, and expression evaluation strictly enforce
+     Kagari typing, declared Host field/method access, scoped borrow rules,
+     non-escaping Host storage isolation, and Watchdog cancellation.
+
+## 2. Architecture & Crate Ownership
+
+Protocol transport is strictly decoupled from VM control (mirroring Java's
+`JVMTI ↔ JDWP ↔ IDE` separation and Kagari's LSP architecture):
+
+```mermaid
+flowchart TD
+    IDE["IDE (VS Code / Zed / Neovim / IntelliJ DAP)"]
+    Transport["DAP Transport Thread (stdio / TCP :5005)<br/>JSON-RPC, DAP IDs, source mapping"]
+    Queues["Bounded Command / Event Channels + AtomicBool pause_flag"]
+    Controller["Runtime DebugController (executing host thread)<br/>BreakpointIndex, StepState, StopState, stop-scoped roots"]
+    VM["Compact VM / Cranelift dispatch_table<br/>GcHeap, Scratch, CodeLease, ParkedChain"]
+    Eval["Tier 2 Expression Compiler (optional, kagari-compiler)<br/>Lexical-env compile -> ephemeral 1-fn CompactProgram"]
+
+    IDE <--> Transport
+    Transport <--> Queues
+    Queues <--> Controller
+    Controller <--> VM
+    Controller -. "when compiler available" .-> Eval
 ```
 
-Applying damage and broadcasting cannot happen while the nested script is paused.
-The same rule applies to `script A -> Rust callback -> script B -> breakpoint`:
-the Rust callback has not returned, so its local state and outstanding scopes remain
-alive. Do not unwind the stack to implement a pause.
+| Owner | Responsibility | Explicitly forbidden |
+| --- | --- | --- |
+| `kagari-bytecode` / `kagari-compiler` | Emit lexical-scope-ordered `DebugLocal` metadata (slot, bank, PC range, lexical depth, mutability) and verified statement/trap `Origin` tables | DAP types, transport sockets |
+| `kagari-runtime` | `DebugController`, per-body `BreakpointIndex`, synchronous stop/wait loop, stop-scoped `InspectHandle` root table, `setVariable`, Tier 1 zero-compiler evaluator, `ParkedChain` task enumeration, `dispatch_table` JIT de-selection | DAP JSON-RPC, TCP/stdio I/O, `kagari-compiler` dependency |
+| `kagari` (SDK) | Host-facing opt-in `DebugEndpoint` / `Engine::with_debug_server(...)`, Tier 2 full-expression compiler hook (binding paused frame lexical types to `kagari-compiler`), exact `SourcePackage` retrieval | Exposing raw GC slots or `Vm` borrows to transport threads |
+| `kagari-cli` (or thin `kagari-dap` module) | DAP protocol adapter (`stdio` and `tcp`), `kg dap` / `kg debug` entrypoints, keeping script stdout/stderr strictly separate from stdio DAP framing | Defining VM stepping or GC rules |
+| `editors/vscode` | Register `debuggers` contribution in `package.json` pointing to `kg dap` (launch + attach configs) | Heavy custom debugger logic in JS |
 
-The stopped scope is the executing host thread and its synchronous call chain,
-not the whole process. Other host threads, isolates and external services may
-continue. Global application freezing requires host coordination and is outside
-this proposal. Debug inspection is not a transactional snapshot of external state.
+**Strict thread boundary:** the transport thread **never** borrows `Vm`,
+`GcHeap`, or script values. `Actor` / `Runtime` stays `Send` (not `Sync`). Every
+inspection response carries detached display data and opaque stop-scoped IDs.
 
-No whole-interpreter continuation conversion, fiber stack, general suspendable
-host API or debugger-specific `DriveResult::Paused` is required by this design.
-An owned execution pauses inside its current `drive()` call; that call returns
-only after the debug wait ends and an ordinary drive boundary is reached.
+## 3. Core Data Structures & Metadata Upgrades
 
-## Existing implementation and gaps
+### 3.1 Existing Foundation vs. Required Upgrades
 
-Inventory reviewed at `2202c344`:
+Current [vm/debug.rs](../crates/kagari-runtime/src/vm/debug.rs) provides
+`DebugPoint`, `DebugSite`, `Location`, `Step`, and single-name `watch(name)`
+inside a passive synchronous `Observer` callback. It has four concrete gaps that
+`D01` closes:
 
-| Owner | Reusable foundation and current limit |
+1. **Lexical shadowing & full local enumeration:**
+   - Current [binding()](../crates/kagari-runtime/src/vm/debug.rs#L167-L182)
+     rejects shadowed variables of the same name and cannot list all live locals
+     in a frame.
+   - **Upgrade:** extend `DebugLocal` with `scope_depth: u16`,
+     `kind: LocalKind` (`Param | Local | Capture | Receiver`), and
+     `mutable: bool`. `DebugPoint::locals(depth)` enumerates all live bindings
+     at `frame.pc`, choosing the deepest active lexical scope when shadowing
+     occurs (matching Java's `LocalVariableTable`).
+2. **Fast per-body breakpoint table (`BreakpointIndex`):**
+   - Each linked `CodeLease` maintains a compact per-`BodyIndex` breakpoint
+     structure (`has_breakpoints: bool` + sorted/hashed `pc -> BreakpointEntry`
+     entries with optional `condition`, `hit_count`, `log_message`, `temporary`).
+   - Source breakpoints are resolved per `(image_id, epoch, body_index, pc)`;
+     unresolved breakpoints stay `Pending` and re-resolve automatically on new
+     image publication.
+3. **Stop-scoped inspection table (`StopState` & `InspectHandle`):**
+   - Every stop allocates a monotonic `stop_id: u64`.
+   - Expanding a complex value allocates an opaque
+     `VariablesReference = (stop_id, handle_id)` backed by a stop-scoped
+     `Vec<Root>` inside `StopState`:
+     - `Struct` / `Tuple` / `Enum`: expanded on demand using existing declared
+       reflection metadata (including enum variant name + payload).
+     - `Array` / `Vec` / `HashMap` / `HashSet`: **indexed/paginated slices**
+       (`start`, `count`, e.g., 100 items per page) so 100,000-element
+       collections never freeze the IDE.
+     - `Cell`: transparently displays the inner value (with type/mutability
+       metadata) instead of an opaque internal cell wrapper.
+     - `Interface`: displays **both** the declared static trait and the concrete
+       runtime type, expanding concrete fields safely.
+     - `Host` handle: expands **only** declared readable Host fields through the
+       existing checked Host access path (respecting active borrow scopes;
+       inaccessible/conflicting fields report `"<unavailable: borrowed>"`
+       instead of deadlocking or panicking).
+   - Exiting the stop (`Continue`, `Step`, `Detach`, `Cancel`, `Disconnect`)
+     increments `stop_id` and drops the stop-scoped root vector immediately;
+     stale IDE requests carrying an old `stop_id` fail cleanly without touching
+     runtime state.
+4. **Trap / exception breakpoint state:**
+   - When `Fault` occurs (overflow, bounds, invalid cast, uncaught error, host
+     fault) and trap breakpoints are enabled, `Execution` pauses **before
+     unwinding the frame stack**, exposing the exact failing frame, `Location`,
+     and locals. Continuing then propagates the original `Fault` normally (never
+     retrying the failed instruction).
+
+## 4. Stop, Inspect, Mutate (`setVariable`), Evaluate & Resume
+
+### 4.1 Borrow-Safe Stop Loop
+
+Never block inside a borrowed observer closure that holds frame/heap guards:
+
+```text
+reach safe debug point (breakpoint PC hit | active Step | pause_flag | trap)
+  -> exit short dispatch borrows cleanly
+  -> create StopState { stop_id, roots: Vec::new() }
+  -> emit DebugEvent::Stopped { stop_id, reason, thread_id, all_threads_stopped: true }
+  -> loop waiting on (command_rx, cancel_token, disconnect_flag):
+       - StackTrace / Threads (active task + parked ParkedChain tasks)
+       - Scopes / Variables (paginated lazy expansion via StopState handles)
+       - SetVariable (checked mutation of mutable locals / struct / array / cell)
+       - Evaluate (Tier 1 fast path or Tier 2 full Kagari compiler)
+       - SetBreakpoints / SetExceptionBreakpoints (replace per-source set live)
+       - Continue / StepInto / StepOver / StepOut / RunToCursor -> break(Resume)
+       - Terminate / Cancel / Disconnect -> break(CancelOrDetach)
+  -> drop StopState (invalidates handles & releases all stop-scoped GC roots)
+  -> resume exact program point (consuming this occurrence without double-exec)
+     OR propagate Fault::Cancelled / original Fault cleanly
+```
+
+### 4.2 Checked Variable Mutation (`setVariable`)
+
+Supports Java-style live value editing while paused, with strict soundness:
+- Allowed on: mutable locals (`var`), mutable captured `Cell` payloads, mutable
+  struct fields and scalar/ref array elements reachable from the paused frame.
+- Rejected on: immutable `val` bindings, non-writable/borrowed Host fields, type
+  mismatches, or values that violate Host-storage isolation rules.
+- Writes go through the exact same checked runtime commit paths as ordinary
+  execution (preserving `reject_host_storage`, numeric range checks, and GC
+  rooting).
+
+### 4.3 Conditional Breakpoints, Logpoints & Two-Tier Expression Evaluation
+
+- **Conditional breakpoints & logpoints:** evaluated **locally on the paused VM
+  thread** before emitting `Stopped` to the IDE. False conditions resume
+  immediately with zero IDE round-trip; logpoints format and emit an `Output`
+  event without pausing.
+- **Tier 1 — Built-in zero-compiler evaluator (works on source-free `.kbc`):**
+  - Parses identifier lookup (lexical scope priority), chained `.field`,
+    `[index]`, `.len()`, unary/binary scalar ops (`+`, `-`, `*`, `/`, `%`,
+    `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`), and literals.
+  - Sub-10 µs, zero allocation for scalar expressions, 100% side-effect-free,
+    zero dependency on `kagari-compiler`.
+- **Tier 2 — Full Kagari Expression Evaluator (IntelliJ-grade, when `kagari-compiler` is available):**
+  - Shares the `SnippetCompiler` core in `kagari` (SDK) with the
+    [interactive REPL](repl-design.md#34-reuse-by-debugger-tier-2-expression-evaluator),
+    eliminating duplicated expression-synthesis logic.
+  - Captures the paused frame's **exact lexical environment** (visible locals,
+    captures, receiver, module imports and type parameters of that `CodeLease`).
+  - Compiles the expression on the fly into an ephemeral 1-function
+    `CompactProgram` taking captured paused-frame values as parameters, verifies
+    and links it against the actor's active image, and executes it inside a
+    **nested synchronous `Execution` frame** with:
+    - a short Watchdog timeout (e.g., 500 ms default, configurable) so an
+      accidental infinite loop in a watch expression cannot hang the IDE;
+    - **Watch / Hover / Conditional Breakpoint policy:** defaults to read-only /
+      side-effect-guarded mode (host-configurable; rejects mutating Host calls
+      unless explicitly allowed);
+    - **Debug Console (`repl`) policy:** allows full Kagari expressions,
+      function/method calls, generics, and deliberate mutations under the
+      actor's normal Host/borrow/GC rules.
+  - Because evaluation runs in a nested frame on the paused thread, outer Rust
+    host borrows remain protected and any trap in the evaluated expression is
+    reported cleanly as an evaluation error without killing the debugged frame.
+
+### 4.4 Disconnect, Cancellation & Lifecycle Rules
+
+| Event | Behavior |
 | --- | --- |
-| [VM debug session](../crates/kagari-runtime/src/debug.rs) | Source breakpoint resolution, safe-point/step decisions, execution identity, rooted frame/binding snapshots and binding-name watches. `record_pause` appends a snapshot and returns; it does not stop execution. |
-| [Internal adapter](../crates/kagari-runtime/src/debug_protocol.rs) | Rust requests/events and snapshot inspection. Requests currently require access to `Runtime`; events can be flushed after execution. This is not a live transport or a DAP server. |
-| [Runtime observer](../crates/kagari-runtime/src/observer.rs) | Runtime owns the observer; dispatch temporarily borrows the observer and session frames. These borrows constrain where interactive requests can run. |
-| [Interpreter driver](../crates/kagari-runtime/src/executor/driver.rs) | Existing instruction/trap observation and safe execution boundaries. Stop decisions must be consumed before the observed instruction proceeds. |
-| [Owned execution](../crates/kagari-runtime/src/execution/owned.rs) and [reentry](../crates/kagari-runtime/src/execution/reentry.rs) | Explicit script frames and bounded driving already exist. Synchronous reentry preserves a Rust call chain; no conversion to a resumable host callback is planned. |
+| **Explicit Detach** | Clear all breakpoints, drop `StopState`, restore JIT `dispatch_table` entries, resume execution cleanly. |
+| **Unexpected TCP/stdio Disconnect** | Default for standalone CLI (`kg debug`): cancel via `Fault::Cancelled`. Default for embedded host Attach (`DebugServer`): **detach-and-continue** (configurable to cancel) so closing an IDE never crashes a live game server. |
+| **DAP Terminate / Stop** | Signal cooperative cancellation (`Fault::Cancelled`); never `std::process::exit` an embedding host. |
+| **Watchdog / Host Cancellation while Paused** | Wake the wait immediately, drop `StopState`, and unwind cleanly through `Fault::Cancelled`. |
+| **No Hot Reload Inside Pause Loop** | Publication remains serialized at host top-level boundaries; pending reloads wait until the paused synchronous call chain finishes, then automatically re-resolve breakpoints on adoption. |
 
-The [debugger specification](spec/debugger.md) contains a broader target feature
-set than the implementation. Conditional breakpoints, general expression watches,
-interactive transport and complete value inspection are not established by the
-current snapshot tests. Reuse current metadata and checks rather than introducing
-a second debugger or a parallel execution engine.
+## 5. Hot Reload, Async Tasks & JIT Coexistence
 
-## Ownership and communication
+### 5.1 Async Tasks as DAP Threads (IntelliJ Coroutines UX)
+
+- Every live `TaskHandle` in the actor's scheduler exposes a stable numeric
+  `thread_id` to DAP.
+- When any task stops at a breakpoint/step:
+  - The active task appears with its full live `Scratch.frames` call stack;
+  - All other **parked `async` tasks** appear as inspectable DAP threads backed
+    by their `ParkedChain` frames (showing exact `Await` source spans and live
+    captured/local bindings!).
+- Stepping (`stepInto`/`stepOver`/`stepOut`) stays strictly bound to the
+  selected task's `ExecutionId`; another task hitting its own breakpoint pauses
+  independently without consuming the first task's step request.
+
+### 5.2 Hot Reload While Debugging (Stronger Than JVM HotSwap)
+
+- When a new epoch is published between drives:
+  - Pending and active source breakpoints re-resolve against the new
+    `CodeLease` and emit DAP `breakpoint` changed events (updating verified line
+    numbers immediately).
+  - Any older retained frame still on the stack (or parked in a `Future`)
+    inspects its **exact retained `SourcePackage` snapshot** (sent via DAP
+    `sourceReference` when its content differs from current disk files), so
+    displayed lines never drift out of sync with executing instructions.
+  - Ordinary calls inside an old retained frame step seamlessly into the new
+    epoch's code, matching
+    [reload call selection](spec/module-activation.md#live-installations-and-call-selection).
+
+### 5.3 Per-Actor, Per-Exact-Body JIT Coexistence (`D04`)
+
+Integrates cleanly with the [Cranelift JIT](cranelift-expansion-plan.md)
+without mutating shared `CodeLease` dispatch tables across actors:
+
+- **Eligibility is per-actor and per-exact-body `(lease_id, body_index)`:**
+  - Shared `CodeLease` / `JitImage` state stays strictly immutable—never clear
+    entries in a shared dispatch table (which would affect sibling actors and
+    still miss retained older `v1` bodies).
+  - When an actor has an active debugger session, calls to any `(lease_id,
+    body_index)` carrying an active breakpoint—or when stepping/pausing is
+    active—route to the interpreter at entry, while unattached actors and
+    non-breakpoint bodies may continue running natively.
+  - v1 does **not** promise mid-function JIT→Interpreter deoptimization;
+    pausing an already-entered JIT body takes effect at the next safe poll/call
+    boundary.
+
+## 6. Fast Automated Testing Strategy (No Flaky UI Driving)
+
+Mirrors the LSP testing pyramid—every protocol and concurrency edge case runs
+deterministically in Rust in milliseconds:
+
+1. **Layer 1 — In-memory DAP channel suite (`cargo test`):**
+   - Drives the full DAP server over in-memory pipes/channels (zero sockets,
+     zero `sleep`).
+   - Deterministic handshake coverage: `launch` → `setBreakpoints` (replace
+     semantics, pending/verified) → `stopped` → verify later script effects and
+     outer Rust continuation have NOT run → `threads` (active + parked async
+     tasks) → `stackTrace` → `scopes` → `variables` (shadowing, `Cell`,
+     paginated arrays, Interface static+dynamic types, Host borrow conflicts) →
+     `setVariable` → conditional breakpoint & logpoint → Tier 1 & Tier 2
+     `evaluate` (read-only watch + side-effecting console + Watchdog timeout) →
+     `stepInto`/`stepOver`/`stepOut` across recursion & Host reentry →
+     `continue` (exact once-only effect) → trap breakpoint → cancel/disconnect
+     races.
+2. **Layer 2 — Loopback TCP Attach (`127.0.0.1:0`) suite:**
+   - Spawns a real host thread driving an actor with `DebugServer`, attaches a
+     TCP DAP client, sets breakpoints dynamically on a live loop, triggers hot
+     reload across epochs, inspects retained-source `sourceReference`, detaches
+     and verifies the host keeps running cleanly.
+3. **Layer 3 — Thin IDE wiring smoke check:**
+   - Verifies [editors/vscode/package.json](../editors/vscode/package.json)
+     `debuggers` manifest and launches `kg dap` over stdio/TCP cleanly.
+
+## 7. Phased Implementation Plan (`D01`–`D04`)
+
+| Phase | Scope | Exit criteria |
+| --- | --- | --- |
+| **D01 — Interactive Kernel & Metadata** | Upgrade `DebugLocal` (lexical depth, `LocalKind`, `mutable`), frame local enumeration, per-body `BreakpointIndex`, borrow-safe synchronous `DebugController` pause loop, stop-scoped `InspectHandle` lazy/paginated expansion, `setVariable`, Trap breakpoints, Tier 1 zero-compiler evaluator | Full in-memory interactive pause/inspect/mutate/step/cancel/reentry/GC-root tests pass; zero `kagari-compiler` or DAP deps in `kagari-runtime` |
+| **D02 — DAP Service (stdio + TCP Attach) & Async Threads** | Protocol-decoupled DAP server (`stdio` + `127.0.0.1:port` TCP), `kg dap` / `kg debug`, `Engine::with_debug_server`, parked `ParkedChain` async tasks mapped to DAP `Threads`, hot-reload breakpoint re-resolution + `SourcePackage` `sourceReference`, VS Code `package.json` wiring | Layer 1 + Layer 2 TCP attach/reload/disconnect tests pass; real VS Code launch & TCP attach verified |
+| **D03 — Conditional Breakpoints, Logpoints & Tier 2 Expression Compiler** | VM-local conditional breakpoints / hit counts / logpoints; Tier 2 lexical-environment Kagari expression compiler running in nested Watchdog-guarded `Execution` frame (read-only Watch vs. full Console policy) | Full Kagari expressions (methods, generics, structs, closures) evaluate accurately at breakpoints; infinite-loop watch terminates cleanly via Watchdog without harming paused frame |
+| **D04 — Per-Actor, Per-Exact-Body Cranelift JIT Coexistence** | Wire `DebugController` to the runtime's per-actor, per-exact-body `(lease_id, body_index)` native eligibility hook (keeping shared `CodeLease`/`JitImage` tables immutable), distinguishing next-entry interpreter redirection from limited pause/location visibility for an already-entered JIT frame (no mid-function deopt in v1) | Attached sessions run non-breakpoint bodies natively and redirect next entry of breakpoint/retained bodies into the interpreter without mutating shared images; detach restores full JIT eligibility |
+
+### Validation Gates (Every Phase)
 
 ```text
-IDE <-> protocol/transport worker
-                  |
-           command/event queues
-                  |
-       executing host thread
-         VM safe debug point
-           -> decide to stop
-           -> process debug commands and wait
-           -> resume the existing call chain
+uv run --locked scripts/check_structure.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+git diff --check
 ```
 
-- VM debug control owns breakpoint/step policy and the paused command loop.
-  Runtime continues to own execution frames, roots, host access validation and
-  the installed observer. Protocol code does not define execution semantics.
-- The transport worker parses messages, queues commands and sends detached
-  responses. It never calls into `Vm`, borrows runtime state or dereferences script
-  values. Runtime remains Send, not Sync; no ownership transfer occurs while paused.
-- The SDK exposes a command endpoint for a host-selected debug session. Reconcile
-  it with [live host handles](spec/embedding-api.md#installed-programs-and-public-paths)
-  and [exact source inspection](spec/embedding-api.md#exact-source-inspection) at
-  activation; debug endpoint type names and crate placement are not fixed here.
-- DAP and CLI code own transport, protocol IDs, source presentation and launch or
-  attach orchestration. Start with modules in existing owners; a new crate needs
-  a concrete dependency or distribution reason, not an empty placeholder.
+Plus targeted crate tests (`kagari-runtime`, `kagari-compiler`, `kagari`,
+`kagari-cli`), forced-GC stop-root tests, and strict-provenance Miri on runtime
+debug-root/borrow boundary tests where `unsafe` is touched.
 
-Only one controller may issue resume/step decisions for an isolate. Commands and
-responses carry session and stop identity so delayed requests cannot accidentally
-inspect or resume a later stop. Network disconnection and queue closure must wake
-the waiting execution thread. Bound pending inspection work; a full response queue
-must not prevent cancellation or disconnect handling.
+## 8. Reference Implementations
 
-## Stop, inspect and resume
+- **Java JPDA / JVMTI / JDWP:** protocol-VM separation, remote TCP attach,
+  stop-scoped `ObjectReference` lazy inspection, `LocalVariableTable` lexical
+  shadowing, on-demand per-method JIT de-selection.
+- **IntelliJ IDEA / Kotlin Coroutines Debugger:** lexical-environment expression
+  compilation for Watch/Evaluate, inspecting parked async continuations as
+  first-class threads, exact retained-source presentation.
+- **DAP Specification:** standard IDE wire protocol (`stdio` + `tcp`) targeting
+  VS Code, Zed, Neovim and IntelliJ without per-IDE VM coupling.
 
-Conceptual sequence, not a proposed public API:
-
-```text
-reach existing safe debug point
-  -> resolve breakpoint/step/manual-pause decision
-  -> finish short observer/frame borrows
-  -> establish current stop identity and inspection roots
-  -> publish stopped event immediately
-  -> wait for inspect / breakpoint update / continue / step / cancellation
-  -> invalidate stop-scoped inspection handles and release their roots
-  -> resume at the same program point or propagate cancellation normally
-```
-
-The current observer callback holds guards while inspecting frames. Do not simply
-put a blocking loop inside that callback and call the existing adapter back into
-the same borrowed observer. Prefer returning a stop decision to the driver, ending
-dispatch borrows, then servicing commands on the same thread. The exact internal
-handoff is an activation decision; it must retain one observer authority and never
-hold a frame-bank, heap or observer guard across a wait or a reentrant operation.
-Longer-lived host borrow scopes belonging to the preserved call chain remain live.
-
-Resume consumes this occurrence of the stop check without executing an instruction
-twice or immediately stopping at the same occurrence again. A loop revisiting the
-same location must still hit the breakpoint. Stepping uses source points, selected
-frame identity/depth and `ExecutionId`; other async roots cannot consume a step.
-Repeated points on one line, recursive calls, frame return and temporary breakpoint
-removal require explicit handling at the existing debug owner.
-
-A pause request while running is cooperative: observe it at a valid debug point.
-It cannot interrupt arbitrary Rust host code. A synchronous host call is opaque;
-if it reenters script, the nested script may stop while the outer Rust frame stays
-on the stack. Stepping never invents Rust source frames or Rust local inspection.
-
-Frame and variable handles exposed to the adapter are valid only for their stop.
-Responses contain display data and opaque references, not runtime `Value` handles
-for another thread to use. Continue, detach, cancellation and session end release
-inspection roots. Avoid retaining every stop snapshot indefinitely; tests or
-diagnostic recording must have explicit retention ownership and limits.
-
-The first watch subset remains binding reads. Add bounded expansion of available
-script values through existing metadata/access rules, with cycle handling and
-pagination where needed. Unavailable captures or host fields must be reported as
-unavailable, never reconstructed by bypassing validation. Do not invoke arbitrary
-script `Debug` implementations, getters or host callbacks merely to display a value.
-General expressions, mutation and side-effecting evaluation are deferred.
-
-## Host borrowing, cancellation and lifecycle
-
-Pausing does not release application locks or host borrows owned by outer Rust
-frames. Inspection must respect those scopes and reject conflicting access rather
-than deadlock waiting for a resource held by the paused call chain. No arbitrary
-host callback, task drive or general application event pump runs inside the debug
-wait. In particular, waiting for a command must not require the blocked host thread
-to execute its ordinary event loop.
-
-The wait must wake on continue/step, explicit detach, disconnect and cancellation.
-Cancellation exits through the normal execution error/cleanup path, preserving
-committed effects and RAII cleanup; it does not kill the thread or force-return
-through a Rust callback. A trap stop preserves the original failure and relevant
-frames until inspection ends; continuing then propagates that failure rather than
-retrying the failed instruction. Engine faults must retain quarantine behavior and
-must not enter an inspection loop that assumes a valid runtime.
-
-Lifecycle defaults proposed for activation review:
-
-| Event | Proposed behavior |
-| --- | --- |
-| Explicit detach-and-continue | Release stop handles, disable interactive control and resume. Remove the installed observer only at a boundary where replacement is legal. |
-| Unexpected transport loss | Cancel the debugged root through normal cleanup; do not silently continue a partially completed host operation. An alternative host policy must be explicit. |
-| Debug stop/terminate request | Request cooperative cancellation, without terminating an embedding application's process. Standalone CLI process lifecycle is owned by the CLI. |
-| Existing deadline/cancellation becomes effective while paused | Honor it and wake the wait. Any debug-specific deadline policy must be selected by the host, not silently imposed by the adapter. |
-
-Only the synchronous pause model is confirmed; these lifecycle defaults and their
-exact SDK configuration remain proposals. Resolve them before implementing waits,
-including races between disconnect, cancellation, command delivery and resume.
-
-## Async execution, reload and native execution
-
-No additional root is driven on this runtime while its executing thread is paused.
-External async completions may mark readiness but do not resume script execution
-or end the debug stop. Existing owned-root and host-task cancellation/cleanup
-contracts still apply. Inspection of unrelated parked roots is outside the first
-interactive scope.
-
-Retain the current frame's exact executable and corresponding source/debug metadata.
-An old resumed body keeps its instructions, but its ordinary nested calls select
-current implementations under the [publication contract](spec/module-activation.md).
-Breakpoints must resolve against each relevant executable version; missing locations
-remain pending/unverified. Never substitute current disk contents for retained source.
-The implemented [source inspection API](spec/embedding-api.md#exact-source-inspection)
-provides exact frame observations and source snapshots independently of debug metadata;
-these diagnostic tokens retain neither executable leases nor call authority. Source
-path mapping and interactive delivery remain SDK/tooling integration work.
-
-Do not reload or publish through the paused command loop. The synchronous observer,
-callback/reentry and cleanup scopes still prevent publication while waiting; only
-parked work outside active synchronous scopes may coexist with host-top-level
-publication. This constraint does not implement the proposed interactive pause loop.
-
-Keep the current pre-entry interpreter fallback when an observer is attached:
-Cranelift has no actual debug callbacks for this purpose. Attaching to already
-executing native code, mid-function deoptimization and machine-code stepping are
-outside scope. No new runtime dependency on source analysis is permitted.
-
-## Adapter and command scope
-
-After the SDK pause loop works, add DAP translation for initialization, launch or
-host-authorized attach, source breakpoints, pause/continue/stepping, stack/scopes/
-variables, binding watches and lifecycle events. Announce only implemented
-capabilities. DAP source breakpoint requests replace that source's set; the current
-append-only `SetBreakpoint` request is insufficient. Report verified locations and
-later resolution changes. Do not wait for an execution-ending `FlushEvents` to
-deliver the stop that the IDE must resume.
-
-The [toolchain roadmap](implementation-roadmap.md#toolchain-distribution-and-modes) owns
-`kg` and distribution naming. Candidate commands are `kg debug [file.kgr]` for a
-user-facing entry and `kg dap` for an IDE-facing service; neither spelling nor a
-terminal debugger UI is confirmed by this proposal. A stdio DAP endpoint must keep
-script/log output separate from protocol output. Embedded attachment is explicitly
-enabled by the host; no automatic listener is installed by the SDK.
-
-## Proposed implementation order and acceptance
-
-All stages are unstarted. They define a finite proposal, not active phase gates.
-
-1. **Synchronous control:** settle lifecycle defaults and the borrow-safe driver
-   handoff; implement stop/continue and cancellation with an in-memory command
-   endpoint. Prove preservation of the Rust callback stack during nested reentry.
-2. **Debug session completeness:** finish single-step and breakpoint replacement,
-   stop-scoped inspection, bounded value expansion and generation-aware source
-   presentation. Retain binding-only watches and current native fallback.
-3. **Tool integration:** connect SDK endpoints to a DAP transport and the agreed
-   CLI/host entrypoints; verify a real IDE session and disconnect handling.
-
-Reuse [VM debug tests](../crates/kagari-runtime/src/interpreter_tests/execution/debugger.rs),
-[protocol tests](../crates/kagari-stdlib/src/tests/execution/debug_protocol.rs),
-[reentry tests](../crates/kagari-stdlib/src/tests/execution/reentry_debug.rs) and
-[async SDK tests](../crates/kagari/src/runtime/tests/embedding/async_execution/debugger.rs).
-Current snapshot tests alone cannot prove interactive stopping. Add distinct
-coverage using command handshakes and bounded waits, not timing-dependent sleeps:
-
-- After a stopped event, later script effects and the outer host continuation
-  have not run; continuing performs each effect once, including loop revisits.
-- Nested Rust reentry retains its scopes; inspection respects host borrow
-  conflicts. Resume and cancellation preserve normal cleanup and trap ordering.
-- Step requests stay with their execution and selected frame. Async completion
-  does not resume a paused root, and cancellation can wake an idle debug wait.
-- Stop-scoped roots keep inspected values valid; stale requests fail and roots
-  are released on every exit. Preserve existing collection/reentry GC coverage.
-- Source-free artifacts with debug metadata and old pinned generations remain
-  inspectable. Stripped metadata reports unavailable capabilities. Attached
-  observers still force actual interpreter execution before native entry.
-- Disconnect and queued-command races do not strand the host thread. DAP reports
-  current breakpoints, valid handles and actual supported capabilities.
-
-Follow [repository validation policy](../AGENTS.md#verification-and-tooling): run
-selected affected tests and a small regression set locally, with structural,
-formatting and diff checks. Full-workspace and exhaustive feature/backend/platform
-coverage belong to CI. Benchmark attached and unattached overhead only if making
-performance claims; none are made here. This documentation checkpoint requires
-only content/link/diff checks, not builds or execution tests.
-
-## Reference implementations and fit
-
-- [EmmyLua's debug loop](https://github.com/EmmyLua/EmmyLuaDebugger/blob/master/emmy_debugger/src/debugger/emmy_debugger.cpp):
-  `Hook` reaches `HandleBreak` and `EnterDebugMode`; the executing thread waits on
-  a condition variable and services queued evaluation. `ExitDebugMode` wakes it.
-  Reuse the synchronous waiting concept, not its unrestricted evaluation behavior
-  or its C++ ownership assumptions.
-- [Java debugging architecture](https://docs.oracle.com/en/java/javase/25/docs/specs/jpda/jpda.html)
-  and [JVMTI suspension](https://docs.oracle.com/en/java/javase/25/docs/specs/jvmti.html#SuspendThread):
-  protocol and VM control are separate; suspension preserves execution instead of
-  requiring application methods to return. Kagari does not need JVM-wide thread
-  control, arbitrary OS thread suspension or Java's native/debug metadata machinery.
-- [AngelScript debugging](https://www.angelcode.com/angelscript/sdk/docs/manual/doc_debug.html)
-  documents both returning a suspended context and waiting inside a line callback.
-  This proposal chooses the latter behavior for the host call chain.
-- [DAP overview](https://microsoft.github.io/debug-adapter-protocol/overview):
-  reuse protocol lifecycle, breakpoint replacement and suspended-state references.
-  DAP transports existing semantics; it does not supply the pause implementation.
-
-After implementation, move accepted lasting behavior into the debugger
-specification and architecture, move remaining work to the roadmap/review, and
-remove this completed proposal rather than retaining a second contract owner.
+After implementation, lasting contracts move into [spec/debugger.md](spec/debugger.md)
+and [architecture.md](architecture.md), and this design document is retired.

@@ -1,0 +1,28 @@
+const LOW: i32 = 0;
+
+trait Limits {
+    const LOW: i32;
+}
+
+struct LimitsImpl {}
+
+impl Limits for LimitsImpl {
+    const LOW: i32 = 0;
+}
+
+fn write() {
+    var x = 0;
+    var LOW = 0;
+    x = 1;
+    LOW = 1;
+    x::<i32> = 1;
+    <LimitsImpl as Limits>::LOW = 1;
+}
+
+fn ranges(value: i32) {
+    match value {
+        LOW..=1 => (),
+        LOW::<i32>..=1 => (),
+        _ => (),
+    };
+}

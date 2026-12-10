@@ -1,194 +1,145 @@
 use crate::tests::common;
-use bincode::Options;
-use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::{
-    DefinitionKind, DefinitionPath, DefinitionPathSegment, ModuleIdentity, map::DefinitionContext,
-    table::DefinitionId,
-};
-use kagari_contract::types::PublicItem;
-use kagari_hir::types::semantic::{lower_type, raise_type};
 use kagari_types::{
-    reference::ReferenceAccess,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, identity::PortableTypes},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
-use std::slice;
 
-fn codec() -> impl Options {
-    bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-}
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_exec::exec_types::PublicItem;
 
-fn owner(
-    context: &DefinitionContext,
-    module: &ModuleIdentity,
-    parent: &[DefinitionPathSegment],
-    kind: DefinitionKind,
-    name: &str,
-) -> DefinitionId {
-    let mut path = parent.to_vec();
-    path.push(DefinitionPathSegment {
-        kind,
-        name: name.into(),
-        occurrence: 0,
-    });
-    context
-        .intern(&DefinitionPath {
-            module: module.clone(),
-            path,
-        })
-        .unwrap()
+fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
+    let root = DefinitionId::root(module.clone()).unwrap();
+    root.child(kind, name, 0).unwrap()
 }
 
 #[test]
 fn interface_tables_require_distinct_local_impl_identities() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "struct Player { val value: i32 } pub trait Display { fn show(self) -> i32; } impl Display for Player { fn show(self) -> i32 { self.value } } fn main() -> i32 { 1 }",
-        ),
+    let original = common::compact_ok(
+        "struct Player { val value: i32 } pub trait Display { fn show(self) -> i32; } impl Display for Player { fn show(self) -> i32 { self.value } } fn main() -> i32 { 1 }",
     );
     let table_index = original.modules[original.root.index()]
+        .contract
         .public_items
         .iter()
         .position(|item| matches!(item, PublicItem::InterfaceTable(_)))
         .expect("checked interface table");
-    let PublicItem::InterfaceTable(table) =
-        &original.modules[original.root.index()].public_items[table_index]
+    let PublicItem::InterfaceTable(table) = &original.modules[original.root.index()]
+        .contract
+        .public_items[table_index]
     else {
         unreachable!()
     };
     assert_eq!(
-        *context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .module(),
+        *table.key.authored().unwrap().module(),
         original.modules[original.root.index()].identity
     );
+    assert_eq!(table.key.authored().unwrap().depth(), 1);
     assert_eq!(
-        context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .segments()
-            .count(),
-        1
-    );
-    assert_eq!(
-        context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .last()
-            .unwrap()
-            .kind,
+        table.key.authored().unwrap().kind().unwrap(),
         DefinitionKind::Impl
     );
-    assert!(
-        context
-            .snapshot()
-            .resolve(table.declaration)
-            .unwrap()
-            .last()
-            .unwrap()
-            .name
-            .is_empty()
-    );
+    assert!(table.key.authored().unwrap().name().unwrap().is_empty());
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
-            &mut module.modules[module.root.index()].public_items[table_index]
+            &mut module.modules[module.root.index()].contract.public_items[table_index]
         else {
             unreachable!()
         };
-        common::edit_definition(&context, &mut table.declaration, |path| match corruption {
-            0 => path.module.package.0 = "foreign".into(),
-            1 => path.path[0].kind = DefinitionKind::Trait,
-            _ => path.path[0].name = "fabricated".into(),
+        let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) =
+            &mut table.key
+        else {
+            unreachable!()
+        };
+        common::edit_definition(declaration, |module, segments| match corruption {
+            0 => *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
+            1 => segments[0].kind = DefinitionKind::Trait,
+            _ => segments[0].name = "fabricated",
         });
         assert!(matches!(
-            verify_program(&module, &context.snapshot(), &Default::default()),
-            Err(BytecodeVerificationError::InvalidPublicAbi)
+            VerifiedCompactProgram::new(module, &Default::default()),
+            Err(VerifyError::InvalidProduct(_))
         ));
     }
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
-            &mut module.modules[module.root.index()].public_items[table_index]
+            &mut module.modules[module.root.index()].contract.public_items[table_index]
         else {
             unreachable!()
         };
         match corruption {
-            0 => table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool),
-            1 => table.methods[0].params[0].mutable = true,
-            _ => table.methods[0].params[0].ty = Ty::Builtin(BuiltinType::I32),
+            0 => table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool),
+            1 => table.methods[0].signature.params[0].mutable = true,
+            _ => table.methods[0].signature.params[0].ty = Ty::builtin(BuiltinType::I32),
         }
         assert!(matches!(
-            verify_program(&module, &context.snapshot(), &Default::default()),
-            Err(BytecodeVerificationError::InvalidPublicAbi)
+            VerifiedCompactProgram::new(module, &Default::default()),
+            Err(VerifyError::InvalidProduct(_))
         ));
     }
     let mut wrong_trait = original.clone();
-    let PublicItem::InterfaceTable(table) =
-        &mut wrong_trait.modules[wrong_trait.root.index()].public_items[table_index]
+    let PublicItem::InterfaceTable(table) = &mut wrong_trait.modules[wrong_trait.root.index()]
+        .contract
+        .public_items[table_index]
     else {
         unreachable!()
     };
-    let Ty::Trait(reference) = &mut table.trait_type else {
+    let mut kind = table.trait_type.kind().clone();
+    let TyKind::Trait(reference) = &mut kind else {
         unreachable!()
     };
-    common::edit_definition(&context, &mut reference.declaration, |path| {
-        path.path[0].occurrence = 1
+    common::edit_definition(&mut reference.declaration, |_, segments| {
+        segments[0].occurrence = 1
     });
+    table.trait_type = Ty::new(kind);
     assert!(matches!(
-        verify_program(&wrong_trait, &context.snapshot(), &Default::default()),
-        Err(BytecodeVerificationError::InvalidPublicAbi)
+        VerifiedCompactProgram::new(wrong_trait, &Default::default()),
+        Err(VerifyError::InvalidProduct(_))
     ));
     let mut duplicate = original.clone();
-    let duplicate_table =
-        duplicate.modules[duplicate.root.index()].public_items[table_index].clone();
+    let duplicate_table = duplicate.modules[duplicate.root.index()]
+        .contract
+        .public_items[table_index]
+        .clone();
     duplicate.modules[duplicate.root.index()]
+        .contract
         .public_items
         .push(duplicate_table);
     assert!(matches!(
-        verify_program(&duplicate, &context.snapshot(), &Default::default()),
-        Err(BytecodeVerificationError::InvalidPublicAbi)
+        VerifiedCompactProgram::new(duplicate, &Default::default()),
+        Err(VerifyError::InvalidProduct(_))
     ));
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
-            &mut module.modules[module.root.index()].public_items[table_index]
+            &mut module.modules[module.root.index()].contract.public_items[table_index]
         else {
             unreachable!()
         };
         match corruption {
             0 => table.methods.clear(),
-            1 => table.methods[0].name = "other".into(),
+            1 => table.methods[0].signature.name = "other".into(),
             _ => table.methods.push(table.methods[0].clone()),
         }
         assert!(matches!(
-            verify_program(&module, &context.snapshot(), &Default::default()),
-            Err(BytecodeVerificationError::InvalidPublicAbi)
+            VerifiedCompactProgram::new(module, &Default::default()),
+            Err(VerifyError::InvalidProduct(_))
         ));
     }
 }
 
 #[test]
 fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(
-            "use std::hash::{Hash};\npub fn plain() -> i32 { 1 } pub trait Identity { fn same<T: Eq + Hash + PartialEq>(self, value: T) -> T; }",
-        ),
+    let original = common::compact_ok(
+        "use std::hash::{Hash};\npub fn plain() -> i32 { 1 } pub trait Identity { fn same<T: Eq + Hash + PartialEq>(self, value: T) -> T; }",
     );
     for corruption in 0..8 {
         let mut module = original.clone();
         let identity = module.modules[module.root.index()].identity.clone();
         let (functions, traits) = module.modules[module.root.index()]
+            .contract
             .public_items
             .split_at_mut(1);
         let PublicItem::Function(function) = &mut functions[0] else {
@@ -197,140 +148,71 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
         let PublicItem::Trait(interface) = &mut traits[0] else {
             panic!("public trait")
         };
+        let function = &mut function.signature;
+        let method = &mut interface.methods[0].signature;
         match corruption {
-            0 => common::edit_definition(
-                &context,
-                &mut interface.methods[0].generic_params[0].owner,
-                |path| path.module.package.0 = "foreign".into(),
-            ),
+            0 => {
+                let owner = &mut method.generic_params[0].owner;
+                let mut declaration = owner.authored().expect("authored method binder").clone();
+                common::edit_definition(&mut declaration, |module, _| {
+                    *module = ModuleIdentity::new("foreign", module.segments()).unwrap()
+                });
+                *owner = declaration.into();
+            }
             1 => {
-                if let Ty::Parameter { position, .. } = &mut interface.methods[0].params[1].ty {
-                    *position = 99;
+                if let TyKind::Parameter(mut binder) = method.params[1].ty.kind().clone() {
+                    binder.position = 99;
+                    method.params[1].ty = Ty::parameter(binder);
                 }
             }
             2 => {
-                function.return_type = Ty::SelfType(owner(
-                    &context,
-                    &identity,
-                    &[],
-                    DefinitionKind::Trait,
-                    "Identity",
-                ))
+                function.return_type =
+                    Ty::self_type(owner(&identity, DefinitionKind::Trait, "Identity"))
             }
             3 => {
-                function.return_type = Ty::Enum(kagari_types::ty::NominalTy {
-                    declaration: context
-                        .intern(&kagari_types::language::binding::result_declaration())
-                        .unwrap(),
-                    arguments: vec![Ty::Builtin(BuiltinType::I32)],
+                function.return_type = Ty::enumeration(kagari_types::ty::NominalTy {
+                    declaration: kagari_types::language::binding::result_declaration(),
+                    arguments: vec![Ty::builtin(BuiltinType::I32)],
                     associated_types: Default::default(),
                 })
             }
             4 => {
-                function.return_type = Ty::Struct(NominalTy {
+                function.return_type = Ty::structure(NominalTy {
                     associated_types: Default::default(),
-                    declaration: owner(&context, &identity, &[], DefinitionKind::Trait, "Identity"),
+                    declaration: owner(&identity, DefinitionKind::Trait, "Identity"),
                     arguments: vec![],
                 })
             }
             5 => function.generic_params.push(GenericParam {
-                owner: owner(&context, &identity, &[], DefinitionKind::Function, "plain"),
+                owner: owner(&identity, DefinitionKind::Function, "plain").into(),
                 position: 0,
             }),
-            6 => interface.methods[0].bounds[0].constraints.reverse(),
+            6 => method.bounds[0].constraints.reverse(),
             _ => {
-                let constraint = interface.methods[0].bounds[0].constraints[0].clone();
-                interface.methods[0].bounds[0]
-                    .constraints
-                    .insert(0, constraint);
+                let constraint = method.bounds[0].constraints[0].clone();
+                method.bounds[0].constraints.insert(0, constraint);
             }
         }
-        let error = verify_program(&module, &context.snapshot(), &Default::default()).unwrap_err();
         // Public signatures must agree with their retained named declarations.
-        assert_eq!(
-            error,
-            BytecodeVerificationError::InvalidPublicAbi,
+        assert!(
+            matches!(
+                VerifiedCompactProgram::new(module, &Default::default()),
+                Err(VerifyError::InvalidProduct(_))
+            ),
             "corruption {corruption}"
         );
     }
     let mut module = original;
     let identity = module.modules[module.root.index()].identity.clone();
-    let PublicItem::Trait(interface) = &mut module.modules[module.root.index()].public_items[1]
+    let PublicItem::Trait(interface) =
+        &mut module.modules[module.root.index()].contract.public_items[1]
     else {
         panic!("public trait")
     };
-    interface.methods[0].return_type = Ty::SelfType(owner(
-        &context,
-        &identity,
-        &[],
-        DefinitionKind::Trait,
-        "Other",
-    ));
+    interface.methods[0].signature.return_type =
+        Ty::self_type(owner(&identity, DefinitionKind::Trait, "Other"));
     assert!(matches!(
-        verify_program(&module, &context.snapshot(), &Default::default()),
-        Err(BytecodeVerificationError::InvalidPublicAbi)
+        VerifiedCompactProgram::new(module, &Default::default()),
+        Err(VerifyError::InvalidProduct(_))
     ));
-}
-
-#[test]
-fn reference_access_survives_checked_and_wire_conversions() {
-    let context = DefinitionContext::new().unwrap();
-    let declaration = owner(
-        &context,
-        &ModuleIdentity::single_file("views.kgr"),
-        &[],
-        DefinitionKind::AssociatedType,
-        "Payload",
-    );
-    let target = Ty::NativeObject(NominalTy {
-        declaration,
-        arguments: vec![],
-        associated_types: Default::default(),
-    });
-    let mut encodings = Vec::new();
-    for access in [ReferenceAccess::Shared, ReferenceAccess::Mutable] {
-        let ty = Ty::Reference {
-            target: Box::new(target.clone()),
-            access,
-        };
-        assert_eq!(lower_type(&raise_type(&ty)), ty);
-        let portable = PortableTypes::encode(
-            &context.snapshot(),
-            slice::from_ref(&ty),
-            &Default::default(),
-        )
-        .unwrap();
-        let bytes = codec().serialize(&portable).unwrap();
-        let decoded = codec()
-            .deserialize::<PortableTypes>(&bytes)
-            .unwrap()
-            .decode(&Default::default())
-            .unwrap();
-        let [
-            Ty::Reference {
-                target,
-                access: decoded_access,
-            },
-        ] = decoded.types.as_slice()
-        else {
-            panic!("one scoped reference");
-        };
-        assert_eq!(*decoded_access, access);
-        let Ty::NativeObject(nominal) = target.as_ref() else {
-            panic!("nominal payload");
-        };
-        assert!(nominal.arguments.is_empty() && nominal.associated_types.is_empty());
-        assert_eq!(
-            decoded
-                .definitions
-                .resolve(nominal.declaration)
-                .unwrap()
-                .to_path(),
-            context.snapshot().resolve(declaration).unwrap().to_path(),
-        );
-        encodings.push(bytes);
-    }
-    assert_ne!(encodings[0], encodings[1]);
-    let array = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
-    assert_eq!(lower_type(&raise_type(&array)), array);
 }

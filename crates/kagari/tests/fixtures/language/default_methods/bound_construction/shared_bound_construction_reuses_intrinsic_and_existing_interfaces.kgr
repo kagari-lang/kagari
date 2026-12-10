@@ -2,6 +2,7 @@ trait Erase {
     fn cursor<T: Iterator<Item = i32>>(self, value: T) -> Iterator<Item = i32> {
         value
     }
+
     fn callback<F: Fn () -> i32>(self, value: F) -> Fn<(), Output = i32> {
         value
     }
@@ -12,7 +13,7 @@ struct Eraser {}
 impl Erase for Eraser {}
 
 fn main() -> i32 {
-    val eraser: Erase = Eraser {};
+    val eraser = Eraser {};
     val cursor: Iterator<Item = i32> = Vec::from([21]).iter();
     val copied = eraser.cursor(cursor);
     val callback = eraser.callback(|| 21);

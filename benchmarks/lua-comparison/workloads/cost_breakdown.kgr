@@ -1,0 +1,172 @@
+use bench::numeric::native_step;
+
+use alloc::string::String;
+
+static val READ_VALUES: [u64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+static val WRITE_VALUES: [u64] = [0u64; 17];
+
+pub fn prepare_arrays() -> u64 {
+    READ_VALUES[1u64] + WRITE_VALUES[1u64]
+}
+// Use the same unfused loop shape for all three numeric bodies.
+pub fn numeric_control() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i != 5000 {
+        state = (state * 3 + 7) % 251;
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn numeric_casts() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i != 5000 {
+        state = (state * 3 + 7) % 251;
+        val byte = state as u8;
+        sum += byte as i32;
+        i += 1;
+    }
+    sum
+}
+
+pub fn numeric_bits() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i != 5000 {
+        state = (state * 3 + 7) % 251;
+        sum += state ^ (state >> 3u32);
+        i += 1;
+    }
+    sum
+}
+
+pub fn array_control() -> i32 {
+    var i = 0u64;
+    var sum = 0u64;
+    while i < 5000u64 {
+        val index = i % 16u64 + 1u64;
+        sum += i + index;
+        i += 1u64;
+    }
+    sum as i32
+}
+
+pub fn array_read() -> i32 {
+    val memory = READ_VALUES;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < 5000u64 {
+        val index = i % 16u64 + 1u64;
+        sum += i + memory[index];
+        i += 1u64;
+    }
+    sum as i32
+}
+
+pub fn array_write_read() -> i32 {
+    val memory = WRITE_VALUES;
+    var i = 0u64;
+    var sum = 0u64;
+    while i < 5000u64 {
+        val index = i % 16u64 + 1u64;
+        memory[index] = i;
+        sum += i + memory[index];
+        i += 1u64;
+    }
+    sum as i32
+}
+
+fn step(state: i32) -> i32 {
+    (state * 3 + 7) % 251
+}
+
+pub fn call_inline() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = (state * 3 + 7) % 251;
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn call_script() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = step(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn call_closure() -> i32 {
+    val next = |state: i32| (state * 3 + 7) % 251;
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = next(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn call_host() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = native_step(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+fn string_identity(text: String) -> String {
+    text
+}
+
+pub fn ref_inline() -> i32 {
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        val text = if i % 2 == 0 {
+            "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        } else {
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra"
+        };
+        sum += text.len() as i32;
+        i += 1;
+    }
+    sum
+}
+
+pub fn ref_script() -> i32 {
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        val text = if i % 2 == 0 {
+            "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        } else {
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra"
+        };
+        val result = string_identity(text);
+        sum += result.len() as i32;
+        i += 1;
+    }
+    sum
+}

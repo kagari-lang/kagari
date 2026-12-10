@@ -1,0 +1,18 @@
+use core::str::FromStr;
+
+fn main() -> u64 {
+    val maximum = match u64::from_str("18446744073709551615") {
+        Ok(value) => value,
+        Err(_) => {
+            return 0u64;
+        }
+    };
+    if "{maximum}" != "18446744073709551615" {
+        return 0u64;
+    }
+    val values = [maximum];
+    if values.len() != 1u64 {
+        return 0u64;
+    }
+    values[0u64]
+}

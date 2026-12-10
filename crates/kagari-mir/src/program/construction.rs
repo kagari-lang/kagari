@@ -1,17 +1,18 @@
-//! Extract shared construction demands from MIR's checked callable structure.
+//! Extract concrete construction demands from MIR's checked callable structure.
 use crate::{
     function::{MirFunction, MirModule},
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
     program::construction::methods::{ConstructionModule, construction_methods},
 };
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionTable};
-use kagari_contract::{
-    callable::construction::{
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::construction::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
         native_construction,
     },
     decode_limits::MAX_TABLE_RECORDS,
-    types::{ConcreteFunctionIdentity, PublicItem},
+    exec_types::{InterfaceTableApplication, PublicItem},
+    updates::demands::NativeClosure,
 };
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
 use std::{fmt, sync::Arc};
@@ -21,8 +22,9 @@ pub mod methods;
 #[derive(Clone)]
 pub(super) struct UpdateCoverage {
     pub methods: Arc<Vec<ConstructionMethod>>,
-    pub constructions: Vec<ConcreteFunctionIdentity>,
+    pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
+    pub natives: Vec<NativeClosure<'static>>,
 }
 
 impl fmt::Debug for UpdateCoverage {
@@ -31,6 +33,7 @@ impl fmt::Debug for UpdateCoverage {
             .field("method_count", &self.methods.len())
             .field("constructions", &self.constructions)
             .field("layouts", &self.layouts)
+            .field("native_count", &self.natives.len())
             .finish()
     }
 }
@@ -62,8 +65,8 @@ pub fn function_construction(
                     operations: operations.clone(),
                     constructions: constructions.clone(),
                 });
-                steps.push(ConstructionStep::Interface(ConcreteFunctionIdentity {
-                    declaration: *implementation,
+                steps.push(ConstructionStep::Interface(InterfaceTableApplication {
+                    key: implementation.clone(),
                     arguments: arguments.clone(),
                 }));
             }
@@ -77,19 +80,6 @@ pub fn function_construction(
                 });
                 steps.push(ConstructionStep::Dispatch(call.as_ref().clone()));
             }
-            Instruction::Call {
-                callee: CallTarget::Shared(call),
-                ..
-            } => {
-                steps.push(ConstructionStep::Evidence {
-                    operations: call.operations.clone(),
-                    constructions: call.constructions.clone(),
-                });
-                steps.push(ConstructionStep::Call {
-                    body: call.instance.clone(),
-                    arguments: call.arguments.clone(),
-                });
-            }
             Instruction::MakeClosure {
                 function: target, ..
             }
@@ -101,13 +91,7 @@ pub fn function_construction(
                     .ok_or(TypeTransformError::InvalidContract)?;
                 steps.push(ConstructionStep::Call {
                     body: target.instance.clone(),
-                    arguments: target
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or_else(Vec::new, |body| {
-                            body.parameters.iter().map(|p| p.as_type()).collect()
-                        }),
+                    arguments: vec![],
                 });
             }
             _ => {}
@@ -115,18 +99,14 @@ pub fn function_construction(
     }
     Ok(ConstructionBody {
         identity: function.instance.clone(),
-        parameters: function
-            .semantic
-            .generic
-            .as_ref()
-            .map_or_else(Vec::new, |body| body.parameters.clone()),
+        parameters: vec![],
         steps,
     })
 }
 
 fn collect(
     modules: &[&MirModule],
-    definitions: &DefinitionTable,
+    natives: &[NativeClosure<'_>],
     cancel: &CancellationToken,
 ) -> Result<(Vec<ConstructionBody>, Vec<ConstructionMethod>), TypeTransformError> {
     let mut bodies = Vec::new();
@@ -136,13 +116,9 @@ fn collect(
             bodies.push(function_construction(function, &module.functions, cancel)?);
         }
     }
-    for import in modules
-        .iter()
-        .flat_map(|module| module.native_applications())
-    {
-        if !bodies.iter().any(|body| body.identity == import.instance)
-            && let Some(body) = native_construction(import)
-        {
+    for native in natives {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if let Some(body) = native_construction(&native.import) {
             bodies.push(body);
         }
     }
@@ -150,23 +126,31 @@ fn collect(
         .iter()
         .map(|module| ConstructionModule::from(*module))
         .collect::<Vec<_>>();
-    Ok((bodies, construction_methods(&views, definitions, cancel)?))
+    Ok((bodies, construction_methods(&views, cancel)?))
 }
 
 pub(super) fn verify_closed_interfaces(
     modules: &[&MirModule],
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<UpdateCoverage, TypeTransformError> {
-    let (bodies, methods) = collect(modules, definitions, cancel)?;
+    let mut natives = Vec::new();
+    for module in modules {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        for import in module.native_applications() {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            natives.push(NativeClosure::owned(
+                module.identity.clone(),
+                import.clone(),
+            ));
+        }
+    }
+    let (bodies, methods) = collect(modules, &natives, cancel)?;
     for demand in closed_constructions(&bodies, &methods, MAX_TABLE_RECORDS, cancel)? {
         let Some((owner, _)) = modules.iter().find_map(|module| {
             module.abi.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == demand.declaration => {
-                    table
-                        .instantiate(&demand.arguments, &[], definitions)
-                        .map(|table| (module, table))
-                }
+                PublicItem::InterfaceTable(table) if table.key == demand.key => table
+                    .instantiate(&demand.arguments, &[])
+                    .map(|table| (module, table)),
                 _ => None,
             })
         }) else {
@@ -190,8 +174,8 @@ pub(super) fn verify_closed_interfaces(
         for layout in &module.structures {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::Struct(NominalTy {
-                    declaration: layout.declaration,
+                layouts.push(Ty::structure(NominalTy {
+                    declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 }));
@@ -200,8 +184,8 @@ pub(super) fn verify_closed_interfaces(
         for layout in &module.enumerations {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::Enum(NominalTy {
-                    declaration: layout.declaration,
+                layouts.push(Ty::enumeration(NominalTy {
+                    declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
                 }));
@@ -212,5 +196,6 @@ pub(super) fn verify_closed_interfaces(
         methods: Arc::new(methods),
         constructions,
         layouts,
+        natives,
     })
 }

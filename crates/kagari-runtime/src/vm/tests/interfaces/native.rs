@@ -1,0 +1,588 @@
+use std::{convert::Infallible, sync::Arc};
+
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::{
+    program::{CompactModule, CompactProgram, CompactTarget},
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire,
+    word::{Opcode, Operands, ResultSlot, encode},
+};
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{admission::CheckedCompilation, program::lower_program_with_demands},
+};
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation, executable::ExecutableModule,
+        native::NativeStorageLayout,
+    },
+    ids::FunctionRef,
+};
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
+
+use crate::{
+    code::{Bindings, LinkError, StagedProgram},
+    heap::{
+        GcHeap,
+        storage::native::{NativeEdges, NativePayload},
+    },
+    native::binding::{
+        Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
+        ReferenceType, Script,
+    },
+    vm::{
+        Argument, CallFrame, Execution, Fault, Limits, Scratch, SharedProgram, Value, Vm,
+        native::NativeCtx,
+        tests::{assert_idle, function, wire_draft},
+    },
+};
+
+use super::rooted;
+
+const URI: &str = "compact-kernel-native-interface.kgr";
+const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-native-interface.kgr");
+
+struct Meter(i32);
+
+impl ReferenceType for Meter {
+    fn ty() -> Ty {
+        let module = SourceFile::new(URI, "").module_identity().clone();
+        Ty::native_object(NominalTy {
+            declaration: DefinitionId::root(module)
+                .unwrap()
+                .child(DefinitionKind::NativeType, "Meter", 0)
+                .unwrap(),
+            arguments: vec![],
+            associated_types: Default::default(),
+        })
+    }
+}
+
+// SAFETY: the payload has no heap edges.
+unsafe impl NativePayload for Meter {
+    const EDGES: Option<NativeEdges<Self>> = None;
+}
+
+struct NewMeter;
+
+impl NativeFn for NewMeter {
+    type Args = (i32,);
+    type Output = ManagedOutput<Meter>;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (value,): Self::Args) -> Result<Self::Output, NativeFault> {
+        cx.alloc_payload(Meter(value))
+    }
+}
+
+struct CopyMeter;
+
+impl NativeFn for CopyMeter {
+    type Args = (Managed<Meter>,);
+    type Output = ManagedOutput<Meter>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (receiver,): (NativeRef<'call, Managed<Meter>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        cx.return_reference(&receiver)
+    }
+}
+
+type Adjust = Script<(i32,), i32>;
+type ScoreArgs<'a> = (
+    NativeRef<'a, Managed<Meter>>,
+    i32,
+    NativeRef<'a, Managed<Meter>>,
+    NativeRef<'a, Adjust>,
+);
+
+struct Score<const BIAS: i32>;
+
+impl<const BIAS: i32> NativeFn for Score<BIAS> {
+    type Args = (Managed<Meter>, i32, Managed<Meter>, Adjust);
+    type Output = i32;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (receiver, delta, other, adjust): ScoreArgs<'call>,
+    ) -> Result<i32, NativeFault> {
+        if delta == -1 {
+            cx.cancel().cancel();
+            return Err(NativeFault::Failed(
+                "provider error must not mask cancellation",
+            ));
+        }
+        let result = cx
+            .call_script(&adjust, &[Argument::Scalar(delta as u64)])
+            .map_err(|error| NativeFault::from(error.fault))?;
+        let Value::Scalar(adjusted) = result else {
+            panic!("expected an i32 callback result")
+        };
+        Ok(cx.borrow(&receiver)?.0 * 100 + cx.borrow(&other)?.0 * 10 + adjusted as i32 + BIAS)
+    }
+}
+
+type HaltArgs<'call> = (NativeRef<'call, Managed<Meter>>, bool);
+
+struct Halt;
+
+impl NativeFn for Halt {
+    type Args = (Managed<Meter>, bool);
+    type Output = Infallible;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (receiver, interrupt): HaltArgs<'call>,
+    ) -> Result<Self::Output, NativeFault> {
+        if cx.borrow(&receiver)?.0 != 3 {
+            return Err(NativeFault::Failed("unexpected meter"));
+        }
+        if interrupt {
+            cx.cancel().cancel();
+        }
+        Err(NativeFault::Failed("meter halted"))
+    }
+}
+
+struct UnitHalt;
+
+impl NativeFn for UnitHalt {
+    type Args = (Managed<Meter>, bool);
+    type Output = ();
+
+    fn call<'call>(_: &mut NativeCtx<'call, '_>, _: HaltArgs<'call>) -> Result<(), NativeFault> {
+        panic!("Unit cannot implement the Never contract")
+    }
+}
+
+fn provider(owner: &ModuleIdentity) -> ExecutableModule {
+    let root = DefinitionId::root(owner.clone()).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let integer = Ty::builtin(BuiltinType::I32);
+    let never = Ty::builtin(BuiltinType::Never);
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    let meter = Meter::ty();
+    let TyKind::NativeObject(storage) = meter.kind() else {
+        unreachable!()
+    };
+    let callback = Ty::new(TyKind::Function {
+        params: vec![integer.clone()],
+        result: Box::new(integer.clone()),
+    });
+    let declaration = |id: DefinitionId, params: &[(&str, &Ty)], result: &Ty| NativeDeclaration {
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: id.name().unwrap().into(),
+                params: params
+                    .iter()
+                    .map(|&(name, ty)| Param {
+                        name: name.into(),
+                        ty: ty.clone(),
+                        mutable: false,
+                    })
+                    .collect(),
+                generic_params: vec![],
+                bounds: vec![],
+                return_type: result.clone(),
+            },
+            implementation: CallableImplementation::Native(id.clone()),
+            host_policy: None,
+            method_policy: Default::default(),
+        },
+        declaration: id,
+        callable_requirements: vec![],
+        concrete_result: None,
+    };
+    let method = |name| {
+        implementation
+            .child(DefinitionKind::Method, name, 0)
+            .unwrap()
+    };
+    let score = [
+        ("self", &meter),
+        ("delta", &integer),
+        ("other", &meter),
+        ("adjust", &callback),
+    ];
+    let readout = Ty::interface(NominalTy {
+        declaration: root.child(DefinitionKind::Trait, "Readout", 0).unwrap(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    });
+    let mut copy = declaration(method("copy"), &[("self", &meter)], &readout);
+    copy.concrete_result = Some(meter.clone());
+    ExecutableModule {
+        identity: owner.clone(),
+        native_declarations: vec![
+            declaration(
+                root.child(DefinitionKind::Function, "meter", 0).unwrap(),
+                &[("value", &integer)],
+                &meter,
+            ),
+            copy,
+            declaration(method("score"), &score, &integer),
+            declaration(method("alternate"), &score, &integer),
+            declaration(
+                method("halt"),
+                &[("self", &meter), ("interrupt", &boolean)],
+                &never,
+            ),
+            declaration(
+                root.child(DefinitionKind::Function, "stop", 0).unwrap(),
+                &[("value", &meter), ("interrupt", &boolean)],
+                &never,
+            ),
+        ],
+        native_storage: vec![TypeDeclaration {
+            declaration: storage.declaration.clone(),
+            definition: TypeDef {
+                name: "Meter".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_schemas: vec![],
+        host_fields: vec![],
+    }
+}
+
+fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
+    let file = Arc::new(SourceFile::new(URI, source));
+    let root = file.id();
+    let provider = provider(file.module_identity());
+    let checked = SemanticDb::default()
+        .snapshot(SourceSnapshot::single_file(file), cancel)
+        .unwrap()
+        .check_program(root, cancel)
+        .unwrap();
+    let input = CheckedCompilation::from_program_with_provider_evidence(
+        &checked,
+        &[(&provider.identity, &provider)],
+        cancel,
+    )
+    .unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let draft = compact_emit::emit(&mir, cancel).unwrap();
+    wire::decode(&wire::encode(&draft, cancel).unwrap(), cancel).unwrap()
+}
+
+fn bindings(with_score: bool) -> Bindings {
+    bindings_with_halt::<Halt>(with_score)
+}
+
+fn bindings_with_halt<H: NativeFn>(with_score: bool) -> Bindings {
+    let file = SourceFile::new(URI, "");
+    let provider = provider(file.module_identity());
+    let mut bindings = NativeBindings::default();
+    bindings
+        .bind_storage::<Meter>(&provider.native_storage[0])
+        .unwrap();
+    for declaration in provider.native_declarations {
+        match declaration.declaration.name().unwrap() {
+            "meter" => bindings.bind::<NewMeter>(declaration).unwrap(),
+            "copy" => bindings.bind::<CopyMeter>(declaration).unwrap(),
+            "alternate" => bindings.bind::<Score<1000>>(declaration).unwrap(),
+            "halt" | "stop" => bindings.bind::<H>(declaration).unwrap(),
+            "score" if with_score => bindings.bind::<Score<0>>(declaration).unwrap(),
+            "score" => {}
+            name => panic!("unexpected fixture declaration {name}"),
+        }
+    }
+    Bindings {
+        native: Some(Arc::new(bindings)),
+        ..Bindings::default()
+    }
+}
+
+fn import_index(module: &CompactModule, name: &str) -> u16 {
+    let index = module
+        .native_imports
+        .iter()
+        .position(|import| import.instance.declaration.name() == Some(name))
+        .unwrap();
+    u16::try_from(index).unwrap()
+}
+
+#[test]
+fn native_vtable_checks_authored_import_identity_and_requires_its_own_admission() {
+    let cancel = CancellationToken::default();
+    let draft = compile(SOURCE, &cancel);
+    let owner = draft.root.index();
+    let module = &draft.modules[owner];
+    let score = import_index(module, "score");
+    let alternate = import_index(module, "alternate");
+    assert_eq!(
+        module.native_imports[usize::from(score)].signature,
+        module.native_imports[usize::from(alternate)].signature
+    );
+    let mut forged = draft.clone();
+    let targets = &mut forged.modules[owner].vtables[0].targets;
+    assert_eq!(targets[1], CompactTarget::Native(score));
+    targets[1] = CompactTarget::Native(alternate);
+    assert_eq!(
+        VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("compact interface native target identity or role"),
+    );
+
+    let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
+    let direct_native = ["meter", "stop"].map(|name| u32::from(import_index(module, name)));
+    for (index, _) in draft.functions.iter().enumerate() {
+        for op in verified.instructions(FunctionRef::new(index)).unwrap() {
+            if let Operands::CallNative { import, .. } = op.operands {
+                assert!(direct_native.contains(&import));
+            }
+        }
+    }
+    assert_eq!(
+        StagedProgram::link_with_bindings(verified, bindings(false), &cancel).unwrap_err(),
+        LinkError::NativeImport {
+            declaration: module.native_imports[usize::from(score)]
+                .instance
+                .declaration
+                .clone(),
+            source: NativeLinkFault::Missing,
+        }
+    );
+}
+
+#[test]
+fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault() {
+    let cancel = CancellationToken::default();
+    let draft = compile(SOURCE, &cancel);
+    let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
+    let module = &draft.modules[draft.root.index()];
+    let [stop, halt] = ["stop", "halt"].map(|name| import_index(module, name));
+    assert!(
+        module.vtables[0]
+            .targets
+            .contains(&CompactTarget::Native(halt))
+    );
+    let declarations = [stop, halt].map(|index| {
+        let import = &module.native_imports[usize::from(index)];
+        assert!(import.signature.result.is_never());
+        &import.instance.declaration
+    });
+    assert!(matches!(
+        StagedProgram::link_with_bindings(
+            VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap(),
+            bindings_with_halt::<UnitHalt>(true),
+            &cancel,
+        ),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
+            if declarations.contains(&&declaration)
+    ));
+
+    let mut forged = draft.clone();
+    forged.modules[draft.root.index()].native_imports[usize::from(stop)]
+        .signature
+        .result = Ty::builtin(BuiltinType::Unit);
+    assert_eq!(
+        VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("native import differs from declaration"),
+    );
+
+    let sites = [
+        ("stop_direct", Opcode::CallNative),
+        ("stop_interface", Opcode::CallInterface),
+    ]
+    .map(|(name, opcode)| {
+        let (body, identity) = function(&verified, name);
+        assert!(verified.function(body).unwrap().signature.result.is_never());
+        let code = verified.instructions(body).unwrap();
+        let [call, guard] = code
+            .windows(2)
+            .find(|pair| {
+                pair[0].opcode == opcode
+                    && match pair[0].operands {
+                        Operands::CallNative { import, .. } => import == u32::from(stop),
+                        _ => true,
+                    }
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(matches!(
+            call.operands,
+            Operands::CallNative {
+                result: ResultSlot::Unit,
+                ..
+            } | Operands::CallInterface {
+                result: ResultSlot::Unit,
+                ..
+            }
+        ));
+        assert_eq!((guard.opcode, guard.start_pc), (Opcode::Trap, call.next_pc));
+        let mut forged = draft.clone();
+        forged.functions[body.index()].words[guard.start_pc] =
+            encode(Opcode::Poll, Operands::None).unwrap().as_words()[0];
+        assert_eq!(
+            VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("Never operation lacks its trap continuation"),
+        );
+        if let Operands::CallNative {
+            ref_base,
+            scalar_base,
+            import,
+            ..
+        } = call.operands
+        {
+            let mut forged = draft.clone();
+            let with_destination = encode(
+                opcode,
+                Operands::CallNative {
+                    ref_base,
+                    scalar_base,
+                    result: ResultSlot::Scalar(0),
+                    import,
+                },
+            )
+            .unwrap();
+            forged.functions[body.index()].words[call.start_pc..call.next_pc]
+                .copy_from_slice(with_destination.as_words());
+            assert_eq!(
+                VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
+                VerifyError::InvalidProduct("Never operation has a destination"),
+            );
+        }
+        (identity, call.start_pc)
+    });
+
+    let (_, make) = function(&verified, "make");
+    let staged = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.image.clone(), Limits::default());
+    let make = staged.bind_named(&make).unwrap();
+    let boxed = rooted(
+        vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
+            .unwrap(),
+    );
+    for ((identity, pc), value) in sites
+        .into_iter()
+        .zip([Argument::Scalar(3), Argument::Ref(&boxed)])
+    {
+        let entry = staged.bind_named(&identity).unwrap();
+        for interrupt in [false, true] {
+            let cancel = CancellationToken::default();
+            let Err(failure) = vm.run_named(
+                &entry,
+                &[value, Argument::Scalar(u64::from(interrupt))],
+                &cancel,
+            ) else {
+                panic!("Never provider completed successfully");
+            };
+            match (interrupt, &failure.fault) {
+                (false, Fault::Native(NativeFault::Failed("meter halted")))
+                | (true, Fault::Cancelled) => {}
+                _ => panic!("unexpected provider fault: {failure:?}"),
+            }
+            let location = failure.location.unwrap();
+            assert_eq!((location.function.as_ref(), location.pc), (&identity, pc));
+        }
+    }
+}
+
+#[test]
+fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() {
+    let cancel = CancellationToken::default();
+    let draft = compile(SOURCE, &cancel);
+    let module = &draft.modules[draft.root.index()];
+    let table = &module.vtables[0];
+    let copy = import_index(module, "copy");
+    assert_eq!(table.targets[0], CompactTarget::Native(copy));
+    let adapter = module.native_imports[usize::from(copy)]
+        .result_adapter
+        .as_ref()
+        .unwrap();
+    assert_eq!(adapter.implementation, table.application);
+    let score = import_index(module, "score");
+    let verified = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
+    let [make, invoke] = ["make", "invoke"].map(|name| function(&verified, name).1);
+    let staged = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
+    let invoke_slot = staged.function_ref(&invoke).unwrap();
+    let [make, invoke] = [make, invoke].map(|id| staged.bind_named(&id).unwrap());
+    let shared = Arc::new(SharedProgram::new(staged.clone()));
+    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let boxed = rooted(
+        vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
+            .unwrap(),
+    );
+    let args = |delta: i64| [Argument::Ref(&boxed), Argument::Scalar(delta as u64)];
+    let mut collected = false;
+    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, _: Opcode| {
+        if scratch.reentry_depth == 1 && !collected {
+            // SAFETY: both active bank suffixes remain rooted across the nested call.
+            unsafe { heap.collect(&scratch.refs) }.unwrap();
+            collected = true;
+        }
+    };
+    let mut scratch = Scratch::default();
+    assert!(matches!(
+        Execution {
+            native: None,
+            observation: None,
+            tasks: None,
+            image: &staged.image,
+            scratch: &mut scratch,
+            heap: &mut vm.heap,
+            statics: &mut vm.statics,
+            limits: vm.limits,
+            cancel: &cancel,
+            host: None,
+            before_instruction: Some(&mut observe),
+        }
+        .run(invoke_slot, &args(2))
+        .unwrap(),
+        Value::Scalar(374)
+    ));
+    assert!(collected);
+    assert_idle(&scratch);
+
+    let candidate = shared
+        .prepare(&cancel, |_| {
+            let mut draft = compile(&SOURCE.replace("value * 2", "value * 5"), &cancel);
+            let module = &mut draft.modules[draft.root.index()];
+            assert_eq!(import_index(module, "score"), score);
+            let alternate = import_index(module, "alternate");
+            // Both imports are vtable-only; move them without changing any call operands.
+            module
+                .native_imports
+                .swap(usize::from(score), usize::from(alternate));
+            for target in &mut module.vtables[0].targets {
+                if *target == CompactTarget::Native(score) {
+                    *target = CompactTarget::Native(alternate);
+                } else if *target == CompactTarget::Native(alternate) {
+                    *target = CompactTarget::Native(score);
+                }
+            }
+            Ok(wire_draft(draft))
+        })
+        .unwrap();
+    shared.publish(candidate).unwrap();
+    assert!(matches!(
+        vm.run_named(&invoke, &args(2), &cancel).unwrap(),
+        Value::Scalar(380)
+    ));
+
+    let interrupt = CancellationToken::default();
+    let Err(failure) = vm.run_named(&invoke, &args(-1), &interrupt) else {
+        panic!("the cancelled Native method completed");
+    };
+    assert!(matches!(failure.fault, Fault::Cancelled));
+    assert!(matches!(
+        vm.run_named(&invoke, &args(2), &cancel).unwrap(),
+        Value::Scalar(380)
+    ));
+}

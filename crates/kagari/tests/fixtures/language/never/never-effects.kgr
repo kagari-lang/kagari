@@ -1,0 +1,41 @@
+use std::io::print;
+
+fn fail(values: [i32]) -> ! {
+    values[0] = 20;
+    val written = values[0];
+    print("before {written}");
+    val zero = 0;
+    1 / zero;
+    loop {}
+}
+
+fn later(values: [i32]) -> i32 {
+    print("after");
+    values[0] = 99;
+    99
+}
+
+fn consume(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() -> i32 {
+    val values = [1];
+    consume(fail(values), later(values))
+}
+
+fn spin() -> ! {
+    loop {}
+}
+
+pub async fn forever() -> i32 {
+    spin()
+}
+
+fn impossible(value: !) -> i32 {
+    value
+}
+
+pub fn healthy() -> i32 {
+    42
+}

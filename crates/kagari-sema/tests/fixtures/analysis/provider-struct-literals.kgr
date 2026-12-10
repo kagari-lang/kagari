@@ -1,0 +1,31 @@
+pub host struct Player;
+
+pub native struct Cell;
+
+type CellAlias = Cell;
+
+type Id<T> = T;
+
+fn mint_player() -> Player {
+    Player {}
+}
+
+fn mint_cell() -> Cell {
+    Cell {}
+}
+
+fn mint_alias() -> CellAlias {
+    CellAlias {}
+}
+
+fn mint_explicit_player() -> Player {
+    Id::<Player> {}
+}
+
+fn mint_explicit_cell() -> Cell {
+    Id::<Cell> {}
+}
+
+fn mint_without_type_arguments() -> Player {
+    Id {}
+}

@@ -10,13 +10,14 @@ pub struct Holder<T> {
 
 impl<T> Producer for Holder<T> {
     type Items = (T,);
+
     fn items(self) ->(T,) {
         (self.item,)
     }
 }
 
 pub trait Relay {
-    fn relay<P: Producer>(self, source: P) -> P::Items {
+    fn relay(self, source: Holder<Item>) ->(Item,) {
         source.again()
     }
 }

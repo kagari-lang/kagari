@@ -1,0 +1,20 @@
+/// Select the first pair.
+fn outer(first: (i32, i32), flag: bool) ->(i32, i32) {
+    first
+}
+
+fn inner(a: i32, b: i32) ->(i32, i32) {
+    (a, b)
+}
+
+fn generic<T>(value: T) -> T {
+    value
+}
+
+fn nested(a: i32, b: i32) ->(i32, i32) {
+    outer(inner(a, b), true)
+}
+
+fn unfinished() {
+    val _value = generic(1);
+}

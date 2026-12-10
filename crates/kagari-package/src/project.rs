@@ -11,14 +11,12 @@ use crate::{
     snapshot::{ProgramCapture, ProgramInputs},
     workspace::{MemberSelection, WorkspaceInputs},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Acquisition and selection policy for one project request.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectOptions {
-    /// Must match a namespace declared at the owning manifest root, if present.
-    pub namespace: Option<String>,
     pub selection: MemberSelection,
     /// Explicit immutable providers; dependency keys never initiate remote lookup.
     pub hosts: BTreeMap<String, Arc<HostPackage>>,
@@ -67,7 +65,6 @@ impl ProjectDiscovery {
         let workspace = WorkspaceInputs::load(
             input,
             directory,
-            options.namespace.as_deref(),
             options.graph_limits.workspace,
             Default::default(),
             cancel,

@@ -7,9 +7,14 @@ are not measurements of the consolidated harnesses. CM00-CM04 also moved VM
 execution/tests into kagari-runtime; historical kagari-vm labels below refer to
 their recorded revisions, not a current workspace package.
 
-The subsequent TC00 test-ownership correction moves provider-dependent targets
-(native_schema, allocation_contracts and library_measurements) to kagari-stdlib.
-Runtime's provider-independent workload is now `cargo test -p kagari-runtime
+The subsequent TC00 test-ownership correction moved provider-dependent targets
+to kagari-stdlib. The historical `library_measurements` sorting workload and its
+v1 primitive/callback routes belong to `328797b10^`; the current Vec
+microbenchmark does not substitute for those samples. The
+[NC05 collection baseline](#frozen-original-collection-baseline-windows-2026-12-10)
+records the restored `arrays` and `maps` against Lua on Compact, with unchanged
+sources, sizes and checksums. Runtime's
+provider-independent workload is now `cargo test -p kagari-runtime
 --release --test core_calls core_only_script_and_native_calls -- --ignored
 --nocapture --test-threads=1`. The recorded measurements below remain specific
 to their recorded images and setup, not reruns of the renamed harness.
@@ -19,16 +24,2727 @@ performance and architecture follow-up work. Each result applies to its recorded
 not automatically to current HEAD. Superseded checkpoint reports live in Git
 history; compiler, startup and execution measurements remain separate.
 Historical result labels retain `kagari-embed`; current commands and source links
-use the renamed `kagari` SDK. This naming update does not rerun measurements.
+use the renamed `kagari` SDK. The pre-FA05 HIR campaigns likewise retain their
+original package names and harness paths. For current analysis benchmarks in
+`kagari-analyzer`, see the [frontend benchmark guide](frontend-benchmarks.md).
+Neither relocation reruns or revalidates the recorded measurements.
 
 Keep workloads, hashes, environment and timing scope together. Allocation requests
 are not RSS; compilation/setup and execution are separate. Small differences are
 not significance claims, and local correctness does not imply GitHub CI or Lua parity.
+New cross-language runs use the [common Lua comparison report](../benchmarks/lua-comparison/README.md#report-format).
+The recorded tables below keep their original estimators and units.
 
-The latest interpreter result is [BO17-BO19 scalar dispatch on the i9-12900K](#bo17-bo19-scalar-dispatch-windows-2026-10-27).
-It includes all 19 original/forms timings and arithmetic machine-code attribution.
-[BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the preceding bytecode
-improvement. Earlier i7 measurements below remain revision-specific evidence.
+The [IP13 G1–G13 macOS run](#ip13-g1g13-interpreter-experiments-macos-2026-12-10)
+uses a separate 45-row M1 Max baseline. [IP13 Compact dispatch and call protocol
+on the i7-10700F](#ip13-compact-dispatch-and-call-protocol-windows-2026-12-09) covers all
+nineteen original/forms workloads against `be1b772cb`, with instruction-pointer
+attribution. [BO17-BO19 scalar dispatch on the i9-12900K](#bo17-bo19-scalar-dispatch-windows-2026-10-27)
+holds the preceding bytecode steps and arithmetic machine-code attribution.
+[BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the bytecode
+improvement before it. Earlier i7 measurements below remain revision-specific
+evidence.
+
+## SL03 native JSON parse probe, Windows x64
+
+This disposable experiment compared the shipped [SL03 parser](../library/std/std/json.kgr)
+at `92841ce44` with `serde_json` 1.0.154 (`arbitrary_precision`) followed by
+conversion to the **same Kagari DOM**. The candidate borrowed the rooted input
+for Serde, then projected the resulting Rust `Value` through checked Std Native
+callbacks. Each container entry used a temporary root scope. Both routes
+constructed `JsonValue`, `Vec` and `HashMap` as appropriate; this was not a
+comparison with Serde's standalone parser. Serialization was not benchmarked.
+
+Windows 11 build 26300, Intel Core i9-12900K (24 logical CPUs), Rust 1.100.0
+MSVC, workspace Release with the Std feature and no JIT. The default Release
+exporter emitted both routes into the same stripped product, linked against one
+probe Std image. Build cache was warm, Cargo used default parallelism, and no
+other build ran during timing. Per input/route, seven paired fresh processes
+alternated order. Each linked and rooted the input outside timing, then made
+three warmup calls and eight timed calls on an actor with a 24 MiB managed heap
+limit. Each call checked a Rust-computed observation (root string length, or
+array length and final value/ID). A separate check compared each pair's full DOM
+via deterministic `stringify`, outside timing.
+
+| Input | Bytes | Script median / min | Native median / min | Median paired speedup |
+| --- | ---: | ---: | ---: | ---: |
+| One string: 8,192 repeats of `éabc\u263a\t\"` | 122,882 | 72.764 / 70.365 ms | 0.140 / 0.135 ms | 528.18× |
+| Compact array of integers `0` through `16383` | 87,195 | 78.030 / 77.037 ms | 16.239 / 15.782 ms | 4.88× |
+| Compact array of 2,048 `{"id":n,"name":"éabc\u263a","active":true,"xs":[1,-3,0.25]}` records (`n` starts at 0) | 129,963 | 115.368 / 113.655 ms | 29.555 / 28.669 ms | 3.96× |
+
+The candidate was faster in all seven pairs per input. The string result is an
+escape-heavy diagnostic with one DOM node and little projection work, not a
+representative factor for general JSON. Arrays and objects pay for conversion,
+checked callback dispatch and ordinary Kagari allocation. This probe does not
+isolate each cost or establish the timing of a different Native adapter.
+
+In separate runs, an instrumented allocator measured the increase from the
+fresh linked actor with an already rooted input to the highest live requested
+bytes during its first call. This covers the Rust global allocator, including
+managed allocations routed through it, not process RSS or hidden temporary
+capacity during `realloc`. The smallest observed admitting managed heap quota
+was independently bracketed by binary search (up to 3,072 bytes wide), not
+inferred from those allocations. The candidate's temporary Rust DOM was **not**
+charged to the actor quota. Process peak working sets were already approximately
+65 MiB before the parse samples and did not increase at sampled endpoints; they
+do not separate parse allocation from linking.
+
+| Input | Global allocation peak delta, script / native | Managed quota bracket, script / native |
+| --- | ---: | ---: |
+| Escaped string | 314,024 / 250,380 B | (301,056, 304,128] / (285,696, 288,768] B |
+| Integers | 900,648 / 940,278 B | (528,384, 531,456] / (479,232, 482,304] B |
+| Records | 4,634,790 / 3,026,778 B | (2,595,840, 2,598,912] B for both |
+
+**Disposition: not retained.** The candidate beat the baseline for valid input,
+but failed four contracts of the original `92841ce44` codec in a separate executable
+probe:
+
+- `{"$serde_json::private::Number":"123"}` became an integer instead of an
+  object (`Value` interprets the first key as its synthetic number tag).
+- `{"n":18446744073709551616,"n":1}` succeeded: the Rust map discarded the
+  invalid integral token before the projection could report `NumberRange`.
+- A scalar nested in exactly 128 arrays was rejected by Serde's default
+  recursion limit, even though SL03 accepts it.
+- `1e` followed by 1,022 zeros was rejected by the prototype's length check:
+  Serde had added `+` in the exponent. `Number::as_str()` is not the original
+  token span, and post-parse checks cannot bound the initial token allocation.
+
+See Serde's [deserializer](https://github.com/serde-rs/json/blob/v1.0.154/src/de.rs),
+[`Number`](https://github.com/serde-rs/json/blob/v1.0.154/src/number.rs) and
+[`Value` visitor](https://github.com/serde-rs/json/blob/v1.0.154/src/value/de.rs).
+The probe also only polls cancellation around the Serde scan and in projection;
+it does not implement parser error locations or scheduler yields during the scan.
+The later [Serde-backed contract](spec/json.md) deliberately adopts default
+Serde semantics instead of requiring the original numeric/position/depth rules.
+It does not reuse this `arbitrary_precision` prototype. The table above is not a
+measurement of the shipped adapters.
+
+## SL03 default Serde codec replacement, Windows x64
+
+This is the production adapter, not the `arbitrary_precision` probe above.
+Compare the authored codec at `92841ce44` with the default `serde_json` 1.0.154
+adapters. The frozen source tree's Std image was regenerated from clean LF sources
+because its committed image had CRLF anchors for two math files. No baseline
+codec source was changed. The new image used the same LF checkout policy.
+
+Same Windows 11 build 26300, i9-12900K, Rust 1.100.0 MSVC, Release/Std/no-JIT and
+input definitions as above. Default build parallelism; the frozen checkout was
+built in a separate target directory. Each route exported and linked its own
+stripped artifact. Seven fresh-process pairs per case, alternating order, with
+three warmups and eight timed calls on a 24 MiB actor. Rooting and linking were
+outside timing. Parse times include complete Kagari DOM construction and the
+same length/final-value oracle. Format times start from a prebuilt DOM and end
+with a rooted output string; the two codecs produced byte-identical output on
+all three inputs. No Host schemas were installed in the benchmark actor.
+
+| Route and input | Script median / min (ms) | Serde median / min (ms) | Paired speedup | Global peak delta, script / Serde (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Parse escaped string | 74.442 / 73.657 | 0.218 / 0.191 | 346.81× | 314,152 / 250,684 |
+| Parse integers | 81.232 / 80.338 | 12.140 / 11.942 | 6.71× | 900,776 / 940,364 |
+| Parse records | 122.162 / 117.653 | 26.824 / 26.467 | 4.48× | 4,634,918 / 3,026,746 |
+| Format escaped string | 47.247 / 46.498 | 0.272 / 0.263 | 172.41× | 415,496 / 344,378 |
+| Format integers | 38.099 / 37.431 | 15.482 / 15.155 | 2.46× | 503,880 / 659,916 |
+| Format records | 148.555 / 146.108 | 41.743 / 40.851 | 3.56× | 1,798,970 / 3,092,524 |
+
+The table is the repeat on the same frozen executables. An earlier run had
+noisy escaped-string and record parses (212× and 5.60× paired, respectively);
+other paired factors were within roughly 6%. Both runs favored Serde in every
+pair on all six cases. Single-string figures isolate many escapes with almost
+no graph conversion, and are not typical document speedups. The allocator-only
+runs measured peak live requested bytes above the fresh actor with inputs
+already prepared (including the input DOM for formatting). They are not process
+RSS, heap quotas or production scheduler latency measurements.
+
+The formatter pays for a temporary Rust tree and bounded byte output while the
+input Kagari DOM remains rooted. Record formatting gained throughput but used
+about 1.29 MB more peak allocations. Keep the bounded adapter; investigate
+streaming serialization only with workload evidence that this transient memory
+is a problem. The checked bridges use Unit insertion callbacks and a script
+ancestor chain to avoid returning growing parent graphs during Host reentry.
+The table does not quantify Host retention-check overhead.
+
+## Frozen original collection baseline, Windows 2026-12-10
+
+NC05 was measured on `5e6589fb3` with the restored harness and driver changes
+subsequently committed in `5a492b0c7`. This is a matched Compact-vs-Lua baseline,
+not a before/after comparison or a measurement of NC06. No Runtime/Std
+performance patch or primitive key fast path was included.
+
+Windows 11 build 26300, Intel Core i9-12900K (24 logical CPUs, 64 GiB),
+Rust/Cargo 1.100.0 MSVC, LLVM 23.1.5. Workspace Release (`opt-level=3`), default
+Cargo parallelism, warm build cache, Kagari source/native/Std features with JIT
+off, vendored PUC Lua 5.4.9 (`lua-src` 551.0.2). Seven sequential fresh
+processes, three warmups and eleven samples per engine per process, alternating
+route/workload order. No build or profiling overlapped timing. Build wall time
+(20.002 s) and preparation are outside the execution results. The separate
+`--check` run and all timing samples passed the independent Rust checksums.
+[Original workload](../benchmarks/lua-comparison/README.md) files, sizes and
+Rust references are unchanged. Times are medians of per-process medians in µs
+per invocation; ratios are medians and ranges of within-process pairs.
+
+| Original workload | Kagari µs | Lua µs | Kagari/Lua [range] |
+| --- | ---: | ---: | ---: |
+| `maps` (1,000; checksum 47,995) | 2,754.400 | 75.500 | 36.53× [34.16, 38.02] |
+| `arrays` (2,000; checksum 286,670) | 1,134.500 | 75.600 | 15.24× [14.14, 15.53] |
+| `fibonacci` | 743.300 | 297.900 | 2.50× [2.46, 2.52] |
+| `entry` | 0.086 | 0.037 | 2.30× [2.23, 2.40] |
+| `calls` | 325.200 | 214.100 | 1.52× [1.43, 1.53] |
+| `branches` | 928.400 | 667.500 | 1.39× [1.38, 1.41] |
+| `arithmetic` | 379.600 | 366.400 | 1.04× [1.02, 1.04] |
+
+Reproduce the protocol at `5a492b0c7`:
+
+```text
+uv run --locked scripts/benchmark_lua.py --check --interpreter-only
+uv run --locked scripts/benchmark_lua.py --interpreter-only --runs 7 --freeze-baseline target/nc05-unaccelerated/kagari-lua-benchmark.exe
+```
+
+The recorded frozen executable SHA-256 was
+`d02ff1d5b0182ca0246e7bbc5fcf0e6783f695b5e254522c3f1de6adc9be173f` and
+workload SHA-256 was
+`5157bff8e9f6278a38f6879dae0df9a828bc6b504cf2ecfe00cbc8006d3a5907`.
+The runner validates later paired comparisons against the frozen executable and
+report from the corresponding run; a rebuild need not reproduce the binary hash.
+
+`maps` performs 2,000 inserts/overwrites and 2,000 successful reads. The
+[probe](../crates/kagari-stdlib/src/collections/hash/table.rs#L101-L152)
+invokes checked Hash once per operation and equality at least 3,000 times across
+overwrites and reads. Reads [materialize `Some`](../crates/kagari-stdlib/src/collections/hash.rs#L212-L225)
+2,000 times. At 2,048 buckets and capacity for 1,536 rows the six lanes use
+45,056 B of backing (about 45 B per live entry): 4 B per bucket head plus 24 B
+per capacity row for two links, stored hash, `i32` key and `i32` value. This
+excludes headers, staged peak and boxed results. On a separate, untimed
+`--features diagnostics` build, one cold and one warmed call made 87/68 Rust
+allocator requests for 134,216/99,712 requested B for `maps`, and 34/25 for
+21,204/16,644 B for `arrays`. These are not GC object counts or RSS. The work
+counts identify costs, not their individual time shares. `arrays` grows a Vec;
+it does not measure builtin fixed arrays.
+
+### Earlier collection controls on the same Windows host
+
+The NC03 [hash microbenchmark](../crates/kagari/examples/hash_microbenchmark/main.rs)
+at `4a1b4c092` builds a fresh table and reads every key in reverse on reused
+actors (Release, `--no-default-features --features stdlib`, warm build cache,
+default Cargo parallelism, three warmups and 21 calls per case; no compilation,
+linking or actor creation in timing). For `u32 → u16`, 1,536 entries at 75%
+bucket load used 41,984 B of lane backing and took a median 2.702 ms; 8,192
+entries at 50% used 335,872 B and took 14.210 ms. Backing excludes referents,
+headers and resize staging. Custom keys counted 3,072 Hash / 6,144 equality calls
+and 16,384 / 32,768 respectively. A separate dev probe at 64 and 8,192 entries
+observed three scoped root slots for scalar/reference cases and six for custom
+keys, including transfer slots; that is neither a VM stack peak nor timing.
+
+NC04 compared `4a1b4c092` against the implementation in `5e6589fb3` with seven
+alternating fresh-process pairs under the same release settings. Median paired
+changes for Vec push/traverse were −7.49% (scalar) and −6.76% (reference); for
+primitive-key Map insert/get they were −4.71% (`u16` value) and −5.18%
+(reference value). Sorted Vec and custom-key Map ranges crossed zero. All
+checksums passed, and the custom Map callback counts were unchanged. These are
+end-to-end controls, not isolated effects of direct Native method dispatch.
+Build both revisions with `cargo build --locked --release -p kagari
+--no-default-features --features stdlib --example vec_microbenchmark --example
+hash_microbenchmark`, then alternate the binaries with `1024 21` for Vec and
+`1536 21` for Map (`8192 21` for the larger NC03-only workload).
+
+A separate rendering probe used a Vec of aliases to one empty struct whose
+`Debug` incremented a counter and returned the fixed 24-byte literal
+`abcdefghijklmnopqrstuvwx`. The timed checked call reset the counter and
+rendered `"{items:?}"`; Rust checked full output and callback count outside
+timing. At 1,024 and 2,048 elements, medians moved from 0.9724 to 0.2302 ms and
+3.2679 to 0.4612 ms respectively. This excludes collection construction but
+includes callback dispatch, GC and result allocation, not just scratch copying.
+
+## IP13 G1–G13 interpreter experiments, macOS 2026-12-10
+
+The common paired control is `7a920fad385058da2a3788adffb28343e44002d8`
+on an AC-powered MacBook Pro with Apple M1 Max (10 logical CPUs, 32 GiB),
+macOS 26.6.2 (25G83), and rustc 1.100.0 (LLVM 23.1.5). The release image
+SHA-256 is `ef386b7fafa423265e75389caea0a91a0b7de2fdb7dcd6d5025a7d8f511cc215`.
+Workspace release defaults (opt-level 3), default Cargo parallelism, single-threaded
+sequential benchmark processes, fresh process state and warmed execution apply.
+The locked Lua is vendored PUC Lua 5.4.9 (`lua-src` 551.0.2), and Kagari JIT is off.
+The complete freeze uses the [benchmark driver](../benchmarks/lua-comparison/README.md#micro-op-suite)
+with `--interpreter-only --runs 7` in each of the original, source forms, and
+micro-op modes, adding `--micro-counts` for the micro-op suite. All 45 workload
+checksums passed. Each process used three warmups and eleven measurements.
+Build wall times, excluded from execution, were 62.060 s, 19.679 s, and 62.952 s
+respectively (the last includes building `kg`). The saved executable was
+verified against all three reports. Each candidate uses seven fresh alternating
+process pairs against this image and the same workload inputs. The Windows
+measurements below are historical context for choosing mechanisms.
+
+### G1 / IE19 dense prepared switch: pre-edit evidence
+
+`--micro-counts` and `kg inspect` report 943,808 Compact instructions in
+50,003 iterations, including 43,752 `Switch`, 87,503 `EqI32` and
+150,009 `JumpBack`. `Switch` at word 26 resolves keys 1–4 and default;
+the zero case bypasses it and keys 5–7 take its default. The iteration
+averages 18.88 Compact instructions, 17.75 logical scalar reads and
+11.75 writes, with three back-edge checkpoints, zero allocations and no
+per-iteration calls at the language level. The bytecode contains two
+entry `Poll` and one wrapper `CallDirect` per invocation. `switch_dispatch`
+is 3,554.833 µs per Kagari invocation and 3.01× Lua by the process estimator.
+
+Release ARM64 puts the switch arm inside `drive_from`, with a 736-byte
+frame including register saves. At `0x100763310..0x10076334c` the search
+executes a nine-instruction inner loop twice for four keys, loading a
+dependent key each time. A final key load and compare selects an offset or
+the default. There are no calls, allocations or hot stack accesses in that
+subsequence. The hot-path floor for this switch is one selector read,
+wrapping subtraction, bounded offset indexing or default, and the existing
+word-PC addition. The change targets two search key reads and the final
+key read, their dependent compares and the loop, while retaining the offset
+load, selector/table bounds and the original case and default word PCs.
+No Compact instruction, checked counter update, checkpoint, watch range or
+Host boundary changes.
+
+Time Profiler (`xctrace`, 9 s, 1 ms weights, running main-thread VM samples
+with rebased PCs) assigns 138/8,802 ms to the main switch block, including
+71 ms to the search sequence. Another 291 ms lands at the default-only
+branch target, which is fed by the final key comparison. The search plus
+that landing account for 4.11%; the whole arm accounts for 4.87%. The
+expected gain is about 1–4% of total time depending on how much of the
+default transition cost the shorter dependency chain removes. The sample
+at the default target can include branch landing effects. The common dispatch
+jump-table load alone accounts for 16.19% and lies outside this experiment.
+
+Mechanism reference: OpenJDK 11's [AArch64 template interpreter](https://android.googlesource.com/toolchain/jdk/jdk11/%2B/e85c3f88beca5ea95cb36a4f1ea955935be2f5b1/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp)
+uses bounded direct indexing for `tableswitch` and separate sparse lookup.
+The JVM classfile supplies a signed 32-bit dense range. Kagari's verified
+wire supplies exact typed scalar keys, including 64-bit unsigned keys.
+The loaded code image can own a bounded dense table selected from those
+canonical bits during linking, using default-filled holes and an unsigned
+distance bounds check. Sparse tables retain exact bit equality.
+
+### G1 / IE19 outcome: withdrawn
+
+The bounded 256-entry, ≥50%-dense table kept the target artifact byte-for-byte
+identical and all 29 micro opcode inventories identical. The candidate ARM64
+dense block (`0x1007634ec..0x10076350c`) selects the checked offset or default
+address with `sub`, `cmp`, `add` and `csel`, then uses the common `ldrsw` and
+word-PC addition. The dense execution path has no search or new spill/call.
+`drive_from` kept its 736-byte stack frame and grew from 11,200 to 11,264 bytes
+for the added table arm. The jump-table base and several branch destinations
+shifted. The field/array/Native `dispatch_effect` helper remained 9,664 bytes
+and the Native thunk remained 544 bytes. Their observed assembly differences
+are moved addresses and PC-relative address immediates.
+
+All 45 execution rows were paired. The primary median was **1.0210**
+with zero faster pairs, 1.0105–1.0530, or 3,551.917 → 3,617.292 µs as
+independently aggregated process medians. Individual ratios, in order:
+1.0174, 1.0135, 1.0221, 1.0210, 1.0218, 1.0530, 1.0105. All other
+44 rows passed the 1.050 median guard.
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `array_ref_rw_host` | 0.9957 | 0.9749–1.0317 |
+| `host_callback` | 0.6035 | 0.5921–1.7192 |
+| `native` | 0.5925 | 0.5737–1.6710 |
+| `string_calls` | 0.7960 | 0.7663–1.2471 |
+| `string_constants` | 0.7595 | 0.7230–1.3821 |
+
+The four Native-heavy rows are bimodal in both images. For example
+`host_callback` is 164–167 or 280–282 µs in the baseline processes, and
+166–171 or 281–287 µs in the candidate processes. The medians pass the guard;
+the overlapping process modes and stable helper shape leave that variation
+unattributed.
+
+After withdrawal, a separate Time Profiler run on the saved candidate assigns
+40/8,483 ms to the dense switch arm and common exit (0.47%, down from 4.87%).
+The candidate shifts samples to the entry to a scalar branch and the back-edge
+poll (607 and 628 ms at `0x1007626b4` and `0x100762fd8`, up from 5 and 14 ms).
+The instructions at those addresses stay the same. Different branch and
+jump-table placement can shift stall attribution; these samples show the loss
+of the nominal search gain but do not isolate a microarchitectural cause.
+The production patch and its focused tests were removed at the timing gate.
+No retained-change correctness or Clippy result is claimed for this trial.
+
+### G2 / IE20a string equality: pre-edit evidence
+
+`kg inspect` shows `StringEq` at word 7 in the shared `score_string_eq` body.
+All three profiles run 50,003 iterations. `--micro-counts` reports 350,039
+instructions for `string_eq_same_ref`, including two extra taken jumps per
+iteration, and 250,033 each for `string_eq_different_length` and
+`string_eq_equal_length`. Each iteration reads two reference slots and both
+validated string headers, then five logical scalar reads and four writes
+including the boolean result, checked sum and induction. There is no per-loop
+heap allocation or call in the language. The observed edge poll remains on
+the taken `ForLoopI32`. Setup enters the scorer via two direct calls per entry.
+
+Release `dispatch_effect` validates null and `String` tag and loads byte
+length for each operand. At `0x1007653cc`, it passes a stack result slot to
+`compare_utf8`. That helper saves 96 bytes of registers and calls `memcmp`
+once in these workloads (`0x1007f75a0`), with a 63-byte same-reference or
+62-byte common prefix compared from each operand. The separate equal-length
+control differs at its last byte and still needs that comparison.
+
+The same-reference and different-length rows are 1,350.000 and 1,109.416 µs
+per invocation on the frozen machine. Time Profiler attributes 1,119/8,805
+and 1,094/8,787 ms (12.71% and 12.45%) inclusively to `compare_utf8` and
+also observes the libc leaf. The equal-length control is at 1,143/8,792 ms
+(13.00%). External call-stack frames can be incomplete, so the libc leaf
+share is reported independently. The floor for both shortcut cases is two
+validated operands, pointer or length comparison, and the existing boolean
+commit. It removes the compare call, frame, chunk accounting and payload
+reads on those cases. The expected net wall reduction is about 10–15%.
+Distinct equal-length values still use the existing per-chunk comparisons
+and 4 KiB cancellation checkpoints. Existing loop polls, overflow, watch
+locations and Host isolation stay in force.
+
+OpenJDK 25's [`String.equals`](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/java.base/share/classes/java/lang/String.java#L1838-L1845)
+short-circuits object identity, and its [byte equality helper](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/java.base/share/classes/java/lang/StringLatin1.java#L90-L102)
+checks length before scanning. Java's invocation already has a validated
+receiver. Kagari's effect handler validates both rooted `GcSlot`s first,
+and its long comparison has cooperative cancellation.
+
+### G2 / IE20a paired experiment retained
+
+All 45 execution rows pass. The primary absolute-time ranges are disjoint
+in the seven pairs. The 29 micro opcode vectors and the three inspected
+comparison artifacts are byte-for-byte unchanged.
+
+| Workload | Paired median | Range | Faster pairs |
+| --- | ---: | ---: | ---: |
+| `string_eq_same_ref` | 0.8542 | 0.8310–0.8662 | 7/7 |
+| `string_eq_different_length` | 0.7765 | 0.7523–0.8092 | 7/7 |
+| `string_eq_equal_length` | 1.0368 | 1.0155–1.0427 | 0/7 |
+| `string_eq_equal_distinct` | 1.0045 | 0.9794–1.0255 | 3/7 |
+| `array_ref_rw_host` | 0.9928 | 0.9779–1.0254 | 4/7 |
+| `host_callback` | 0.6061 | 0.5772–1.7204 | 4/7 |
+| `native` | 0.6213 | 0.5859–1.7055 | 4/7 |
+| `string_calls` | 0.8192 | 0.8026–1.2543 | 4/7 |
+| `string_constants` | 0.7509 | 0.7248–1.3661 | 4/7 |
+
+Same-reference pair ratios were 0.8348, 0.8610, 0.8542, 0.8661, 0.8662,
+0.8341, 0.8310. Different-length ratios were 0.7901, 0.8092, 0.7523, 0.8033,
+0.7765, 0.7710, 0.7669. The four `CallNative` control ranges still cross 1.0
+with the bimodality seen in G1.
+
+`drive_from` stays 11,200 bytes with a 736-byte frame. The 752-byte
+`dispatch_effect` frame is also unchanged. At `0x1007653b8..0x1007653c8`,
+after both null and tag checks, two compare/branch pairs select a boolean
+without the result buffer or the compare call. Distinct equal-length strings
+pay both new comparisons and still call the original chunk loop at
+`0x1007653d8`. This is the only guard with a median slowdown above 2%,
+at 3.68%. Both successful shortcuts perform no stack spill or drop call
+between the guard and the original checked boolean store. Existing slot
+identity and borrowed byte lengths preserve heap lifetimes.
+
+The focused operand-validation test, the multi-chunk cancellation test and
+all three `vm::tests::arrays_strings` tests passed. The structure check,
+workspace formatting, workspace Clippy with all targets and diff check passed.
+Full-workspace tests remain CI scope.
+
+### G2 / IE20b immutable DisplayString reuse before editing
+
+The IE20a image has the same `string_concat` opcode inventory as the frozen
+control. `kg inspect` shows `DisplayString` at words 13, 14 and 15,
+`StrConcatN` at 19 and `CallNative` at 23, with no `StringEq` in the hot
+body. `--micro-counts` reports 1,050,078 instructions in 50,003 iterations.
+Per iteration, five `MoveRef` and four `MoveToOutRef` events transfer nine
+reference slots. The three display ops each read one ref slot, validate
+the header twice, and store one new ref. The remaining allocation work is
+one traced parts array and one joined output string. The built-in length
+uses one `CallNative` handoff per iteration and the checked StringLength
+leaf. The loop alternates 26- and 36-byte outer strings around a 20-byte
+middle, so display reads and writes 72 or 92 payload bytes in total each
+iteration. The join copies the same number of bytes into its own result.
+
+Release ARM64 `display_string` is 596 bytes. Its success path calls
+`StringBuilder::new_with_poll` at `0x100761478`, the libc copy stub at
+`0x1007614d0` and `publish_individual` at `0x100761500`. Time Profiler
+attributes 2,083/8,808 ms (23.65%) inclusively to this handler on the
+retained IE20a image. Join work is 27.04%; heap collection is 14.94%
+across call sites. The shortest display path loads and validates one
+immutable `GcSlot`, checks the 1 MiB limit and publishes the same ref in
+the checked output slot. Existing longer input and due-collection
+checkpoints still execute before the commit. This removes three allocations,
+three payload copies and three redundant header validations per iteration.
+The estimate is about 18–25% wall time, with the separate join, checked
+arithmetic, frame/watch contract and Native isolation preserved.
+
+OpenJDK 25's [`String.toString`](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/java.base/share/classes/java/lang/String.java#L4205-L4212)
+returns the immutable receiver. Kagari likewise needs only the string value
+here. Its caller must validate the slot and enforce format limits and
+cancellation before publishing. The source stays rooted in the reference
+bank across any poll. Literal leasing and heap tracing already own those
+references.
+
+### G2 / IE20b paired DisplayString experiment retained
+
+`string_concat` reached 0.6329 paired median with 7/7 wins and a
+non-crossing range. The paired process-ratio range is 0.6252–0.6497,
+and the independently aggregated process medians are 16,068.958 →
+10,184.500 µs. The measured candidate is 2.92× Lua. Pair ratios in order
+are 0.6284, 0.6329, 0.6252, 0.6433, 0.6294, 0.6496, 0.6497. All 45 guards
+pass (maximum 1.0282 on `string_eq_equal_length`).
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `array_ref_rw_host` | 1.0138 | 0.9801–1.0223 |
+| `host_callback` | 0.5905 | 0.5835–1.7393 |
+| `native` | 0.6039 | 0.5940–1.7004 |
+| `string_calls` | 0.8139 | 0.7863–1.2642 |
+| `string_constants` | 0.7423 | 0.6962–1.3604 |
+
+All 29 observed opcode vectors are unchanged and the inspected target
+artifact is byte-identical. Release ARM64 `display_string` shrinks from
+596 to 380 bytes with a 192 → 64 byte frame. It validates the source,
+checks `0x100000`, and commits the original pointer at `0x1007614e0`.
+The short ordinary path has no allocator, payload copy, destructor or
+additional call. The wide-string and due-collection path still checks
+cancellation and can call the collector. `drive_from`, `dispatch_effect`
+and `call_native` retain their frame and instruction shapes relative to
+IE20a. The address and literal-pool immediates relocate with the shorter
+handler, including the jump-table base in `drive_from`. The Host-array
+guard has no new write-barrier instruction, call or spill. Its small
+median shift crosses 1.0 across pairs. The four Native-heavy guards again
+have separate process timing modes and broad overlapping ranges.
+
+Seven focused Runtime tests pass, covering exact alias edges across a
+collecting join, UTF-8 content, `DisplayString` cancellation and limit
+precedence, literal publication and cleanup. The structure check,
+workspace formatting, workspace Clippy and diff check pass. Full-workspace
+tests remain CI scope.
+
+### G3 / IE08 slice 2 adjacent producer destinations before editing
+
+`kg inspect` on the current retained image and `--micro-counts` give the
+following material sites. Micro rows have 50,003 iterations. The original
+counts come from the execution-only `--profile` observer, and `kg build`
+and `kg inspect` use the corresponding fixtures with the harness inputs
+10,000 and 20.
+
+| Workload | Dynamic Compact instructions | Adjacent producer and local assignment |
+| --- | ---: | --- |
+| `struct_field_rw` | 700,065 | One reference field read plus two scalar field reads per iteration each copy into a named local. |
+| `struct_field_flat_rw` | 600,055 | Two scalar field reads per iteration each copy into a named local. |
+| `array_i32_rw` | 500,053 | The loop's read feeds a checked add. Its array constructor copies into a local once at setup. |
+| `enum_match` | 1,375,102 | The hot enum payload bindings cross block edges. The per-iteration call result directly feeds the checked sum. |
+| `string_concat` | 1,050,078 | The join result has one move to its named local. Its outgoing length argument still needs staging. |
+| `calls` | 100,011 | The call result feeds checked add. One move per iteration stages the outgoing argument. |
+| `fibonacci` | 218,912 | Recursive calls feed checked add. The transfers stage arguments, materialize a literal or carry a branch result. |
+
+The nested and flat field loops execute roughly 14 and 12 Compact records
+per iteration. Their payload work is respectively three or two managed
+field reads and two writes. Each performs 12 logical scalar bank reads and
+eight writes. The nested loop also performs six reference bank reads and two
+writes (four reads and no reference writes in the flat loop). Neither loop
+allocates or calls in steady state. Moving the producer's final write into
+the exact local gives floors of 11 and 10 records, replacing three or two
+bank reads and writes along with their record fetch and dispatch. The field
+checks, checked arithmetic, back-edge polls, Host checks, observation stops
+and the lexical lifetime of each local remain necessary.
+
+The current ARM64 jump table selects `MoveRef` at `0x10076249c` and
+`MoveScalar` at `0x1007624d0` (including their outgoing aliases). Each
+checks both bank indices and branches to the load/store at `0x100762364`.
+The reference path reloads the bank base from `[sp, #0x60]`. The field path
+still uses the shared effect call at `0x100762dc0`. Running main-thread
+Time Profiler samples place 280/8,799 ms and 273/8,792 ms in the move arms
+for the nested and flat field loops, and 17.51% and 18.88% in the common
+fetch/dispatch range. Applying the removed-record fractions to the shared
+cost and the matching move fractions to the arms gives estimates of about
+6% and 5% respectively. Shared dispatch is attributed proportionally for
+this estimate. It cannot identify individual opcodes in a sampled PC.
+`array_i32_rw` and `enum_match` have 1.17% and 2.94% total move-arm samples
+and no recurring matching adjacent pair in the inspected loop. Separate
+`sample` runs put original calls and Fibonacci heavily in `drive_from` and
+the string workload mostly below the effect call. Those samples group leaf
+PCs and the outlined work dominates the remaining string-boundary cost.
+
+Rust 1.90's [MIR destination propagation](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dest_prop.rs)
+requires equal types and non-interfering live storage for the merged locals.
+Kagari already owns local coordinates through the Release emitter. Limit
+this extension to an adjacent checked producer and store, with the existing
+same-block lifetime check for every use. Calls and managed producers commit
+their chosen result slot after validated completion. The verifier still
+owns type and access bounds, and the emitter preserves observed statements,
+dedicated Debug/None slots and outgoing-window rules.
+
+### G3 / IE08 slice 2 paired producer destination experiment retained
+
+The two primary medians are 0.9227 and 0.9504 with 7/7 wins and disjoint
+absolute-time ranges for each target. The nested pair ratios in order are
+0.9091, 0.9503, 0.9227, 0.9140, 0.9166, 0.9376, 0.9233. The flat ratios
+are 0.9323, 0.9517, 0.9377, 0.9591, 0.9210, 0.9739, 0.9504. All 45
+guard medians pass, with a maximum of 1.0279 on `string_eq_equal_length`.
+
+| Workload | Paired median | Pair range |
+| --- | ---: | ---: |
+| `struct_field_rw` | 0.9227 | 0.9091–0.9503 |
+| `struct_field_flat_rw` | 0.9504 | 0.9210–0.9739 |
+| `array_i32_rw` | 0.9853 | 0.9757–1.0143 |
+| `enum_match` | 0.9986 | 0.9901–1.0157 |
+| `string_concat` | 0.6271 | 0.6164–0.6398 |
+| `calls` | 1.0008 | 0.9758–1.0488 |
+| `fibonacci` | 0.9931 | 0.9536–1.0280 |
+| `array_ref_rw_host` | 0.9652 | 0.9421–0.9812 |
+| `host_callback` | 0.5465 | 0.5349–1.6821 |
+| `native` | 0.5568 | 0.5342–1.7074 |
+| `string_calls` | 0.7818 | 0.7496–1.2146 |
+| `string_constants` | 0.7269 | 0.7160–1.4127 |
+
+The ratio for `string_concat` includes the retained display optimization.
+The G3 artifact has one fewer copy after each join and three fewer in setup
+(50,006 fewer `MoveRef` overall). The nested field
+getters now write directly to `state` (ref 1), `left` (scalar 1), and `right`
+(scalar 2), with 150,011 fewer moves in total. The flat getters directly
+write scalar 1 and 2 and remove 100,007 moves including setup. Across the
+29 micros, the only opcode changes are fewer `MoveRef`/`MoveScalar` events.
+This includes 50,007 fewer `MoveRef` events on each reference-array route
+and one fewer per-iteration scalar copy on each closure route. The checked
+field, array and call instructions, arithmetic and poll counts stay intact.
+
+Release `drive_from`, `dispatch_effect` and `call_native` retain their
+instruction and stack shapes from IE20b. ARM64 differences are link addresses
+and address-materialization offsets. The VM executes fewer dispatches for the
+same checked field/array writes. There is no new unchecked bank path.
+
+All 23 selected Compiler and Runtime tests passed. The count differences
+also select the Runtime closure and Result tests. The structure check,
+workspace formatting, workspace Clippy and diff check passed. The initial
+formatting check required whitespace-only rustfmt changes. Full-workspace
+tests remain CI scope.
+
+### G4 / IE08 slice 3 zero-write local reads skipped
+
+The formatted G3 checkpoint was rebuilt for sampling. Its `drive_from`
+and `dispatch_effect` instruction bytes and addresses match the measured
+G3 image. For this screen, a disposable read-only probe used the normal
+checked std/core providers and Release MIR lowering with the same fixture
+sizes. It recorded every `StoreLocal`, then found ordinary `LoadLocal`
+results used by instructions, terminators or edge arguments in another
+block. It excluded Cell carriers and standalone observations, and also
+counted repeated zero-write local reads separated by calls within a block.
+The latter count is zero in each of the named hot bodies and reached
+callees. The audited `tail_sum` is present in the control module but
+unreachable on the selected switch and nested-loop routes.
+
+| Target | Executed Compact instructions | Eligible hot cross-block copies |
+| --- | ---: | --- |
+| `closure_captured_read` | 500,044 | 0. The receiver is read in its frame slot and the generated body's capture uses stay in one block. |
+| `closure_captured_cell` | 700,057 | 0. The mutable capture is a Cell and the scalar argument's uses stay in one block. |
+| `branches` | 349,933 | 0. The zero-write `n` parameter already supplies the `ForLoopI32` limit. |
+| `switch_dispatch` | 943,808 | 0. The remaining snapshots and copies concern stored locals, constants and selected arm results. |
+| `enum_match` | 1,375,100 | 50,003. `payload_score` copies `ref[0]` to `ref[2]` at word 1 for several successor blocks. |
+| `string_eq_same_ref` | 350,038 | 0. `StringEq` reads both incoming reference slots directly. The equal/different-length routes share this body. |
+| `nested_loop` | 178,250 | 0. `row` is stored on the outer back edge and the inner add already reads its local slot directly. |
+
+The only recurring eligible site would change `enum_match` from 27.5 to
+26.5 instructions per iteration and save one frame-bank read and write per
+iteration. It would keep the one script call, variant/payload checks, polls
+and all zero per-iteration allocations. Release ARM64 has the reference
+copy arm at `0x1007625dc..0x100762610`, including the existing frame-base
+reload from `[sp, #0x60]`, followed by the common load/store. Time Profiler
+attributes 121/8,789 ms (1.38%) to this arm across all 175,010 copies, and
+23.73% to common fetch/dispatch. Proportional attribution to the eligible
+50,003 copies is about 1.3% of execution. Even assigning the entire reference
+copy arm to this one site plus its dispatch share yields about 2.2% in the
+same model. Time Profiler attributes 62.31% and 51.04% inclusively to
+`call_closure` on the two closure targets, including the callee. This is
+evidence for the separate call-path work. No production edit or before/after
+timing pair is warranted for G4 on these targets.
+
+### G5 / IE10 slice 2 checked numeric kernels before editing
+
+On the retained G3 image, `--source-forms --profile=byte_state` reports
+155,013 instructions in 5,000 iterations. `kg inspect` on the authored
+`byte_state` body with the same standard profile and entry shows six
+`NumericBinary`, eight `NumericConvert`, four constant loads, two `CallNative`
+array reads, one `ArraySetScalar`, two checked scalar adds and the loop
+back edge per iteration. The numeric escapes read 20 and write 14 scalar
+slots per iteration. The four U32 binary sites account for eight reads and
+four writes. The two array calls use the prepared checked array read leaf
+and its Native handoff. The setup allocates one array, and the loop allocates
+no heap objects. The body and observer agree on the operation counts.
+
+Two sites already have exact U8 XOR and U8 shift-right checks. Four
+U32 sites still enter the generic integer evaluator (multiply, two adds
+and bitwise AND). In Release ARM64, `drive_from` calls `ScalarOperation::evaluate`
+at `0x100762dec`, via `numeric` inlined into the dispatch loop. The shared
+integer handler at `0x100a39600` decodes width/signedness dynamically,
+constructs complete-carrier bounds through `lsl`, conditionals and
+128-bit compare pairs, then branches to the 2,276-byte `integer_operation`
+body. The frame for `drive_from` is 736 bytes. Time Profiler attributes
+1,130/8,771 ms (12.88%) to the generic integer path including
+`integer_operation` and another 342 ms (3.90%) of leaf samples to
+`ScalarOperation::evaluate` across numeric escape sites. Conversion
+accounts for 703 ms (8.02%) and stays with G6. The Native effect path
+accounts for 19.61% inclusive and still fulfills the current poll/Host
+boundary contract.
+
+The floor for each selected binary site is two checked bank reads, the
+existing full-carrier validation, the fixed checked operator, and one
+write on success. Link-selected shared kernels can remove repeated width,
+operator and comparison selection in the loop. The estimate for
+`byte_state` is an 8–13% reduction, with four kernel substitutions per
+iteration. No wire instruction, integer overflow, operand-domain or shift
+reason, fault PC, watch span, cancellation or Host check is removed. The
+retained F64 add/mul path already implements the arithmetic in
+`float_f64_loop` (250,027 instructions per 50,003 iterations) as ordinary
+`fadd`/`fmul`. Its two float operations are guards for this slice.
+
+[PUC Lua 5.4.9's VM](https://www.lua.org/source/5.4/lvm.c.html) binds a
+specific arithmetic or bitwise operator to each opcode and uses shared
+operand-admission macros. Its runtime values are tagged and its integer
+arithmetic follows Lua's contracts. Kagari's verifier supplies an exact
+operator and domain before link, and execution still has to preserve
+complete-carrier validation and checked overflow. Keep existing IR/wire
+ops and use compact prepared selection with shared `kagari-exec` kernels.
+
+### G5 / IE10 slice 2 checked kernel trial withdrawn
+
+All 45 median guards pass. `forms_byte_state` has median 0.7235 and a
+0.7160–1.2680 range, with only 4/7 wins and overlapping process ranges.
+The pairs are 0.7160, 0.7235, 1.2677, 1.2680, 0.7177, 0.7224, 1.2618.
+The four forward-workload pairs put the baseline at 1,244–1,251 µs and
+the candidate at 896–901 µs. The three reverse-workload pairs put the
+baseline at 945–949 µs and the candidate at 1,198–1,201 µs. The control
+rows below show the same order-sensitive modes present on earlier trials.
+The mode effect cannot be attributed to the new numeric sites from these
+pairs. The result misses the primary consistency rule.
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `float_f64_loop` | 1.0006 | 0.9817–1.0327 |
+| `array_ref_rw_host` | 0.9852 | 0.9803–1.0285 |
+| `host_callback` | 0.5511 | 0.5448–1.6957 |
+| `native` | 0.5477 | 0.5444–1.6831 |
+| `string_calls` | 0.7931 | 0.7835–1.2259 |
+| `string_constants` | 0.7908 | 0.7851–1.4415 |
+
+`byte_state` kept all 155,013 instructions and the 29 micro opcode
+inventories also stayed identical. The candidate's U32 add, multiply and
+AND kernels (72, 80 and 52 bytes) validate high halves and execute `adds`,
+`mul` and `and` inline with their existing result and fault conditions.
+The saved candidate sample has no generic integer handler in this loop.
+It places 187/8,835 ms (2.12%) in the three typed kernels and 601 ms
+(6.80%) in the new prepared-site dispatch. `drive_from` shrank from
+11,200 to 11,072 bytes and retained the 736-byte frame. The 16-byte
+prepared enum, up from a 4-byte descriptor, now uses `ldr q0` and a
+`str q0` stack argument at `0x100762df0` before the outlined selector.
+The previous hot path passed the 4-byte descriptor in a register. That
+new stack transport independently fails the code-shape gate. The existing
+floating fast arms still emit `fadd`/`fmul`.
+
+Production code was withdrawn once the primary range was known. The
+already-running micro pairs finished with the unchanged candidate image.
+There is no retained-change test, numeric-matrix or workspace Clippy
+result for this trial.
+
+### G6 / IE11 canonical carrier proof before editing
+
+Interpret a 64-bit lane according to its exact verified type. A signed
+integer uses the sign extension of its mathematical value. An unsigned
+integer uses zero extension. The invariant is over initialized slots and
+rooted typed payloads. It does not infer initialization from scratch
+capacity. A strict widening preserves these bits when the source is
+unsigned or the target is also signed. An unsigned source going to a
+wider signed target fits its positive range. For example `u8(255)` can
+be copied to `i32`, while `i8(-1)` cannot be copied to `u32` this way.
+
+| Producer or boundary | Canonical-carrier evidence |
+| --- | --- |
+| `LoadImmI`, scalar `LoadConst` | [Instruction verification](../crates/kagari-bytecode/src/verify/structure/ops.rs) checks the immediate's exact destination bounds and exact typed constant. [Constant payload admission](../crates/kagari-bytecode/src/program.rs) and [linking](../crates/kagari-runtime/src/code.rs) encode signed/unsigned constants into `u64` only after their domain is checked. |
+| Inline I32/I64 arithmetic and induction | [`drive_from`](../crates/kagari-runtime/src/vm/dispatch.rs) uses checked typed operations. A successful narrow signed result casts to `u64` from its signed type, including the checked `ForLoopI32` increment. Reduced I32 remainder produces the exact signed I32 value. I64's entire carrier space is valid. Comparison/identity opcodes write Bool 0/1. |
+| Numeric arithmetic, bitwise, shifts, negation and casts | [`NumericOp` contracts](../crates/kagari-bytecode/src/word/numeric.rs) prove exact input and result types. [`NumericEvaluation`](../crates/kagari-runtime/src/vm/numeric.rs) and the [shared kernels](../crates/kagari-exec/src/numeric_exec/payload.rs) validate domains, apply numeric rules, and return the full canonical bits. [Integer operations](../crates/kagari-types/src/integer.rs) check output width or apply the defined wrap before packing. String/hash length and hash lanes return U64, and predicates return Bool. |
+| Ordinary banking, outgoing arguments, control merges, calls and returns | [Forward flow verification](../crates/kagari-bytecode/src/verify/flow.rs) requires initialized reads and exact typed staged inputs. The [runtime handoff](../crates/kagari-runtime/src/vm/call.rs) copies admitted input and result bits, including ordinary, tail and interface routing. Linked closure and Future bodies require matching capture and argument types and copy pre-existing canonical payloads. Debug observation reads a typed slot without writing it. |
+| Heap aggregate, array, Cell, enum, tuple, range and interface carriers | The verifier admits exact managed element/field/payload types. Runtime [aggregate](../crates/kagari-runtime/src/vm/aggregate.rs), [array](../crates/kagari-runtime/src/vm/arrays.rs), [Cell](../crates/kagari-runtime/src/vm/closures.rs), [range](../crates/kagari-runtime/src/vm/ranges.rs) and [interface](../crates/kagari-runtime/src/vm/interfaces.rs) paths copy those bits through typed layouts and preserve bounds, slot kind and Host storage checks. Public aggregate/DTO scalar inputs validate exact types and bits before allocating or storing. |
+| Statics, parked frames, and asynchronous completion | [Static initialization](../crates/kagari-runtime/src/vm/statics.rs) validates exact scalar output before publication. Reads and stores keep the declared type. [Parking](../crates/kagari-runtime/src/vm/parking.rs) saves and restores the associated frame banks. [Task completions](../crates/kagari-runtime/src/task.rs) and [script task publication](../crates/kagari-runtime/src/vm/driver/script.rs) validate scalar bits against the result type before the checked await copies them. |
+| Host ingress, typed API and declared field getters | [Entry argument admission](../crates/kagari-runtime/src/vm.rs) uses `valid_scalar` before writing raw bits. [Typed Rust scalars](../crates/kagari-runtime/src/scalar.rs) use sealed concrete encoders. [Host field binding](../crates/kagari-runtime/src/host/binding.rs) fixes the exact returned type and uses the same encoding before the runtime publishes the getter result. Argument/view/ownership checks remain at the existing boundaries. |
+| Native adapters and bundled builtins | [Typed Native output](../crates/kagari-runtime/src/native/binding.rs) uses `Scalar::encode`, including boxed Option and declared Host returns. [Bundled integer methods and checked casts/parsers](../crates/kagari-runtime/src/native/bundled/numeric.rs) use bounded or wrapped arithmetic and exact parse/convert contracts before writing scalar, Option, tuple or Result payloads. Generic bundled raw adapters are internal and their numeric callers use [sealed typed scalar encoding](../crates/kagari-runtime/src/native/bundled/scalars.rs), zero constants or the valid Char-to-U32 identity. [Prepared array and reduction operations](../crates/kagari-runtime/src/vm/native.rs) copy exact array elements, compute U64/Bool lengths and predicates, or use the checked typed accumulator. Native reentry with preselected bits comes from these typed bank or receiver payload paths, while raw ingress validates as above. |
+| Native code execution and reload | The [native scalar projection](../crates/kagari-bytecode/src/native/scalar.rs) supports Unit/Bool/I32 slots and cannot admit the narrow or 64-bit integer slots needed by these widened pairs. The historical single-entry AOT path returned its checked result to the host without writing to an interpreter result lane; [J06 AOT](spec/aot.md) now uses shared Compact ingress. Current and retained images independently verify their exact executable contracts; reload, closure leases and park/resume do not retype a saved payload. |
+
+`kg inspect` and the 155,013-instruction `--profile=byte_state` observation
+record 40,000 conversions over 5,000 iterations. The five bit-preserving
+sites are three U8→U32, one U32→U64 and one U8→I32. U32→U8 is executed
+twice and I32→U32 once, and those need conversion behavior. The five
+eligible sites currently read and write one bank slot and each call
+`ScalarOperation::evaluate` and the shared converter. They require no
+allocation or language call. As in G5, the full loop has two checked Native
+array reads, no loop allocation, one array mutation and an existing checked
+back edge per iteration. The converter is 1,340 bytes in Release. It saves
+80 bytes in its prologue, selects source and target, then tests against
+`0xff` at `0x100a5a158` or checks the high half at `0x100a5a120` before
+writing the same bits through a result buffer. The accepted-image Time
+Profiler samples assign 703/8,771 ms to this converter. Proportionally the
+five eligible calls are about 5% of the full workload, before removing
+their evaluator and fault-result setup. The expected time reduction is
+around 6–10%. One checked bank read and write per cast remain needed for
+the two exact slot types. There is no change to watch scopes, polls, checked
+overflow, Native handoff or fault order for non-widening conversions.
+
+[JVMS 25 `i2l`](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-6.html#jvms-6.5.i2l)
+defines widening int to long by sign extension. Its operands have different
+JVM stack categories. Kagari already stores both widths in canonical 64-bit
+lanes. Release can lower a provably bit-preserving conversion to a local
+`MoveScalar` while the verifier admits only the exact range inclusion.
+The existing exact outgoing types, non-widening conversion checks and
+source-free admission remain authoritative.
+
+### G6 / IE11 widening move trial withdrawn
+
+The Release artifact changes 25,000 `NumericConvert` events to local
+`MoveScalar` events on `byte_state` (40,000 → 15,000 conversions), with
+155,013 total events and the three bit-changing casts still present.
+The 29 micro opcode vectors stay identical. The checked local moves use
+the existing ARM64 two-bank-index-check, load and store path. `drive_from`
+retains its 11,200-byte body and 736-byte frame. The effect and Native
+handlers retain the same instruction shapes. Differences in their dumps
+are address and literal relocations. The candidate sample reduces converter
+leaf weight from 8.02% to 363/8,834 ms (4.11%).
+
+The primary paired median is 0.6753, but only 5/7 pairs are faster and
+the range crosses 1.0 (0.6691–1.2206). The seven ratios are 0.6753, 0.6691,
+1.2092, 1.2206, 0.6742, 0.6720 and 0.8882. As in G5 the primary and the
+Native-heavy controls show timing modes that vary with workload order.
+All 45 median guards pass (maximum 1.0249 on `string_eq_equal_length`).
+
+| Explicit guard | Paired median | Pair range |
+| --- | ---: | ---: |
+| `float_f64_loop` | 0.9995 | 0.9980–1.0312 |
+| `array_ref_rw_host` | 0.9709 | 0.9677–0.9823 |
+| `host_callback` | 0.5480 | 0.5398–1.6489 |
+| `native` | 0.5529 | 0.5397–1.6372 |
+| `string_calls` | 0.8136 | 0.7775–1.2238 |
+| `string_constants` | 0.7428 | 0.7242–1.3883 |
+
+Production code was withdrawn at the primary consistency failure. The
+in-flight micro suite finished on the same binaries. The canonical carrier
+inventory describes the existing contract and remains available. There is
+no retained-change correctness or Clippy claim for this candidate.
+
+### G7 / IE09 slice 2 shared constants skipped
+
+The retained image's `--profile=fibonacci` reports 218,912 instructions,
+21,891 `JumpIfLtI32`, 10,945 `SubI32Imm` and 10,945 `SubI32`. `kg inspect`
+shows `LoadImmI 2` at word 2, consumed by the branch at word 3 and reused
+through a temporary by `n - 2` at word 12. The branch-only scope of this
+slice could use the signed i8 `JumpIfLtI32Imm` while keeping the literal
+for the later arithmetic. This leaves the instruction count constant and
+saves one checked bank read per call. It adds no allocation, changes no
+call staging, and leaves all entry polls, checked subtract behavior and
+watch points in place. Absorbing the single adjacent move at the second
+subtract is the already withdrawn narrow slice.
+
+In ARM64 the register branch uses `0x1007627b4..0x1007627d8` to compute,
+check and read the RHS and jump to the shared branch tail. The immediate
+arm at `0x1007628c8` loads the signed byte before that same tail. On the
+Fibonacci workload, Time Profiler puts 51/8,829 ms (0.58%) in the register
+RHS sequence, 439 ms (4.97%) in the retained shared branch tail, and
+27 ms (0.31%) in the entire immediate-load arm used by literal producers.
+The short RHS replacement has an expected contribution below 1%, with
+the common dispatch, comparison and branch still present.
+
+The other targets do not supply a larger same-wire case. `branches`
+executes all 90,000 remainder events as `RemI32Imm`. `tail_recursion`
+executes 1,000 `SubI32Imm` and still needs its exact zero equality,
+which has no immediate opcode. In `switch_dispatch`, its loop limit
+50,003 does not fit the signed i8 branch immediate, the mask has no
+integer immediate form, and its arm literals produce match results.
+`byte_state` uses U32 constants in generic arithmetic/bitwise operations,
+for which there are no corresponding immediate words. The proof would
+need a different wire or a different mechanism for these targets. The
+experiment was skipped before a production edit. There is no candidate
+or paired improvement to report.
+
+### G8 / IE14 induction fusion skipped
+
+The retained Release image executes 155,013 instructions in 5,000
+`byte_state` iterations and 943,808 in 50,003 `switch_dispatch` iterations.
+In both inspected bodies the induction tail is `LoadImmI 1`, `AddI32`,
+`MoveScalar` of the invariant limit, `JumpIfLtI32`, and `JumpBack` on
+continuation. The checked bank traffic is five payload reads and three writes
+per regular iteration. A latch with one scope could do one checked read of
+each of the counter and limit, one counter write, one checked add and one
+comparison, and retain the single continuation poll. It would save nearly
+four dispatches per iteration without modifying allocations or calls. The
+two Native reads per `byte_state` iteration and two inner match transfers per
+`switch_dispatch` iteration would still execute.
+
+`kg inspect` places the `byte_state` local `index` at words 35..57,
+between the update at 56 and the conditional jump at 58. For
+`switch_dispatch`, local `value` spans words 16..19, between the update
+at 18 and the conditional jump at 20. A disposable pass over the actual
+Release MIR confirms update/condition scopes 5/4 and 3/2, respectively.
+The existing `ForLoopI32` represents one watch scope while its two origin
+entries attribute the checked add and the polling back edge separately.
+The inner and outer `nested_loop` latches have matching scopes (4 and 2,
+respectively), emit both fused sites, and execute 53,159 fused loop events
+in 178,250 total instructions.
+
+ARM64 `AddI32` at `0x100762878` reads both bank operands and branches on
+the checked add's overflow. The fused arm at `0x100762640` loads the
+signed step from its record and still branches on overflow. Time Profiler
+puts 32.05% of `switch_dispatch` and 16.98% of `byte_state` in common
+record dispatch. Weighting only that component by four removable events
+per iteration gives illustrative ceilings of about 6.8% and 2.2%,
+respectively, for the dispatch component alone. The `JumpBack` poll
+prelude accounts for 5.08% and 0.44%, respectively, across all sites and
+is required even on a fused back edge. The qualifying same-scope
+opportunity in both target latches is zero. No production edit or paired
+candidate was made.
+
+### G9 / IE20c small dynamic string storage: pre-edit evidence
+
+The retained Release image runs 1,000,072 instructions in 50,003
+`string_concat` iterations. `kg inspect` shows three `DisplayString`
+aliases, one `StrConcatN` with three staged inputs, and one sealed
+Native length call per iteration. `StrConcatN` allocates a page-backed
+three-reference parts array and an individual flat string with a 72- or
+92-byte payload. The join sizes three immutable inputs, then rereads the
+three parts and copies 72 or 92 bytes once. It keeps the entry poll, the
+allocation check, three chunk polls, and the final poll before publication.
+The following Native length read has its own admission and poll. Page
+storage changes no bytecode, Native calls, watch intervals, or copy count.
+
+The ARM64 join allocates via `__rust_alloc` at `0x100760b88` before
+the copying calls and calls `finish_string` at `0x100760df0` after the
+final poll. The finish path initializes the eight-byte string header and
+tail-branches to `publish_individual`. The retained image's Time Profiler
+trace has 8,829 ms of running VM samples. The direct join allocator
+stack accounts for about 4.4%, and collector free stacks under the join
+for 4.5%, mostly outside page sweep. These are disjoint paths. The copy
+helper is 12.91% inclusive and the Native invocation 5.07%, neither
+removable by storage selection. Replacing individual allocation and
+reclamation with a free-bit reservation and bitmap sweep gives an
+allocator ceiling around 9%, with a tentative 3–6% net estimate after
+maintaining the page reservation and charging the published object.
+
+Small joins can reserve a size-class slot after the allocation poll, keep
+it private across all subsequent polls, and write UTF-8 directly into it.
+The collector must keep the reserved slot without tracing its unfinished
+header or counting it as a published object. Publication charges the
+actual size class, and errors or unwinding release the reservation. Large
+joins and independently leased immortal strings keep the individual
+owner. No copying poll moves across an allocation or publication.
+
+### G9 / IE20c page-backed string joins retained
+
+The result uses an occupied page slot while copying. Collection preserves
+the bit without reading the uninitialized header and excludes its stride
+from the live-byte sum until publication. The reservation returns the
+slot on error or unwind. A bounded actor uses the original individual
+allocation when size-class rounding would change its live-byte admission.
+Large strings, other dynamic-string producers, and leased literals keep
+their existing builders. This trial changes the hot join route only.
+
+The seven cumulative `string_concat` ratios against the frozen image were
+0.5546, 0.5496, 0.5499, 0.5458, 0.5456, 0.5294 and 0.5488. The median is
+0.5488, 7/7 faster with disjoint process-median ranges. The prior retained
+image's ratio against that same floor was 0.6271. Normalizing both
+measurements to the frozen image gives 0.8752 for the incremental effect.
+This is a ratio of campaign medians. All 45 execution guards passed, with
+maximum 1.0212 (`string_eq_equal_length`). The explicit Host-reference
+array, Host callback, Native, string calls and string constants ratios
+were 0.9699, 0.9303, 0.9388, 0.9649 and 0.9980.
+
+All 29 micro instruction vectors match the preceding image, including
+`string_concat` at 1,000,072. ARM64 replaces the join's per-result system
+allocation with `Classes::allocate` at the call site `0x1007a42f8`.
+The remaining allocator samples under the join are infrequent page
+refills and sweeps. Inclusive join samples fell from 38.60% to 32.18%.
+The `drive_from` frame is still 736 bytes, with the same 185 SP-relative
+instructions and the same vector spill/reload pair. The extracted hot
+copy helper shrank from 564 to 536 bytes and its frame from 144 to 128
+bytes. The enclosing join grew from a 224-byte to a 352-byte frame to
+carry the input descriptor, layout decision and error result across the
+two storage paths. The copy still dispatches a poll per nonempty chunk,
+and the writer performs one payload copy per fragment.
+
+### G10 / IE03 certified tail restart: pre-edit evidence
+
+`kg inspect` shows a two-scalar outgoing snapshot at words 8 and 9
+in `tail_sum`, a direct self call at word 10 and its private return at
+word 12. The micro observer records 11,016 logical events for 1,000
+recursive iterations, including 1,002 direct calls and 1,003 entry
+polls. Its ordinary return events include 1,000 elided under the current
+unobserved interpreter. Each physical restart copies two scalar reads to
+two scalar writes and updates the entry PC and tail diagnostic bit in an
+existing frame. It allocates no frame, lease, or heap object.
+
+ARM64 first loads/searches the tail-site table on the ordinary direct path
+and then resolves the same body and consults the table again in the
+inlined fallback. The calls use the singleton exits of two emitted binary
+searches (`0x100763348..0x100763370`, `0x100763568..0x1007635b8`,
+`0x100763464..0x10076349c`, `0x10076361c..0x10076364c`). Across an
+8,809 ms running Time Profiler sample these ranges are 5.69%. The required
+argument copy still contributes 2.27% in `memmove` plus 1.04% in range
+checking. A link-only instruction bit permits a single certificate test
+and same-image/body check, reusing the loop's body and bank bases after
+the copy. The estimate is 4–6% after retaining the call poll, entry poll,
+budget transfer, observed fallback, and tail attribution.
+
+The 218,912 observed Fibonacci events include 21,891 direct calls and
+21,892 entry polls. Both recursive calls continue with ordinary work.
+The two tail-reuse search bodies have zero Fibonacci samples. The
+common body match/empty-list path overlaps ordinary target resolution,
+so its inclusive 2.01% is only a ceiling. Fibonacci is a guard for the
+common dispatch shape; the qualifying primary mechanism is the tail row.
+The Compact wire and verifier's certificate checks stay in place.
+
+### G10 / IE03 prepared self-tail restart retained
+
+The seven frozen-image comparisons for `tail_recursion` were 0.6282,
+0.6311, 0.6301, 0.6819, 0.6247, 0.6162 and 0.6278. Median 0.6282,
+7/7 faster, with disjoint ranges. The preceding image measured 0.9991
+against the same frozen comparator. Fibonacci, an ordinary recursive
+call guard, was 0.9740. All 45 guarded medians passed, with maximum
+1.0261 (`string_eq_equal_length`). Host reference array, Host callback,
+Native, string calls and string constants were 0.9703, 0.9398, 0.9221,
+0.9572 and 0.9997.
+
+ARM64 tests the link bit with `tbz w13, #31` at `0x100762f60`.
+A current body-index match and caller destination check lead to the
+same checked argument copy and entry PC write. The two binary searches
+and the post-copy frame-result materialization/body lookup are absent
+on restart. The 12-byte prepared record and 736-byte dispatch stack
+frame remain. The main dispatch grows by 64 bytes in total, with the
+same one vector spill/reload pair and five fewer explicit SP/FP memory
+operands. In the 8,557 ms candidate trace, the bit/eligibility path is
+5.63% including target extraction and the existing epoch/body checks.
+The copy is still present and shows up in `memmove` and range checks.
+The paired improvement exceeds the pre-edit direct-PC estimate. Search
+and copy path samples can establish the changed work, but do not isolate
+the full elapsed-time difference from code layout and dispatch effects.
+
+All 29 observed micro instruction vectors agree with G9. Observation
+still uses ordinary frames and reports 11,016 logical events on the
+tail case. The unobserved call route continues to reuse its already
+admitted frame and consume a transfer budget, with no new wire opcode.
+Five focused tests cover verifier admission, scalar argument order,
+observed overflow/cancellation, retained-image calls, reservation rollback
+and a bounded scheduler transfer. Structure, fmt, workspace Clippy and
+diff checks passed. Workspace tests remain in CI.
+
+### G11 / IE17 interface admission: pre-edit evidence
+
+The retained Release image records 750,069 instructions in 50,003
+`interface_poly` iterations and 45,014 in 5,000 source-form
+`interface` iterations. `kg inspect` shows `CallInterface` at word 28
+of the polymorphic loop with an empty user window, and at word 13 of
+the scalar loop after one `MoveToOutScalar`. Each iteration reads one
+box, resolves one method and stages one receiver. The micro method
+reads one scalar field through its reference receiver. The source form
+shifts one staged scalar argument to bind its scalar receiver. Both
+execute one call, one callee entry poll and one return, without
+per-iteration heap allocation. The micro allocates three structs and
+three boxes in setup; the source form allocates one box.
+
+ARM64 at `0x10075da08`, `0x10075dbf8`, and `0x10075dc5c` calls
+the method lookup, generic reserve and generic entry helpers,
+respectively, from a 1,316-byte `call_interface`. The cross-view
+search part of the method helper (`0x100844130..0x1008441bc`)
+has zero leaf samples on either workload. The full method helper is
+1.80% in the micro and 1.89% in the source form. Both call the original
+box view and execute the same-view fast path. Even eliminating that
+helper entirely would miss the 3% threshold. G11 skips table flattening.
+
+In separate 8.84-second running samples, ordinary `reserve` and
+`enter` account for a combined 20.36% and 25.72% inclusive. The entry
+portion includes the required prefix copy and ref clearing. A current
+script target can share the existing argument placement and binding,
+check the cached scratch admission, and switch to the admitted frame
+without a generic effect result, out-of-line reserve or outer lease
+restart. This should remove approximately 8–15% after retaining
+the method lookup, receiver null rejection, reference roots, entry
+and call polls, transfer budget and ordinary Native/growth fallback.
+The call wire and per-iteration memory traffic for script-visible
+operands remain the same.
+
+### G11 / IE17 in-loop interface admission withdrawn
+
+The isolated script-frame experiment shared the ordinary placement,
+prefix binding, and scratch admission. It tried the fast route only
+for the active image and used the complete ordinary path otherwise.
+No interface table changed.
+
+Both target rows met the timing gate. The seven `interface_poly` ratios
+were 0.8594, 0.8680, 0.8615, 0.8697, 0.8632, 0.8928 and 0.8496
+(median 0.8632). The seven `forms_interface` ratios were 0.5834,
+0.5825, 0.7601, 0.7500, 0.5849, 0.5800 and 0.7540 (median 0.5849).
+Both had 7/7 faster pairs and disjoint process-median ranges. All 45
+timing guards passed, with maximum 1.0348 (`array_i32_rw`). Host
+reference array, Host callback, Native, string calls and string
+constants were 0.9847, 0.5544, 0.5539, 0.7875 and 0.7940.
+
+The ARM64 quality gate rejected the new frame transfer. `drive_from`
+grew from 11,264 to 13,376 bytes and its stack frame from 736 to 848
+bytes. Explicit SP/FP-relative memory operands grew from 182 to 310,
+including new recurring stack traffic to carry the call operands and
+frame result. At `0x1007627c8` the new out-of-line admission writes
+its result to the stack; the following loads unpack the result and
+spill two frame coordinates back onto the stack. The original effect's
+`CallNative` stub still emits the same argument setup and call shape
+at a new address. Time Profiler puts the new admission helper at
+19.54% inclusive on the micro, replacing the reserve/entry stack.
+All 29 micro instruction vectors match the previous image. The
+production patch was withdrawn after assembly review, while the
+already-built candidate finished its remaining measurements.
+
+### G12 / IE21 current-image closure admission: pre-edit evidence
+
+The three micros execute 500,041 (`closure_stateless`), 500,044
+(`closure_captured_read`), and 700,057 (`closure_captured_cell`) Compact
+events in 50,003 iterations each. Source-form `capture_cell` executes
+60,016 events in 5,000 iterations. Each has one `CallClosure` and one
+callee entry poll and return per iteration. `kg inspect` shows each
+micro stages one scalar argument. The generated prefix is empty,
+one scalar, or one traced cell reference, respectively. The source
+form has one traced cell and no arguments. The two cell bodies each
+perform one cell write and either one or two cell reads. Closure and
+cell allocations occur in setup. Live calls reuse the same object.
+
+The 1,596-byte ARM64 `call_closure` loads the frame's body again for
+placement and receiver type, calls `GcHeap::callable` at
+`0x100761760`, validates its signature/lineage and capture shape, and
+calls generic reserve/entry at `0x1007619f8` and `0x100761a50` on the
+generated route. The named route has its own reserve call. Time
+Profiler puts the total call helper at 60.57%, 61.71%, 51.77%, and
+48.89%, respectively. The ordinary reserve and entry portions sum
+to 23.69%, 24.88%, 29.47%, and 28.93%. These percentages include
+mandatory binding, clearing and cached limit checks. The generated
+receiver still needs its borrowed weak-table entry. The signature and
+capture layout checks are shared with the complete fallback.
+
+The trial keeps a small success/failure return at the interpreter call
+site, using the already published top frame on success. It can avoid
+the generic reserve result and outer frame/lease restart when current
+code and previously admitted scratch suffice. The estimate is 8–15%
+after retaining all necessary validation and writes. There should be
+no change in Compact instruction events or allocations. A retained
+caller or callee, fault, observation or need for growth takes the full
+original admission path, including lease ownership when necessary.
+
+### G12 / IE21 guarded closure frame switch retained
+
+| Target | Median vs frozen | Seven ratios | Pairs faster |
+| --- | ---: | --- | ---: |
+| `closure_stateless` | 0.8437 | 0.8337, 0.8464, 0.8513, 0.8431, 0.8657, 0.8418, 0.8437 | 7/7 |
+| `closure_captured_read` | 0.8528 | 0.8176, 0.8556, 0.8366, 0.8540, 0.8528, 0.8558, 0.8491 | 7/7 |
+| `closure_captured_cell` | 0.8852 | 0.8770, 0.8862, 0.8663, 0.8852, 0.9154, 0.8806, 0.8897 | 7/7 |
+| `forms_capture_cell` | 0.7947 | 0.7857, 0.7875, 0.8952, 0.8748, 0.7917, 0.7947, 0.8918 | 7/7 |
+
+All 45 guards passed. The highest was 1.0035 (`switch_dispatch`).
+Host reference array, Host callback, Native, string calls and string
+constants were 0.9675, 0.9733, 0.9712, 0.9532 and 0.9953. The source
+form has overlapping ranges when pooling processes in reverse and
+forward order, but all 11 within-process observations in every pair
+are disjoint. One stateless candidate sample (6.066 ms in pair five)
+exceeds that pair's baseline range. Its ten neighbors are all below
+the baseline range, and the process medians are disjoint. The outlier
+remains in the reported data.
+
+The ARM64 arm at `0x1007630bc` calls a 988-byte out-of-line checked
+admission. It receives the boolean in `w0`, with no frame-result stack
+transport. The fast helper calls the same `closure_plan` as the slow
+helper and keeps the same `ReservedCall::enter` prefix binding. It does
+not call generic `CallHandoff::reserve`. The dispatch frame stays
+736 bytes, with the same general vector spill/reload pair. Dispatch
+text increases by 448 bytes for the added branch and transfer.
+In the captured-read Time Profiler trace, the complete validator is
+26.14% inclusive and required entry is 8.91%. Generic reserve drops
+out of the captured-read top stack. The callable object representation,
+capture and signature policy, observation, polls, and transfer budget
+stay the same. All 29 micro instruction vectors and the 60,016-event
+source-form vector match the previous image.
+
+Three focused closure tests and one synchronous Native reentry test
+passed. The borrowed-callable lease-through-sweep test passed under
+strict-provenance Miri. The fixture-compiling Miri variant initially
+stopped at the isolated `getcwd`; native tests covered those fixtures.
+Supplemental fixture and stripped-artifact Miri runs were ended before
+reporting a result. The focused borrowed-lease Miri test completed.
+Structure, fmt, workspace Clippy and diff checks passed.
+
+### G13a / IE02 checked struct fields: pre-edit evidence
+
+The retained image executes 550,054 (`struct_field_rw`) and 500,048
+(`struct_field_flat_rw`) events in 50,003 iterations. The nested case
+reads one traced field and two scalar fields, then writes two scalar
+fields. The flat case has the same scalar traffic without the outer
+reference load. Source-form `field` executes 40,013 events in 5,000
+iterations. Its inspected loop has two scalar reads and one scalar
+write around the checked arithmetic. All allocate only at setup.
+There is no per-iteration language call. Object layout, bounds, exact
+Local/Host ownership and checked arithmetic determine the required
+receiver/field accesses and the store commit order.
+
+ARM64 `dispatch_effect` publishes the PC, reloads the 12-byte record,
+and jumps through its table in `0x100764d80..0x100764e28`. This
+prefix alone is 16.97%, 17.94% and 16.71% in the three current
+workloads. The field readers and writers themselves also contain
+required checks (`read_field` at `0x100790c28`,
+`store_struct_field` at `0x10076a71c`). The trial can remove the
+generic effect entry and redispatch from each eligible field access
+while sharing the exact read and write helpers, using checked scratch
+indices and leaving PC publication with the complete failure path.
+Both success and failure produce the same Compact instruction vector.
+Successful operations write their destination or field once. Any
+failed attempt precedes a write and falls back to the full effect
+implementation. Reference stores retain the original Host check.
+Estimated removable time after a narrow helper branch is 8–14%.
+
+### G13a / IE02 checked struct field dispatch retained
+
+| Target | Median vs frozen | Pair range | Faster |
+| --- | ---: | ---: | ---: |
+| `struct_field_rw` | 0.7855 | 0.7833–0.7911 | 7/7 |
+| `struct_field_flat_rw` | 0.7863 | 0.7748–0.7943 | 7/7 |
+| `forms_field` | 0.4807 | 0.4801–0.8808 | 7/7 |
+
+All three paired process-median ranges are disjoint. The preceding
+frozen-normalized ratios were 0.9109, 0.9234 and 0.9998. The source
+form has two baseline timing modes; all seven pairs favor the trial.
+All 45 guards pass, maximum 1.0102 (`enum_construct_match`). Host
+reference array, Host callback, Native, string calls and string
+constants ratios are 0.9708, 0.9207, 0.9179, 0.9595 and 1.0072.
+The actual Native stub keeps the same argument setup after relocation.
+
+The success path calls a 220-byte family helper, then branches
+straight to the next prepared word at `0x1007628e4`. The only
+`Fault` drop in the helper is behind the failure branch, which also
+replays through the existing effect. The copy of `AggregateSite` to
+the helper's argument area is a 24-byte ABI transfer. The common
+`drive_from` frame stays 736 bytes with the same vector spill pair.
+Dispatch text grows by 128 bytes, and the cold effect function
+shrinks by 500 bytes. The candidate's call stack samples show the
+shared field read/write helpers directly under `try_struct_field`.
+The 29 micro instruction vectors remain identical, including the
+nested and flat primary workloads.
+
+### G13b / IE02 checked scalar arrays: pre-edit evidence
+
+The Release `array_i32_rw` observer records 500,052 events in 50,003
+iterations, with 50,006 `ArrayGetScalar` and 50,003 `ArraySetScalar`.
+`kg inspect` puts the loop pair at words 12 and 14, followed by
+three final reads outside the loop. Each iteration reads the array
+ref and checked index for each operation, loads one scalar element,
+performs the checked increment and stores one scalar element. One
+256-element scalar array is allocated in setup. There are no calls
+or allocations inside the loop. The back-edge poll and index domain
+remain as before.
+
+In the retained G13a ARM64 image, the generic effect entry
+`0x100764e00..0x100764ea8` consumes 752/8,819 ms (8.53%) in Time
+Profiler. The complete effect is 24.97% inclusive, including the
+required element access. The scalar reader calls
+`load_array_element` at `0x10076536c`; its range, receiver and type
+handling remain charged. A checked helper can reuse the live bank
+bases and bypass PC publication, a record reload and generic
+redispatch on success. A failed access writes nothing, and the
+ordinary path reports the original bounds/layout fault. Retain
+reference access rules and the sealed Native array read in
+`byte_state`. Estimated removable time after the narrow helper
+and success branch is 4–7%.
+
+### G13b / IE02 checked scalar array dispatch retained
+
+The seven frozen-Mac ratios on `array_i32_rw` were 0.8612, 0.8716,
+0.8603, 0.8612, 0.8728, 0.8612 and 0.8510. The median was 0.8612,
+7/7 faster with disjoint process-median ranges. The last retained
+image measured 0.9776 on the same comparator. All 45 guards passed,
+maximum 1.0091 (`enum_construct_match`). Host reference array, Host
+callback, Native, string calls and string constants ratios were
+0.9785, 0.9262, 0.9132, 0.9692 and 0.9996.
+
+The scalar array success path calls the 92-byte wrapper at `0x10076820c`
+and resumes at the next word without going through the generic effect
+entry. The shared array implementation keeps the index conversion,
+element bank and length checks. Only a failure branches to the wrapper's
+`Fault` drop and then to ordinary dispatch. ARM64 `drive_from` remains
+11,840 bytes with its 736-byte frame and the same vector spill pair.
+Its effect helper shrinks from 9,064 to 8,328 bytes. The snapshot
+call stacks show `array_access` under the scalar wrapper; all 29
+micro instruction vectors match G13a. Ref writes keep the same checked
+Host retention route.
+
+### G13c / IE02 checked enum tags: pre-edit evidence
+
+In 50,003 iterations, `enum_match` executes 1,375,100 instructions
+and `enum_construct_match` executes 1,450,100. Each has 75,004
+`TestEnumVariant` events and no dynamic `EnumTag` events. `kg inspect`
+shows one or two tests in the shared `payload_score` callee, at
+words 2 and 10. Each tag test reads one ref and a checked ordinal
+and writes one boolean. Payload reads remain different operations.
+The workloads call the script callee once per iteration. The
+construction micro allocates one enum per loop iteration, and the
+plain match reuses both preallocated alternatives.
+
+In the G13b image the generic effect prologue and record dispatch
+(`0x100764e00..0x100764ea8`) account for 5.09% and 4.83% of
+running samples. General aggregate argument setup adds 2.03% and
+1.39%, and its read prologue adds 2.36% and 1.82%. Payload reads
+and allocation share parts of those samples. The actual tag block,
+`0x10076a7e4..0x10076a824`, is 0.48% and 0.47%. The trial avoids
+the effect and general aggregate entry on valid tag reads. It uses
+the same null and ordinal range checks in both paths, changes no
+poll or opcode, and retains exactly one checked destination write.
+With the tag sites accounting for roughly three fifths of aggregate
+reads, the expected savings are approximately 4–6%, concentrated
+in call and dispatch overhead.
+
+### G13c / IE02 checked enum tag dispatch retained
+
+The frozen-image `enum_match` pairs measured 0.9206, 0.9500,
+0.9648, 0.9634, 0.9603, 0.9642 and 0.9652. The median was
+0.9634, 7/7 faster, with disjoint process-median ranges. The
+previous image was 1.0062 on the same comparator. The construction
+guard measured 0.9692 [0.9552, 0.9805]. The global maximum guard
+was 1.0105, and all 45 passed. Host reference array, Host callback,
+Native, string calls and string constants were 0.9802, 0.9760,
+0.9770, 0.9625 and 1.0105.
+
+In the seventh forms pair, the four Native rows have timing ratios
+1.6646, 1.6562, 1.1942 and 1.3976, respectively. Both modes are
+included. The ARM64 Native effect stub encodes the same five
+instructions at a relocated address. `call_native` is still 134
+instructions, with changes in address formation and call offsets
+only. There is no new Native argument movement or register spill
+in that path. Those timing excursions do not identify a Native
+codegen regression.
+
+The new arm calls the checked tag helper at `0x100762324`.
+The return on valid ordinals requires neither aggregate redispatch
+nor fault materialization. ARM64 directly loads the ordinal and
+compares it against the variant limit at `0x10076a2ac`. It then
+compares the selected variant when requested and writes once.
+The single generic drop is on the failed check route. The
+`drive_from` frame remains 736 bytes and adds 64 bytes of text,
+with the same vector spill pair. The post-edit samples hit the
+expected successful tag helper. All 29 micro instruction vectors
+match the previous image.
+
+### G13d / IE02 checked reference array reads: pre-edit evidence
+
+Both `array_ref_rw` and `array_ref_rw_host` execute 500,069 events
+in 50,003 iterations, including 50,005 `ArrayGetRef` and 50,003
+`ArraySetRef`. `kg inspect` places the repeating read and write at
+words 31 and 32, with two extra reads in the checksum. Each
+iteration reads one traced slot, writes another traced slot, and
+moves one local reference snapshot. The array and its objects are
+created before the loop. There are no per-iteration allocations or
+language calls. The extra work in the Host variant is checked
+retention during reference writes.
+
+In G13c ARM64, generic effect entry and redispatch at
+`0x100764e40..0x100764ee8` account for 7.98% and 7.35% in the two
+Time Profiler traces. That prefix covers reads and writes. The
+ordinary write calls `reject_host_storage` at `0x100767ee4`
+before mutation. Its inclusive share is 1.78% without the Host
+registry and 8.92% with the registry. The read's checked ref tail,
+including the tag, size, null and index checks, remains in the same
+shared array handler. Route that read through the accepted scalar
+array wrapper, keeping reads bounded and the same complete failure
+path. Roughly half the effect entry is eligible. The expected net
+benefit is about 3–5%, without modifying the Host write or the
+existing user-visible read and write order.
+
+### G13d / IE02 checked reference array reads retained
+
+The seven frozen-image `array_ref_rw` ratios were 0.9453, 0.9482,
+0.9331, 0.9465, 0.9334, 0.9516 and 0.9458. Median 0.9458, 7/7
+faster, with disjoint process-median ranges. G13c was 0.9886
+against the same comparator. `array_ref_rw_host` also had seven
+faster pairs and a 0.9472 median. All 45 guards passed with maximum
+1.0115 (`string_eq_equal_length`). The Host callback, Native, string
+calls and string constants ratios were 0.9756, 0.9796, 0.9672 and
+1.0092. The slower Native-family observations stay in the report.
+
+The ARM64 jump table sends `ArrayGetRef` to the existing checked
+wrapper through `0x1007624d0`. `ArraySetRef` still lands in the
+ordinary effect path at `0x1007629b8`. The 8328-byte effect function,
+1128-byte shared array validator, and 536-byte `call_native` are
+byte-for-byte identical to G13c. The main dispatch arms are
+reordered, with the same 11,904-byte text size and 736-byte frame.
+Samples still show `reject_host_storage` on writes and the fast
+wrapper on reads. All 29 micro instruction vectors match G13c.
+
+### Final macOS match against Lua 5.4.9
+
+The final execution image was built from clean revision
+`f7c6e74623bc9ce86becc76001c47e417672909b`, with SHA-256
+`a33bba68ce6fca816e654bbb6ce284d2396c0377024d3f017c0cc9698462b0f5`.
+The machine, toolchain, release profile and checksum requirements are
+the same as for the freeze. A fresh seven-process run of each suite
+used `--interpreter-only --runs 7`, adding `--source-forms` for the
+forms and `--micro-ops --micro-counts` for the micros. All 45 workload
+checksums passed in every process. Times are medians of process medians.
+Each ratio and range are calculated from within-process Kagari/Lua
+ratios. The frozen column is from the original three unpaired suites,
+on the same Mac and Lua build.
+
+The final standalone forms campaign observed both timing modes on
+Native-heavy workloads. For example its process range is 8.188–10.443×
+on `forms_byte_state` and 1.063–1.919× on `forms_native`. The final
+image's seven alternating pairs for G13d remained within all 45 guards.
+The frozen and final standalone columns summarize different process
+sets. The alternating candidate/frozen pairs are the admission data.
+
+#### Original
+
+| Workload | Kagari µs | Lua µs | Kagari/Lua [process range] | Frozen Kagari/Lua |
+| --- | ---: | ---: | ---: | ---: |
+| `fibonacci` | 1022.959 | 353.167 | 2.900× [2.875, 2.923] | 3.012× |
+| `entry` | 0.083 | 0.031 | 2.654× [2.617, 2.751] | 2.672× |
+| `calls` | 414.000 | 226.125 | 1.833× [1.824, 1.836] | 1.860× |
+| `branches` | 1294.416 | 816.958 | 1.576× [1.568, 1.606] | 1.590× |
+| `arithmetic` | 532.292 | 387.500 | 1.376× [1.344, 1.389] | 1.369× |
+
+#### Source forms
+
+| Workload | Kagari µs | Lua µs | Kagari/Lua [process range] | Frozen Kagari/Lua |
+| --- | ---: | ---: | ---: | ---: |
+| `forms_byte_state` | 1153.292 | 111.208 | 10.358× [8.188, 10.443] | 8.482× |
+| `forms_string_constants` | 458.000 | 67.667 | 6.753× [4.890, 6.808] | 4.915× |
+| `forms_capture_cell` | 732.500 | 141.167 | 5.160× [3.917, 5.275] | 4.345× |
+| `forms_string_calls` | 587.750 | 127.167 | 4.659× [3.700, 4.715] | 3.963× |
+| `forms_interface` | 463.291 | 137.167 | 3.391× [2.563, 3.429] | 2.840× |
+| `forms_concrete_generic` | 228.750 | 103.792 | 2.191× [2.170, 2.302] | 2.201× |
+| `forms_field` | 196.041 | 91.583 | 2.141× [2.139, 2.141] | 2.489× |
+| `forms_native` | 273.625 | 143.000 | 1.905× [1.063, 1.919] | 1.170× |
+| `forms_host_callback` | 273.625 | 168.542 | 1.619× [0.898, 1.635] | 0.974× |
+| `forms_helper` | 188.666 | 143.125 | 1.320× [1.305, 1.330] | 1.463× |
+| `forms_direct` | 87.583 | 76.500 | 1.144× [1.144, 1.147] | 1.144× |
+
+#### Micro-ops
+
+| Workload | Kagari µs | Lua µs | Kagari/Lua [process range] | Frozen Kagari/Lua |
+| --- | ---: | ---: | ---: | ---: |
+| `result_chain` | 43985.250 | 2255.709 | 19.484× [19.340, 19.654] | 20.210× |
+| `option_chain` | 15787.292 | 2160.791 | 7.320× [6.997, 7.380] | 7.736× |
+| `closure_captured_cell` | 5753.083 | 1125.875 | 5.106× [5.082, 5.131] | 5.784× |
+| `closure_stateless` | 4349.291 | 885.833 | 4.923× [4.871, 5.057] | 5.981× |
+| `array_ref_rw_host` | 2586.667 | 528.500 | 4.893× [4.891, 4.916] | 5.153× |
+| `closure_captured_read` | 4557.625 | 979.625 | 4.660× [4.631, 4.689] | 5.498× |
+| `array_ref_rw` | 2379.500 | 527.959 | 4.502× [4.486, 4.536] | 4.710× |
+| `interface_poly` | 4900.583 | 1389.709 | 3.557× [3.224, 3.577] | 3.729× |
+| `enum_match` | 5563.500 | 1678.917 | 3.311× [3.278, 3.383] | 3.484× |
+| `array_i32_rw` | 1962.125 | 604.583 | 3.241× [3.230, 3.324] | 3.749× |
+| `struct_field_rw` | 2876.000 | 915.292 | 3.142× [2.688, 3.158] | 4.008× |
+| `call_multi_arg_scalar` | 2851.875 | 908.917 | 3.140× [2.971, 3.153] | 3.204× |
+| `switch_dispatch` | 3520.167 | 1174.208 | 2.998× [2.994, 3.003] | 3.010× |
+| `struct_field_flat_rw` | 2369.833 | 855.500 | 2.771× [2.676, 3.167] | 3.854× |
+| `alloc_struct_reuse_control` | 2952.334 | 1137.500 | 2.596× [2.586, 2.628] | 2.986× |
+| `string_concat` | 8640.667 | 3429.250 | 2.523× [2.509, 2.551] | 4.611× |
+| `call_multi_arg_ref` | 2688.791 | 1077.041 | 2.496× [2.458, 2.516] | 2.697× |
+| `string_eq_equal_distinct` | 1329.250 | 622.750 | 2.137× [2.127, 2.326] | 2.131× |
+| `call_one_arg_scalar` | 1591.916 | 749.959 | 2.123× [1.993, 2.149] | 2.220× |
+| `float_f64_loop` | 853.667 | 405.625 | 2.106× [2.079, 2.110] | 2.106× |
+| `call_one_arg_ref` | 2013.459 | 986.875 | 2.039× [2.033, 2.111] | 2.202× |
+| `nested_loop` | 650.917 | 323.333 | 2.011× [1.998, 2.022] | 2.014× |
+| `string_eq_equal_length` | 1134.541 | 569.875 | 1.993× [1.977, 2.088] | 1.973× |
+| `string_eq_same_ref` | 1128.166 | 580.000 | 1.944× [1.939, 1.962] | 2.289× |
+| `tail_recursion` | 26.458 | 14.166 | 1.854× [1.841, 1.894] | 3.070× |
+| `string_eq_different_length` | 845.500 | 520.166 | 1.624× [1.617, 1.627] | 2.093× |
+| `enum_construct_match` | 6928.375 | 6834.792 | 1.014× [1.006, 1.041] | 1.076× |
+| `alloc_short_lived_enum` | 5247.958 | 5879.166 | 0.891× [0.870, 0.895] | 0.918× |
+| `alloc_short_lived_struct` | 4031.917 | 5070.417 | 0.794× [0.792, 0.800] | 0.868× |
+
+#### Remaining execution costs above 1.5×
+
+There are 39 rows above 1.5×. The table assigns each to the observed
+cost or to a specific retained execution path. The final image also
+ran separate seven-second main-thread samples with `sample` at a 1 ms
+interval during a warmed profiling window. These samples identify
+executed paths. They are separate from the paired execution estimator.
+
+| Rows | Retained work and evidence |
+| --- | --- |
+| `result_chain` | 2,900,173 events for 50,003 iterations, with 75,003 `MakeResultErr`, 25,001 `MakeErrResidual` and 25,001 `ForwardErrOrigin`. Reporting allocation captures owned frame/source information and publishes it in a weak-key trace map. Trace capture has 1,557/5,137 inclusive main-thread samples, with allocator, byte copying and trace-map work also prominent. Boxed results and the diagnostic contract both contribute. |
+| `option_chain` | 2,450,155 events, including 175,010 `MakeEnum`, 225,012 variant tests and 175,011 ordinary calls. The boxed producer, intermediate propagation and consumer checks incur allocations, tag reads, payload movement and frame polls. `allocate_tail` accounts for 640/5,206 inclusive samples. |
+| `forms_byte_state` | Eight checked numeric conversions, six generic binary operations and two sealed Native reads per 31-event iteration. The failed G5/G6 candidates isolated scalar kernels and conversion costs. The retained eight casts, Native admission and polls, and split watch-scope latch all remain. |
+| `forms_string_constants`, `forms_string_calls`, `forms_native`, `forms_host_callback` | String constants perform 5,000 sealed length calls and u64-to-i32 conversions in 80,010 events. String calls add a reference-argument script round trip. The other two forms carry numeric arguments through Native or Host-callback admission. `call_native` accounts for 1,333/5,134 inclusive samples on string constants, including 848 in linked Native. Registry/execute glue and typed bank restoration remain. The mode ranges above qualify the timing on these forms. |
+| `closure_stateless`, `closure_captured_read`, `closure_captured_cell`, `forms_capture_cell` | All repeatedly enter the same admitted callable. The fast switch still performs lookup, exact signature/lineage and capture-count checks, binding and entry poll. The captured-read fast path spends 26.14% inclusive in the common validator. The mutable cases additionally read/write a managed cell through its checked reference edge. |
+| `interface_poly`, `forms_interface` | Current-image target selection, receiver extraction and null checking, erased receiver binding and ordinary frame reserve/entry remain. Same-view lookup samples were below 2%. Ordinary reserve and entry were 20.36% and 25.72% inclusive. The faster interface trial failed the assembly gate. |
+| `array_ref_rw`, `array_ref_rw_host`, `array_i32_rw` | About ten Compact events per iteration. Masked addressing, checked bank and element bounds, carry/induction moves and a polling back edge remain after direct access admission. Host reference storage additionally validates retention on each write. Those checks used 8.92% inclusive in the Host trace versus 1.78% without the installed registry. |
+| `struct_field_rw`, `struct_field_flat_rw`, `forms_field`, `alloc_struct_reuse_control` | Mutable fields retain checked receiver and payload access and ordered writes. The nested micro reads a reference receiver first. The scalar source form retains the arithmetic and fused tail. The reuse control allocates at setup and keeps a field write, a field read and one direct call per iteration. The remaining work is transport/checks and call or loop dispatch. |
+| `enum_match` | 75,004 checked variant tests, 50,003 payload extractions, one ordinary call per iteration and several match branches, payload moves and polling transfers. The two boxed inputs are allocated in setup. Only the tag dispatch was bypassed. |
+| `fibonacci`, `calls`, `call_one_arg_scalar`, `call_multi_arg_scalar`, `call_one_arg_ref`, `call_multi_arg_ref`, `forms_concrete_generic` | Ordinary calls retain staged argument windows, frame capacity checks, call/entry polls and return restoration. Fibonacci uses 21,891 ordinary calls in 218,912 events. Five-reference calls still move 250,015 outgoing refs and read one struct field per invocation. The concrete generic resolves to an ordinary scalar direct call for the already specialized body. |
+| `tail_recursion` | The in-loop restart has eliminated repeated certificates/body lookup. Its checked decrement/add, parallel snapshot copy, entry/call polls and budget transfer still execute. Actual restart reuses the frame. The 11,016-event observer also counts the ordinary returns used during observation. |
+| `switch_dispatch`, `branches`, `nested_loop`, `float_f64_loop` | Shared record dispatch, checked numerics and branch/poll shape dominate. Switch retains 43,752 lookups and 150,009 polling transfers. Branch remainder immediates are already selected. Both nested tails already use `ForLoopI32`. The float loop has two bank constant loads, two linked f64 operations and a fused tail per iteration, and its final sample is concentrated in `drive_from`. |
+| `string_eq_same_ref`, `string_eq_different_length`, `string_eq_equal_length`, `string_eq_equal_distinct`, `string_concat` | Same-reference and unequal-length inputs resolve after validating their carriers. Equal-length distinct inputs still compare actual bytes with the cancellation checkpoint. The outer loop/argument moves and effect dispatch remain on all four rows. The join retains three display aliases, the traced parts array, a page-backed result, one payload copy, chunk polls and a Native length call. |
+| `entry` | The 0.083 µs measured invocation includes the typed entry boundary, scratch/frame initialization, return and extraction. The report excludes artifact and engine setup. |
+
+The matched table and attribution close the Mac G1–G13 queue. Final
+local acceptance passed the repository structure checker, workspace
+format check, workspace all-target Clippy with warnings denied, and
+diff check. The per-step records above carry the scoped regression and
+Miri results. Workspace tests and the full feature/backend/platform
+matrices remain CI work.
+
+## IP13 Compact dispatch and call protocol, Windows 2026-12-09
+
+The first [IP13](interpreter-performance-plan.md#ip13--compact-dispatch-and-call-protocol)
+checkpoint implements four items of the
+[remediation checklist](interpreter-remediation-checklist.md), then removes what
+an instruction-pointer profile attributed inside that shape. All candidates are
+the baseline `be1b772cb` plus working-tree changes, in three shapes:
+
+- **ie03a**: IE01 link-time instruction records, IE12 constant-remainder
+  multiplier, IE04 cached admission and the first IE03 step, each as the
+  checklist describes it.
+- **r1**: the same with the call and return to a caller register switched inside
+  the dispatch loop, scalar admission without capacity arithmetic, polls that
+  leave no `Result` temporary on the ordinary path, and the `ForLoop` update
+  inlined.
+- **final**: r1 without a per-instruction hoist of both bank slices, and with
+  the instruction record read by reference so that each opcode reads only its
+  own lanes.
+
+### Environment and method
+
+Windows 10 build 19045, Intel Core i7-10700F (8 cores, 16 logical processors),
+rustc 1.100.0 (`0ef1bc386`), x64 MSVC, workspace release profile, default
+features and Cargo parallelism. Each executable is the release
+`kagari-lua-benchmark` binary, started once per workload with
+`--interpreter-only --workload=<name>` or `--source-forms`; a process takes the
+harness's three warmups and eleven samples. Seven rounds ran with every
+executable once per workload and round, in a rotating order, without affinity
+pinning, while the machine was otherwise idle and no build or sampler ran.
+Compilation, verification, preparation and linking are outside the timed
+window and each workload is warmed, so the cache state is the harness's steady
+state. Checksums agreed for every workload and executable.
+
+"min" is the smallest sample over all processes of an executable and "med" the
+median of the per-process medians; a ratio divides the baseline's corresponding
+figure. This is an in-process comparison of several executables, not the paired
+driver of [the benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow).
+Two binaries with identical runtime code (r1 and a rebuild) agreed within 1% in
+the minima and 3% in the medians of all fifteen workloads: that is the noise
+floor. A rebuild of the final sources, after two readability edits to the
+effect and numeric handlers, agreed with the measured final shape within 1% of
+the minima in two further comparisons. Lua figures are the checklist's
+measurement on the same box and were not rerun.
+
+### Result
+
+Microseconds for the baseline, ratios for the candidates.
+
+| Workload | Baseline min / med | ie03a min | Final min | Final med |
+| --- | ---: | ---: | ---: | ---: |
+| arithmetic | 863.3 / 869.0 | 0.84 | 0.49 | 0.49 |
+| branches | 1681.0 / 1699.0 | 0.83 | 0.56 | 0.57 |
+| calls | 1079.9 / 1090.3 | 0.90 | 0.43 | 0.43 |
+| fibonacci | 2329.3 / 2377.6 | 0.94 | 0.46 | 0.46 |
+| forms_byte_state | 1492.6 / 1511.5 | 0.90 | 0.92 | 0.92 |
+| forms_capture_cell | 971.1 / 976.0 | 0.89 | 0.75 | 0.75 |
+| forms_concrete_generic | 536.7 / 540.9 | 0.92 | 0.43 | 0.43 |
+| forms_direct | 132.2 / 134.3 | 0.83 | 0.48 | 0.48 |
+| forms_field | 360.6 / 364.0 | 0.90 | 0.76 | 0.76 |
+| forms_helper | 529.9 / 537.4 | 0.92 | 0.43 | 0.42 |
+| forms_host_callback | 307.5 / 310.5 | 0.94 | 0.82 | 0.83 |
+| forms_interface | 702.7 / 707.6 | 0.88 | 0.66 | 0.66 |
+| forms_native | 307.8 / 310.9 | 0.94 | 0.81 | 0.82 |
+| forms_string_calls | 978.3 / 989.1 | 0.87 | 0.61 | 0.62 |
+| forms_string_constants | 515.9 / 525.7 | 0.87 | 0.77 | 0.78 |
+
+Per unit, the final shape takes 8.5 ns per `arithmetic` iteration of three
+instructions, 46.4 ns per `calls` iteration of ten and 49.3 ns per
+`fibonacci` call, which averages ten instructions over its call tree. Against
+Lua on this box (`arithmetic` 17.90, `calls` 45.92, `fibonacci` 21.10 ns), that
+is 0.48, 1.01 and 2.34 times Lua time; the baseline took 0.97, 2.42 and 5.09.
+
+`forms_byte_state` is the one workload where the final shape is not faster than
+ie03a: 0.92 against 0.90 in both of its comparisons, a 2% difference at twice
+the noise floor, while every other workload improved by 10% or more. Its 33
+instructions include fourteen `NumericBinary` and `NumericConvert` operations
+and two Native calls; the cause of the difference was not attributed.
+
+### Why the first implementation fell short
+
+ie03a reached 0.90 and 0.94 where the checklist's model promised 0.28 and 0.19
+for the structural steps. Two probes were rejected before profiling: forced
+inlining of the handoff helpers gained 3-10%, and hoisting both bank slices out
+of the dispatch loop made every workload 7-12% slower.
+
+The profile came from a user-mode sampler. The benchmark process's threads were
+suspended about 5,500 times per second and their instruction pointers resolved
+through the public PDB symbols with DbgHelp; `dumpbin /disasm` annotated the
+hot ranges. WPR needs an administrator prompt on this box. Public symbols name
+functions but not code inlined into them, and code after the last symbol is
+attributed to it. Skid moves a sample a few instructions past the one that was
+running, so a heavily sampled line is read as the stall of the chain before it.
+A disposable target ran one workload for twelve seconds and printed its
+execution count, which served as a quick proxy between shapes
+(`fibonacci`: 8,526 per twelve seconds before the last change, 9,926 after,
+under sampling).
+
+Findings on the r1 shape, about 63 ns per `fibonacci` call:
+
+- **Recursive drop glue.** `Fault::DtoMember` owns a boxed `Fault`, so
+  `drop_glue<Fault>` is recursive and LLVM never inlines it
+  (`-pass-remarks-missed=inline`: "should never be inlined (cost=never):
+  recursive"). Every `?` on a `Result<_, Fault>` that the ordinary path
+  discarded was a real call: 5% of the samples. Hot checkpoints now test
+  `poll_pending()` first and build no `Result` until the slow path runs.
+- **Vectorized array comparison.** `Scratch::reserve` compared two
+  `[usize; 4]` capacities with `==`, which became `movdqu` and `pcmpeqb` over
+  slots that a `push` had just written: 10.7% of the samples in
+  store-forwarding stalls. The comparison is item by item.
+- **Struct passing.** `Execution::call` and `ReservedCall::enter` moved
+  `CallHandoff`, `ScriptCall` and `ReservedCall` through the stack in `movups`
+  pairs, 13.1% of the samples together. A direct call and a return to a caller
+  register now switch frames in the loop's locals.
+- **The loop head.** About 25 machine instructions before any opcode arm:
+  seven record loads with a sign extension in front of every arm, and the bank
+  pointer chain `self`, `scratch`, `scalars.ptr` and `scalars.len` reloaded in
+  each arm. Removing the bank hoist restored four workloads that r1 had
+  regressed (`field`, `string_constants`, `native`, `host_callback` from about
+  0.95 to about 0.85) and reading the record by reference removed a further
+  14-17% on six workloads, 6-10% on eight and 3% on `forms_capture_cell`.
+
+Intermediate shapes, ratios of minima for `fibonacci`, `calls`, `arithmetic`
+and `branches`: ie03a 0.94, 0.90, 0.84, 0.83; r1 0.59, 0.56, 0.73, 0.81;
+without the bank hoist 0.54, 0.50, 0.59, 0.65; final 0.46, 0.43, 0.49, 0.56.
+
+Also tried and not kept: skipping the callee's entry `Poll` from the call fast
+path measured below 1% and reaches into the area of decision D2; `Vec::resize`
+for the scalar zero-fill measured slower than element pushes, which stay.
+
+### What remains on this path
+
+On the final shape the loop head takes about 29% of the in-image
+`fibonacci` samples and the one indirect jump at its end 11%. The cursor chain
+is serial: `pc` grows by the record's loaded `len`, so each instruction waits
+one L1 load before the next record is known. A frame PC that addressed dense
+records would reduce that to an add and needs a mapping for every word-PC
+consumer. Per call, the protocol still publishes the frame PC three times (call
+site, entry `Poll`, return), polls three times, and pushes six zeroed scalars
+when a call reaches a new depth. `fibonacci` executes ten instructions per call
+where a register-machine body needs 4.5, and the entry `Poll` is one of them;
+both are compiler or decision work outside this checkpoint.
+
+### Limits
+
+No hardware counters, call stacks or WPR trace were collected. The comparison
+is unpinned and in-process, uses three executables and reports minima next to
+medians. No allocation or retained-memory diagnostics were built for this
+checkpoint. Full-workspace tests and CI were not run; the selected local
+commands are in the [ledger](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09).
+The comparison binaries and the sampler were disposable and are not tracked;
+the paired driver is the repository procedure for a two-image comparison.
+
+## IP13 follow-up: matched interpreter roofline, Windows 2026-12-09
+
+Base: `314e36a43` (Runtime `7bc90dfa0`), i9-12900K / Windows 11 26300, Rust
+1.100.0 MSVC, workspace Release, PUC Lua 5.4.9, JIT off. Prior [matched
+ratios](../benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline) rank
+work; new frozen executable/report pairs are the acceptance inputs. This is
+not a continuation of the earlier i7/Lua denominator. Whole-process memory,
+linked metadata bytes and managed tail accesses are distinct measurements.
+
+### Structural and sampled diagnosis before optimization
+
+`Current` and `target` count logical instructions in the recurring path, not
+machine instructions. Targets are explicit guarded instruction schedules where
+one could be constructed, not proof that all copies or stops are dispensable.
+`?` means no smaller sound schedule was established. Fusing or redirecting
+an operation must retain left-to-right commits, exact failure/source origins,
+all existing polls, named-current / generated-retained selection, and required
+watch/breakpoint stops. Costs below exclude one-time setup and exit where
+noted; the standalone checksums and complete dynamic totals are in the matched
+suite. Samples are main-thread RIPs, not inclusive CPU cost. `Static` means a
+structural diagnosis only, not a sample from that particular workload.
+
+| Workload (Kagari/Lua) | Current → guarded target | Mandatory work or observed evidence | Owner / next investigation |
+| --- | ---: | --- | --- |
+| `result_chain` (17.21×) | 47 Ok / 72 Err → 41 / 64 | Three success boxes; residual has four, trace capture/transfer and four named calls. Samples include Windows heap routines; no exclusive trace share. | IE08 and CFG; separate origin and boxing costs |
+| `option_chain` (5.66×) | 47 Some / 52 None → 41 / 48 | Three success/four residual boxes; three/four calls. Keep existing polls and payload checks. Static. | IE08 and CFG, boxing later |
+| `closure_captured_cell` (4.33×) | 16 → 9 | Capture edge read plus one managed scalar read/write; sampled dispatch jump, not 50,003 allocations. | IE08, IE14 and checked IE02; defer D4 |
+| `string_concat` (4.31×) | 25 → 17 | Three display conversions, parts array and joined string still allocated; two byte-copy passes, 72/92 B per pass, existing chunk polls retained. Heap RIPs sampled. | IE08/IE14 then string construction |
+| `closure_stateless` (4.14×) | 12 → 6 | Stage argument, call, entry poll, add, return, loop tail; same admitted closure. Static. | IE08/IE14; then protocol |
+| `closure_captured_read` (3.84×) | 12 → 6 | Same dispatch count; one scalar capture bound at every admission. Static. | IE08/IE14; then protocol |
+| `array_ref_rw_host` (3.79×) | 13 → 5 + stops | One ref load/store; same instruction histogram as no-registry row, +3.95 ns/swap from full paired contrast. Host checks still required. | IE08/IE14; do not move writes through Host check |
+| `array_ref_rw` (3.48×) | 13 → 5 + stops | Mask, get, set, carry move, tail; one ref payload read and write. Static. | IE08/IE14, then checked IE02 read |
+| `interface_poly` (3.43×) | 19 → 10 | Three rotating receiver identities; one receiver/field read per call. Keep current method selection. Static. | IE08/IE14 before IE17 |
+| `array_i32_rw` (3.06×) | 11 → 5 + stops | Mask, get, add, set, tail; one scalar payload read and write. Dispatch jump sampled. | IE08/IE14 and checked IE02 |
+| `call_multi_arg_ref` (3.02×) | 17 → 11 | Five ref stages, one field payload read, outgoing refs cleared. Static; compare one-arg control. | IE08; then ref-window protocol |
+| `enum_match` (2.80×) | 27 scalar / 28 ref → ? | One scalar or two ref/field payload reads; two/four tag checks including projection. Static. | IE08/CFG then checked IE02 |
+| `struct_field_rw` (2.77×) | 15 → 7 + stops | One ref + two scalar field reads, two writes. First write commits before the checked add. Static. | IE08/IE14 and checked IE02 |
+| `tail_recursion` (2.54×) | 10 reused → 9; 7 with exact zero branch | Two checked updates, two staged arguments copied into formal homes, call/entry polls. Static. | IE08/IE09, keep reuse selection |
+| `switch_dispatch` (2.43×) | 18.88 → 9 with present mask | Mixed table/chain; 43,752 searches and 150,009 polling transfers. Target retains two match-internal polls and a tail poll. Static. | IE08/IE09, table coverage, scope-aware IE14 |
+| `struct_field_flat_rw` (2.40×) | 13 → 6 + stops | Two scalar field reads/writes each and one checked add plus tail. Static. | IE08/IE14 and checked IE02 |
+| `alloc_struct_reuse_control` (2.36×) | 15 → 8 + stops | No loop allocation; one store, one read, one direct call with staged ref. Static. | IE08/IE14 and checked IE02 |
+| `string_eq_same_ref` (2.22×) | 9 → 4 + stops | Keep both input validations and chunk rules. Static. | IE08 then string comparator |
+| `float_f64_loop` (2.09×) | 5 → 3 with invariant constants | 2 pool reads + 6 scalar reads / 5 writes now, at least 6R/3W in the three-record model; numeric decoder load chain sampled. | IE10 first experiment; IE09 separate |
+| `call_one_arg_ref` (2.06×) | 9 → 7 | One ref stage and one field read. Static. | IE08 and checked IE02 |
+| `string_eq_different_length` (1.98×) | 7 → 4 + stops | Current comparator reads inputs; length does not shortcut before both validations. Static. | IE08 then comparator |
+| `call_multi_arg_scalar` (1.94×) | 15 → 10 | Five exact lanes even though only last used; 5 payload writes remain for staging. Direct producer needs admitted form. Static. | IE08/IE09, no unchecked window writes |
+| `nested_loop` (1.81×) | 57 → 54 per row | Both tails already fuse; 16 × (two checked adds + tail), nine current row instructions. Static. | IE08/IE09 row setup, not IE14 |
+| `string_eq_equal_distinct` (1.57×) | 9 → 4 + stops | Equal content in two different objects, one-time slice excluded from recurring contrast. Static. | IE08, no identity shortcut claim |
+| `call_one_arg_scalar` (1.48×) | 7 → 6 | One literal + stage; same return and polls. Static. | IE08/IE09 |
+| `string_eq_equal_length` (1.47×) | 7 → 4 + stops | Late mismatch; 2 ref reads and content comparison remain. Static. | IE08 then comparator |
+| Original `entry` (2.27×) | ? | Empty-body control prices embedding admission and return; not a loop. | Host/entry boundary, guard only this checkpoint |
+| Original `fibonacci` (2.49×) | 13 internal/7 leaf → 10/3 with staging; 8/3 with typed out producer | 218,912 observed including wrapper; dispatch jump sampled, entry `Poll` retained. | IE08/IE09; no IE05/06 |
+| Original `calls` (1.51×) | 10 → 9 with typed out producer | 100,011 observed; one stage, not two; `RemI32Imm` already reduced and tail already fused. | IE08; no IE09 credit for remainder |
+| Original `branches` (1.42×) | 11.66 average → ? | 349,934 observed; three remainders/iteration and dispatch jump sampled. | IE08/IE09; inspect branch destinations |
+| Forms `byte_state` (6.14×) | 33 → ? | 165,015 observed; 8 converts, 6 generic binaries, 2 Native reads per iteration; scope mismatch reproduced in disposable lowering probe. | IE08–IE11/IE14; IE13 gated |
+| Forms `capture_cell` (3.51×) | 13 → ? | 65,016 observed; two scalar Cell reads and one write per iteration, separate from closure admission. | Checked IE02 and IE08 |
+| Forms `string_constants` (3.27×) | 16 → ? | 80,010 observed; 5,000 `CallNative` length calls and 5,000 conversions; branch and loop work included. | IE08/IE14; IE13 gated |
+| Forms `string_calls` (2.88×) | 22 → ? | 110,010 observed; adds reference identity call to length path; keep returned-edge rooting. | IE08, ref call protocol |
+| Forms `interface` (2.53×) | 11 → ? | 55,014 observed; receiver lookup and frame admission, no proven independent cost share. | IE08 then IE17 |
+| Forms `field` (1.70×) | 9 → ? | 45,014 observed; two reads and one write in the hot path. | Checked IE02; IE08 |
+| Forms `native` (1.63×) | 5 → ? | 25,012 observed; installed adapter executes Rust arithmetic, unlike the Lua route. | Adapter diagnostic; retain as guard |
+| Forms `concrete_generic` (1.52×) | 11 → ? | 55,012 observed; already concrete, no per-iteration generic inference. | IE08 staging; no new generic mechanism |
+| Forms `helper` (1.41×) | 10 → 9 with typed out producer | 50,012 observed; same scalar staging pattern as `calls`. | IE08 |
+
+For original/forms the observed counts come from the benchmark's `--profile`
+route. For micros `kg inspect` and opcode histograms are from the same checked
+artifacts. Address correlation: `scripts/profile_lua_comparison.py --micro-ops`
+with the matching Release PDB, rebasing main-image RIPs by the sampled module
+base and `llvm-objdump -p` image base, then `llvm-objdump -d` on that PE. DbgHelp
+could not prove many ranges in the selected processes, so bucket percentages
+from unresolved public symbols are not used. In the sampled executable, exact
+RVA `0xc6933e/41` is the dispatch table add/indirect jump and recurs across the
+array, Cell, call and Fibonacci runs. In `float_f64_loop`, 1,359 of 4,178 RIPs
+map to RVA `0xc695a9..0xc69650`, around the second prepared record fetch, numeric
+descriptor fetch/decode and selection. This is an address-range observation,
+not a cycle price or evidence for dropping operand validation.
+
+`cargo rustc --release --locked -p kagari-runtime --lib --
+-C llvm-args=-pass-remarks-missed=inline` reports recursive `Fault` drop glue
+and out-of-line field/handoff work. `DtoMember` is already boxed; recursion
+also reaches `Fault` through `ExecutionError` in Native callbacks and tasks.
+Wrapping individual payloads in another box would not break that graph.
+The current ordinary `poll_pending()` arm avoids constructing that `Result`
+entirely. A global error-box redesign has no measured success-path target yet.
+
+**Float calibration and first lever.** An isolated, bounds-checked three-record
+register loop (`Mul`, `Add`, checked advance/commit/branch) measured **3.86 ns**
+median and **3.53 ns** minimum per iteration; a direct Rust loop was **1.48 /
+1.44 ns**. Seven batches of 64 × 50,003 iterations, opt-level 3 MSVC, black-boxed
+records/inputs and final checksum, separate multiply and add, cancellation and
+empty-heap threshold checks on taken edges. This is a local lower-envelope
+reference for the empty-heap, no-event workload only. It does not model frame
+admission, collection, debugger observations, image lease selection or word-PC
+publication and is not an attainable contract-wide bound. Other rows do not
+have newly measured isolated timing floors yet.
+
+Before editing: test **only** link-selected `f64` add/mul on the existing wire
+`NumericBinary` descriptor. Primary `float_f64_loop` ≤0.90 of the frozen median
+with at least 6/7 pairs faster and no worse minimum; other original, source form
+and micro execution rows ≤1.05 median regression guard. Keep the verified F64
+lane contract; every carrier bit pattern is valid, and the same floating kernel
+runs without reassociation. All typed ingress, checks for every other type,
+polls, observers, word PCs, reload selection and prepared record/wire widths
+stay intact. Measure `program_link` and separate whole-process working set.
+
+### IE10 experiment 1 — link-selected f64 add and multiply (retained)
+
+Only the exact verified F64/F64 add/multiply descriptor is relocated to a
+private prepared tag. Link owns the tag; `drive_from` consumes it from the
+same immutable record and CodeLease. Function word count bounds all regular
+site indices away from the tags. Reload constructs new records; old frames
+cannot combine a tag with a successor's operands. Both cases use the same
+shared floating evaluator and checked slots. Wire, NumericBinary observer
+opcode, mathematical order, managed roots and poll locations are unchanged.
+The matching candidate PE emits separate `addsd` and `mulsd` arms with two
+checked input loads and one checked destination store. RIP samples reached
+both stores, not the old numeric descriptor extraction for those sites.
+
+Seven alternating process pairs per suite, one separately frozen baseline
+executable and report per suite, same harness and inputs; three warmups and
+eleven measurements per process. Use `scripts/benchmark_lua.py` with
+`--interpreter-only --runs 1 --freeze-baseline` before the change and
+`--interpreter-only --runs 7 --baseline-executable` after it for each of the
+original, `--source-forms` and `--micro-ops` routes. `scripts/check_benchmark.py`
+uses `--target float_f64_loop=0.90` for the micro pair. All 45 rows clear the
+predeclared gates. The target improves **28.2%** (7/7; 0.710–0.728 pair range);
+its absolute minimum improves 23.8%. Candidate/Lua on that round is 1.53×.
+Do not credit unrelated guard timing changes to this mechanism.
+
+Execution below in µs per entry (`entry` sampled in 1,000-call batches,
+divided by 1,000). Medians are medians of process medians; minima are the
+minimum sample. The last column is the median of per-pair process-median
+ratios and its range.
+
+| Suite / workload | Baseline → candidate median | Baseline → candidate min | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Micro `alloc_short_lived_enum` | 4366.7 → 4276.9 | 4178.8 → 4134.0 | 0.979 [0.924, 1.022] |
+| Micro `alloc_short_lived_struct` | 3733.9 → 3669.6 | 3557.0 → 3528.9 | 0.981 [0.948, 1.020] |
+| Micro `alloc_struct_reuse_control` | 2851.0 → 2866.5 | 2755.4 → 2783.6 | 1.001 [0.982, 1.120] |
+| Micro `array_i32_rw` | 1772.3 → 1728.8 | 1695.4 → 1683.3 | 0.973 [0.928, 0.985] |
+| Micro `array_ref_rw` | 2098.3 → 2061.9 | 2004.8 → 1988.4 | 0.972 [0.952, 1.028] |
+| Micro `array_ref_rw_host` | 2287.7 → 2227.7 | 2216.5 → 2144.1 | 0.971 [0.967, 1.001] |
+| Micro `call_multi_arg_ref` | 3623.1 → 3462.9 | 3083.9 → 3059.9 | 0.946 [0.909, 0.983] |
+| Micro `call_multi_arg_scalar` | 2122.8 → 2152.3 | 2044.1 → 2110.7 | 1.014 [1.001, 1.031] |
+| Micro `call_one_arg_ref` | 1988.2 → 2000.8 | 1926.3 → 1943.1 | 1.006 [0.998, 1.025] |
+| Micro `call_one_arg_scalar` | 1225.8 → 1254.1 | 1201.2 → 1201.7 | 1.026 [0.999, 1.039] |
+| Micro `closure_captured_cell` | 4800.8 → 4788.7 | 4582.9 → 4585.7 | 0.998 [0.962, 1.058] |
+| Micro `closure_captured_read` | 3764.4 → 3755.7 | 3664.1 → 3618.8 | 0.995 [0.985, 1.098] |
+| Micro `closure_stateless` | 3572.8 → 3609.2 | 3494.5 → 3466.3 | 1.011 [0.986, 1.044] |
+| Micro `enum_construct_match` | 5928.8 → 5749.9 | 5624.4 → 5478.2 | 0.985 [0.939, 1.009] |
+| Micro `enum_match` | 4427.2 → 4453.5 | 4294.9 → 4251.2 | 1.004 [0.977, 1.042] |
+| **Micro `float_f64_loop`** | **868.6 → 622.0** | **806.9 → 614.5** | **0.718 [0.710, 0.728]** |
+| Micro `interface_poly` | 4438.2 → 4495.4 | 4297.2 → 4320.0 | 1.006 [0.828, 1.021] |
+| Micro `nested_loop` | 485.4 → 482.6 | 478.4 → 472.5 | 0.995 [0.980, 1.009] |
+| Micro `option_chain` | 13127.5 → 13166.4 | 12566.8 → 12334.6 | 0.995 [0.979, 1.047] |
+| Micro `result_chain` | 42777.5 → 42161.5 | 41074.4 → 40006.4 | 0.986 [0.969, 1.035] |
+| Micro `string_concat` | 14825.8 → 14805.9 | 14355.6 → 13928.4 | 0.996 [0.966, 1.016] |
+| Micro `string_eq_different_length` | 1244.8 → 1218.8 | 1213.9 → 1174.2 | 0.976 [0.972, 0.991] |
+| Micro `string_eq_equal_distinct` | 1506.5 → 1466.7 | 1449.3 → 1408.0 | 0.975 [0.954, 0.991] |
+| Micro `string_eq_equal_length` | 1309.2 → 1273.4 | 1259.7 → 1228.5 | 0.976 [0.964, 1.030] |
+| Micro `string_eq_same_ref` | 1509.5 → 1467.4 | 1460.2 → 1417.7 | 0.974 [0.964, 1.040] |
+| Micro `struct_field_flat_rw` | 2236.7 → 2174.4 | 2176.5 → 2105.6 | 0.970 [0.947, 0.981] |
+| Micro `struct_field_rw` | 2793.2 → 2662.4 | 2696.5 → 2574.7 | 0.957 [0.835, 0.991] |
+| Micro `switch_dispatch` | 2525.0 → 2542.4 | 2467.2 → 2481.4 | 1.005 [0.989, 1.027] |
+| Micro `tail_recursion` | 35.8 → 35.8 | 35.7 → 35.5 | 1.000 [0.997, 1.000] |
+| Original `arithmetic` | 389.4 → 387.4 | 381.3 → 382.6 | 0.998 [0.989, 1.008] |
+| Original `branches` | 953.3 → 950.7 | 942.3 → 931.6 | 0.992 [0.982, 1.020] |
+| Original `calls` | 330.2 → 329.6 | 320.6 → 317.8 | 1.002 [0.937, 1.079] |
+| Original `entry` | 0.084 → 0.086 | 0.084 → 0.083 | 1.017 [0.966, 1.066] |
+| Original `fibonacci` | 727.0 → 731.9 | 708.7 → 710.6 | 1.007 [0.982, 1.092] |
+| Forms `byte_state` | 804.8 → 806.4 | 772.7 → 770.5 | 1.019 [0.976, 1.034] |
+| Forms `capture_cell` | 453.7 → 460.6 | 435.8 → 442.3 | 1.007 [0.985, 1.063] |
+| Forms `concrete_generic` | 169.4 → 174.1 | 163.3 → 166.6 | 1.025 [0.958, 1.055] |
+| Forms `direct` | 63.7 → 64.4 | 63.1 → 64.1 | 1.011 [1.006, 1.024] |
+| Forms `field` | 175.4 → 167.9 | 165.2 → 161.7 | 0.952 [0.945, 1.013] |
+| Forms `helper` | 160.0 → 161.8 | 156.3 → 155.0 | 1.012 [0.950, 1.018] |
+| Forms `host_callback` | 183.9 → 184.6 | 180.4 → 180.7 | 1.005 [0.943, 1.018] |
+| Forms `interface` | 302.1 → 302.6 | 292.5 → 289.3 | 1.001 [0.975, 1.051] |
+| Forms `native` | 185.0 → 184.4 | 181.1 → 180.7 | 0.983 [0.968, 1.009] |
+| Forms `string_calls` | 399.6 → 402.5 | 380.8 → 382.3 | 0.998 [0.968, 1.037] |
+| Forms `string_constants` | 270.3 → 268.9 | 257.5 → 256.5 | 0.997 [0.977, 1.024] |
+
+`program_link` medians over each suite's link rows were 4.184 → 4.160 ms
+(micro), 4.029 → 4.102 ms (original), and 4.307 → 4.159 ms (forms). These
+aggregate diagnostics are not an improvement claim. In a separate seven-pair
+run of the frozen micro executables with `--micro-ops --check`, polling Windows
+`GetProcessMemoryInfo` every nominal 15 ms gave median process peak working set
+51,666,944 → 51,785,728 bytes (49.27 → 49.39 MiB, +116 KiB). Includes setup, both
+engines and code pages; neither a managed heap delta nor a precise late-exit
+peak. The optimization changes no record size and omits a numeric table entry
+for each specialized site.
+
+### IE09 experiment 2 — absorb adjacent literal move (rejected)
+
+Starting from the retained F64 change, the compiler recognized a sole-use
+adjacent `Move` of a verifier-proven dominating exact i32 literal into the
+existing immediate arithmetic form. It retained the dominating producer,
+original subtraction origin and `n` watch home and declined different watch
+scopes. No width, frame window, verifier or debugger contract changed. A
+compiler test exercised the positive and watch-scope rejection paths; all 52
+focused Compact emitter tests passed on the prototype.
+
+For `fib(20)`, `MoveScalar; SubI32` became `SubI32Imm 2` at the same source
+subtraction. Executed instructions fell **218,912 → 207,967** (one saved per
+internal invocation, −5.0%). The IP13 dispatch/jump evidence led to testing
+this emitter change, not altering the interpreter. The predeclared retention
+gate was ≤0.970 median paired time and at least six faster pairs with no worse
+minimum. In seven original-suite pairs, Fibonacci was faster 7/7, but median
+ratio **0.981 [0.964, 0.995]** missed the effect-size gate. All checksums passed.
+The implementation and its dedicated prototype fixtures were withdrawn.
+
+| Original workload | Baseline → candidate median µs | Baseline → candidate minimum µs | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| `entry` | 0.0854 → 0.0844 | 0.0844 → 0.0835 | 0.986 [0.975, 1.007] |
+| `arithmetic` | 386.2 → 386.5 | 382.7 → 382.8 | 1.003 [0.994, 1.018] |
+| `branches` | 947.3 → 940.7 | 925.4 → 924.9 | 0.995 [0.964, 0.998] |
+| `calls` | 325.6 → 330.8 | 317.7 → 317.7 | 1.015 [0.993, 1.519] |
+| `fibonacci` | 730.8 → 716.9 | 712.5 → 691.9 | 0.981 [0.964, 0.995] |
+
+`program_link` medians over original-suite link rows: 4.059 → 4.160 ms;
+not a causal change claim. The candidate failed its primary gate, so the
+remaining micro/form guards and separate RSS diagnostics were not run for it.
+Do not repeat this narrow experiment unchanged. A subsequent literal change
+should address ownership of both compare and arithmetic uses, not retain a
+separate reachability pass for this one copy shape. No new per-case timing
+floors from this experiment are implied by its instruction-count gain.
+
+### IE02 experiment 3 — checked scalar Cell dispatch (rejected)
+
+`kg inspect` shows one `ReadCellScalar` and one `WriteCellScalar` in the
+16-record `closure_captured_cell` steady-state path (4.33× Lua in the matched
+IP13 matrix); the immutable and stateless controls take 12 records with no
+Cell accesses. Forms `capture_cell` takes 13 records (65,016 total with
+setup/exit), reading twice and writing once per iteration (3.51× Lua). With
+current typed banks and independently observable instructions, the Cell slice
+alone needs two and three dispatch records respectively, with 4 reads/2 writes
+and 6 reads/3 writes of logical operand, payload and destination words before
+counting heap metadata. The previously sketched nine-record whole micro loop
+also requires separate codegen work. No isolated Cell timing floor was
+measured; subtracting the closure controls would mix different bytecode,
+arithmetic, and closure admission behavior.
+
+Rebased RIPs against the exact sampled Release PE (image base `0x140000000`):
+`0xc69a37/3a` is the dispatch table add/jump (713/4,234 micro Cell samples,
+660/4,233 immutable-control samples, 470/4,227 forms Cell samples). The
+`0xbeb9b0..0xbeba01` checked scalar heap store has 54 and 53 RIPs in the Cell
+runs and none in the immutable control. That range contains null/layout/index
+checks as well as the payload store; it is not an estimate of removable cost.
+LLVM remarks confirm the `dispatch_effect` noinline boundary and a missed
+inline of `GcHeap::set_scalar` inside it. The additional source-level `cell`
+match is already inlined into `dispatch_effect`, not another machine call.
+
+**Predeclared gate:** move only the two scalar access arms to the prepared
+record dispatch, preserving checked banks and heap checks. Verification
+establishes an exact Cell lane; the live frame roots it and the access neither
+collects nor reenters after fetching operands. On the fault branch publish the
+same word PC before reporting `GcError`. Reference writes, allocation, observer
+order, parks, polls and leases are unchanged. Use the frozen post-IE10
+executables: median of paired ratios ≤0.93 for micro Cell and ≤0.95 for forms
+Cell, at least 6/7 faster pairs and no worse minimum for each. All 45 execution
+rows (including both primaries) must stay within 1.05. Record link and separate
+process memory only if the primary gate passes.
+
+**Outcome:** both primaries passed, but `array_ref_rw_host` regressed in all
+seven pairs (median 1.092; range 1.061–1.116). The other 44 rows passed the
+execution bound. The prototype was withdrawn, without changing the guard or
+retrying until it passed. The script-only reference-array control was flat
+(1.001); neither `ArraySetRef` nor its Host retention path was changed in
+source. This is a measured collateral regression, not yet a causal attribution
+to instruction alignment, register pressure, or a specific Host check.
+
+Exact forms candidate PE: opcode-table entries for `ReadCellScalar` and
+`WriteCellScalar` split from the common effect entry to RVAs `0xc6a281` and
+`0xc6a12b`. Rebased samples reach both arms, including the read layout check
+at `0xc6a2b4` and the write's inlined layout dispatch at `0xc6a191`. Bank and
+heap checks are still present, and `ArraySetRef` still enters the effect route.
+The forms Cell run matches the baseline's entire dynamic histogram (10,000
+reads, 5,000 writes, 65,016 total); a full candidate micro histogram sweep was
+not collected. This isolates a real Cell dispatch saving without evidence of
+any change to closure admission or Compact instruction count.
+
+Seven alternating baseline/candidate processes per suite, using the same
+post-IE10 frozen binaries as IE09 and the commands above with `--runs 7
+--interpreter-only`; select `--micro-ops`, `--source-forms`, or neither.
+Each suite built its own candidate from the same source, so its measured
+binary is not assumed byte-identical to the others. All checksums passed in
+all 42 timing processes. Times below are medians of process medians, and the
+minimum of process medians (not a single fastest inner sample). Ratios are
+paired candidate/base medians and ranges. Bold rows are primaries or failures.
+
+| Suite / workload | Median µs, base → trial | Minimum µs, base → trial | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Micro `alloc_short_lived_enum` | 4276.7 → 4350.4 | 4184.3 → 4253.4 | 1.021 [0.989, 1.040] |
+| Micro `alloc_short_lived_struct` | 3645.2 → 3699.9 | 3586.3 → 3605.0 | 1.013 [0.976, 1.050] |
+| Micro `alloc_struct_reuse_control` | 2840.1 → 2898.6 | 2806.9 → 2802.8 | 1.026 [0.987, 1.049] |
+| Micro `array_i32_rw` | 1736.4 → 1703.3 | 1701.8 → 1698.8 | 0.991 [0.976, 1.031] |
+| Micro `array_ref_rw` | 2027.2 → 2025.8 | 1994.1 → 1997.0 | 1.001 [0.981, 1.026] |
+| **Micro `array_ref_rw_host`** | 2204.0 → 2413.5 | 2190.6 → 2400.7 | **1.092 [1.061, 1.116]** |
+| Micro `call_multi_arg_ref` | 3415.4 → 3119.8 | 3261.4 → 3068.2 | 0.912 [0.878, 0.959] |
+| Micro `call_multi_arg_scalar` | 2139.2 → 2163.2 | 2119.8 → 2154.3 | 1.014 [0.980, 1.027] |
+| Micro `call_one_arg_ref` | 1994.0 → 2010.9 | 1978.6 → 1980.8 | 1.011 [0.967, 1.033] |
+| Micro `call_one_arg_scalar` | 1250.7 → 1264.3 | 1204.9 → 1252.7 | 1.015 [0.976, 1.068] |
+| **Micro `closure_captured_cell`** | 4781.4 → 4398.6 | 4687.3 → 4350.0 | **0.926 [0.869, 0.948]** |
+| Micro `closure_captured_read` | 3772.6 → 3808.9 | 3697.1 → 3749.2 | 1.019 [0.988, 1.030] |
+| Micro `closure_stateless` | 3673.5 → 3643.7 | 3619.2 → 3589.3 | 0.995 [0.977, 1.018] |
+| Micro `enum_construct_match` | 5606.7 → 5728.5 | 5547.6 → 5651.8 | 1.023 [0.829, 1.035] |
+| Micro `enum_match` | 4404.0 → 4584.0 | 4367.9 → 4409.5 | 1.040 [1.010, 1.072] |
+| Micro `float_f64_loop` | 618.7 → 621.0 | 616.7 → 617.5 | 1.005 [0.990, 1.015] |
+| Micro `interface_poly` | 4479.4 → 4501.7 | 4446.0 → 4443.4 | 1.001 [0.992, 1.007] |
+| Micro `nested_loop` | 484.3 → 483.1 | 480.1 → 477.6 | 0.996 [0.983, 1.017] |
+| Micro `option_chain` | 12901.6 → 13077.8 | 12632.8 → 12916.3 | 1.022 [0.992, 1.046] |
+| Micro `result_chain` | 42266.3 → 42098.2 | 41555.2 → 41842.3 | 0.997 [0.988, 1.015] |
+| Micro `string_concat` | 14550.2 → 14525.9 | 14219.7 → 14237.6 | 1.005 [0.982, 1.022] |
+| Micro `string_eq_different_length` | 1214.3 → 1226.2 | 1207.5 → 1215.9 | 1.007 [0.993, 1.015] |
+| Micro `string_eq_equal_distinct` | 1449.6 → 1464.5 | 1440.1 → 1449.5 | 1.010 [0.966, 1.033] |
+| Micro `string_eq_equal_length` | 1273.0 → 1270.4 | 1263.1 → 1260.1 | 0.998 [0.869, 1.011] |
+| Micro `string_eq_same_ref` | 1482.5 → 1454.7 | 1444.8 → 1444.3 | 0.987 [0.970, 1.029] |
+| Micro `struct_field_flat_rw` | 2176.9 → 2179.7 | 2149.5 → 2145.9 | 0.999 [0.981, 1.034] |
+| Micro `struct_field_rw` | 2665.3 → 2693.8 | 2629.1 → 2651.4 | 1.011 [0.890, 1.058] |
+| Micro `switch_dispatch` | 2523.1 → 2533.0 | 2506.2 → 2508.2 | 1.002 [0.969, 1.015] |
+| Micro `tail_recursion` | 35.8 → 35.5 | 35.7 → 35.4 | 0.992 [0.989, 1.252] |
+| Forms `byte_state` | 792.0 → 802.4 | 788.7 → 787.2 | 1.004 [0.966, 1.081] |
+| **Forms `capture_cell`** | 456.8 → 404.8 | 447.7 → 399.7 | **0.886 [0.845, 0.906]** |
+| Forms `concrete_generic` | 169.8 → 171.8 | 166.9 → 170.4 | 1.004 [0.987, 1.040] |
+| Forms `direct` | 64.3 → 64.3 | 64.2 → 64.2 | 0.998 [0.851, 1.016] |
+| Forms `field` | 169.3 → 169.2 | 166.2 → 167.4 | 1.009 [0.949, 1.047] |
+| Forms `helper` | 159.8 → 163.4 | 155.9 → 161.4 | 1.033 [1.005, 1.044] |
+| Forms `host_callback` | 185.0 → 183.4 | 181.2 → 181.0 | 0.998 [0.892, 1.051] |
+| Forms `interface` | 298.6 → 302.9 | 293.9 → 299.7 | 1.010 [0.985, 1.089] |
+| Forms `native` | 183.3 → 182.3 | 181.5 → 181.0 | 1.004 [0.887, 1.059] |
+| Forms `string_calls` | 397.6 → 402.1 | 388.3 → 390.8 | 1.011 [0.986, 1.043] |
+| Forms `string_constants` | 266.8 → 268.8 | 260.7 → 262.1 | 1.004 [0.984, 1.069] |
+| Original `entry` | 0.0857 → 0.0843 | 0.0851 → 0.0841 | 0.983 [0.906, 0.991] |
+| Original `arithmetic` | 390.0 → 386.7 | 386.7 → 385.4 | 0.992 [0.986, 1.000] |
+| Original `branches` | 945.3 → 946.5 | 937.1 → 939.1 | 1.002 [0.992, 1.018] |
+| Original `calls` | 326.4 → 333.5 | 319.2 → 325.7 | 1.018 [0.957, 1.053] |
+| Original `fibonacci` | 734.1 → 752.1 | 725.4 → 743.3 | 1.023 [0.984, 1.039] |
+
+`program_link` row medians (ms): micro 4.106 → 4.112, forms 4.121 → 4.134,
+original 4.138 → 4.058. These do not show a consistent link shift. In a
+separate seven-pair `--micro-ops --check --interpreter-only` run comparing the
+frozen micro baseline with the exact sampled forms candidate, median peak
+process working set was 51,728,384 → 51,687,424 bytes (−40 KiB). A sampled
+Windows working set includes setup and both engines; this does not establish a
+managed-memory saving. Prototype-specific trap-origin and Miri tests were not
+run after the throughput gate rejected the change. After withdrawal, the
+three runtime closure tests, the shared-Cell parking test, the structure
+check, workspace formatting and Clippy, and `git diff --check` passed.
+
+### IE08 experiment 4 — coalesce stable reference-local reads (retained)
+
+Base `dd472b06d`, same Windows i9 Release interpreter-only setup as above.
+Before editing, fresh `--micro-ops --micro-counts --check` verified all 29
+checksums. Five-argument reference calls use 17 records per iteration, including
+five `MoveRef` snapshots and five `MoveToOutRef` stages. The active-image
+`CallDirect` uses that outgoing window as the callee's argument bank; there is
+no second VM copy of the whole window. `array_i32_rw` uses 11 records including
+one `MoveRef` of the array carrier per iteration. A same-block load coalescer
+can remove the first five moves in the call and the one move in the array
+without changing the required stage, field or array checks, or physical
+reference-bank/heap operations other than the removed slot reads and writes.
+No isolated timing floor is claimed.
+
+**Predeclared gate:** extend the existing Release slot selector only for
+ordinary reference local reads. Keep statement observation points that would
+lose their only origin, exact slot types, mutable local stores, independent
+bytecode verification, and original `None`/`Debug` placement. Invalidate a
+candidate if a use crosses a block or a store to its local; changing the
+referent is not changing the reference in the frame. No new outgoing writer,
+control-flow fusion, or VM mechanism. Seven alternating processes against
+`ie08-ref-base` frozen binaries per suite: `call_multi_arg_ref` median paired
+ratio ≤0.95, at least six faster pairs, no worse minimum; at least one of
+`array_i32_rw` or `array_ref_rw` ≤0.97 and six faster pairs. All 45 execution
+rows ≤1.05. Check histograms, link timings and independent RSS if retained.
+
+The existing [Compact slot selector](../crates/kagari-compiler/src/bytecode/compact_emit/slots/local_slots.rs)
+now accepts a reference `LoadLocal` (not a Cell carrier) if every use is in
+its defining block and still sees the same last store. The emitter consumes
+that proof by assigning the temp to the dedicated local's exact slot; its
+already-redundant physical load is omitted. The verifier establishes the
+original local/load type equality. A later store or a cross-block use requires
+an independent snapshot. A standalone source expression still emits its
+observation. No mutable object load is forwarded, no roots or stable watch
+slots are removed from the model, and the independent bytecode verifier
+recomputes executable/park liveness from the emitted slots.
+
+**Outcome:** Both primary gates and all 45 execution rows pass. Across the
+29 dynamic micro histograms, 20 changed, and the only change was fewer
+`MoveRef` operations. The five-reference call went from **850,081 to 550,063**
+operations (five caller snapshots and one callee receiver snapshot gone each
+iteration); all **250,015** reference argument stages remain. The reference
+array, with or without the Host registry, went from **650,084 to 550,076**;
+scalar array **550,057 to 500,053**. Lua hook totals are identical in all 29
+cases; elapsed Lua times moved between cohorts, so use paired Kagari times for
+attribution, not the change in Kagari/Lua ratios. No VM or wire change.
+
+Run `scripts/benchmark_lua.py --interpreter-only --runs 7 --baseline-executable`
+with the frozen executable for each suite; for micro add `--micro-ops
+--micro-counts`, for forms add `--source-forms`. All checksums passed in all 42
+processes. The table reports medians of process medians and their minimum, in
+µs per complete entry, plus the median and range of candidate/base within-pair
+ratios. The retention threshold is on the paired median, not every pair.
+
+| Suite / workload | Median µs, base → trial | Minimum µs, base → trial | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Micro `alloc_short_lived_enum` | 4404.4 → 4430.1 | 4234.1 → 4360.7 | 1.025 [0.991, 1.070] |
+| Micro `alloc_short_lived_struct` | 3885.0 → 3560.6 | 3675.9 → 3495.7 | 0.916 [0.812, 1.542] |
+| Micro `alloc_struct_reuse_control` | 2845.4 → 2563.6 | 2801.9 → 2527.7 | 0.899 [0.830, 0.915] |
+| Micro `array_i32_rw` | 1753.5 → 1728.4 | 1723.6 → 1704.1 | 0.981 [0.940, 1.064] |
+| **Micro `array_ref_rw`** | 2072.0 → 1927.2 | 2030.5 → 1895.7 | **0.934 [0.903, 0.999]** |
+| Micro `array_ref_rw_host` | 2251.0 → 2126.0 | 2204.3 → 2071.3 | 0.940 [0.916, 0.966] |
+| **Micro `call_multi_arg_ref`** | 3595.9 → 2212.7 | 3464.9 → 2176.4 | **0.620 [0.565, 0.834]** |
+| Micro `call_multi_arg_scalar` | 2153.7 → 2157.2 | 2125.3 → 2140.8 | 1.000 [0.967, 1.015] |
+| Micro `call_one_arg_ref` | 2016.9 → 1677.1 | 1955.6 → 1642.6 | 0.825 [0.814, 0.858] |
+| Micro `call_one_arg_scalar` | 1258.0 → 1247.1 | 1201.9 → 1199.4 | 0.996 [0.948, 1.059] |
+| Micro `closure_captured_cell` | 4918.6 → 4681.0 | 4742.3 → 4573.9 | 0.962 [0.930, 1.336] |
+| Micro `closure_captured_read` | 3963.8 → 3682.3 | 3766.8 → 3656.3 | 0.929 [0.886, 1.285] |
+| Micro `closure_stateless` | 3660.0 → 3532.0 | 3579.2 → 3454.8 | 0.959 [0.934, 0.987] |
+| Micro `enum_construct_match` | 5916.9 → 6212.1 | 5801.5 → 6007.1 | 1.043 [0.972, 1.089] |
+| Micro `enum_match` | 4647.6 → 4615.7 | 4327.7 → 4472.2 | 0.988 [0.707, 1.074] |
+| Micro `float_f64_loop` | 621.7 → 618.5 | 617.0 → 616.7 | 1.002 [0.980, 1.022] |
+| Micro `interface_poly` | 4619.2 → 3990.9 | 4450.0 → 3891.1 | 0.870 [0.794, 0.946] |
+| Micro `nested_loop` | 485.2 → 485.3 | 481.1 → 480.7 | 1.003 [0.973, 1.067] |
+| Micro `option_chain` | 13660.6 → 14000.7 | 13511.6 → 13542.4 | 1.011 [0.945, 1.029] |
+| Micro `result_chain` | 44110.2 → 45060.8 | 43693.7 → 43601.2 | 0.995 [0.958, 1.033] |
+| Micro `string_concat` | 15181.2 → 15145.4 | 14671.2 → 14638.8 | 0.986 [0.954, 1.120] |
+| Micro `string_eq_different_length` | 1226.8 → 995.8 | 1215.2 → 976.4 | 0.807 [0.771, 0.830] |
+| Micro `string_eq_equal_distinct` | 1492.9 → 1279.3 | 1468.9 → 1196.1 | 0.813 [0.671, 1.094] |
+| Micro `string_eq_equal_length` | 1274.2 → 1045.5 | 1267.2 → 1009.6 | 0.824 [0.775, 0.896] |
+| Micro `string_eq_same_ref` | 1497.3 → 1227.6 | 1464.3 → 1188.0 | 0.821 [0.799, 1.129] |
+| Micro `struct_field_flat_rw` | 2211.5 → 2189.3 | 2176.0 → 2130.6 | 1.003 [0.941, 1.034] |
+| Micro `struct_field_rw` | 2691.3 → 2658.5 | 2638.2 → 2614.2 | 0.978 [0.739, 1.070] |
+| Micro `switch_dispatch` | 2528.6 → 2556.9 | 2514.7 → 2543.6 | 1.009 [0.973, 1.278] |
+| Micro `tail_recursion` | 35.7 → 35.7 | 35.7 → 35.6 | 1.000 [0.997, 1.272] |
+| Forms `byte_state` | 793.4 → 796.9 | 776.3 → 779.9 | 1.009 [0.914, 1.183] |
+| Forms `capture_cell` | 486.6 → 469.3 | 449.6 → 445.0 | 0.954 [0.913, 1.093] |
+| Forms `concrete_generic` | 178.0 → 177.5 | 168.8 → 174.2 | 0.997 [0.951, 1.033] |
+| Forms `direct` | 64.3 → 64.3 | 64.2 → 64.0 | 0.998 [0.994, 1.017] |
+| Forms `field` | 171.9 → 164.0 | 166.8 → 160.3 | 0.965 [0.467, 0.997] |
+| Forms `helper` | 163.9 → 163.4 | 160.9 → 156.1 | 0.985 [0.910, 1.034] |
+| Forms `host_callback` | 184.6 → 185.1 | 183.9 → 182.9 | 0.992 [0.984, 1.054] |
+| Forms `interface` | 308.0 → 304.7 | 294.5 → 288.3 | 0.962 [0.902, 1.117] |
+| Forms `native` | 184.4 → 186.1 | 183.6 → 181.3 | 0.996 [0.983, 1.119] |
+| Forms `string_calls` | 405.6 → 379.1 | 398.2 → 377.1 | 0.936 [0.905, 0.970] |
+| Forms `string_constants` | 274.4 → 270.9 | 269.2 → 266.9 | 0.994 [0.973, 1.057] |
+| Original `entry` | 0.0844 → 0.0840 | 0.0837 → 0.0835 | 0.999 [0.968, 1.017] |
+| Original `arithmetic` | 387.2 → 391.4 | 386.4 → 388.9 | 1.011 [0.997, 1.034] |
+| Original `branches` | 953.0 → 960.3 | 943.7 → 949.5 | 1.007 [1.001, 1.018] |
+| Original `calls` | 332.3 → 331.0 | 318.9 → 318.9 | 0.985 [0.633, 1.038] |
+| Original `fibonacci` | 736.8 → 748.2 | 732.5 → 735.0 | 1.012 [0.994, 1.114] |
+
+Runtime `program_link` row medians in ms were 4.478 → 4.420 (micro),
+4.525 → 4.171 (forms), and 4.277 → 4.461 (original): no consistent change.
+Separate alternating `--micro-ops --check --interpreter-only` process samples
+(7 pairs, Windows `GetProcessMemoryInfo`, 15 ms requested interval) gave median
+peak working sets of 59,248,640 → 59,244,544 bytes; no demonstrated memory change.
+
+The source-free runtime snapshot test exercises rebinding a later argument
+under `None` and `Release`. The compiler checks that a standalone reference
+read retains its origin under `Debug` and `Release`. The Compact emitter suite
+(51), VM mutation (4), async/parking (28), closure/reload (3), and public async
+step/watch (1) tests passed. The authored fixtures pass `kg fmt --check`;
+structure, workspace formatting and Clippy, and `git diff --check` passed.
+No new unsafe path or verifier assumption was introduced. Full-workspace
+and platform test matrices remain CI-only.
+
+### IP13 experiment 5 — move Fault diagnostics off the hot return path (rejected)
+
+Freeze `95e1f031f` on the same Windows i9 Release interpreter-only harness.
+The baseline missed-inline remarks still identify recursive Fault drop glue
+inside the effect interpreter after the earlier poll workaround. This trial
+changes only representation and disposal of execution failures: keep core
+faults inline, bound the hot enum to 16 bytes, and move owned diagnostics to
+one fallibly allocated payload with an erased cold destructor. Preserve
+classified causes and exact execution locations; do not remove checks or
+polls. Historical nested wrappers retain their error chain, not a flattened
+string. Check both actual Call/Return code and the remarks; a smaller Rust
+layout alone does not prove a register return on MSVC.
+
+Predeclared retention gate: `field` (forms) or `struct_field_rw` (micro) at
+most 0.95 of baseline paired median with at least 6/7 faster pairs and no
+worse minimum. All 45 execution rows must remain at or below 1.05. Compare
+micros, source forms and original with seven alternating process pairs; no
+performance change is claimed from smoke checks or a different Lua denominator.
+
+**Outcome:** Both field targets passed, but four Native-heavy source forms
+failed the 1.05 guard in a consistent direction (7/7 slower each). The Runtime
+prototype was withdrawn. The following is evidence about that prototype, not
+about current production layout or speed.
+
+- **Ownership and errors.** A thin owner moved big or recursive cases out of
+  `Fault`, including `TaskDependency` (`TaskFailure.original` also leads back
+  to `Fault`), Host callback strings, and Native errors. The owner moved its
+  existing Box into a cold non-inlined erased destructor without allocation.
+  The detail allocation used the global allocator fallibly and returned inline
+  `AllocationFailure` on null, while core fault constructors were unchanged.
+  Nested causes remained typed and diagnostic formatting delegated to them.
+  The scope did not replace existing `Arc` publication at task/Native SDK
+  boundaries; there is no claim of end-to-end allocator fault-injection coverage.
+- **Layout.** `cargo +nightly rustc --release --locked -p kagari-runtime --lib
+  -- -Zprint-type-sizes` reported **32 → 16 bytes** each for `Fault`,
+  `Result<(), Fault>`, and `Result<u64, Fault>`, alignment 8. Release MSVC PE
+  disassembly still shows a caller-owned return buffer for `call_native`'s
+  `Result<(), Fault>`; the narrower Rust layout does not imply register return.
+- **LLVM and assembly.** With `-C llvm-args=-pass-remarks-missed=inline`, the
+  baseline refused to inline `drop_glue<Fault>` for recursion, including into
+  `dispatch_effect` and on `ExecutionError` destruction. The candidate no longer
+  reports that reason for the `Fault` drop callee: recursive work remains below
+  the intentionally non-inlined cold destroy boundary. Some Fault drops are
+  still rejected for size (`cost=110, threshold=45` in dispatch; this is not a
+  proof that every success path is free of drop calls). In the original suite's
+  exact linked PEs, `drive_from` reserves `0x308 → 0x2f8` bytes of stack and
+  copies one instead of two 16-byte chunks before testing an effect result;
+  `dispatch_effect` reserves `0x2e8 → 0x2a8`. The selected successful scalar
+  field arm has no Fault destructor call. A baseline effect arm calls
+  `drop_glue<Fault>` at RVA `0xc7b12f`; compare symbolic calls and their executed
+  branches rather than attributing every occurrence to `Ok`.
+- **Collateral code shape.** `CallNative` still calls the same two helpers
+  with an indirect return. Its linked helper grows `0xd8 → 0xe8` bytes of
+  frame. On the `StringLength` success leg the candidate adds overlapping
+  scalar stack loads/stores before the Native result join (candidate RVA
+  `0xc27ef5..0xc27f03`); the general success leg also rearranges overlapping
+  loads/stores of `NativeOutput` before materialization (`0xc27f38..0xc27f56`).
+  The corresponding baseline legs do not have those copies. This identifies
+  codegen to isolate next, not a measured stall count or proof that the copies
+  explain every failed guard. Do not repeat the general box migration unchanged.
+  Isolate consumption of a successful Native/leaf result from its cold
+  diagnostic edge before proposing another representation-wide change.
+
+All 42 processes passed checksums. Use `scripts/benchmark_lua.py
+--interpreter-only --runs 7 --baseline-executable` against the same frozen
+suite, with `--micro-ops`, `--source-forms`, or neither. The times below are
+process medians aggregated by median and minimum, in µs per complete entry.
+Ratios are the median and range of within-pair candidate/base times, not Lua
+ratios. Bold rows are primaries or guard failures.
+
+| Suite / workload | Median µs, base → trial | Minimum µs, base → trial | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Forms `byte_state` | 783.0 → 805.6 | 776.2 → 797.7 | 1.030 [1.003, 1.067] |
+| Forms `capture_cell` | 441.8 → 426.0 | 438.2 → 415.8 | 0.970 [0.917, 1.018] |
+| Forms `concrete_generic` | 176.7 → 170.1 | 169.5 → 166.4 | 0.960 [0.942, 1.003] |
+| Forms `direct` | 64.2 → 64.2 | 64.1 → 64.1 | 0.998 [0.995, 1.005] |
+| **Forms `field`** | 161.5 → 147.7 | 159.1 → 145.2 | **0.920 [0.899, 0.942]** |
+| Forms `helper` | 163.2 → 159.8 | 162.1 → 156.0 | 0.976 [0.952, 0.996] |
+| **Forms `host_callback`** | 183.8 → 201.4 | 181.7 → 198.2 | **1.108 [1.066, 1.214]** |
+| Forms `interface` | 296.5 → 273.1 | 286.0 → 267.0 | 0.919 [0.828, 0.955] |
+| **Forms `native`** | 184.2 → 200.3 | 181.7 → 197.0 | **1.087 [1.073, 1.118]** |
+| **Forms `string_calls`** | 376.1 → 398.0 | 364.8 → 388.0 | **1.080 [1.023, 1.091]** |
+| **Forms `string_constants`** | 267.9 → 296.4 | 258.7 → 285.2 | **1.109 [1.080, 1.151]** |
+| Micro `alloc_short_lived_enum` | 4399.5 → 4318.2 | 4346.5 → 4270.9 | 0.975 [0.946, 0.989] |
+| Micro `alloc_short_lived_struct` | 3618.0 → 3460.8 | 3435.0 → 3419.9 | 0.977 [0.957, 1.015] |
+| Micro `alloc_struct_reuse_control` | 2581.0 → 2541.0 | 2549.0 → 2427.3 | 0.970 [0.943, 1.619] |
+| Micro `array_i32_rw` | 1754.9 → 1618.4 | 1709.5 → 1576.2 | 0.941 [0.876, 0.969] |
+| Micro `array_ref_rw` | 1937.2 → 1877.6 | 1909.1 → 1837.2 | 0.968 [0.946, 1.024] |
+| Micro `array_ref_rw_host` | 2121.3 → 2041.1 | 2082.5 → 2019.8 | 0.968 [0.953, 0.990] |
+| Micro `call_multi_arg_ref` | 2211.8 → 2153.0 | 2180.1 → 2123.7 | 0.978 [0.947, 0.988] |
+| Micro `call_multi_arg_scalar` | 2182.9 → 2164.7 | 2149.3 → 2127.5 | 0.990 [0.957, 1.022] |
+| Micro `call_one_arg_ref` | 1706.5 → 1603.6 | 1644.5 → 1581.9 | 0.941 [0.898, 0.990] |
+| Micro `call_one_arg_scalar` | 1258.3 → 1256.3 | 1248.0 → 1241.7 | 0.998 [0.884, 1.013] |
+| Micro `closure_captured_cell` | 4674.9 → 4557.7 | 4647.6 → 4441.7 | 0.971 [0.944, 0.993] |
+| Micro `closure_captured_read` | 3758.2 → 3460.7 | 3613.3 → 3423.9 | 0.936 [0.898, 0.959] |
+| Micro `closure_stateless` | 3492.6 → 3361.4 | 3427.9 → 3302.5 | 0.963 [0.946, 0.986] |
+| Micro `enum_construct_match` | 6197.3 → 5902.6 | 6081.8 → 5827.9 | 0.955 [0.937, 1.002] |
+| Micro `enum_match` | 4605.0 → 4442.1 | 4490.0 → 4323.0 | 0.963 [0.682, 0.970] |
+| Micro `float_f64_loop` | 622.2 → 629.0 | 615.3 → 615.7 | 1.004 [0.982, 1.030] |
+| Micro `interface_poly` | 3967.0 → 3742.5 | 3891.8 → 3656.9 | 0.943 [0.876, 1.013] |
+| Micro `nested_loop` | 491.7 → 480.6 | 487.0 → 480.3 | 0.979 [0.637, 0.990] |
+| Micro `option_chain` | 13762.7 → 13711.2 | 13706.6 → 13442.0 | 0.996 [0.914, 1.090] |
+| Micro `result_chain` | 44310.2 → 43375.6 | 43612.0 → 42785.1 | 0.981 [0.975, 0.990] |
+| Micro `string_concat` | 14624.0 → 14815.0 | 14523.2 → 14465.1 | 0.994 [0.932, 1.059] |
+| Micro `string_eq_different_length` | 987.7 → 1012.1 | 969.9 → 1007.8 | 1.034 [0.886, 1.065] |
+| Micro `string_eq_equal_distinct` | 1214.6 → 1253.9 | 1195.9 → 1244.4 | 1.036 [0.973, 1.063] |
+| Micro `string_eq_equal_length` | 1043.7 → 1031.1 | 1018.3 → 1024.9 | 0.994 [0.928, 1.021] |
+| Micro `string_eq_same_ref` | 1212.5 → 1265.8 | 1194.0 → 1228.3 | 1.037 [1.008, 1.073] |
+| Micro `struct_field_flat_rw` | 2179.8 → 1996.3 | 2149.5 → 1963.0 | 0.911 [0.888, 0.953] |
+| **Micro `struct_field_rw`** | 2668.8 → 2491.7 | 2632.5 → 2468.6 | **0.934 [0.914, 0.972]** |
+| Micro `switch_dispatch` | 2546.6 → 2552.8 | 2520.4 → 2502.2 | 1.006 [0.979, 1.109] |
+| Micro `tail_recursion` | 35.7 → 35.6 | 35.6 → 35.5 | 0.997 [0.883, 1.006] |
+| Original `arithmetic` | 392.0 → 397.4 | 389.9 → 393.7 | 1.012 [0.827, 1.037] |
+| Original `branches` | 963.6 → 954.2 | 948.0 → 950.9 | 0.987 [0.976, 1.052] |
+| Original `calls` | 328.7 → 328.4 | 319.9 → 326.3 | 1.004 [0.991, 1.027] |
+| Original `entry` | 0.0841 → 0.0697 | 0.0835 → 0.0692 | 0.829 [0.786, 0.855] |
+| Original `fibonacci` | 743.1 → 729.1 | 735.4 → 715.9 | 0.983 [0.962, 1.078] |
+
+`program_link` medians in ms: 4.213 → 4.042 (forms), 4.355 → 4.327 (micro),
+4.277 → 4.251 (original). No RSS or instrumented allocation sweep for this
+rejected trial. Prototype validation sampled Runtime `core_calls` (15 pass,
+2 ignored) and SDK `async_facade`/`async_execution` (9 pass, with Serde enabled).
+The full fault-specific prototype migration and allocation-failure injection
+were not run after the timing rejection. On the restored implementation, the
+Runtime DTO/Serde, managed allocation failure, Native reentry, and pair suites
+(11 pass) and SDK `compact_composition` (14 pass) verified the affected contracts.
+
+## LSP05 stdio at 100k and 300k LOC on macOS arm64
+
+The [stdio scale runner](frontend-benchmarks.md#lsp-synthetic-multi-package-workspace-over-stdio)
+generated separate 500-file and 1,500-file workspaces. Each has twelve packages,
+200 authored lines per file, cross-module imports, a package dependency,
+documented declarations and trait implementations. The documents total
+1,605,916 and 4,817,916 UTF-8 bytes. The edited leaf projects its package and
+its provider. The other packages participate in discovery, the lexical index
+and the save-triggered workspace check.
+
+Apple M1 Max (8 performance and 2 efficiency cores, 32 GiB), macOS 26.6.2
+(25G83), aarch64 rustc 1.100.0 (`0ef1bc386`), workspace release profile, default
+features and Cargo parallelism. The release analyzer SHA-256 was
+`91376ca6e6b7b18642ea5d48e4944c77d1b44d1d590a211dfb33a18e7ccf524b`.
+The Python 3.14 client used real stdio framing, trace to a file, a zero diagnostic
+debounce and one workspace-check worker. Each workspace started in a fresh
+server after the generator had written its files to disk. Compilation and input
+generation are outside the measurements. The filesystem cache was left in its
+normal state. The edit, cross-file and token cohorts each have 20 samples
+per operation after two warmups. Reported p95s use nearest rank. Startup, first
+open and the save-triggered check are single observations. Unrelated builds
+were visible during the cohorts. The results characterize that recorded load.
+
+| Measurement | 100k LOC | 300k LOC |
+| --- | ---: | ---: |
+| Fresh session `initialized` to indexed workspace-symbol reply, ms | 124.208 | 421.863 |
+| Cold workspace discovery, ms | 80.451 | 285.644 |
+| Cold lexical index, ms | 37.039 | 119.975 |
+| Index-ready RSS / lifetime peak, MiB | 47.906 / 229.984 | 120.641 / 510.781 |
+| Incremental `didChange` text ingestion p95, ms | 0.076 | 0.170 |
+| Body edit → completion p95, ms | 297.922 | 867.542 |
+| Body edit → hover p95, ms | 332.906 | 893.116 |
+| Body edit → definition p95, ms | 274.957 | 986.684 |
+| Body edit → signature help p95, ms | 222.767 | 637.241 |
+| Warm references p95, ms | 7.946 | 7.050 |
+| Warm implementation p95, ms | 0.270 | 3.199 |
+| Warm workspace symbol p95, ms | 0.686 | 1.513 |
+| Body edit → semantic token delta p95, ms | 172.232 | 915.983 |
+| First `didOpen` diagnostics compute / open → publication, ms | 230.808 / 468.028 | 1,087.352 / 1,412.373 |
+| Lane 2 diagnostics compute p95, ms | 163.174 | 552.935 |
+| Edit → first current-version parse diagnostic p95, ms | 362.431 | 957.219 |
+| Lane 3 full save → end (12 contexts), ms | 3,924.380 | 11,640.726 |
+| Hover p95 during actual Lane 3 worker execution, ms | 5.778 | 15.240 |
+| Cancellation response p95, ms | 0.754 | 6.598 |
+
+Each of the twenty sampled hovers in both Lane 3 runs replied inside a worker
+interval. Cancellation samples pair a references request and `$/cancelRequest`
+in one client write and require the `RequestCanceled` response. Current-version
+diagnostic samples require a parse diagnostic from the incomplete `items.` edit.
+An empty invalidation publication cannot satisfy that oracle.
+
+All measured completion edits reused 98 and 265 exact Sema parses respectively,
+with one miss and zero evictions per edit. Both sizes restored the type surfaces
+and reused at least one type in 93 and 260 callable contracts per edit. These counts
+include foundation files. Each edit returned the expected completion for `items.`
+despite the body parse error. The 500-file 12-package rotation separately showed
+56–98 unchanged projected misses on every rotated edit before the active-context
+lifetime fix. The same control on the final image showed zero unchanged misses.
+The 1,500-file control likewise had zero unchanged misses. Both final controls
+checked two edits for each package in each of two cycles (48 edits per size).
+
+Text ingestion met 5 ms and the three warmed cross-file operations met 100 ms at
+both sizes. Interactive edit requests exceeded the 30 ms budgets and the 50 ms
+edit target. Lane 2 compute and edit-to-publication exceeded 100 ms. The single
+first-open observations also exceeded 100 ms. The save keeps the document version
+and can leave identical open diagnostics deduplicated. Its recorded result is the
+separate whole-workspace check. No speedup is inferred across the earlier LSP02
+200-file workload and these different workspaces.
+
+For completion, full-root discovery, the sum of twelve projection assemblies,
+and eager Sema preparation had separate p95s of 241.316, 1.060 and 10.730 ms at
+100k LOC, and 404.596, 3.280 and 18.828 ms at 300k LOC. The phase p95s are
+independent distributions. Discovery runs for every edit in a configured root,
+re-reading the package tree and parsing its authored modules to observe `mod`
+edges. The request waits for that discovery before the exact context can be
+published. Sema cache hits describe reuse after this separate traversal. The lazy
+signature stage still binds current import and aggregate data after pure contract
+replay. The diagnostics lane can enter that same signature stage independently
+while Lane 1 needs it. The 30 ms latency gap therefore sits outside text ingestion
+and remains even with exact source-parse reuse.
+
+A separate stack sample of the final release image on the 1,500-file rotation
+control used macOS `sample` for eight seconds at a nominal 1 ms interval. Its two
+discovery workers showed 1,566 and 1,629 samples in the main package-capture
+branch, including module file loading and Kagari parsing. During independent
+definition and diagnostics jobs the stack passed through `ProjectData::signature_facts`,
+then `TypeSurfaceData::bindings` and `NamespaceCatalog::reachable_sources`.
+The diagnostics worker had 2,390 samples in type-surface bindings, and the eight
+interactive workers had 85–886 each. These stacks identify work in the respective
+lanes. They were collected separately from the latency cohorts and do not divide
+the client RTT into time shares.
+
+The next architectural work is to reuse module-topology captures under an exact
+changed-input contract and make rebinding a bounded function of actual import
+visibility changes. That work must keep publication tied to exact overlays,
+manifest and Host export observations, and prevent a cancelled worker from making
+a stale result available. Body edits, module-edge changes and downstream
+provider edits need distinct validity cases. The [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
+retains these items.
+
+## SY01 trivia-boundary experiments, Windows 2026-12-06
+
+Neither prototype replaced the eager `Lexical` boundary map. Lazy scanning removed
+an extra parse pass but repeatedly scanned the same trivia bytes on reads. A
+compact table recorded at most one exception per trivia gap while packing lexical
+starts and kinds, replacing repeated hash entries with sorted non-overlapping
+ranges. Binary search removed source rescans but made lookups more expensive when
+many gaps had entries. No public API or syntax contract changed.
+
+The baseline was `f66cff432`, with the same temporary driver source compiled into
+both images of each comparison. Windows 11 build 26300, x64 MSVC, Intel family 6
+model 151 (24 logical CPUs), rustc 1.100.0 (`0ef1bc386`), workspace release profile,
+default features and Cargo parallelism. `uv run python scripts/benchmark_ast.py
+--runs 7 --baseline-executable <frozen-image>` ran seven alternating process pairs,
+with a warmed allocator and source and a fresh parse per iteration. Builds, the
+retained-span probe and separate allocation processes did not overlap timing.
+Each paired ratio is the median of per-pair candidate/baseline ratios. Retained
+bytes are requested bytes, not RSS. These are two comparisons against the same
+production implementation, not a direct lazy-versus-compact comparison.
+
+| Workload | `parse_drop` lazy / base | `parse_drop` compact / base | Retained bytes: base / lazy / compact |
+| --- | ---: | ---: | ---: |
+| medium | 0.924 | 1.000 | 271,625 / 271,577 / 271,593 |
+| large | 0.917 | 0.928 | 4,813,834 / 4,813,786 / 4,813,802 |
+| trivia | 0.871 | 0.884 | 293,145 / 274,649 / 277,737 |
+| syntax_corpus | 0.853 | 0.924 | 96,888 / 88,632 / 91,428 |
+
+Compact `large` timing had 18.5% baseline process spread; the `trivia` row had
+7.0% baseline and 4.3% candidate spread. `trivia` parse-to-structural-HIR ratios
+were 0.939 (lazy) and 0.925 (compact); neither run measured full compilation or
+editor requests. Each memory lifecycle released all parser-owned allocations,
+including when an inline-module view outlived the root.
+
+The read probe timed `full_span()` on two preselected adjacent function nodes,
+with setup excluded and arguments and results passed through `black_box`. Gaps
+were LF, a trailing line comment followed by CRLF and a short Unicode block
+comment, or a newline-free block comment surrounded by spaces. The compact probe
+also placed the ordinary gap between 2,048 copies of `fn pad() {}` with that same
+gap on either side. Seven alternating process pairs each used three warmup and
+eleven calibrated batches. The numbers below are process medians in nanoseconds
+for the two reads together; repeated reads of the same pair are a hot-cache probe,
+not typical editor latency.
+
+| Gap | Eager / lazy (ns per pair) | Eager / compact (ns per pair) |
+| --- | ---: | ---: |
+| LF | 10.80 / 16.46 | 10.97 / 4.58 |
+| Ordinary | 21.91 / 36.35 | 21.87 / 7.90 |
+| Block comment, 1 KiB | 21.72 / 907.79 | 21.85 / 7.87 |
+| Block comment, 16 KiB | 21.57 / 13,751.37 | 21.74 / 7.87 |
+| Block comment, 256 KiB | 21.69 / 221,524.22 | 21.71 / 7.54 |
+| Block comment, 1 MiB | 21.58 / 882,743.75 | 21.77 / 7.54 |
+| Ordinary gap in dense file | Not sampled | 22.26 / 51.04 |
+
+Both temporary differential drivers matched 6,412 span records byte-for-byte.
+They compared root full extents and every physical descendant's kind, body and
+full span across the 12 syntax corpus files, 11 fuzz seeds, and generated bare-CR,
+trivia-only and wide-offset inline-module cases. Each source ran with default
+limits, a zero diagnostic budget, and a tree depth limit of four. The candidates
+were discarded: lazy rescanning grew with gap byte length, and the compact table
+regressed ordinary reads in the dense case despite improving the two-function
+case. The current map keeps expected constant-time lookups without rescanning.
+
+## SY02 recovery frames and path storage, Windows 2026-12-06
+
+Same Windows x64, rustc, release profile, default features/parallelism and
+resident-source setup as SY01 above. SY02a compares `f66cff432` plus the trait
+member-recovery slot repair against the same tree with parser-local recovery
+scratch. SY02b compares the accepted SY02a code with `PathExpr` inlined in `Expr`,
+without a different borrowed view. Both used `uv run python scripts/benchmark_ast.py
+--runs 7 --baseline-executable <frozen-image>`, then repeated seven alternating
+process pairs using both frozen executables. Builds and diagnostic probes were
+outside timing. Memory results come from separate, repeatable lifecycles that
+fully release after drop, including the retained inline-module route.
+
+| Workload | SY02a `parse_drop` C/B, first / repeat | SY02b `parse_drop` C/B, first / repeat |
+| --- | ---: | ---: |
+| small | 0.973 / 1.008 | 0.976 / 0.960 |
+| medium | 1.033 / 0.974 | 0.964 / 0.988 |
+| large | 0.969 / 0.963 | 0.972 / 0.962 |
+| trivia | 0.987 / 0.984 | 0.966 / 0.955 |
+| syntax_corpus | 1.004 / 0.978 | 0.953 / 0.978 |
+| recovery | 0.972 / 0.995 | 1.018 / 0.996 |
+| limits | 0.957 / 0.987 | 1.076 / 1.068 |
+| declarations | 0.977 / 0.968 | 1.020 / 1.034 |
+
+The compact `SY02a` frame measures 24 bytes on x64; the watermark does not need
+narrowing to fit that layout. `large` shows a modest repeated
+parse/drop improvement. Allocation request counts are unchanged except `limits`
+(53 to 54), where the scratch buffer adds a request while retained bytes fall
+from 3,726 to 3,678. Other retained-byte rows are unchanged. `large`
+parse-to-structural-HIR C/B was 0.985 and 0.999; no lowering gain is claimed.
+
+For `SY02b`, temporary per-parse counters at `parse_path_or_struct`'s outer
+`Box<PathExpr>` construction (run via `cargo bench --locked -p kagari-hir --bench
+ast_baseline -- --check`) counted 16,384 single-name paths on `large` and 180
+single-name plus 13 segmented paths on the 12-file corpus. Counts exclude the
+boxes inside a path; no instrumented image was timed. Directly inlining the
+same `PathExpr` removed exactly 16,384 of 81,952 requests on `large` and 193 of
+1,851 on the corpus, reducing retained bytes by 262,144 and 3,088 respectively.
+`large` peak bytes are unchanged. Candidate and baseline layout probes gave
+identical sizes:
+
+| Target | `Expr` | `Required<Expr>` | `ListEntry<Expr>` | `ExprView` | `NodeRef` | `BlockExpr` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows x64 MSVC | 16 | 16 | 24 | 24 | 24 | 64 |
+| `wasm32-unknown-unknown` | 12 | 12 | 20 | 12 | 12 | 48 |
+
+The wasm row is compile-time Rust `size_of` evidence from emitted LLVM IR, not a
+WebAssembly timing run. Both `SY02b` timing runs trend slower on `limits` and
+`declarations`, which allocate no expression path boxes. Candidate process
+spreads are 35.6% and 41.1% for `limits` and 11.4% and 50.0% for `declarations`;
+no cause or precise regression magnitude is established. The measured allocation
+and retention improvement and small storage-only diff justify retaining SY02b.
+No repeatable parse-to-HIR, full compilation or LSP speedup was established.
+
+## SY03 lexer hotspot screening, Windows 2026-12-06
+
+At `81f1ba467`, `uv run python scripts/benchmark_ast.py --runs 7` measured the
+unmodified workspace release profile with default features and Cargo parallelism.
+Machine and compiler match SY01: Windows 11 build 26300, Intel family 6 model 151
+(24 logical CPUs), rustc 1.100.0 (`0ef1bc386`), x64 MSVC. Source and allocator are
+warm; every timed parse is fresh. Build time is excluded. These are medians of
+seven fresh process medians in microseconds, not phase times within one parse:
+
+| Workload | `lex_drop` (µs) | `parse_drop` (µs) |
+| --- | ---: | ---: |
+| medium | 190.40 | 749.23 |
+| large | 2,835.86 | 10,112.73 |
+| trivia | 126.16 | 599.22 |
+| syntax_corpus | 42.95 | 223.81 |
+| declarations | 38.68 | 178.57 |
+
+`medium` lexer timing had 56.6% process spread; the other lexer rows above had
+2.2%–7.9%. Standalone lexer timing includes token-buffer teardown. Parse timing
+consumes that buffer, packs the retained lexical table, builds syntax and drops
+it. Ratios of those rows are not lexer CPU shares within parsing.
+
+### Instruction-pointer samples during parsing
+
+WPR `CPU -filemode` could not enable the system performance policy (`0xc5585011`);
+no recorder remained active. A separate optimized `ast_baseline` image built
+with `CARGO_PROFILE_RELEASE_DEBUG=2` looped over the ordinary `parse_drop` route
+for one chosen workload at a time. An x64 sampler started each child, waited
+0.5 s for setup/warmup, then captured the primary thread's instruction pointer
+for 3.8 s with requested 1.3–3.2 ms jittered intervals. It briefly suspended and
+resumed that thread around [GetThreadContext](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadcontext)
+and resolved the addresses against local PDBs with DbgHelp after sampling. Two
+fresh captures per workload were made in forward and reverse order. Builds and
+sampling did not overlap the benchmark timing. Driver and sampler were temporary;
+no instrumentation or dependency remains in the workspace sources.
+
+The table counts direct instruction-pointer hits, using symbols and source lines.
+Lexer includes its scanner sources and lexer symbols; the three scanner columns
+are subsets. `Lexical::new` packs the lexical table after the lexer and is separate.
+Allocator, generic token-buffer and other shared leaf functions are not charged to
+lexer callers. Samples have no caller stacks, and optimized line information need
+not identify every inlined operation. They locate hotspots, not exact inclusive
+CPU shares or the cost of the checked iterator in isolation.
+
+| Parse workload | Samples | Lexer | Line comments | Identifiers | Whitespace | `Lexical::new` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| large | 2,942 | 12.8% | 0.0% | 4.6% | 3.4% | 13.4% |
+| trivia | 2,918 | 13.2% | 1.1% | 3.7% | 2.6% | 13.8% |
+| syntax_corpus | 2,933 | 16.3% | 0.5% | 5.4% | 3.0% | 10.4% |
+| Four bundled sources | 2,960 | 27.4% | 13.3% | 6.1% | 4.6% | 10.9% |
+| `core::num` only | 2,952 | 28.8% | 15.9% | 5.4% | 4.4% | 11.1% |
+| Other bundled sources | 2,913 | 23.3% | 11.2% | 4.5% | 4.1% | 11.1% |
+
+The source group reads the authored declarations in
+[`core::num`](../library/core/core/num.kgr), [`core::task`](../library/core/core/task.kgr),
+[`alloc::string`](../library/core/alloc/string.kgr), and
+[`std::collections`](../library/std/std/collections.kgr), with no analysis or
+installation. `core::num` accounts for 144,412 of the group's 162,327 source bytes;
+separate captures on it and the remaining three files check that it is not solely
+responsible for the comment hotspot. This is not a source-free image load or an
+editor request. The line-comment loop, not nested block comments or strings, is
+the identifiable hotspot in both bundled subsets. Ordinary scanner samples are
+spread across identifiers, whitespace and dispatch; the syntax corpus has only
+32 direct samples in the string scanner.
+
+**Decision:** do not rewrite the scanner or adopt an ASCII classification table
+on this evidence. Evaluate a local line-comment search separately.
+
+### Bounded line-comment search prototype (not retained)
+
+On the same machine, toolchain, and default release settings, the candidate
+searched for CR or LF using a byte-slice `position` within the existing ~4 KiB
+cancellation window. It advanced to a UTF-8 boundary before polling and rebuilt
+`Peekable` from the ending offset, leaving the line ending unread. The rest of
+the lexer still uses the checked character iterator. Its replacement constructor
+adds an absolute-offset mapping, and both routes share the cancellation watermark.
+No new dependency or token-buffer policy was used.
+
+With seven alternating release process pairs on the four bundled source files,
+standalone `lex_drop` had a median paired candidate/baseline ratio of 0.790
+(range 0.532–1.046) and `parse_drop` 0.909 (range 0.901–1.056). The ordinary AST
+benchmark ran separately with the same image pair. Its median `parse_drop` ratios
+were 1.034 (`small`), 1.034 (`medium`), 1.019 (`large`), 1.035 (`trivia`), and
+1.004 (`syntax_corpus`). The corpus was noisy, but none of the eight ordinary
+workloads had a paired parse ratio below 1. The ordinary allocation diagnostics matched
+exactly. The prototype compares the search and the cursor bridge together; it
+does not isolate which bridge operation accounts for the ordinary timings.
+
+Exact token sequences matched on 85 inputs: the syntax examples, fuzz seeds,
+and generated UTF-8 comments around cancellation boundaries with CR, LF,
+CRLF or EOF. Focused cancellation (including the long line-comment case) and
+fuzz replay passed. The candidate was discarded because the comment-heavy win
+did not carry over without an ordinary-input cost. Do not try a different search
+primitive first: any renewed experiment should isolate the cursor bridge on
+ordinary inputs before adding the comment search. No production changes remain.
+
+## SY04 AST allocation attribution, Windows 2026-12-06
+
+At `81f1ba467`, a temporary `ast_baseline` image ran the ordinary parser and
+counting allocator in the same Windows x64 release environment as SY03, with
+`CARGO_PROFILE_RELEASE_DEBUG=2` for local PDBs. This was allocation attribution,
+not a timed run. Each workload preloaded its source, then retained one parse per
+file. The allocator recorded every successful allocation/reallocation and free
+in the parse-and-drop window; allocation events captured up to 16 return
+addresses via Windows `RtlCaptureStackBackTrace`. A separate process resolved
+addresses with DbgHelp and replayed addresses and sizes to distinguish requests
+from live blocks. The retained boundary matched the existing allocator counters
+exactly and final live bytes were zero. Requested bytes exclude pre-existing
+source backing and are not RSS. Optimized source lines can combine inlined call
+sites; the buckets below identify conservative locations, not every AST type.
+
+| Workload | Parse requests | Retained bytes | `Box<BinaryExpr>` requests / retained bytes | Lexical table retained bytes |
+| --- | ---: | ---: | ---: | ---: |
+| large | 65,568 | 4,551,690 | 8,192 / 458,752 | 1,208,325 |
+| trivia | 4,131 | 276,761 | 512 / 28,672 | 66,835 |
+| syntax_corpus | 1,658 | 93,800 | 117 / 6,552 | 18,990 |
+| Four bundled sources (same as SY03) | 3,324 | 338,772 | 0 / 0 | 158,849 |
+| recovery | 473 | 47,243 | 64 / 3,584 | 4,227 |
+
+In `large`, [`Parser::list`](../crates/kagari-syntax/src/parser/core.rs#L505)
+growth and conversion each account for 8,192 requests, predominantly argument
+and parameter lists. The growth blocks are gone at the retained boundary.
+The corpus instead spreads requests across expression, list, pattern and
+statement sites. The bundled group has 602 requests under generic argument-list
+construction and 333 at method retention; it has no measurable binary-expression
+allocation on this input. The lexical table holds almost 47% of bundled retained
+bytes even though few requests originate there. Do not use request totals as a
+ranking of retained bytes or CPU cost. In particular, neither these traces nor
+SY03's leaf instruction-pointer samples give a binary-box CPU share.
+
+The narrow binary-layout screen copied the existing `Expr` declaration into a
+scratch type and replaced only its binary variant payload with a `u32` index and
+an inline `SyntaxSite`. This shape retains owner-free `NodeData::site()` without
+rewriting all site consumers. Rust `size_of` from emitted LLVM IR was:
+
+| Target | `Expr` | `Required<Expr>` | `ListEntry<Expr>` |
+| --- | ---: | ---: | ---: |
+| x64 MSVC, baseline → link | 16 → 16 | 16 → 16 | 24 → 24 |
+| `wasm32-unknown-unknown`, baseline → link | 12 → 16 | 12 → 16 | 20 → 24 |
+
+The probe is a layout comparison, not an arena-backed parser. An index-only link
+could avoid the inline-site penalty, but would need owner-aware site resolution
+and retained-view changes. It also needs recovery ownership evidence: for example,
+[`parse_block_inner`](../crates/kagari-syntax/src/parser/grammar/stmt.rs#L54)
+discards a typed static directly when retaining only its error site, so protecting
+`Parser::rejected` alone would not reclaim all abandoned pool entries.
+
+**Decision:** leave arena storage unactivated. Binary boxing is a useful target
+on the generated expression-heavy file, but is only 7.1% of allocation requests
+and 7.0% of retained bytes in the sampled syntax corpus and absent in the bundled
+declarations. The narrow link widens all expressions on wasm, and the data does
+not justify an owner-aware redesign. No arena parser or speedup is claimed;
+temporary capture and layout probes were removed from workspace sources.
+
+## Main versus SE04: checked-program handoff, Windows 2026-12-06
+
+Compare local `main` (`43d55706a7091a5057b386de1a33aaffa089c31c`) with the
+completed SE04 branch (`2faa824132e69a81bda911d19a83b6de1e7dbe7e`). This is a
+cumulative branch comparison, not attribution to a single frontend phase. Each
+build used its revision's `Cargo.lock` and the workspace release profile, default
+features and Cargo parallelism. Machine: Intel Core i9-12900K (24 logical CPUs),
+Windows 11 x64 build 26300.9974, Rust 1.100.0 (`0ef1bc386`, MSVC, LLVM 23.1.5).
+
+Build `cargo build --release --locked -p kagari-hir --bench hir_baseline` on
+`main` and the corresponding `-p kagari-analyzer` target on SE04. For this
+campaign, adapt only the timing driver's entrypoint in each extracted revision,
+using the existing [`Workload`](../crates/kagari-analyzer/benches/hir_baseline/workloads.rs)
+recipes and setup. Replace the staged timing suite with one contiguous interval:
+
+- `main`: `AnalysisDatabase::snapshot` on the captured sources (eager analysis),
+  then `AnalysisSnapshot::check_program`.
+- SE04: `SemanticDb::snapshot` on the captured sources, then
+  `ProjectView::check_program`. The whole-project control also calls
+  `analyze_modules` on every module before `check_program`.
+
+The timer ends when `CheckedProgram` is returned, before compiler admission or
+MIR lowering. Source text generation, source database construction, provider
+setup/installation or authored-source assembly, correctness queries and teardown
+are excluded. For the edit routes, first check the original program and retain it
+and its snapshot; apply the edit outside the timer and measure the next handoff
+on that same database. Cold routes use fresh analysis databases, not cold OS
+caches. Run seven serial process pairs per workload in alternating order, with
+one discarded suite warmup on fresh databases inside each process. No counting
+allocator is enabled during timing. Validate matching source recipe hashes,
+user module/function counts, root entry, checked source text and representative
+types, including both edited dependents and the unchanged independent module.
+
+| Checked-program handoff | `main` median ms | SE04 median ms | Median paired SE04/main |
+| --- | ---: | ---: | ---: |
+| Std inputs, plain/24 cold | 470.22 | 78.68 | 0.167 |
+| Std inputs, plain/96 cold | 1,430.34 | 128.74 | 0.089 |
+| Std inputs, plain/384 cold | 5,877.23 | 333.94 | 0.057 |
+| Std inputs, generic/96 cold | 1,434.53 | 129.52 | 0.091 |
+| Std inputs, dependency/96 cold | 584.78 | 96.48 | 0.165 |
+| Std inputs, dependency/96 body edit | 547.35 | 48.32 | 0.089 |
+| Std inputs, dependency/96 signature edit | 552.30 | 91.90 | 0.167 |
+| No library inputs, plain/24 cold | 6.40 | 1.53 | 0.233 |
+| No library inputs, plain/96 cold | 29.53 | 5.45 | 0.183 |
+| No library inputs, plain/384 cold | 189.83 | 24.80 | 0.128 |
+| No library inputs, generic/96 cold | 39.16 | 6.80 | 0.167 |
+| No library inputs, dependency/96 cold | 13.09 | 4.15 | 0.317 |
+
+The standard-library lane compares each revision's own frontend inputs: native
+metadata on `main` (36 provider modules, 469 functions in the checked closure)
+versus authored declarations on SE04 (35 modules, 473 functions). This is not an
+identical-library microbenchmark. The no-library lane passes neither catalog nor
+authored providers; both checked closures then contain only the identical user
+sources. In the Std lane, the whole-project control had paired ratios from 0.059
+to 0.167 across the five cold cases, close to the normal handoff; skipping unrelated
+body checks alone does not explain the measured gain. These are generated workloads
+on one machine, not SDK startup, full compilation, incremental cache hit rates,
+or evidence that inference-heavy workloads need no further investigation.
+
+## RE00 concrete execution, Windows 2026-12-06
+
+Baseline `d8962fdd1` and the RE00 working tree were built with Rust 1.100.0
+(`0ef1bc386`), workspace release (`opt-level=3`), on Windows 11 x64 (build 26300,
+Core i9-12900K, 24 logical CPUs). Cargo used default parallelism and reused
+build products. The interpreter driver used `kagari` features `source,native,stdlib`
+and vendored Lua 5.4. See the [baseline overlay and commands](../benchmarks/lua-comparison/README.md#re00-baseline-and-shared-generic-migration).
+It paired seven alternating fresh processes per revision on 11 identical input
+workloads, with three warmups and 11 timed execution samples per process. The
+forms fixture uses a fixed array for `byte_state`; it is not the historic Vec
+workload. The driver checked fixture identity and result checksums.
+
+All 11 interpreter workloads passed the `1.05` median paired ratio limit;
+ratios ranged from `0.956` (fixed-slot interface) to `1.037` (field).
+The same-source suite's paired `source_to_artifact` ratio was `0.962` and its
+`program_link` ratio `0.994`. Lua controls varied across runs; the small
+individual ratios are not isolated causal speedups. The legacy method-generic
+interface and its fixed-signature replacement both returned `569840` but use
+different dispatch contracts. Their separate seven-process medians were
+`119.497 ms` and `39.440 ms`; this is a **migration delta**, not a strict pair
+or a claim about unchanged interface dispatch.
+
+A separate same-source `kg emit` workload used `Identity::identity<T>`, a
+statically bounded `forward<S: Identity, T>` wrapper, eight receiver struct
+impls (four default and four explicit override), and eight distinct value
+structs. `main` applied all 64 receiver/value combinations. The CLI used the
+same release profile and `source,stdlib,native` SDK features with CLI JIT/AOT
+disabled. After one warmup per binary, ten fresh processes per side ran in
+alternating order, separately from the Lua runs. Wall time includes process
+startup, file reads, compile, serialization and output writes; outputs were
+byte-identical across repeated runs of each revision.
+
+| Measure | Baseline | RE00 |
+| --- | ---: | ---: |
+| `kg emit` median (min–max), ms | 394.3 (385.7–404.5) | 375.2 (369.0–398.3) |
+| User `.kbc`, bytes | 2,028,492 | 1,932,152 |
+| Closed `forward` plus `identity` bodies | 128 | 128 |
+| Additional generic `identity` bodies | 8 | 0 |
+| Core image, bytes | 357,178 | 334,522 |
+| Std image, bytes | 407,477 | 383,741 |
+
+This sample demonstrates the removal of extra generic bodies and a smaller
+artifact, not a general bound on specialization growth, peak memory, or
+throughput across platforms.
+
+## Single-run HIR frontend, macOS
+
+HC01–HC04 remove retained source analysis reuse. Compare baseline `2f73c4cce` with the
+completed HC04 source. For HIR timing, apply only the candidate's counter-free
+`crates/kagari-hir/benches/hir_baseline/timing.rs` and `scripts/hir_benchmark_results.py`
+to the baseline. Build both revisions successively at the same absolute path. The benchmark
+runner verifies matching manifests, harness/build settings and semantic evidence before pairing.
+Use the runner from the recorded checkout separately on the baseline and then on
+the candidate with `--baseline` pointing to the first archive:
+
+```text
+uv run python scripts/benchmark_hir.py --mode timing --workload plain --workload dependency_edit --size 96 --runs 5 --output target/hc04-before
+uv run python scripts/benchmark_hir.py --mode timing --workload plain --workload dependency_edit --size 96 --runs 5 --baseline target/hc04-before --output target/hc04-abba
+```
+
+Apple M1 Max, 10 logical CPUs, 32 GiB, macOS 26.6.2 (25G83), AC power, normal power
+mode; Rust/Cargo 1.100.0 (rustc `0ef1bc386`, LLVM 23.1.5), uv 0.12.19. Locked default
+release profile, default features and build parallelism, warm build caches. Five serial
+AB/BA pairs per workload with one discarded suite warmup per process, no OS cache flush.
+The two HIR `checked` blocks are summed per sample; they exclude input setup, reporting,
+validation walks and teardown, and do not execute or load code.
+
+| HIR operation, size 96 | Baseline ms | Candidate ms | Median paired ratio |
+| --- | ---: | ---: | ---: |
+| Plain: fresh snapshot + checked admission | 952.28 [947.16–964.96] | 946.53 [944.11–957.89] | 0.993× |
+| Dependency edit: fresh snapshot + checked admission | 373.68 [373.24–384.91] | 371.22 [370.39–372.36] | 0.993× |
+| Plain: repeat snapshot with old result held | 64.79 [64.56–65.49] | 939.36 [935.76–945.75] | 14.450× |
+| Plain: snapshot after body edit | 77.32 [76.74–77.39] | 940.34 [935.71–945.80] | 12.162× |
+| Dependency edit: repeat snapshot with old result held | 75.37 [75.05–75.76] | 364.95 [364.00–371.79] | 4.860× |
+| Dependency edit: snapshot after signature edit | 352.81 [351.52–364.69] | 364.90 [364.31–366.14] | 1.034× |
+| Dependency edit: first selected-body request | 63.80 [63.66–64.10] | 63.99 [63.83–64.40] | 1.003× |
+| Dependency edit: selected body after signature edit | 68.05 [67.70–69.05] | 63.97 [63.85–64.22] | 0.942× |
+
+Browser compile/load is a separate end-to-end measurement. Build each immutable source WASM
+product with [`node site/scripts/wasm-products.mjs`](../site/scripts/wasm-products.mjs) and serve
+both from loopback. Default web source features, `wasm32-unknown-unknown`, locked release,
+wasm-bindgen 0.2.129, no wasm-opt; Node 22.20.0, Playwright 1.64.1, Chrome 158.0.8127.88.
+Use `fn main()->i32{42}` and the [direct source preparation timing boundary](#direct-source-preparation-2026-10-21).
+Alternate the two products five times in one headless Chrome process, fresh browser context
+per sample, no discarded warmup. Time first session construction and `BrowserSession.compile`
+separately after WASM initialization; compile includes load. Execute twice outside timing and
+assert `i32(42)`; both products pass the same source-free artifact admission control.
+
+| Browser operation | Baseline median [min–max], ms | Candidate median [min–max], ms |
+| --- | ---: | ---: |
+| First compile/load | 271.5 [270.9–272.9] | 271.6 [270.9–272.8] |
+| Fresh session construction + compile/load | 739.4 [736.7–743.5] | 738.9 [738.1–740.5] |
+
+The minimal compile/load target (500 ms, excluding construction) is met by both products on this
+machine. The baseline-only run before implementation measured 289.6 ms; that between-run shift
+exceeds the pre/post difference in the alternating run. The measurements do not establish a fresh
+compilation speedup. The substantial retained full-snapshot regression is expected when earlier
+results are not used by new requests. Reading the already-held result is a different operation.
 
 ## RR05 parked-root admission and collector characterization, macOS 2026-11-14
 
@@ -163,7 +2879,11 @@ Original runtime_storage Vec-backed recipes still fail source analysis with the
 ordinary installed standard declarations (unknown Vec/Vec::new). Their acceptance
 remains with the authorized NC deferral; no array replacement or historical-time
 denominator is used. RR05 remains open for failing root gates, integrated whole
-cost/memory/service reconciliation and separately pending CI.
+cost/memory/service reconciliation and separately pending CI. The original fixtures remain unchanged. Their runner is
+available in the [legacy checkout at be9ad49df](https://github.com/kagari-lang/kagari/tree/be9ad49df/benchmarks/lua-comparison/examples/runtime_storage).
+The Compact runtime_storage commands cover [image sharing and reload](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
+with new phase boundaries. The historical rows record the original runner's
+reclamation and MIR retention metrics.
 
 ### RR05 coalesced retirement requests and scalar entry
 
@@ -1213,7 +3933,7 @@ relocation needs neither a compatibility reader nor a full rerun.
   with no affinity/frequency control. Builds and tests did not overlap measurement;
   background OS activity was not controlled.
 
-Recorded commands (runner CLI unchanged; the current runner builds bench targets):
+Recorded commands (the current runner uses the same CLI but builds the relocated bench targets):
 
 ```text
 uv run python scripts/benchmark_hir.py --check --output target/hir-check-validated
@@ -1236,8 +3956,9 @@ Source bytes for plain 24/96/384 were 3,137 / 12,497 / 50,221; generic bytes wer
 3,757 / 14,485 / 57,681. Dependency/96 used 7,578 bytes across five user modules.
 All routes included 38 standard-provider modules with 594 provider functions;
 user function counts were size + 1 (plain/dependency) or size + 4 (generic).
-The source recipes, edits and hash framing are owned by
-[`workloads.rs`](../crates/kagari-hir/benches/hir_baseline/workloads.rs).
+For the maintained source recipes, edits and hash framing, see
+[`workloads.rs`](../crates/kagari-analyzer/benches/hir_baseline/workloads.rs).
+The reported hashes belong to the historical example harness.
 
 ### Query measurements
 
@@ -1279,12 +4000,13 @@ changed both consumers' inferred type from `i32` to `i64`, and preserved the old
 snapshot's `i32`. Body edits additionally asserted old/new lowered literal and
 checked scalar facts, not just changed source metadata.
 
-Cached body facts do not eliminate query preparation. Current `snapshot` and `body`
+Cached body facts did not eliminate query preparation. The measured `snapshot` and `body`
 prepare declarations/signatures and body environments before deciding whether
-retained file/body facts are compatible. See the
-[query ownership contract](architecture/hir.md#query-work-reuse-and-publication),
-[`prepare_signatures`](../crates/kagari-hir/src/analysis/signatures.rs), and the
-[selected query](../crates/kagari-hir/src/analysis/body.rs). For example, an unchanged
+retained file/body facts are compatible. See the baseline's
+[`prepare_signatures`](https://github.com/kagari-lang/kagari/blob/3c8dedffbdd09fa838919045882e370dd0c46e35/crates/kagari-hir/src/analysis/signatures.rs#L315)
+and [selected query](https://github.com/kagari-lang/kagari/blob/3c8dedffbdd09fa838919045882e370dd0c46e35/crates/kagari-hir/src/analysis/body.rs#L240).
+This is not the current [query ownership contract](architecture/hir.md#query-work-reuse-and-publication).
+For example, in the measured version an unchanged
 `consumer_a::f0` can rebuild surrounding environments and then return the old `Arc`.
 This explains why sharing and measurable warm latency can coexist; **which step
 accounts for most of that latency remains unprofiled**. Do not infer isolated
@@ -2530,7 +5252,7 @@ returning Result. Checked overflow, source width, trap position and cancellation
 are real contracts; source code alone does not prove which checks survive LLVM or
 their elapsed shares. The current token check is inline, unlike the old Windows
 assembly finding. See [scalar execution](../crates/kagari-runtime/src/frame/cursor/scalars.rs)
-and [payload kernels](../crates/kagari-types/src/payload.rs).
+and [payload kernels](https://github.com/kagari-lang/kagari/blob/03246d94/crates/kagari-types/src/payload.rs).
 
 **Small script calls (calls, fibonacci, helper, concrete_generic, string_calls).**
 Helper takes 19.87 times direct time, although it dispatches only 1.25 times as many
@@ -2583,8 +5305,8 @@ no script Hash/Eq invocation. `crates/kagari-runtime/src/gc/maps_sets.rs` (retir
 checks contains_key and reserves, then `crates/kagari-runtime/src/native/hash_storage.rs` (retired)
 checks contains_key and reserves again before insert. The 2,000 inserts therefore
 make 6,000 explicit membership/insertion searches, plus 2,000 gets (rehash work is
-additional). [Option construction](../crates/kagari-stdlib/src/foundation/enumerations/value.rs)
-allocates a heap enum and payload buffer for every successful get. The workload
+additional). In this baseline, constructing the `Option` result allocates a heap
+enum and payload buffer for every successful get. The workload
 allocates 2,001 script objects and collects six times, then separately executes
 2,000 variant tests and 2,000 payload reads through
 [canonical VM handlers](https://github.com/kagari-lang/kagari/blob/a1eb6919bad6b3b9386508a201670303a403f9fe/crates/kagari-runtime/src/executor/aggregate_ops.rs).
@@ -3170,7 +5892,7 @@ identity are resolved; the remaining type-only retention finding stays in
 
 This supplies common-owner evidence independently of runtime
 `Weak<BytecodeModule>` observations. The two owner-local
-[table tests](../crates/kagari-common/src/identity/table/tests.rs) passed serially
+[historical table tests](https://github.com/kagari-lang/kagari/blob/2c6e22dfd/crates/kagari-common/src/identity/table/tests.rs) passed serially
 on the same RL03 working tree/environment, using release, default features/target/
 build parallelism and existing caches. No production changes were needed.
 
@@ -4429,7 +7151,7 @@ emission (477 ms), `VerificationMetadata::from_program` (492 ms), and
 repeated work at distinct boundaries, not permission to remove safety checks.
 
 Largest self-time entries: `Ty::within_wire_limits` about 613 ms, allocator malloc
-301 ms, free 205 ms. [The limit predicate](../crates/kagari-types/src/ty/wire.rs)
+301 ms, free 205 ms. [The limit predicate](https://github.com/kagari-lang/kagari/blob/98f5c39d/crates/kagari-types/src/ty/wire.rs)
 constructs temporary wire-node vectors merely to return `wire_nodes().is_ok()`;
 [type matching](../crates/kagari-types/src/ty/matching.rs) invokes it on candidate
 and requested receiver types. Sampled stacks connect this to trait proof and
@@ -4718,7 +7440,7 @@ Compilation, verification, preparation and linking are outside execution timers;
 setup and Lua are diagnostics. This is regression acceptance and measured storage
 reduction, not a general execution speedup or Lua-parity claim.
 
-The [storage probe](../benchmarks/lua-comparison/examples/runtime_storage/main.rs)
+The [storage probe on the frozen OM harness](https://github.com/kagari-lang/kagari/blob/b5ab2bb9/benchmarks/lua-comparison/examples/runtime_storage/main.rs)
 keeps the original 26 rows: eight execution cases and construction/live-GC/release-GC
 for six 512-object populations. Scalar/field loops use 50,000 iterations; traversal
 uses 512 elements. Three separately compiled 2,000-element controls cover sequence
@@ -5232,7 +7954,7 @@ from its release runtime object using llvm-objdump. It confirms that:
 - Fetch checks instruction range, publishes executing-PC state and advances the PC.
 - Operand initialization/range checks and result initialization writes survive.
 - The normal logical-boundary path calls the out-of-line
-  [`CancellationToken::check`](../crates/kagari-common/src/cancellation.rs), then
+  [`CancellationToken::check`](https://github.com/kagari-lang/kagari/blob/88e87fd4/crates/kagari-common/src/cancellation.rs), then
   checks observer/collection/abandonment state. The cancellation check is not merely
   an inlined atomic load on this build. There is no active unbounded countdown.
 - Numeric execution performs an indirect call through the prepared kernel pointer.
@@ -5240,7 +7962,7 @@ from its release runtime object using llvm-objdump. It confirms that:
   tests the status and reloads the payload. This is in addition to opcode dispatch.
 
 The i32 Add, Rem and Lt
-[kernels](../crates/kagari-types/src/payload.rs) were inspected separately. Carrier
+[kernels](https://github.com/kagari-lang/kagari/blob/88e87fd4/crates/kagari-types/src/payload.rs) were inspected separately. Carrier
 range validation remains; addition uses native 32-bit add plus an overflow branch,
 and remainder uses 32-bit idiv, not an i128 division helper. Source-level overlapping
 numeric checks must not be counted twice without machine-code evidence. Prepared
@@ -5677,7 +8399,7 @@ cargo run -p kagari-lua-benchmark --example runtime_storage --release
 cargo run -p kagari-lua-benchmark --example runtime_storage --release --features diagnostics
 ```
 
-The [probe](../benchmarks/lua-comparison/examples/runtime_storage/main.rs) reports
+The [probe on the frozen harness](https://github.com/kagari-lang/kagari/blob/afec4a3b/benchmarks/lua-comparison/examples/runtime_storage/main.rs) reports
 compilation, program preparation and linking separately. Field/scalar loops run
 50,000 iterations; traversals and lifecycle populations use 512 objects. Each
 ordinary workload uses three warmups and eleven measured samples, reporting
@@ -6082,9 +8804,9 @@ took 1.416-1.473 s on the three reused-engine inputs: engine reuse alone does no
 remove the remaining compilation/preparation cost.
 
 Source inspection explains repeated work, but does not yet attribute the time
-inside those stages. [Engine declaration preparation](../crates/kagari/src/engine/declarations.rs)
-renders/prepares/checks installed declarations; each fresh engine enters that
-path. [Collection interface tests](../crates/kagari/src/runtime/tests/language/collection_interfaces.rs)
+inside those stages. At the measured revision, structured engine declaration
+preparation rendered, prepared and checked installed declarations on each fresh
+engine. The authored-only frontend no longer has that path. [Collection interface tests](../crates/kagari/src/runtime/tests/language/collection_interfaces.rs)
 exercise direct, serialized and JIT-enabled routes with GC threshold 1. Similar
 helpers exist in default_methods, type_inference and trait_inheritance; these
 other targets were not timed and are candidates, not measured hotspots.
@@ -6920,7 +9642,7 @@ against the i32 domain, including prepared constants: 60,002 carrier checks.
 These are dynamic operation counts derived from the verified stream and inspected
 handlers, not time shares.
 
-The [kernel ABI](../crates/kagari-types/src/payload.rs),
+The kernel ABI in the measured `kagari-types/src/payload.rs`,
 `fn(u64, u64) -> Result<u64, &'static str>`, also survives unchanged in machine
 code. The caller passes a stack result address; successful kernels store the
 payload and success status there, and the caller reloads both. Caller-saved bank
@@ -8364,6 +11086,11 @@ Separate cold setup, in milliseconds (median process; min-max):
 
 ### Reproduction and acceptance limits
 
+Use the original runner at the historical revisions above for these saved
+images. The Compact `--sharing` probe has separate link and actor boundaries,
+and Compact `--reload` times release of the retained script edge. The historical
+MIR and old-collected rows require the original runner.
+
 Build ordinary and allocation storage executables separately and save each before
 the other build. Run the seven-case order above without overlaps, then repeat the
 ordinary timing series. Use `--features diagnostics` only for allocation evidence.
@@ -8931,3 +11658,220 @@ These preceded metadata and field changes and require refreshing before a curren
 performance gate. Peak managed bytes exclude metadata and source ring capacity.
 There is no matched sustained gc-arena policy result. Lower burst amortized cost
 does not imply better tails. Actual Runtime safepoint frequency remains unmeasured.
+
+## Compact Runtime retirement on macOS 2026-12-09
+
+Environment was Apple M1 Max arm64, macOS 26.6.2, rustc 1.100.0
+(`0ef1bc386`), and the workspace release profile, default Cargo target and
+parallelism. The benchmark uses `kagari` with source/native/stdlib and
+vendored Lua 5.4. The selected normal/build graphs of the candidate and both
+baselines resolve the same 86 external package identities and checksums.
+The full workspace lock differs because retirement removes unrelated legacy
+packages. The carried `kagari-runtime-abi-v139` and helper v6 remain unchanged.
+
+### Interpreter throughput
+
+Frozen baselines are the accepted cutover `328797b10` and cumulative
+`2faa82413`. Each line below is the median of seven alternating fresh-process
+pairs. Each process does three warmups and eleven timed repeats. Separate
+preparation phases are excluded from execution. The benchmark binaries, frozen
+inputs, expected samples and fresh Kagari/Lua checksums were validated. Original
+source inputs match both baselines. Source forms match RE03, including exact
+fixture bytes reported by each executable. The cumulative source-forms fixture
+differs and fails its own source checking on implicit `String` and removed
+`Vec<u8>` declarations. Its forms suite does not supply a numerical pair.
+
+| Original workload | RE04 / RE03 time | RE04 / cumulative time |
+| --- | ---: | ---: |
+| entry | 0.9933 | 0.0428 |
+| arithmetic | 0.9985 | 1.1650 |
+| branches | 0.9913 | 1.0830 |
+| calls | 0.9926 | 0.2587 |
+| fibonacci | 0.9966 | 0.1168 |
+
+The eleven source-form ratios versus RE03 range from 0.9760 to 1.0124. The
+sixteen direct pairs pass the 1.05 execution review ceiling. Both higher
+cumulative scalar times were already present at the public cutover, as shown by
+the unchanged RE03 comparison. Core/Std image bytes and selector maps are
+unchanged from RE03. The cumulative image sizes were 357,178 and 407,477 bytes,
+versus 353,948 and 401,543 bytes for the current pair. The size change on these
+library images is small because both generations retain complete checked
+provider contracts and source anchors.
+
+### Heap allocation and idle actor footprint
+
+Run the ignored Runtime release probes independently with one test thread.
+`heap_stress` allocates 100 chains of 4,096 nodes, traces a surviving half-chain
+per round, checks its content and clears all nodes on the last sweep.
+`idle_actor_rss` creates 50,000 actors of one shared immutable program with no
+allocated dedicated VM scratch and measures the RSS delta with `ps`.
+The same macOS measurement adapter was applied to the detached RE03 test only.
+The measurements below are the medians of seven alternating fresh processes.
+
+| Metric | RE03 | RE04 |
+| --- | ---: | ---: |
+| Allocation across 100 rounds | 3.620 ms | 3.628 ms |
+| Collection across 100 rounds | 1.030 ms | 1.038 ms |
+| Idle actor RSS increase | 36,126,720 B | 36,126,720 B |
+| Inline VM size | 720 B | 720 B |
+
+The separate historical `2faa82413` actor experiment clones one verified code
+product, links each of 50,000 old Runtime instances without running their entry,
+and retains the instances for the RSS read. That run grew RSS by 3,414,753,280 B.
+Legacy entry creation includes per-runtime linking, and this single observation
+has a different ownership model from the seven shared-program pairs. The old
+standalone collector's `collection` and `sustained` recipes were run separately
+at the same historical revision, with seven processes each. Its sustained leaf
+and cycle estimates are 76.404 and 116.326 ns/object and include that allocator's
+own service. The Compact chain exercise has a different operation mix and live
+fraction. It checks page reuse and actor ownership through the corresponding heap
+tests and supports a matched GC comparison with RE03.
+
+### Cold package build, artifact size, and verification
+
+Each generated package has one root and 1, 8 or 32 source modules. Each module
+contains its own trait, two nominal implementations and both concrete calls of
+one generic helper. The root checks the expected sum before returning `42`.
+The harness uses identical sources on all revisions. It runs the real release
+CLI, discards one process per configuration and alternates seven measured ones.
+`build --offline` includes cold-process SDK and package preparation, lowering,
+verification and writing. Offline inspect includes process startup, decoding,
+verification and rendering the function list. The old CLI names these two
+artifact routes `disasm` and `run-artifact`.
+
+| User modules | Selected generic instances | Cold build ms cumulative / RE03 / RE04 | Artifact size B cumulative / RE03 / RE04 | Offline inspect ms cumulative / RE03 / RE04 |
+| ---: | ---: | --- | --- | --- |
+| 1 | 2 | 218.34 / 150.13 / 146.62 | 853,704 / 416,337 / 416,337 | 35.85 / 25.04 / 24.10 |
+| 8 | 16 | 256.88 / 182.63 / 178.63 | 1,121,011 / 512,384 / 512,384 | 41.55 / 28.47 / 27.41 |
+| 32 | 64 | 463.59 / 364.84 / 354.63 | 2,281,154 / 925,214 / 925,214 | 71.04 / 43.31 / 41.48 |
+
+Full inspected function counts match across all three revisions at 6, 41 and
+161. These user artifacts shrink by about 2.05–2.47× versus the cumulative
+baseline. The compact owner retains typed identities, publication evidence and
+origins in addition to the word stream, and RE04 preserves the accepted RE03
+wire bytes. The separate `entry` benchmark's prepared product median under the
+RE03 pair is 20.05 → 19.44 ms for decode/verification and 3.13 → 3.18 ms for
+program linking. The earlier sub-millisecond load aspiration is unmet.
+
+An isolated release verifier also preloads each artifact's bytes, then times the
+public decode and exact program verification in memory. The cumulative probe
+uses `KbcArtifact::from_bytes` and `validate_for_loader`. Both Compact probes use
+`CompactArtifact::from_bytes`. With three warmups and eleven measured decodes in
+each of seven alternating fresh processes, the process-median estimates for
+1, 8 and 32 modules are 28.13/33.10/58.58 ms at the cumulative baseline,
+20.18/23.53/37.48 ms at RE03, and 19.38/22.60/35.83 ms at RE04. File I/O, rendering,
+Runtime provider linking and application execution are outside this estimate.
+
+## J06 Compact Interpreter, JIT and Windows AOT
+
+Measured on Windows 11 x64 (build 26300), Core i9-12900K, 24 logical CPUs,
+Rust/Cargo 1.100.0, Cranelift 0.137.1, `lld-link` 16.0.4 and vendored PUC Lua
+5.4.9 (`lua-src` 551.0.2). This is the J06 working tree over `63e641fbf`, not a
+before/after comparison with J05. The workspace Release profile (`opt-level=3`),
+default Cargo parallelism and a reusable workspace build cache were used. The
+runner enabled Kagari `source,jit,stdlib,aot-build` and `mlua` `lua54,vendored`.
+The separate runner build took 24.125 s and is excluded below.
+
+```text
+uv run --locked python scripts/benchmark_lua.py --all-native --check --runs 1
+uv run --locked python scripts/benchmark_lua.py --all-native --runs 7
+```
+
+The original, forms and micro suites each ran in seven independent processes
+with alternating order. Each route had three warmups and eleven timed samples
+per process with rotating route order. The table gives medians of process
+medians in µs per invocation, not per inner iteration. All four routes checked
+the same Rust reference checksum. Kagari routes for a workload use the same
+artifact bytes and installed providers. The eleven forms call named bindings
+in one linked image without synthesizing `main`.
+
+Backend coverage is from a separate untimed Runtime frame probe. The JIT and
+AOT probes agree: 46 full-native, one mixed, zero unsupported for each backend.
+Full-native refers only to **entered script frames**; it does not exclude
+Runtime helpers, GC or Rust Native providers. In `maps`, both routes entered
+3,002 native and 4,000 interpreter frames per probe. The interpreter control
+entered no native frames. JIT and AOT medians were within 10% on all 47 cases;
+this is not a per-process equivalence test.
+
+| Suite | Workload | Interpreter µs | JIT µs | AOT µs | Lua µs | JIT/AOT coverage |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| original | `entry` | 0.092 | 0.107 | 0.105 | 0.037 | Full-native |
+| original | `arithmetic` | 427.0 | 163.9 | 153.5 | 368.7 | Full-native |
+| original | `branches` | 1040.4 | 302.0 | 299.5 | 687.5 | Full-native |
+| original | `calls` | 349.4 | 992.4 | 987.0 | 204.0 | Full-native |
+| original | `fibonacci` | 795.4 | 2311.4 | 2271.3 | 284.6 | Full-native |
+| original | `arrays` | 1198.5 | 1624.7 | 1560.5 | 94.7 | Full-native |
+| original | `maps` | 2762.3 | 3178.1 | 3180.8 | 88.6 | Mixed |
+| forms | `forms_direct` | 69.4 | 21.8 | 21.8 | 57.4 | Full-native |
+| forms | `forms_helper` | 152.7 | 470.3 | 476.5 | 110.1 | Full-native |
+| forms | `forms_concrete_generic` | 181.4 | 478.9 | 473.5 | 108.7 | Full-native |
+| forms | `forms_interface` | 331.9 | 619.1 | 601.7 | 123.8 | Full-native |
+| forms | `forms_capture_cell` | 407.2 | 1076.4 | 1086.8 | 128.2 | Full-native |
+| forms | `forms_field` | 154.4 | 396.7 | 397.9 | 104.3 | Full-native |
+| forms | `forms_native` | 179.0 | 275.6 | 275.1 | 109.8 | Full-native |
+| forms | `forms_byte_state` | 751.5 | 801.1 | 805.9 | 136.5 | Full-native |
+| forms | `forms_host_callback` | 178.4 | 276.9 | 279.7 | 166.1 | Full-native |
+| forms | `forms_string_constants` | 262.3 | 432.4 | 443.1 | 80.2 | Full-native |
+| forms | `forms_string_calls` | 369.6 | 1092.2 | 1100.9 | 135.4 | Full-native |
+| micro | `switch_dispatch` | 2797.3 | 494.3 | 488.8 | 1049.6 | Full-native |
+| micro | `call_one_arg_scalar` | 1262.4 | 4835.7 | 4727.9 | 803.6 | Full-native |
+| micro | `call_multi_arg_scalar` | 2280.9 | 4705.5 | 4767.6 | 1038.4 | Full-native |
+| micro | `call_one_arg_ref` | 1556.4 | 6998.7 | 7016.0 | 926.8 | Full-native |
+| micro | `call_multi_arg_ref` | 2115.3 | 10747.3 | 10666.7 | 1175.8 | Full-native |
+| micro | `array_i32_rw` | 1634.1 | 2712.1 | 2660.5 | 660.3 | Full-native |
+| micro | `array_ref_rw` | 1854.7 | 3526.8 | 3623.7 | 651.5 | Full-native |
+| micro | `array_ref_rw_host` | 1994.8 | 3689.8 | 3782.6 | 656.7 | Full-native |
+| micro | `struct_field_flat_rw` | 1881.4 | 5267.0 | 5275.6 | 983.9 | Full-native |
+| micro | `struct_field_rw` | 2376.8 | 6630.6 | 6595.3 | 1016.3 | Full-native |
+| micro | `enum_match` | 4435.0 | 13320.8 | 13062.8 | 1530.8 | Full-native |
+| micro | `enum_construct_match` | 5735.3 | 15221.4 | 15295.9 | 6834.9 | Full-native |
+| micro | `option_chain` | 12661.0 | 44029.7 | 43951.7 | 2362.1 | Full-native |
+| micro | `result_chain` | 41695.8 | 78782.7 | 78536.5 | 2426.7 | Full-native |
+| micro | `interface_poly` | 4294.8 | 11250.4 | 11131.9 | 1288.9 | Full-native |
+| micro | `closure_stateless` | 2990.2 | 6784.7 | 6657.1 | 841.2 | Full-native |
+| micro | `closure_captured_read` | 3162.8 | 6906.6 | 6832.0 | 916.9 | Full-native |
+| micro | `closure_captured_cell` | 4154.7 | 10404.1 | 10362.5 | 1061.9 | Full-native |
+| micro | `string_eq_equal_length` | 1050.2 | 1719.3 | 1715.6 | 901.6 | Full-native |
+| micro | `string_eq_different_length` | 687.3 | 1260.5 | 1264.6 | 640.1 | Full-native |
+| micro | `string_eq_same_ref` | 932.8 | 1263.2 | 1267.6 | 746.1 | Full-native |
+| micro | `string_eq_equal_distinct` | 1272.4 | 1641.6 | 1633.0 | 993.1 | Full-native |
+| micro | `string_concat` | 7568.4 | 17114.5 | 17084.6 | 3414.0 | Full-native |
+| micro | `alloc_short_lived_struct` | 3326.1 | 10236.2 | 10250.9 | 5345.4 | Full-native |
+| micro | `alloc_struct_reuse_control` | 2279.1 | 8242.1 | 8167.0 | 1162.5 | Full-native |
+| micro | `alloc_short_lived_enum` | 4187.8 | 12370.8 | 12255.7 | 6297.1 | Full-native |
+| micro | `float_f64_loop` | 639.3 | 162.3 | 153.4 | 486.5 | Full-native |
+| micro | `tail_recursion` | 20.9 | 27.2 | 27.6 | 11.4 | Full-native |
+| micro | `nested_loop` | 522.1 | 166.9 | 166.9 | 259.3 | Full-native |
+
+The same six cases beat the Kagari interpreter under both native routes:
+`arithmetic`, `branches`, `forms_direct`, `switch_dispatch`, `float_f64_loop`
+and `nested_loop`. JIT is about 2.25× faster than Lua on `arithmetic` in this
+run; the Kagari interpreter is not. Native `calls` and `fibonacci` take about
+2.8–2.9× interpreter time, and the reference multi-argument call takes about
+5×. The contrast identifies short native calls, managed effects and allocation
+as measurement priorities; it does not isolate helper, frame-admission and GC
+costs or make performance parity a J06 acceptance condition.
+
+Preparation is separate from hot execution. The middle column is the median
+of the 37 per-image medians; the range spans those medians (not raw samples).
+`native_prepare` links the verified artifact and compiles JIT code;
+`aot_emit` produces the object, `aot_link` runs the external linker and
+publishes the bundle, `aot_load` verifies and opens it, and AOT `program_link`
+checks providers and mounts the image. These are not total cold-start timings.
+
+| Stage | Median ms | Per-image range ms |
+| --- | ---: | ---: |
+| JIT `native_prepare` | 12.286 | 8.442–17.587 |
+| AOT `aot_emit` | 12.270 | 8.916–18.656 |
+| AOT `aot_link` | 67.316 | 64.037–75.392 |
+| AOT `aot_load` | 34.846 | 22.916–37.123 |
+| AOT `program_link` | 5.951 | 4.569–6.368 |
+
+JIT and AOT reported equal emitted text for each corresponding image in this
+run: 9,595–28,386 bytes per image, with 10,177 bytes for the shared forms
+image. Interpreter images had no native text. These totals include compiled
+bodies not exercised by a particular entry; they are not DLL sizes, reserved
+executable memory or RSS. The harness emits raw frame counts, checksums,
+per-image preparation/text and environment metadata alongside the Markdown
+report under ignored `target/lua-comparison/`. Platform coverage beyond this
+Windows run is CI work.

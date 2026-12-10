@@ -1,0 +1,24 @@
+use core::ops::Index;
+
+struct Bucket<T> {
+    val item: T,
+}
+
+impl<T> Index<u64> for Bucket<T> {
+    type Output = T;
+
+    fn index(self, key: u64) -> T {
+        self.item
+    }
+}
+
+fn inferred_key() -> i32 {
+    val values = Bucket { item: 42 };
+    val alias = values;
+    alias[0]
+}
+
+fn wrong_key() -> i32 {
+    val values = Bucket { item: 42 };
+    values[0i32]
+}

@@ -1,0 +1,8 @@
+fn foo() {}
+
+fn bar() {}
+
+fn run() {
+    ("中😀", $0foo());
+    missing_before;
+}

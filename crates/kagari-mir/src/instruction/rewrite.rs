@@ -48,7 +48,6 @@ impl Instruction {
                 }
             }
             Self::Await { value, .. }
-            | Self::RangeBound { value, .. }
             | Self::MakeCell { value, .. }
             | Self::MakeInterface { value, .. }
             | Self::UpcastInterface { value, .. }
@@ -92,37 +91,11 @@ impl Instruction {
                 rewrite(index);
                 rewrite(value);
             }
-            Self::ReadPath {
-                root_or_view,
-                dynamic_args,
-                ..
-            }
-            | Self::MakePathView {
-                root_or_view,
-                dynamic_args,
-                ..
+            Self::HostGetField { receiver, .. } => rewrite(receiver),
+            Self::HostSetField {
+                receiver, value, ..
             } => {
-                rewrite(root_or_view);
-                for arg in dynamic_args {
-                    rewrite(arg);
-                }
-            }
-            Self::SetPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            }
-            | Self::ModifyPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            } => {
-                rewrite(root_or_view);
-                for arg in dynamic_args {
-                    rewrite(arg);
-                }
+                rewrite(receiver);
                 rewrite(value);
             }
         }

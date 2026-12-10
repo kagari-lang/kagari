@@ -14,8 +14,8 @@ Debugger attachment and JIT selection are host tooling/backend decisions.
 Member visibility, val/var, readonly views, declared reflection metadata and host
 getters/setters remain enforced. These are static or runtime interface contracts,
 not configurable permissions. Reflection cannot manufacture undeclared members,
-bypass readonly fields or expose unrestricted Rust references. Typed host paths
-preserve scoped borrows, no-escape, identity, lifetime and generation checks.
+bypass readonly fields or expose unrestricted Rust references. Host field and
+method access preserves scoped borrows, no-escape, identity and lifetime checks.
 
 Candidate initialization cannot perform external effects, access any static cell,
 or escape its staged installation through an external call route. Publication itself
@@ -60,7 +60,8 @@ a reused cancelled token continues to reject execution.
 The interpreter and supported JIT poll at valid execution boundaries. Long native
 work uses `NativeCall::poll` at appropriate chunks or callbacks. Indivisible
 primitive bulk operations, including primitive slice sorting, complete before the
-next poll. Prepared mutations commit their target and dirty record together.
+next poll. Prepared Host field writes poll after preparation and before guarded
+commit; commit itself does not poll or reenter.
 Cancellation cannot forcibly preempt a blocking Rust callback or guarantee a
 universal wall-time response bound. Host timers may request cancellation.
 

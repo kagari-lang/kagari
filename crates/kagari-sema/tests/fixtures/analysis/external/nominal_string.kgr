@@ -1,0 +1,3 @@
+pub native struct String;
+
+pub native fn text(value: String) -> String;

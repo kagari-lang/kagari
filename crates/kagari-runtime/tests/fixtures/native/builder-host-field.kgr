@@ -1,0 +1,7 @@
+use game::Player;
+
+pub fn exchange(player: Player, hp: i32) -> i32 {
+    val previous = player.hp;
+    player.hp = hp;
+    previous
+}

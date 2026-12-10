@@ -39,15 +39,34 @@ function regionsIn(text, spans, context, expected) {
 }
 
 test('type aliases reuse type declaration scopes without guessing target identities', async () => {
-  const source = 'pub type Pair<T> where T: Show = (T, T);\ntrait Source { type Item; }\ntype Native;';
+  const source = 'pub type Pair<T> where T: Show = (T, T);\ntrait Source { type Item; }';
   const spans = await tokenize(source);
-  for (const name of ['Pair', 'Item', 'Native']) {
+  for (const name of ['Pair', 'Item']) {
     region(source, spans, name, 'code', 'entity.name.type.kagari');
   }
   region(source, spans, 'type', 'code', 'storage.type.kagari');
   region(source, spans, 'where', 'code', 'keyword.control.kagari');
   region(source, spans, '=', 'code', 'keyword.operator.kagari');
   region(source, spans, 'Show', 'code', 'variable.other.kagari');
+});
+
+test('native and host declarations use contextual scopes without reserving host', async () => {
+  const source = await readFile(new URL('../fixtures/mixed-declarations.kgr', import.meta.url), 'utf8');
+  const spans = await tokenize(source);
+  regionsIn(source, spans, 'native struct Counter', [['native', 'storage.modifier.kagari'],
+    ['struct', 'storage.type.kagari'], ['Counter', 'entity.name.type.kagari']]);
+  regionsIn(source, spans, 'host /* handle /* note */ */ struct Handle;', [['host', 'storage.modifier.kagari'],
+    ['struct', 'storage.type.kagari'], ['Handle', 'entity.name.type.kagari']]);
+  region(source, spans, 'note', 'comment', 'comment.block.kagari');
+  regionsIn(source, spans, 'native struct host;', [['host', 'entity.name.type.kagari']]);
+  regionsIn(source, spans, 'native fn collect', [['native', 'storage.modifier.kagari'],
+    ['collect', 'entity.name.function.kagari']]);
+  region(source, spans, 'identity', 'code', 'entity.name.function.kagari');
+
+  const names = 'native fn host();\nfn call_host() { host() }';
+  const nameSpans = await tokenize(names);
+  regionsIn(names, nameSpans, 'fn host();', [['host', 'entity.name.function.kagari']]);
+  regionsIn(names, nameSpans, '{ host() }', [['host', 'variable.other.kagari']]);
 });
 
 test('character literals retain scalar spelling, escape scopes and interpolation boundaries', async () => {
@@ -243,6 +262,15 @@ test('reserved Kagari words, conservative declarations/types, attributes and no 
   region(text, spans, 'child', 'code', 'entity.name.namespace.kagari');
   region(text, spans, 'Model', 'code', 'entity.name.type.kagari', 2);
   region(text, spans, 'Model', 'code', 'variable.other.kagari', 3);
+});
+
+test('inherent constants scope the declaration but do not resolve path references', async () => {
+  const text = 'impl Limits { pub const MAX: i32 = Self::BASE; }';
+  const spans = await tokenize(text);
+  regionsIn(text, spans, 'pub const MAX: i32 = Self::BASE', [
+    ['pub', 'storage.modifier.kagari'], ['const', 'storage.type.kagari'],
+    ['MAX', 'variable.other.constant.kagari'], ['i32', 'entity.name.type.kagari'], ['BASE', 'variable.other.kagari'],
+  ]);
 });
 
 test('persistent statics use lexical storage scopes without treating val objects as constants', async () => {

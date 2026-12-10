@@ -1,0 +1,13 @@
+use core::cmp::PartialEq;
+
+pub native struct Cell<T>;
+
+impl<T> Cell<T> {
+    pub native fn new(value: T) -> Cell<T>;
+
+    pub native fn set(self, value: T);
+
+    pub native fn get(self) -> T;
+
+    pub native fn contains(self, item: T) -> bool where T: PartialEq;
+}

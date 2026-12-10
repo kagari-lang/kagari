@@ -1,0 +1,49 @@
+pub use api::{Read as Reader, detail::*};
+
+mod nested {
+    fn child() {}
+}
+
+const BASE: i32 = 1;
+
+static var COUNTER: i32 = 2;
+
+fn seed() -> i32 {
+    3
+}
+
+#[meta(tags = [api::tag, "two words"])]
+pub fn inspect<T: Reader<i32, Item = bool>, F: Fn (i32) -> bool>(
+    value: <T as api::Family<i32>>::Entry<bool>, callback: F,
+) where T::Entry: api::Ready {}
+
+native struct External;
+
+struct Record<T> {
+    pub var value: T,
+}
+
+enum Choice<T> {
+    Empty,
+    Full(T),
+}
+
+type Callback = fn([i32], (bool, i64)) -> bool;
+
+trait Contract: api::Parent<i32> {
+    #[meta]
+    const LIMIT: i32 = 4;
+    type Item<T: api::Ready>: api::Parent<T>;
+
+    fn required(self);
+
+    fn defaulted(self) -> i32 {
+        5
+    }
+}
+
+impl<T> Contract for Record<T> where T: api::Ready {
+    type Item<U: api::Ready> = U;
+
+    fn required(self) {}
+}

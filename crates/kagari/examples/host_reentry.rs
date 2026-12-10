@@ -1,188 +1,224 @@
-//! A synchronous host callback invokes the pinned script version and retains its result.
-use kagari::{context::ExecutionContext, engine::KagariEngine};
-use kagari_bytecode::module::CallableTarget;
-use kagari_runtime::execution::reentry::reenter;
-use kagari_runtime::{
-    Runtime,
-    error::RuntimeError,
-    frame::ExecutionFrame,
-    host::HostError,
-    module::entry::ProgramEntry,
-    native::{
-        builder::ModuleBuilder, conversion::context::ConversionContext, declarations::FunctionDecl,
-        host, types::Type,
+//! A Host callback reenters its linked script and retains the returned array.
+use kagari::{
+    HostPackage, TypedFunc,
+    engine::source::{SourceSession, export},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        executable::ExecutableModule,
+        host::{
+            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+            HostTypeOwnership, HostTypePolicy,
+        },
     },
-    session::{ExecutionEvent, ExecutionObserver},
-    value::view::ValueView,
+    native_import::binding_id,
 };
-use kagari_source::source::SourceFile;
-use kagari_stdlib as stdlib;
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    scalar::BuiltinType,
+use kagari_runtime::compact::{
+    ArrayRoot, CompactProviders, HostCtx, HostDeclaration, HostFn, HostRoot, IndexedRoot, Limits,
+    NativeFault, NativeRef, Parameter, SharedHost,
 };
-use std::sync::{Arc, Mutex};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+use kagari_types::declaration::{FnSignatureCore, Param};
+use std::{
+    slice,
+    sync::{Arc, Mutex},
+};
 
-#[derive(Debug, Default)]
-struct StackDepth(Vec<String>);
+struct Channel;
 
-impl ExecutionObserver for StackDepth {
-    fn observe(
-        &mut self,
-        _: &Runtime,
-        _: ExecutionEvent,
-        frames: &[ExecutionFrame],
-    ) -> Result<(), RuntimeError> {
-        if frames.len() > self.0.len() {
-            self.0 = frames
-                .iter()
-                .map(|frame| match frame.target() {
-                    CallableTarget::Script(_) => frame.function().unwrap().name.clone(),
-                    CallableTarget::Native(import) => {
-                        let owner = frame.loaded();
-                        owner
-                            .definitions()
-                            .resolve(
-                                owner.bytecode.native_imports[import.index()]
-                                    .instance
-                                    .declaration,
-                            )
-                            .expect("checked Native declaration")
-                            .last()
-                            .expect("checked Native name")
-                            .name
-                            .to_owned()
-                    }
-                })
-                .collect();
-        }
+impl HostDeclaration for Channel {
+    fn declaration() -> DefinitionId {
+        DefinitionId::root(ModuleIdentity::new("example", ["reentry"]).unwrap())
+            .unwrap()
+            .child(DefinitionKind::HostType, "Channel", 0)
+            .unwrap()
+    }
+}
+
+struct State {
+    make: TypedFunc<(), ArrayRoot<i32>>,
+    retained: Arc<Mutex<Option<ArrayRoot<i32>>>>,
+}
+
+struct Notify;
+
+impl HostFn for Notify {
+    type Args = (SharedHost<Channel, State>,);
+    type Output = ();
+
+    const REENTRANT: bool = true;
+
+    fn call<'call>(
+        cx: &mut HostCtx<'_, 'call, '_>,
+        (channel,): (NativeRef<'call, SharedHost<Channel, State>>,),
+    ) -> Result<(), NativeFault> {
+        let make = cx.read(&channel, |state| state.make)?;
+        let values = cx.reenter(make, ())?;
+        cx.read(&channel, |state| {
+            *state.retained.lock().unwrap() = Some(values);
+        })?;
         Ok(())
     }
 }
 
-fn main() {
-    let mut builder = KagariEngine::builder().unwrap();
-    builder.install_all(stdlib::modules().unwrap()).unwrap();
-    let mut module = ModuleBuilder::new("example::reentry", builder.declarations()).unwrap();
-    let notify = module
-        .define_function(
-            FunctionDecl::new("notify")
-                .parameter("message", Type::scalar(BuiltinType::String))
-                .host_policy(HostCallPolicy {
+fn contract() -> ExecutableModule {
+    let channel = Channel::declaration();
+    let owner = channel.module().clone();
+    let binding = binding_id(&owner, "notify").unwrap();
+    ExecutableModule {
+        identity: owner,
+        native_declarations: vec![NativeDeclaration {
+            declaration: binding.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: "notify".into(),
+                    params: vec![Param {
+                        name: "channel".into(),
+                        ty: HostRoot::<Channel>::ty(),
+                        mutable: false,
+                    }],
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: <()>::ty(),
+                },
+                implementation: CallableImplementation::Native(binding),
+                host_policy: Some(HostCallPolicy {
                     passing: vec![HostPassingStyle::SharedBorrow],
                     effects: HostFunctionEffects {
                         may_allocate: true,
-                        may_call_host_services: true,
                         may_trap: true,
+                        may_call_host_services: true,
+                        may_mutate_host_state: true,
                         ..Default::default()
                     },
                 }),
-        )
-        .unwrap();
-    let retained = Arc::new(Mutex::new(None));
-    let output = retained.clone();
-    module
-        .bind(
-            notify,
-            host::callback(move |call, _| {
-                let root = call.runtime().execution_root().unwrap();
-                let scratch = call
-                    .convert_value(&root, |cx| {
-                        let item = cx.type_for::<i32>()?;
-                        cx.allocate_array(&item, &[ValueView::from(3i32)])
-                    })
-                    .map_err(|error| HostError::new(error.to_string()))?;
-                // Resolve in the admitted program; the Host context's source
-                // protects scratch across reentry without an extra root pack.
-                let make = root
-                    .bytecode
-                    .functions
-                    .iter()
-                    .find(|function| function.name == "make")
-                    .ok_or_else(|| HostError::new("missing pinned make entry"))?
-                    .id;
-                let arguments = call
-                    .retain_temporaries(&[])
-                    .map_err(|error| HostError::new(error.to_string()))?;
-                let value = reenter(call, &root, make, arguments).map_err(|error| {
-                    HostError::new(format!("script callback failed: {error:?}"))
-                })?;
-                call.runtime_mut().collect_garbage().unwrap();
-                call.convert_value(&root, |cx| {
-                    assert_eq!(cx.array_len(&scratch)?, 1);
-                    assert_eq!(cx.array_element(&scratch, 0)?.unwrap().as_i32(), Some(3));
-                    Ok(ValueView::unit())
-                })
-                .map_err(|error| HostError::new(error.to_string()))?;
-                *output.lock().unwrap() = Some(value);
-                Ok(ValueView::unit())
-            }),
-        )
-        .unwrap();
-    builder.install(module.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
-    let context = ExecutionContext::default();
-    let program = engine
-        .compile_to_program(
-            SourceFile::new(
-                "reentry.kgr",
-                include_str!("../../../examples/host-reentry.kgr"),
-            ),
-            Default::default(),
-        )
-        .unwrap();
-    let mut runtime = engine.runtime(context.clone());
-
-    let loaded = runtime.load_program(&program, Default::default()).unwrap();
-    let _selected_loaded = runtime.select_program(&loaded).unwrap();
-    runtime
-        .set_execution_observer(StackDepth::default())
-        .unwrap();
-    let mut session = runtime
-        .begin_execution(&_selected_loaded, runtime.execution_options())
-        .unwrap();
-    session.runtime_mut().attach_execution_observer().unwrap();
-    assert_eq!(
-        session
-            .runtime_mut()
-            .execute(&loaded, ProgramEntry::Main, &[], &context)
-            .unwrap()
-            .return_value
-            .as_i32(),
-        Some(42)
-    );
-    assert_eq!(
-        session
-            .runtime()
-            .execution_observer::<StackDepth>()
-            .unwrap()
-            .0,
-        ["main", "notify", "make"]
-    );
-    assert_eq!(session.counters().current_call_depth, 0);
-    assert_eq!(session.host_scope_count(), 0);
-    drop(session);
-    runtime.collect_garbage().unwrap();
-    {
-        let retained = retained.lock().unwrap();
-        let mut cx = ConversionContext::new(&mut runtime, &_selected_loaded).unwrap();
-        let value = cx.import(retained.as_ref().unwrap()).unwrap();
-        assert_eq!(cx.array_len(&value).unwrap(), 2);
-        for (index, expected) in [7, 8].into_iter().enumerate() {
-            assert_eq!(
-                cx.array_element(&value, index).unwrap().unwrap().as_i32(),
-                Some(expected)
-            );
-        }
+                method_policy: Default::default(),
+            },
+            concrete_result: None,
+            callable_requirements: vec![],
+        }],
+        host_schemas: vec![TypeDeclaration {
+            declaration: channel,
+            definition: TypeDef {
+                name: "Channel".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_fields: vec![],
+        native_storage: vec![],
     }
-    runtime.collect_garbage().unwrap();
-    let before = runtime.gc_stats();
-    retained.lock().unwrap().take();
-    runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, before.objects - 1);
+}
+
+fn main() {
+    let cancel = CancellationToken::default();
+    let provider = contract();
+    let owner = &provider.identity;
+    let client = ModuleIdentity::root("reentry-client");
+    let packages = PackageEnvironment::new(
+        [
+            (owner.package().clone(), PackageScope::default()),
+            (
+                client.package().clone(),
+                PackageScope {
+                    dependency_aliases: [("example".into(), owner.package().clone())].into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let capture = |uri: &str, identity, text: &str| {
+        let file = SourceFile::new_in_module(uri, text, identity).unwrap();
+        SourceSnapshot::single_file(Arc::new(file)).with_packages(packages.clone())
+    };
+    let documents = capture(
+        "memory://example/reentry.kgr",
+        owner.clone(),
+        include_str!("host_reentry/reentry.kgr"),
+    );
+    let script = capture(
+        "memory://host-reentry.kgr",
+        client.clone(),
+        include_str!("../../../examples/host-reentry.kgr"),
+    );
+    let entry = script.module(&client).unwrap().id();
+    let session = SourceSession::core(None, &cancel)
+        .unwrap()
+        .with_providers(documents, vec![provider.clone()], &cancel)
+        .unwrap();
+    let checked = session.compile_snapshot(script, entry, &cancel).unwrap();
+    let bytes = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    drop(checked);
+    drop(session);
+
+    let (engine, schema) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| {
+            let schema = package.bind_type::<State>(&Channel::declaration())?;
+            package.bind_host_native::<Notify>(&provider.native_declarations[0].declaration)?;
+            Ok(schema)
+        },
+    )
+    .unwrap();
+    let (product, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(source.is_none());
+    let program = engine.link(product, &cancel).unwrap();
+    let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
+    let run = program.bind::<(HostRoot<Channel>,), i32>("run").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 4096,
+        ..Limits::default()
+    });
+    let retained = Arc::new(Mutex::new(None));
+    let channel = actor
+        .register_host::<Channel, _>(
+            &schema,
+            State {
+                make,
+                retained: retained.clone(),
+            },
+        )
+        .unwrap();
+    let channel = actor.root_host(&channel).unwrap();
+    assert_eq!(actor.call(run, (&channel,), &cancel).unwrap(), 42);
+    let first = IndexedRoot::from(retained.lock().unwrap().take().unwrap());
+    // Repeated calls on the bounded actor force collection while `first` is live.
+    for _ in 0..128 {
+        assert_eq!(actor.call(run, (&channel,), &cancel).unwrap(), 42);
+    }
     assert_eq!(
-        runtime.gc_stats().root_registrations,
-        before.root_registrations - 1
+        actor.reflect_get_index::<i32>(&first, 0, &cancel).unwrap(),
+        7
+    );
+    assert_eq!(
+        actor.reflect_get_index::<i32>(&first, 1, &cancel).unwrap(),
+        8
     );
     println!("host reentry returned an array; its explicit root survived collection");
 }

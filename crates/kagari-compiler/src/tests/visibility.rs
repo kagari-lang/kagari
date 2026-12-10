@@ -1,22 +1,21 @@
-use crate::{bytecode::lower_program_to_bytecode, tests::common};
-use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
-use kagari_common::identity::{
-    DefinitionKind, map::DefinitionContext, mapping::DefinitionMapper, scoped::RemapDefinitions,
+use crate::tests::common;
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_bytecode::{
+    program::CompactProgram,
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire,
 };
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    exec_types::{PublicItem, TraitContract},
+    ids::FunctionRef,
     statics::{StaticContract, StaticDescriptor},
-    types::{PublicItem, TraitContract},
+    updates::{BodyClassification, UpdateEvidence},
 };
-use kagari_mir::{
-    codec::{decode_program, encode_program},
-    program::verify_program as verify_mir_program,
-};
+use kagari_mir::program::verify_program as verify_mir_program;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, TraitDef},
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
 
 const SOURCE: &str = r#"
@@ -31,24 +30,9 @@ pub fn make() -> Player { Player { secret: 1, internal: 2, package_value: 3, hp:
 
 #[test]
 fn field_visibility_survives_source_free_artifacts() {
-    let context = DefinitionContext::new().unwrap();
     let mir = common::mir_ok(SOURCE);
-    let bytes = encode_program(&mir, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default())
-        .map(|program| program.into_unverified())
-        .map(|metadata| common::adopt_bytecode(&context, metadata))
-        .unwrap();
-    let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes)
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap()
-        .into_verified(&Default::default(), &context, &Default::default())
-        .unwrap();
-    let program = decoded.bytecode().program();
+    let decoded = common::source_free_compact(&mir, &Default::default());
+    let program = decoded.program();
     let module = &program.modules[program.root.index()];
     let layout = module
         .structures
@@ -70,6 +54,7 @@ fn field_visibility_survives_source_free_artifacts() {
         expected
     );
     let declaration = module
+        .contract
         .public_items
         .iter()
         .find_map(|item| match item {
@@ -89,13 +74,13 @@ fn field_visibility_survives_source_free_artifacts() {
 
 #[test]
 fn executable_and_declared_field_access_must_agree() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(&context, common::bytecode_ok(SOURCE));
+    let original = common::compact_ok(SOURCE);
     for change_declaration in [false, true] {
         let mut forged = original.clone();
         let module = &mut forged.modules[forged.root.index()];
         if change_declaration {
             let declaration = module
+                .contract
                 .public_items
                 .iter_mut()
                 .find_map(|item| match item {
@@ -112,11 +97,8 @@ fn executable_and_declared_field_access_must_agree() {
                 .unwrap();
             layout.fields[0].visibility = Visibility::Public;
         }
-        assert!(verify_program(&forged, &context.snapshot(), &Default::default()).is_err());
-        assert!(
-            KbcArtifact::from_program(forged, Default::default(), &context, &Default::default())
-                .is_err()
-        );
+        assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
+        assert!(rejects_after_wire(forged));
     }
 }
 
@@ -134,28 +116,12 @@ pub fn main() -> i32 { val player = Player::create(100); player.damage(20) + pla
 
 #[test]
 fn inherent_visibility_and_receiver_survive_source_free_artifacts() {
-    let context = DefinitionContext::new().unwrap();
     let mir = common::mir_ok(METHODS);
-    let decoded = decode_program(
-        &encode_program(&mir, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default())
-        .map(|program| program.into_unverified())
-        .map(|metadata| common::adopt_bytecode(&context, metadata))
-        .unwrap();
-    let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &context, &Default::default())
-            .unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes(&context.snapshot()).unwrap())
-        .map(|metadata| common::adopt(&context, metadata))
-        .unwrap()
-        .into_verified(&Default::default(), &context, &Default::default())
-        .unwrap();
-    let program = decoded.bytecode().program();
+    let decoded = common::source_free_compact(&mir, &Default::default());
+    let program = decoded.program();
     let module = &program.modules[program.root.index()];
     let tables = module
+        .contract
         .public_items
         .iter()
         .filter_map(|item| match item {
@@ -169,22 +135,22 @@ fn inherent_visibility_and_receiver_survive_source_free_artifacts() {
         table
             .methods
             .iter()
-            .map(|method| method.name.as_str())
+            .map(|method| method.signature.name.as_str())
             .collect::<Vec<_>>(),
         ["damage", "create"]
     );
-    assert_eq!(table.methods[0].params[0].ty, table.for_type);
-    assert_eq!(table.methods[1].return_type, table.for_type);
+    assert_eq!(table.methods[0].signature.params[0].ty, table.for_type);
+    assert_eq!(table.methods[1].signature.return_type, table.for_type);
 }
 
 #[test]
 fn inherent_declaration_receiver_and_executable_signature_are_checked() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(&context, common::bytecode_ok(METHODS));
+    let original = common::compact_ok(METHODS);
     for change_receiver in [false, true] {
         let mut forged = original.clone();
         let module = &mut forged.modules[forged.root.index()];
         let table = module
+            .contract
             .public_items
             .iter_mut()
             .find_map(|item| match item {
@@ -193,19 +159,16 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
             })
             .unwrap();
         if change_receiver {
-            table.for_type = Ty::Builtin(BuiltinType::I32);
+            table.for_type = Ty::builtin(BuiltinType::I32);
         } else {
-            table.methods[0].params[1].ty = Ty::Builtin(BuiltinType::Bool);
+            table.methods[0].signature.params[1].ty = Ty::builtin(BuiltinType::Bool);
         }
-        assert!(verify_program(&forged, &context.snapshot(), &Default::default()).is_err());
-        assert!(
-            KbcArtifact::from_program(forged, Default::default(), &context, &Default::default())
-                .is_err()
-        );
+        assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
+        assert!(rejects_after_wire(forged));
     }
     let mir = common::mir_ok(METHODS);
     let root = mir.root().clone();
-    let mut modules = common::adopt(&context, mir.into_unverified());
+    let mut modules = mir.into_unverified();
     let module = modules
         .modules
         .iter_mut()
@@ -220,8 +183,8 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
             _ => None,
         })
         .unwrap();
-    table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
-    assert!(verify_mir_program(modules, &context, &Default::default()).is_err());
+    table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
+    assert!(verify_mir_program(modules, &Default::default()).is_err());
 }
 
 #[test]
@@ -236,16 +199,10 @@ fn initializer_cannot_alias_trait_default_without_call_sites() {
 
 #[test]
 fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
-    let context = DefinitionContext::new().unwrap();
     let mir = common::mir_ok("pub fn make() -> i32 { 42 }");
     let root = mir.root().clone();
-    let mut bytecode = common::adopt_bytecode(
-        &context,
-        lower_program_to_bytecode(&mir, &Default::default())
-            .unwrap()
-            .into_unverified(),
-    );
-    let mut records = common::adopt(&context, mir.into_unverified());
+    let mut bytecode = common::compact_from_mir(&mir);
+    let mut records = mir.into_unverified();
     records.exports = Default::default();
     bytecode.exports = Default::default();
     let module = records
@@ -260,30 +217,23 @@ fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
         .unwrap();
     let initializer_id = initializer.id;
     initializer.name = "hidden_diagnostic_name".into();
-    let module = &mut bytecode.modules[bytecode.root.index()];
-    let initializer = module
+    let bytecode_initializer_id = bytecode
         .functions
-        .iter_mut()
-        .find(|function| function.name == "make")
+        .iter()
+        .position(|function| function.identity.declaration.name() == Some("make"))
+        .map(FunctionRef::new)
         .unwrap();
-    let bytecode_initializer_id = initializer.id;
-    initializer.name = "hidden_diagnostic_name".into();
-    module.function_table[bytecode_initializer_id.index()].name = initializer.name.clone();
     // Diagnostic labels and export paths cannot determine ABI callable authority.
-    verify_mir_program(records.clone(), &context, &Default::default()).unwrap();
-    verify_program(&bytecode, &context.snapshot(), &Default::default()).unwrap();
+    verify_mir_program(records.clone(), &Default::default()).unwrap();
+    VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
     let contract = StaticContract {
-        declaration: context
-            .intern_child(
-                context.intern_root(&root).unwrap(),
-                DefinitionKind::Static,
-                "state",
-                0,
-            )
+        declaration: DefinitionId::root(root.clone())
+            .unwrap()
+            .child(DefinitionKind::Static, "state", 0)
             .unwrap(),
         supplier: root.clone(),
         name: "state".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         mutable: false,
         visibility: Visibility::Private,
     };
@@ -298,43 +248,70 @@ fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
             initializer: initializer_id,
         });
     bytecode.modules[bytecode.root.index()]
-        .module_slots
+        .statics
         .push(StaticDescriptor {
             contract,
             initializer: bytecode_initializer_id,
         });
-    let mir_rejected = verify_mir_program(records, &context, &Default::default()).is_err();
-    let bytecode_rejected =
-        verify_program(&bytecode, &context.snapshot(), &Default::default()).is_err();
+    let mir_rejected = verify_mir_program(records, &Default::default()).is_err();
+    let bytecode_rejected = matches!(
+        VerifiedCompactProgram::new(bytecode, &Default::default()),
+        Err(VerifyError::InvalidProduct("static initializer contract"))
+    );
     assert!(
         mir_rejected && bytecode_rejected,
         "public declaration accepted as initializer: MIR rejected={mir_rejected}, bytecode rejected={bytecode_rejected}"
     );
 }
 
+// This scalar body has no operands containing declaration references. Update only
+// its authored and executable ownership edges when placing it under the trait.
+fn move_authored_method(
+    evidence: &mut UpdateEvidence,
+    previous: &DefinitionId,
+    method: &DefinitionId,
+) {
+    let replace = |id: &mut DefinitionId| {
+        if id == previous {
+            *id = method.clone();
+        }
+    };
+    for source in &mut evidence.sources {
+        replace(&mut source.declaration);
+        for body in &mut source.bodies {
+            replace(&mut body.declaration);
+        }
+    }
+    for body in &mut evidence.bodies {
+        replace(&mut body.requirement.origin.declaration);
+        if let BodyClassification::Named(declaration) = &mut body.classification {
+            replace(declaration);
+        }
+    }
+    for target in &mut evidence.targets {
+        replace(&mut target.application.declaration);
+        replace(&mut target.body.declaration);
+    }
+    for declaration in &mut evidence.source_manifest.as_mut().unwrap().declarations {
+        replace(&mut declaration.declaration);
+    }
+}
+
 fn reject_callable_initializer(trait_default: bool) {
-    let context = DefinitionContext::new().unwrap();
     let mir = common::mir_ok("pub struct Widget {} impl Widget { pub fn make() -> i32 { 42 } }");
     let root = mir.root().clone();
-    let mut bytecode = common::adopt_bytecode(
-        &context,
-        lower_program_to_bytecode(&mir, &Default::default())
-            .unwrap()
-            .into_unverified(),
-    );
-    let mut records = common::adopt(&context, mir.into_unverified());
+    let mut bytecode = common::compact_from_mir(&mir);
+    let mut records = mir.into_unverified();
     if trait_default {
         let module = records
             .modules
             .iter_mut()
             .find(|module| module.identity == root)
             .unwrap();
-        let root_id = context.intern_root(&root).unwrap();
-        let declaration = context
-            .intern_child(root_id, DefinitionKind::Trait, "Factory", 0)
-            .unwrap();
-        let method = context
-            .intern_child(declaration, DefinitionKind::Method, "make", 0)
+        let root_id = DefinitionId::root(root.clone()).unwrap();
+        let declaration = root_id.child(DefinitionKind::Trait, "Factory", 0).unwrap();
+        let method = declaration
+            .child(DefinitionKind::Method, "make", 0)
             .unwrap();
         let contract = TraitContract {
             declaration,
@@ -347,14 +324,16 @@ fn reject_callable_initializer(trait_default: bool) {
                 associated_types: vec![],
                 conversion_adapter: None,
                 methods: vec![FnDecl {
-                    name: "make".into(),
                     implementation: CallableImplementation::Script,
                     host_policy: None,
                     method_policy: Default::default(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: vec![],
-                    return_type: Ty::Builtin(BuiltinType::I32),
+                    signature: FnSignatureCore {
+                        name: "make".into(),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        params: vec![],
+                        return_type: Ty::builtin(BuiltinType::I32),
+                    },
                 }],
             },
         };
@@ -367,62 +346,57 @@ fn reject_callable_initializer(trait_default: bool) {
             .functions
             .iter_mut()
             .find(|function| {
-                context
-                    .snapshot()
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Method && part.name == "make")
+                function.instance.declaration.kind() == Some(DefinitionKind::Method)
+                    && function.instance.declaration.name() == Some("make")
             })
             .unwrap();
-        let old_method = function.instance.declaration;
-        function.instance.declaration = method;
-        let module = &mut bytecode.modules[bytecode.root.index()];
+        let old_method = function.instance.declaration.clone();
+        function.instance.declaration = method.clone();
+        let module = &mut bytecode.modules[bytecode.root.index()].contract;
         module
             .public_items
             .retain(|item| !matches!(item, PublicItem::InherentTable(_)));
         module.trait_contracts.push(contract);
-        let function = module
+        let function = bytecode
             .functions
             .iter_mut()
-            .find(|function| {
-                function.identity.as_ref().is_some_and(|identity| {
-                    context
-                        .snapshot()
-                        .resolve(identity.declaration)
-                        .unwrap()
-                        .last()
-                        .is_some_and(|part| {
-                            part.kind == DefinitionKind::Method && part.name == "make"
-                        })
-                })
-            })
+            .find(|function| function.identity.declaration == old_method)
             .unwrap();
-        function.identity.as_mut().unwrap().declaration = method;
-        module.function_table[function.id.index()].identity = function.identity.clone();
-        // The authored declaration and its source/body evidence move together;
-        // changing only the executable placement leaves an unrelated stale certificate.
-        let definitions = context.snapshot();
-        let cancel = Default::default();
-        let mut rename = |id: &_| Ok(if *id == old_method { method } else { *id });
-        records = records
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut rename,
-                &definitions,
-                &cancel,
-            ))
-            .unwrap();
-        bytecode = bytecode
-            .remap_definitions(&mut DefinitionMapper::new(
-                &mut rename,
-                &definitions,
-                &cancel,
-            ))
-            .unwrap();
+        function.identity.declaration = method.clone();
+        for declarations in [
+            &mut records
+                .modules
+                .iter_mut()
+                .find(|module| module.identity == root)
+                .unwrap()
+                .abi
+                .named_declarations,
+            &mut module.named_declarations,
+        ] {
+            declarations
+                .iter_mut()
+                .find(|record| record.declaration == old_method)
+                .unwrap()
+                .declaration = method.clone();
+        }
+        for evidence in [&mut records.update_evidence, &mut bytecode.update_evidence] {
+            move_authored_method(evidence, &old_method, &method);
+        }
+        bytecode.source_manifest = bytecode.update_evidence.source_manifest.clone();
     }
-    // Both ordinary callable forms are valid before assigning initializer authority.
-    verify_mir_program(records.clone(), &context, &Default::default()).unwrap();
-    verify_program(&bytecode, &context.snapshot(), &Default::default()).unwrap();
+    // Compact requires an inherited placement for a trait default body. Even
+    // a valid MIR trait template cannot enter directly as an executable body.
+    verify_mir_program(records.clone(), &Default::default()).unwrap();
+    if trait_default {
+        assert!(matches!(
+            VerifiedCompactProgram::new(bytecode.clone(), &Default::default()),
+            Err(VerifyError::InvalidProduct(
+                "body has no checked direct script declaration"
+            ))
+        ));
+    } else {
+        VerifiedCompactProgram::new(bytecode.clone(), &Default::default()).unwrap();
+    }
     let module = records
         .modules
         .iter_mut()
@@ -432,24 +406,21 @@ fn reject_callable_initializer(trait_default: bool) {
         .functions
         .iter()
         .find(|function| {
-            context
-                .snapshot()
-                .resolve(function.instance.declaration)
-                .unwrap()
-                .last()
-                .is_some_and(|part| part.kind == DefinitionKind::Method && part.name == "make")
+            function
+                .instance
+                .declaration
+                .name()
+                .is_some_and(|name| name == "make")
         })
         .unwrap();
     let initializer = target.id;
     assert!(target.params.is_empty());
-    let root_id = context.intern_root(&module.identity).unwrap();
+    let root_id = DefinitionId::root(module.identity.clone()).unwrap();
     let contract = StaticContract {
-        declaration: context
-            .intern_child(root_id, DefinitionKind::Static, "state", 0)
-            .unwrap(),
+        declaration: root_id.child(DefinitionKind::Static, "state", 0).unwrap(),
         supplier: module.identity.clone(),
         name: "state".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         mutable: false,
         visibility: Visibility::Private,
     };
@@ -457,29 +428,23 @@ fn reject_callable_initializer(trait_default: bool) {
         contract: contract.clone(),
         initializer,
     });
-    let module = &mut bytecode.modules[bytecode.root.index()];
-    let initializer = module
+    let initializer = bytecode
         .functions
         .iter()
-        .find(|function| {
-            function.identity.as_ref().is_some_and(|identity| {
-                context
-                    .snapshot()
-                    .resolve(identity.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.kind == DefinitionKind::Method && part.name == "make")
-            })
-        })
-        .unwrap()
-        .id;
-    module.module_slots.push(StaticDescriptor {
-        contract,
-        initializer,
-    });
-    let mir_rejected = verify_mir_program(records, &context, &Default::default()).is_err();
-    let bytecode_rejected =
-        verify_program(&bytecode, &context.snapshot(), &Default::default()).is_err();
+        .position(|function| function.identity.declaration.name() == Some("make"))
+        .map(FunctionRef::new)
+        .unwrap();
+    bytecode.modules[bytecode.root.index()]
+        .statics
+        .push(StaticDescriptor {
+            contract,
+            initializer,
+        });
+    let mir_rejected = verify_mir_program(records, &Default::default()).is_err();
+    let bytecode_rejected = matches!(
+        VerifiedCompactProgram::new(bytecode, &Default::default()),
+        Err(VerifyError::InvalidProduct("static initializer contract"))
+    );
     assert!(
         mir_rejected && bytecode_rejected,
         "ordinary callable accepted as initializer: MIR rejected={mir_rejected}, bytecode rejected={bytecode_rejected}"
@@ -488,51 +453,44 @@ fn reject_callable_initializer(trait_default: bool) {
 
 #[test]
 fn native_inherent_exports_cannot_redefine_registered_signatures() {
-    let context = DefinitionContext::new().unwrap();
-    let original = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok("pub fn main() -> u64 { \"abc\".len() }"),
-    );
+    let original = common::compact_ok("pub fn main() -> u64 { \"abc\".len() }");
     for corruption in 0..4 {
         let mut forged = original.clone();
         let (module, table) = forged
             .modules
             .iter_mut()
             .find_map(|module| {
-                let table = module.public_items.iter().position(|item| {
+                let table = module.contract.public_items.iter().position(|item| {
                     matches!(item, PublicItem::InherentTable(table)
-                    if table.for_type == Ty::Builtin(BuiltinType::String))
+                    if table.for_type == Ty::builtin(BuiltinType::String))
                 })?;
                 Some((module, table))
             })
             .unwrap();
-        let PublicItem::InherentTable(table) = &mut module.public_items[table] else {
+        let PublicItem::InherentTable(table) = &mut module.contract.public_items[table] else {
             unreachable!()
         };
         let method = table
             .methods
             .iter_mut()
-            .find(|method| method.name == "len")
+            .find(|method| method.signature.name == "len")
             .unwrap();
         match corruption {
-            0 => method.return_type = Ty::Builtin(BuiltinType::Bool),
-            1 => method.params[0].name = "ordinary_parameter".into(),
-            2 => method.params[0].mutable = !method.params[0].mutable,
+            0 => method.signature.return_type = Ty::builtin(BuiltinType::Bool),
+            1 => method.signature.params[0].name = "ordinary_parameter".into(),
+            2 => method.signature.params[0].mutable = !method.signature.params[0].mutable,
             _ => module
+                .contract
                 .native_declarations
-                .retain(|declaration| declaration.function.name != "len"),
+                .retain(|declaration| declaration.function.signature.name != "len"),
         }
-        assert!(verify_program(&forged, &context.snapshot(), &Default::default()).is_err());
-        assert!(
-            KbcArtifact::from_program(forged, Default::default(), &context, &Default::default())
-                .is_err()
-        );
+        assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
+        assert!(rejects_after_wire(forged));
     }
 }
 
 #[test]
 fn same_named_inherent_members_keep_distinct_owners_and_private_changes_stay_private() {
-    let context = DefinitionContext::new().unwrap();
     let source = r#"
         pub struct Left { val value: i32 }
         pub struct Right { val value: bool }
@@ -540,28 +498,41 @@ fn same_named_inherent_members_keep_distinct_owners_and_private_changes_stay_pri
         impl Right { pub fn get(self) -> bool { self.value } }
         pub fn main() -> (i32, bool) { (Left { value: 1 }.get(), Right { value: true }.get()) }
     "#;
-    let original = common::adopt_bytecode(&context, common::bytecode_ok(source));
-    let changed = common::adopt_bytecode(
-        &context,
-        common::bytecode_ok(&source.replace(
-            "private(self) -> i32 { 1 }",
-            "private(self) -> bool { true }",
-        )),
+    let original = common::compact_ok(source);
+    let changed = common::compact_ok(&source.replace(
+        "private(self) -> i32 { 1 }",
+        "private(self) -> bool { true }",
+    ));
+    let items = &original.modules[original.root.index()]
+        .contract
+        .public_items;
+    assert_eq!(
+        items,
+        &changed.modules[changed.root.index()].contract.public_items
     );
-    let items = &original.modules[original.root.index()].public_items;
-    assert_eq!(items, &changed.modules[changed.root.index()].public_items);
     let tables = items
         .iter()
         .filter(|item| matches!(item, PublicItem::InherentTable(_)))
         .collect::<Vec<_>>();
     assert_eq!(tables.len(), 2);
     assert_ne!(
-        tables[0].fingerprint_name(&context.snapshot()),
-        tables[1].fingerprint_name(&context.snapshot())
+        tables[0].fingerprint_name().unwrap(),
+        tables[1].fingerprint_name().unwrap()
     );
     let mut forged = original.clone();
     forged.modules[forged.root.index()]
+        .contract
         .public_items
         .push(tables[0].clone());
-    assert!(verify_program(&forged, &context.snapshot(), &Default::default()).is_err());
+    assert!(VerifiedCompactProgram::new(forged, &Default::default()).is_err());
+}
+
+fn rejects_after_wire(forged: CompactProgram) -> bool {
+    let cancel = Default::default();
+    let bytes = wire::encode(&forged, &cancel).expect("the forgery keeps bounded wire records");
+    let decoded = wire::decode(&bytes, &cancel).expect("the forgery keeps canonical wire shape");
+    matches!(
+        VerifiedCompactProgram::new(decoded, &cancel),
+        Err(VerifyError::InvalidProduct(_))
+    )
 }

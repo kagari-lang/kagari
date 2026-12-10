@@ -1,58 +1,58 @@
-//! Protocol recognition preserves canonical ownership across scoped snapshots.
-use crate::language::{Protocol, identity};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext};
+//! Reserved language names are recognized by their complete declaration identity.
+use crate::language::{Protocol, binding};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 #[test]
-fn protocol_lookup_requires_exact_identity_in_the_retained_scope() {
-    let context = DefinitionContext::new().unwrap();
-    let before = context.snapshot();
+fn protocol_recognition_requires_the_exact_language_identity() {
     for protocol in Protocol::ALL {
-        let root = context.intern_root(&protocol.module()).unwrap();
-        let wrong_kind = context
-            .intern_child(root, DefinitionKind::Struct, protocol.name(), 0)
+        let module = protocol.module();
+        let root = DefinitionId::root(module.clone()).unwrap();
+        let exact = root
+            .child(DefinitionKind::Trait, protocol.name(), 0)
             .unwrap();
-        let duplicate = context
-            .intern_child(root, DefinitionKind::Trait, protocol.name(), 1)
+        let wrong_kind = root
+            .child(DefinitionKind::Struct, protocol.name(), 0)
             .unwrap();
-        let foreign_root = context
-            .intern_root(&ModuleIdentity {
-                package: PackageId("application".into()),
-                path: protocol.module().path,
-            })
+        let duplicate = root
+            .child(DefinitionKind::Trait, protocol.name(), 1)
             .unwrap();
-        let foreign = context
-            .intern_child(foreign_root, DefinitionKind::Trait, protocol.name(), 0)
+        let foreign_root =
+            DefinitionId::root(ModuleIdentity::new("application", module.segments()).unwrap())
+                .unwrap();
+        let foreign = foreign_root
+            .child(DefinitionKind::Trait, protocol.name(), 0)
             .unwrap();
-        let missing = context.snapshot();
-        assert_eq!(protocol.definition(&missing), None);
-        for impostor in [wrong_kind, duplicate, foreign] {
-            assert_eq!(Protocol::from_definition(&impostor, &missing), None);
+        let nested = wrong_kind
+            .child(DefinitionKind::Trait, protocol.name(), 0)
+            .unwrap();
+        assert_eq!(protocol.definition(), exact);
+        assert_eq!(Protocol::from_definition(&exact), Some(protocol));
+        for impostor in [wrong_kind, duplicate, foreign, nested] {
+            assert_eq!(Protocol::from_definition(&impostor), None);
         }
+    }
+}
 
-        let declaration = context.intern(&identity(protocol)).unwrap();
-        let installed = context.snapshot();
-        assert_eq!(protocol.definition(&installed), Some(declaration));
-        assert_eq!(
-            Protocol::from_definition(&declaration, &installed),
-            Some(protocol)
-        );
-        assert_eq!(protocol.definition(&missing), None);
-        assert_eq!(Protocol::from_definition(&declaration, &before), None);
-
-        let adopted = DefinitionContext::new().unwrap();
-        adopted.intern(&identity(Protocol::Try)).unwrap();
-        let remap = adopted.import(&installed, [declaration]).unwrap();
-        let adopted_id = remap.map(declaration).unwrap();
-        let adopted_table = adopted.snapshot();
-        assert_ne!(adopted_id, declaration);
-        assert_eq!(protocol.definition(&adopted_table), Some(adopted_id));
-        assert_eq!(
-            Protocol::from_definition(&adopted_id, &adopted_table),
-            Some(protocol)
-        );
-        assert_eq!(
-            Protocol::from_definition(&declaration, &adopted_table),
-            None
-        );
+#[test]
+fn nominal_matching_checks_the_complete_name() {
+    let name = binding::option_declaration();
+    let root = DefinitionId::root(name.module().clone()).unwrap();
+    let foreign_root =
+        DefinitionId::root(ModuleIdentity::new("application", ["option"]).unwrap()).unwrap();
+    let impostors = [
+        (&root, DefinitionKind::Struct, 0),
+        (&root, DefinitionKind::Enum, 1),
+        (&foreign_root, DefinitionKind::Enum, 0),
+    ]
+    .map(|(parent, kind, occurrence)| parent.child(kind, "Option", occurrence).unwrap());
+    let nested = impostors[0]
+        .child(DefinitionKind::Enum, "Option", 0)
+        .unwrap();
+    let option = root.child(DefinitionKind::Enum, "Option", 0).unwrap();
+    assert!(binding::matches(&option, &name));
+    assert!(binding::member_comparison(&option));
+    for impostor in impostors.into_iter().chain([nested, root]) {
+        assert!(!binding::matches(&impostor, &name));
+        assert!(!binding::member_comparison(&impostor));
     }
 }

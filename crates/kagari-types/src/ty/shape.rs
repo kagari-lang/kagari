@@ -1,37 +1,47 @@
 //! Shared bounded shape rules for type predicates and canonical encoding.
 use crate::ty::{
-    NominalTy, Ty,
+    GenericParam, NominalTy, Ty, TyKind,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES, TypeTransformError},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
-pub(super) struct ShapeBudget {
+/// Incremental semantic shape validation for a caller visiting a type tree.
+#[derive(Default)]
+pub struct ShapeBudget {
     visited: usize,
 }
 
 impl ShapeBudget {
     pub(super) fn new() -> Self {
-        Self { visited: 0 }
+        Self::default()
     }
 
-    pub(super) fn enter(&mut self, ty: &Ty, depth: usize) -> Result<(), TypeTransformError> {
+    /// Validate and count one node before visiting its children (root depth is 1).
+    pub fn enter(&mut self, ty: &Ty, depth: usize) -> Result<(), TypeTransformError> {
         if depth > MAX_TYPE_DEPTH || self.visited >= MAX_TYPE_NODES {
             return Err(TypeTransformError::LimitExceeded);
         }
-        let children = match ty {
-            Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => 0,
-            Ty::Reference { .. } | Ty::Range(..) | Ty::Array(_) => 1,
+        let children = match ty.kind() {
+            TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Builtin(_) => 0,
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            TyKind::Parameter(GenericParam { owner, .. }) => {
+                owner.validate()?;
+                0
+            }
+            TyKind::Range(..) | TyKind::Array(_) => 1,
 
-            Ty::Tuple(elements) => elements.len(),
-            Ty::Function { params, .. } => params.len().saturating_add(1),
-            Ty::Struct(nominal) | Ty::NativeObject(nominal) | Ty::Enum(nominal) => {
+            TyKind::Tuple(elements) => elements.len(),
+            TyKind::Function { params, .. } => params.len().saturating_add(1),
+            TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
                 if !nominal.associated_types.is_empty() {
                     return Err(TypeTransformError::InvalidContract);
                 }
                 nominal.arguments.len()
             }
-            Ty::Trait(nominal) => nominal_children(nominal),
-            Ty::Projection {
+            TyKind::Trait(nominal) => nominal_children(nominal),
+            TyKind::Projection {
                 interface,
                 arguments,
                 ..
@@ -53,7 +63,7 @@ impl ShapeBudget {
         Ok(())
     }
 
-    fn visit(
+    pub(super) fn visit(
         &mut self,
         ty: &Ty,
         depth: usize,
@@ -63,28 +73,31 @@ impl ShapeBudget {
         self.enter(ty, depth)?;
         // enter rejects depth > 64 before descending. No child vectors or wire
         // records are constructed, and the Rust call stack is bounded by depth.
-        match ty {
-            Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
-            Ty::Reference { target, .. } | Ty::Range(target, _) | Ty::Array(target) => {
+        match ty.kind() {
+            TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Parameter(_) | TyKind::Builtin(_) => {}
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            TyKind::Range(target, _) | TyKind::Array(target) => {
                 self.visit(target, depth + 1, cancel)?
             }
 
-            Ty::Tuple(elements) => {
+            TyKind::Tuple(elements) => {
                 for element in elements {
                     self.visit(element, depth + 1, cancel)?;
                 }
             }
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 for parameter in params {
                     self.visit(parameter, depth + 1, cancel)?;
                 }
                 self.visit(result, depth + 1, cancel)?;
             }
-            Ty::Struct(nominal)
-            | Ty::NativeObject(nominal)
-            | Ty::Enum(nominal)
-            | Ty::Trait(nominal) => self.nominal_children(nominal, depth + 1, cancel)?,
-            Ty::Projection {
+            TyKind::Struct(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Enum(nominal)
+            | TyKind::Trait(nominal) => self.nominal_children(nominal, depth + 1, cancel)?,
+            TyKind::Projection {
                 receiver,
                 interface,
                 arguments,
@@ -133,8 +146,10 @@ fn check_cancel(cancel: Option<&CancellationToken>) -> Result<(), TypeTransformE
 pub(super) fn validate(
     ty: &Ty,
     cancel: Option<&CancellationToken>,
-) -> Result<(), TypeTransformError> {
-    ShapeBudget::new().visit(ty, 1, cancel)
+) -> Result<usize, TypeTransformError> {
+    let mut budget = ShapeBudget::new();
+    budget.visit(ty, 1, cancel)?;
+    Ok(budget.visited)
 }
 
 /// Validate a nominal as a complete trait-type tree, without cloning its fields.
@@ -146,4 +161,26 @@ pub(super) fn validate_nominal(
     let mut budget = ShapeBudget::new();
     budget.enter_children(nominal_children(nominal), 1)?;
     budget.nominal_children(nominal, 2, Some(cancel))
+}
+
+impl NominalTy {
+    /// Check arguments and associated types using the limits of a full trait type.
+    pub fn within_wire_limits(&self, cancel: &CancellationToken) -> bool {
+        validate_nominal(self, cancel).is_ok()
+    }
+}
+
+impl Ty {
+    pub fn within_wire_limits(&self) -> bool {
+        self.wire_node_count(None).is_ok()
+    }
+
+    /// Count the nodes of the flat wire type without encoding or allocating it.
+    /// Returns a shape error if the type cannot be encoded within wire limits.
+    pub fn wire_node_count(
+        &self,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<usize, TypeTransformError> {
+        validate(self, cancel)
+    }
 }

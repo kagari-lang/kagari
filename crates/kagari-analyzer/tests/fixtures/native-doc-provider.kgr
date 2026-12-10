@@ -1,0 +1,4 @@
+//! Demo Native module.
+
+/// Echo Native documentation.
+pub native fn echo(value: i32) -> i32;

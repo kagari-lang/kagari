@@ -1,0 +1,7 @@
+use pkg::first;
+
+use pkg::second;
+
+fn main() -> i32 {
+    42
+}

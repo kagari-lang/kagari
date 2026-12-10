@@ -2,14 +2,17 @@ use crate::test_support as support;
 
 use crate::{
     filesystem::FilesystemSources,
-    graph::{GraphLimits, ResolvedGraph},
+    graph::{GraphLimits, ResolvedGraph, resolve_local_sources},
     host::HostPackage,
     identity::PackageFamily,
     lock::{Lockfile, ResolutionOptions},
+    manifest::DependencySource,
     modules::{ModuleLimits, VirtualSources},
+    project::{ProjectInputs, ProjectOptions},
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
+use kagari_source::source_database::SourceDatabase;
 use std::{collections::BTreeMap, fs, sync::Arc};
 use support::{link_directory, scratch};
 
@@ -17,7 +20,6 @@ fn workspace(input: &VirtualSources) -> WorkspaceInputs {
     WorkspaceInputs::load(
         input,
         "",
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &CancellationToken::default(),
@@ -27,10 +29,7 @@ fn workspace(input: &VirtualSources) -> WorkspaceInputs {
 
 fn local_sources(shared_body: &str) -> VirtualSources {
     support::sources(&[
-        (
-            "Kagari.toml",
-            "[workspace]\nnamespace = 'example/game'\nmembers = ['game', 'tool']",
-        ),
+        ("Kagari.toml", "[workspace]\nmembers = ['game', 'tool']"),
         (
             "game/Kagari.toml",
             "[package]\nname = 'game'\nversion = '1.0.0'\n[dependencies]\nshared = { path = '../shared', version = '1' }",
@@ -67,10 +66,60 @@ fn resolve(
     .unwrap()
 }
 
-fn host(namespace: &str, version: &str, revision: &str, body: &str) -> Arc<HostPackage> {
+#[test]
+fn local_resolution_preserves_host_requirements_without_granting_a_selection() {
+    let input = support::sources(&[
+        (
+            "Kagari.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nshared = { path = 'shared', version = '1' }\ngame = { package = 'game-api', host = 'game-id' }",
+        ),
+        (
+            "shared/Kagari.toml",
+            "[package]\nname = 'shared'\nversion = '1.0.0'",
+        ),
+    ]);
+    let workspace = workspace(&input);
+    let cancel = CancellationToken::default();
+    let packages =
+        resolve_local_sources(&input, &workspace, GraphLimits::default(), &cancel).unwrap();
+    let app = packages
+        .values()
+        .find(|package| package.manifest().name == "app")
+        .unwrap();
+    assert_eq!(app.dependencies().len(), 1);
+    let shared = &app.dependencies()["shared"];
+    assert_eq!(packages[shared].manifest().name, "shared");
+    assert_eq!(packages[shared].selection(), shared);
+    let bindings: Vec<_> = app.package_dependencies().collect();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].name, "shared");
+    assert_eq!(bindings[0].target, shared.family.package_id());
+    assert_eq!(app.manifest().dependencies["game"].package, "game-api");
+    assert!(matches!(
+        &app.manifest().dependencies["game"].source,
+        DependencySource::Host(key) if key == "game-id"
+    ));
+    let strict = ResolvedGraph::resolve(
+        &input,
+        &workspace,
+        &BTreeMap::new(),
+        None,
+        ResolutionOptions::default(),
+        GraphLimits::default(),
+        &cancel,
+    );
+    assert!(
+        strict
+            .unwrap_err()
+            .to_string()
+            .contains("host input game-id is unavailable")
+    );
+}
+
+fn host(source_id: &str, version: &str, revision: &str, body: &str) -> Arc<HostPackage> {
     Arc::new(
         HostPackage::new(
-            PackageFamily::new(namespace, "", "rules").unwrap(),
+            PackageFamily::host(source_id, "rules").unwrap(),
             revision,
             &format!("[package]\nname = 'rules'\nversion = '{version}'"),
             support::sources(&[("src/lib.kgr", body)]),
@@ -89,7 +138,7 @@ fn host_user_version(requirement: &str, version: &str) -> VirtualSources {
         (
             "Kagari.toml",
             &format!(
-                "[package]\nname = 'app'\nversion = '{version}'\nnamespace = 'example/app'\n[dependencies]\nrules = {{ host = 'rules', version = '{requirement}' }}"
+                "[package]\nname = 'app'\nversion = '{version}'\n[dependencies]\nrules = {{ host = 'rules', version = '{requirement}' }}"
             ),
         ),
         ("src/lib.kgr", "pub fn run() {}"),
@@ -98,7 +147,10 @@ fn host_user_version(requirement: &str, version: &str) -> VirtualSources {
 
 #[test]
 fn whole_workspace_locks_all_members_but_capture_reads_only_the_declared_package_closure() {
-    let sources = local_sources("pub fn count() -> i32 { 1 }");
+    let source_id = "virtual/whole-workspace";
+    let sources = local_sources("pub fn count() -> i32 { 1 }")
+        .with_source_id(source_id)
+        .unwrap();
     let graph = resolve(
         &sources,
         &BTreeMap::new(),
@@ -109,8 +161,10 @@ fn whole_workspace_locks_all_members_but_capture_reads_only_the_declared_package
     assert_eq!(graph.packages().len(), 3);
     let cancel = CancellationToken::default();
     let lock = Lockfile::from_graph(&graph);
+    let encoded = lock.encode().unwrap();
+    assert!(!encoded.contains(source_id));
     assert_eq!(
-        Lockfile::parse("Kagari.lock", &lock.encode().unwrap(), &cancel).unwrap(),
+        Lockfile::parse("Kagari.lock", &encoded, &cancel).unwrap(),
         lock
     );
     let captured = graph
@@ -170,6 +224,7 @@ fn local_body_edits_change_snapshots_without_changing_the_lock_or_retained_input
         },
     );
     assert_eq!(Lockfile::from_graph(&updated), lock);
+    assert_eq!(updated.members(), graph.members());
     let after = updated
         .capture(
             &edited,
@@ -214,9 +269,7 @@ fn graph_rejects_dependency_cycles_name_version_mismatch_and_resource_exhaustion
     ] {
         let sources = support::sources(&[(
             "Kagari.toml",
-            &format!(
-                "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'\n[dependencies]\n{dependency}"
-            ),
+            &format!("[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\n{dependency}"),
         )]);
         let error = ResolvedGraph::resolve(
             &sources,
@@ -372,6 +425,44 @@ fn immutable_host_revision_integrity_is_checked_against_catalog_and_lock() {
     );
     let lock = Lockfile::from_graph(&graph);
     let cancel = CancellationToken::default();
+    let mut database = SourceDatabase::default();
+    let capture = |graph: &ResolvedGraph, database: &mut SourceDatabase| {
+        graph
+            .capture(
+                &sources,
+                &graph.members()[""],
+                ModuleLimits::default(),
+                &cancel,
+            )
+            .unwrap()
+            .source_snapshot(database, &cancel)
+            .unwrap()
+    };
+    let before = capture(&graph, &mut database);
+    let rereleased = host(
+        "example/rules",
+        "1.0.0",
+        "rev2",
+        "pub fn value() -> i32 { 1 }",
+    );
+    let replacement = resolve(
+        &sources,
+        &[("rules".into(), rereleased)].into(),
+        None,
+        ResolutionOptions::default(),
+    );
+    let after = capture(&replacement, &mut database);
+    let owner = original.selection().family.package_id();
+    let old_scope = before.packages().scope(&owner).unwrap();
+    let new_scope = after.packages().scope(&owner).unwrap();
+    assert_ne!(
+        old_scope.selection_fingerprint.unwrap(),
+        new_scope.selection_fingerprint.unwrap()
+    );
+    assert_ne!(before.revision(), after.revision());
+    for file in before.files() {
+        assert_eq!(after.file(file.id()).unwrap().revision(), file.revision());
+    }
     assert_eq!(
         Lockfile::parse("lock", &lock.encode().unwrap(), &cancel).unwrap(),
         lock
@@ -400,10 +491,7 @@ fn immutable_host_revision_integrity_is_checked_against_catalog_and_lock() {
 #[test]
 fn disjoint_programs_can_select_different_revisions_but_one_program_cannot() {
     let sources = support::sources(&[
-        (
-            "Kagari.toml",
-            "[workspace]\nnamespace = 'example/ws'\nmembers = ['a', 'b']",
-        ),
+        ("Kagari.toml", "[workspace]\nmembers = ['a', 'b']"),
         (
             "a/Kagari.toml",
             "[package]\nname = 'a'\nversion = '1.0.0'\n[dependencies]\nrules = { host = 'old' }",
@@ -442,7 +530,7 @@ fn disjoint_programs_can_select_different_revisions_but_one_program_cannot() {
     }
     let combined = support::sources(&[(
         "Kagari.toml",
-        "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'\n[dependencies]\none = { package = 'rules', host = 'old' }\ntwo = { package = 'rules', host = 'new' }",
+        "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\none = { package = 'rules', host = 'old' }\ntwo = { package = 'rules', host = 'new' }",
     )]);
     let error = ResolvedGraph::resolve(
         &combined,
@@ -480,7 +568,7 @@ fn dependency_alias_only_changes_invalidate_program_inputs() {
             (
                 "Kagari.toml",
                 &format!(
-                    "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'\n[dependencies]\n{alias} = {{ package = 'rules', host = 'rules' }}"
+                    "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\n{alias} = {{ package = 'rules', host = 'rules' }}"
                 ),
             ),
             ("src/lib.kgr", "pub fn run() {}"),
@@ -626,7 +714,7 @@ fn lock_decoder_rejects_duplicate_dangling_cyclic_and_inconsistent_graph_records
         .as_array()
         .unwrap()
         .iter()
-        .position(|package| package["selection"]["family"]["name"].as_str() == Some("game"))
+        .position(|package| package["selection"]["name"].as_str() == Some("game"))
         .unwrap();
     let mut cyclic = base.clone();
     cyclic["packages"][game_index]["dependencies"]["shared"]["package"] =
@@ -637,10 +725,14 @@ fn lock_decoder_rejects_duplicate_dangling_cyclic_and_inconsistent_graph_records
         .unwrap()
         .insert("host_key".into(), "unapproved".into());
     let mut unknown = base.clone();
-    unknown["packages"][game_index]["selection"]["family"]
+    unknown["packages"][game_index]["selection"]["source"]
         .as_table_mut()
         .unwrap()
         .insert("extra".into(), true.into());
+    let mut mismatched_member = base.clone();
+    let members = mismatched_member["members"].as_table_mut().unwrap();
+    let game = members.remove("game").unwrap();
+    members.insert("other".into(), game);
     let cancel = CancellationToken::default();
     for (value, expected) in [
         (duplicate, "duplicate"),
@@ -648,10 +740,23 @@ fn lock_decoder_rejects_duplicate_dangling_cyclic_and_inconsistent_graph_records
         (cyclic, "cycle"),
         (inconsistent, "disagrees"),
         (unknown, "unknown field"),
+        (mismatched_member, "member locator"),
     ] {
         let error =
             Lockfile::parse("Kagari.lock", &toml::to_string(&value).unwrap(), &cancel).unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
+    }
+    for directory in ["/checkout/game", "game/../game", &"a".repeat(4097)] {
+        let mut invalid_locator = base.clone();
+        invalid_locator["packages"][game_index]["selection"]["source"]["directory"] =
+            directory.into();
+        let error = Lockfile::parse(
+            "Kagari.lock",
+            &toml::to_string(&invalid_locator).unwrap(),
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("package locator"), "{error}");
     }
     cancel.cancel();
     assert!(
@@ -667,7 +772,7 @@ fn diamond_dependencies_are_captured_once_and_same_named_other_sources_stay_dist
     let sources = support::sources(&[
         (
             "Kagari.toml",
-            "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/diamond'\n[dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }",
+            "[package]\nname = 'app'\nversion = '1.0.0'\n[workspace]\n[dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }",
         ),
         ("src/lib.kgr", "pub fn run() {}"),
         (
@@ -682,20 +787,32 @@ fn diamond_dependencies_are_captured_once_and_same_named_other_sources_stay_dist
         ("right/src/lib.kgr", ""),
     ]);
     let shared = host("example/shared", "1.0.0", "rev1", "");
-    let independent = host("other/shared", "1.0.0", "rev1", "");
+    let independent = host("other/shared", "1.0.0", "rev1", "pub fn unique() {}");
     let catalog = [
         ("shared".into(), shared.clone()),
         ("independent".into(), independent.clone()),
     ]
     .into();
     let graph = resolve(&sources, &catalog, None, ResolutionOptions::default());
+    let cancel = CancellationToken::default();
+    let lock = Lockfile::from_graph(&graph);
+    let previous = Lockfile::parse("Kagari.lock", &lock.encode().unwrap(), &cancel).unwrap();
+    let graph = resolve(
+        &sources,
+        &catalog,
+        Some(&previous),
+        ResolutionOptions {
+            locked: true,
+            offline: true,
+        },
+    );
     assert_eq!(graph.packages().len(), 5);
     let captured = graph
         .capture(
             &sources,
             &graph.members()[""],
             ModuleLimits::default(),
-            &CancellationToken::default(),
+            &cancel,
         )
         .unwrap();
     assert_eq!(captured.packages().len(), 5);
@@ -704,52 +821,88 @@ fn diamond_dependencies_are_captured_once_and_same_named_other_sources_stay_dist
 }
 
 #[test]
-fn relocated_acquisition_roots_keep_identical_locks_and_program_fingerprints() {
+fn relocated_checkout_keeps_lock_and_host_pin_but_changes_local_identity() {
+    let root = scratch();
+    let disk = FilesystemSources::new(&root).unwrap();
     let cancel = CancellationToken::default();
-    let mut results = Vec::new();
-    for directory in ["checkout_a", "elsewhere/checkout_b"] {
-        let sources = support::sources(&[
-            (
-                &format!("{directory}/Kagari.toml"),
-                "[package]\nname = 'app'\nnamespace = 'example/portable'\nversion = '1.0.0'",
-            ),
-            (
-                &format!("{directory}/src/lib.kgr"),
-                "mod child; pub fn run() {}",
-            ),
-            (&format!("{directory}/src/child.kgr"), "pub fn helper() {}"),
-        ]);
-        let workspace = WorkspaceInputs::load(
-            &sources,
-            directory,
-            None,
-            WorkspaceLimits::default(),
-            Default::default(),
-            &cancel,
-        )
-        .unwrap();
-        let graph = ResolvedGraph::resolve(
-            &sources,
-            &workspace,
-            &BTreeMap::new(),
-            None,
-            ResolutionOptions::default(),
-            GraphLimits::default(),
-            &cancel,
-        )
-        .unwrap();
-        let captured = graph
-            .capture(
-                &sources,
-                &graph.members()[""],
-                ModuleLimits::default(),
-                &cancel,
-            )
-            .unwrap();
-        results.push((
-            Lockfile::from_graph(&graph),
-            captured.fingerprint().to_owned(),
-        ));
+    for (path, text) in [
+        (
+            "app/Kagari.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\n[dependencies]\nshared = { path = '../shared' }",
+        ),
+        ("app/src/lib.kgr", "pub fn run() {}"),
+        (
+            "shared/Kagari.toml",
+            "[package]\nname = 'shared'\nversion = '1.0.0'\n[dependencies]\nrules = { host = 'rules' }",
+        ),
+        ("shared/src/lib.kgr", ""),
+    ] {
+        let path = root.join("checkout").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
-    assert_eq!(results[0], results[1]);
+    let old = host("example/rules", "1.0.0", "rev1", "");
+    let new = host("example/rules", "2.0.0", "rev2", "");
+    let before = ProjectInputs::load(
+        &disk,
+        "checkout/app",
+        &ProjectOptions {
+            hosts: [("rules".into(), old.clone())].into(),
+            ..ProjectOptions::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        before
+            .lockfile()
+            .publish(&disk, "checkout/app", ResolutionOptions::default(), &cancel)
+            .unwrap()
+    );
+    let encoded = fs::read_to_string(root.join("checkout/app/Kagari.lock")).unwrap();
+    let lock: toml::Value = toml::from_str(&encoded).unwrap();
+    let shared = lock["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["selection"]["name"].as_str() == Some("shared"))
+        .unwrap();
+    assert_eq!(
+        shared["selection"]["source"]["directory"].as_str(),
+        Some("../shared")
+    );
+
+    fs::create_dir(root.join("elsewhere")).unwrap();
+    fs::rename(root.join("checkout"), root.join("elsewhere/renamed")).unwrap();
+    let after = ProjectInputs::load(
+        &disk,
+        "elsewhere/renamed/app",
+        &ProjectOptions {
+            hosts: [("rules".into(), new), ("retained-rev1".into(), old.clone())].into(),
+            resolution: ResolutionOptions {
+                locked: true,
+                offline: true,
+            },
+            ..ProjectOptions::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(after.lockfile().encode().unwrap(), encoded);
+    let after_root = &after.graph().members()[""];
+    let shared = &after.graph().packages()[after_root].dependencies()["shared"];
+    assert_eq!(
+        &after.graph().packages()[shared].dependencies()["rules"],
+        old.selection()
+    );
+    let before_root = &before.graph().members()[""];
+    assert_ne!(
+        after_root.family.package_id(),
+        before_root.family.package_id()
+    );
+    assert_ne!(after_root.fingerprint(), before_root.fingerprint());
+    assert_ne!(
+        after.programs()[""].fingerprint(),
+        before.programs()[""].fingerprint()
+    );
 }

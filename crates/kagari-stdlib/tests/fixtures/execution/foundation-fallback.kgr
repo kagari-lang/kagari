@@ -1,0 +1,9 @@
+fn main() ->(u64, u64, i32) {
+    val values = [1, 2, 3];
+    val length = values.len();
+    val selected = match "kgr".find("r") {
+        Some(index) => values[index] + 4,
+        None => 0
+    };
+    (length, length - 1u64, selected)
+}

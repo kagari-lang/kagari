@@ -7,20 +7,16 @@ use crate::source::lower::{
     state::{FunctionLowerer, LoopScope},
     support::lower_scalar,
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    operations::UnaryOp, representation::semantic_representation, standard::RuntimePrimitive,
+use kagari_exec::{
+    abi::representation::ValueType, builtin_bridges::RuntimePrimitive, exec_types::ClosureKind,
+    operations::UnaryOp,
 };
-use kagari_hir::{
-    compile_input::body::BodyKey,
-    hir::{
-        expr::{Condition, ops::BinaryOp as HirBinaryOp},
-        ids::{BlockId, ExprId},
-    },
+use kagari_hir::hir::{
+    expr::{Condition, ops::BinaryOp as HirBinaryOp},
+    ids::{BlockId, ExprId},
 };
-use kagari_mir::instruction::{
-    CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
-};
+use kagari_mir::instruction::{Constant, Instruction, MirValue, Terminator, ValueBuffer};
+use kagari_sema::compile_input::body::BodyKey;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 use std::ops::ControlFlow;
 
@@ -28,7 +24,6 @@ mod aggregates;
 mod calls;
 mod patterns;
 mod propagation;
-mod shared;
 
 mod equality;
 mod interfaces;
@@ -46,11 +41,11 @@ impl FunctionLowerer<'_, '_> {
         is_block: bool,
     ) -> Result<MirValue, MirLoweringError> {
         let parent = self.source_body().key;
-        if key.module != parent.module
-            || key.arena != parent.arena
-            || key.owner != parent.owner
-            || key.closure != Some(expr_id)
-        {
+        let expected = BodyKey {
+            closure: Some(expr_id),
+            ..parent
+        };
+        if key != expected {
             return Err(MirLoweringError::MissingBinding(
                 "nested body belongs to another expansion",
             ));
@@ -58,24 +53,19 @@ impl FunctionLowerer<'_, '_> {
         let mut captures = ValueBuffer::new();
         for capture in checked {
             let local = self.lookup_binding(capture.id)?;
-            let physical = if capture.by_cell {
-                ValueType::HeapObject
-            } else {
-                self.value_type(&capture.ty)?
-            };
-            let value = self.alloc_temp(physical);
-            self.emit(Instruction::LoadLocal { dst: value, local });
-            let semantic = self.semantic_type(&capture.ty)?;
-            self.function
-                .semantic
-                .registers
-                .insert(value.temp.index(), semantic);
-            captures.push(value);
+            captures.push(self.load_local(local)?);
         }
         let span = self.expression_span(expr_id);
-        let function =
-            self.planner
-                .enqueue_closure(&self.instance, expr_id, is_async, is_block, span)?;
+        let kind = if is_block {
+            ClosureKind::AsyncBlock
+        } else if is_async {
+            ClosureKind::AsyncFactory
+        } else {
+            ClosureKind::Sync
+        };
+        let function = self
+            .planner
+            .enqueue_closure(&self.instance, expr_id, kind, span)?;
         if is_block {
             let ty = self
                 .expression_type(expr_id)
@@ -83,7 +73,7 @@ impl FunctionLowerer<'_, '_> {
             let future = self.semantic_type(&ty)?;
             return Ok(self.make_future(function, captures, future));
         }
-        let dst = self.alloc_temp(ValueType::HeapObject);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeClosure {
             dst,
             function,
@@ -120,7 +110,9 @@ impl FunctionLowerer<'_, '_> {
         self.planner.check()?;
         let operation = self.source_body().operation(operation).clone();
         let converted = matches!(operation.kind, CheckedExprKind::Convert { .. });
-        let value = self.lower_operation_value(operation.source, operation.kind)?;
+        let value = self.with_debug_span(operation.span, |this| {
+            this.lower_operation_value(operation.source, &operation.ty, operation.kind)
+        })?;
         // A symbolic result can become Never after the instance substitution.
         if !self.current_block_terminated() && value.ty == ValueType::Never {
             self.set_terminator(Terminator::Unreachable);
@@ -133,11 +125,11 @@ impl FunctionLowerer<'_, '_> {
                     operation.span,
                 )?;
             }
-            let semantic = self.semantic_type(&operation.ty)?;
-            self.function
-                .semantic
-                .registers
-                .insert(value.temp.index(), semantic);
+            if self.register_type(value)? != &self.semantic_type(&operation.ty)? {
+                return Err(MirLoweringError::MissingBinding(
+                    "checked expression result type",
+                ));
+            }
         }
         Ok(value)
     }
@@ -145,13 +137,14 @@ impl FunctionLowerer<'_, '_> {
     fn lower_operation_value(
         &mut self,
         expr_id: ExprId,
+        ty: &Ty,
         kind: CheckedExprKind,
     ) -> Result<MirValue, MirLoweringError> {
         match kind {
             CheckedExprKind::Constant(value) => {
-                Ok(self.lower_constant(lower_scalar(value), self.expr_type(expr_id)?))
+                Ok(self.lower_typed_constant(lower_scalar(value), self.semantic_type(ty)?))
             }
-            CheckedExprKind::Read(binding) => self.lower_binding(expr_id, binding),
+            CheckedExprKind::Read(binding) => self.lower_binding(binding),
             CheckedExprKind::FunctionValue {
                 declaration,
                 arguments,
@@ -163,23 +156,10 @@ impl FunctionLowerer<'_, '_> {
                     &self.implementation_bounds,
                     self.expression_span(expr_id),
                 )?;
-                Ok(self.lower_constant(lower_scalar(value), self.expr_type(expr_id)?))
+                Ok(self.lower_typed_constant(lower_scalar(value), self.semantic_type(ty)?))
             }
             CheckedExprKind::Call(call) | CheckedExprKind::Format { call, .. } => {
                 self.lower_call(expr_id, call)
-            }
-            CheckedExprKind::Helper { helper, operands } => {
-                let (callee, args) = match self.lower_runtime_helper_call(helper, &operands)? {
-                    ControlFlow::Break(value) => return Ok(value),
-                    ControlFlow::Continue(call) => call,
-                };
-                let dst = self.alloc_temp(self.expr_type(expr_id)?);
-                self.emit(Instruction::Call {
-                    dst: Some(dst),
-                    callee,
-                    args,
-                });
-                Ok(dst)
             }
             CheckedExprKind::Diverging(prefix) => match self.lower_values(&prefix)? {
                 ControlFlow::Break(value) => Ok(value),
@@ -205,7 +185,7 @@ impl FunctionLowerer<'_, '_> {
                                 span: self.expression_span(expr_id),
                             },
                         )?;
-                        let dst = self.alloc_temp(ValueType::HeapObject);
+                        let dst = self.alloc_temp(self.semantic_type(ty)?);
                         self.emit(Instruction::MakeClosure {
                             dst,
                             function,
@@ -226,7 +206,7 @@ impl FunctionLowerer<'_, '_> {
                 let (_, result) = conversion
                     .contract()
                     .ok_or(MirLoweringError::MissingBinding("numeric cast"))?;
-                let dst = self.alloc_temp(semantic_representation(&result));
+                let dst = self.alloc_temp(result);
                 self.emit(Instruction::Convert {
                     dst,
                     src,
@@ -248,15 +228,13 @@ impl FunctionLowerer<'_, '_> {
                     self.lower_selected_operator(&call, &values)
                 }
             }
-            CheckedExprKind::Logical { lhs, op, rhs } => {
-                self.lower_short_circuit(expr_id, lhs, op, rhs)
-            }
+            CheckedExprKind::Logical { lhs, op, rhs } => self.lower_short_circuit(lhs, op, rhs),
             CheckedExprKind::Unary { operand, op } => {
                 let operand = self.lower_expr(operand)?;
                 if self.current_block_terminated() {
                     return Ok(operand);
                 }
-                let dst = self.alloc_temp(self.expr_type(expr_id)?);
+                let dst = self.alloc_temp(self.semantic_type(ty)?);
                 self.emit(Instruction::Unary {
                     dst,
                     op: Self::lower_unary_op(op),
@@ -269,7 +247,7 @@ impl FunctionLowerer<'_, '_> {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(values) => values,
                 };
-                let dst = self.alloc_temp(self.expr_type(expr_id)?);
+                let dst = self.alloc_temp(self.semantic_type(ty)?);
                 self.emit(Instruction::Binary {
                     dst,
                     op: Self::lower_binary_op(op),
@@ -300,7 +278,7 @@ impl FunctionLowerer<'_, '_> {
                 if !negate {
                     return Ok(equal);
                 }
-                let dst = self.alloc_temp(ValueType::Bool);
+                let dst = self.alloc_builtin(BuiltinType::Bool);
                 self.emit(Instruction::Unary {
                     dst,
                     op: UnaryOp::Not,
@@ -317,7 +295,7 @@ impl FunctionLowerer<'_, '_> {
                 index,
                 operation,
             } => self.lower_index(expr_id, receiver, index, operation),
-            CheckedExprKind::HostRead(path) => self.lower_host_path_read(expr_id, path),
+            CheckedExprKind::HostRead(field) => self.lower_host_field_read(expr_id, field),
             CheckedExprKind::Struct {
                 declaration,
                 fields,
@@ -325,6 +303,7 @@ impl FunctionLowerer<'_, '_> {
                 base_fields,
             } => self.lower_struct_init(expr_id, declaration, fields, base, base_fields),
             CheckedExprKind::Enum {
+                field_slots,
                 declaration,
                 variant,
                 fields,
@@ -342,7 +321,22 @@ impl FunctionLowerer<'_, '_> {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(values) => values,
                 };
-                let dst = self.alloc_temp(ValueType::HeapObject);
+                let fields = if let Some(slots) = field_slots {
+                    let mut ordered = vec![None; fields.len()];
+                    for (slot, value) in slots.into_iter().zip(fields) {
+                        *ordered
+                            .get_mut(slot)
+                            .ok_or(MirLoweringError::MissingBinding(
+                                "named variant field slot",
+                            ))? = Some(value);
+                    }
+                    ordered.into_iter().collect::<Option<ValueBuffer>>().ok_or(
+                        MirLoweringError::MissingBinding("named variant field permutation"),
+                    )?
+                } else {
+                    fields
+                };
+                let dst = self.alloc_temp(self.semantic_type(ty)?);
                 self.emit(Instruction::MakeEnum {
                     dst,
                     enumeration: self.expr_nominal_instance(expr_id)?,
@@ -359,7 +353,7 @@ impl FunctionLowerer<'_, '_> {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(values) => values,
                 };
-                let dst = self.alloc_temp(self.expr_type(expr_id)?);
+                let dst = self.alloc_temp(self.semantic_type(ty)?);
                 self.emit(Instruction::RepeatArray {
                     element: self.array_element_type(expr_id)?,
                     dst,
@@ -378,20 +372,16 @@ impl FunctionLowerer<'_, '_> {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(values) => values,
                 };
-                let array = self.alloc_temp(ValueType::HeapObject);
+                let element = Ty::builtin(BuiltinType::String);
+                let array = self.alloc_temp(Ty::array(Box::new(element.clone())));
                 self.emit(Instruction::MakeArray {
-                    element: Ty::Builtin(BuiltinType::String),
+                    element,
                     dst: array,
                     elements,
                 });
-                let separator = self.lower_constant(Constant::Str(String::new()), ValueType::Str);
-                let dst = self.alloc_temp(ValueType::Str);
-                self.emit(Instruction::Call {
-                    dst: Some(dst),
-                    callee: CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin),
-                    args: smallvec::smallvec![array, separator],
-                });
-                Ok(dst)
+                let separator =
+                    self.lower_constant(Constant::Str(String::new()), BuiltinType::String);
+                Ok(self.emit_intrinsic(RuntimePrimitive::StringPartsJoin, &[array, separator]))
             }
             CheckedExprKind::Await { future } => self.lower_await(expr_id, future),
             CheckedExprKind::Propagate { value, protocol } => {
@@ -436,7 +426,7 @@ impl FunctionLowerer<'_, '_> {
         let then_block = self.new_block();
         let else_block = self.new_block();
         let join_block = self.new_block();
-        let result = self.alloc_temp(self.expr_type(expr_id)?);
+        let result = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         let mut bindings = Vec::new();
         match condition {
             Condition::Expr(_) => self.set_terminator(Terminator::Branch {
@@ -465,11 +455,7 @@ impl FunctionLowerer<'_, '_> {
             } else {
                 self.lower_unit()
             };
-            self.emit(Instruction::Move {
-                dst: result,
-                src: then_value,
-            });
-            self.set_terminator(Terminator::Jump(join_block));
+            self.jump_with_arguments(join_block, &[(result, then_value)]);
         }
 
         self.current_scope = outer_scope;
@@ -479,11 +465,7 @@ impl FunctionLowerer<'_, '_> {
             None => self.lower_unit(),
         };
         if !self.current_block_terminated() {
-            self.emit(Instruction::Move {
-                dst: result,
-                src: else_value,
-            });
-            self.set_terminator(Terminator::Jump(join_block));
+            self.jump_with_arguments(join_block, &[(result, else_value)]);
         }
 
         self.switch_to_join(join_block);
@@ -492,7 +474,6 @@ impl FunctionLowerer<'_, '_> {
 
     fn lower_short_circuit(
         &mut self,
-        expr_id: ExprId,
         lhs: ExprId,
         op: HirBinaryOp,
         rhs: ExprId,
@@ -504,7 +485,7 @@ impl FunctionLowerer<'_, '_> {
         let rhs_block = self.new_block();
         let short_block = self.new_block();
         let join_block = self.new_block();
-        let result = self.alloc_temp(self.expr_type(expr_id)?);
+        let result = self.alloc_builtin(BuiltinType::Bool);
 
         match op {
             HirBinaryOp::AndAnd => {
@@ -515,12 +496,8 @@ impl FunctionLowerer<'_, '_> {
                 });
 
                 self.switch_to_block(short_block);
-                let short_value = self.lower_constant(Constant::Bool(false), ValueType::Bool);
-                self.emit(Instruction::Move {
-                    dst: result,
-                    src: short_value,
-                });
-                self.set_terminator(Terminator::Jump(join_block));
+                let short_value = self.lower_constant(Constant::Bool(false), BuiltinType::Bool);
+                self.jump_with_arguments(join_block, &[(result, short_value)]);
             }
             HirBinaryOp::OrOr => {
                 self.set_terminator(Terminator::Branch {
@@ -530,12 +507,8 @@ impl FunctionLowerer<'_, '_> {
                 });
 
                 self.switch_to_block(short_block);
-                let short_value = self.lower_constant(Constant::Bool(true), ValueType::Bool);
-                self.emit(Instruction::Move {
-                    dst: result,
-                    src: short_value,
-                });
-                self.set_terminator(Terminator::Jump(join_block));
+                let short_value = self.lower_constant(Constant::Bool(true), BuiltinType::Bool);
+                self.jump_with_arguments(join_block, &[(result, short_value)]);
             }
             _ => unreachable!("short-circuit lowering called for non-short-circuit op"),
         }
@@ -543,11 +516,7 @@ impl FunctionLowerer<'_, '_> {
         self.switch_to_block(rhs_block);
         let rhs = self.lower_expr(rhs)?;
         if !self.current_block_terminated() {
-            self.emit(Instruction::Move {
-                dst: result,
-                src: rhs,
-            });
-            self.set_terminator(Terminator::Jump(join_block));
+            self.jump_with_arguments(join_block, &[(result, rhs)]);
         }
 
         self.switch_to_block(join_block);
@@ -559,7 +528,7 @@ impl FunctionLowerer<'_, '_> {
         expr: ExprId,
         body: BlockId,
     ) -> Result<MirValue, MirLoweringError> {
-        let result = self.alloc_temp(self.expr_type(expr)?);
+        let result = self.alloc_temp(self.expr_semantic_type(expr)?);
         let body_block = self.new_block();
         let exit_block = self.new_block();
         self.ensure_jump(body_block);

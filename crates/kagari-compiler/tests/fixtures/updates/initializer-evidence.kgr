@@ -1,0 +1,16 @@
+const C: i32 = 2;
+
+fn helper() -> i32 {
+    C + 1
+}
+
+fn unused<T>(x: T) -> i32 {
+    1
+}
+
+type Number = i32;
+
+static val N: Number = {
+    val sum: Number = helper() + C;
+    sum
+};

@@ -1,0 +1,13 @@
+pub native struct Holder<Element>;
+
+impl<Element> Holder<Element> {
+    pub native fn new() -> Holder<Element>;
+}
+
+impl<Element> Holder<Element> {
+    pub native fn state(self) -> i32;
+
+    pub native fn exchange(self, value: Element) -> Element;
+
+    pub native fn choose<Output>(self, input: Element, value: Output) -> Output;
+}

@@ -21,7 +21,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         .cloned()
         .unwrap_or_else(|| ident.unraw().to_string());
     short_name(&name, ident)?;
-    let body = match &input.data {
+    let (kind, body) = match &input.data {
         Data::Struct(data) => {
             let Fields::Named(fields) = &data.fields else {
                 return Err(Error::new_spanned(
@@ -43,18 +43,12 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 )?;
                 short_name(&name, member)?;
                 let ty = &field.ty;
-                schemas.push(quote! { ::kagari_runtime::native::schema::ValueField::new(#name, registration.dependency::<::kagari_runtime::native::serde::Serde<#ty>>()?) });
+                schemas.push(quote! { (#name, registration.serde_field::<#ty>()?) });
             }
-            let registration = if schemas.is_empty() {
-                quote! { _registration }
-            } else {
-                quote! { registration }
-            };
-            quote! { registration.structure::<::kagari_runtime::native::serde::Serde<Self>>(#name, |#registration| Ok(vec![#(#schemas),*])) }
+            (quote! { Struct }, quote! { Struct(vec![#(#schemas),*]) })
         }
         Data::Enum(data) => {
             let mut schemas = vec![];
-            let mut payloads = false;
             for variant in &data.variants {
                 let options = Attributes::parse(&variant.attrs, Location::Variant)?;
                 if options.skip {
@@ -85,8 +79,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                         types.push(&field.ty);
                     }
                 }
-                payloads |= !types.is_empty();
-                schemas.push(quote! { ::kagari_runtime::native::schema::ValueVariant::new(#name, [#(registration.dependency::<::kagari_runtime::native::serde::Serde<#types>>()?),*]) });
+                schemas.push(quote! { (#name, vec![#(registration.serde_field::<#types>()?),*]) });
             }
             if schemas.is_empty() {
                 return Err(Error::new_spanned(
@@ -94,12 +87,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     "KagariSchema requires at least one non-skipped variant",
                 ));
             }
-            let registration = if payloads {
-                quote! { registration }
-            } else {
-                quote! { _registration }
-            };
-            quote! { registration.enumeration::<::kagari_runtime::native::serde::Serde<Self>>(#name, |#registration| Ok(vec![#(#schemas),*])) }
+            (quote! { Enum }, quote! { Enum(vec![#(#schemas),*]) })
         }
         Data::Union(_) => {
             return Err(Error::new_spanned(
@@ -109,14 +97,22 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
-        impl ::kagari_runtime::native::serde::KagariSchema for #ident {
-            fn schema_type(catalog: &::kagari_runtime::native::catalog::DeclarationCatalog) -> ::kagari_runtime::native::binding::NativeResult<::kagari_runtime::native::types::Type> {
-                catalog.rust_type::<::kagari_runtime::native::serde::Serde<Self>>()
-            }
+        impl ::kagari_runtime::compact::DtoDefinition for #ident {
+            const NAME: &'static str = #name;
+            const KIND: ::kagari_runtime::compact::DtoKind = ::kagari_runtime::compact::DtoKind::#kind;
 
-            fn register_schema(registration: &mut ::kagari_runtime::native::schema::TypeRegistration<'_>) -> ::kagari_runtime::native::binding::NativeResult<::kagari_runtime::native::types::Type> {
-                #body
+            fn dto_shape(registration: &mut ::kagari_runtime::compact::DtoRegistration<'_>) -> Result<::kagari_runtime::compact::DtoShape, ::kagari_runtime::compact::InstallError> {
+                let _ = &registration;
+                Ok(::kagari_runtime::compact::DtoShape::#body)
             }
         }
+
+        impl ::kagari_runtime::compact::DtoFieldType for #ident {
+            fn dto_field_type(registration: &mut ::kagari_runtime::compact::DtoRegistration<'_>) -> Result<::kagari_types::ty::Ty, ::kagari_runtime::compact::InstallError> {
+                registration.dependency::<Self>()
+            }
+        }
+
+        impl ::kagari_runtime::compact::SerdeFieldType for #ident {}
     })
 }

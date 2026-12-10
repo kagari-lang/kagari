@@ -1,0 +1,17 @@
+use alloc::string::String;
+
+use core::fmt::Display;
+
+pub fn render(left: String, right: String) -> String {
+    "«{left}|{right}|{left}»"
+}
+
+pub fn render_builtin(left: String, right: i32) -> String {
+    "«{left:?}|{right}»"
+}
+
+pub fn dead_display(value: String) {
+    if false {
+        value.display();
+    }
+}

@@ -1,0 +1,23 @@
+use core::hash::Hash;
+
+/// Registered generic choose function.
+pub native fn choose<T: Hash>(value0: T, value1: T, value2: T) -> T;
+
+/// Registered generic echo function.
+pub native fn echo<T>(value0: T) -> T;
+
+native fn default_read<T: NativeRead>(value: T) -> i32;
+
+native fn default_fixed<T: NativeRead>(value: T) -> i32;
+
+pub trait NativeRead {
+    /// Native read contract.
+    fn read(self) -> i32 {
+        self::default_read::<Self>(self)
+    }
+
+    /// Native fixed contract.
+    fn fixed(self) -> i32 {
+        self::default_fixed::<Self>(self)
+    }
+}

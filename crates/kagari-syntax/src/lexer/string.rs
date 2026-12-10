@@ -2,7 +2,7 @@
 
 use std::iter::Peekable;
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_source::literal::{self, StringDelimiter};
 
 use crate::{

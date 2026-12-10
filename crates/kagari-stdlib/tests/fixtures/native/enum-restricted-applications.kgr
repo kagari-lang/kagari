@@ -15,7 +15,7 @@ impl Factory for i32 {
     }
 }
 
-pub fn shared() -> Restricted<i32> {
-    val factory: Factory = 0;
+pub fn specialized() -> Restricted<i32> {
+    val factory = 0i32;
     factory.wrap(1)
 }

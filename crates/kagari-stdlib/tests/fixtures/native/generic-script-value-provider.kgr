@@ -1,0 +1,11 @@
+pub trait Identity {
+    fn identity<T>(self, value: T) -> T;
+}
+
+impl Identity for i32 {
+    fn identity<T>(self, value: T) -> T {
+        value
+    }
+}
+
+pub native fn invoke<S: Identity, T>(source: S, value: T) -> T;

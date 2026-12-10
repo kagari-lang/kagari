@@ -1,0 +1,16 @@
+use std::io::{print, println};
+
+use std::math::FloatMath;
+
+fn main() -> i32 {
+    val narrow = (127i8).wrapping_add(1i8);
+    val wide = (127i16).wrapping_add(1i16);
+    print("  portable hello 😀  ".trim());
+    println("second line");
+    val sine = (0.0f64).sin();
+    if sine == 0.0f64 && narrow < 0 && wide == 128 && [20, 22] == [20, 22] && [20, 22] != [22, 20] {
+        42
+    } else {
+        0
+    }
+}

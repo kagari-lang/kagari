@@ -1,31 +1,33 @@
 //! Local identity families and the storage each family addresses.
 //!
-//! These handles are not [`kagari_common::identity::table::DefinitionId`] values.
+//! These handles are not [`kagari_base::identity::definition::DefinitionId`] values.
 //! Plain IDs contain a `u32`; body-local IDs contain `{ arena, owner, index }`;
-//! field/variant IDs contain `{ arena, owner, slot }`.
+//! field/variant/trait method IDs contain `{ arena, owner, slot }`.
 //!
 //! ```text
-//! SourceMap::push_function -> FunctionId -> Module.functions[id.index()]
-//! SourceMap::push_expr     -> ExprId    -> Body.expr(id) -> exprs[id.index()]
-//! SourceMap::push_param    -> ParamId   -> Function.params entry with matching id
-//! SourceMap::push_local    -> LocalId   -> binding record / semantic table by id
+//! Lowerer::reserve_function -> FunctionId -> Module.functions[id.index()]
+//! Lowerer::alloc_expr      -> ExprId    -> HirNodes.expr(id) -> exprs[id.index()]
+//! Lowerer parameter slot   -> ParamId   -> Module.parameter(id) -> Function.params[id.index()]
+//! Lowerer::alloc_local    -> LocalId   -> HirNodes.local(id) -> locals[id.index()]
 //! FieldId                 -> Module.field(id)
-//!                            -> structs[id.owner().index()].fields[id.slot()]
+//!                            -> struct/native owner.fields[id.slot()]
 //! ```
 //!
-//! Parameter/local indices address allocation-wide source-map slots, not positions
-//! within one function's parameter list. A [`HirArenaId`] is allocated by a checked
-//! process-wide counter. Fresh lowering receives a fresh arena; cloning/reusing the
-//! same lowering retains it. [`HirOwner`] partitions records logically; it does not
-//! make their vector indices relative to the owner. It is distinct from an enclosing
-//! struct/enum owner in a member ID.
+//! Parameter indices address positions in the owning `Function.params` list;
+//! local indices address lowering-wide record slots in `HirNodes.locals`. A [`LoweringId`]
+//! is assigned by a checked process-wide counter. Fresh lowering receives a fresh
+//! identity; cloning/reusing the same lowering retains it. [`HirOwner`] partitions body
+//! records logically; only parameter indices are relative to their function owner.
+//! It is distinct from an enclosing struct/enum owner in a member ID.
 //!
-//! The internal `Lowerer` allocates through the source map and appends
-//! matching body rows. Body access checks arena and owner before returning the row.
+//! The internal `Lowerer` allocates body node IDs from record slots.
+//! Parameters are indexed in the function-local list; `Module::parameter_site` retrieves their ranges.
+//! Body/parameter access checks lowering identity and owner before returning the record.
 //! Plain declaration IDs lack those checks and require the matching module.
-//! Cross-module references use [`crate::imports::SourceDeclRef`] with its complete
-//! source unit; they must not index the importing module's vectors. These are not
-//! persistent IDs across reparsing or serialization.
+//! Cross-module semantic references use definition identities. Exact source
+//! lookup uses [`crate::imports::SourceDeclRef`] with its complete source unit;
+//! its local handle must not index the importing module's vectors or be reused
+//! across reparsing.
 
 //! # Reading generated ID fields
 //!
@@ -34,21 +36,21 @@
 //! id_newtype!(FunctionId)      -> FunctionId(index)
 //! local_id_newtype!(ExprId)    -> ExprId { arena: A, owner: Body(Function(f)), index: k }
 //! local_id_newtype!(ParamId)   -> ParamId { arena: A, owner: Body(Function(f)), index: p }
-//! member_id!(FieldId, StructId)-> FieldId { arena: A, owner: s, slot: j }
+//! member_id!(FieldId, FieldOwner) -> FieldId { arena: A, owner: Struct(s), slot: j }
 //! ```
 //!
 //! The macros create separate Rust types: FunctionId and StructId cannot be
 //! interchanged even if both contain zero. `index`/`slot` are generated metadata,
 //! never identifier spelling. Plain IDs compare only their local indices: two
 //! different modules' FunctionId(0) values can compare equal, so callers must carry
-//! module context. Qualified IDs compare/hash all fields. `arena` separates fresh
-//! lowerings, `owner` records allocation context, and `index` selects the matching
-//! allocation-wide vector/source-map slot. A FieldId/VariantId instead uses an
-//! enclosing declaration and a member-relative `slot`.
+//! module context. Qualified IDs compare/hash all fields. The historic `arena` field
+//! stores the lowering identity, not an allocator or memory address. `owner` records
+//! lowering context, and `index` selects the matching category's storage slot
+//! (function-local for parameters, otherwise lowering-wide).
+//! A FieldId/VariantId instead uses an enclosing declaration and a member-relative `slot`.
 //!
-//! `id_newtype` exposes an unchecked `new(usize)` using a u32 cast; allocation
-//! callers must bound it. `local_id_newtype` constructors are crate-private and
-//! check the usize-to-u32 conversion; Body/SourceMap accessors check arena and
+//! ID constructors check the usize-to-u32 conversion.
+//! HIR record accessors for qualified IDs check lowering identity and
 //! stored owner on lookup. An ID does not itself borrow or own its target.
 //! Rebuilding after inserting a declaration can shift plain IDs; neither macro
 //! supplies stable declaration identity across edits. These source-analysis
@@ -66,9 +68,9 @@ macro_rules! id_newtype {
 
         impl $name {
             /// Constructs a local index without checking any declaration collection.
-            /// The `usize` is narrowed to `u32`; allocation callers supply bounded indices.
+            /// Panics if the index exceeds the HIR slot capacity.
             pub fn new(index: usize) -> Self {
-                Self(index as u32)
+                Self(u32::try_from(index).expect("HIR declaration capacity exhausted"))
             }
 
             /// Returns the zero-based slot, without checking a destination collection.
@@ -81,15 +83,16 @@ macro_rules! id_newtype {
 
 /// Identity of one immutable lowering, not a function slot or memory address.
 ///
-/// Lowering source containing `fn a() {} fn b() {}` assigns one arena A to both
-/// functions' body-node IDs and the shared Body/SourceMap. Lowering it again
-/// obtains another arena B; cloned/reused lowering retains A. A checked process-
-/// wide counter creates the value. It is allocation metadata with no source token
-/// and no guarantee of persistence across edits, processes or serialized programs.
+/// Lowering source containing `fn a() {} fn b() {}` assigns one identity A to both
+/// functions' qualified IDs and the shared HirNodes. Lowering it again
+/// obtains another identity B; cloned/reused lowering retains A. A checked process-
+/// wide counter creates the value. The nodes use ordinary owned vectors, not an
+/// allocator arena. This identity has no source token and no guarantee of persistence
+/// across edits, processes or serialized programs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HirArenaId(u64);
+pub struct LoweringId(u64);
 
-impl Default for HirArenaId {
+impl Default for LoweringId {
     fn default() -> Self {
         static NEXT_ARENA: AtomicU64 = AtomicU64::new(1);
         Self(
@@ -100,20 +103,21 @@ impl Default for HirArenaId {
     }
 }
 
-/// Generates an arena/owner-qualified index for body nodes or inline binding records.
-/// The index is allocation-wide; owner tags do not create per-function vectors.
+/// Generates a lowering/owner-qualified index for body nodes or inline binding records.
+/// The index addresses its category's storage: function-local for parameters,
+/// lowering-wide for body nodes and local binding source slots.
 macro_rules! local_id_newtype {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name {
-            arena: HirArenaId,
+            arena: LoweringId,
             owner: HirOwner,
             index: u32,
         }
 
         impl $name {
-            pub(crate) fn new(arena: HirArenaId, owner: HirOwner, index: usize) -> Self {
+            pub(crate) fn new(arena: LoweringId, owner: HirOwner, index: usize) -> Self {
                 Self {
                     arena,
                     owner,
@@ -122,7 +126,7 @@ macro_rules! local_id_newtype {
             }
 
             /// Returns the identity of the lowering that allocated this handle.
-            pub fn arena(self) -> HirArenaId {
+            pub fn arena(self) -> LoweringId {
                 self.arena
             }
 
@@ -139,10 +143,11 @@ macro_rules! local_id_newtype {
     };
 }
 
-/// Function or constant whose construction owns a group of lowered nodes.
+/// Declaration that owns a lowered executable body.
 ///
-/// `fn run() { 1 }` uses Function(f) for parameter/signature/body node allocation;
-/// `const N: i32 = 1;` uses Const(c) for its initializer. f/c select the matching
+/// `fn run(x: i32) { x }` uses Function(f) for its parameter ID and body nodes,
+/// but not for the type annotation. `const N: i32 = 1;` uses Const(c) for its
+/// initializer. f/c select the matching
 /// Module.functions/consts row. These are plain local declaration IDs, not runtime
 /// frames. An associated constant still uses Const(c), with a separate ConstOwner
 /// linking its declaration to the trait/impl.
@@ -161,23 +166,31 @@ pub enum BodyOwner {
 /// | Source being lowered | Owner |
 /// | --- | --- |
 /// | Field type in `struct S { val x: i32 }` | `Declaration` |
-/// | Parameter type/body in `fn f(x: i32) { ... }` | `Body(Function(f_id))` |
+/// | Parameter type in `fn f(x: i32) { ... }` | `Declaration` |
+/// | Parameter ID and executable body in `fn f(x: i32) { ... }` | `Body(Function(f_id))` |
+/// | Annotation in `const N: i32 = 1;` or `static val N: i32 = 1;` | `Declaration` |
 /// | Initializer in `const N: i32 = 1;` | `Body(Const(c_id))` |
 ///
 /// Lowering switches context, constructs children, then restores the previous
 /// owner. Declaration is a valid owner, not a missing-function error. Owner tags
-/// partition the shared node vectors logically; their indices are not relative
-/// to that owner. This allocation context is distinct from FieldId/VariantId's
+/// partition the shared node vectors logically; body-node indices are not relative
+/// to that owner. Parameter indices select the owning function's inline list.
+/// This allocation context is distinct from FieldId/VariantId's
 /// enclosing declaration and ConstItem's trait/impl container.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum HirOwner {
-    /// Declaration syntax outside a function/constant body context.
+    /// Declaration syntax, including headers for functions declared inside bodies.
     #[default]
     Declaration,
-    /// Nodes allocated while lowering the indicated function or constant.
+    /// Executable syntax or a function's inline parameter identity.
     Body(BodyOwner),
 }
 
+id_newtype!(
+    /// A lowering-local index identifying authored declarations in `Module.uses`.
+    /// One grouped or recovered use has one ID, independently of its import leaves.
+    UseId
+);
 id_newtype!(
     /// A lowering-local index identifying `Module.functions`.
     /// See the [identity families](crate::hir::ids) for allocation and validity rules.
@@ -199,11 +212,6 @@ id_newtype!(
     TraitId
 );
 id_newtype!(
-    /// A lowering-local index identifying the source map's trait-method span vector; trait records retain their method IDs.
-    /// See the [identity families](crate::hir::ids) for allocation and validity rules.
-    TraitMethodId
-);
-id_newtype!(
     /// A lowering-local index identifying `Module.impls`.
     /// See the [identity families](crate::hir::ids) for allocation and validity rules.
     ImplId
@@ -214,12 +222,12 @@ id_newtype!(
     ModuleId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying a function parameter record and its source-map slot.
+    /// A function-local position in `Function.params`, qualified by lowering and function owner.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     ParamId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying a statement, pattern or closure binding and its source-map slot.
+    /// A lowering/owner-qualified handle identifying a provisional local in `HirNodes.locals`.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     LocalId
 );
@@ -229,9 +237,9 @@ id_newtype!(
     StructId
 );
 id_newtype!(
-    /// A lowering-local index identifying `Module.opaque_types`.
+    /// A lowering-local index identifying `Module.native_types`.
     /// See the [identity families](crate::hir::ids) for allocation and validity rules.
-    OpaqueTypeId
+    NativeTypeId
 );
 id_newtype!(
     /// A lowering-local index identifying `Module.type_aliases`; never a nominal type identity.
@@ -243,76 +251,77 @@ id_newtype!(
     EnumId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying `Body.blocks`.
+    /// A lowering/owner-qualified handle identifying `HirNodes.blocks`.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     BlockId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying `Body.exprs`.
+    /// A lowering/owner-qualified handle identifying `HirNodes.exprs`.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     ExprId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying `Body.places`.
+    /// A lowering/owner-qualified handle identifying `HirNodes.places`.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     PlaceId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying `Body.stmts`.
+    /// A lowering/owner-qualified handle identifying `HirNodes.stmts`.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     StmtId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying `Body.patterns`.
+    /// A lowering/owner-qualified handle identifying `HirNodes.patterns`.
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     PatternId
 );
 local_id_newtype!(
-    /// An arena/owner-qualified handle identifying `Body.types` (type syntax, not a resolved semantic type).
+    /// A lowering/owner-qualified handle identifying `HirNodes.types` (type syntax, not a resolved semantic type).
     /// See the [identity families](crate::hir::ids) for allocation and lookup rules.
     TypeRefId
 );
 id_newtype!(
-    /// A lowering-local index identifying the source map's generic-parameter spans; declarations retain their parameter records.
+    /// A lowering-local index identifying a binder in `Module.generic_params`.
     /// See the [identity families](crate::hir::ids) for allocation and validity rules.
     GenericParamId
 );
 
-/// Internal analysis selection, not a source declaration or a runtime function ID.
-///
-/// For `fn a() {} fn b() {}`, All selects both function bodies and Function(a_id)
-/// selects a for a body query; signature/constant prerequisites are prepared
-/// separately. The enclosed FunctionId belongs to the matching module lowering.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum BodySelection {
-    /// Prepare constant prerequisites without checking runtime initializers or functions.
-    Constants,
-    /// Check all function bodies in the prepared module.
-    All,
-    /// Check the selected function slot after preparing its analysis prerequisites.
-    Function(FunctionId),
-}
-
-impl BodySelection {
-    pub(crate) fn includes(self, id: FunctionId) -> bool {
-        matches!(self, Self::All) || matches!(self, Self::Function(selected) if selected == id)
+impl ExprId {
+    /// Qualifies a stored expression slot in this expression's owner and lowering.
+    /// The caller must supply a slot previously recorded for that same body.
+    pub fn with_body_slot(self, index: usize) -> Self {
+        Self::new(self.arena(), self.owner(), index)
     }
 }
 
-/// Generates an arena-qualified member slot with a concrete struct/enum owner ID.
+impl ParamId {
+    /// Qualifies a stored parameter slot for its original owner and lowering.
+    pub fn in_body(arena: LoweringId, owner: BodyOwner, index: usize) -> Self {
+        Self::new(arena, HirOwner::Body(owner), index)
+    }
+}
+
+impl LocalId {
+    /// Qualifies a stored local slot for its original owner and lowering.
+    pub fn in_body(arena: LoweringId, owner: BodyOwner, index: usize) -> Self {
+        Self::new(arena, HirOwner::Body(owner), index)
+    }
+}
+
+/// Generates a lowering-qualified member slot with a typed declaration owner.
 /// Unlike node indices, slot is relative to the enclosing declaration's member list.
 macro_rules! member_id {
     ($(#[$meta:meta])* $name:ident, $owner:ident) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name {
-            arena: HirArenaId,
+            arena: LoweringId,
             owner: $owner,
             slot: u32,
         }
 
         impl $name {
-            pub(crate) fn new(arena: HirArenaId, owner: $owner, slot: usize) -> Self {
+            pub(crate) fn new(arena: LoweringId, owner: $owner, slot: usize) -> Self {
                 Self {
                     arena,
                     owner,
@@ -321,7 +330,7 @@ macro_rules! member_id {
             }
 
             /// Returns the identity of the lowering that allocated this handle.
-            pub fn arena(self) -> HirArenaId {
+            pub fn arena(self) -> LoweringId {
                 self.arena
             }
 
@@ -338,13 +347,29 @@ macro_rules! member_id {
     };
 }
 
+/// Declaration whose inline field list owns a field identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldOwner {
+    /// An ordinary script struct declaration.
+    Struct(StructId),
+    /// A Native type's declared interface, independent of runtime layout.
+    NativeType(NativeTypeId),
+}
+
 member_id!(
-    /// An arena-qualified struct field slot within its enclosing declaration.
-    /// See the [identity families](crate::hir::ids) for member lookup.
-    FieldId, StructId
+    /// A lowering-qualified method slot in its enclosing trait.
+    TraitMethodId,
+    TraitId
 );
 member_id!(
-    /// An arena-qualified enum variant slot within its enclosing declaration.
+    /// A lowering-qualified field slot within its struct or Native declaration.
     /// See the [identity families](crate::hir::ids) for member lookup.
-    VariantId, EnumId
+    FieldId,
+    FieldOwner
+);
+member_id!(
+    /// A lowering-qualified enum variant slot within its enclosing declaration.
+    /// See the [identity families](crate::hir::ids) for member lookup.
+    VariantId,
+    EnumId
 );

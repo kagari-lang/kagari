@@ -4,20 +4,17 @@ use crate::source::lower::{
     MirLoweringError,
     debug::capture_origin,
     instances::{InstancePlanner, InterfaceBridgeRequest},
+    value_types::verify_exact_types,
 };
-use kagari_common::identity::{
-    DefinitionKind, mapping::DefinitionMappingError, table::DefinitionId,
-};
-use kagari_contract::{
-    callable::generic::GenericBody,
-    representation::semantic_representation,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    abi::representation::semantic_representation,
+    declarations::{FnDecl, callable::CallableImplementation},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem},
     slots::SemanticSlots,
-    types::{
-        ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable, ModuleContract, PublicItem,
-    },
     updates::BodyClassification,
 };
-use kagari_hir::{compile_input::program::CheckedModule, types::semantic::raise_type};
+
 use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirParameter, MirTemp},
@@ -25,13 +22,9 @@ use kagari_mir::{
     instruction::{CallTarget, Instruction, MirValue, Terminator},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param, requirement::NativeCallableRequirement},
-    language::{Protocol, adapter::adapter_contract},
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
+    declaration::{FnSignatureCore, Param},
+    language::Protocol,
+    ty::Ty,
 };
 
 /// Wrappers are not planner slots. Their IDs are tail-relative until a snapshot.
@@ -47,21 +40,15 @@ pub(super) struct PreparedBridge {
 }
 
 struct PreparedMethod {
-    declaration: DefinitionId,
+    member: DefinitionId,
     name: String,
-    target: PreparedTarget,
-}
-
-enum PreparedTarget {
-    Function(InstanceId),
-    Shared(Box<MethodTarget>),
+    target: InstanceId,
 }
 
 struct MethodTarget {
     params: Vec<Param>,
     result_type: Ty,
     callee: CallTarget,
-    generic: Option<GenericBody>,
 }
 
 impl InterfaceBridges {
@@ -69,36 +56,39 @@ impl InterfaceBridges {
     pub fn prepare(
         &self,
         planner: &mut InstancePlanner<'_>,
-        module: &CheckedModule<'_>,
     ) -> Result<Option<PreparedBridge>, MirLoweringError> {
         let Some(request) = planner.interface_bridges.get(self.processed).cloned() else {
             return Ok(None);
         };
-        let contract = module
-            .environment()
-            .aggregates()
+        let contract = planner
+            .module_catalog
             .trait_(&request.interface.declaration)
             .ok_or(MirLoweringError::MissingBinding("interface bridge trait"))?;
         let mut methods = Vec::new();
+        planner.span_origin = request.origin.clone();
+        let protocol = Protocol::from_definition(&request.interface.declaration).ok_or(
+            MirLoweringError::MissingBinding("intrinsic interface protocol"),
+        )?;
         for method in &contract.methods {
             planner.check()?;
-            let declaration = planner
-                .context
-                .intern_child(request.declaration, DefinitionKind::Method, &method.name, 0)
-                .map_err(DefinitionMappingError::from)?;
             methods.push(PreparedMethod {
-                declaration,
+                member: method.id.clone(),
                 name: method.name.clone(),
-                target: prepare_target(planner, &request, declaration)?,
+                target: planner.enqueue_selected_protocol(
+                    protocol,
+                    &request.receiver,
+                    &request.interface,
+                    request.span,
+                )?,
             });
         }
+        planner.span_origin = planner.owner_identity().clone();
         Ok(Some(PreparedBridge { request, methods }))
     }
 
     pub fn emit(
         &mut self,
         planner: &mut InstancePlanner<'_>,
-        module: &CheckedModule<'_>,
         abi: &mut ModuleContract,
         functions: &[MirFunction],
         classifications: &mut Vec<(ConcreteFunctionIdentity, BodyClassification)>,
@@ -110,50 +100,38 @@ impl InterfaceBridges {
             methods: prepared_methods,
         } = prepared;
         let InterfaceBridgeRequest {
-            declaration,
-            ref parameters,
+            origin,
+            key,
             ref receiver,
             ref interface,
             span,
         } = request;
-        let contract = module
-            .environment()
-            .aggregates()
+        let contract = planner
+            .module_catalog
             .trait_(&interface.declaration)
             .ok_or(MirLoweringError::MissingBinding("interface bridge trait"))?;
         let mut methods = Vec::new();
         for method in prepared_methods {
             planner.check()?;
-            let method_id = method.declaration;
+            let instance = key
+                .wrapper(&method.member)
+                .ok_or(MirLoweringError::MissingBinding("bridge wrapper placement"))?;
             let MethodTarget {
                 params,
                 result_type,
                 callee,
-                generic,
             } = resolve_target(method.target, functions)?;
-            let mut table_bindings = TypeSubstitution::default();
-            let table_arguments: Vec<_> = parameters.iter().map(GenericParam::as_type).collect();
-            for (parameter, argument) in parameters.iter().zip(&table_arguments) {
-                table_bindings.bind(&method_id, parameter.position, argument);
-            }
             methods.push(FnDecl {
                 host_policy: None,
                 method_policy: Default::default(),
                 implementation: CallableImplementation::Script,
-                name: method.name.clone(),
-                generic_params: Vec::new(),
-                bounds: Vec::new(),
-                params: params
-                    .iter()
-                    .map(|param| {
-                        Ok(Param {
-                            ty: table_bindings.apply(&param.ty, &planner.options.cancel)?,
-                            ..param.clone()
-                        })
-                    })
-                    .collect::<Result<_, TypeTransformError>>()
-                    .map_err(|_| MirLoweringError::MissingBinding("tuple bridge signature"))?,
-                return_type: result_type.clone(),
+                signature: FnSignatureCore {
+                    name: method.name.clone(),
+                    generic_params: Vec::new(),
+                    bounds: Vec::new(),
+                    params: params.clone(),
+                    return_type: result_type.clone(),
+                },
             });
             let mut instructions = Vec::new();
             let mut temps = Vec::new();
@@ -193,7 +171,6 @@ impl InterfaceBridges {
             planner.check()?;
             let mut function = MirFunction {
                 semantic: SemanticSlots {
-                    generic,
                     protocol_adapter: None,
                     params: params
                         .iter()
@@ -206,22 +183,19 @@ impl InterfaceBridges {
                         .map(|(i, p)| (i, p.ty.clone()))
                         .collect(),
                     result: Some(result_type.clone()),
-                    registers: Default::default(),
+                    registers: params
+                        .iter()
+                        .map(|p| p.ty.clone())
+                        .chain([result_type.clone()])
+                        .enumerate()
+                        .collect(),
                 },
+                carriers: Default::default(),
                 id: InstanceId::new(self.functions.len()),
-                instance: ConcreteFunctionIdentity {
-                    declaration: method_id,
-                    arguments: Vec::new(),
-                },
+                instance,
                 name: format!(
                     "$intrinsic-interface#{}::{}",
-                    planner
-                        .definitions()
-                        .resolve(declaration)
-                        .expect("intrinsic bridge identity")
-                        .last()
-                        .expect("intrinsic bridge member")
-                        .occurrence,
+                    self.functions.len(),
                     method.name
                 ),
                 params: params
@@ -243,6 +217,8 @@ impl InterfaceBridges {
                     .collect(),
                 temps,
                 blocks: vec![BasicBlock {
+                    parameters: Vec::new(),
+                    edge_arguments: Default::default(),
                     instructions,
                     instruction_spans: vec![span; count],
                     instruction_scopes: vec![0; count],
@@ -254,8 +230,9 @@ impl InterfaceBridges {
                 effects,
                 debug: MirFunctionDebugMetadata {
                     source: None,
-                    source_module: Some(module.source().module_identity().clone()),
+                    source_module: Some(origin.clone()),
                     source_span: span,
+                    statement_spans: Vec::new(),
                     locals: params
                         .iter()
                         .enumerate()
@@ -274,11 +251,12 @@ impl InterfaceBridges {
                     }],
                 },
             };
-            function.debug.source = Some(capture_origin(
+            verify_exact_types(&function, &planner.options.cancel)?;
+            function.debug.source = capture_origin(
                 &function,
-                module.source(),
+                Some(planner.source_module(&origin)?.source()),
                 &planner.options.cancel,
-            )?);
+            )?;
             classifications.push((
                 function.instance.clone(),
                 BodyClassification::IntrinsicAdapter(function.instance.clone()),
@@ -289,18 +267,18 @@ impl InterfaceBridges {
         }
         abi.public_items
             .push(PublicItem::InterfaceTable(Box::new(InterfaceTable {
+                method_origins: Vec::new(),
                 associated_type_families: Vec::new(),
                 associated_consts: Vec::new(),
-                bridge: Some(InterfaceBridge::Intrinsic),
-                declaration,
+                key,
                 name: format!(
                     "{} as {}",
-                    receiver.display_name(&planner.definitions()),
+                    receiver.display_name(),
                     contract.declaration.name
                 ),
-                generic_params: parameters.clone(),
-                bounds: bridge_bounds(parameters, &planner.encode_nominal(interface)),
-                trait_type: Ty::Trait(planner.encode_nominal(interface)),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                trait_type: Ty::interface(planner.encode_nominal(interface)),
                 for_type: planner.encode_type(receiver),
                 methods,
             })));
@@ -309,94 +287,10 @@ impl InterfaceBridges {
     }
 }
 
-fn prepare_target(
-    planner: &mut InstancePlanner<'_>,
-    request: &InterfaceBridgeRequest,
-    method: DefinitionId,
-) -> Result<PreparedTarget, MirLoweringError> {
-    let receiver = &request.receiver;
-    let interface = &request.interface;
-    let protocol = Protocol::from_definition(&interface.declaration, &planner.definitions())
-        .ok_or(MirLoweringError::MissingBinding(
-            "intrinsic interface protocol",
-        ))?;
-    if !request.parameters.is_empty() {
-        let parameters: Vec<_> = request
-            .parameters
-            .iter()
-            .map(|parameter| GenericParam {
-                owner: method,
-                position: parameter.position,
-            })
-            .collect();
-        let interface = planner.encode_nominal(interface);
-        let receiver = Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect());
-        let member = planner
-            .definitions()
-            .lookup_child(
-                interface.declaration,
-                DefinitionKind::Method,
-                if protocol == Protocol::Hash {
-                    "hash"
-                } else {
-                    "eq"
-                },
-                0,
-            )
-            .ok_or(MirLoweringError::MissingBinding("tuple bridge member"))?;
-        let required = NativeCallableRequirement {
-            receiver: receiver.clone(),
-            interface: interface.clone(),
-            member,
-            arguments: vec![],
-        };
-        let (_, signature) = adapter_contract(&required, &planner.definitions())
-            .ok_or(MirLoweringError::MissingBinding("tuple bridge signature"))?;
-        let target = planner.enqueue_selected_protocol(
-            protocol,
-            &raise_type(&receiver),
-            &request.interface,
-            request.span,
-            true,
-        )?;
-        let call = planner.tuple_protocol_call(target, required, request.span)?;
-        let params = signature
-            .params
-            .into_iter()
-            .enumerate()
-            .map(|(index, ty)| Param {
-                name: if index == 0 {
-                    "self".into()
-                } else {
-                    format!("arg_{index}")
-                },
-                mutable: false,
-                ty,
-            })
-            .collect();
-        return Ok(PreparedTarget::Shared(Box::new(MethodTarget {
-            params,
-            result_type: signature.result,
-            callee: CallTarget::Shared(Box::new(call)),
-            generic: Some(GenericBody {
-                bounds: bridge_bounds(&parameters, &interface),
-                parameters,
-            }),
-        })));
-    }
-    let target =
-        planner.enqueue_selected_protocol(protocol, receiver, interface, request.span, false)?;
-    Ok(PreparedTarget::Function(target))
-}
-
 fn resolve_target(
-    target: PreparedTarget,
+    target: InstanceId,
     functions: &[MirFunction],
 ) -> Result<MethodTarget, MirLoweringError> {
-    let target = match target {
-        PreparedTarget::Shared(target) => return Ok(*target),
-        PreparedTarget::Function(target) => target,
-    };
     let function = functions
         .get(target.index())
         .ok_or(MirLoweringError::MissingBinding(
@@ -425,16 +319,5 @@ fn resolve_target(
             .clone()
             .ok_or(MirLoweringError::MissingBinding("intrinsic result"))?,
         callee: CallTarget::Function(target),
-        generic: None,
     })
-}
-
-fn bridge_bounds(parameters: &[GenericParam], interface: &NominalTy) -> Vec<GenericBound> {
-    parameters
-        .iter()
-        .map(|parameter| GenericBound {
-            ty: parameter.as_type(),
-            constraints: vec![interface.clone()],
-        })
-        .collect()
 }

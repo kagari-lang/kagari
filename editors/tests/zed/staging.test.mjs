@@ -71,6 +71,14 @@ test('staged extension preserves its monorepo path and copies queries from their
     const sourceLanguages = path.join(sourceExtension, 'languages', 'kagari');
     const expectedLanguageFiles = (await readdir(sourceLanguages))
       .filter((name) => name === 'config.toml' || name.endsWith('.scm')).sort();
+    const adapterAssets = ['Cargo.toml', 'Cargo.lock', 'src/lib.rs'];
+    assert.deepEqual(await files(stage.extensionDirectory), [
+      'extension.toml', ...adapterAssets, ...expectedLanguageFiles.map(name => `languages/kagari/${name}`),
+    ].sort());
+    for (const name of adapterAssets) {
+      assert.deepEqual(await readFile(path.join(stage.extensionDirectory, name)),
+        await readFile(path.join(sourceExtension, name)), `Copy the Rust adapter input ${name}`);
+    }
     assert.ok(expectedLanguageFiles.includes('highlights.scm') && expectedLanguageFiles.includes('brackets.scm'));
     assert.deepEqual(await files(path.join(stage.extensionDirectory, 'languages', 'kagari')), expectedLanguageFiles);
     for (const name of expectedLanguageFiles) {
@@ -105,6 +113,9 @@ test('optional real Zed-style WASM build (requires WASI SDK 34)', {
   assert.deepEqual(metadata.provenance, { hostPlatform: process.platform,
     compilerPlatform: wsl ? 'linux' : process.platform, wslDistribution: wsl ?? null });
   assert.equal(metadata.wasmSha256, createHash('sha256').update(bytes).digest('hex'));
+  const adapter = await readFile(result.adapterPath);
+  assert.equal(metadata.adapterBytes, adapter.length);
+  assert.equal(metadata.adapterSha256, createHash('sha256').update(adapter).digest('hex'));
   if (wsl) {
     assert.equal(metadata.compilerInvocation.command, 'wsl.exe');
     assert.deepEqual(metadata.compilerInvocation.args.slice(0, 3), ['--distribution', wsl, '--exec']);

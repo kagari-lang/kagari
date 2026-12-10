@@ -1,0 +1,212 @@
+use std::ops::Range;
+
+use kagari_exec::exec_types::ConcreteFunctionIdentity;
+
+use crate::{
+    error::RuntimeErrorKind,
+    heap::{
+        GcError,
+        error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
+    },
+    host::HostFault,
+    vm::{
+        ExecutionError, Fault, Location,
+        async_failure::{AsyncBoundary, TaskCancellation, TaskFailure},
+    },
+};
+
+impl ExecutionError {
+    /// Classify a failure independently of its diagnostic text or source data.
+    pub fn kind(&self) -> RuntimeErrorKind {
+        fault_kind(&self.fault)
+    }
+
+    /// Stable diagnostic code, including `KG_RUNTIME_CANCELLED` for cancellation.
+    pub fn code(&self) -> &'static str {
+        self.kind().code()
+    }
+
+    /// The failing body and word PC, when execution reached a known location.
+    pub fn location(&self) -> Option<&Location> {
+        self.location.as_ref()
+    }
+
+    /// The first failed Task's actor-local number, if this fault crossed a
+    /// script Task dependency.
+    pub fn source_task(&self) -> Option<u64> {
+        self.task_failure().map(|failure| failure.source_task)
+    }
+
+    /// The producer's original cancellation reason, when recorded by its
+    /// actor. Cancelling a waiter independently does not set this reason.
+    pub fn source_cancellation(&self) -> Option<TaskCancellation> {
+        self.task_failure()
+            .and_then(|failure| failure.source_cancellation)
+    }
+
+    /// The bounded causal prefix, ordered from the failed producer outward.
+    pub fn async_boundaries(&self) -> impl ExactSizeIterator<Item = &AsyncBoundary> {
+        self.task_failure()
+            .map_or(&[][..], |failure| failure.boundaries.as_slice())
+            .iter()
+            .map(AsRef::as_ref)
+    }
+
+    /// Number of outer causal sites omitted by the diagnostic budget.
+    pub fn omitted_async_boundaries(&self) -> usize {
+        self.task_failure().map_or(0, |failure| failure.omitted)
+    }
+
+    fn task_failure(&self) -> Option<&TaskFailure> {
+        let mut fault = &self.fault;
+        loop {
+            fault = match fault {
+                Fault::TaskDependency(failure) => return Some(failure),
+                Fault::NativeCallback(error) => &error.fault,
+                Fault::PairBranch(error) => &error.fault,
+                Fault::DtoMember { cause, .. } => cause,
+                _ => return None,
+            };
+        }
+    }
+}
+
+fn fault_kind(mut fault: &Fault) -> RuntimeErrorKind {
+    loop {
+        fault = match fault {
+            Fault::NativeCallback(error) => &error.fault,
+            Fault::TaskDependency(error) => &error.original.fault,
+            Fault::PairBranch(error) => &error.fault,
+            Fault::DtoMember { cause, .. } => cause,
+            _ => break,
+        };
+    }
+    match fault {
+        Fault::Cancelled => RuntimeErrorKind::Cancelled,
+        Fault::Overflow | Fault::Numeric(_) | Fault::Trap | Fault::WrongEnumVariant { .. } => {
+            RuntimeErrorKind::ScriptTrap
+        }
+        Fault::ArrayIndexOutOfBounds | Fault::StringSliceOutOfBounds { .. } => {
+            RuntimeErrorKind::IndexOutOfBounds
+        }
+        Fault::StackOverflow | Fault::NativeStackOverflow => RuntimeErrorKind::StackOverflow,
+        Fault::AllocationFailure | Fault::Heap(GcError::AllocationFailure) => {
+            RuntimeErrorKind::AllocationFailure
+        }
+        Fault::ArrayTooLong
+        | Fault::StringTooLong
+        | Fault::StringFormatLimit
+        | Fault::DtoStringLimit
+        | Fault::Heap(GcError::LimitExceeded) => RuntimeErrorKind::ResourceLimitExceeded,
+        Fault::Heap(GcError::InvalidSlot) | Fault::StaleImage => RuntimeErrorKind::StaleHandle,
+        Fault::DtoCycle | Fault::DtoDuplicateMember | Fault::DtoMissingMember => {
+            RuntimeErrorKind::ModuleValidation
+        }
+        #[cfg(feature = "serde")]
+        Fault::DtoConversion(_) => RuntimeErrorKind::ModuleValidation,
+        Fault::RequiredAotSchedulerEntry | Fault::SuspensionUnavailable => {
+            RuntimeErrorKind::UnsupportedExecution
+        }
+        Fault::Host(HostFault::BorrowConflict) => RuntimeErrorKind::HostBorrowConflict,
+        Fault::Host(_) | Fault::Native(_) => RuntimeErrorKind::HostCallFailure,
+        _ => RuntimeErrorKind::EngineFault,
+    }
+}
+
+impl Location {
+    /// Identity of the exact executable image, including a retained older image.
+    pub fn image_id(&self) -> u64 {
+        self.image_id
+    }
+
+    /// Publication epoch of the exact executable image.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Dense body address within this image, not a live call handle.
+    pub fn body_index(&self) -> u32 {
+        self.body.index()
+    }
+
+    /// Identity of the concrete function whose code contains this word PC.
+    pub fn function(&self) -> &ConcreteFunctionIdentity {
+        &self.function
+    }
+
+    /// Offset in Compact words within the function, not an instruction index.
+    pub fn word_pc(&self) -> usize {
+        self.pc
+    }
+
+    /// Whether self-tail frame reuse omitted earlier calls to this body.
+    pub fn tail_calls_elided(&self) -> bool {
+        self.tail_calls_elided
+    }
+
+    /// Source anchor, if the verified product carried one for this location.
+    pub fn source(&self) -> Option<&ErrorSource> {
+        self.source.as_deref()
+    }
+}
+
+impl ErrorTrace {
+    /// Captured constructor frames in innermost-first order.
+    pub fn frames(&self) -> &[ErrorFrame] {
+        &self.frames
+    }
+
+    /// Number of outer frames excluded by the trace bound.
+    pub fn omitted_frames(&self) -> usize {
+        self.omitted_frames
+    }
+}
+
+impl ErrorFrame {
+    /// Identity of the retained executable image that supplied this frame.
+    pub fn image_id(&self) -> u64 {
+        self.image_id
+    }
+
+    /// Publication epoch of the frame's executable image.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Identity of the concrete function whose code contains this word PC.
+    pub fn function(&self) -> &ConcreteFunctionIdentity {
+        &self.function
+    }
+
+    /// Offset in Compact words within the function, not an instruction index.
+    pub fn word_pc(&self) -> usize {
+        self.pc
+    }
+
+    /// Whether self-tail frame reuse omitted earlier calls to this body.
+    pub fn tail_calls_elided(&self) -> bool {
+        self.tail_calls_elided
+    }
+
+    /// Source anchor, if the verified product carried one for this frame.
+    pub fn source(&self) -> Option<&ErrorSource> {
+        self.source.as_ref()
+    }
+}
+
+impl ErrorSource {
+    /// The source document URI, possibly truncated at a UTF-8 boundary.
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// The verified document fingerprint, for matching a host source snapshot.
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    /// Half-open UTF-8 byte offsets in the source document.
+    pub fn span(&self) -> Range<u32> {
+        self.span.clone()
+    }
+}

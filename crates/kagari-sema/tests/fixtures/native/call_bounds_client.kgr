@@ -1,0 +1,5 @@
+use demo::bindings::choose as bound;
+
+fn main() {
+    bound(1.0, 2.0, 3.0);
+}

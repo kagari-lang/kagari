@@ -1,0 +1,577 @@
+//! Cursor projections borrowing one fixed full-file semantic result.
+
+use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_hir::{
+    hir::{expr::ExprKind, place::PlaceKind},
+    lower::LoweredModule,
+};
+use kagari_sema::{
+    AnalyzedModule,
+    analysis::error::AnalysisError,
+    db::ModuleView,
+    declarations::{Declaration, DeclarationId, Declarations},
+    resolver::resolved::{ResolvedName, project_name},
+    typeck::table::{CallTarget, ResolvedTypeTarget, TypeReferenceFacts, TypeTable},
+    typed_imports::functions::SourceFunction,
+};
+use kagari_types::ty::Ty;
+
+/// A visible lexical declaration paired with its checked type in this snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleBinding {
+    /// Type checked in the originating file analysis.
+    pub ty: Ty,
+    /// Binding declaration valid only in the originating file analysis.
+    pub declaration: Declaration,
+}
+
+/// Editor queries over a matching full-file semantic owner.
+///
+/// Offsets are UTF-8 byte offsets in the retained source, including CRLF bytes.
+/// Named declarations use canonical IDs; binding IDs are local to the analysis.
+/// Recovery facts remain queryable after source errors without conferring compilation authority.
+#[derive(Debug, Clone, Copy)]
+pub struct FileQueries<'a> {
+    pub(crate) module: ModuleView<'a>,
+    pub(crate) facts: &'a AnalyzedModule,
+}
+
+impl<'a> FileQueries<'a> {
+    /// Checks the logical module and borrows its exact recoverable facts.
+    pub(crate) fn new(
+        module: ModuleView<'a>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        Ok(Self {
+            module,
+            facts: module.analyze(cancel)?.facts(),
+        })
+    }
+
+    /// Return the checked field identity selected at a member name.
+    ///
+    /// Covers source and external fields in reads and assignment paths. Receiver
+    /// and punctuation positions have no field target. An external schema can
+    /// retain an identity without a source declaration location; the owning shared
+    /// type schema supplies its declaration.
+    pub fn field_at(&self, offset: usize) -> Option<DefinitionId> {
+        let facts = self.facts;
+        let sites = SourceSites::build(
+            &facts.lowered,
+            &self.module.syntax(),
+            &CancellationToken::default(),
+        )
+        .expect("uncancelled source sites");
+        let expressions = facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .filter_map(|(id, expr)| {
+                let ExprKind::Field { .. } = &expr.kind else {
+                    return None;
+                };
+                let field = facts.typed.type_table().expr_field(id)?;
+                let span = sites.expr_reference_span(id)?;
+                (span.start <= offset && offset < span.end).then_some(field)
+            });
+        let places = facts
+            .lowered
+            .module
+            .nodes
+            .places()
+            .filter_map(|(id, place)| {
+                let PlaceKind::Field { .. } = &place.kind else {
+                    return None;
+                };
+                let field = facts.typed.type_table().place_field(id)?;
+                let span = sites.place_member_span(id)?;
+                (span.start <= offset && offset < span.end).then_some(field)
+            });
+        expressions.chain(places).next().cloned()
+    }
+
+    /// Projects an identity already selected by lexical resolution or call checking.
+    pub(crate) fn source_function(&self, id: &DefinitionId) -> Option<SourceFunction<'a>> {
+        let facts = self.facts;
+        if id.kind() == Some(DefinitionKind::Method) {
+            facts
+                .aggregates
+                .inherent_method_by_id(id)
+                .map(SourceFunction::from)
+        } else {
+            facts
+                .imported_functions
+                .target(id)
+                .map(SourceFunction::from)
+        }
+    }
+
+    /// Borrows the defining contract of an imported function or inherent method at a
+    /// reference, checked call or import directive. The contract is unapplied.
+    pub fn source_function_at(&self, offset: usize) -> Option<SourceFunction<'a>> {
+        let facts = self.facts;
+        let sites = SourceSites::build(
+            &facts.lowered,
+            &self.module.syntax(),
+            &CancellationToken::default(),
+        )
+        .expect("uncancelled source sites");
+        facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .filter_map(|(id, expr)| {
+                let span = match &expr.kind {
+                    ExprKind::Field { .. } | ExprKind::Name { .. } => {
+                        sites.expr_reference_span(id)?
+                    }
+                    _ => facts.lowered.module.expr_span(id),
+                };
+                if !(span.start <= offset && offset < span.end) {
+                    return None;
+                }
+                let ResolvedName::Definition(id) = facts.names.expr_resolution(id)? else {
+                    return None;
+                };
+                let function = self.source_function(&id)?;
+                Some((span.end - span.start, function))
+            })
+            .min_by_key(|(length, _)| *length)
+            .map(|(_, function)| function)
+            .or_else(|| {
+                facts
+                    .lowered
+                    .module
+                    .nodes
+                    .expressions()
+                    .filter_map(|(id, expr)| {
+                        let ExprKind::Call { callee, .. } = &expr.kind else {
+                            return None;
+                        };
+                        let CallTarget::SourceFunction(function) =
+                            facts.typed.type_table().call_resolution(id)?.target
+                        else {
+                            return None;
+                        };
+                        let span = sites.expr_reference_span(*callee)?;
+                        (span.start <= offset && offset < span.end)
+                            .then(|| self.source_function(&function))
+                            .flatten()
+                    })
+                    .next()
+            })
+            .or_else(|| {
+                facts.names.imports.directives.iter().find_map(|import| {
+                    let span = import.span?.range;
+                    (span.start <= offset && offset < span.end)
+                        .then(|| {
+                            let target = project_name(
+                                &facts.names.catalog,
+                                import.resolution.target()?,
+                                facts.names.items.source_unit(),
+                            )?;
+                            let ResolvedName::Definition(id) = target else {
+                                return None;
+                            };
+                            self.source_function(&id)
+                        })
+                        .flatten()
+                })
+            })
+    }
+
+    /// Returns the most specific available checked type at a source byte offset.
+    pub fn type_at(&self, offset: usize) -> Option<Ty> {
+        let facts = self.facts;
+        let ty = type_at_in(&facts.lowered, facts.typed.type_table(), offset)?;
+        Some(ty)
+    }
+
+    /// Returns the checked receiver type for member access at this byte offset.
+    pub fn member_receiver_type(&self, offset: usize) -> Option<Ty> {
+        let facts = self.facts;
+        let ty = member_receiver_type_in(&facts.lowered, facts.typed.type_table(), offset)?;
+        Some(ty)
+    }
+
+    /// Finds a declaration site or the declaration selected by a checked source reference.
+    pub fn definition_at(&self, offset: usize) -> Option<&'a Declaration> {
+        let facts = self.facts;
+        if let Some(declaration) =
+            DeclarationQueries::new(&facts.lowered, &facts.declarations).site_at(offset)
+        {
+            return Some(declaration);
+        }
+        if let Some(member) = facts
+            .aggregates
+            .traits()
+            .flat_map(|contract| contract.associated_consts.values())
+            .find(|member| {
+                member
+                    .declaration
+                    .source_location()
+                    .is_some_and(|location| {
+                        location.file == self.module.source().id()
+                            && location.range.start <= offset
+                            && offset < location.range.end
+                    })
+            })
+        {
+            return Some(&member.declaration);
+        }
+        let sites = SourceSites::build(
+            &facts.lowered,
+            &self.module.syntax(),
+            &CancellationToken::default(),
+        )
+        .expect("uncancelled source sites");
+        let declaration = |target: ResolvedName| {
+            if let ResolvedName::Definition(id) = &target
+                && let Some(item) = facts.imported_statics.get(id)
+            {
+                return Some(&item.site);
+            }
+            if let ResolvedName::Definition(id) = &target
+                && let Some(item) = facts.imported_constants.get(id)
+            {
+                return Some(&item.site);
+            }
+            facts.declarations.target(target)
+        };
+        let expressions = facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .filter_map(|(id, expr)| {
+                let span = match &expr.kind {
+                    ExprKind::Field { .. }
+                    | ExprKind::Name { .. }
+                    | ExprKind::StructInit { .. } => sites.expr_reference_span(id)?,
+                    _ => facts.lowered.module.expr_span(id),
+                };
+                let target = facts
+                    .names
+                    .expr_resolution(id)
+                    .and_then(declaration)
+                    .or_else(|| {
+                        let fact = facts.typed.type_table().associated_const(id)?;
+                        let Some(interface) = &fact.interface else {
+                            return facts.aggregates.inherent_const_site(fact.member.clone());
+                        };
+                        Some(
+                            &facts
+                                .aggregates
+                                .trait_(&interface.declaration)?
+                                .associated_consts
+                                .get(&fact.member)?
+                                .declaration,
+                        )
+                    })
+                    .or_else(|| {
+                        facts.typed.type_table().expr_field(id).and_then(|field| {
+                            facts
+                                .aggregates
+                                .field(field)
+                                .map(|field| &field.declaration)
+                        })
+                    })
+                    .or_else(|| {
+                        facts
+                            .typed
+                            .type_table()
+                            .enum_constructor(id)
+                            .filter(|_| {
+                                matches!(facts.lowered.module.expr(id).kind, ExprKind::Name { .. })
+                            })
+                            .and_then(|target| target.variant.as_ref())
+                            .and_then(|variant| facts.aggregates.variant(variant))
+                            .map(|variant| &variant.declaration)
+                    })
+                    .or_else(|| {
+                        facts
+                            .typed
+                            .type_table()
+                            .struct_init(id)
+                            .and_then(|target| facts.aggregates.structure(&target.structure))
+                            .map(|structure| &structure.declaration)
+                    })?;
+                Some((span, target))
+            });
+        let places = facts.lowered.module.nodes.places().filter_map(|(id, _)| {
+            let target = facts
+                .names
+                .place_resolution(id)
+                .and_then(declaration)
+                .or_else(|| {
+                    facts.typed.type_table().place_field(id).and_then(|field| {
+                        facts
+                            .aggregates
+                            .field(field)
+                            .map(|field| &field.declaration)
+                    })
+                })?;
+            let span = match &facts.lowered.module.place(id).kind {
+                PlaceKind::Field { .. } => sites.place_member_span(id)?,
+                _ => facts.lowered.module.place_span(id),
+            };
+            Some((span, target))
+        });
+        let initializer_fields =
+            facts
+                .lowered
+                .module
+                .nodes
+                .expressions()
+                .filter_map(|(id, expr)| {
+                    let ExprKind::StructInit { .. } = &expr.kind else {
+                        return None;
+                    };
+                    let spans = sites.struct_field_spans(id)?;
+                    let resolved = facts.typed.type_table().struct_init(id)?;
+                    spans
+                        .iter()
+                        .zip(&resolved.fields)
+                        .filter_map(|(span, field)| {
+                            let span = (*span)?;
+                            let field = facts.aggregates.field(field.as_ref()?)?;
+                            (span.start <= offset && offset < span.end)
+                                .then_some((span, &field.declaration))
+                        })
+                        .next()
+                });
+        let enum_owners = facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .filter_map(|(id, expr)| {
+                let ExprKind::Name { .. } = &expr.kind else {
+                    return None;
+                };
+                let span = sites.expr_owner_span(id)?;
+                if !(span.start <= offset && offset < span.end) {
+                    return None;
+                }
+                let constructor = facts.typed.type_table().enum_constructor(id)?;
+                let enumeration = facts.aggregates.enumeration(&constructor.enumeration)?;
+                Some((span, &enumeration.declaration))
+            });
+        let calls = facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .filter_map(|(id, expr)| {
+                let ExprKind::Call { callee, .. } = &expr.kind else {
+                    return None;
+                };
+                let call = facts.typed.type_table().call_resolution(id)?;
+                let callee_span = match &facts.lowered.module.expr(*callee).kind {
+                    ExprKind::Field { .. } | ExprKind::Name { .. } => {
+                        sites.expr_reference_span(*callee)?
+                    }
+                    _ => facts.lowered.module.expr_span(*callee),
+                };
+                if !(callee_span.start <= offset && offset < callee_span.end) {
+                    return None;
+                }
+                match call.target {
+                    CallTarget::Function(function) => Some((
+                        callee_span,
+                        facts
+                            .declarations
+                            .target(ResolvedName::Function(function))?,
+                    )),
+                    CallTarget::SourceFunction(function) => {
+                        Some((callee_span, self.source_function(&function)?.site))
+                    }
+                    CallTarget::TraitMethod { method, .. } => Some((
+                        callee_span,
+                        &facts.aggregates.trait_method(&method)?.declaration,
+                    )),
+                    _ => None,
+                }
+            });
+        let patterns = facts.lowered.module.nodes.patterns().filter_map(|(id, _)| {
+            let span = sites.pattern_reference_span(id)?;
+            let variant = facts.typed.type_table().pattern_variant(id)?;
+            Some((span, &facts.aggregates.variant(variant)?.declaration))
+        });
+        expressions
+            .chain(patterns)
+            .chain(places)
+            .chain(initializer_fields)
+            .chain(enum_owners)
+            .chain(calls)
+            .filter(|(span, _)| span.start <= offset && offset < span.end)
+            .min_by_key(|(span, _)| span.end - span.start)
+            .map(|(_, target)| target)
+            .or_else(|| {
+                type_reference_at(
+                    &facts.lowered,
+                    &sites,
+                    facts.typed.type_table(),
+                    &facts.declarations,
+                    offset,
+                )
+                .flatten()
+            })
+    }
+
+    /// Collects visible lexical bindings and their checked types at a source byte offset.
+    pub fn visible_bindings(&self, offset: usize) -> Vec<VisibleBinding> {
+        let facts = self.facts;
+        ScopeIndex::new(&facts.lowered, &facts.names)
+            .visible_bindings(offset)
+            .into_iter()
+            .filter_map(|binding| {
+                let declaration = facts.declarations.target(binding.resolved.clone())?.clone();
+                let ty = match binding.resolved {
+                    ResolvedName::Local(id) => facts.typed.type_table().local_type(id),
+                    ResolvedName::Param(id) => facts
+                        .typed
+                        .signatures()
+                        .parameter(id)
+                        .map(|param| param.ty.clone()),
+                    _ => None,
+                }
+                .unwrap_or(Ty::unknown());
+                Some(VisibleBinding { declaration, ty })
+            })
+            .collect()
+    }
+}
+
+/// An enclosing annotation claims the position even when its terminal name is
+/// unresolved. This prevents an outer expression or type application target
+/// from leaking into a missing nested type reference.
+pub(crate) fn type_reference_at<'a>(
+    lowered: &LoweredModule,
+    sites: &SourceSites<'_>,
+    table: &impl TypeReferenceFacts,
+    declarations: &'a Declarations,
+    offset: usize,
+) -> Option<Option<&'a Declaration>> {
+    type_reference_target_at(lowered, sites, table, offset).map(|target| {
+        target.and_then(|target| match target {
+            ResolvedTypeTarget::Source(id) => declarations
+                .get(&DeclarationId::Definition(id.clone()))
+                .or_else(|| {
+                    declarations
+                        .imported_types()
+                        .by_declaration(&id)
+                        .map(|ty| &ty.declaration)
+                }),
+            ResolvedTypeTarget::Generic { owner, position } => {
+                declarations.get(&DeclarationId::GenericParameter { owner, position })
+            }
+            ResolvedTypeTarget::AssociatedType(id) => {
+                declarations.get(&DeclarationId::Definition(id))
+            }
+        })
+    })
+}
+
+pub(crate) fn type_reference_target_at(
+    lowered: &LoweredModule,
+    sites: &SourceSites<'_>,
+    table: &impl TypeReferenceFacts,
+    offset: usize,
+) -> Option<Option<ResolvedTypeTarget>> {
+    let (type_id, _) = lowered
+        .module
+        .nodes
+        .type_ref_sites()
+        .filter(|(_, span)| span.start <= offset && offset < span.end)
+        .min_by_key(|(_, span)| span.end - span.start)?;
+    let resolved = table.type_ref(type_id)?;
+
+    let target = sites
+        .type_name_span(type_id)
+        .filter(|span| span.start <= offset && offset < span.end)
+        .and_then(|_| resolved.target.clone());
+    Some(target)
+}
+
+pub(crate) fn type_at_in(lowered: &LoweredModule, table: &TypeTable, offset: usize) -> Option<Ty> {
+    let expressions = lowered.module.nodes.expressions().filter_map(|(id, _)| {
+        let span = lowered.module.expr_span(id);
+        (span.start <= offset && offset < span.end)
+            .then(|| table.expr_type(id).map(|ty| (span.end - span.start, ty)))
+            .flatten()
+    });
+    let places = lowered.module.nodes.places().filter_map(|(id, _)| {
+        let span = lowered.module.place_span(id);
+        (span.start <= offset && offset < span.end)
+            .then(|| table.place_type(id).map(|ty| (span.end - span.start, ty)))
+            .flatten()
+    });
+    expressions
+        .chain(type_annotations_at(lowered, table, offset))
+        .chain(places)
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, ty)| ty)
+}
+
+pub(crate) fn type_annotations_at(
+    lowered: &LoweredModule,
+    table: &impl TypeReferenceFacts,
+    offset: usize,
+) -> impl Iterator<Item = (usize, Ty)> {
+    lowered
+        .module
+        .nodes
+        .type_ref_sites()
+        .filter_map(move |(id, span)| {
+            if !(span.start <= offset && offset < span.end) {
+                return None;
+            }
+            table
+                .type_ref(id)
+                .map(|resolved| (span.end - span.start, resolved.ty.clone()))
+        })
+}
+
+pub(crate) fn member_receiver_type_in(
+    lowered: &LoweredModule,
+    table: &TypeTable,
+    offset: usize,
+) -> Option<Ty> {
+    let expressions = lowered.module.nodes.expressions().filter_map(|(id, expr)| {
+        let ExprKind::Field { receiver, .. } = &expr.kind else {
+            return None;
+        };
+        let span = lowered.module.expr_span(id);
+        if span.start <= offset && offset <= span.end {
+            table
+                .expr_type(*receiver)
+                .map(|ty| (span.end - span.start, ty))
+        } else {
+            None
+        }
+    });
+    let places = lowered.module.nodes.places().filter_map(|(id, place)| {
+        let PlaceKind::Field { base, .. } = &place.kind else {
+            return None;
+        };
+        let span = lowered.module.place_span(id);
+        (span.start <= offset && offset <= span.end)
+            .then(|| {
+                table
+                    .place_type(*base)
+                    .map(|ty| (span.end - span.start, ty))
+            })
+            .flatten()
+    });
+    expressions
+        .chain(places)
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, ty)| ty)
+}

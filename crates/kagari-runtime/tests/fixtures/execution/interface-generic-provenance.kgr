@@ -7,9 +7,9 @@ fn keep<T>(value: T) -> T {
 }
 
 trait Capture {
-    fn capture<T>(self, value: T) -> fn() -> i32 {
+    fn capture(self, value: Item) -> fn() -> i32 {
         || {
-            val held: T = keep(value);
+            val held: Item = keep(value);
             helper()
         }
     }

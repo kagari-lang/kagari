@@ -1,4 +1,4 @@
-# Allow only the declarative extension payload and licensing.
+# Allow only the extension payload and licensing.
 **
 !package.json
 !README.md
@@ -8,3 +8,7 @@
 !language-configuration.json
 !syntaxes/
 !syntaxes/kagari.tmLanguage.json
+!dist/
+!dist/extension.cjs
+!dist/terminateProcess.sh
+!dist/THIRD-PARTY-NOTICES.txt

@@ -1,0 +1,5 @@
+use std::math::FloatMath;
+
+fn main() -> f64 {
+    (0.0f64).cos()
+}

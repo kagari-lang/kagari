@@ -1,21 +1,22 @@
 //! Actual command/output contracts; semantic rule cases live in kagari-lint.
 
 use kagari::{
-    context::ExecutionContext,
-    engine::{KagariEngine, source::ArtifactOptions},
+    engine::source::{SourceSession, prepare, standard},
     error::EmbeddingError,
-    program::Program,
-    runtime::LoadOptions,
 };
-use kagari_bytecode::artifact::ArtifactCompatibility;
+use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_BYTES};
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
     snapshot::ProgramInputs,
     workspace::MemberSelection,
 };
-use kagari_runtime::module::entry::ProgramEntry;
-use kagari_stdlib as stdlib;
+use kagari_runtime::{
+    compact::{DriveStatus, Engine, LinkError, NativeLinkFault, TaskScopeRoot},
+    error::RuntimeErrorKind,
+};
+use kagari_stdlib::{io, portable};
 use serde_json::{Value as JsonValue, from_slice};
 use std::{fs, process::Output};
 
@@ -31,6 +32,307 @@ fn records(output: &Output) -> Vec<JsonValue> {
         .filter(|line| !line.is_empty())
         .map(|line| from_slice(line).unwrap())
         .collect()
+}
+
+#[test]
+fn std_io_writes_exact_stdout_from_source_and_artifact() {
+    let project = Project::new();
+    project.write("single/output.kgr", include_str!("fixtures/std-io.kgr"));
+
+    let output = project.run(&["run", "single/output.kgr"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        "hello 😀 from std::io\ndone -42 true '\\n' \"🦀\\n\"".as_bytes()
+    );
+
+    let built = project.run(&["build", "single/output.kgr"]);
+    assert!(built.status.success(), "{built:?}");
+    assert!(!project.0.join("target/kagari-declarations").exists());
+    fs::remove_file(project.0.join("single/output.kgr")).unwrap();
+    let artifact = project.run(&["run", "single/output.kbc"]);
+    assert!(artifact.status.success(), "{artifact:?}");
+    assert_eq!(artifact.stdout, output.stdout);
+
+    let cancel = CancellationToken::default();
+    let bytes = fs::read(project.0.join("single/output.kbc")).unwrap();
+    let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(decoded.source_package().is_none());
+    let (verified, _) = decoded.into_parts();
+    let missing = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    assert!(matches!(
+        missing.link(verified, &cancel),
+        Err(LinkError::NativeImport {
+            source: NativeLinkFault::Missing,
+            ..
+        })
+    ));
+
+    let rejected = project.run(&["run", "--jit", "single/output.kbc"]);
+    assert!(rejected.stdout.is_empty(), "artifact must not execute");
+    let diagnostic = String::from_utf8(rejected.stderr).unwrap();
+    if cfg!(feature = "jit") {
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(
+            diagnostic.contains("native preparation failed"),
+            "{diagnostic}"
+        );
+    } else {
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(
+            diagnostic.contains("without the `jit` feature"),
+            "{diagnostic}"
+        );
+    }
+
+    let inspection = project.run(&["inspect", "single/output.kbc", "--list-functions"]);
+    assert!(inspection.status.success(), "{inspection:?}");
+    let listing = String::from_utf8(inspection.stdout).unwrap();
+    assert!(listing.starts_with("artifact: "), "{listing}");
+    let header = listing
+        .lines()
+        .find(|line| line.starts_with("fn @") && line.contains("main"))
+        .expect("directory lists the main function");
+    assert!(!listing.contains("hello 😀 from std::io"));
+    let selector = header.split_whitespace().nth(1).unwrap();
+    let inspection = project.run(&["inspect", "single/output.kbc", "--function", selector]);
+    assert!(inspection.status.success(), "{inspection:?}");
+    let selected = String::from_utf8(inspection.stdout).unwrap();
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("fn @"))
+            .collect::<Vec<_>>(),
+        [header],
+    );
+    assert!(selected.contains("origin @"), "{selected}");
+
+    let inspection = project.run(&["inspect", "single/output.kbc"]);
+    assert!(inspection.status.success(), "{inspection:?}");
+    let full = String::from_utf8(inspection.stdout).unwrap();
+    assert!(full.contains(header) && full.contains("origin @"), "{full}");
+    let invalid = project.run(&["inspect", "single/output.kbc", "--function", "@999999"]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(
+        invalid.stdout.is_empty(),
+        "selection must precede normal output"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn source_and_artifact_accept_explicit_jit() {
+    let project = Project::new();
+    project.write("scalar.kgr", include_str!("fixtures/scalar-main.kgr"));
+    let output = project.run(&["run", "--jit", "scalar.kgr"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let built = project.run(&["build", "scalar.kgr"]);
+    assert!(built.status.success(), "{built:?}");
+    fs::remove_file(project.0.join("scalar.kgr")).unwrap();
+    let output = project.run(&["run", "--jit", "scalar.kbc"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    let overflow = include_str!("fixtures/scalar-overflow.kgr");
+    project.write("overflow.kgr", overflow);
+    let built = project.run(&["build", "overflow.kgr"]);
+    assert!(built.status.success(), "{built:?}");
+    fs::remove_file(project.0.join("overflow.kgr")).unwrap();
+    let interpreted = project.run(&["run", "overflow.kbc"]);
+    let compiled = project.run(&["run", "--jit", "overflow.kbc"]);
+    for output in [&interpreted, &compiled] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert_eq!(compiled.stderr, interpreted.stderr);
+    let message = String::from_utf8(compiled.stderr).unwrap();
+    let expression = "2147483647 + 1";
+    let start = overflow.find(expression).unwrap();
+    assert!(
+        message.starts_with("KG_RUNTIME_SCRIPT_TRAP: integer overflow\n"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "overflow.kgr at bytes {start}..{}",
+            start + expression.len()
+        )),
+        "{message}"
+    );
+}
+
+#[test]
+fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
+    let project = Project::new();
+    project.write("tasks.kgr", include_str!("fixtures/std-tasks.kgr"));
+
+    let output = project.run(&["run", "tasks.kgr"]);
+    assert!(output.status.success(), "{output:?}");
+    let built = project.run(&["build", "tasks.kgr", "-o", "standalone.kbc"]);
+    assert!(built.status.success(), "{built:?}");
+    assert!(!project.0.join("tasks.kbc").exists());
+    fs::remove_file(project.0.join("tasks.kgr")).unwrap();
+    let cancel = CancellationToken::default();
+    let decoded = CompactArtifact::from_bytes(
+        &fs::read(project.0.join("standalone.kbc")).unwrap(),
+        &cancel,
+    )
+    .expect("decode the artifact built by kg");
+    assert!(decoded.source_package().is_none());
+    let (verified, _) = decoded.into_parts();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    let program = engine.link(verified, &cancel).unwrap();
+    let submit = program
+        .bind_async::<(TaskScopeRoot, bool), i32>("submit")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let scope = actor.task_scope();
+    let handle = scope.handle(&mut actor).unwrap();
+
+    let success = actor.submit(submit, (&handle, false), &cancel).unwrap();
+    let stopped = actor.submit(submit, (&handle, true), &cancel).unwrap();
+    assert!(success.outcome().is_none());
+    assert!(stopped.outcome().is_none());
+    assert_eq!(actor.drive_bounded(1024).unwrap(), DriveStatus::Idle);
+    assert_eq!(success.outcome().unwrap().result().unwrap(), 42);
+    let stopped = stopped.outcome().unwrap();
+    let failure = stopped.result().unwrap_err();
+    assert_eq!(failure.kind(), RuntimeErrorKind::Cancelled);
+    assert_eq!(
+        failure.to_string(),
+        "Task dependency terminated: compact execution cancelled"
+    );
+    assert_eq!(actor.drive_bounded(1024).unwrap(), DriveStatus::Idle);
+    scope.close(&mut actor).unwrap();
+}
+
+#[test]
+fn help_is_discoverable_and_does_not_require_a_target() {
+    let project = Project::new();
+    let help = |args: &[&str]| {
+        let output = project.run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let top = help(&["--help"]);
+    assert_eq!(help(&["-h"]), top);
+    assert_eq!(help(&["help"]), top);
+    for heading in ["Core:", "Code Quality:", "Inspection:"] {
+        assert!(top.contains(heading), "{top}");
+    }
+    for command in ["run", "build", "check", "fmt", "lint", "inspect"] {
+        let command_help = help(&["help", command]);
+        assert_eq!(help(&[command, "--help"]), command_help);
+        assert_eq!(help(&[command, "-h"]), command_help);
+        assert!(
+            command_help.contains(&format!("kg {command} ")),
+            "{command_help}"
+        );
+    }
+    let missing = project.run(&[]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(missing.stderr).unwrap().trim_end(),
+        top.trim_end()
+    );
+}
+
+#[test]
+fn retired_commands_and_bare_paths_are_unknown_subcommands() {
+    let project = Project::new();
+    project.write("sample.kgr", include_str!("fixtures/std-io.kgr"));
+    for command in [
+        "sample.kgr",
+        "sample.kbc",
+        "emit",
+        "run-artifact",
+        "build-aot",
+        "run-aot",
+        "parse",
+        "disasm",
+    ] {
+        let output = project.run(&[command]);
+        assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(&format!("unknown subcommand `{command}`")),
+            "{error}"
+        );
+        assert!(error.contains("kg run <FILE>"), "{error}");
+    }
+}
+
+#[test]
+fn run_requires_a_file_unless_explicitly_loading_aot() {
+    let project = Project::new();
+    fs::create_dir(project.0.join("bundle")).unwrap();
+    fs::create_dir(project.0.join("bundle.kbc")).unwrap();
+    project.write("script.txt", include_str!("fixtures/std-io.kgr"));
+    for target in ["bundle", "bundle.kbc", "script.txt"] {
+        let output = project.run(&["run", target]);
+        assert_eq!(output.status.code(), Some(2), "{target}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("kg run --aot <BUNDLE_DIR>"), "{error}");
+    }
+    let output = project.run(&["run", "--aot", "script.txt"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("expects a trusted native bundle directory")
+    );
+}
+
+#[test]
+fn syntax_only_reports_parse_errors_without_semantic_checking() {
+    let project = Project::new();
+    project.write(
+        "ill-typed.kgr",
+        include_str!("fixtures/ui/lint/required-error.kgr"),
+    );
+    project.write("malformed.kgr", "fn (");
+
+    let syntax = project.run(&[
+        "check",
+        "--syntax-only",
+        "ill-typed.kgr",
+        "--message-format",
+        "json",
+    ]);
+    assert_eq!(syntax.status.code(), Some(0), "{syntax:?}");
+    let json = records(&syntax);
+    assert_eq!(json.len(), 1, "{json:?}");
+    assert_eq!(json[0]["succeeded"], 1);
+
+    let semantic = project.run(&["check", "ill-typed.kgr", "--message-format", "json"]);
+    assert_eq!(semantic.status.code(), Some(1), "{semantic:?}");
+    assert_eq!(
+        records(&semantic)[0]["code"],
+        "KG_TYPE_RETURN_TYPE_MISMATCH"
+    );
+
+    let malformed = project.run(&[
+        "check",
+        "--syntax-only",
+        "malformed.kgr",
+        "--message-format",
+        "json",
+    ]);
+    assert_eq!(malformed.status.code(), Some(1), "{malformed:?}");
+    let json = records(&malformed);
+    assert!(json.iter().any(|record| {
+        record["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KG_PARSE_"))
+    }));
+    assert_eq!(json.last().unwrap()["failed"], 1);
 }
 
 #[test]
@@ -79,20 +381,42 @@ fn lint_cli_policy_required_errors_and_rule_help() {
 }
 
 #[test]
+fn lint_identity_overflow_is_reported_as_a_source_error() {
+    let project = Project::new();
+    let child = "x".repeat(MAX_IDENTITY_PATH_BYTES + 1);
+    project.write(
+        "script.kgr",
+        &format!(r#"#[tool::allow("unused_parameter")] mod {child};"#),
+    );
+    let output = project.run(&["lint", "script.kgr", "--message-format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostics = records(&output);
+    assert!(diagnostics.iter().any(|record| {
+        record["code"] == "KG_SOURCE_INPUT"
+            && record["message"]
+                .as_str()
+                .unwrap()
+                .contains("module identity path byte length limit exceeded")
+    }));
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|record| record["code"] == "KG_ANALYSIS_CANCELLED")
+    );
+}
+
+#[test]
 fn lint_project_scope_and_configuration_precedence() {
     let project = Project::new();
     project.write(
         "Kagari.toml",
-        "[package]\nname='app'\nnamespace='tests/toolchain'\nversion='1.0.0'\n[dependencies]\ndep={path='dep'}",
+        "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\ndep={path='dep'}",
     );
     project.write(
         "src/lib.kgr",
         r#"#[tool::warn("unused_parameter")] fn good(value:i32){val unused=dep::answer();}"#,
     );
-    project.write(
-        "dep/Kagari.toml",
-        "[package]\nname='dep'\nnamespace='tests/dependency'\nversion='1.0.0'",
-    );
+    project.write("dep/Kagari.toml", "[package]\nname='dep'\nversion='1.0.0'");
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{val not_used=1;42}");
     project.write(
         "Kagari.tools.toml",
@@ -126,7 +450,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     let project = Project::new();
     project.write(
         "Kagari.toml",
-        "[workspace]\nnamespace='tests/tools'\nmembers=['app','broken']\ndefault-members=['app']",
+        "[workspace]\nmembers=['app','broken']\ndefault-members=['app']",
     );
     project.write("app/Kagari.toml", "[package]\nname='app'\nversion='1.0.0'");
     project.write(
@@ -153,9 +477,9 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         ..Default::default()
     };
     let before = ProjectInputs::load(&input, "", &options, &Default::default()).unwrap();
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
-    assert_eq!(execute(&engine, &before.programs()["app"]), 43);
+    let cancel = CancellationToken::default();
+    let (session, engine) = standard(io::bindings(|_, _| Ok(())), None, &cancel).unwrap();
+    assert_eq!(execute(&session, &engine, &before.programs()["app"]), 43);
     assert_eq!(
         project
             .run(&["fmt", "--workspace", "--check"])
@@ -182,7 +506,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         formatted
     );
     let after = ProjectInputs::load(&input, "", &options, &Default::default()).unwrap();
-    assert_eq!(execute(&engine, &after.programs()["app"]), 43);
+    assert_eq!(execute(&session, &engine, &after.programs()["app"]), 43);
     let cli = project.run(&["check", "--workspace", "--message-format", "json"]);
     assert_eq!(cli.status.code(), Some(1));
     let json = records(&cli);
@@ -190,7 +514,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     assert_eq!(json.last().unwrap()["failed"], 1);
     assert_eq!(json.last().unwrap()["incomplete"], 0);
     for (member, inputs) in after.programs() {
-        let result = engine.compile_package(inputs, &Default::default());
+        let result = session.compile_package(inputs, &cancel);
         let errors: Vec<_> = json
             .iter()
             .filter(|record| record["context"] == *member && record["severity"] == "error")
@@ -214,28 +538,24 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
             .any(|record| record["code"] == "unused_binding" && record["context"] == "broken")
     );
     assert!(!project.0.join("target/kagari/programs").exists());
+
+    let run = project.run(&["run", "-p", "app"]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(!project.0.join("target/kagari/programs").exists());
+    let built = project.run(&["build", "-p", "app", "-o", "app.kbc"]);
+    assert!(built.status.success(), "{built:?}");
+    assert!(project.0.join("app.kbc").is_file());
 }
 
-fn execute(engine: &KagariEngine, inputs: &ProgramInputs) -> i32 {
-    let checked = engine.compile_package(inputs, &Default::default()).unwrap();
-    let artifact = engine
-        .emit_artifact(&checked, ArtifactOptions::default())
-        .unwrap();
-    let context = ExecutionContext::default();
-    let program = Program::from_artifact(
-        artifact,
-        &ArtifactCompatibility::default(),
-        &context.cancellation,
-    )
-    .unwrap();
-    let mut runtime = engine.runtime(context.clone());
-    let loaded = runtime
-        .load_program(&program, LoadOptions::default())
-        .unwrap();
-    runtime
-        .execute(&loaded, ProgramEntry::Main, &[], &context)
+fn execute(session: &SourceSession, engine: &Engine, inputs: &ProgramInputs) -> i32 {
+    let cancel = CancellationToken::default();
+    let checked = session.compile_package(inputs, &cancel).unwrap();
+    let verified = prepare(&checked, &Default::default()).unwrap();
+    let program = engine.link(verified, &cancel).unwrap();
+    program
+        .runtime(Default::default())
+        .run_entry(&cancel)
         .unwrap()
-        .return_value
-        .as_i32()
+        .scalar::<i32>()
         .unwrap()
 }

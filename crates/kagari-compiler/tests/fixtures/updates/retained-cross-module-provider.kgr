@@ -1,0 +1,7 @@
+struct Slot<T> {
+    val value: T
+}
+
+pub fn kept<T>(value: T) -> T {
+    Slot { value: value }.value
+}

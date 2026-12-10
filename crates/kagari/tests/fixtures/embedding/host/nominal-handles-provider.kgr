@@ -1,0 +1,9 @@
+use right::Item as Related;
+
+pub host struct Item {
+    pub val related: Related,
+}
+
+pub native fn make() -> Item;
+
+pub native fn take(value: Item) -> i32;

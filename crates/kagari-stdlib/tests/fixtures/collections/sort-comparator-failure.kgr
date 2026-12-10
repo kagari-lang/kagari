@@ -1,12 +1,24 @@
-use test::probe::{ keep, tick };
+use std::collections::VecIter;
+
+use std::io::print;
 
 struct Item {
     val key: i32,
     var visits: i32
 }
 
-fn main() {
-    val values = Vec::from(
+static var VALUES: Vec<Item> = Vec::new();
+
+static var CURSOR: Option<VecIter<Item>> = None;
+
+static var CALLS: i32 = 0;
+
+static var ALLOCATION_CHECK: i32 = 0;
+
+pub fn start() {
+    CALLS = 0;
+    ALLOCATION_CHECK = 0;
+    VALUES = Vec::from(
         [
             Item { key: 3, visits: 0 },
             Item { key: 1, visits: 0 },
@@ -14,15 +26,47 @@ fn main() {
             Item { key: 0, visits: 0 }
         ]
     );
-    keep(values);
-    values.sort_by(
+    CURSOR = Some(VALUES.iter());
+}
+
+pub fn attempt(cancel: bool) {
+    VALUES.sort_by(
         |a, b| {
             a.visits += 1;
-            val count = tick();
-            if count == 3u64 {
-                val fail = 1 / 0;
-            };
+            CALLS += 1;
+            if CALLS == 3 {
+                // The actor cannot fit all of these arrays without collecting.
+                var n = 1;
+                while n <= 16 {
+                    val scratch = [n; 256];
+                    ALLOCATION_CHECK += scratch[b.key];
+                    n += 1;
+                }
+                if cancel {
+                    print("cancel sort");
+                } else {
+                    val fail = 1 / (CALLS - 3);
+                }
+            }
             a.key.cmp(b.key)
         }
     );
+}
+
+pub fn read_cursor() {
+    if val Some(cursor) = CURSOR {
+        cursor.next();
+    }
+}
+
+pub fn contents() ->(u64, i32, i32, i32, i32) {
+    (VALUES.len(), VALUES[0].key, VALUES[1].key, VALUES[2].key, VALUES[3].key)
+}
+
+pub fn effects() ->(i32, i32, i32) {
+    (
+        CALLS,
+        VALUES[0].visits + VALUES[1].visits + VALUES[2].visits + VALUES[3].visits,
+        ALLOCATION_CHECK
+    )
 }

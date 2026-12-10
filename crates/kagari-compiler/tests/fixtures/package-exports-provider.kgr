@@ -1,0 +1,3 @@
+pub host struct Token;
+
+pub native struct Payload;

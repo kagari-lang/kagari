@@ -207,6 +207,30 @@ fn static_malformed_headers_preserve_following_functions_and_methods() {
 }
 
 #[test]
+fn static_tail_recovery_keeps_the_next_function_diagnostic() {
+    let parsed = common::parse("static val x: i32 = 0 extra\nfn () {}\nfn healthy() {}");
+    let diagnostics = parsed.diagnostics();
+    assert!(matches!(
+        diagnostics.as_slice(),
+        [terminator, name]
+            if terminator.kind == DiagnosticKind::ExpectedStatementTerminator
+                && name.kind == DiagnosticKind::ExpectedFunctionName
+    ));
+    let module = parsed.module();
+    let items = module.items().collect::<Vec<_>>();
+    let [
+        ItemView::StaticDef(_),
+        ItemView::FnDef(incomplete),
+        ItemView::FnDef(healthy),
+    ] = items.as_slice()
+    else {
+        panic!("expected a static and two function items: {items:?}")
+    };
+    assert!(incomplete.name().is_none());
+    assert_eq!(healthy.name_text().as_deref(), Some("healthy"));
+}
+
+#[test]
 fn static_recovery_accessors_do_not_invent_missing_parts() {
     for text in [
         "static val",

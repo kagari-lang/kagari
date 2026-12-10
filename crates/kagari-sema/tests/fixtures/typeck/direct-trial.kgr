@@ -1,0 +1,76 @@
+use core::{option::Option, result::Result};
+
+static val SEED: i64 = 3;
+
+fn mismatch() -> i32 {
+    true
+}
+
+fn id<T>(value: T) -> T {
+    value
+}
+
+fn direct(value: i64) ->(i64, i32) {
+    val next: i64 = value + 1;
+    (next, id(1i32))
+}
+
+fn overflow() -> i8 {
+    128
+}
+
+enum Flag {
+    On,
+    Off,
+}
+
+fn incomplete_match(value: Flag) -> i32 {
+    match value {
+        Flag::On => 1i32,
+    }
+}
+
+struct Element {
+    var value: i32,
+}
+
+fn repeats(value: Element) -> [Element] {
+    [value; 2]
+}
+
+fn late(value: i64) -> i64 {
+    val anchor: i64 = value + 2;
+    val small: i8 = 128;
+    val later = 1;
+    anchor + later
+}
+
+fn empty() {
+    val xs = [];
+}
+
+fn hole(value: i32) -> i32 {
+    val inferred: _ = value;
+    inferred
+}
+
+fn apply<T>(f: fn(T) -> i64, value: T) -> i64 {
+    f(value)
+}
+
+fn callback() -> i64 {
+    apply(|value| value + 1i64, 2i64)
+}
+
+fn sibling(flag: bool) -> Option<i32> {
+    val chosen = if flag {
+        Option::None
+    } else {
+        Option::Some(1i32)
+    };
+    chosen
+}
+
+fn propagated(value: Result<i32, i32>) -> Result<i32, i32> {
+    Result::Ok(value?)
+}

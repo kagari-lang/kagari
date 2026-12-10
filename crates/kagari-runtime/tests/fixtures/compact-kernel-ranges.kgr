@@ -1,0 +1,62 @@
+use core::ops::{Add, Bound, Range, RangeBounds};
+
+fn signed_range(start: i8, end: i16) -> Range<i8> {
+    start..(end as i8)
+}
+
+fn advance<T: Add<T, Output = T>>(end: T, step: T) -> T {
+    end + step
+}
+
+pub fn stepped_end(end: i8, step: i8) -> bool {
+    excluded(upper(0i8..advance(end, step)), 127i8)
+}
+
+fn lower<R: RangeBounds<i8>>(range: R) -> Bound<i8> {
+    range.start_bound()
+}
+
+fn upper<R: RangeBounds<i8>>(range: R) -> Bound<i8> {
+    range.end_bound()
+}
+
+fn full_end<R: RangeBounds<(i8, i8)>>(range: R) -> Bound<(i8, i8)> {
+    range.end_bound()
+}
+
+fn included(bound: Bound<i8>, expected: i8) -> bool {
+    match bound {
+        Bound::Included(value) => value == expected,
+        _ => false,
+    }
+}
+
+fn excluded(bound: Bound<i8>, expected: i8) -> bool {
+    match bound {
+        Bound::Excluded(value) => value == expected,
+        _ => false,
+    }
+}
+
+fn unbounded<T>(bound: Bound<T>) -> bool {
+    match bound {
+        Bound::Unbounded => true,
+        _ => false,
+    }
+}
+
+pub fn main() -> bool {
+    val signed = signed_range(-120i8, 0i16);
+    val wide = match (..=18446744073709551615u64).end_bound() {
+        Bound::Included(value) => value == 18446744073709551615u64,
+        _ => false,
+    };
+    included(lower(signed), -120i8) && excluded(upper(signed), 0i8) &&
+        included(upper(-5i8..=7i8), 7i8) &&
+        unbounded(upper(0i8..)) &&
+        included(lower(0i8..), 0i8) &&
+        unbounded(lower(..-3i8)) &&
+        excluded(upper(..-3i8), -3i8) &&
+        wide &&
+        unbounded(full_end(..))
+}

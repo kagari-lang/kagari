@@ -1,0 +1,35 @@
+//! Operator contracts, range values and boundary policies.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn plus(left: i32, right: i32) -> i32 { left + right }
+//! ```
+
+pub use core::ops::{
+    Add,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Bound,
+    ControlFlow,
+    Div,
+    Fn,
+    FromResidual,
+    Index,
+    Mul,
+    Neg,
+    Not,
+    Range,
+    RangeBounds,
+    RangeFrom,
+    RangeFull,
+    RangeInclusive,
+    RangeTo,
+    RangeToInclusive,
+    Rem,
+    Shl,
+    Shr,
+    Sub,
+    Try
+};

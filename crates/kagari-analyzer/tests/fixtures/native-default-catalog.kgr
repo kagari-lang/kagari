@@ -1,0 +1,25 @@
+use demo::bindings::NativeRead;
+
+trait Local {
+    fn required(self) -> i32;
+
+    fn map(self) -> i32 {
+        1
+    }
+
+    fn join(self) -> i32 {
+        2
+    }
+}
+
+struct Point {}
+
+impl Local for Point {
+    fn required(self) -> i32 {
+        3
+    }
+
+    fn join(self) -> i32 {
+        4
+    }
+}

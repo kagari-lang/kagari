@@ -1,25 +1,29 @@
-use core::ops::{ Try, FromResidual, ControlFlow };
+use core::option::Option;
 
-use core::convert::Infallible;
+use core::option::Option::{None, Some};
+
+use core::ops::{Try, FromResidual, ControlFlow};
 
 enum Carrier {
     Value(i32),
     Stopped
 }
 
-impl FromResidual<Option<Infallible>> for Carrier {
-    fn from_residual(value: Option<Infallible>) -> Self {
+impl FromResidual<Option<!>> for Carrier {
+    fn from_residual(value: Option<!>) -> Self {
         Carrier::Stopped
     }
 }
 
 impl Try for Carrier {
     type Output = i32;
-    type Residual = Option<Infallible>;
+    type Residual = Option<!>;
+
     fn from_output(value: i32) -> Self {
         Carrier::Value(value)
     }
-    fn branch(self) -> ControlFlow<Option<Infallible>, i32> {
+
+    fn branch(self) -> ControlFlow<Option<!>, i32> {
         match self {
             Carrier::Value(value) => ControlFlow::Continue(value + 1),
             Carrier::Stopped => ControlFlow::Break(None)
@@ -53,11 +57,45 @@ impl Run for Saved {
 }
 
 pub fn make() -> Run {
-    val keeper: Keep = 0;
+    val keeper = 0;
     Saved { callback: keeper.keep(Carrier::Value(20), |value| Some(value + 22)) }
 }
 
 pub fn make_stopped() -> Run {
-    val keeper: Keep = 0;
+    val keeper = 0;
     Saved { callback: keeper.keep(Carrier::Stopped, |value| Some(value + 22)) }
+}
+
+static var SAVED: Option<Run> = None;
+
+static var STOPPED: Option<Run> = None;
+
+pub fn save() {
+    SAVED = Some(make());
+    STOPPED = Some(make_stopped());
+}
+
+pub fn release() {
+    SAVED = None;
+    STOPPED = None;
+}
+
+pub fn evaluate(stopped: bool, fresh: bool) -> i32 {
+    if fresh {
+        if stopped {
+            make_stopped().run()
+        } else {
+            make().run()
+        }
+    } else {
+        val saved = if stopped {
+            STOPPED
+        } else {
+            SAVED
+        };
+        match saved {
+            Some(value) => value.run(),
+            None => -1,
+        }
+    }
 }

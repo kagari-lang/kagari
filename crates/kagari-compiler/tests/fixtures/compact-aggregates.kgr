@@ -1,0 +1,32 @@
+struct Leaf<T> {
+    val value: T
+}
+
+struct Pair {
+    val first: i32,
+    val child: Leaf<i32>,
+    val last: i32
+}
+
+enum Packet {
+    Data(i32, Pair, i32),
+    Spare(i32, Pair, i32),
+    Empty
+}
+
+fn read(packet: Packet) -> i32 {
+    match packet {
+        Packet::Data(first, pair, last) => first + pair.first + pair.child.value + pair.last + last,
+        Packet::Spare(_, _, _) => 0,
+        Packet::Empty => 1,
+    }
+}
+
+fn main(flag: bool) -> i32 {
+    val packet = if flag {
+        Packet::Data(1, Pair { last: 2, child: Leaf { value: 3 }, first: 4 }, 5)
+    } else {
+        Packet::Empty
+    };
+    read(packet)
+}

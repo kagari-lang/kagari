@@ -16,9 +16,13 @@ impl<T> Read for Key<T> {
     }
 }
 
+fn read_key<T: Read>(value: T) -> i32 {
+    value.read()
+}
+
 pub trait Invoke {
-    fn invoke<T: Read>(self, value: T) -> i32 {
-        value.read()
+    fn invoke(self, value: Key<i32>) -> i32 {
+        read_key(value)
     }
 }
 
@@ -36,8 +40,4 @@ pub fn key() -> Key<i32> {
 
 pub fn wrong_key() -> Key<bool> {
     Key { tag: true, value: 42 }
-}
-
-pub fn evidence(target: Invoke, value: Key<i32>) -> i32 {
-    target.invoke(value)
 }

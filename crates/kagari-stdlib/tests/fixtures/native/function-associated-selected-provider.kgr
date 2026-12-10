@@ -1,0 +1,7 @@
+pub trait Producer {
+    type Items;
+
+    fn items(self) -> Self::Items;
+
+    native fn again(self) -> Self::Items where Self: Producer;
+}

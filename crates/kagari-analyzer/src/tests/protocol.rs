@@ -1,4 +1,4 @@
-use crate::protocol::source_name;
+use crate::protocol::{source_name, source_uri};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use lsp_types::Uri;
 use rstest::rstest;
@@ -26,6 +26,9 @@ fn local_file_uris_share_source_keys_with_escaped_windows_paths() {
     }
     assert_eq!(db.snapshot().files().count(), 1);
     assert_eq!(db.snapshot().file(id).unwrap().text(), "overlay");
+    let uri = source_uri(path).unwrap();
+    assert_eq!(uri.as_str(), "file:///c:/project/a%20b%23%25%E4%B8%AD.kgr");
+    assert_eq!(source_name(&uri).unwrap(), expected);
 }
 
 #[rstest]

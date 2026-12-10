@@ -1,0 +1,429 @@
+//! Framing and field extraction shared by the wire decoder and execution.
+
+use super::{
+    CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot, form::Form,
+};
+use kagari_types::range::RangeKind;
+pub(super) const FUNCTION_FLAGS_SHIFT: u32 = 24;
+pub(super) const RESULT_KIND_SHIFT: u32 = 16;
+pub(super) const INTERFACE_CONTRACT_SHIFT: u32 = 18;
+
+pub(super) const REF_RESULT_FLAG: u8 = 2;
+
+/// The primary word's lanes, with register high bytes from an optional `Wide`.
+/// Accessors do not validate which lanes are registers for a given opcode.
+#[derive(Clone, Copy)]
+pub struct Lanes {
+    pub(super) low: [u8; 4],
+    pub(super) high: [u8; 4],
+}
+
+impl Lanes {
+    /// Replace the B:C data field of an ABx primary word, leaving A and the tag intact.
+    pub fn replace_bx(primary: CompactOp, bx: u16) -> CompactOp {
+        let [tag, a, _, _] = primary.to_le_bytes();
+        let [b, c] = bx.to_le_bytes();
+        CompactOp::from_le_bytes([tag, a, b, c])
+    }
+
+    #[inline]
+    pub fn a(self) -> u32 {
+        u32::from(u16::from_le_bytes([self.low[1], self.high[1]]))
+    }
+
+    #[inline]
+    pub fn b(self) -> u32 {
+        u32::from(u16::from_le_bytes([self.low[2], self.high[2]]))
+    }
+
+    #[inline]
+    pub fn c(self) -> u32 {
+        u32::from(u16::from_le_bytes([self.low[3], self.high[3]]))
+    }
+
+    #[inline]
+    pub fn bx(self) -> u16 {
+        u16::from_le_bytes([self.low[2], self.low[3]])
+    }
+
+    #[inline]
+    pub fn signed_bx(self) -> i16 {
+        self.bx() as i16
+    }
+
+    #[inline]
+    pub fn signed_b(self) -> i32 {
+        i32::from(self.low[2] as i8)
+    }
+
+    #[inline]
+    pub fn signed_c(self) -> i32 {
+        i32::from(self.low[3] as i8)
+    }
+
+    /// The low C lane as a flag byte, with no register widening.
+    #[inline]
+    pub fn flags_c(self) -> u8 {
+        self.low[3]
+    }
+
+    #[inline]
+    pub fn await_result(self) -> Option<ResultSlot> {
+        result_slot(self.flags_c(), self.b())
+    }
+}
+
+/// Raw payload of an extension word. Its interpretation depends on the opcode.
+#[derive(Clone, Copy)]
+pub struct Extension(pub CompactOp);
+
+impl Extension {
+    /// Encode start presence, end presence, and upper inclusion in bits 0–2.
+    pub fn for_range(kind: RangeKind) -> Self {
+        Self(CompactOp(
+            u32::from(kind.has_start())
+                | (u32::from(kind.has_end()) << 1)
+                | (u32::from(kind.inclusive()) << 2),
+        ))
+    }
+
+    pub fn range_kind(self) -> Option<RangeKind> {
+        let bits = self.bits();
+        if bits > 7 {
+            return None;
+        }
+        RangeKind::from_parts(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0)
+    }
+
+    #[inline]
+    pub fn bits(self) -> u32 {
+        self.0.0
+    }
+
+    #[inline]
+    pub fn signed_offset(self) -> i64 {
+        i64::from(self.bits() as i32)
+    }
+
+    #[inline]
+    pub fn function_target(self) -> u32 {
+        self.bits() & MAX_INDEX24
+    }
+
+    /// Replace only the 24-bit target; return `None` if it does not fit.
+    pub fn replace_function_target(self, target: u32) -> Option<CompactOp> {
+        (target <= MAX_INDEX24).then(|| CompactOp((self.bits() & !MAX_INDEX24) | target))
+    }
+
+    #[inline]
+    pub(super) fn function_flags(self) -> u8 {
+        (self.bits() >> FUNCTION_FLAGS_SHIFT) as u8
+    }
+
+    #[inline]
+    pub fn direct_result(self, lanes: Lanes) -> Option<ResultSlot> {
+        result_slot(self.function_flags(), lanes.c())
+    }
+
+    #[inline]
+    pub(super) fn result_register(self) -> u32 {
+        self.bits() & u32::from(u16::MAX)
+    }
+
+    #[inline]
+    pub(super) fn closure_flags(self) -> u8 {
+        (self.bits() >> RESULT_KIND_SHIFT) as u8
+    }
+
+    #[inline]
+    pub fn closure_result(self) -> Option<ResultSlot> {
+        result_slot(self.closure_flags(), self.result_register())
+    }
+
+    #[inline]
+    pub(super) fn interface_flags(self) -> u8 {
+        ((self.bits() >> RESULT_KIND_SHIFT) & 3) as u8
+    }
+
+    #[inline]
+    pub fn interface_result(self) -> Option<ResultSlot> {
+        result_slot(self.interface_flags(), self.result_register())
+    }
+
+    #[inline]
+    pub fn interface_contract(self) -> u32 {
+        self.bits() >> INTERFACE_CONTRACT_SHIFT
+    }
+
+    /// Replace only the 14-bit contract; return `None` if it does not fit.
+    pub fn replace_interface_contract(self, contract: u32) -> Option<CompactOp> {
+        (contract <= MAX_INTERFACE_CONTRACT).then(|| {
+            let result_mask = (1 << INTERFACE_CONTRACT_SHIFT) - 1;
+            CompactOp((self.bits() & result_mask) | (contract << INTERFACE_CONTRACT_SHIFT))
+        })
+    }
+}
+
+#[inline]
+pub(super) fn result_slot(kind: u8, reg: u32) -> Option<ResultSlot> {
+    match kind {
+        0 if reg == 0 => Some(ResultSlot::Unit),
+        1 => Some(ResultSlot::Scalar(reg)),
+        REF_RESULT_FLAG => Some(ResultSlot::Ref(reg)),
+        _ => None,
+    }
+}
+
+/// The words of one instruction, read at a supplied logical word PC.
+///
+/// This is a framing/field view, not admission or proof of an instruction start.
+/// It accepts opaque extensions (including runtime relocations) and does not
+/// validate lane use, canonical encodings, operands or control flow. Use
+/// [`super::decode_at`] for structural decoding of an untrusted encoding.
+#[derive(Clone, Copy)]
+pub struct InstructionWords {
+    pub opcode: Opcode,
+    pub lanes: Lanes,
+    pub next_pc: usize,
+    pub(super) wide: bool,
+    extended: bool,
+    extension: Extension,
+}
+
+impl InstructionWords {
+    /// Read the tag, optional `Wide` and opcode-implied extension. Errors only
+    /// on missing words, reserved opcode tags, or a chained `Wide`.
+    #[inline]
+    pub fn at(words: &[CompactOp], pc: usize) -> Result<Self, DecodeError> {
+        let first = words
+            .get(pc)
+            .ok_or(DecodeError::MissingInstruction { pc })?;
+        let low = first.to_le_bytes();
+        let (low, high, primary_pc) = if low[0] == Opcode::Wide as u8 {
+            let primary_pc = pc + 1;
+            let primary = words.get(primary_pc).ok_or(DecodeError::TrailingWide)?;
+            (primary.to_le_bytes(), low, primary_pc)
+        } else {
+            (low, [0; 4], pc)
+        };
+        let (opcode, extended) = Opcode::read_tag(low[0])?;
+        if opcode == Opcode::Wide {
+            return Err(DecodeError::ChainedWide);
+        }
+        let mut next_pc = primary_pc + 1;
+        let extension = if extended {
+            let extension = *words
+                .get(next_pc)
+                .ok_or(DecodeError::MissingExtension { opcode })?;
+            next_pc += 1;
+            extension
+        } else {
+            CompactOp(0)
+        };
+        Ok(Self {
+            opcode,
+            lanes: Lanes { low, high },
+            next_pc,
+            wide: primary_pc != pc,
+            extended,
+            extension: Extension(extension),
+        })
+    }
+
+    /// Read an ABx or extension-word index from its opcode-implied location.
+    #[inline]
+    pub fn index(self) -> u32 {
+        if self.extended {
+            self.extension.bits()
+        } else {
+            u32::from(self.lanes.bx())
+        }
+    }
+
+    /// Read an AsBx or extension-word branch offset, with sign extension.
+    #[inline]
+    pub fn relative_offset(self) -> i64 {
+        if self.extended {
+            self.extension.signed_offset()
+        } else {
+            i64::from(self.lanes.signed_bx())
+        }
+    }
+
+    /// Word PC of a `ForLoop`'s offset extension, the taken-poll origin key.
+    pub fn for_loop_back_edge_origin_pc(self) -> Option<usize> {
+        for_loop_back_edge_origin_pc(self.opcode, self.next_pc)
+    }
+
+    /// The extension payload, or zero for an opcode with no extension.
+    #[inline]
+    pub fn extension(self) -> Extension {
+        self.extension
+    }
+
+    /// The operand payload with its encoded width resolved.
+    ///
+    /// Returns the table index of `ABx` and `Index24` forms, the immediate of
+    /// `Imm16` sign-extended to `i32`, the transfer offset of relative forms
+    /// sign-extended to `i32`, and the extension word of every other form,
+    /// which is zero when that form has none.
+    #[inline]
+    pub fn payload(self) -> u32 {
+        match self.opcode.form() {
+            Form::Index16 | Form::Index24 => self.index(),
+            Form::Imm16 => i32::from(self.lanes.signed_bx()) as u32,
+            _ if self.opcode.form().is_relative() => self.relative_offset() as u32,
+            _ => self.extension.bits(),
+        }
+    }
+}
+
+/// One instruction with its framing resolved for repeated execution.
+///
+/// A linked body resolves each verified instruction once. `a`, `b` and `c`
+/// are the register lanes after `Wide`, `payload` is [`InstructionWords::payload`]
+/// and `len` is the word distance to the next instruction start. A lane or
+/// payload that the opcode does not use is zero. The linker can add the
+/// self-tail certificate in reserved bits of a prepared direct-call payload.
+///
+/// ```
+/// use kagari_bytecode::word::{Opcode, Operands, encode, read::InstructionWords};
+///
+/// let encoded = encode(Opcode::AddI32Imm, Operands::AluImm { dst: 1, lhs: 2, imm: -3 })?;
+/// let prepared = InstructionWords::at(encoded.as_words(), 0)?.resolve();
+/// assert_eq!(prepared.opcode, Opcode::AddI32Imm);
+/// assert_eq!((prepared.a(), prepared.b(), prepared.signed_c()), (1, 2, -3));
+/// assert_eq!(prepared.next_pc(0), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparedInstruction {
+    /// The primary opcode.
+    pub opcode: Opcode,
+    len: u8,
+    a: u16,
+    b: u16,
+    c: u16,
+    payload: u32,
+}
+
+const PREPARED_SELF_TAIL: u32 = 1 << 31;
+
+impl InstructionWords {
+    /// Resolve this framing into a [`PreparedInstruction`].
+    #[inline]
+    pub fn resolve(self) -> PreparedInstruction {
+        let lanes = self.lanes;
+        PreparedInstruction {
+            opcode: self.opcode,
+            len: u8::try_from(1 + usize::from(self.wide) + usize::from(self.extended))
+                .expect("an instruction spans at most three words"),
+            a: lanes.a() as u16,
+            b: lanes.b() as u16,
+            c: lanes.c() as u16,
+            payload: self.payload(),
+        }
+    }
+}
+
+impl PreparedInstruction {
+    /// Register lane A after `Wide`.
+    #[inline]
+    pub fn a(self) -> u32 {
+        u32::from(self.a)
+    }
+
+    /// Register lane B after `Wide`.
+    #[inline]
+    pub fn b(self) -> u32 {
+        u32::from(self.b)
+    }
+
+    /// Register lane C after `Wide`.
+    #[inline]
+    pub fn c(self) -> u32 {
+        u32::from(self.c)
+    }
+
+    /// Lane B's low byte as a signed `i8`.
+    #[inline]
+    pub fn signed_b(self) -> i32 {
+        i32::from(self.b as u8 as i8)
+    }
+
+    /// Lane C's low byte as a signed `i8`.
+    #[inline]
+    pub fn signed_c(self) -> i32 {
+        i32::from(self.c as u8 as i8)
+    }
+
+    /// Lane C's low byte as a flag byte, with no register widening.
+    #[inline]
+    pub fn flags_c(self) -> u8 {
+        self.c as u8
+    }
+
+    /// The `ABx` or `Index24` table index.
+    #[inline]
+    pub fn index(self) -> u32 {
+        self.payload
+    }
+
+    /// The `Imm16` or `AluImm32` immediate.
+    #[inline]
+    pub fn imm(self) -> i32 {
+        self.payload as i32
+    }
+
+    /// The transfer offset of a relative form, with sign extension.
+    #[inline]
+    pub fn relative_offset(self) -> i64 {
+        i64::from(self.payload as i32)
+    }
+
+    /// The prepared extension payload, including any link-only call flag.
+    #[inline]
+    pub fn extension(self) -> Extension {
+        Extension(CompactOp(self.payload))
+    }
+
+    /// The result slot of a `Call`-form instruction.
+    #[inline]
+    pub fn direct_result(self) -> Option<ResultSlot> {
+        let extension = Extension(CompactOp(self.payload & !PREPARED_SELF_TAIL));
+        result_slot(extension.function_flags(), self.c())
+    }
+
+    /// Attach the verifier's self-tail certificate at link time.
+    /// This bit occupies reserved call payload space in the prepared record.
+    pub fn certify_self_tail(&mut self) {
+        debug_assert_eq!(self.opcode, Opcode::CallDirect);
+        self.payload |= PREPARED_SELF_TAIL;
+    }
+
+    /// Whether the linker attached a self-tail certificate to this direct call.
+    #[inline]
+    pub fn is_self_tail(self) -> bool {
+        debug_assert_eq!(self.opcode, Opcode::CallDirect);
+        self.payload & PREPARED_SELF_TAIL != 0
+    }
+
+    /// The result slot of an `Await`.
+    #[inline]
+    pub fn await_result(self) -> Option<ResultSlot> {
+        result_slot(self.flags_c(), self.b())
+    }
+
+    /// The word PC of the next instruction start.
+    #[inline]
+    pub fn next_pc(self, pc: usize) -> usize {
+        pc + usize::from(self.len)
+    }
+}
+
+pub(super) fn for_loop_back_edge_origin_pc(opcode: Opcode, next_pc: usize) -> Option<usize> {
+    match opcode {
+        Opcode::ForLoopI32 | Opcode::ForLoopI64 => next_pc.checked_sub(1),
+        _ => None,
+    }
+}

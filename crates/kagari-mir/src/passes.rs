@@ -1,24 +1,39 @@
 //! Bounded scalar simplification and dead pure-operation cleanup.
 //!
 //! These passes preserve effect order and source provenance. Dead operations and
-//! their parallel span/scope entries are deleted; fresh verification rebuilds
-//! logical offsets, roots, safepoints and debug facts. No charge-only operations
+//! their parallel span/scope entries are deleted only when that does not lose an
+//! observation. Fresh verification rebuilds logical offsets, roots, safepoints
+//! and debug facts. No charge-only operations
 //! survive. Pass work limits bound compilation, not script execution.
-use kagari_common::{cancellation::CancellationToken, identity::metadata::DefinitionMetadata};
+use kagari_base::cancellation::CancellationToken;
 
 use crate::verify::{
-    MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, ownership::mapping_error,
-    verify_mir,
+    MirVerificationError, MirVerificationErrorKind, VerificationBudget, VerifiedMirModule,
+    verify_local_with_budget,
 };
+mod cfg;
 mod compaction;
 mod constants;
 mod copies;
+mod cse;
 mod dead;
+mod licm;
+mod memory;
+
 mod rotation;
 mod scalar;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OptLevel {
+    None,
+    Debug,
+    #[default]
+    Release,
+}
+
 #[derive(Debug, Clone)]
 pub struct PassOptions {
+    pub level: OptLevel,
     /// Visits, operand accesses, temporary-state initialization and compaction moves.
     /// MIR verification/analysis additionally enforces its own resource bounds.
     pub max_work: usize,
@@ -27,6 +42,7 @@ pub struct PassOptions {
 impl Default for PassOptions {
     fn default() -> Self {
         Self {
+            level: OptLevel::Release,
             max_work: 1_000_000,
         }
     }
@@ -55,6 +71,15 @@ pub fn optimize(
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<PassResult, MirVerificationError> {
+    optimize_with_budget(module, options, cancel, &mut VerificationBudget::default())
+}
+
+pub(crate) fn optimize_with_budget(
+    module: VerifiedMirModule,
+    options: &PassOptions,
+    cancel: &CancellationToken,
+    budget: &mut VerificationBudget,
+) -> Result<PassResult, MirVerificationError> {
     let mut work = Work {
         used: 0,
         limit: options.max_work,
@@ -62,24 +87,27 @@ pub fn optimize(
     };
     work.charge(0)?;
     let mut statistics = PassStatistics::default();
-    let (definitions, mut raw) = module.into_unverified().into_parts();
+    if options.level == OptLevel::None {
+        return Ok(PassResult { module, statistics });
+    }
+    let mut raw = module.into_unverified();
     constants::simplify(&mut raw, &mut statistics, &mut work)?;
     // Rotate closed conditions before copy propagation shares their snapshots
     // with the body. The subsequent copy pass meets the new incoming edges.
     rotation::apply(&mut raw, &mut work)?;
     copies::simplify(&mut raw, &mut statistics, &mut work)?;
-    let raw = DefinitionMetadata::checked(definitions, raw, cancel).map_err(mapping_error)?;
-    let module = verify_mir(raw, cancel)?;
-    let removals = dead::find(&module, &mut work)?;
-    statistics.dead_operations_removed = removals.len();
-    let module = if removals.is_empty() {
-        module
-    } else {
-        let (definitions, mut raw) = module.into_unverified().into_parts();
+    if options.level == OptLevel::Release {
+        memory::apply(&mut raw, &mut statistics, &mut work)?;
+        cfg::apply(&mut raw, &mut work)?;
+        cse::apply(&mut raw, &mut work)?;
+        licm::apply(&mut raw, &mut work)?;
+    }
+    let removals = dead::find(&raw, &mut work)?;
+    statistics.dead_operations_removed += removals.len();
+    if !removals.is_empty() {
         compaction::apply(&mut raw, &removals, &mut work)?;
-        let raw = DefinitionMetadata::checked(definitions, raw, cancel).map_err(mapping_error)?;
-        verify_mir(raw, cancel)?
-    };
+    }
+    let module = verify_local_with_budget(raw, cancel, budget)?;
     Ok(PassResult { module, statistics })
 }
 

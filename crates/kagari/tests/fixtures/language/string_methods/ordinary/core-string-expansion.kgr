@@ -1,0 +1,113 @@
+use alloc::string::{Split, String, StringBuilder};
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::{None, Option, Some};
+
+use core::result::{Err, Ok};
+
+struct Text {
+    val text: String
+}
+
+fn fields(source: fn() -> String) -> Split {
+    source().split("|")
+}
+
+fn split_keeps_fields_and_scalar_boundaries() -> bool {
+    val source = Text { text: "|é||🙂|" };
+    val fields = fields(|| source.text);
+    val scalars = "é🙂".split("");
+    val empty = "".split("|");
+    val combining = "é".split("");
+    val empty_pattern = "".split("");
+    val preserved = match (
+        fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next()
+    ) {
+        (Some(""), Some("é"), Some(""), Some("🙂"), Some(""), None) => true,
+        _ => false,
+    };
+    val separated = match (
+        scalars.next(), scalars.next(), scalars.next(), scalars.next(), scalars.next()
+    ) {
+        (Some(""), Some("é"), Some("🙂"), Some(""), None) => true,
+        _ => false,
+    };
+    val decomposed = match (
+        combining.next(), combining.next(), combining.next(), combining.next(), combining.next()
+    ) {
+        (Some(""), Some("e"), Some("́"), Some(""), None) => true,
+        _ => false,
+    };
+    val empty_fields = match (
+        empty.next(), empty.next(), empty_pattern.next(), empty_pattern.next(), empty_pattern.next()
+    ) {
+        (Some(""), None, Some(""), Some(""), None) => true,
+        _ => false,
+    };
+    val ordered = StringBuilder::new();
+    for field in "b,a,b".split(",") {
+        ordered.push_str(field);
+    }
+    preserved && separated && decomposed && empty_fields && source.text == "|é||🙂|" &&
+        ordered.to_string() == "bab"
+}
+
+fn builder_and_utf8_roundtrip() -> bool {
+    val builder = StringBuilder::with_capacity(1);
+    val alias = builder;
+    val started_empty = builder.is_empty();
+    alias.push_str("é");
+    builder.push_char('🙂');
+    val bytes_written = builder.len();
+    val snapshot = builder.to_string();
+    alias.clear();
+    val cleared = builder.is_empty();
+    builder.push_str("reused");
+    val good = match String::from_utf8([195u8, 169u8, 240u8, 159u8, 153u8, 130u8]) {
+        Ok(text) => text == snapshot,
+        Err(_) => false,
+    };
+    val truncated = match String::from_utf8([97u8, 240u8, 159u8]) {
+        Err(error) => error.valid_up_to() == 1u64 && error.error_len() == None,
+        Ok(_) => false,
+    };
+    val bad = match String::from_utf8([97u8, 255u8]) {
+        Err(error) => error.valid_up_to() == 1u64 && error.error_len() == Some(1u64),
+        Ok(_) => false,
+    };
+    started_empty && cleared && bytes_written == 6u64 && snapshot == "é🙂" &&
+        builder.to_string() == "reused" &&
+        good &&
+        truncated &&
+        bad
+}
+
+fn scalars_and_edits() -> bool {
+    val text = "aé🙂";
+    val ranges = text.char_count() == 3u64 && text.is_char_boundary(3u64) &&
+        !text.is_char_boundary(2u64) &&
+        !text.is_char_boundary(9u64) &&
+        text.get_slice(1u64, 3u64) == Some("é") &&
+        text.get_slice(2u64, 3u64) == None;
+    val first = match "é:🙂:é".split_once(":") {
+        Some(("é", "🙂:é")) => true,
+        _ => false,
+    };
+    val last = match "é:🙂:é".rsplit_once(":") {
+        Some(("é:🙂", "é")) => true,
+        _ => false,
+    };
+    ranges && first && last && "aaa".rfind("aa") == Some(1u64) &&
+        text.strip_prefix("a") == Some("é🙂") &&
+        text.strip_suffix("🙂") == Some("aé") &&
+        String::from_char('é').repeat(3u64).replacen("é", "🙂", 2u64) == "🙂🙂é" &&
+        "ΟΣ".to_lowercase() == "ος" &&
+        "Straße".to_uppercase() == "STRASSE" &&
+        "éAz".to_ascii_lowercase().to_ascii_uppercase() == "éAZ"
+}
+
+fn main() -> bool {
+    split_keeps_fields_and_scalar_boundaries() && builder_and_utf8_roundtrip() &&
+        scalars_and_edits()
+}

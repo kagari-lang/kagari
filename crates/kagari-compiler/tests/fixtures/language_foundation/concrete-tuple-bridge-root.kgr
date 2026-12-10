@@ -1,0 +1,30 @@
+use pkg::provider;
+
+use core::cmp::{Eq, PartialEq};
+
+use core::hash::Hash;
+
+struct Key<T> {
+    val value: T
+}
+
+impl<T: Eq + Hash> PartialEq for Key<T> {
+    fn eq(self, other: Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T: Eq + Hash> Eq for Key<T> {}
+
+impl<T: Eq + Hash> Hash for Key<T> {
+    fn hash(self) -> i64 {
+        self.value.hash()
+    }
+}
+
+fn main() ->(i64, i64, i64, i64) {
+    val a = provider::boxed(Key { value: 7 });
+    val b = provider::boxed(Key { value: 8 });
+    val c = provider::boxed(7);
+    (a.hash(), b.hash(), c.hash(), provider::fixed().hash())
+}

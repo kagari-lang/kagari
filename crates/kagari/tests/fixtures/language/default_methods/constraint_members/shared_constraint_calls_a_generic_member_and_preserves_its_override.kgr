@@ -32,7 +32,7 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0;
     val source = Source { calls: 0 };
     val result = relay.relay(source, Item { value: 42 });
     val text: String = relay.relay(source, "checked");

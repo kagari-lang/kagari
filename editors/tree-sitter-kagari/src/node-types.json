@@ -878,6 +878,10 @@
         {
           "type": "attribute",
           "named": true
+        },
+        {
+          "type": "visibility",
+          "named": true
         }
       ]
     }
@@ -1724,6 +1728,10 @@
             "named": true
           },
           {
+            "type": "negative_literal_pattern",
+            "named": true
+          },
+          {
             "type": "or_pattern",
             "named": true
           },
@@ -1913,6 +1921,16 @@
     "type": "binding_statement",
     "named": true,
     "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
       "pattern": {
         "multiple": false,
         "required": true,
@@ -1939,6 +1957,10 @@
           },
           {
             "type": "integer_literal",
+            "named": true
+          },
+          {
+            "type": "negative_literal_pattern",
             "named": true
           },
           {
@@ -3359,6 +3381,10 @@
         {
           "type": "visibility",
           "named": true
+        },
+        {
+          "type": "where_clause",
+          "named": true
         }
       ]
     }
@@ -3412,6 +3438,10 @@
         },
         {
           "type": "type_path",
+          "named": true
+        },
+        {
+          "type": "variant_field",
           "named": true
         }
       ]
@@ -3559,6 +3589,58 @@
         },
         {
           "type": "unterminated_raw_string",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "external_struct_item",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "field_declarations",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "attribute",
+          "named": true
+        },
+        {
+          "type": "generic_parameters",
+          "named": true
+        },
+        {
+          "type": "type_bounds",
+          "named": true
+        },
+        {
+          "type": "visibility",
+          "named": true
+        },
+        {
+          "type": "where_clause",
           "named": true
         }
       ]
@@ -4002,6 +4084,10 @@
             "named": true
           },
           {
+            "type": "negative_literal_pattern",
+            "named": true
+          },
+          {
             "type": "or_pattern",
             "named": true
           },
@@ -4089,6 +4175,10 @@
           },
           {
             "type": "integer_literal",
+            "named": true
+          },
+          {
+            "type": "negative_literal_pattern",
             "named": true
           },
           {
@@ -4283,7 +4373,7 @@
     "fields": {
       "body": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "block",
@@ -5142,6 +5232,10 @@
             "named": true
           },
           {
+            "type": "negative_literal_pattern",
+            "named": true
+          },
+          {
             "type": "or_pattern",
             "named": true
           },
@@ -5740,6 +5834,10 @@
           "named": true
         },
         {
+          "type": "external_struct_item",
+          "named": true
+        },
+        {
           "type": "function_item",
           "named": true
         },
@@ -5815,6 +5913,25 @@
     }
   },
   {
+    "type": "negative_literal_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "float_literal",
+          "named": true
+        },
+        {
+          "type": "integer_literal",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "never_type",
     "named": true,
     "fields": {}
@@ -5849,6 +5966,10 @@
         },
         {
           "type": "integer_literal",
+          "named": true
+        },
+        {
+          "type": "negative_literal_pattern",
           "named": true
         },
         {
@@ -6144,6 +6265,10 @@
         },
         {
           "type": "integer_literal",
+          "named": true
+        },
+        {
+          "type": "negative_literal_pattern",
           "named": true
         },
         {
@@ -6771,7 +6896,7 @@
           "named": true
         },
         {
-          "type": "parenthesized_pattern",
+          "type": "negative_literal_pattern",
           "named": true
         },
         {
@@ -6787,23 +6912,7 @@
           "named": true
         },
         {
-          "type": "struct_pattern",
-          "named": true
-        },
-        {
-          "type": "tuple_pattern",
-          "named": true
-        },
-        {
-          "type": "tuple_struct_pattern",
-          "named": true
-        },
-        {
           "type": "unterminated_raw_string",
-          "named": true
-        },
-        {
-          "type": "wildcard_pattern",
           "named": true
         }
       ]
@@ -7024,6 +7133,10 @@
         },
         {
           "type": "enum_item",
+          "named": true
+        },
+        {
+          "type": "external_struct_item",
           "named": true
         },
         {
@@ -7313,6 +7426,10 @@
         "required": true,
         "types": [
           {
+            "type": "generic_path",
+            "named": true
+          },
+          {
             "type": "path",
             "named": true
           }
@@ -7373,6 +7490,10 @@
         },
         {
           "type": "visibility",
+          "named": true
+        },
+        {
+          "type": "where_clause",
           "named": true
         }
       ]
@@ -7606,6 +7727,10 @@
         {
           "type": "visibility",
           "named": true
+        },
+        {
+          "type": "where_clause",
+          "named": true
         }
       ]
     }
@@ -7813,6 +7938,10 @@
           "named": true
         },
         {
+          "type": "negative_literal_pattern",
+          "named": true
+        },
+        {
           "type": "or_pattern",
           "named": true
         },
@@ -7830,6 +7959,10 @@
         },
         {
           "type": "raw_string_literal",
+          "named": true
+        },
+        {
+          "type": "rest_pattern",
           "named": true
         },
         {
@@ -7892,6 +8025,10 @@
           "named": true
         },
         {
+          "type": "negative_literal_pattern",
+          "named": true
+        },
+        {
           "type": "or_pattern",
           "named": true
         },
@@ -7909,6 +8046,10 @@
         },
         {
           "type": "raw_string_literal",
+          "named": true
+        },
+        {
+          "type": "rest_pattern",
           "named": true
         },
         {
@@ -8384,6 +8525,60 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "variant_field",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "generic_type",
+            "named": true
+          },
+          {
+            "type": "never_type",
+            "named": true
+          },
+          {
+            "type": "parenthesized_type",
+            "named": true
+          },
+          {
+            "type": "qualified_type",
+            "named": true
+          },
+          {
+            "type": "tuple_type",
+            "named": true
+          },
+          {
+            "type": "type_path",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -8899,6 +9094,10 @@
     "named": false
   },
   {
+    "type": "host",
+    "named": false
+  },
+  {
     "type": "identifier",
     "named": true
   },
@@ -8933,6 +9132,10 @@
   },
   {
     "type": "mod",
+    "named": false
+  },
+  {
+    "type": "native",
     "named": false
   },
   {

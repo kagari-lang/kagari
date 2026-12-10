@@ -1,0 +1,11 @@
+use alloc::string::String;
+
+use core::option::Option;
+
+use core::result::Result;
+
+pub native fn make() ->([i32], (String, bool), String, Option<i32>, Result<i32, String>);
+
+pub native fn echo(value: ([i32], (String, bool), String, Option<i32>, Result<i32, String>)) ->(
+    [i32], (String, bool), String, Option<i32>, Result<i32, String>
+);

@@ -1,0 +1,11 @@
+use core::future::Future;
+
+pub fn helper(value: i32) -> i32 {
+    value + 2000
+}
+
+pub async fn work(input: Future<i32>, tag: i32) -> i32 {
+    val payload = [tag, 37];
+    val reply = input.await;
+    helper(reply) + 500
+}

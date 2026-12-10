@@ -1,0 +1,58 @@
+trait Marker {}
+
+struct Permit {}
+
+impl Marker for Permit {}
+
+struct Packet<T> {
+    val permit: T,
+    val payload: i32
+}
+
+trait Read {
+    fn read(self) -> i32;
+}
+
+impl<T: Marker> Read for Packet<T> {
+    fn read(self) -> i32 {
+        self.payload
+    }
+}
+
+trait Factory {
+    fn fixed(value: i32) -> i32;
+}
+
+impl Factory for Permit {
+    fn fixed(value: i32) -> i32 {
+        value * 2
+    }
+}
+
+trait Permission {
+    const ALLOWED: bool;
+}
+
+impl Permission for Permit {
+    const ALLOWED: bool = true;
+}
+
+trait Authorized: Permission {}
+
+impl Authorized for Permit {}
+
+trait Count {
+    fn count(self) -> i32;
+}
+
+impl Count for Permit where Permit: Authorized {
+    fn count(self) -> i32 {
+        7
+    }
+}
+
+pub fn run(value: i32) -> i32 {
+    val packet = Packet { permit: Permit {}, payload: value };
+    val counted: Count = Permit {};
+    packet.read() + Permit::fixed(value) + counted.count()
+}

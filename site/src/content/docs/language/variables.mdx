@@ -94,7 +94,13 @@ in scope. Function parameters are also non-rebindable: copy an input into a loca
 Local declarations require an initializer; delayed initialization is not supported.
 Field `val`/`var` controls assignment to that field, independently of whether the
 binding holding its enclosing object is `val`. Neither spelling supplies deep
-freeze or exclusive access, and neither bypasses checked host access.
+freeze or exclusive access, and neither bypasses checked Host access.
+
+A direct Host field supports reads and, if declared `var` and accessed through a
+writable handle, plain assignment. `player.hp += 1` is not supported.
+`player.hp = player.hp + 1` makes two independent accesses; use a registered method
+such as `player.increment_hp()` if the host must make the update atomic. See
+<a href={source('docs/spec/host-interop.md#kagari-side-semantics')}>Host field and method access</a>.
 
 The precise repository rules are
 <a href={source('docs/spec/syntax.md#binding-and-field-writeability')}>binding and field writeability</a>,

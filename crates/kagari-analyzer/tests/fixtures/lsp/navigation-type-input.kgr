@@ -1,0 +1,17 @@
+use provider::models::{Boxed as Item, Handle, Mode, View};
+
+fn box_value(value: Item<i32>) -> Item<i32> {
+    value
+}
+
+fn handle(value: Handle) -> Handle {
+    value
+}
+
+fn mode(value: Mode) -> Mode {
+    value
+}
+
+fn constrained<T: View>(value: T) -> T {
+    value
+}

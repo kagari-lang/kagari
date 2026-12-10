@@ -1,5 +1,0 @@
-//! Shared identity, location and cancellation infrastructure.
-pub mod cancellation;
-pub mod decode_limits;
-pub mod identity;
-pub mod span;

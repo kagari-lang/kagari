@@ -1,0 +1,19 @@
+native fn helper<T, U>(value: U) -> i32;
+
+native fn identity<T>(value: T) -> T;
+
+pub trait Read {
+    type Item;
+
+    fn read<T>(self, value: T) -> i32 {
+        helper::<Self::Item, T>(value)
+    }
+
+    fn item<T>(self, value: Self::Item, other: T) -> Self::Item {
+        identity(value)
+    }
+}
+
+impl Read for i32 {
+    type Item = bool;
+}

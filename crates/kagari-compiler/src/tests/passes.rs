@@ -1,13 +1,12 @@
 use crate::tests::common::lower_root;
-use crate::{source::lower::instances::MirLoweringOptions, tests::common};
-use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::map::DefinitionContext;
-use kagari_contract::{effects::EffectSet, operations::BinaryOp};
+use crate::{bytecode::compact_emit, source::lower::instances::MirLoweringOptions, tests::common};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{program::Origin, verify::VerifiedCompactProgram};
+use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
-    ids::BlockId,
     instruction::{CallTarget, Constant, Instruction, Terminator},
-    passes::{PassOptions, PassResult, optimize},
-    verify::{MirVerificationErrorKind, VerifiedMirModule},
+    passes::{OptLevel, PassOptions, PassResult, optimize},
+    verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
 
 fn checked(source: &str) -> VerifiedMirModule {
@@ -19,42 +18,34 @@ fn optimized(module: VerifiedMirModule) -> PassResult {
 }
 
 #[test]
-fn scalar_folding_removes_dead_points_and_rebuilds_verified_metadata() {
-    let context = DefinitionContext::new().unwrap();
+fn scalar_folding_removes_dead_paths_and_rebuilds_verified_metadata() {
     let input = common::program_ok("fn main() -> i32 { if 1 + 2 == 3 { 42 } else { 0 } }");
     let original = lower_root(&input, &Default::default()).unwrap();
-    let before = common::adopt_bytecode(
-        &context,
-        common::bytecode_with_edited_root(&input, &original),
-    );
+    let before = common::compact_with_edited_root(&input, &original);
     let result = optimized(original.clone());
     assert!(result.statistics.constants_folded >= 2);
     assert_eq!(result.statistics.branches_simplified, 1);
-    assert!(result.statistics.dead_operations_removed >= 3);
+
     let function = &result.module.functions[0];
     assert!(matches!(
         function.blocks[0].terminator,
         Some(Terminator::Jump(_))
     ));
-    assert!(function.blocks[0].instructions.is_empty());
-    let before_facts = original.analysis(function.id).unwrap();
-    let after_facts = result.module.analysis(function.id).unwrap();
-    assert!(function.blocks.iter().enumerate().any(|(index, _)| {
-        before_facts.block(BlockId::new(index)).unwrap().reachable()
-            && !after_facts.block(BlockId::new(index)).unwrap().reachable()
-    }));
-    let after = common::adopt_bytecode(
-        &context,
-        common::bytecode_with_edited_root(&input, &result.module),
-    );
     assert!(
-        after.modules[after.root.index()].functions[0]
+        function.blocks[0]
             .instructions
-            .len()
-            < before.modules[before.root.index()].functions[0]
-                .instructions
-                .len()
+            .iter()
+            .all(|instruction| !matches!(
+                instruction,
+                Instruction::Binary { .. } | Instruction::Numeric { .. }
+            ))
     );
+    assert_eq!(
+        function.blocks.len() + 1,
+        original.functions[0].blocks.len()
+    );
+    let after = common::compact_with_edited_root(&input, &result.module);
+    assert!(after.functions[0].words.len() < before.functions[0].words.len());
     for block in &function.blocks {
         assert_eq!(block.instructions.len(), block.instruction_spans.len());
         assert_eq!(block.instructions.len(), block.instruction_scopes.len());
@@ -63,8 +54,55 @@ fn scalar_folding_removes_dead_points_and_rebuilds_verified_metadata() {
 }
 
 #[test]
+fn optimized_statement_breakpoints_survive_without_redundant_field_loads() {
+    let source = include_str!("../../tests/fixtures/debug-optimized-observations.kgr");
+    let input = common::program_ok(source);
+    let original = lower_root(&input, &Default::default()).unwrap();
+    let offsets = [
+        source.find("    record.value;").unwrap() + "    record.".len(),
+        source.find("    record;").unwrap() + "    ".len(),
+        source.find("    first;").unwrap() + "    ".len(),
+        source.find('+').unwrap(),
+    ];
+    for level in [OptLevel::Debug, OptLevel::Release] {
+        let result = optimize(
+            original.clone(),
+            &PassOptions {
+                level,
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let mir = common::mir_with_edited_root(&input, &result.module);
+        let cancel = CancellationToken::default();
+        let bytecode = compact_emit::emit_with_level(&mir, level, &cancel).unwrap();
+        let verified = VerifiedCompactProgram::new(bytecode, &cancel).unwrap();
+        let entry = &verified.program().functions[0];
+        for offset in offsets {
+            assert!(
+                entry
+                    .debug
+                    .origins
+                    .iter()
+                    .any(|point| matches!(&point.origin, Origin::Source { span, .. } if span.contains(&(offset as u32)))),
+                "{level:?} lost breakpoint at {offset}"
+            );
+        }
+        if level == OptLevel::Release {
+            let field_loads = result.module.functions[0]
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .filter(|instruction| matches!(instruction, Instruction::ReadAggregateField { .. }))
+                .count();
+            assert_eq!(field_loads, 1);
+        }
+    }
+}
+
+#[test]
 fn checked_traps_calls_and_allocations_are_not_discarded() {
-    let context = DefinitionContext::new().unwrap();
     for source in [
         "fn main() { 2147483647 + 1; }",
         "fn main() { 1 / 0; }",
@@ -75,17 +113,10 @@ fn checked_traps_calls_and_allocations_are_not_discarded() {
         let input = common::program_ok(source);
         let original = lower_root(&input, &Default::default()).unwrap();
         let result = optimized(original.clone());
-        let before = common::adopt_bytecode(
-            &context,
-            common::bytecode_with_edited_root(&input, &original),
-        );
-        let after = common::adopt_bytecode(
-            &context,
-            common::bytecode_with_edited_root(&input, &result.module),
-        );
+        let before = common::compact_with_edited_root(&input, &original);
+        let after = common::compact_with_edited_root(&input, &result.module);
         assert_eq!(
-            before.modules[before.root.index()].functions[0].instructions,
-            after.modules[after.root.index()].functions[0].instructions,
+            before.functions[0].words, after.functions[0].words,
             "{source}"
         );
     }
@@ -105,9 +136,23 @@ fn checked_traps_calls_and_allocations_are_not_discarded() {
 
 #[test]
 fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
-    let original = checked(
+    let mut raw = checked(
         "fn touch(value: i32) {} fn main(flag: bool) { 101; 102; touch(1); if flag { 201; touch(2); 202; touch(3); } else { 301; 302; touch(4); } }",
-    );
+    ).into_unverified();
+    for block in raw.functions.iter_mut().flat_map(|body| &mut body.blocks) {
+        for (instruction, span) in block.instructions.iter().zip(&mut block.instruction_spans) {
+            if matches!(
+                instruction,
+                Instruction::LoadConst {
+                    constant: Constant::I32(101..),
+                    ..
+                }
+            ) {
+                *span = Default::default();
+            }
+        }
+    }
+    let original = verify_mir(raw, &Default::default()).unwrap();
     let calls = |module: &VerifiedMirModule| {
         module
             .functions
@@ -159,7 +204,10 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         let limit = insufficient + (sufficient - insufficient) / 2;
         match optimize(
             original.clone(),
-            &PassOptions { max_work: limit },
+            &PassOptions {
+                max_work: limit,
+                ..Default::default()
+            },
             &Default::default(),
         ) {
             Ok(_) => sufficient = limit,
@@ -179,7 +227,8 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         optimize(
             original.clone(),
             &PassOptions {
-                max_work: sufficient
+                max_work: sufficient,
+                ..Default::default()
             },
             &Default::default()
         )
@@ -191,7 +240,8 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         optimize(
             original,
             &PassOptions {
-                max_work: insufficient
+                max_work: insufficient,
+                ..Default::default()
             },
             &Default::default()
         )
@@ -202,59 +252,37 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
 }
 
 #[test]
-fn non_ssa_redefinitions_and_unavailable_loads_kill_constant_facts() {
-    let context = DefinitionContext::new().unwrap();
-    let mut raw = common::adopt(
-        &context,
-        checked("fn main(flag: bool) -> i32 { if true { 1 } else { 2 } }").into_unverified(),
-    );
-    let function = &mut raw.functions[0];
-    let block = &mut function.blocks[0];
-    let Some(Terminator::Branch { cond, .. }) = block.terminator else {
-        panic!("branch")
-    };
-    // The same temporary gets a runtime value after its constant definition.
-    block.instructions.push(Instruction::LoadLocal {
-        dst: cond,
-        local: function.params[0].local,
-    });
-    block.instruction_spans.push(Default::default());
-    block.instruction_scopes.push(0);
-    function.effects = function.effects.union(EffectSet::local_read());
-    let result = optimized(common::verify_edited(&context, raw).unwrap());
-    assert_eq!(result.statistics.branches_simplified, 0);
-    assert!(matches!(
-        result.module.functions[0].blocks[0].terminator,
-        Some(Terminator::Branch { .. })
-    ));
-}
-
-#[test]
 fn scalar_facts_do_not_flow_through_heap_reads_or_calls() {
     let result = optimized(checked(
         "fn touch() {} fn main() -> i32 { val x = [1]; touch(); if x[0] == 1 { 2 } else { 3 } }",
     ));
     assert_eq!(result.statistics.branches_simplified, 0);
-    let expected_index = common::standard_array_index_binding();
+    let main = result
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .unwrap();
     assert!(
-        result
-            .module
-            .functions
+        main.blocks
             .iter()
-            .flat_map(|function| &function.blocks)
-            .flat_map(|block| &block.instructions)
-            .any(|instruction| matches!(instruction, Instruction::Call { callee: CallTarget::Native(import), .. }
-                if result.module.definitions().resolve(import.binding).unwrap().to_path() == expected_index))
+            .any(|block| { matches!(block.terminator, Some(Terminator::Branch { .. })) })
+    );
+    let mut instructions = main.blocks.iter().flat_map(|block| &block.instructions);
+    assert!(
+        instructions.any(|instruction| matches!(instruction, Instruction::Call {
+        callee: CallTarget::Function(id), ..
+    } if result.module.functions[id.index()].name == "touch"))
+    );
+    assert!(
+        instructions
+            .any(|instruction| matches!(instruction, Instruction::ReadAggregateIndex { .. }))
     );
 }
 
 #[test]
 fn raw_unsigned_arithmetic_is_trapping_even_without_a_result_use() {
-    let context = DefinitionContext::new().unwrap();
-    let mut raw = common::adopt(
-        &context,
-        checked("fn main(value: u64) { value + 1u64; }").into_unverified(),
-    );
+    let mut raw = checked("fn main(value: u64) { value + 1u64; }").into_unverified();
     let mut replaced = false;
     for instruction in &mut raw.functions[0].blocks[0].instructions {
         if let Instruction::Binary { op, .. } = instruction {
@@ -278,7 +306,7 @@ fn raw_unsigned_arithmetic_is_trapping_even_without_a_result_use() {
         }
     }
     assert!(replaced);
-    let result = optimized(common::verify_edited(&context, raw).unwrap());
+    let result = optimized(common::verify_edited(raw).unwrap());
     assert!(
         result.module.functions[0].blocks[0]
             .instructions
@@ -298,7 +326,10 @@ fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
     let original = checked("fn main() -> i32 { 1 + 2 }");
     let error = optimize(
         original.clone(),
-        &PassOptions { max_work: 0 },
+        &PassOptions {
+            max_work: 0,
+            ..Default::default()
+        },
         &Default::default(),
     )
     .unwrap_err();
@@ -321,12 +352,11 @@ fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
 
 #[test]
 fn compiler_options_apply_the_public_frontend_free_pass_pipeline() {
-    let context = DefinitionContext::new().unwrap();
     let source = common::program_ok("fn main() -> i32 { 6 * 7 }");
     let module = lower_root(
         &source,
         &MirLoweringOptions {
-            optimization: Some(PassOptions::default()),
+            optimization: PassOptions::default(),
             ..Default::default()
         },
     )
@@ -344,15 +374,11 @@ fn compiler_options_apply_the_public_frontend_free_pass_pipeline() {
             ))
     );
     assert_eq!(module.functions[0].blocks[0].instructions.len(), 1);
-    common::adopt_bytecode(
-        &context,
-        common::bytecode_with_edited_root(&source, &module),
-    );
+    common::compact_with_edited_root(&source, &module);
 }
 
 #[test]
 fn folded_integers_respect_width_signedness_and_shift_rules() {
-    let context = DefinitionContext::new().unwrap();
     for (source, expected) in [
         ("fn main() -> i8 { 126i8 + 1i8 }", Constant::I32(127)),
         ("fn main() -> u8 { 255u8 << 1 }", Constant::I64(254)),
@@ -375,21 +401,14 @@ fn folded_integers_respect_width_signedness_and_shift_rules() {
             )),
             "{source}"
         );
-        common::adopt_bytecode(
-            &context,
-            common::bytecode_with_edited_root(&input, &result.module),
-        );
+        common::compact_with_edited_root(&input, &result.module);
     }
 }
 
 #[test]
-fn calls_invalidate_previously_known_branch_conditions() {
-    let context = DefinitionContext::new().unwrap();
-    let mut raw = common::adopt(
-        &context,
-        checked("fn touch() {} fn main() -> i32 { touch(); if true { 1 } else { 2 } }")
-            .into_unverified(),
-    );
+fn constant_branch_can_be_simplified_without_removing_a_call() {
+    let mut raw = checked("fn touch() {} fn main() -> i32 { touch(); if true { 1 } else { 2 } }")
+        .into_unverified();
     let function = raw.functions.iter_mut().find(|f| f.name == "main").unwrap();
     let block = &mut function.blocks[0];
     let call = block
@@ -404,13 +423,28 @@ fn calls_invalidate_previously_known_branch_conditions() {
     block.instructions.push(instruction);
     block.instruction_spans.push(span);
     block.instruction_scopes.push(scope);
-    let result = optimized(common::verify_edited(&context, raw).unwrap());
-    assert_eq!(result.statistics.branches_simplified, 0);
+    let result = optimized(common::verify_edited(raw).unwrap());
+    assert_eq!(result.statistics.branches_simplified, 1);
+    let main = result
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .unwrap();
+    assert!(
+        main.blocks[0]
+            .instructions
+            .iter()
+            .enumerate()
+            .any(|(index, instruction)| {
+                matches!(instruction, Instruction::Call { .. })
+                    && main.blocks[0].instruction_spans[index] == span
+            })
+    );
 }
 
 #[test]
 fn live_float_arithmetic_and_potentially_trapping_casts_are_preserved() {
-    let context = DefinitionContext::new().unwrap();
     for source in [
         "fn main() -> f64 { 1.25 + 2.5 }",
         "fn main(value: i8) { value as i32; }",
@@ -418,17 +452,10 @@ fn live_float_arithmetic_and_potentially_trapping_casts_are_preserved() {
         let input = common::program_ok(source);
         let original = lower_root(&input, &Default::default()).unwrap();
         let result = optimized(original.clone());
-        let before = common::adopt_bytecode(
-            &context,
-            common::bytecode_with_edited_root(&input, &original),
-        );
-        let after = common::adopt_bytecode(
-            &context,
-            common::bytecode_with_edited_root(&input, &result.module),
-        );
+        let before = common::compact_with_edited_root(&input, &original);
+        let after = common::compact_with_edited_root(&input, &result.module);
         assert_eq!(
-            before.modules[before.root.index()].functions[0].instructions,
-            after.modules[after.root.index()].functions[0].instructions,
+            before.functions[0].words, after.functions[0].words,
             "{source}"
         );
     }

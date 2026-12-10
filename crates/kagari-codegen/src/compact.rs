@@ -1,0 +1,21 @@
+//! Native compilation boundary for independently checked Compact scalar facts.
+use crate::diagnostic::BackendCompileError;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::jit::{JitImage, ScalarBody};
+
+/// Compiles an image of verified Compact scalar bodies for in-process execution.
+///
+/// # Safety
+/// Each returned entry must implement the corresponding projected body under the
+/// host C ABI, preserve poll order and fault PCs, and never unwind into generated
+/// code. Report a sound generated stack bound for admission and keep the code
+/// live through the image owner. Compilation must not execute script code.
+pub unsafe trait CompactJitCompiler {
+    /// Preserve body indices and interpreter-only (`None`) entries. A compilation
+    /// error or observed cancellation must not return a partially compiled image.
+    fn compile_jit(
+        &self,
+        bodies: &[Option<ScalarBody>],
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, BackendCompileError>;
+}

@@ -1,17 +1,31 @@
-//! Stable, aligned deletion of the grouped decisions produced by `dead::find`.
-//!
-//! The finder emits contiguous function/block groups with descending instruction
-//! indices. Consume that order directly: preparation visits each deletion once,
-//! and each affected block is compacted once, without sorting or scratch allocation.
+//! Stable, aligned deletion of the decisions produced by `dead::find`.
 use crate::{
-    function::{BasicBlock, MirModule},
-    passes::Work,
+    function::{BasicBlock, MirFunction, MirModule},
+    ids::BlockId,
+    instruction::{MirValue, Terminator},
+    passes::{
+        Work,
+        dead::{BlockEdit, RemovalPlan},
+    },
     verify::MirVerificationError,
 };
 
 /// Mutate only unpublished MIR, using the exact grouped output of `dead::find`.
 /// Errors may leave raw blocks partially compacted; the caller must discard them.
 pub(super) fn apply(
+    module: &mut MirModule,
+    removals: &RemovalPlan,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    apply_instructions(module, &removals.instructions, work)?;
+    for (index, edits) in &removals.blocks {
+        compact_cfg(&mut module.functions[*index], edits, work)?;
+    }
+    Ok(())
+}
+
+// Consume existing groups directly without sorting or per-block scratch.
+fn apply_instructions(
     module: &mut MirModule,
     mut removals: &[(usize, usize, usize)],
     work: &mut Work<'_>,
@@ -57,7 +71,14 @@ fn compact_block(
         retained += 1;
     }
     debug_assert!(removals.next().is_none());
+    truncate_instructions(block, retained, work)
+}
 
+fn truncate_instructions(
+    block: &mut BasicBlock,
+    retained: usize,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
     // Instruction destruction also traverses the dead tail. Bound each batch so
     // a large all-dead block cannot defer cancellation until after bulk cleanup.
     while block.instructions.len() > retained {
@@ -67,6 +88,103 @@ fn compact_block(
         block.instruction_spans.truncate(end);
         block.instruction_scopes.truncate(end);
     }
+    Ok(())
+}
+
+fn compact_cfg(
+    function: &mut MirFunction,
+    edits: &[BlockEdit],
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    debug_assert_eq!(function.blocks.len(), edits.len());
+    work.charge(edits.len())?;
+    let mut remap = Vec::with_capacity(edits.len());
+    let mut retained = 0;
+    for edit in edits {
+        work.charge(1)?;
+        remap.push(match edit {
+            BlockEdit::Remove => None,
+            BlockEdit::Keep { .. } => {
+                let id = BlockId::new(retained);
+                retained += 1;
+                Some(id)
+            }
+        });
+    }
+
+    let blocks = &mut function.blocks;
+    for (index, edit) in edits.iter().enumerate() {
+        work.charge(1)?;
+        let BlockEdit::Keep { dead_parameters } = edit else {
+            continue;
+        };
+        let block = &mut blocks[index];
+        compact_values(&mut block.parameters, dead_parameters, work)?;
+        let term = block.terminator.as_mut().expect("sealed terminator");
+        // Filter each argument vector by its original target before renumbering.
+        for (ordinal, target) in term.successors().into_iter().enumerate() {
+            work.charge(1)?;
+            let BlockEdit::Keep { dead_parameters } = &edits[target.index()] else {
+                unreachable!("retained successor");
+            };
+            compact_values(&mut block.edge_arguments[ordinal], dead_parameters, work)?;
+        }
+        match term {
+            Terminator::Jump(target) => *target = remap[target.index()].expect("retained jump"),
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => {
+                *then_block = remap[then_block.index()].expect("retained branch target");
+                *else_block = remap[else_block.index()].expect("retained branch target");
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+        let new = remap[index].expect("retained block").index();
+        if new != index {
+            work.charge(2)?;
+            blocks.swap(new, index);
+        }
+    }
+    function.entry = remap[function.entry.index()].expect("retained entry");
+    while blocks.len() > retained {
+        let block = blocks.last_mut().expect("removed block");
+        truncate_instructions(block, 0, work)?;
+        work.charge(
+            1 + block.parameters.len()
+                + block.edge_arguments[0].len()
+                + block.edge_arguments[1].len(),
+        )?;
+        blocks.pop();
+    }
+    Ok(())
+}
+
+fn compact_values(
+    values: &mut Vec<MirValue>,
+    removals: &[usize],
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    if removals.is_empty() {
+        return Ok(());
+    }
+    let mut removals = removals.iter().copied().peekable();
+    let mut retained = 0;
+    for read in 0..values.len() {
+        work.charge(1)?;
+        if removals.peek() == Some(&read) {
+            removals.next();
+        } else {
+            if retained != read {
+                work.charge(1)?;
+                values[retained] = values[read];
+            }
+            retained += 1;
+        }
+    }
+    debug_assert!(removals.next().is_none());
+    values.truncate(retained);
     Ok(())
 }
 

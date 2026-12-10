@@ -1,0 +1,13 @@
+pub use model::Message::Event;
+
+use model::{Read, Data};
+
+pub struct Tag {}
+
+pub fn marker() {}
+
+impl<Input> Read<Tag, Input> for Data<Input> {
+    fn read(self, value: Input) -> Input {
+        value
+    }
+}

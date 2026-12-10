@@ -1,0 +1,292 @@
+use std::collections::HashMap;
+
+use std::json::{
+    JsonError, JsonErrorKind, JsonValue, parse, parse_with_limits, stringify, stringify_pretty
+};
+
+fn present<T>(value: Option<T>) -> bool {
+    match value {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn error_is(error: JsonError, expected: JsonErrorKind) -> bool {
+    match (error.kind, expected) {
+        (JsonErrorKind::Syntax, JsonErrorKind::Syntax) |(
+            JsonErrorKind::DepthLimit, JsonErrorKind::DepthLimit
+        ) |(JsonErrorKind::SizeLimit, JsonErrorKind::SizeLimit) |(
+            JsonErrorKind::Cycle, JsonErrorKind::Cycle
+        ) |(JsonErrorKind::InvalidIndent, JsonErrorKind::InvalidIndent) => true,
+        _ => false,
+    }
+}
+
+fn parse_error(text: String, expected: JsonErrorKind) -> bool {
+    match parse(text) {
+        Err(error) => error_is(error, expected),
+        Ok(_) => false,
+    }
+}
+
+fn parsed_string(text: String) -> Option<String> {
+    match parse(text) {
+        Ok(value) => value.as_str(),
+        Err(_) => None,
+    }
+}
+
+pub fn parse_grammar_and_location() -> bool {
+    val invalid = [
+        "",
+        "true false",
+        "null\0",
+        "\x0b1",
+        "[1,]",
+        r#"{"a":0,}"#,
+        r#"{"a" 0}"#,
+        "01",
+        "+1",
+        "1.",
+        "1e+",
+        "NaN",
+        "Inf",
+        r#""\x40""#,
+        r#""\uDC00""#,
+        r#""\uD83D""#,
+        r#""\uD83D\u0041""#,
+        "\"\x01\""
+    ];
+    for text in invalid {
+        if !parse_error(text, JsonErrorKind::Syntax) {
+            return false;
+        }
+    }
+    val escaped = r#""β\uD83D\uDE42\u0000\b\f\n\r\t\/\"\\界""#;
+    if parsed_string(escaped) != Some("β🙂\0\x08\x0c\n\r\t/\"\\界") {
+        return false;
+    }
+    val malformed = "[\r\n\"é\",?]";
+    match parse(malformed) {
+        Err(error) => match error.location {
+            Some(location) => error_is(error, JsonErrorKind::Syntax) && location.byte_offset == 8u64 &&
+                location.line == 2u64 &&
+                location.column == 6u64,
+            None => false,
+        },
+        Ok(_) => false,
+    }
+}
+
+pub fn numeric_width_and_float_round_trip() -> bool {
+    val Ok(minimum) = parse("-9223372036854775808") else {
+        return false;
+    };
+    val Ok(maximum) = parse("18446744073709551615") else {
+        return false;
+    };
+    val JsonValue::Int(_) = minimum else {
+        return false;
+    };
+    val JsonValue::Uint(_) = maximum else {
+        return false;
+    };
+    if minimum.as_i64() != Some(-9223372036854775808i64) || present(minimum.as_u64()) ||
+        maximum.as_u64() != Some(18446744073709551615u64) ||
+        present(maximum.as_i64()) ||
+        present(maximum.as_f64()) ||
+        JsonValue::Uint(1u64).as_i64() != Some(1i64) {
+        return false;
+    }
+    val Ok(wide) = parse("18446744073709551616") else {
+        return false;
+    };
+    val Ok(zero) = parse("-0") else {
+        return false;
+    };
+    val zeros = "0".repeat(1025u64);
+    val Ok(exponent) = parse("1e{zeros}") else {
+        return false;
+    };
+    if wide.as_f64() != Some(18446744073709551616.0f64) || exponent.as_f64() != Some(1.0f64) ||
+        !parse_error("1e4000", JsonErrorKind::Syntax) {
+        return false;
+    }
+    val Some(negative_zero) = zero.as_f64() else {
+        return false;
+    };
+    if negative_zero.to_bits() != 0x8000000000000000u64 {
+        return false;
+    }
+    for bits in [0x8000000000000000u64, 0x3ff0000000000000u64] {
+        val value = JsonValue::Float(f64::from_bits(bits));
+        val Ok(text) = stringify(value) else {
+            return false;
+        };
+        val Ok(decoded) = parse(text) else {
+            return false;
+        };
+        val Some(number) = decoded.as_f64() else {
+            return false;
+        };
+        if number.to_bits() != bits {
+            return false;
+        }
+    }
+    for bits in [0x7ff0000000000000u64, 0x7ff8000000000000u64] {
+        val Ok(text) = stringify(JsonValue::Float(f64::from_bits(bits))) else {
+            return false;
+        };
+        if text != "null" {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn format_decoded_keys_and_escapes() -> bool {
+    val Ok(marker) = parse(r#"{"$serde_json::private::Number":"123"}"#) else {
+        return false;
+    };
+    val Some(marker_value) = marker.get("$serde_json::private::Number") else {
+        return false;
+    };
+    if marker_value.as_str() != Some("123") {
+        return false;
+    }
+    val Ok(object) = parse(
+        r#"{"z":true,"a":18446744073709551616,"\u0061":[null,"🙂\u0000\n"],"é":{}}"#
+    ) else {
+        return false;
+    };
+    val Some(items) = object.get("a") else {
+        return false;
+    };
+    val Some(first) = items.get_index(0u64) else {
+        return false;
+    };
+    val Ok(compact) = stringify(object) else {
+        return false;
+    };
+    val Ok(pretty) = stringify_pretty(object, 2u64) else {
+        return false;
+    };
+    val Err(indent) = stringify_pretty(object, 17u64) else {
+        return false;
+    };
+    first.is_null() && !present(items.get_index(2u64)) &&
+        error_is(indent, JsonErrorKind::InvalidIndent) &&
+        compact == r#"{"a":[null,"🙂\u0000\n"],"z":true,"é":{}}"# &&
+        pretty ==
+        "{{\n  \"a\": [\n    null,\n    \"🙂\\u0000\\n\"\n  ],\n  \"z\": true,\n  \"é\": {{}}\n}}"
+}
+
+pub fn depth_and_shared_graph() -> bool {
+    val Ok(scalar) = parse_with_limits("null", 0u64, 4u64) else {
+        return false;
+    };
+    val Err(depth) = parse_with_limits("[[]]", 1u64, 4u64) else {
+        return false;
+    };
+    val Err(size) = parse_with_limits("null", 0u64, 3u64) else {
+        return false;
+    };
+    if !scalar.is_null() || !error_is(depth, JsonErrorKind::DepthLimit) ||
+        !error_is(size, JsonErrorKind::SizeLimit) ||
+        present(size.location) {
+        return false;
+    }
+    val child: Vec<JsonValue> = Vec::from([JsonValue::Int(1i64)]);
+    val parent = JsonValue::Array(Vec::from([JsonValue::Array(child), JsonValue::Array(child)]));
+    val Ok(shared) = stringify(parent) else {
+        return false;
+    };
+    if shared != "[[1],[1]]" {
+        return false;
+    }
+    val members: HashMap<String, JsonValue> = HashMap::new();
+    val cycle = JsonValue::Object(members);
+    members.insert("back", parent);
+    child.push(cycle);
+    val Err(cycle_error) = stringify(parent) else {
+        return false;
+    };
+    if !error_is(cycle_error, JsonErrorKind::Cycle) || present(cycle_error.location) {
+        return false;
+    }
+    var deep = JsonValue::Null;
+    for _ in 0u64..127u64 {
+        deep = JsonValue::Array(Vec::from([deep]));
+    }
+    val Ok(text) = stringify(deep) else {
+        return false;
+    };
+    val Ok(round_trip) = parse(text) else {
+        return false;
+    };
+    if !present(round_trip.as_array()) {
+        return false;
+    }
+    val deeper = JsonValue::Array(Vec::from([deep]));
+    val Ok(text) = stringify(deeper) else {
+        return false;
+    };
+    val Err(excess) = stringify(JsonValue::Array(Vec::from([deeper]))) else {
+        return false;
+    };
+    error_is(excess, JsonErrorKind::DepthLimit) && parse_error(text, JsonErrorKind::Syntax)
+}
+
+fn unlocated_size_limit(error: JsonError) -> bool {
+    error_is(error, JsonErrorKind::SizeLimit) && !present(error.location)
+}
+
+pub fn input_quota(limited: bool) -> bool {
+    val Ok(exact) = parse("null") else {
+        return false;
+    };
+    val Err(tighter) = parse_with_limits("null", 0u64, 3u64) else {
+        return false;
+    };
+    if !exact.is_null() || !unlocated_size_limit(tighter) {
+        return false;
+    }
+    match (parse(" null"), parse_with_limits(" null", 0u64, 99u64)) {
+        (Err(default), Err(explicit)) => limited && unlocated_size_limit(default) &&
+            unlocated_size_limit(explicit),
+        (Ok(default), Ok(explicit)) => !limited && default.is_null() && explicit.is_null(),
+        _ => false,
+    }
+}
+
+pub fn output_size_counts_expanded_values(width: u64, escaped: bool, pretty: bool, expected: u64) -> bool {
+    val leaf = JsonValue::Array(Vec::from([JsonValue::String("x".repeat(width))]));
+    val tail = JsonValue::String(
+        if escaped {
+            "\0"
+        } else {
+            ""
+        }
+    );
+    val value = JsonValue::Array(Vec::from([leaf, leaf, tail]));
+    val result = if pretty {
+        stringify_pretty(value, 2u64)
+    } else {
+        stringify(value)
+    };
+    match result {
+        Ok(output) => output.len() == expected,
+        Err(error) => expected == 0u64 && unlocated_size_limit(error),
+    }
+}
+
+pub fn parse_request(text: String) -> bool {
+    match parse(text) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn main() -> bool {
+    parse_grammar_and_location()
+}

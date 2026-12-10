@@ -1,0 +1,13 @@
+use witness::cell::Cell;
+
+pub fn answer() -> i32 {
+    val values = Cell::new(Cell::new(1));
+    val wrong = Cell::new("bad");
+    wrong.set("still bad");
+    values.set(Cell::new(42));
+    if wrong.get() == "still bad" {
+        values.get().get()
+    } else {
+        0
+    }
+}

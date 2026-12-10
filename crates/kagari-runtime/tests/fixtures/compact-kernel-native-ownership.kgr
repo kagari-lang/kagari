@@ -1,0 +1,11 @@
+mod provider {
+    pub native fn read() -> i32;
+}
+
+use crate::provider::read as provider_read;
+
+native fn read() -> i32;
+
+pub fn run() -> i32 {
+    provider_read() * 10 + read()
+}

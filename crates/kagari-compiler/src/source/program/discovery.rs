@@ -1,25 +1,26 @@
 //! Delta use extraction and contract-owned construction closure over retained summaries.
 
 use crate::source::{
+    admission::CheckedModule,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
-        SourceProgramError,
+        SourceProgramError, boxing_evidence,
         interface_requests::ForeignInterfaces,
         scheduler::{ScheduledModule, lowering_error},
         update_requests::RequestQueue,
     },
 };
-use kagari_common::identity::{ModuleIdentity, table::DefinitionTable};
-use kagari_contract::{
-    callable::{
-        construction::{ConstructionBody, closed_constructions, native_construction},
-        evidence::EvidenceRef,
-        witness::OperationWitness,
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    call_contracts::construction::{
+        ConstructionBody, ConstructionMethod, closed_constructions,
+        evidence::ConstructionSelection, native_construction,
     },
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
-    types::ConcreteFunctionIdentity,
+    updates::limits::Budget,
 };
-use kagari_hir::compile_input::program::CheckedModule;
+
 use kagari_mir::program::construction::{
     function_construction,
     methods::{ConstructionModule, construction_methods},
@@ -34,6 +35,7 @@ struct ProductCursor {
     bridges: usize,
     natives: usize,
     interfaces: usize,
+    boxing_proofs: usize,
 }
 
 // Match whole-program collection precedence even when an earlier module's
@@ -64,8 +66,8 @@ enum NativeSection {
 pub(super) struct Discovery {
     cursors: Vec<ProductCursor>,
     materialized: HashSet<ConcreteFunctionIdentity>,
-    interfaces: HashSet<ConcreteFunctionIdentity>,
-    foreign: HashSet<(usize, ConcreteFunctionIdentity)>,
+    interfaces: HashSet<InterfaceTableApplication>,
+    foreign: HashSet<(usize, InterfaceTableApplication)>,
     bodies: Vec<ConstructionBody>,
     body_indices: HashMap<ConcreteFunctionIdentity, (usize, SummaryOrigin)>,
     function_count: usize,
@@ -75,9 +77,8 @@ pub(super) struct Discovery {
 impl Discovery {
     pub fn scan(
         &mut self,
-        states: &[ScheduledModule],
+        states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
-        definitions: &DefinitionTable,
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
@@ -85,14 +86,17 @@ impl Discovery {
         self.cursors
             .resize_with(states.len(), ProductCursor::default);
         let error = |error| lowering_error(root, error, options);
+        let boxing_error = |error| SourceProgramError::Update {
+            stage: "discover nested boxing demands",
+            error,
+        };
+        let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
         // Register the whole new output batch before routing uses. Otherwise a
         // generated adapter in a later module could be mistaken for a source root.
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
             let products = retained.state.products();
             let cursor = self.cursors[index];
-            let owner = definitions
-                .lookup_module(source.source().module_identity())
-                .expect("checked source module");
+            let owner = source.source().module_identity();
             for function in products.functions[cursor.functions..]
                 .iter()
                 .chain(&products.bridge_functions[cursor.bridges..])
@@ -110,11 +114,7 @@ impl Discovery {
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
                 // A foreign import retained for a local slot does not publish that
                 // callback in its owning module.
-                if definitions
-                    .module_of(native.instance.declaration)
-                    .expect("native owner")
-                    == owner
-                {
+                if native.instance.declaration.module() == owner {
                     self.materialized.insert(native.instance.clone());
                 }
             }
@@ -123,11 +123,7 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
-                if definitions
-                    .module_of(instance.declaration)
-                    .expect("interface owner")
-                    == owner
-                {
+                if instance.key.module() == owner {
                     self.interfaces.insert(instance.clone());
                 }
             }
@@ -135,7 +131,6 @@ impl Discovery {
         let foreign = ForeignInterfaces {
             modules: sources,
             root,
-            definitions,
             cancel: &options.cancel,
         };
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
@@ -158,14 +153,9 @@ impl Discovery {
                 let uses = function
                     .callable_uses(&options.cancel)
                     .map_err(|cause| error(construction_error(cause, options)))?;
-                for application in uses.shared {
-                    if !self.materialized.contains(&application.body) {
-                        requests.shared(application, definitions).map_err(error)?;
-                    }
-                }
                 for instance in uses.functions {
                     if !self.materialized.contains(&instance) {
-                        requests.function(instance, definitions).map_err(error)?;
+                        requests.function(instance).map_err(error)?;
                     }
                 }
                 for instance in uses.interfaces {
@@ -207,22 +197,13 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
-                for operation in import
-                    .callables
-                    .iter()
-                    .map(EvidenceRef::Operation)
-                    .flat_map(EvidenceRef::operations)
-                {
+                for call in &import.callables {
                     options
                         .cancel
                         .check()
                         .map_err(|_| error(MirLoweringError::Cancelled))?;
-                    if let OperationWitness::Selected(call) = operation
-                        && !self.materialized.contains(&call.instance)
-                    {
-                        requests
-                            .function(call.instance.clone(), definitions)
-                            .map_err(error)?;
+                    if !self.materialized.contains(&call.instance) {
+                        requests.function(call.instance.clone()).map_err(error)?;
                     }
                 }
                 self.record_native(
@@ -240,11 +221,31 @@ impl Discovery {
                     foreign.request(caller, instance, requests)?;
                 }
             }
+            // A parent's own bounds can select additional boxes not mentioned in
+            // the child's body or its bound evidence. Close those demands as well.
+            for proof in &products.boxing_proofs[cursor.boxing_proofs..] {
+                let mut apps = Vec::new();
+                for witness in &proof.witnesses {
+                    budget.visit().map_err(boxing_error)?;
+                    if let ConstructionSelection::Declared { constructions, .. } =
+                        &witness.selection
+                    {
+                        boxing_evidence::collect_apps(constructions, &mut apps, &mut budget)
+                            .map_err(boxing_error)?;
+                    }
+                }
+                for app in apps {
+                    if app.key.authored().is_some() {
+                        requests.boxing(app.clone()).map_err(error)?;
+                    }
+                }
+            }
             self.cursors[index] = ProductCursor {
                 functions: products.functions.len(),
                 bridges: products.bridge_functions.len(),
                 natives: products.native_targets.len(),
                 interfaces: products.interface_instances.len(),
+                boxing_proofs: products.boxing_proofs.len(),
             };
         }
         Ok(())
@@ -272,13 +273,12 @@ impl Discovery {
 
     pub fn close_constructions(
         &self,
-        states: &[ScheduledModule],
+        states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
-        definitions: &DefinitionTable,
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
-    ) -> Result<bool, SourceProgramError> {
+    ) -> Result<Option<Vec<ConstructionMethod>>, SourceProgramError> {
         let views = states
             .iter()
             .zip(sources)
@@ -295,7 +295,7 @@ impl Discovery {
             })
             .collect::<Vec<_>>();
         let error = |cause| lowering_error(root, construction_error(cause, options), options);
-        let methods = construction_methods(&views, definitions, &options.cancel).map_err(error)?;
+        let methods = construction_methods(&views, &options.cancel).map_err(error)?;
         let limit = options
             .max_generic_instances
             .saturating_add(self.function_count + self.native_results);
@@ -309,7 +309,7 @@ impl Discovery {
                 .map_err(|_| error(TypeTransformError::Cancelled))?;
             if !self.interfaces.contains(&instance) {
                 let added = requests
-                    .construction(instance, definitions)
+                    .construction(instance.clone())
                     .map_err(|cause| lowering_error(root, cause, options))?;
                 if !added {
                     return Err(lowering_error(
@@ -320,8 +320,13 @@ impl Discovery {
                 }
                 changed = true;
             }
+            if instance.key.authored().is_some() {
+                changed |= requests
+                    .boxing(instance)
+                    .map_err(|cause| lowering_error(root, cause, options))?;
+            }
         }
-        Ok(changed)
+        Ok((!changed).then_some(methods))
     }
 }
 
@@ -336,7 +341,7 @@ fn construction_error(error: TypeTransformError, options: &MirLoweringOptions) -
             .with_span(Default::default()),
         ),
         TypeTransformError::InvalidContract => {
-            MirLoweringError::MissingBinding("shared construction contract")
+            MirLoweringError::MissingBinding("concrete construction contract")
         }
     }
 }

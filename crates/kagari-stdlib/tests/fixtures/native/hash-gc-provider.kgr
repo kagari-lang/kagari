@@ -1,0 +1,1 @@
+pub native fn collect() -> i64;

@@ -1,0 +1,58 @@
+mod provider {
+    pub trait Read<T> {
+        fn read(self) -> T;
+    }
+    pub trait Inspect<T> {
+        fn item(self) -> T;
+
+        fn inspect(self) -> T {
+            self.item()
+        }
+    }
+    impl<T> Inspect<T> for Read<T> {
+        fn item(self) -> T {
+            self.read()
+        }
+    }
+    pub struct Counter {
+        val value: i32
+    }
+    impl Read<i32> for Counter {
+        fn read(self) -> i32 {
+            self.value
+        }
+    }
+    pub fn counter(value: i32) -> Read<i32> {
+        Counter { value: value }
+    }
+}
+
+mod first {
+    use crate::provider::{Inspect, Read};
+    pub fn erase(value: Read<i32>) -> Inspect<i32> {
+        value
+    }
+}
+
+mod second {
+    use crate::provider::{Inspect, Read};
+    pub fn convert(value: Read<i32>) -> i32 {
+        val boxed: Inspect<i32> = value;
+        boxed.inspect()
+    }
+}
+
+pub fn check() {
+    val input = provider::counter(21);
+    val boxed = first::erase(input);
+    val count = boxed.inspect() + second::convert(input);
+    // Compact acceptance runs Unit entries; trap on an unexpected result.
+    val _ = 1 /
+        (
+        if count == 42 {
+            1
+        } else {
+            0
+        }
+    );
+}

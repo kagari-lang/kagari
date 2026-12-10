@@ -3,16 +3,18 @@ use crate::test_support as support;
 use crate::{
     error::PackageError,
     filesystem::FilesystemSources,
-    identity::{PackageFamily, source_namespace},
-    modules::{ModuleLimits, ModuleTree, VirtualSources},
+    modules::{ModuleDiscovery, ModuleLimits, ModuleTree, VirtualSources},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
+};
 use rstest::rstest;
 use std::{fs, sync::Arc};
 use support::{link_directory, scratch};
 
 #[test]
-fn declared_module_tree_has_unnamed_root_and_one_owner_for_inline_and_external_sources() {
+fn declared_module_tree_retains_physical_bindings_and_counts_inline_modules() {
     let input = support::sources(&[
         (
             "src/lib.kgr",
@@ -24,23 +26,19 @@ fn declared_module_tree_has_unnamed_root_and_one_owner_for_inline_and_external_s
         ("src/storage/child.kgr", "fn helper() {}"),
         ("src/unused.kgr", "not valid syntax"),
     ]);
-    let tree = ModuleTree::load(
+    let discovery = ModuleDiscovery::load(
         &input,
         "src/lib.kgr",
         ModuleLimits::default(),
         &CancellationToken::default(),
     )
     .unwrap();
-    assert_eq!(tree.modules.len(), 6);
+    assert_eq!(discovery.logical_module_count(), 6);
+    let tree = discovery.into_complete().unwrap();
+    assert_eq!(tree.modules.len(), 5);
     assert_eq!(tree.files.len(), 5);
     assert_eq!(tree.modules[&Vec::<String>::new()].file, "src/lib.kgr");
-    let api = &tree.modules[&vec!["api".into()]];
-    assert_eq!(api.file, "src/lib.kgr");
-    let range = api.inline_range.clone().unwrap();
-    assert_eq!(
-        &tree.files["src/lib.kgr"].text[range],
-        "pub mod api { mod details; }"
-    );
+    assert!(!tree.modules.contains_key(["api".to_owned()].as_slice()));
     assert_eq!(
         tree.modules[&vec!["api".into(), "details".into(), "leaf".into()]].file,
         "src/api/details/leaf/mod.kgr"
@@ -53,6 +51,10 @@ fn declared_module_tree_has_unnamed_root_and_one_owner_for_inline_and_external_s
     "ambiguous module child"
 )]
 #[case::duplicate(&[("lib.kgr", "mod child {} mod child {}")], "duplicate module child")]
+#[case::duplicate_inline_and_external(
+    &[("lib.kgr", "mod child {} mod child;"), ("child.kgr", "")],
+    "duplicate module child"
+)]
 #[case::missing(&[("lib.kgr", "mod child;")], "missing module child")]
 #[case::invalid_syntax(&[("lib.kgr", "fn broken(")], "lib.kgr")]
 fn module_discovery_rejections(#[case] files: &[(&str, &str)], #[case] expected: &str) {
@@ -118,73 +120,74 @@ fn input_paths_limits_and_cancellation_are_enforced_before_publication() {
 }
 
 #[test]
-fn filesystem_and_virtual_inputs_preserve_portable_module_identity_after_relocation() {
+fn inline_owner_byte_overflow_fails_discovery_before_child_file_lookup() {
+    let parent = "x".repeat(MAX_IDENTITY_PATH_BYTES);
+    let text = format!("mod {parent} {{ mod y; }}");
+    let root = scratch();
+    fs::write(root.join("lib.kgr"), &text).unwrap();
+    let input = FilesystemSources::new(&root).unwrap();
+    let expected_origin = input.canonical_path("lib.kgr").unwrap().unwrap();
+    let error = ModuleTree::load(
+        &input,
+        "lib.kgr",
+        ModuleLimits::default(),
+        &CancellationToken::default(),
+    )
+    .unwrap_err();
+    let PackageError::Input {
+        origin,
+        range,
+        message,
+    } = error
+    else {
+        panic!("expected a package input error");
+    };
+    assert_eq!(origin, expected_origin.to_str().unwrap());
+    assert_eq!(&text[range.unwrap()], "y");
+    assert_eq!(message, ModuleIdentityError::PathByteLimit.to_string());
+}
+
+#[test]
+fn filesystem_and_unattributed_virtual_inputs_discover_the_same_module_tree() {
     let cancel = CancellationToken::default();
     let files = [
         ("src/lib.kgr", "mod data;"),
         ("src/data.kgr", "pub fn count() -> i32 { 1 }"),
     ];
-    let virtual_tree = ModuleTree::load(
-        &support::sources(&files),
-        "src/lib.kgr",
-        ModuleLimits::default(),
+    let input = VirtualSources::new(
+        files.map(|(name, text)| (name.into(), Arc::from(text))),
         &cancel,
     )
     .unwrap();
-    let family = PackageFamily::new("example/game", "packages/game", "game").unwrap();
-    for _ in 0..2 {
-        let root = scratch();
-        fs::create_dir_all(root.join("src")).unwrap();
-        for (name, text) in files {
-            fs::write(root.join(name), text).unwrap();
-        }
-        let provider = FilesystemSources::new(&root).unwrap();
-        let disk =
-            ModuleTree::load(&provider, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
-        assert_eq!(virtual_tree.modules, disk.modules);
-        for (name, source) in &virtual_tree.files {
-            assert_eq!(source.text, disk.files[name].text);
-        }
-        assert_eq!(
-            family.package_id(),
-            PackageFamily::new("example/game", "packages/./game", "game")
-                .unwrap()
-                .package_id()
-        );
-        assert!(provider.canonical_path("../outside").is_err());
-        assert!(
-            ModuleTree::load(
-                &provider,
-                "src/lib.kgr",
-                ModuleLimits {
-                    max_file_bytes: 1,
-                    ..ModuleLimits::default()
-                },
-                &cancel
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("limit")
-        );
+    let virtual_tree =
+        ModuleTree::load(&input, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
+    let root = scratch();
+    fs::create_dir_all(root.join("src")).unwrap();
+    for (name, text) in files {
+        fs::write(root.join(name), text).unwrap();
     }
-    assert_ne!(
-        family.package_id(),
-        PackageFamily::new("other/game", "packages/game", "game")
-            .unwrap()
-            .package_id()
+    let provider = FilesystemSources::new(&root).unwrap();
+    let disk =
+        ModuleTree::load(&provider, "src/lib.kgr", ModuleLimits::default(), &cancel).unwrap();
+    assert_eq!(virtual_tree.modules, disk.modules);
+    for (name, source) in &virtual_tree.files {
+        assert_eq!(source.text, disk.files[name].text);
+    }
+    assert!(provider.canonical_path("../outside").is_err());
+    assert!(
+        ModuleTree::load(
+            &provider,
+            "src/lib.kgr",
+            ModuleLimits {
+                max_file_bytes: 1,
+                ..ModuleLimits::default()
+            },
+            &cancel
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("limit")
     );
-    assert_ne!(
-        family.package_id(),
-        PackageFamily::new("example/game", "other/game", "game")
-            .unwrap()
-            .package_id()
-    );
-    assert_eq!(
-        source_namespace(Some("example/game"), Some("example/game")).unwrap(),
-        "example/game"
-    );
-    assert!(source_namespace(Some("example/game"), Some("other/game")).is_err());
-    assert!(source_namespace(None, None).is_err());
 }
 
 #[test]
@@ -221,10 +224,11 @@ fn filesystem_rejects_escaped_links_and_duplicate_physical_module_sources() {
 
 #[test]
 fn recovery_retains_invalid_text_and_independent_siblings_without_complete_evidence() {
-    use crate::modules::ModuleDiscovery;
-
     let input = support::sources(&[
-        ("lib.kgr", "mod broken; mod absent; mod healthy;"),
+        (
+            "lib.kgr",
+            "mod broken; mod absent; mod healthy; mod inline_child {}",
+        ),
         ("broken.kgr", "mod hidden; fn broken("),
         ("broken/hidden.kgr", "fn hidden() {}"),
         ("healthy.kgr", "mod leaf;"),
@@ -238,6 +242,8 @@ fn recovery_retains_invalid_text_and_independent_siblings_without_complete_evide
     )
     .unwrap();
     assert!(!discovery.is_complete());
+    assert_eq!(discovery.modules().len(), 4);
+    assert_eq!(discovery.logical_module_count(), 5);
     assert_eq!(
         discovery.files()["broken.kgr"].text.as_ref(),
         "mod hidden; fn broken("

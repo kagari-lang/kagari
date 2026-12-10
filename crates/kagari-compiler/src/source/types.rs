@@ -1,23 +1,20 @@
 //! Encode checked source types at the compiler boundary.
-use kagari_contract::numeric::NumericOperation;
-use kagari_hir::{hir::expr::ops::BinaryOp, native::NativeTypeKind};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    declarations::{TypeDefKind, native::NativeStorageLayout},
+    numeric_exec::NumericOperation,
+};
+use kagari_hir::hir::expr::ops::BinaryOp;
 use kagari_types::{
-    declaration::{TypeDefKind, native::NativeTypeConstructor},
-    integer::IntegerOp,
-    scalar::BuiltinType,
+    integer::IntegerOp, language::constructors::NativeTypeConstructor, scalar::BuiltinType,
 };
 
-pub(crate) fn lower_native_kind(kind: NativeTypeKind) -> TypeDefKind {
-    match kind {
-        NativeTypeKind::Host { definition, .. } => definition.kind,
-        NativeTypeKind::Reference(access) => {
-            TypeDefKind::Native(NativeTypeConstructor::Reference(access))
-        }
-        NativeTypeKind::Storage { layout, .. } => TypeDefKind::NativeStorage(layout),
-        NativeTypeKind::String => TypeDefKind::Native(NativeTypeConstructor::String),
-
-        NativeTypeKind::Range(kind) => TypeDefKind::Native(NativeTypeConstructor::Range(kind)),
+/// The compiler owns executable representation; HIR carries no storage classification.
+pub(crate) fn native_representation(id: &DefinitionId) -> TypeDefKind {
+    if let Some(constructor) = NativeTypeConstructor::from_definition(id) {
+        return TypeDefKind::Native(constructor);
     }
+    TypeDefKind::NativeStorage(NativeStorageLayout::from_definition(id))
 }
 
 pub(crate) fn lower_numeric_operation(

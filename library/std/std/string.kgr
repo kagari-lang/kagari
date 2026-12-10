@@ -1,0 +1,9 @@
+//! Re-exports the foundation’s immutable UTF-8 `String` type and its API.
+//!
+//! ```kgr
+//! use std::string::String;
+//!
+//! fn clean(text: String) -> String { text.trim() }
+//! ```
+
+pub use alloc::string::String;

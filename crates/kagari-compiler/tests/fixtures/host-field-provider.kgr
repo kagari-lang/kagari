@@ -1,0 +1,16 @@
+pub host struct Player {
+    val parent: Player,
+    pub val baseline: Child,
+    pub val boxed: Boxed,
+}
+
+pub host struct Child {
+    pub var hp: i32,
+    val audit: Audit,
+}
+
+pub host struct Audit;
+
+pub struct Boxed {
+    pub var count: i32,
+}

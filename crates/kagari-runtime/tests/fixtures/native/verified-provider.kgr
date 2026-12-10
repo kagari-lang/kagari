@@ -1,0 +1,28 @@
+mod provider {
+    native struct State;
+    trait Read {
+        native fn read(self) -> i32;
+    }
+    struct Sample {}
+    struct Override {}
+    impl Read for Sample {}
+    impl Read for Override {
+        native fn read(self) -> i32;
+    }
+    impl Sample {
+        native fn raw(self) -> i32;
+    }
+    native fn answer() -> i32;
+    pub fn run() -> i32 {
+        Sample {}.read() + Override {}.read() + Sample {}.raw() + answer()
+    }
+}
+
+mod unrelated {
+    pub struct Foreign {}
+    pub native fn answer() -> i32;
+}
+
+pub fn main() -> i32 {
+    provider::run()
+}

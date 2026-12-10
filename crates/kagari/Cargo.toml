@@ -6,37 +6,45 @@ license.workspace = true
 
 [features]
 default = ["source", "native"]
-source = ["dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3"]
+source = ["dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
 aot-load = ["dep:libloading", "dep:blake3"]
-aot-build = ["native", "aot-load"]
+aot-build = ["dep:kagari-codegen-cranelift", "aot-load"]
 serde = ["kagari-runtime/serde"]
-web = ["kagari-runtime/web"]
+stdlib = ["source", "dep:kagari-stdlib", "dep:kagari-std-source", "kagari-stdlib/authored-source"]
 native = ["dep:kagari-codegen", "dep:kagari-compiler", "dep:kagari-mir"]
+jit = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+kagari-codegen-cranelift = { workspace = true, optional = true }
 libloading = { version = "0.9", optional = true }
 
 [dependencies]
+kagari-core-image.workspace = true
+kagari-core-source = { workspace = true, optional = true }
+kagari-std-source = { workspace = true, optional = true }
+bincode = { workspace = true, optional = true }
 blake3 = { version = "1", optional = true }
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
+kagari-stdlib = { workspace = true, optional = true }
 kagari-package = { workspace = true, optional = true }
 kagari-codegen = { workspace = true, optional = true }
 kagari-compiler = { workspace = true, default-features = false, optional = true }
 kagari-mir = { workspace = true, optional = true }
-kagari-abi.workspace = true
-kagari-contract.workspace = true
+kagari-exec.workspace = true
 thiserror.workspace = true
-kagari-common.workspace = true
+kagari-base.workspace = true
 kagari-hir = { workspace = true, optional = true }
+kagari-sema = { workspace = true, optional = true }
 kagari-bytecode.workspace = true
 kagari-runtime.workspace = true
 kagari-syntax = { workspace = true, optional = true }
 smallvec = { workspace = true, optional = true }
 
 [dev-dependencies]
-kagari-gc.workspace = true
-kagari-stdlib.workspace = true
+kagari-analyzer.workspace = true
+kagari-stdlib = { workspace = true, features = ["authored-source"] }
+kagari-std-source.workspace = true
 rstest.workspace = true
 serde.workspace = true
 kagari-derive.workspace = true
@@ -46,35 +54,44 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 
 [[example]]
 name = "async_tasks"
-required-features = ["source"]
+required-features = ["stdlib"]
 
 [[example]]
 name = "runtime_initialization"
-required-features = ["source"]
+required-features = ["stdlib"]
 
 [[example]]
 name = "persistent_static"
-required-features = ["source"]
+required-features = ["stdlib"]
 
 [[example]]
 name = "execution_completion"
-required-features = ["source"]
+required-features = ["stdlib"]
 
 [[example]]
 name = "regenerate_feature_artifact"
 required-features = ["source"]
 
 [[example]]
+name = "generate_standard_image"
+required-features = ["source"]
+test = true
+
+[[example]]
 name = "definition_pipeline"
+required-features = ["stdlib"]
+
+[[example]]
+name = "export_declarations"
 required-features = ["source"]
 
 [[example]]
 name = "host_objects"
-required-features = ["source"]
+required-features = ["stdlib"]
 
 [[example]]
 name = "package_workspace"
-required-features = ["source"]
+required-features = ["stdlib"]
 
 [[example]]
 name = "aot_host"
@@ -85,12 +102,53 @@ blake3 = { version = "1", optional = true }
 
 [[example]]
 name = "serde_interop"
-required-features = ["source", "serde"]
+required-features = ["stdlib", "serde"]
 
 [[example]]
 name = "scoped_host"
+required-features = ["stdlib"]
+
+[[example]]
+name = "architecture_baseline"
+required-features = ["stdlib", "jit"]
+
+[[example]]
+name = "foundation_baseline"
+required-features = ["stdlib"]
+
+[[example]]
+name = "vec_microbenchmark"
+required-features = ["stdlib"]
+
+[[example]]
+name = "hash_microbenchmark"
+required-features = ["stdlib"]
+
+[[example]]
+name = "host_interfaces"
+required-features = ["stdlib"]
+
+[[example]]
+name = "host_reentry"
+required-features = ["source"]
+
+
+[[example]]
+name = "scoped_execution"
+required-features = ["stdlib"]
+
+[[example]]
+name = "source_modules"
+required-features = ["stdlib"]
+
+[[example]]
+name = "source_queries"
+required-features = ["stdlib"]
+
+[[example]]
+name = "typed_native"
 required-features = ["source"]
 
 [[example]]
-name = "enum_layout_baseline"
-required-features = ["source", "kagari-runtime/execution-diagnostics"]
+name = "value_interop"
+required-features = ["stdlib"]

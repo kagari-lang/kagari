@@ -1,1 +1,13 @@
+mod harness;
 mod protocol;
+mod protocol_actions;
+mod protocol_checks;
+mod protocol_contexts;
+mod protocol_features;
+mod protocol_gates;
+mod protocol_hierarchy;
+mod protocol_lint;
+mod protocol_presentation;
+mod protocol_refactoring;
+mod protocol_symbols;
+mod protocol_tokens;

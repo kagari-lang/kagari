@@ -1,16 +1,12 @@
 //! Select native concrete-result interface construction while source proofs exist.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::span::Span;
-use kagari_contract::{
+use kagari_base::span::Span;
+use kagari_exec::{
+    exec_types::InterfaceTableApplication,
     native_import::{NativeImport, result::NativeResultAdapter},
-    types::ConcreteFunctionIdentity,
 };
-use kagari_hir::{
-    aggregates::implementations::ImplementationSearchLimits,
-    typeck::GenericBounds,
-    types::semantic::{raise_nominal_type, raise_type},
-};
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
+use kagari_sema::{aggregates::implementations::ImplementationSearchLimits, typeck::GenericBounds};
+use kagari_types::ty::{TyKind, substitution::TypeSubstitution};
 
 impl InstancePlanner<'_> {
     pub(crate) fn native_result_adapter(
@@ -18,20 +14,22 @@ impl InstancePlanner<'_> {
         import: &NativeImport,
         span: Span,
     ) -> Result<Option<NativeResultAdapter>, MirLoweringError> {
-        let Some(declaration) = self.registered_native_declaration(&import.instance.declaration)
-        else {
-            return Ok(None);
-        };
+        let declaration = self
+            .native_declaration(&import.instance.declaration)
+            .ok_or(MirLoweringError::MissingBinding(
+                "checked Native result contract",
+            ))?;
         let Some(receiver) = &declaration.concrete_result else {
             return Ok(None);
         };
         let invalid = || MirLoweringError::MissingBinding("native result interface application");
-        let Ty::Trait(interface) = &import.signature.result else {
+        let TyKind::Trait(interface) = import.signature.result.kind() else {
             return Err(invalid());
         };
         let mut substitution = TypeSubstitution::default();
         for (parameter, argument) in declaration
             .function
+            .signature
             .generic_params
             .iter()
             .zip(&import.instance.arguments)
@@ -39,28 +37,19 @@ impl InstancePlanner<'_> {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
         let receiver = self.catalog.normalize_type(
-            &self.definitions(),
-            &raise_type(
-                &substitution
-                    .apply(receiver, &self.options.cancel)
-                    .map_err(|_| invalid())?,
-            ),
+            &substitution
+                .apply(receiver, &self.options.cancel)
+                .map_err(|_| invalid())?,
         );
         let assumptions: GenericBounds = import
             .requirements
             .iter()
-            .map(|bound| {
-                (
-                    raise_type(&bound.ty),
-                    bound.constraints.iter().map(raise_nominal_type).collect(),
-                )
-            })
+            .map(|bound| (bound.ty.clone(), bound.constraints.to_vec()))
             .collect();
         let (implementation, arguments) = self
             .catalog
             .concrete_interface_implementation(
-                &self.definitions(),
-                &raise_nominal_type(interface),
+                interface,
                 &receiver,
                 &assumptions,
                 ImplementationSearchLimits {
@@ -72,17 +61,12 @@ impl InstancePlanner<'_> {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         self.record_interface(&implementation, &arguments, span)?;
-        self.require_parent_interfaces(
-            &receiver,
-            &raise_nominal_type(interface),
-            &assumptions,
-            span,
-        )?;
+        self.require_parent_interfaces(&receiver, interface, &assumptions, span)?;
         self.record_layout_root(&receiver, &Default::default(), span)?;
         Ok(Some(NativeResultAdapter {
             receiver: self.encode_type(&receiver),
-            implementation: ConcreteFunctionIdentity {
-                declaration: implementation,
+            implementation: InterfaceTableApplication {
+                key: implementation.into(),
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             },
         }))

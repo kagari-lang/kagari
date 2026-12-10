@@ -1,28 +1,33 @@
 //! Checked source inputs, retained scheduling and candidate coverage orchestration.
 
 use crate::source::{
+    admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{candidate::CandidateInputs, scheduler::Scheduler, update_requests::RequestQueue},
     source_package::build_source_manifest,
 };
-use kagari_common::identity::{ModuleIdentity, metadata::DefinitionMetadata};
-use kagari_contract::{
-    types::named::NamedDeclaration,
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    exec_types::named::NamedDeclaration,
     updates::{
         DemandEnvelope,
         limits::{Budget, UpdateError},
     },
 };
-use kagari_hir::compile_input::program::CheckedCompilation;
+
 use kagari_mir::program::{ProgramError, VerifiedMirProgram};
+
 #[cfg(test)]
 use std::time::Instant;
 
+mod boxing_evidence;
 mod candidate;
+mod demand_planning;
 mod discovery;
 mod exports;
 mod interface_requests;
 mod scheduler;
+mod trait_requirements;
 mod update_records;
 mod update_requests;
 mod update_source;
@@ -46,38 +51,15 @@ impl From<ProgramError> for SourceProgramError {
     }
 }
 
-pub fn lower_program_to_mir(
+/// Lower a verified MIR candidate for the checked graph and optional retained update demands.
+/// `None` lowers without historical demands. Missing current declarations or
+/// incomplete demand coverage are errors.
+pub fn lower_program_with_demands(
     program: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
+    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program(program, options, None)
-}
-
-/// Compile candidate code for all retained installation demands as well as new source.
-/// The retained metadata and implementation headers must share their identity scope.
-/// Semantic implementation correspondence is resolved before any requests are planned;
-/// missing current declarations fail rather than falling back to historical code.
-pub fn lower_program_to_mir_with_demands(
-    program: &CheckedCompilation<'_>,
-    options: &MirLoweringOptions,
-    retained: &DefinitionMetadata<DemandEnvelope>,
-    implementation_headers: &[NamedDeclaration],
-) -> Result<VerifiedMirProgram, SourceProgramError> {
-    lower_program(program, options, Some((retained, implementation_headers)))
-}
-
-fn lower_program(
-    program: &CheckedCompilation<'_>,
-    options: &MirLoweringOptions,
-    retained: Option<(&DefinitionMetadata<DemandEnvelope>, &[NamedDeclaration])>,
-) -> Result<VerifiedMirProgram, SourceProgramError> {
-    let context = program.definition_context();
-    let root = program
-        .module(program.root())
-        .expect("checked root module")
-        .source()
-        .module_identity()
-        .clone();
+    let root = program.root().clone();
     let source_inputs = update_records::collect(program, &options.cancel).map_err(|error| {
         SourceProgramError::Lowering {
             module: Box::new(root.clone()),
@@ -90,13 +72,12 @@ fn lower_program(
             error: error.into(),
         }
     })?;
-    let mut retained = retained
+    let retained = retained
         .map(|(metadata, headers)| {
             update_requests::import_retained(
                 metadata,
                 headers,
                 &source_inputs.declarations,
-                &context,
                 &options.cancel,
             )
         })
@@ -111,20 +92,28 @@ fn lower_program(
             module: Box::new(root.clone()),
             error: error.into(),
         })?;
-    let layout_requests = exports::layout_requests(&exports, &context.snapshot(), &options.cancel)
-        .map_err(|error| SourceProgramError::Lowering {
+    let layout_requests = exports::layout_requests(&exports, &options.cancel).map_err(|error| {
+        SourceProgramError::Lowering {
             module: Box::new(root.clone()),
             error: error.into(),
-        })?;
-    let mut requests = RequestQueue::default();
-    requests.layouts(layout_requests);
-    let mut scheduler = Scheduler::new(program, &context, &root, options, requests);
+        }
+    })?;
+    let mut requests = RequestQueue::new(program);
+    for ty in layout_requests {
+        options
+            .cancel
+            .check()
+            .map_err(|_| scheduler::lowering_error(&root, MirLoweringError::Cancelled, options))?;
+        requests
+            .layout(ty)
+            .map_err(|error| scheduler::lowering_error(&root, error, options))?;
+    }
+    let mut scheduler = Scheduler::new(program, &root, options, requests)?;
     let inputs = CandidateInputs {
         root: &root,
-        context: &context,
         options,
         sources: &source_inputs,
-        source_manifest: &source_manifest,
+        source_manifest: Some(&source_manifest),
         exports: &exports,
     };
     let mut update_budget = Budget::new(Default::default(), &options.cancel).map_err(|error| {
@@ -133,23 +122,16 @@ fn lower_program(
             error,
         }
     })?;
-    loop {
-        scheduler.close()?;
-        #[cfg(test)]
-        let candidate_start = Instant::now();
-        let candidate = candidate::build(scheduler.snapshot()?, &inputs)?;
-        #[cfg(test)]
-        crate::source::work_metrics::candidate_work(candidate_start.elapsed());
-        let batch = candidate::expand(&candidate, &mut retained, &mut update_budget, &inputs)?;
-        if batch.is_empty() {
-            return Ok(candidate);
-        }
-        if !scheduler.apply(batch, candidate.definitions())? {
-            // Reassembling identical products cannot gain missing retained coverage.
-            return Err(SourceProgramError::Update {
-                stage: "materialize retained requests",
-                error: UpdateError::MissingCoverage,
-            });
-        }
-    }
+    #[cfg(test)]
+    let collection_start = Instant::now();
+    scheduler.close_demands(&retained, &mut update_budget)?;
+    #[cfg(test)]
+    crate::source::work_metrics::collection_work(collection_start.elapsed());
+    #[cfg(test)]
+    let candidate_start = Instant::now();
+    let candidate = candidate::build(scheduler.finish()?, &inputs)?;
+    #[cfg(test)]
+    crate::source::work_metrics::candidate_work(candidate_start.elapsed());
+    candidate::check_retained(&candidate, &retained, &mut update_budget, &inputs)?;
+    Ok(candidate)
 }

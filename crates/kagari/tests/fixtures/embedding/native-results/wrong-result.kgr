@@ -1,0 +1,5 @@
+use example::results::wrong;
+
+pub fn run() -> i32 {
+    wrong().value()
+}

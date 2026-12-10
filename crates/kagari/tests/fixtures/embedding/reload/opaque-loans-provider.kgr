@@ -1,0 +1,7 @@
+pub native struct Stats;
+
+impl Stats {
+    pub native fn read(self) -> i32;
+
+    pub native fn heal(self) -> i32;
+}

@@ -1,17 +1,16 @@
-//! Concrete standard declarations and native implementations installed by the host.
-mod assembly;
-mod foundation;
+//! Authored standard providers and their separately installed Rust adapters.
+mod collections;
+mod json;
+mod math;
+mod random;
 
-pub mod catalog;
-pub mod declarations;
 pub mod identity;
+pub mod io;
 pub mod namespaces;
-use kagari_runtime::native::{binding::NativeResult, module::NativeModule};
+pub mod portable;
+pub mod source;
 
-/// Complete standard modules, ready for ordinary batch registration.
-pub fn modules() -> NativeResult<Vec<NativeModule>> {
-    assembly::modules()
-}
-
+#[cfg(test)]
+mod authored_standard;
 #[cfg(test)]
 mod tests;

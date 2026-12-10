@@ -1,17 +1,16 @@
-use super::{checked, insert};
+use super::{checked, insert, stripped};
+use crate::source::{lower::module_contract, program::lower_program_with_demands};
 use crate::tests::common::compilation;
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{lower::module_contract, program::lower_program_to_mir},
+use kagari_base::identity::DefinitionKind;
+use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
+use kagari_exec::{
+    abi::representation::ValueType, builtin_bridges::RuntimePrimitive, exec_types::PublicItem,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::{standard::RuntimePrimitive, types::PublicItem};
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     function::MirModule,
     instruction::{CallTarget, Instruction, Terminator},
     program::VerifiedMirProgram,
+    verify::{MirVerificationErrorKind, verify_mir},
 };
 use kagari_source::source_database::SourceDatabase;
 
@@ -28,7 +27,8 @@ fn lower(files: &[(&str, &str)]) -> VerifiedMirProgram {
     let input = compilation(&program);
     let contract =
         module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
-    let mir = lower_program_to_mir(&compilation(&program), &Default::default()).unwrap();
+    let mir =
+        lower_program_with_demands(&compilation(&program), &Default::default(), None).unwrap();
     let public_statics = |items: &[PublicItem]| {
         items
             .iter()
@@ -39,7 +39,7 @@ fn lower(files: &[(&str, &str)]) -> VerifiedMirProgram {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        public_statics(&contract.records().public_items),
+        public_statics(&contract.public_items),
         public_statics(
             &mir.modules()
                 .iter()
@@ -56,7 +56,7 @@ fn module<'a>(program: &'a VerifiedMirProgram, path: &[&str]) -> &'a MirModule {
     program
         .modules()
         .iter()
-        .find(|module| module.identity.path == path)
+        .find(|module| module.identity.path_eq(path))
         .unwrap()
 }
 
@@ -93,7 +93,6 @@ fn interpolation_steps(program: &VerifiedMirProgram) -> Vec<String> {
         }
     }
     assert!(pending_read.is_none());
-    lower_program_to_bytecode(program, &Default::default()).unwrap();
     steps
 }
 
@@ -220,47 +219,53 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
                 Some(&slot.contract.ty)
             );
             assert!(!initializer.effects.may_suspend);
-            let identity = mir
-                .definitions()
-                .resolve(initializer.instance.declaration)
-                .unwrap();
-            assert_eq!(identity.segments().count(), 1);
-            assert_eq!(identity.last().unwrap().kind, DefinitionKind::Function);
-            assert!(
-                slot.contract.accepts_initializer_identity(
-                    initializer.instance.declaration,
-                    mir.definitions()
-                )
-            );
-            assert!(!owner.abi.public_items.iter().any(|item| matches!(item, PublicItem::Function(function) if function.name == initializer.name)));
+            let identity = &initializer.instance.declaration;
+            assert_eq!(identity.depth(), 1);
+            assert_eq!(identity.kind(), Some(DefinitionKind::Static));
+            assert_eq!(identity, &slot.contract.declaration);
+            assert!(initializer.instance.arguments.is_empty());
+            assert!(initializer.instance.generated.is_none());
+            assert!(!owner.abi.public_items.iter().any(|item| matches!(item, PublicItem::Function(function) if function.signature.name == initializer.name)));
         }
     }
-    let bytes = encode_program(&mir, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        bytes,
-        encode_program(&decoded, &Default::default()).unwrap()
-    );
-    for input in [&mir, &decoded] {
-        let bytecode = lower_program_to_bytecode(input, &Default::default()).unwrap();
-        let supplier = bytecode
-            .program()
-            .modules
-            .iter()
-            .find(|module| module.identity.path == ["dep"])
-            .unwrap();
-        let consumer = bytecode
-            .program()
-            .modules
-            .iter()
-            .find(|module| module.identity.path == ["root"])
-            .unwrap();
-        assert_eq!(consumer.module_slots[0], supplier.module_slots[1]);
-        for slot in &supplier.module_slots {
-            let initializer = &supplier.functions[slot.initializer.index()];
-            assert!(initializer.metadata.params.is_empty());
-        }
+    // Same supplier and result type, but neither initializer may initialize the other static.
+    let mut swapped = supplier.clone();
+    let first = swapped.module_slots[0].initializer;
+    swapped.module_slots[0].initializer = swapped.module_slots[1].initializer;
+    swapped.module_slots[1].initializer = first;
+    assert!(matches!(
+        verify_mir(swapped, &Default::default()),
+        Err(error) if error.kind == MirVerificationErrorKind::InvalidModuleSlot
+    ));
+
+    let cancel = Default::default();
+    let decoded = stripped(&mir, &cancel);
+    let program = decoded.program();
+    let supplier = program
+        .modules
+        .iter()
+        .find(|module| module.identity.path_eq(&["dep"]))
+        .unwrap();
+    let consumer = &program.modules[program.root.index()];
+    assert_eq!(consumer.statics[0], supplier.statics[1]);
+    for slot in &supplier.statics {
+        let initializer = &program.functions[slot.initializer.index()];
+        assert!(initializer.signature.params.is_empty());
+        let identity = &initializer.identity;
+        assert_eq!(identity.declaration, slot.contract.declaration);
+        assert!(identity.arguments.is_empty());
+        assert!(identity.generated.is_none());
     }
+    let mut swapped = program.clone();
+    let first = supplier.statics[0].initializer.index();
+    let second = supplier.statics[1].initializer.index();
+    let first_key = swapped.functions[first].identity.clone();
+    swapped.functions[first].identity = swapped.functions[second].identity.clone();
+    swapped.functions[second].identity = first_key;
+    assert!(matches!(
+        VerifiedCompactProgram::new(swapped, &cancel),
+        Err(VerifyError::InvalidProduct("static initializer contract"))
+    ));
 }
 
 #[test]
@@ -333,14 +338,14 @@ fn unused_initializers_retain_closures_generics_coercions_and_static_body_captur
         initializer.semantic.result.as_ref(),
         Some(&view.contract.ty)
     );
-    lower_program_to_bytecode(&mir, &Default::default()).unwrap();
+    stripped(&mir, &Default::default());
 
     // A module with no authored function still owns real initializer/adapter bodies.
     let only_statics = lower(&[(
         "root",
         "static val COMPARE: bool = (1, 2) == (1, 2); static val EMPTY: () = ();",
     )]);
-    lower_program_to_bytecode(&only_statics, &Default::default()).unwrap();
+    stripped(&only_statics, &Default::default());
 }
 
 #[test]
@@ -400,7 +405,6 @@ fn static_assignment_loads_precede_rhs_and_preserve_the_compound_left_operand() 
                 .any(|block| matches!(block.terminator, Some(Terminator::Return(_))))
         );
     }
-    lower_program_to_bytecode(&mir, &Default::default()).unwrap();
 }
 
 #[test]
@@ -457,5 +461,4 @@ fn static_roots_are_captured_early_but_projections_are_read_after_rhs() {
             .count(),
         1
     );
-    lower_program_to_bytecode(&mir, &Default::default()).unwrap();
 }

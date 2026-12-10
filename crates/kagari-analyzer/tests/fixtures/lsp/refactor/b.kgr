@@ -1,0 +1,13 @@
+fn sibling() -> i32 {
+    super::a::tick() + crate::crate_tick()
+}
+
+struct Generic<T> {
+    val value: T,
+}
+
+impl<T> crate::Compute for Generic<T> {
+    fn run(self) -> i32 {
+        sibling()
+    }
+}

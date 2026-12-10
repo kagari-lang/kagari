@@ -1,0 +1,5 @@
+use std::hash::Hash;
+
+pub trait Readable<T: Eq + Hash> {
+    fn get(self, amount: T) -> T;
+}

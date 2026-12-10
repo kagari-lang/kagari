@@ -1,0 +1,195 @@
+use alloc::string::String;
+
+use core::array as _;
+
+use core::char::CharTryFromError;
+
+use core::cmp::{PartialEq, Ordering::{Equal, Greater, Less}};
+
+use core::convert::{From, TryFrom};
+
+use core::default::Default;
+
+use core::iter::{Iterable, Iterator};
+
+use core::num::TryFromIntError;
+
+use core::option::{Option, Some, None};
+
+use core::result::Result::{Err, Ok};
+
+use core::task::{TaskScope, join};
+
+fn numeric(value: i32) ->(i32, bool) {
+    match i8::try_from(value) {
+        Ok(narrow) => (i32::from(narrow), false),
+        Err(TryFromIntError::OutOfRange) => (0, true),
+    }
+}
+
+fn integer_policies(value: i8) ->(Option<i8>, i8, i8, (i8, bool)) {
+    (
+        value.checked_add(1i8),
+        value.wrapping_add(1i8),
+        value.saturating_add(1i8),
+        value.overflowing_add(1i8),
+    )
+}
+
+fn character(value: u32) ->(char, bool) {
+    match char::try_from(value) {
+        Ok(scalar) => (scalar, false),
+        Err(CharTryFromError::InvalidScalar) => (char::default(), true),
+    }
+}
+
+fn array(index: u64) ->(u64, i32) {
+    val values = [11, 22, 33];
+    (values.len(), values[index])
+}
+
+pub fn check_numeric(input: i32, expected: i32, failed: bool) -> bool {
+    val (value, out_of_range) = numeric(input);
+    value == expected && out_of_range == failed
+}
+
+pub fn integer_order(left: i8, right: i8) -> i32 {
+    match left.cmp(right) {
+        Less => -1,
+        Equal => 0,
+        Greater => 1
+    }
+}
+
+pub fn float_order(left: f64, right: f64) -> i32 {
+    match left.partial_cmp(right) {
+        Option::Some(Less) => -1,
+        Option::Some(Equal) => 0,
+        Option::Some(Greater) => 1,
+        Option::None => 2
+    }
+}
+
+pub fn check_character(input: u32, expected: char, failed: bool) -> bool {
+    val (value, invalid_scalar) = character(input);
+    value == expected && invalid_scalar == failed
+}
+
+pub fn check_overflowing_policies() -> bool {
+    val (checked, wrapped, saturated, (value, overflow)) = integer_policies(127i8);
+    match checked {
+        Option::None => wrapped == -128i8 && saturated == 127i8 && value == -128i8 && overflow,
+        Option::Some(_) => false,
+    }
+}
+
+pub fn check_in_range_policies() -> bool {
+    val (checked, wrapped, saturated, (value, overflow)) = integer_policies(41i8);
+    match checked {
+        Option::Some(sum) => sum == 42i8 && wrapped == 42i8 && saturated == 42i8 && value == 42i8 &&
+            !overflow,
+        Option::None => false,
+    }
+}
+
+pub fn check_array(index: u64, expected_len: u64, expected_value: i32) -> bool {
+    val (length, value) = array(index);
+    length == expected_len && value == expected_value
+}
+
+struct ArrayItem {
+    var value: i32
+}
+
+pub fn check_array_iteration() -> bool {
+    val values = [ArrayItem { value: 1 }, ArrayItem { value: 2 }];
+    val cursor = values.iter();
+    val alias = cursor;
+    values[0] = ArrayItem { value: 3 };
+    if val Some(item) = alias.next() {
+        if item.value != 3 {
+            return false;
+        }
+        item.value = 4;
+    } else {
+        return false;
+    }
+    var rest = 0;
+    for item in cursor {
+        rest = rest * 10 + item.value;
+    }
+    if rest != 2 {
+        return false;
+    }
+    var from_start = 0;
+    for item in values {
+        from_start = from_start * 10 + item.value;
+    }
+    val empty: [ArrayItem] = [];
+    match (alias.next(), empty.iter().next()) {
+        (None, None) => from_start == 42,
+        _ => false,
+    }
+}
+
+fn matches_range<T: PartialEq, I: Iterable<Item = T>>(range: I, expected: [T]) -> bool {
+    var index = 0u64;
+    for item in range {
+        if index >= expected.len() || item != expected[index] {
+            return false;
+        }
+        index += 1u64;
+    }
+    index == expected.len()
+}
+
+pub fn check_range_iteration() -> bool {
+    val empty: [i8] = [];
+    if !matches_range(-1i8..2i8, [-1i8, 0i8, 1i8]) || !matches_range(1i8..1i8, empty) ||
+        !matches_range(1i8..0i8, empty) ||
+        !matches_range(1i8..=0i8, empty) {
+        return false;
+    }
+    val max = 18446744073709551615u64;
+    val range = (max - 1u64)..=max;
+    val cursor = range.iter();
+    match (cursor.next(), cursor.next(), cursor.next(), cursor.next()) {
+        (Some(first), Some(last), None, None) => first == max - 1u64 && last == max &&
+            matches_range(range, [max - 1u64, max]) &&
+            matches_range(max..=max, [max]),
+        _ => false,
+    }
+}
+
+pub fn default_text() -> String {
+    String::default()
+}
+
+pub fn trim_text(value: String) -> String {
+    value.trim()
+}
+
+pub fn byte_length(value: String) -> u64 {
+    value.len()
+}
+
+pub async fn scoped(scope: TaskScope, value: i32) -> i32 {
+    match scope.spawn(
+        async {
+            value + 1
+        }
+    ) {
+        Ok(task) => {
+            val (task_result, extra) = join(
+                async {
+                    task.await
+                },
+                async {
+                    1
+                }
+            ).await;
+            task_result + extra
+        },
+        Err(_) => -1,
+    }
+}

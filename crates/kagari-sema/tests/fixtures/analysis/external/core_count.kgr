@@ -1,0 +1,5 @@
+use core::iter::Iterator;
+
+fn size<I: Iterator>(it: I) -> u64 {
+    it.count()
+}

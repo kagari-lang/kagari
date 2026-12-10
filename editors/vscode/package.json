@@ -1,7 +1,7 @@
 {
   "name": "kagari-language",
   "displayName": "Kagari",
-  "description": "Declarative syntax highlighting and basic editing support for Kagari.",
+  "description": "Syntax highlighting and language server support for Kagari.",
   "version": "0.1.0",
   "publisher": "kagari-lang",
   "license": "MIT OR Apache-2.0",
@@ -15,9 +15,16 @@
   },
   "categories": ["Programming Languages"],
   "keywords": ["kagari", "syntax", "highlighting"],
+  "main": "./dist/extension.cjs",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onLanguage:kagari"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false, "description": "Kagari starts an analyzer and can run configured workspace check commands." },
+    "virtualWorkspaces": false
+  },
   "scripts": {
     "test": "node --test ../tests/vscode/*.test.mjs",
-    "package": "vsce package --no-dependencies --out ../../target/editors/kagari-language-0.1.0.vsix"
+    "package": "node ../scripts/package-vscode.mjs"
   },
   "contributes": {
     "languages": [
@@ -34,6 +41,72 @@
         "scopeName": "source.kagari",
         "path": "./syntaxes/kagari.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      { "command": "kagari.refreshDeclarations", "title": "Refresh Host Declarations", "category": "Kagari" },
+      { "command": "kagari.runCheck", "title": "Check Workspace", "category": "Kagari" }
+    ],
+    "configuration": {
+      "title": "Kagari",
+      "properties": {
+        "kagari.server.path": {
+          "type": "string", "default": "kagari-analyzer", "scope": "machine",
+          "description": "Analyzer executable path or command on the extension host's PATH."
+        },
+        "kagari.server.debugTcpAddress": {
+          "type": "string", "default": "", "scope": "machine",
+          "description": "Connect to an existing analyzer on a loopback address such as 127.0.0.1:9257 or [::1]:9257. Leave empty to start the analyzer over stdio."
+        },
+        "kagari.server.trace": {
+          "type": "string", "default": "off", "scope": "machine",
+          "description": "Analyzer trace destination for stdio launch. Use off, stderr, or an absolute file path."
+        },
+        "kagari.lint.enabled": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Publish Kagari lint diagnostics for open files."
+        },
+        "kagari.inlayHints.bindingTypes": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Show inferred local binding types."
+        },
+        "kagari.inlayHints.closureParameterTypes": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Show inferred closure parameter types."
+        },
+        "kagari.inlayHints.chainedTypes": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Show intermediate types in multiline expression chains."
+        },
+        "kagari.codeLens.references": {
+          "type": "boolean", "default": false, "scope": "window",
+          "description": "Show workspace reference counts above declarations."
+        },
+        "kagari.codeLens.implementations": {
+          "type": "boolean", "default": false, "scope": "window",
+          "description": "Show workspace implementation counts above traits."
+        },
+        "kagari.checkOnSave.mode": {
+          "type": "string", "enum": ["inProcess", "external", "off"], "default": "inProcess", "scope": "window",
+          "description": "Choose the workspace checker to run on save."
+        },
+        "kagari.checkOnSave.command": {
+          "type": "object", "default": { "program": "", "args": [], "verifiedInput": false }, "scope": "window",
+          "additionalProperties": false,
+          "properties": {
+            "program": { "type": "string", "description": "External checker executable." },
+            "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments passed directly to the executable." },
+            "verifiedInput": { "type": "boolean", "description": "Require the frozen-input and input-receipt protocol for verified diagnostics." }
+          },
+          "description": "Command used when the workspace checker mode is external."
+        },
+        "kagari.checkOnSave.maxThreads": {
+          "type": ["integer", "null"], "minimum": 1, "default": null, "scope": "window",
+          "description": "Maximum workspace check workers. The analyzer caps concurrency at half the available CPUs, with at least one worker."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
   }
 }

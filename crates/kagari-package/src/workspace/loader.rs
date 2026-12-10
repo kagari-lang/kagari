@@ -1,6 +1,5 @@
 use crate::{
     error::PackageError,
-    identity::{PackageFamily, source_namespace},
     input::InputTree,
     manifest::{DependencySource, Inheritance, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest},
     path,
@@ -9,11 +8,12 @@ use crate::{
         discovery::{self, Discovery},
     },
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
 struct ManifestFile {
+    key: String,
     origin: String,
     manifest: Manifest,
 }
@@ -27,12 +27,12 @@ struct Loader<'a, T> {
 pub(super) fn load(
     input: &impl InputTree,
     directory: &str,
-    namespace: Option<&str>,
     limits: WorkspaceLimits,
     policy: MemberDiscovery,
     cancel: &CancellationToken,
 ) -> Result<WorkspaceInputs, PackageError> {
     cancel.check()?;
+
     let directory = path::join(
         "",
         if directory.is_empty() { "." } else { directory },
@@ -51,7 +51,7 @@ pub(super) fn load(
     let manifest = loader.require(&directory)?;
     let owner = loader.owner(&directory, &manifest)?;
     let Some(owner) = owner else {
-        return loader.standalone(&directory, &manifest, namespace);
+        return loader.standalone(&directory, &manifest);
     };
     let root = loader.require(&owner)?;
     let configuration = root
@@ -72,9 +72,8 @@ pub(super) fn load(
                 "explicit workspace excludes this package",
             ));
         }
-        return loader.standalone(&directory, &manifest, namespace);
+        return loader.standalone(&directory, &manifest);
     }
-    let namespace = source_namespace(configuration.namespace.as_deref(), namespace)?;
     let mut pending = loader
         .discovery
         .expand(&owner, &configuration.members, &root.origin)?;
@@ -106,12 +105,6 @@ pub(super) fn load(
         let package = member.manifest.package.as_ref().ok_or_else(|| {
             PackageError::input(&member.origin, "workspace member must contain [package]")
         })?;
-        if package.namespace.is_some() {
-            return Err(PackageError::input(
-                &member.origin,
-                "workspace packages inherit workspace.namespace; remove package.namespace",
-            ));
-        }
         if !names.insert(package.name.clone()) {
             return Err(PackageError::input(
                 &member.origin,
@@ -141,11 +134,7 @@ pub(super) fn load(
                 pending.insert(target.clone());
             }
         }
-        let family = PackageFamily::new(
-            &namespace,
-            &path::relative(&owner, &member_directory),
-            &normalized.name,
-        )?;
+        let family = input.package_family(&member.key, &normalized.name)?;
         members.insert(
             member_directory,
             WorkspacePackage {
@@ -181,7 +170,6 @@ pub(super) fn load(
     cancel.check()?;
     Ok(WorkspaceInputs {
         directory: owner.clone(),
-        namespace,
         members,
         default_members,
         invoking_member: (directory != owner).then_some(directory),
@@ -208,7 +196,7 @@ impl<T: InputTree> Loader<'_, T> {
         else {
             return Ok(None);
         };
-        if let Some(previous) = self.physical.insert(source.key, directory.into()) {
+        if let Some(previous) = self.physical.insert(source.key.clone(), directory.into()) {
             return Err(PackageError::input(
                 &source.origin,
                 format!("manifest already loaded through {previous}"),
@@ -216,6 +204,7 @@ impl<T: InputTree> Loader<'_, T> {
         }
         let manifest = Manifest::parse(&source.origin, &source.text, self.discovery.cancel)?;
         let file = ManifestFile {
+            key: source.key,
             origin: source.origin,
             manifest,
         };
@@ -268,22 +257,17 @@ impl<T: InputTree> Loader<'_, T> {
         &self,
         directory: &str,
         file: &ManifestFile,
-        supplied: Option<&str>,
     ) -> Result<WorkspaceInputs, PackageError> {
-        let package = file
-            .manifest
-            .package
-            .as_ref()
-            .ok_or_else(|| PackageError::input(&file.origin, "expected standalone package"))?;
-        let namespace = source_namespace(package.namespace.as_deref(), supplied)?;
         let manifest = file
             .manifest
             .normalize(&file.origin, directory, None, self.discovery.cancel)?
-            .expect("package checked");
-        let family = PackageFamily::new(&namespace, "", &manifest.name)?;
+            .ok_or_else(|| PackageError::input(&file.origin, "expected standalone package"))?;
+        let family = self
+            .discovery
+            .input
+            .package_family(&file.key, &manifest.name)?;
         Ok(WorkspaceInputs {
             directory: directory.into(),
-            namespace,
             members: [(
                 directory.into(),
                 WorkspacePackage {

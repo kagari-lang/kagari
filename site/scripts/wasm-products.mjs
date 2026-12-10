@@ -132,7 +132,7 @@ async function tools() {
  * adapter files. Test inputs can invalidate products; production inputs cannot be missed
  * merely because a new file has not yet been staged. No dependency on git dirtiness.
  */
-async function inputs(identity) {
+export async function productInputs(identity) {
   const files = {};
   async function visit(directory, prefix) {
     for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -145,7 +145,13 @@ async function inputs(identity) {
     }
   }
   await visit(join(repositoryRoot, 'crates'), 'crates');
-  for (const name of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml', 'site/scripts/wasm-products.mjs']) {
+  await visit(join(repositoryRoot, 'library'), 'library');
+  for (const name of [
+    'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml',
+    'site/scripts/wasm-products.mjs',
+    'crates/kagari-core-image/core.kbc', 'crates/kagari-core-image/core.map',
+    'crates/kagari-stdlib/image/standard.kbc', 'crates/kagari-stdlib/image/standard.map',
+  ]) {
     const bytes = await optionalFile(join(repositoryRoot, name));
     files[name] = bytes === null ? null : sha256(bytes);
   }
@@ -173,7 +179,7 @@ async function readProducts() {
 const productHashes = (files) => Object.fromEntries([...files].map(([name, bytes]) => [name, { sha256: sha256(bytes), bytes: bytes.length }]));
 
 export function assertSourceFreeGraph(tree) {
-  const forbidden = /^(?:kagari-(?:source|syntax|hir|package|compiler|mir|codegen(?:-cranelift)?|analyzer|format|lint|cli)|cranelift(?:-.*)?|libloading)$/u;
+  const forbidden = /^(?:kagari-(?:core-source|std-source|source|syntax|hir|sema|package|compiler|mir|codegen(?:-cranelift)?|analyzer|format|lint|cli)|cranelift(?:-.*)?|libloading)$/u;
   const names = tree.trim().split(/\r?\n/u).map((line) => line.trim().split(/\s/u)[0]);
   assert(names.includes('kagari-web') && names.includes('kagari-runtime'), 'Incomplete source-free cargo tree');
   assert.deepEqual(names.filter((name) => forbidden.test(name)), [], 'Source-free production graph contains frontend/native tooling');
@@ -187,7 +193,7 @@ export async function verifyProducts() {
   assert.deepEqual(record.recipe, recipe, 'WASM recipe changed; rebuild products');
   const currentTools = await tools();
   assert.deepEqual(record.tools, currentTools.identity, 'WASM toolchain/environment changed; rebuild products');
-  assert.deepEqual(record.inputs, await inputs(currentTools.identity), 'Stale WASM Rust/script inputs; rebuild products');
+  assert.deepEqual(record.inputs, await productInputs(currentTools.identity), 'Stale WASM Rust/script inputs; rebuild products');
   assertSourceFreeGraph(record.sourceFreeGraph);
   assert.deepEqual(record.products, productHashes(await readProducts()), 'WASM product bytes changed; rebuild products');
   return record;
@@ -241,7 +247,7 @@ export async function buildProducts() {
   // A failed/partial build cannot leave a successful freshness claim behind.
   await rm(recordPath, { force: true });
   const discovered = await tools();
-  const before = await inputs(discovered.identity);
+  const before = await productInputs(discovered.identity);
   const installed = await runCommand('rustup', ['target', 'list', '--installed'], { timeout: 10_000 });
   assert(installed.stdout.split(/\s+/u).includes(target), `Missing target. Run explicitly: rustup target add ${target}`);
   const tree = await buildProductFiles(discovered.bindgen.command);
@@ -251,7 +257,7 @@ export async function buildProducts() {
   assert(WebAssembly.Module.exports(sourceModule).some(({ name }) => name === 'browsersession_compile'), 'Source product has no compile export');
   assert(!WebAssembly.Module.exports(artifactModule).some(({ name }) => /compile/iu.test(name)), 'Artifact product contains compile exports');
   assert(!/\bcompile\s*\(/u.test(files.get('artifact/kagari_web.js').toString('utf8')), 'Artifact JS exposes compile');
-  assert.deepEqual(await inputs(discovered.identity), before, 'Inputs changed while building; rerun after edits settle');
+  assert.deepEqual(await productInputs(discovered.identity), before, 'Inputs changed while building; rerun after edits settle');
   assert.deepEqual((await tools()).identity, discovered.identity, 'Toolchain changed during build');
   const record = { recipe, tools: discovered.identity, inputs: before, products: productHashes(files), sourceFreeGraph: tree, builtAt: new Date().toISOString() };
   const temporary = `${recordPath}.${process.pid}.tmp`;

@@ -1,0 +1,16 @@
+//! Re-exports numeric parsing and conversion errors from `core::num`.
+//! For extended floating-point operations, use `std::math::FloatMath`.
+//!
+//! ```kgr
+//! use alloc::string::String;
+//!
+//! use core::result::Result;
+//!
+//! use std::num::ParseError;
+//!
+//! use std::str::FromStr;
+//!
+//! fn parse(text: String) -> Result<i32, ParseError> { i32::from_str(text) }
+//! ```
+
+pub use core::num::{ParseError, TryFromIntError};

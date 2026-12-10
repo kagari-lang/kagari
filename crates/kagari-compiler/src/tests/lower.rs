@@ -4,27 +4,34 @@ mod struct_updates;
 use crate::{
     source::{
         lower::{
-            MirLoweringError, ModuleLowering, ModuleLoweringInputs,
-            instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
+            MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
             optimize_module,
         },
-        program::lower_program_to_mir,
+        program::lower_program_with_demands,
     },
     tests::common,
 };
-use kagari_abi::representation::ValueType;
-use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
-use kagari_common::identity::map::DefinitionContext;
-use kagari_contract::operations::BinaryOp;
-use kagari_hir::{aggregates::implementations::ImplementationSearchError, program::CheckedProgram};
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    abi::representation::ValueType, declarations::callable::CallableImplementation,
+    operations::BinaryOp,
+};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     function::MirFunction,
-    instruction::{CallTarget, Instruction, MirValue, RuntimeHelper, Terminator},
-    verify::{MirVerificationErrorKind, VerifiedMirModule},
+    instruction::{CallTarget, Constant, Instruction, MirValue, Terminator},
+    verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir},
+};
+use kagari_sema::{
+    aggregates::implementations::ImplementationSearchError, program::CheckedProgram,
 };
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
+const STANDARD_VEC_EFFECTS: &str = include_str!("../../tests/fixtures/standard-vec-effects.kgr");
 
 /// Exercise module-local admissions without debiting the provider closure's products.
 /// The planner still receives the admitted complete semantic environment.
@@ -37,22 +44,36 @@ fn lower_budgeted_root(
         .check()
         .map_err(|_| MirLoweringError::Cancelled)?;
     let input = compilation(program);
-    let context = input.definition_context();
-    let inputs = ModuleLoweringInputs::new(&input, &context);
-    let mut bridges = BridgeIdentities::default();
-    let mut state = ModuleLowering::initialize(
-        input.module(input.root()).unwrap(),
-        &inputs,
-        options,
-        &mut bridges,
-    )?;
-    state.process(&Default::default(), &inputs, options, &mut bridges)?;
-    optimize_module(state.snapshot(&inputs, options)?.module, options)
+    let inputs = ModuleLoweringInputs::new(&input, &options.cancel)?;
+    let mut state =
+        ModuleLowering::initialize(input.module(input.root()).unwrap(), &inputs, options)?;
+    state.process(&Default::default(), &inputs, options)?;
+    let module = state.finish(&inputs, options)?.module;
+    optimize_module(verify_mir(module, &options.cancel)?, options)
+}
+
+#[test]
+fn inherent_constant_lowers_the_selected_initializer_not_the_trait_default() {
+    let program = common::program_ok(include_str!("../../tests/fixtures/inherent-constant.kgr"));
+    let module = lower_root(&program, &MirLoweringOptions::default()).unwrap();
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let values: Vec<_> = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|i| match i {
+            Instruction::LoadConst {
+                constant: Constant::I32(n),
+                ..
+            } => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, [40, 1, 4]);
 }
 
 #[test]
 fn generic_interface_instances_share_the_instantiation_budget() {
-    let context = DefinitionContext::new().unwrap();
     let checked = common::program_ok(
         "trait Read {} struct Holder<T> { val value: T } impl<T> Read for Holder<T> {} fn main() -> i32 { val first: Read = Holder { value: 20 }; val second: Read = Holder { value: 22 }; 42 }",
     );
@@ -64,13 +85,12 @@ fn generic_interface_instances_share_the_instantiation_budget() {
         },
     )
     .unwrap();
-    let bytecode =
-        common::adopt_bytecode(&context, common::bytecode_with_edited_root(&checked, &ir));
+    let bytecode = common::compact_with_edited_root(&checked, &ir);
     assert_eq!(
         bytecode.modules[bytecode.root.index()]
-            .interface_tables
+            .vtables
             .iter()
-            .filter(|table| !table.arguments.is_empty())
+            .filter(|table| !table.application.arguments.is_empty())
             .count(),
         1
     );
@@ -94,37 +114,34 @@ fn generic_interface_instances_share_the_instantiation_budget() {
 
 #[test]
 fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
-    let context = DefinitionContext::new().unwrap();
     let checked = common::program_ok(
         "struct Cell<T> { var value: T } enum Packet<T> { Data(T) } fn get<T>(x: Cell<T>) -> T { Cell { ..x }.value } fn main() -> (i32, bool) { val a = Cell { value: 1 }; val b = Cell { value: 2 }; val c = Cell { value: true }; val p = Packet::Data(a); (get(b), c.value) }",
     );
     let ir = lower_budgeted_root(
         &checked,
         &MirLoweringOptions {
-            max_generic_instances: 4,
+            // Two Cell applications, the Packet template and application, and get<i32>.
+            max_generic_instances: 5,
             ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(ir.structures.len(), 2);
-    assert_eq!(
-        ir.enumerations
-            .iter()
-            .filter(|layout| ir
-                .definitions()
-                .resolve(layout.declaration)
-                .unwrap()
-                .module()
-                == &ir.identity)
-            .count(),
-        1
-    );
+    let local_enums = ir
+        .enumerations
+        .iter()
+        .filter(|layout| layout.declaration.module() == &ir.identity);
+    let (instances, templates): (Vec<_>, Vec<_>) =
+        local_enums.partition(|layout| layout.arguments.iter().all(|ty| ty.is_concrete()));
+    assert_eq!(instances.len(), 1);
+    assert_eq!(templates.len(), 1);
+    assert_eq!(instances[0].declaration, templates[0].declaration);
     assert_eq!(ir.functions.len(), 2);
-    common::adopt_bytecode(&context, common::bytecode_with_edited_root(&checked, &ir));
+    common::compact_with_edited_root(&checked, &ir);
     let Err(MirLoweringError::Diagnostic(d)) = lower_budgeted_root(
         &checked,
         &MirLoweringOptions {
-            max_generic_instances: 3,
+            max_generic_instances: 4,
             ..Default::default()
         },
     ) else {
@@ -134,7 +151,7 @@ fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
         d.kind,
         DiagnosticKind::CompileLimitExceeded {
             resource: "generic instances",
-            limit: 3
+            limit: 4
         }
     ));
 }
@@ -188,25 +205,14 @@ fn checked_enum_constructors_lower_to_nominal_layout_operands() {
         assert_eq!(
             ir.enumerations
                 .iter()
-                .filter(|layout| ir
-                    .definitions()
-                    .resolve(layout.declaration)
-                    .unwrap()
-                    .module()
-                    == &ir.identity)
+                .filter(|layout| layout.declaration.module() == &ir.identity)
                 .count(),
             1
         );
         let layout = ir
             .enumerations
             .iter()
-            .find(|layout| {
-                ir.definitions()
-                    .resolve(layout.declaration)
-                    .unwrap()
-                    .module()
-                    == &ir.identity
-            })
+            .find(|layout| layout.declaration.module() == &ir.identity)
             .unwrap();
         let instruction = ir.functions[0]
             .blocks
@@ -238,9 +244,9 @@ enum Local<T> { Some(T), None }
 use self::Local::{Some, None};
 fn make<T>(value: T) -> Option<T> { Present(value) }
 fn main() -> i32 {
-    val native = make(41);
+    val provided = make(41);
     val local = Some(1);
-    val base = match native { Absent => 0, Present(value) => value };
+    val base = match provided { Absent => 0, Present(value) => value };
     match local { None => 0, Some(value) => base + value }
 }
 "#,
@@ -255,11 +261,7 @@ fn main() -> i32 {
         .enumerations
         .iter()
         .find(|layout| {
-            ir.definitions()
-                .resolve(layout.declaration)
-                .unwrap()
-                .to_path()
-                == kagari_types::language::binding::option_declaration()
+            layout.declaration.clone() == kagari_types::language::binding::option_declaration()
         })
         .unwrap();
     assert!(instructions.iter().any(|instruction| matches!(instruction, Instruction::MakeEnum {enumeration, variant: 0, ..} if enumeration.declaration == option.declaration)));
@@ -271,12 +273,10 @@ fn main() -> i32 {
         .enumerations
         .iter()
         .find(|enumeration| {
-            ir.definitions()
-                .resolve(enumeration.declaration)
-                .unwrap()
-                .segments()
-                .last()
-                .is_some_and(|segment| segment.name == "Local")
+            enumeration
+                .declaration
+                .name()
+                .is_some_and(|name| name == "Local")
         })
         .unwrap();
     for slot in [0, 1] {
@@ -297,35 +297,20 @@ fn main() -> i32 {
 
 #[test]
 fn monomorphizes_reachable_arguments_and_deduplicates_instances() {
-    let context = DefinitionContext::new().unwrap();
     let analyzed = common::program_ok(
         "fn unused<T>(x: T) -> T { x } fn echo<T>(x: T) -> T { x } fn wrap<U>(x: U) -> U { echo(x) } fn main() -> (i32, i32, String) { (wrap(7), echo(8), echo(\"ok\")) }",
     );
     let ir = lower_root(&analyzed, &Default::default()).unwrap();
     assert_eq!(ir.functions.len(), 4);
-    assert!(!ir.functions.iter().any(|function| {
-        ir.definitions()
-            .resolve(function.instance.declaration)
-            .unwrap()
-            .segments()
-            .last()
-            .unwrap()
-            .name
-            == "unused"
-    }));
+    assert!(
+        !ir.functions
+            .iter()
+            .any(|function| { function.instance.declaration.name().unwrap() == "unused" })
+    );
     let echo = ir
         .functions
         .iter()
-        .filter(|function| {
-            ir.definitions()
-                .resolve(function.instance.declaration)
-                .unwrap()
-                .segments()
-                .last()
-                .unwrap()
-                .name
-                == "echo"
-        })
+        .filter(|function| function.instance.declaration.name().unwrap() == "echo")
         .collect::<Vec<_>>();
     assert_eq!(echo.len(), 2);
     assert_eq!(echo[0].instance.declaration, echo[1].instance.declaration);
@@ -337,12 +322,11 @@ fn monomorphizes_reachable_arguments_and_deduplicates_instances() {
         .collect::<Vec<_>>();
     assert!(representations.contains(&ValueType::I32));
     assert!(representations.contains(&ValueType::Str));
-    common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
 fn unreachable_calls_after_return_do_not_create_instances() {
-    let context = DefinitionContext::new().unwrap();
     let analyzed =
         common::program_ok("fn grow<T>(x: T) { grow((x, x)); } fn main() { return; grow(1); }");
     let ir = lower_budgeted_root(
@@ -354,12 +338,11 @@ fn unreachable_calls_after_return_do_not_create_instances() {
     )
     .unwrap();
     assert_eq!(ir.functions.len(), 1);
-    common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
 fn irrefutable_match_arms_stop_unreachable_instantiation() {
-    let context = DefinitionContext::new().unwrap();
     for (first_arm, later_reachable) in [
         ("_ => 42", false),
         ("value => 42", false),
@@ -395,13 +378,12 @@ fn irrefutable_match_arms_stop_unreachable_instantiation() {
         }
         let ir = result.unwrap_or_else(|error| panic!("{first_arm}: {error:?}"));
         assert_eq!(ir.functions.len(), 1);
-        common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+        common::compact_with_edited_root(&analyzed, &ir);
     }
 }
 
 #[test]
 fn returning_call_argument_stops_later_arguments_and_instantiation() {
-    let context = DefinitionContext::new().unwrap();
     let analyzed = common::program_ok(
         "fn grow<T>(x: T) { grow((x, x)); } fn take<T>(first: (), second: T) {} fn main() -> i32 { take(if true { return 42; } else { return 7; }, grow(1)); }",
     );
@@ -414,12 +396,11 @@ fn returning_call_argument_stops_later_arguments_and_instantiation() {
     )
     .unwrap();
     assert_eq!(ir.functions.len(), 1);
-    common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
 fn returning_aggregate_member_stops_later_members() {
-    let context = DefinitionContext::new().unwrap();
     for expression in [
         "(if true { return 42; } else { return 7; }, grow(1))",
         "[if true { return 42; } else { return 7; }, grow(1)]",
@@ -461,45 +442,36 @@ fn returning_aggregate_member_stops_later_members() {
                 .all(|block| block.instructions.is_empty()),
             "{expression}"
         );
-        common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+        common::compact_with_edited_root(&analyzed, &ir);
     }
 }
 
 #[test]
-fn terminating_primitive_operands_do_not_emit_helpers_or_later_calls() {
-    let context = DefinitionContext::new().unwrap();
-    for expression in [
-        "(if true { return 42; } else { return 7; }) == grow(1)",
-        "type_of(if true { return 42; } else { return 7; })",
-    ] {
-        let analyzed = common::program_ok(&format!(
-            "fn grow<T>(x: T) {{ grow((x, x)); }} fn main() -> i32 {{ {expression}; }}"
-        ));
-
-        let ir = lower_budgeted_root(
-            &analyzed,
-            &MirLoweringOptions {
-                max_generic_instances: 0,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(ir.functions.len(), 1);
-        assert!(
-            ir.functions[0]
-                .blocks
-                .iter()
-                .filter(|block| matches!(block.terminator, Some(Terminator::Unreachable)))
-                .all(|block| block.instructions.is_empty()),
-            "{expression}"
-        );
-        common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
-    }
+fn terminating_equality_operand_prevents_later_calls() {
+    let analyzed = common::program_ok(include_str!(
+        "../../tests/fixtures/terminating-equality-operand.kgr"
+    ));
+    let ir = lower_budgeted_root(
+        &analyzed,
+        &MirLoweringOptions {
+            max_generic_instances: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ir.functions.len(), 1);
+    assert!(
+        ir.functions[0]
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, Some(Terminator::Unreachable)))
+            .all(|block| block.instructions.is_empty())
+    );
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
 fn terminating_place_components_stop_remaining_indexes_and_rhs() {
-    let context = DefinitionContext::new().unwrap();
     for target in [
         "grid[index(if true { return 42; } else { return 7; })][grow(1)]",
         "matrix(if true { return 42; } else { return 7; })[grow(1)][0]",
@@ -524,16 +496,7 @@ fn terminating_place_components_stop_remaining_indexes_and_rhs() {
         let main = ir
             .functions
             .iter()
-            .find(|function| {
-                ir.definitions()
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .segments()
-                    .last()
-                    .unwrap()
-                    .name
-                    == "main"
-            })
+            .find(|function| function.instance.declaration.name().unwrap() == "main")
             .unwrap();
         assert!(
             main.blocks
@@ -542,13 +505,12 @@ fn terminating_place_components_stop_remaining_indexes_and_rhs() {
                 .all(|block| block.instructions.is_empty()),
             "{target}"
         );
-        common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+        common::compact_with_edited_root(&analyzed, &ir);
     }
 }
 
 #[test]
 fn recursive_instantiation_reuses_the_current_instance() {
-    let context = DefinitionContext::new().unwrap();
     let analyzed = common::program_ok(
         "fn repeat<T>(x: T, n: i32) -> T { if n == 0 { x } else { repeat(x, n - 1) } } fn main() -> i32 { repeat(7, 3) }",
     );
@@ -561,7 +523,7 @@ fn recursive_instantiation_reuses_the_current_instance() {
     )
     .unwrap();
     assert_eq!(ir.functions.len(), 2);
-    common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
+    common::compact_with_edited_root(&analyzed, &ir);
 }
 
 #[test]
@@ -690,37 +652,17 @@ fn normalizes_ir_operands_as_typed_values() {
 
 #[test]
 fn integer_operations_expose_traps_to_downstream_backends() {
-    let context = DefinitionContext::new().unwrap();
     for expression in ["value + 1", "value - 1", "value * 2", "value / 2", "-value"] {
         let analyzed =
             common::program_ok(&format!("fn main(value: i32) -> i32 {{ {expression} }}"));
         let ir = lower_root(&analyzed, &Default::default()).unwrap();
         assert!(ir.functions[0].effects.may_trap, "{expression}");
-        let bytecode =
-            common::adopt_bytecode(&context, common::bytecode_with_edited_root(&analyzed, &ir));
-        assert!(
-            bytecode.modules[bytecode.root.index()].functions[0]
-                .metadata
-                .effects
-                .may_trap,
-            "{expression}"
-        );
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn records_ir_function_effect_summary() {
-    let analyzed = common::program_ok(
-        r#"
-fn main() -> u64 {
-    val values = Vec::from([1, 2]);
-    values.push(3);
-    print("ok");
-    values.len()
-}
-"#,
-    );
+    let analyzed = common::program_ok_with_io(STANDARD_VEC_EFFECTS);
     let ir = lower_root(&analyzed, &Default::default()).expect("ir lowering should succeed");
     let effects = ir.functions[0].effects;
 
@@ -733,7 +675,6 @@ fn main() -> u64 {
     assert!(effects.touches_runtime);
     assert!(effects.may_trap);
 }
-*/
 
 #[test]
 fn records_ir_source_span_and_local_debug_metadata() {
@@ -786,13 +727,33 @@ fn lowers_if_expression_into_branching_blocks() {
         function.blocks[0].terminator,
         Some(Terminator::Branch { .. })
     ));
+    let (join, block) = function
+        .blocks
+        .iter()
+        .enumerate()
+        .find(|(_, block)| !block.parameters.is_empty())
+        .unwrap();
+    let [result] = block.parameters.as_slice() else {
+        panic!("one result parameter")
+    };
+    assert!(matches!(block.terminator, Some(Terminator::Return(Some(value))) if value == *result));
+    let inputs: Vec<_> = function
+        .blocks
+        .iter()
+        .filter_map(|block| match block.terminator {
+            Some(Terminator::Jump(target)) if target.index() == join => {
+                Some(&block.edge_arguments[0])
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs.len(), 2);
     assert!(
-        function
-            .blocks
+        inputs
             .iter()
-            .flat_map(|block| block.instructions.iter())
-            .any(|instruction| matches!(instruction, Instruction::Move { .. }))
+            .all(|arguments| arguments.len() == 1 && arguments[0] != *result)
     );
+    assert_ne!(inputs[0], inputs[1]);
 }
 
 #[test]
@@ -938,66 +899,69 @@ fn main() -> i32 {
             .iter()
             .any(|instruction| matches!(instruction, Instruction::WriteAggregateIndex { .. }))
     );
-    assert!(!instructions.iter().any(|instruction| matches!(
-        instruction,
-        Instruction::Call {
-            callee: CallTarget::RuntimeHelper(
-                RuntimeHelper::ReflectSetField(_) | RuntimeHelper::ReflectSetIndex
-            ),
-            ..
-        }
-    )));
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn foundation_calls_lower_to_checked_native_imports() {
-    let analyzed = common::program_ok(
-        r#"
-fn main() -> u64 {
-    val values = Vec::from([1, 2]);
-    values.push(3);
-    values.pop();
-    values.len()
-}
-"#,
-    );
-    let program = lower_program_to_mir(&compilation(&analyzed), &Default::default()).unwrap();
-    let ir = program
-        .modules()
+    let analyzed = common::program_ok_with_io(STANDARD_VEC_EFFECTS);
+    let ir = lower_root(&analyzed, &Default::default()).unwrap();
+    let owner = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
+    let provider = super::standard::evidence()
         .iter()
-        .find(|module| &module.identity == program.root())
+        .find(|module| module.identity == owner)
         .unwrap();
-    let function = &ir.functions[0];
+    let function = ir
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .unwrap();
+    let calls = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::Call {
+                callee: CallTarget::Native(import),
+                ..
+            } => Some(import),
+            _ => None,
+        });
 
+    let mut inherent_impl = None;
     for member in ["push", "pop", "len"] {
-        let expected = common::standard_vec_binding(member);
-        let calls = function
-            .blocks
+        let imports: Vec<_> = calls
+            .clone()
+            .filter(|import| import.instance.declaration.name() == Some(member))
+            .collect();
+        let [import] = imports.as_slice() else {
+            panic!("expected one native Vec::{member} import, got {imports:?}");
+        };
+        let declaration = &import.instance.declaration;
+        assert_eq!(declaration.module(), &owner);
+        // Fluent `push` identifies the inherent impl rather than `MutableList`.
+        let parent = declaration.parent().unwrap();
+        assert_eq!(*inherent_impl.get_or_insert(parent), parent);
+        let installed = provider
+            .native_declarations
             .iter()
-            .flat_map(|block| &block.instructions)
-            .filter_map(|instruction| {
-                let Instruction::Call {
-                    callee: CallTarget::Native(import),
-                    ..
-                } = instruction
-                else {
-                    return None;
-                };
-                (ir.definitions().resolve(import.binding).unwrap().to_path() == expected)
-                    .then_some(import)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(calls.len(), 1, "{expected:?}");
+            .find(|item| &item.declaration == declaration)
+            .unwrap();
+        assert_eq!(
+            installed.function.implementation,
+            CallableImplementation::Native(import.binding.clone())
+        );
+        let receiver = &import.signature.params[0];
+        let TyKind::NativeObject(vec) = receiver.kind() else {
+            panic!("Vec::{member} receiver: {receiver:?}");
+        };
+        assert_eq!(vec.declaration.name(), Some("Vec"));
+        assert_eq!(vec.declaration.module(), &owner);
+        assert_eq!(vec.arguments, [Ty::builtin(BuiltinType::I32)]);
         if member == "push" {
-            assert_eq!(
-                calls[0].signature.result, calls[0].signature.params[0],
-                "Vec::push must return its receiver, not Unit"
-            );
+            assert_eq!(&import.signature.result, receiver, "Vec::push is fluent");
         }
     }
 }
-*/
 
 #[test]
 fn lowers_tuple_array_struct_and_access_expressions() {
@@ -1015,7 +979,8 @@ fn main() -> () {
 }
 "#,
     );
-    let program = lower_program_to_mir(&compilation(&analyzed), &Default::default()).unwrap();
+    let program =
+        lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
     let ir = program
         .modules()
         .iter()
@@ -1044,15 +1009,15 @@ fn main() -> () {
             .flat_map(|block| block.instructions.iter())
             .any(|instruction| matches!(instruction, Instruction::MakeStruct { .. }))
     );
-    let expected_index = common::standard_array_index_binding();
     assert!(
         function
             .blocks
             .iter()
             .flat_map(|block| block.instructions.iter())
-            .any(|instruction| matches!(instruction, Instruction::Call { callee: CallTarget::Native(import), .. }
-                if ir.definitions().resolve(import.binding).unwrap().to_path() == expected_index))
+            .any(|instruction| matches!(instruction, Instruction::ReadAggregateIndex { dst, base, index }
+                if dst.ty == ValueType::I32 && base.ty == ValueType::HeapObject && index.ty == ValueType::I32))
     );
+    assert!(!function.effects.calls);
     assert!(
         function
             .blocks
@@ -1084,28 +1049,12 @@ fn terminator_values(terminator: &Terminator) -> Vec<MirValue> {
 
 #[test]
 fn verified_interface_instruction_lowers_to_a_linked_table_slot() {
-    let context = DefinitionContext::new().unwrap();
-
     let checked = common::program_ok("trait Tag {} impl Tag for i32 {} fn main() -> Tag { 7 }");
     let original = lower_root(&checked, &Default::default()).unwrap();
-    let mut module = common::adopt(&context, original.into_unverified());
-    let verified = common::verify_edited(&context, module.clone()).unwrap();
-    let bytecode = common::adopt_bytecode(
-        &context,
-        common::bytecode_with_edited_root(&checked, &verified),
-    );
-    assert!(
-        bytecode.modules[bytecode.root.index()]
-            .functions
-            .iter()
-            .flat_map(|function| &function.instructions)
-            .any(
-                |instruction| matches!(instruction, BytecodeInstruction::MakeInterface {
-        target: BytecodeConstruction::Declared { implementation, .. },
-        ..
-} if implementation.index() == 0)
-            )
-    );
+    let mut module = original.into_unverified();
+    let verified = common::verify_edited(module.clone()).unwrap();
+    let product = common::compact_with_edited_root(&checked, &verified);
+    assert_eq!(product.modules[product.root.index()].vtables.len(), 1);
 
     let function = module
         .functions
@@ -1125,10 +1074,14 @@ fn verified_interface_instruction_lowers_to_a_linked_table_slot() {
     else {
         unreachable!()
     };
-    common::edit_definition(&context, implementation, |path| {
-        path.path.last_mut().unwrap().name = "missing".into()
+    let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) = implementation
+    else {
+        unreachable!()
+    };
+    common::edit_definition(declaration, |_, segments| {
+        segments.last_mut().unwrap().name = "missing"
     });
     assert!(
-        matches!(common::verify_edited(&context, module), Err(error) if error.kind == MirVerificationErrorKind::InvalidInterfaceTable)
+        matches!(common::verify_edited(module), Err(error) if error.kind == MirVerificationErrorKind::InvalidInterfaceTable)
     );
 }

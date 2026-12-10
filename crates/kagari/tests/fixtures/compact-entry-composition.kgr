@@ -1,0 +1,6 @@
+use std::io::println;
+
+fn main() -> i32 {
+    println("compact entry");
+    42
+}

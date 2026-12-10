@@ -1,0 +1,19 @@
+trait Read {
+    fn read(self) -> i32;
+}
+
+struct Counter {
+    val value: i32
+}
+
+impl Read for Counter {
+    fn read(self) -> i32 {
+        self.value
+    }
+}
+
+pub fn dead_construction(value: i32) {
+    if false {
+        val view: Read = Counter { value: value };
+    }
+}

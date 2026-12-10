@@ -1,0 +1,34 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
+use core::task::{join, try_join};
+
+pub async fn take(input: Future<i32>) -> i32 {
+    input.await
+}
+
+pub async fn ordered(left: Future<i32>, right: Future<i32>) -> i32 {
+    val (first, second) = join(left, right).await;
+    first * 100 + second
+}
+
+async fn success(input: Future<i32>) -> Result<i32, String> {
+    Ok(input.await)
+}
+
+async fn fail(input: Future<i32>) -> Result<i32, String> {
+    input.await;
+    Err("right branch failed")
+}
+
+pub async fn failed_pair(left: Future<i32>, right: Future<i32>) -> String {
+    match try_join(success(left), fail(right)).await {
+        Err(error) => error,
+        Ok(_) => "unexpected success",
+    }
+}

@@ -1,0 +1,117 @@
+use core::cmp::PartialOrd;
+
+pub fn switch_dispatch() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        val value = match i & 7 {
+            0 => 7,
+            1 => 19,
+            2 => 3,
+            3 => 29,
+            4 => 11,
+            5 => 23,
+            6 => 5,
+            7 => 17,
+            _ => 0,
+        };
+        sum += value;
+        i += 1;
+    }
+    sum
+}
+
+fn tail_sum(remaining: i32, sum: i32) -> i32 {
+    if remaining == 0 {
+        return sum;
+    }
+    return tail_sum(remaining - 1, sum + remaining);
+}
+
+pub fn tail_recursion() -> i32 {
+    tail_sum(__N__, 0)
+}
+
+fn one_scalar(e: i32) -> i32 {
+    e
+}
+
+pub fn call_one_arg_scalar() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        sum += one_scalar(13);
+        i += 1;
+    }
+    sum
+}
+
+fn last_scalar(_a: i32, _b: i32, _c: i32, _d: i32, e: i32) -> i32 {
+    e
+}
+
+pub fn call_multi_arg_scalar() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        sum += last_scalar(3, 5, 7, 11, 13);
+        i += 1;
+    }
+    sum
+}
+
+struct CallValue {
+    val value: i32
+}
+
+fn one_ref(e: CallValue) -> i32 {
+    e.value
+}
+
+pub fn call_one_arg_ref() -> i32 {
+    val e = CallValue { value: 13 };
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        sum += one_ref(e);
+        i += 1;
+    }
+    sum
+}
+
+fn last_ref(_a: CallValue, _b: CallValue, _c: CallValue, _d: CallValue, e: CallValue) -> i32 {
+    e.value
+}
+
+pub fn call_multi_arg_ref() -> i32 {
+    val a = CallValue { value: 3 };
+    val b = CallValue { value: 5 };
+    val c = CallValue { value: 7 };
+    val d = CallValue { value: 11 };
+    val e = CallValue { value: 13 };
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        sum += last_ref(a, b, c, d, e);
+        i += 1;
+    }
+    sum
+}
+
+pub fn nested_loop() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        // End the row locals' scope before the outer induction tail so it can fuse.
+        {
+            val row = i & 31;
+            var j = 0;
+            while j < 16 {
+                sum += row + j;
+                j += 1;
+            }
+        };
+        i += 1;
+    }
+    sum
+}

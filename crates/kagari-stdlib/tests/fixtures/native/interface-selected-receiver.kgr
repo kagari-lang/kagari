@@ -12,7 +12,7 @@ impl<R> Read for Source<R> {
 
 trait Relay {
     fn echo<T>(self, value: T) -> T {
-        val source: Read = Source { value };
+        val source = Source { value };
         source.echo(value)
     }
 }
@@ -24,8 +24,8 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val source: Read = Source { value: 1 };
-    val relay: Relay = 0;
+    val source = Source { value: 1 };
+    val relay = 0i32;
     val result = relay.echo(Item { value: 42 });
     if source.echo("ok") == "ok" {
         source.echo(result.value)

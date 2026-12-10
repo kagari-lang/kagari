@@ -1,0 +1,14 @@
+use demo::Counter;
+
+use interfaces::{Child, Reader};
+
+fn boxed(value: Counter) -> Child {
+    value.read(0);
+    value
+}
+
+pub fn run(counter: Counter) -> i32 {
+    val child = boxed(counter);
+    val parent: Reader<Item = i32> = child;
+    parent.read(20) + child.read(22)
+}

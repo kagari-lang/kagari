@@ -1,0 +1,76 @@
+mod hidden {
+    pub fn calculate(value: i32) -> i32 {
+        value
+    }
+    fn secret() -> i32 {
+        2
+    }
+    pub fn main() -> i32 {
+        3
+    }
+    pub struct User {
+        pub val value: i32
+    }
+    pub struct Cell<T> {
+        val value: T
+    }
+    pub type IntCell = Cell<i32>;
+    pub enum Packet<T> {
+        Data(T)
+    }
+    pub trait Marker {}
+    pub type Alias = User;
+    pub type Erased<T> = User;
+}
+
+pub mod api {
+    pub fn tick() -> i32 {
+        4
+    }
+}
+
+pub use crate::hidden::calculate as damage;
+
+pub use crate::hidden::{User as Model, Packet, Marker, Alias, IntCell, Erased};
+
+pub use host::api::{Token, Payload};
+
+pub type Count = i32;
+
+pub type Pair = (i32, bool);
+
+pub type Message = hidden::Packet<i32>;
+
+pub type Interface = hidden::Marker;
+
+pub type Handle = Token;
+
+pub type Value = Payload;
+
+pub use crate as again;
+
+pub fn api() -> bool {
+    true
+}
+
+pub fn generic<T>(value: T) -> T {
+    value
+}
+
+pub fn unused<T>(value: T) -> T {
+    value
+}
+
+pub use crate::unused as unused_alias;
+
+fn private_generic<T>(value: T) -> T {
+    value
+}
+
+pub fn wrapper() -> i32 {
+    generic(5)
+}
+
+fn main() -> i32 {
+    6
+}

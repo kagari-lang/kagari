@@ -1,6 +1,6 @@
 //! Read-only alternatives derived from the stored enums; these never own nodes.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::ast::{
@@ -8,14 +8,14 @@ use crate::ast::{
     expr::{
         ArrayExpr, AsyncBlockExpr, AwaitExpr, BinaryExpr, BlockExpr, CallExpr, CastExpr,
         ClosureExpr, Expr, FieldExpr, IfExpr, IndexExpr, InterpolatedString, Interpolation,
-        Literal, LoopExpr, MatchExpr, ParenExpr, PathExpr, PrefixExpr, PropagateExpr, RangeExpr,
-        StructExpr, TupleExpr,
+        Literal, LoopExpr, MatchExpr, ParenExpr, PathExpr, PatternLiteral, PrefixExpr,
+        PropagateExpr, RangeExpr, StructExpr, TupleExpr,
     },
     item::{
-        ConstDef, EnumDef, FnDef, ImplBlock, Item, ModuleDef, OpaqueTypeDef, StaticDef, StructDef,
+        ConstDef, EnumDef, FnDef, ImplBlock, Item, ModuleDef, NativeTypeDef, StaticDef, StructDef,
         TraitDef, TypeAlias, UseDecl,
     },
-    misc::Path,
+    misc::{AssociatedTypeBinding, Path},
     site::SyntaxSite,
     stmt::{
         AssignStmt, BindingStmt, BreakStmt, ContinueStmt, ExprStmt, ForStmt, LoopStmt, ReturnStmt,
@@ -33,9 +33,16 @@ pub enum StringPartView<'a> {
     Hole(Ast<'a, Interpolation>),
 }
 
+/// A present entry in a generic argument list.
+#[derive(Debug, Clone, Copy)]
+pub enum GenericArgumentView<'a> {
+    Type(Ast<'a, TypeSyntax>),
+    Binding(Ast<'a, AssociatedTypeBinding>),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum PatternBoundView<'a> {
-    Literal(Ast<'a, Literal>),
+    Literal(Ast<'a, PatternLiteral>),
     Path(Ast<'a, PathExpr>),
 }
 
@@ -120,7 +127,7 @@ borrowed_enum!(
         TraitDef: TraitDef,
         ImplBlock: ImplBlock,
         TypeAlias: TypeAlias,
-        OpaqueTypeDef: OpaqueTypeDef,
+        NativeTypeDef: NativeTypeDef,
     }
 );
 

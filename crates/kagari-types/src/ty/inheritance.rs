@@ -1,27 +1,28 @@
 //! Applied trait ancestry over checked, scoped declaration contracts.
 use crate::{
-    declaration::TraitDef,
-    language::Protocol,
+    declaration::AssociatedTypeDef,
     ty::{
-        NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
     },
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        table::{DefinitionId, DefinitionTable},
-    },
-};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::HashSet;
 
 const MAX_TRAITS: usize = 4_096;
 const MAX_PATH: usize = 64;
 const MAX_EDGES: usize = 100_000;
 
-/// Exact checked upcast targets, including the bounded iterator-result view.
-/// Other explicit associated outputs remain invariant.
+/// Borrowed shape of a trait declaration needed to compute its applied ancestry.
+#[derive(Debug, Clone, Copy)]
+pub struct TraitAncestry<'a> {
+    pub generic_params: &'a [GenericParam],
+    pub supertraits: &'a [NominalTy],
+    pub associated_types: &'a [AssociatedTypeDef],
+}
+
+/// Exact checked upcast targets, including the source interface itself.
+/// Every target must bind exactly its declaration's associated outputs.
 ///
 /// # Errors
 /// Returns an error for invalid declaration contracts, exceeded ancestry/type
@@ -30,100 +31,22 @@ pub fn interface_upcast_targets<'a>(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-    definitions: &DefinitionTable,
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
-    let mut targets = interface_views(interface, receiver, cancel, definitions, lookup)?;
-    if let Some(view) = erased_iterator_view(interface, receiver, cancel, definitions, lookup)?
-        && !targets.contains(&view)
-    {
-        targets.push(view);
+    let targets = trait_closure(interface, receiver, cancel, lookup)?;
+    for target in &targets {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        let contract = lookup(&target.declaration).ok_or(TypeTransformError::InvalidContract)?;
+        if target.associated_types.len() != contract.associated_types.len()
+            || contract.associated_types.iter().any(|output| {
+                !output.generic_params.is_empty()
+                    || !target.associated_types.contains_key(&output.declaration)
+            })
+        {
+            return Err(TypeTransformError::InvalidContract);
+        }
     }
     Ok(targets)
-}
-
-/// The additional dynamic surface supported by the language's Iterable contract.
-/// Explicit implementation outputs remain the canonical static signature.
-pub fn erased_iterator_view<'a>(
-    interface: &NominalTy,
-    receiver: &Ty,
-    cancel: &CancellationToken,
-    definitions: &DefinitionTable,
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
-) -> Result<Option<NominalTy>, TypeTransformError> {
-    if Protocol::from_definition(&interface.declaration, definitions) != Some(Protocol::Iterable) {
-        return Ok(None);
-    }
-    let mut erased = interface.clone();
-    erased.associated_types.remove(
-        &definitions
-            .lookup_child(
-                interface.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0,
-            )
-            .ok_or(TypeTransformError::InvalidContract)?,
-    );
-    let view = interface_views(&erased, receiver, cancel, definitions, lookup)?.remove(0);
-    Ok((view != *interface).then_some(view))
-}
-
-/// Concrete dynamic values hide Iterable's iterator behind its declared bound.
-/// Implementation ancestry remains unchanged: a view is not a second impl.
-pub fn interface_views<'a>(
-    interface: &NominalTy,
-    receiver: &Ty,
-    cancel: &CancellationToken,
-    definitions: &DefinitionTable,
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
-) -> Result<Vec<NominalTy>, TypeTransformError> {
-    let mut closure = trait_closure(interface, receiver, cancel, lookup)?;
-    for parent in &mut closure {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if Protocol::from_definition(&parent.declaration, definitions) != Some(Protocol::Iterable) {
-            continue;
-        }
-        let iter = definitions
-            .lookup_child(
-                parent.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0,
-            )
-            .ok_or(TypeTransformError::InvalidContract)?;
-        if parent.associated_types.contains_key(&iter) {
-            continue;
-        }
-        let contract = lookup(&parent.declaration).ok_or(TypeTransformError::InvalidContract)?;
-        let Some(output) = contract
-            .associated_types
-            .iter()
-            .find(|output| output.declaration == iter)
-        else {
-            continue;
-        };
-        let [bound] = output.bounds.as_slice() else {
-            continue;
-        };
-        if !output.generic_params.is_empty()
-            || Protocol::from_definition(&bound.declaration, definitions)
-                != Some(Protocol::Iterator)
-        {
-            continue;
-        }
-        let mut parameters = TypeSubstitution::default();
-        for (parameter, argument) in contract.generic_params.iter().zip(&parent.arguments) {
-            parameters.bind(&parameter.owner, parameter.position, argument);
-        }
-        let bound = Ty::Trait(parameters.apply_nominal(bound, cancel)?);
-        let bound =
-            resolve_associated_outputs(&bound, parent, &Ty::SelfType(parent.declaration), cancel)?;
-        // The caller validates the binder scope. Shared bodies preserve their
-        // parameters here just as they do in the surrounding interface type.
-        parent.associated_types.insert(iter, bound);
-    }
-    Ok(closure)
 }
 
 /// Preserve applied arguments and associated bindings while walking supertraits.
@@ -133,7 +56,7 @@ pub fn trait_closure<'a>(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
     let empty = TypeSubstitution::default();
     let root = empty.apply_nominal(interface, cancel)?;
@@ -169,18 +92,18 @@ pub fn trait_closure<'a>(
         }
         let mut receivers = TypeSubstitution::default();
         receivers.bind_receiver(&applied.declaration, &receiver);
-        path.push(applied.declaration);
+        path.push(applied.declaration.clone());
         for parent in contract.supertraits.iter().rev() {
-            let parent = Ty::Trait(empty.apply_nominal(parent, cancel)?);
+            let parent = Ty::interface(empty.apply_nominal(parent, cancel)?);
             let parent = resolve_associated_outputs(
                 &parent,
                 &applied,
-                &Ty::SelfType(applied.declaration),
+                &Ty::self_type(applied.declaration.clone()),
                 cancel,
             )?;
             let parent = receivers.apply(&parent, cancel)?;
             let parent = parameters.apply(&parent, cancel)?;
-            let Ty::Trait(parent) = parent else {
+            let TyKind::Trait(parent) = parent.into_kind() else {
                 return Err(TypeTransformError::InvalidContract);
             };
             pending.push((parent, path.clone()));

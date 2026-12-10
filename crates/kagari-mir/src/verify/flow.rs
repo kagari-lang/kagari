@@ -53,6 +53,7 @@ pub(super) fn verify(
             words
                 .saturating_mul(predecessors[index].len() + 1)
                 .saturating_add(function.params.len())
+                .saturating_add(function.blocks[index].parameters.len())
                 .saturating_add(1),
             context,
         )?;
@@ -88,6 +89,7 @@ pub(super) fn verify(
             words
                 .saturating_mul(predecessors[index].len() + 1)
                 .saturating_add(function.params.len())
+                .saturating_add(block.parameters.len())
                 .saturating_add(1),
             context,
         )?;
@@ -113,19 +115,20 @@ pub(super) fn verify(
             }
             define(function, instruction, &mut state);
         }
-        let value = block
-            .terminator
-            .as_ref()
-            .expect("checked terminator")
-            .input();
-        if let Some(value) = value
-            && !contains(&state, value.temp.index())
+        let context = Context {
+            span: block.terminator_span,
+            ..context
+        };
+        let terminator = block.terminator.as_ref().expect("checked terminator");
+        for value in terminator
+            .input()
+            .iter()
+            .chain(block.edge_arguments.iter().flatten())
         {
-            return Err(Context {
-                span: block.terminator_span,
-                ..context
+            budget.work(1, context)?;
+            if !contains(&state, value.temp.index()) {
+                return Err(context.error(Error::UninitializedTemp(value.temp)));
             }
-            .error(Error::UninitializedTemp(value.temp)));
         }
     }
     Ok(Initialization {
@@ -142,7 +145,7 @@ fn incoming(
     predecessors: &[Vec<usize>],
     outputs: &[Vec<u64>],
 ) -> Vec<u64> {
-    if index == function.entry.index() {
+    let mut state = if index == function.entry.index() {
         let mut state = vec![0; words];
         for param in &function.params {
             insert(&mut state, function.temps.len() + param.local.index());
@@ -156,7 +159,11 @@ fn incoming(
             }
         }
         state
+    };
+    for parameter in &function.blocks[index].parameters {
+        insert(&mut state, parameter.temp.index());
     }
+    state
 }
 
 pub(super) fn define(function: &MirFunction, instruction: &Instruction, state: &mut [u64]) {

@@ -1,6 +1,10 @@
+use self::list_witness::sequence;
+
+use std::collections::MutableList;
+
 fn main() -> i32 {
-    val values = Vec::from([10, 20, 30]);
-    val mapped: Iterator<Item = i32> = values.map(|item| item + 1);
+    val values = sequence([10, 20, 30, 0], 3);
+    val mapped: Iterator<Item = i32> = values.iter().map(|item| item + 1);
     var first = 0;
     for item in mapped {
         first = item;

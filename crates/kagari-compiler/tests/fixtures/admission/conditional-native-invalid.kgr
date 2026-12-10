@@ -1,0 +1,5 @@
+use pkg::provider::{Cell, Read};
+
+fn main() {
+    val erased: Read<bool> = Cell { value: true };
+}

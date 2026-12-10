@@ -1,76 +1,70 @@
 //! Immutable import syntax, scope bindings and qualified namespace identities.
 use crate::{
+    collections::{HashMap, HashSet},
     hir::ids::{
-        ConstId, EnumId, FunctionId, HirArenaId, ModuleId, OpaqueTypeId, StaticId, StructId,
+        ConstId, EnumId, FunctionId, LoweringId, ModuleId, NativeTypeId, StaticId, StructId,
         TraitId, TypeAliasId, VariantId,
     },
     imports::bindings::{LookupOutcome, PerNamespace},
+    imports::scope::NameTable,
     lower::LoweredModule,
-    resolver::{resolved::ResolvedName, table::NameTable},
 };
-use kagari_common::identity::{
-    ModuleIdentity, PackageId,
-    table::{DefinitionTable, DefinitionTableError, module::ModuleHandle},
-};
+use kagari_base::identity::{ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan, Revision},
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
 pub mod bindings;
 mod builder;
-mod cache;
 pub mod catalog;
-pub mod constants;
-pub mod functions;
-mod mapping;
+pub mod collect;
+pub mod declared;
+
+mod participation;
 mod resolve;
+pub mod scope;
 pub mod solver;
-pub mod statics;
-pub mod types;
 
 /// Identity of one logical source module in one immutable lowering.
 ///
-/// `module` identifies a context-owned package/path root, `file` identifies the source-database entry,
-/// `revision` distinguishes its text version, and `arena` distinguishes the HIR
-/// allocation. Inline modules may share a physical origin while having distinct
+/// The catalog resolves this key to its logical module. `file` identifies the source-database entry,
+/// `revision` distinguishes its text version, and the historic `arena` field stores
+/// the lowering identity. Inline modules may share a physical origin while having distinct
 /// logical/source-unit identities. One unit is not the entire source program.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceUnit {
-    /// Logical module root, resolved through the retained catalog definition table.
-    pub module: ModuleHandle,
+    // Prevent independently owned catalogs from accepting each other’s lowering keys.
+    catalog: catalog::CatalogId,
     /// Source-database identity for this logical source unit.
     pub file: FileId,
     /// Revision of the source used for this lowering.
     pub revision: Revision,
-    /// Identity of the node storage whose local IDs this unit qualifies.
-    pub arena: HirArenaId,
+    /// Identity of the lowering whose local IDs this unit qualifies.
+    pub arena: LoweringId,
 }
 
 impl SourceUnit {
-    /// Captures module/file/revision/arena from one matching lowering.
-    pub(crate) fn of(lowered: &LoweredModule, definitions: &DefinitionTable) -> Self {
+    fn of(lowered: &LoweredModule, catalog: catalog::CatalogId) -> Self {
         Self {
-            module: definitions
-                .lookup_module(lowered.source.module_identity())
-                .expect("registered source module"),
+            catalog,
             file: lowered.source.id(),
             revision: lowered.source.revision(),
-            arena: lowered.module.body.arena(),
+            arena: lowered.module.nodes.arena(),
         }
     }
 
     /// Checks the complete identity before local IDs may index the supplied lowering.
-    pub(crate) fn matches(&self, lowered: &LoweredModule, definitions: &DefinitionTable) -> bool {
-        definitions.lookup_module(lowered.source.module_identity()) == Some(self.module)
+    pub fn matches(&self, lowered: &LoweredModule, catalog: &catalog::NamespaceCatalog) -> bool {
+        catalog.module_for_unit(self) == Some(lowered.source.module_identity())
             && self.file == lowered.source.id()
             && self.revision == lowered.source.revision()
-            && self.arena == lowered.module.body.arena()
+            && self.arena == lowered.module.nodes.arena()
     }
 }
 
@@ -89,8 +83,8 @@ pub enum SourceItem {
     Struct(StructId),
     /// A local `EnumId` interpreted in the enclosing `SourceDeclRef.unit`.
     Enum(EnumId),
-    /// A local `OpaqueTypeId` interpreted in the enclosing `SourceDeclRef.unit`.
-    OpaqueType(OpaqueTypeId),
+    /// A local `NativeTypeId` interpreted in the enclosing `SourceDeclRef.unit`.
+    NativeType(NativeTypeId),
     /// A local `TraitId` interpreted in the enclosing `SourceDeclRef.unit`.
     Trait(TraitId),
     /// A local `VariantId` interpreted in the enclosing `SourceDeclRef.unit`.
@@ -106,44 +100,29 @@ impl SourceItem {
             Self::TypeAlias(_)
             | Self::Struct(_)
             | Self::Enum(_)
-            | Self::OpaqueType(_)
+            | Self::NativeType(_)
             | Self::Trait(_) => NameNamespace::Type,
         }
     }
-
-    /// Converts eligible declaration kinds to local names; variants retain qualified source references.
-    pub(crate) fn local(self) -> Option<ResolvedName> {
-        Some(match self {
-            Self::Function(id) => ResolvedName::Function(id),
-            Self::Const(id) => ResolvedName::Const(id),
-            Self::Static(id) => ResolvedName::Static(id),
-            Self::TypeAlias(id) => ResolvedName::TypeAlias(id),
-            Self::Struct(id) => ResolvedName::Struct(id),
-            Self::Enum(id) => ResolvedName::Enum(id),
-            Self::OpaqueType(id) => ResolvedName::OpaqueType(id),
-            Self::Trait(id) => ResolvedName::Trait(id),
-            Self::Variant(_) => return None,
-        })
-    }
 }
 
-/// A cross-module declaration address, independent of the spelling used to import it.
+/// An exact declaration address for graph membership, navigation and admission.
+/// Semantic consumers use the definition identity projected by the catalog.
 ///
 /// ```text
 /// use pkg::math::sum as add;
 /// app NameTable["add"] -> candidate.target = Source(SourceDeclRef)
 /// SourceDeclRef
-/// +-- unit: { module: pkg::math, file, revision, arena }
+/// +-- unit: { catalog, file, revision, arena }
 /// `-- item: Function(f)
 ///
 /// lookup source unit -> check it matches retained LoweredModule
-///                    -> math.module.functions[f.index()]
+///                    -> math.module.headers.functions[f.index()]
 /// ```
 ///
 /// Aliases and re-exports retain this same target. The local function ID must never
-/// index `app`'s function vector. [`crate::program::CheckedProgram::source_function`]
-/// is a checked-program consumer; signature projection also verifies the source unit.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// index `app`'s function vector. Consumers verify the exact source unit before indexing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceDeclRef {
     /// Complete identity of the lowering that owns the declaration.
     pub unit: SourceUnit,
@@ -162,18 +141,26 @@ impl SourceDeclRef {
 }
 
 /// Identity of a container whose members are looked up in the shared namespace catalog.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NamespaceId {
     /// A source module's scope, qualified by its complete source unit.
     Module(SourceUnit),
     /// Associated members of a canonical source declaration, such as enum variants.
     Associated(SourceDeclRef),
     /// A package/module prefix synthesized from installed inputs, without a source body.
-    InstalledPrefix(ModuleHandle),
+    InstalledPrefix(InstalledPrefixId),
+}
+
+/// Catalog-local key for a source-less prefix. The anchor contributes the
+/// prefix but does not grant access to it. Resolve the key through the catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InstalledPrefixId {
+    anchor: SourceUnit,
+    depth: u8,
 }
 
 /// Canonical lookup destination, without aliases, provenance or embedded member tables.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResolvedTarget {
     /// A namespace that lookup can enter for the next path component.
     Namespace(NamespaceId),
@@ -189,25 +176,10 @@ impl ResolvedTarget {
             Self::Source(source) => source.item.namespace(),
         }
     }
-
-    /// Converts to a resolver name; localizes source IDs only when the full supplied unit matches.
-    pub(crate) fn resolved(&self, unit: Option<&SourceUnit>) -> ResolvedName {
-        match self {
-            Self::Source(source) => {
-                if Some(&source.unit) == unit
-                    && let Some(local) = source.item.local()
-                {
-                    return local;
-                }
-                ResolvedName::Source(source.clone())
-            }
-            Self::Namespace(ns) => ResolvedName::Namespace(ns.clone()),
-        }
-    }
 }
 
 /// Identity of a real flattened use leaf in its owning source unit.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DirectiveId {
     /// Lowering that contains the original use syntax.
     pub unit: SourceUnit,
@@ -247,7 +219,7 @@ pub enum ImportKind {
 }
 
 /// One syntax leaf resolves both categories, or one namespace for a glob.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectiveResolution {
     Named(PerNamespace<LookupOutcome>),
     Glob(LookupOutcome),
@@ -274,7 +246,7 @@ impl DirectiveResolution {
     }
 }
 
-/// One source use leaf with its resolution, origin sites and direct dependencies.
+/// One import leaf with its resolution, optional source sites and direct dependencies.
 ///
 /// The builder recreates these facts during each fixed-point pass. A named directive
 /// can create one binding per category; a glob creates multiple candidates. Descending
@@ -288,16 +260,16 @@ pub struct ImportDirective {
     pub segments: Vec<String>,
     /// Named leaf with optional explicit alias, or glob.
     pub kind: ImportKind,
-    /// Physical source site of this leaf.
-    pub span: FileSpan,
-    /// Physical root use-tree site shared by its leaves.
-    pub root_span: FileSpan,
+    /// Physical source site of this leaf, absent for a source-less re-export.
+    pub span: Option<FileSpan>,
+    /// Physical root use-tree site shared by its written leaves, if present.
+    pub root_span: Option<FileSpan>,
     /// Visibility assigned to bindings created by this use.
     pub visibility: Visibility,
     /// Last pass's canonical result; publication has no pending directives.
     pub resolution: DirectiveResolution,
     /// Syntactic facade/module edges and resolved-target dependencies, including unresolved path prefixes.
-    pub direct_dependencies: BTreeSet<ModuleHandle>,
+    pub direct_dependencies: BTreeSet<ModuleIdentity>,
 }
 
 /// Why a candidate exists; distinct from the declaration it ultimately targets.
@@ -312,7 +284,7 @@ pub enum BindingOrigin {
         /// Parent-local header slot, not the target namespace identity.
         module: ModuleId,
     },
-    /// A real explicit named use leaf.
+    /// A named import leaf, including a source-less structured re-export.
     NamedImport(DirectiveId),
     /// A real glob use leaf that contributed this member.
     GlobImport(DirectiveId),
@@ -332,7 +304,7 @@ pub struct BindingCandidate {
     /// Declaration/import/implicit input that introduced the binding.
     pub origin: BindingOrigin,
     /// Module whose access boundary applies to this binding.
-    pub owner: ModuleHandle,
+    pub owner: SourceUnit,
     /// Visibility checked against the lookup importer.
     pub visibility: Visibility,
     /// Physical declaration/use site when available; implicit bindings may have none.
@@ -362,16 +334,29 @@ pub struct NameEntry {
 /// Dependencies describe analysis/program relationships, not function-call edges.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleImportFacts {
-    /// Physical path-prefix sites and selected hits for import navigation.
-    pub(crate) path_hits: Vec<(FileSpan, catalog::LookupHit)>,
     /// One record per flattened use leaf, preserving source order.
     pub directives: Vec<ImportDirective>,
     /// Shared module-level binding table, including declarations and implicit bindings.
     pub scope: Arc<NameTable>,
+    /// Canonical traits introduced by local declarations, imports or the prelude.
+    pub(crate) method_traits: BTreeSet<DefinitionId>,
     /// Import/namespace conflicts and unresolved/inaccessible import diagnostics.
     pub diagnostics: Vec<Diagnostic>,
     /// Deduplicated module dependencies used for reachability and cache checks.
-    pub dependencies: Vec<ModuleHandle>,
+    pub dependencies: Vec<ModuleIdentity>,
+    pub(crate) participation_fingerprint: [u8; 32],
+}
+
+impl ModuleImportFacts {
+    /// Span-free fingerprint of qualified references and implicit Future participation.
+    pub fn participation_fingerprint(&self) -> [u8; 32] {
+        self.participation_fingerprint
+    }
+
+    /// Whether a canonical trait is in scope for method lookup.
+    pub fn includes_method_trait(&self, trait_id: &DefinitionId) -> bool {
+        self.method_traits.contains(trait_id)
+    }
 }
 
 /// A logical module graph node pointing to its source revision and import facts.
@@ -386,8 +371,8 @@ pub struct ModuleNode {
 }
 
 impl ModuleNode {
-    /// Borrows module handles scoped to the graph catalog definition table.
-    pub fn dependencies(&self) -> &[ModuleHandle] {
+    /// Borrows the direct edges of this graph node.
+    pub fn dependencies(&self) -> &[ModuleIdentity] {
         &self.imports.dependencies
     }
 }
@@ -409,8 +394,7 @@ impl ModuleNode {
 #[derive(Debug, Clone, Default)]
 pub struct ModuleGraph {
     /// One representative node per logical identity, with duplicates diagnosed.
-    nodes: BTreeMap<ModuleHandle, ModuleNode>,
-    order: Vec<ModuleHandle>,
+    nodes: BTreeMap<ModuleIdentity, ModuleNode>,
     /// Facts retained separately for every exact source unit.
     source_facts: HashMap<SourceUnit, Arc<ModuleImportFacts>>,
     /// Shared canonical namespace tables used by all lookup consumers.
@@ -424,8 +408,6 @@ pub struct ModuleGraph {
 pub enum ModuleOrderError {
     /// The root or a dependency has no graph node.
     Missing(ModuleIdentity),
-    /// The module handle does not belong to the retained graph table.
-    Identity(DefinitionTableError),
     /// A reachable module has import diagnostics.
     InvalidImports(ModuleIdentity),
     /// Cooperative cancellation interrupted traversal.

@@ -1,0 +1,57 @@
+pub host struct Player {
+    pub var hp: i32
+}
+
+pub trait Vitality {
+    fn hit_points(self) -> i32;
+}
+
+impl Vitality for Player {
+    fn hit_points(self) -> i32 {
+        self.hp
+    }
+}
+
+pub fn view(player: Player) -> Vitality {
+    player
+}
+
+pub fn read_view(view: Vitality) -> i32 {
+    view.hit_points()
+}
+
+pub fn read_boxed(player: Player) -> i32 {
+    read_view(view(player))
+}
+
+pub fn read(player: Player) -> i32 {
+    player.hp
+}
+
+pub fn update(player: Player, first: i32, second: i32) -> i32 {
+    player.hp = first;
+    player.hp = second;
+    player.hp
+}
+
+pub fn watch_only(player: Player, marker: i32, again: bool) -> i32 {
+    var repeat = again;
+    loop {
+        if repeat {
+            repeat = false;
+            continue;
+        }
+        return marker;
+    }
+}
+
+pub fn watch_program_live(player: Player, marker: i32, again: bool) -> i32 {
+    var repeat = again;
+    loop {
+        if repeat {
+            repeat = false;
+            continue;
+        }
+        return player.hp;
+    }
+}

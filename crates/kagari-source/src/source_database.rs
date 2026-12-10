@@ -1,18 +1,88 @@
+#[cfg(test)]
+mod assembly_tests;
+mod generated;
+#[cfg(test)]
+mod generated_tests;
+mod physical;
+
 use crate::{
     identity::{FileId, FileSpan, Revision},
-    package::PackageEnvironment,
+    package::{PackageEnvironment, PackageEnvironmentError},
     source::SourceFile,
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, ModuleIdentityError, PackageId},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    env, fs, io,
     sync::Arc,
 };
+use thiserror::Error;
+
+/// A source name could not be normalized to a filesystem path or virtual source key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SourceNameError {
+    #[error("source name contains NUL")]
+    ContainsNul,
+    #[error("UNC source paths are unsupported")]
+    UnsupportedUncPath,
+    #[error("drive-relative source paths are unsupported")]
+    UnsupportedDriveRelativePath,
+    #[error("empty source name")]
+    Empty,
+    #[error("remote file URI authorities are unsupported")]
+    UnsupportedRemoteFileAuthority,
+    #[error("file URI requires an absolute filesystem path")]
+    FileUriRequiresAbsolutePath,
+    #[error("invalid URI escape")]
+    InvalidUriEscape,
+    #[error("source URI is not UTF-8")]
+    InvalidUriUtf8,
+}
+
+/// A source database operation rejected its input, failed to read a file, or was cancelled.
+#[derive(Debug, Error)]
+pub enum SourceDatabaseError {
+    #[error(transparent)]
+    Name(#[from] SourceNameError),
+    #[error("source root must be an absolute filesystem path")]
+    RootRequiresAbsolutePath,
+    #[error("virtual sources must be supplied by the host")]
+    VirtualSourceRequiresHost,
+    #[error("{path}: {source}")]
+    ReadFile {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("source capture cancelled")]
+    CaptureCancelled,
+    #[error("duplicate captured source key or module identity")]
+    DuplicateCapturedSource,
+    #[error("source module identity is already bound to another source")]
+    SourceModuleAlreadyBound,
+    #[error("module `{module}` is already bound to another source")]
+    ModuleAlreadyBound { module: ModuleIdentity },
+    #[error("invalid module `{module}` for source `{name}`: {source}")]
+    InvalidModuleIdentity {
+        name: String,
+        module: ModuleIdentity,
+        #[source]
+        source: ModuleIdentityError,
+    },
+
+    #[error("generated source name `{name}` conflicts with another source")]
+    GeneratedNameConflict { name: String },
+    #[error("generated source name `{name}` does not match its display name `{display}`")]
+    GeneratedSourceNameMismatch { name: String, display: String },
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum SourceLayer {
     Base,
+
     Overlay,
 }
 
@@ -21,16 +91,128 @@ struct Document {
     id: FileId,
     module: ModuleIdentity,
     base: Option<String>,
+    // Declaration discovery owns this base; an overlay may outlive its removal.
+    export_base: bool,
     overlay: Option<String>,
     display_name: String,
 }
 
 /// One captured document: stable database key, diagnostic origin, module and bytes.
+/// For generated batches, the key and origin must resolve to the same source name.
 pub struct CapturedSource {
     pub key: String,
     pub display_name: String,
     pub module: ModuleIdentity,
     pub text: String,
+}
+
+/// Assembly failed without modifying the input database or retained snapshots.
+#[derive(Debug, Error)]
+pub enum SourceAssemblyError {
+    #[error(transparent)]
+    Documents(#[from] SourceDatabaseError),
+    #[error(transparent)]
+    Packages(#[from] PackageEnvironmentError),
+}
+
+#[derive(Debug)]
+enum ScopedDefault {
+    Aliases(BTreeSet<PackageId>, BTreeMap<String, PackageId>),
+    Prelude(BTreeSet<PackageId>, ModuleIdentity),
+}
+
+/// Builds one validated [`SourceSnapshot`] from additional documents and lookup defaults.
+///
+/// Common aliases apply to every available package scope. Scoped aliases and preludes
+/// apply only to the explicitly named recipients. Defaults cannot invent absent
+/// recipient or target scopes, and conflicting bindings fail atomically in [`Self::finish`].
+#[derive(Debug)]
+pub struct SourceAssembly {
+    source: SourceSnapshot,
+    files: Vec<Arc<SourceFile>>,
+    common_aliases: Vec<BTreeMap<String, PackageId>>,
+    scoped: Vec<ScopedDefault>,
+}
+
+impl SourceAssembly {
+    /// Adds physical documents to the snapshot.
+    pub fn add_files(&mut self, files: impl IntoIterator<Item = Arc<SourceFile>>) -> &mut Self {
+        self.files.extend(files);
+        self
+    }
+
+    /// Adds default dependency aliases to every available package scope in the snapshot.
+    pub fn add_common_aliases(&mut self, aliases: &BTreeMap<String, PackageId>) -> &mut Self {
+        if !aliases.is_empty() {
+            self.common_aliases.push(aliases.clone());
+        }
+        self
+    }
+
+    /// Adds default dependency aliases only to `recipients`.
+    pub fn add_aliases<'a>(
+        &mut self,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        aliases: &BTreeMap<String, PackageId>,
+    ) -> &mut Self {
+        if !aliases.is_empty() {
+            self.scoped.push(ScopedDefault::Aliases(
+                recipients.into_iter().cloned().collect(),
+                aliases.clone(),
+            ));
+        }
+        self
+    }
+
+    /// Selects an implicit prelude module only for `recipients`.
+    pub fn add_prelude<'a>(
+        &mut self,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        prelude: &ModuleIdentity,
+    ) -> &mut Self {
+        self.scoped.push(ScopedDefault::Prelude(
+            recipients.into_iter().cloned().collect(),
+            prelude.clone(),
+        ));
+        self
+    }
+
+    /// Validates document ownership, package budgets and default bindings atomically.
+    pub fn finish(self, cancel: &CancellationToken) -> Result<SourceSnapshot, SourceAssemblyError> {
+        let check = || {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)
+        };
+        check()?;
+        let source = self.source.include_files(self.files, cancel)?;
+        let mut packages = source.packages().clone();
+        for file in source.files() {
+            check()?;
+            packages.include_owner(file.module_identity().package())?;
+        }
+        if !self.common_aliases.is_empty() {
+            let importers: Vec<_> = packages.scopes().keys().cloned().collect();
+            for aliases in &self.common_aliases {
+                check()?;
+                packages.add_import_defaults(&importers, aliases, None)?;
+            }
+        }
+        let empty = BTreeMap::new();
+        for entry in &self.scoped {
+            check()?;
+            match entry {
+                ScopedDefault::Aliases(importers, aliases) => {
+                    packages.add_import_defaults(importers, aliases, None)?;
+                }
+                ScopedDefault::Prelude(importers, prelude) => {
+                    packages.add_import_defaults(importers, &empty, Some(prelude))?;
+                }
+            }
+        }
+        check()?;
+        Ok(source.with_packages(packages))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -41,6 +223,24 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
+    /// Starts a bounded assembly of additional documents and package lookup defaults.
+    pub fn assembly(self) -> SourceAssembly {
+        SourceAssembly {
+            source: self,
+            files: Vec::new(),
+            common_aliases: Vec::new(),
+            scoped: Vec::new(),
+        }
+    }
+
+    /// Distinct package identities owning at least one document in this snapshot.
+    pub fn package_ids(&self) -> BTreeSet<PackageId> {
+        self.files
+            .values()
+            .map(|file| file.module_identity().package().clone())
+            .collect()
+    }
+
     /// Analyze an existing file without allocating a new source or module identity.
     pub fn single_file(file: Arc<SourceFile>) -> Self {
         Self {
@@ -52,6 +252,81 @@ impl SourceSnapshot {
 
     pub fn revision(&self) -> Revision {
         self.revision
+    }
+
+    /// Select and bind effective documents and attach the package environment for one context.
+    /// Omitted documents do not participate. The projected snapshot keeps the physical
+    /// revision; selected files keep their text, FileId and file revision. Module ownership
+    /// must be unique within the view, but packages in the environment need not have documents.
+    /// A repeated binding reuses the projected allocation while a consumer retains it.
+    pub fn project_modules(
+        &self,
+        mut select: impl FnMut(&SourceFile) -> Option<ModuleIdentity>,
+        packages: PackageEnvironment,
+        cancel: &CancellationToken,
+    ) -> Result<Self, SourceDatabaseError> {
+        let mut files = BTreeMap::new();
+        let mut modules = BTreeSet::new();
+        for file in self.files() {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+            let Some(module) = select(file) else { continue };
+            validate_module(&module, file.name())?;
+            if !modules.insert(module.clone()) {
+                return Err(SourceDatabaseError::ModuleAlreadyBound { module });
+            }
+            let bound = file.project(module);
+            files.insert(bound.id(), bound);
+        }
+        cancel
+            .check()
+            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+        Ok(Self {
+            revision: self.revision,
+            files: Arc::new(files),
+            packages: Arc::new(packages),
+        })
+    }
+
+    /// Include immutable documents from a separately captured input without replacing
+    /// existing files or changing package selection. File IDs and revisions are retained.
+    pub fn include_files(
+        mut self,
+        additional: impl IntoIterator<Item = Arc<SourceFile>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, SourceDatabaseError> {
+        let mut additional = additional.into_iter().peekable();
+        if additional.peek().is_none() {
+            return Ok(self);
+        }
+        let mut owners = BTreeSet::new();
+        for file in self.files.values() {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+            owners.insert(file.module_identity().clone());
+        }
+        let files = Arc::make_mut(&mut self.files);
+        for file in additional {
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+            let module = file.module_identity();
+            if !owners.insert(module.clone()) || files.contains_key(&file.id()) {
+                return Err(SourceDatabaseError::ModuleAlreadyBound {
+                    module: module.clone(),
+                });
+            }
+            files.insert(file.id(), file);
+        }
+        Ok(self)
+    }
+
+    /// Rebind the whole package projection without changing document identities.
+    pub fn with_packages(mut self, packages: PackageEnvironment) -> Self {
+        self.packages = Arc::new(packages);
+        self
     }
 
     pub fn packages(&self) -> &PackageEnvironment {
@@ -93,6 +368,7 @@ impl Default for SourceDatabase {
                 .to_string_lossy()
                 .as_ref(),
         )
+        .map_err(|error| error.to_string())
         .expect("working directory is not a valid source root")
     }
 }
@@ -100,10 +376,10 @@ impl Default for SourceDatabase {
 impl SourceDatabase {
     /// Capture an absolute project root once; later working-directory changes
     /// cannot change the meaning of relative source names in this database.
-    pub fn new(root: &str) -> Result<Self, String> {
+    pub fn new(root: &str) -> Result<Self, SourceDatabaseError> {
         let root = normalize_source_name(root)?;
         if !is_absolute_path(&root) {
-            return Err("source root must be an absolute filesystem path".into());
+            return Err(SourceDatabaseError::RootRequiresAbsolutePath);
         }
         Ok(Self {
             root,
@@ -117,7 +393,8 @@ impl SourceDatabase {
         &self.root
     }
 
-    pub fn source_name(&self, name: &str) -> Result<String, String> {
+    /// Resolve a source key against this database's root without accessing the filesystem.
+    pub fn source_name(&self, name: &str) -> Result<String, SourceNameError> {
         // Classify before folding: `./untitled:Name` is a relative filesystem path.
         let virtual_source =
             source_uri_scheme(name).is_some_and(|scheme| !scheme.eq_ignore_ascii_case("file"));
@@ -129,12 +406,15 @@ impl SourceDatabase {
         }
     }
 
-    pub fn load_file(&mut self, path: &str) -> Result<FileId, String> {
+    pub fn load_file(&mut self, path: &str) -> Result<FileId, SourceDatabaseError> {
         let name = self.source_name(path)?;
         if source_uri_scheme(&name).is_some() {
-            return Err("virtual sources must be supplied by the host".into());
+            return Err(SourceDatabaseError::VirtualSourceRequiresHost);
         }
-        let text = fs::read_to_string(&name).map_err(|error| format!("{name}: {error}"))?;
+        let text = match fs::read_to_string(&name) {
+            Ok(text) => text,
+            Err(source) => return Err(SourceDatabaseError::ReadFile { path: name, source }),
+        };
         self.set(&name, text, SourceLayer::Base)
     }
 
@@ -150,48 +430,40 @@ impl SourceDatabase {
         sources: Vec<CapturedSource>,
         packages: PackageEnvironment,
         cancel: &CancellationToken,
-    ) -> Result<SourceSnapshot, String> {
-        cancel.check().map_err(|_| "source capture cancelled")?;
-        let revision = Revision(
-            self.snapshot
-                .revision
-                .0
-                .checked_add(1)
-                .expect("source revision exhausted"),
-        );
+    ) -> Result<SourceSnapshot, SourceDatabaseError> {
+        cancel
+            .check()
+            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
+        let revision = self.next_revision();
         let mut documents = BTreeMap::new();
         let mut files = BTreeMap::new();
         let mut identities = BTreeSet::new();
         for source in sources {
-            cancel.check().map_err(|_| "source capture cancelled")?;
+            cancel
+                .check()
+                .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
             let key = self.source_name(&source.key)?;
-            validate_module(&source.module)?;
+            let origin = if source.display_name == source.key {
+                &key
+            } else {
+                &source.display_name
+            };
+            validate_module(&source.module, origin)?;
             if !identities.insert(source.module.clone()) || documents.contains_key(&key) {
-                return Err("duplicate captured source key or module identity".into());
+                return Err(SourceDatabaseError::DuplicateCapturedSource);
             }
             let id = self
                 .documents
                 .get(&key)
-                .map_or_else(FileId::fresh, |document| document.id);
-            let file = self
-                .snapshot
-                .files
-                .get(&id)
-                .filter(|file| {
-                    file.text() == source.text
-                        && file.module_identity() == &source.module
-                        && file.name() == source.display_name
-                })
-                .cloned()
-                .unwrap_or_else(|| {
-                    Arc::new(
-                        SourceFile::new(&source.display_name, &source.text).with_identity(
-                            id,
-                            revision,
-                            source.module.clone(),
-                        ),
-                    )
-                });
+                .map(|document| document.id)
+                .unwrap_or_else(FileId::fresh);
+            let file = self.captured_file(
+                id,
+                revision,
+                &source.display_name,
+                &source.module,
+                &source.text,
+            );
             files.insert(id, file);
             documents.insert(
                 key,
@@ -199,6 +471,7 @@ impl SourceDatabase {
                     id,
                     module: source.module,
                     base: Some(source.text),
+                    export_base: false,
                     overlay: None,
                     display_name: source.display_name,
                 },
@@ -212,8 +485,11 @@ impl SourceDatabase {
                     .get(id)
                     .is_some_and(|old| Arc::ptr_eq(old, file))
             });
-        cancel.check().map_err(|_| "source capture cancelled")?;
+        cancel
+            .check()
+            .map_err(|_| SourceDatabaseError::CaptureCancelled)?;
         self.documents = documents;
+
         self.snapshot = SourceSnapshot {
             revision: if unchanged {
                 self.snapshot.revision
@@ -226,15 +502,17 @@ impl SourceDatabase {
         Ok(self.snapshot())
     }
 
-    pub fn set(&mut self, name: &str, text: String, layer: SourceLayer) -> Result<FileId, String> {
+    pub fn set(
+        &mut self,
+        name: &str,
+        text: String,
+        layer: SourceLayer,
+    ) -> Result<FileId, SourceDatabaseError> {
         let name = self.source_name(name)?;
         if !self.documents.contains_key(&name)
-            && self
-                .documents
-                .values()
-                .any(|document| document.module == ModuleIdentity::single_file(name.clone()))
+            && self.module_bound_elsewhere(&name, &ModuleIdentity::single_file(name.clone()))
         {
-            return Err("source module identity is already bound to another source".into());
+            return Err(SourceDatabaseError::SourceModuleAlreadyBound);
         }
         let document = self
             .documents
@@ -243,11 +521,15 @@ impl SourceDatabase {
                 id: FileId::fresh(),
                 module: ModuleIdentity::single_file(name.clone()),
                 base: None,
+                export_base: false,
                 overlay: None,
                 display_name: name.clone(),
             });
         match layer {
-            SourceLayer::Base => document.base = Some(text),
+            SourceLayer::Base => {
+                document.base = Some(text);
+                document.export_base = false;
+            }
             SourceLayer::Overlay => document.overlay = Some(text),
         }
         let id = document.id;
@@ -255,27 +537,29 @@ impl SourceDatabase {
         Ok(id)
     }
 
-    pub fn close_overlay(&mut self, name: &str) -> Result<(), String> {
+    pub fn close_overlay(&mut self, name: &str) -> Result<(), SourceDatabaseError> {
         let name = self.source_name(name)?;
         if let Some(document) = self.documents.get_mut(&name) {
             document.overlay = None;
+            let retired = document.export_base && document.base.is_none();
+            self.refresh(&name);
+            if retired {
+                self.documents.remove(&name);
+            }
         }
-        self.refresh(&name);
         Ok(())
     }
 
     /// Bind a logical package/module before analysis. An overlay shares this binding.
-    pub fn bind_module(&mut self, name: &str, module: ModuleIdentity) -> Result<FileId, String> {
+    pub fn bind_module(
+        &mut self,
+        name: &str,
+        module: ModuleIdentity,
+    ) -> Result<FileId, SourceDatabaseError> {
         let name = self.source_name(name)?;
-        validate_module(&module)?;
-        if self
-            .documents
-            .iter()
-            .any(|(other, document)| other != &name && document.module == module)
-        {
-            return Err(format!(
-                "module `{module}` is already bound to another source"
-            ));
+        validate_module(&module, &name)?;
+        if self.module_bound_elsewhere(&name, &module) {
+            return Err(SourceDatabaseError::ModuleAlreadyBound { module });
         }
         let document = self
             .documents
@@ -284,6 +568,7 @@ impl SourceDatabase {
                 id: FileId::fresh(),
                 module: module.clone(),
                 base: None,
+                export_base: false,
                 overlay: None,
                 display_name: name.clone(),
             });
@@ -294,9 +579,49 @@ impl SourceDatabase {
     }
 
     pub fn file_id(&self, name: &str) -> Option<FileId> {
+        let name = self.source_name(name).ok()?;
+        self.documents.get(&name).map(|doc| doc.id)
+    }
+
+    fn module_bound_elsewhere(&self, key: &str, module: &ModuleIdentity) -> bool {
         self.documents
-            .get(&self.source_name(name).ok()?)
-            .map(|doc| doc.id)
+            .iter()
+            .any(|(other, document)| other != key && &document.module == module)
+    }
+
+    fn next_revision(&self) -> Revision {
+        Revision(
+            self.snapshot
+                .revision
+                .0
+                .checked_add(1)
+                .expect("source revision exhausted"),
+        )
+    }
+
+    fn captured_file(
+        &self,
+        id: FileId,
+        revision: Revision,
+        name: &str,
+        module: &ModuleIdentity,
+        text: &str,
+    ) -> Arc<SourceFile> {
+        self.snapshot
+            .file(id)
+            .filter(|file| {
+                file.text() == text && file.module_identity() == module && file.name() == name
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                Arc::new(SourceFile::whole(
+                    name.to_owned(),
+                    text.to_owned(),
+                    module.clone(),
+                    id,
+                    revision,
+                ))
+            })
     }
 
     fn refresh(&mut self, name: &str) {
@@ -313,20 +638,17 @@ impl SourceDatabase {
         {
             return;
         }
-        self.snapshot.revision.0 = self
-            .snapshot
-            .revision
-            .0
-            .checked_add(1)
-            .expect("source revision exhausted");
+        self.snapshot.revision = self.next_revision();
         let files = Arc::make_mut(&mut self.snapshot.files);
         if let Some(text) = text {
             files.insert(
                 document.id,
-                Arc::new(SourceFile::new(&document.display_name, text).with_identity(
+                Arc::new(SourceFile::whole(
+                    document.display_name.clone(),
+                    text.clone(),
+                    document.module.clone(),
                     document.id,
                     self.snapshot.revision,
-                    document.module.clone(),
                 )),
             );
         } else {
@@ -335,14 +657,14 @@ impl SourceDatabase {
     }
 }
 
-fn validate_module(module: &ModuleIdentity) -> Result<(), String> {
-    if !module.within_path_limit() {
-        return Err("module identity path segment limit exceeded".into());
-    }
-    if module.package.0.is_empty() || module.path.iter().any(String::is_empty) {
-        return Err("module identity requires a package and nonempty path components".into());
-    }
-    Ok(())
+fn validate_module(module: &ModuleIdentity, name: &str) -> Result<(), SourceDatabaseError> {
+    module
+        .validate_source()
+        .map_err(|source| SourceDatabaseError::InvalidModuleIdentity {
+            name: name.to_owned(),
+            module: module.clone(),
+            source,
+        })
 }
 
 /// Lexically normalize a filesystem path or source URI without requiring it to exist.
@@ -352,9 +674,9 @@ fn validate_module(module: &ModuleIdentity) -> Result<(), String> {
 /// ambiguous drive-relative forms, which are rejected. To name a relative path with
 /// a URI-like first component, use an explicit `./` prefix when passing it to a database.
 /// Local file URIs decode to filesystem paths; UNC paths and remote authorities fail.
-pub fn normalize_source_name(name: &str) -> Result<String, String> {
+pub fn normalize_source_name(name: &str) -> Result<String, SourceNameError> {
     if name.contains('\0') {
-        return Err("source name contains NUL".into());
+        return Err(SourceNameError::ContainsNul);
     }
     let mut path = if let Some(scheme) = source_uri_scheme(name) {
         let rest = &name[scheme.len() + 1..];
@@ -367,10 +689,10 @@ pub fn normalize_source_name(name: &str) -> Result<String, String> {
     }
     .replace('\\', "/");
     if path.starts_with("//") {
-        return Err("UNC source paths are unsupported".into());
+        return Err(SourceNameError::UnsupportedUncPath);
     }
     if path.contains('\0') {
-        return Err("source name contains NUL".into());
+        return Err(SourceNameError::ContainsNul);
     }
     if path.starts_with('/') && path.as_bytes().get(2) == Some(&b':') {
         path.remove(0);
@@ -378,7 +700,7 @@ pub fn normalize_source_name(name: &str) -> Result<String, String> {
     let drive = path.as_bytes().get(1) == Some(&b':');
     if drive {
         if !path.as_bytes()[0].is_ascii_alphabetic() || path.as_bytes().get(2) != Some(&b'/') {
-            return Err("drive-relative source paths are unsupported".into());
+            return Err(SourceNameError::UnsupportedDriveRelativePath);
         }
         path.replace_range(..1, &path[..1].to_ascii_lowercase());
     }
@@ -406,7 +728,7 @@ pub fn normalize_source_name(name: &str) -> Result<String, String> {
         components.join("/")
     );
     if normalized.is_empty() {
-        return Err("empty source name".into());
+        return Err(SourceNameError::Empty);
     }
     Ok(normalized)
 }
@@ -423,18 +745,18 @@ fn source_uri_scheme(name: &str) -> Option<&str> {
     .then_some(scheme)
 }
 
-fn local_file_uri_path(uri: &str) -> Result<String, String> {
+fn local_file_uri_path(uri: &str) -> Result<String, SourceNameError> {
     let path = if let Some(uri) = uri.strip_prefix("//") {
         let (authority, path) = uri.split_at(uri.find('/').unwrap_or(uri.len()));
         if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
-            return Err("remote file URI authorities are unsupported".into());
+            return Err(SourceNameError::UnsupportedRemoteFileAuthority);
         }
         path
     } else {
         uri
     };
     if !path.starts_with('/') {
-        return Err("file URI requires an absolute filesystem path".into());
+        return Err(SourceNameError::FileUriRequiresAbsolutePath);
     }
     let mut bytes = Vec::new();
     let input = path.as_bytes();
@@ -443,16 +765,18 @@ fn local_file_uri_path(uri: &str) -> Result<String, String> {
         if input[cursor] == b'%' {
             let digits = input
                 .get(cursor + 1..cursor + 3)
-                .ok_or("invalid URI escape")?;
-            let digits = str::from_utf8(digits).map_err(|_| "invalid URI escape")?;
-            bytes.push(u8::from_str_radix(digits, 16).map_err(|_| "invalid URI escape")?);
+                .ok_or(SourceNameError::InvalidUriEscape)?;
+            let digits = str::from_utf8(digits).map_err(|_| SourceNameError::InvalidUriEscape)?;
+            bytes.push(
+                u8::from_str_radix(digits, 16).map_err(|_| SourceNameError::InvalidUriEscape)?,
+            );
             cursor += 3;
         } else {
             bytes.push(input[cursor]);
             cursor += 1;
         }
     }
-    String::from_utf8(bytes).map_err(|_| "source URI is not UTF-8".into())
+    String::from_utf8(bytes).map_err(|_| SourceNameError::InvalidUriUtf8)
 }
 
 fn is_absolute_path(path: &str) -> bool {
@@ -463,8 +787,12 @@ fn is_absolute_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::line_index::{Position, PositionEncoding};
-    use kagari_common::span::Span;
+    use crate::{
+        line_index::{Position, PositionEncoding},
+        package::PackageScope,
+    };
+    use kagari_base::span::Span;
+    use std::error::Error as _;
 
     #[test]
     fn captured_batches_preserve_previous_inputs_on_invalid_or_cancelled_replacement() {
@@ -479,20 +807,25 @@ mod tests {
             module: ModuleIdentity::single_file("new"),
             text: "after".into(),
         };
-        assert!(
+        assert!(matches!(
             db.replace_captured(
                 vec![capture(), capture()],
                 PackageEnvironment::default(),
                 &CancellationToken::default(),
-            )
-            .is_err()
-        );
+            ),
+            Err(SourceDatabaseError::DuplicateCapturedSource)
+        ));
         let cancel = CancellationToken::default();
         cancel.cancel();
-        assert!(
-            db.replace_captured(vec![capture()], PackageEnvironment::default(), &cancel)
-                .is_err()
-        );
+        let error = db
+            .replace_captured(
+                vec![capture(), capture()],
+                PackageEnvironment::default(),
+                &cancel,
+            )
+            .unwrap_err();
+        assert!(matches!(error, SourceDatabaseError::CaptureCancelled));
+        assert_eq!(error.to_string(), "source capture cancelled");
         assert_eq!(db.snapshot().revision(), old.revision());
         assert_eq!(db.file_id("retained.kgr"), Some(id));
         assert!(db.file_id("mem://new").is_none());
@@ -505,7 +838,10 @@ mod tests {
             )
             .unwrap();
         assert!(next.file(id).is_none());
-        assert_eq!(next.files().next().unwrap().name(), "src/lib.kgr");
+        let captured = next.files().next().unwrap();
+        assert_eq!(captured.name(), "src/lib.kgr");
+        assert_eq!(db.file_id("mem://new"), Some(captured.id()));
+        assert_eq!(db.file_id("src/lib.kgr"), None);
         assert_eq!(old.file(id).unwrap().text(), "before");
         let unchanged = db
             .replace_captured(
@@ -540,13 +876,49 @@ mod tests {
     }
 
     #[test]
+    fn projection_binds_effective_documents_without_replacing_the_physical_snapshot() {
+        let mut db = SourceDatabase::default();
+        db.set("module.kgr", "base".into(), SourceLayer::Base)
+            .unwrap();
+        let id = db
+            .set("module.kgr", "edited".into(), SourceLayer::Overlay)
+            .unwrap();
+        let excluded = db
+            .set("excluded.kgr", String::new(), SourceLayer::Base)
+            .unwrap();
+        let physical = db.snapshot();
+        let module = ModuleIdentity::new("rootless", ["module"]).unwrap();
+        let packages = PackageEnvironment::from_projection(
+            [(module.package().clone(), PackageScope::default())].into(),
+        )
+        .unwrap();
+        let cancel = CancellationToken::default();
+        assert!(matches!(
+            physical.project_modules(|_| Some(module.clone()), packages.clone(), &cancel),
+            Err(SourceDatabaseError::ModuleAlreadyBound { module: duplicate }) if duplicate == module
+        ));
+        let projected = physical
+            .project_modules(
+                |file| (file.id() == id).then(|| module.clone()),
+                packages,
+                &cancel,
+            )
+            .unwrap();
+        let file = projected.module(&module).unwrap();
+        assert_eq!(file.id(), id);
+        assert_eq!(file.text(), "edited");
+        assert_eq!(file.revision(), physical.file(id).unwrap().revision());
+        assert_eq!(projected.revision(), physical.revision());
+        assert!(projected.file(excluded).is_none());
+        assert!(projected.packages().scope(module.package()).is_some());
+        assert!(physical.packages().scope(module.package()).is_none());
+        assert!(physical.module(&module).is_none());
+    }
+
+    #[test]
     fn logical_module_bindings_survive_overlays_and_invalidate_old_revisions() {
-        use kagari_common::identity::{ModuleIdentity, PackageId};
         let mut db = SourceDatabase::new("C:/project").unwrap();
-        let identity = ModuleIdentity {
-            package: PackageId("game".into()),
-            path: vec!["combat".into()],
-        };
+        let identity = ModuleIdentity::new("game", ["combat"]).unwrap();
         let id = db.bind_module("src/combat.kgr", identity.clone()).unwrap();
         assert_eq!(
             db.set("src/combat.kgr", "base".into(), SourceLayer::Base)
@@ -557,11 +929,11 @@ mod tests {
         db.set("src/combat.kgr", "overlay".into(), SourceLayer::Overlay)
             .unwrap();
         assert_eq!(db.snapshot().module(&identity).unwrap().text(), "overlay");
-        assert!(db.bind_module("different.kgr", identity.clone()).is_err());
-        let renamed = ModuleIdentity {
-            package: PackageId("game".into()),
-            path: vec!["battle".into()],
-        };
+        assert!(matches!(
+            db.bind_module("different.kgr", identity.clone()),
+            Err(SourceDatabaseError::ModuleAlreadyBound { module }) if module == identity
+        ));
+        let renamed = ModuleIdentity::new("game", ["battle"]).unwrap();
         db.bind_module("src/combat.kgr", renamed.clone()).unwrap();
         assert_eq!(old.module(&identity).unwrap().id(), id);
         assert!(db.snapshot().module(&identity).is_none());
@@ -570,10 +942,10 @@ mod tests {
         assert_eq!(db.snapshot().module(&renamed).unwrap().text(), "base");
         let collision = ModuleIdentity::single_file(db.source_name("reserved.kgr").unwrap());
         db.bind_module("other.kgr", collision).unwrap();
-        assert!(
-            db.set("reserved.kgr", "base".into(), SourceLayer::Base)
-                .is_err()
-        );
+        assert!(matches!(
+            db.set("reserved.kgr", "base".into(), SourceLayer::Base),
+            Err(SourceDatabaseError::SourceModuleAlreadyBound)
+        ));
     }
 
     #[test]
@@ -585,7 +957,10 @@ mod tests {
         assert_eq!(db.file_id("file:///c:/project/main.kgr"), Some(file));
         assert_eq!(db.file_id("C:\\project\\main.kgr"), Some(file));
         assert_eq!(db.source_name("C:/../../main.kgr").unwrap(), "c:/main.kgr");
-        assert!(db.source_name("C:relative.kgr").is_err());
+        assert_eq!(
+            db.source_name("C:relative.kgr"),
+            Err(SourceNameError::UnsupportedDriveRelativePath)
+        );
         let virtual_file = db
             .set("memory://main.kgr", "virtual".into(), SourceLayer::Base)
             .unwrap();
@@ -646,7 +1021,11 @@ mod tests {
     fn scheme_grammar_reserves_single_letter_prefixes_for_windows_paths() {
         let db = SourceDatabase::new("C:/project").unwrap();
         for path in ["c:foo", "C:", "x:opaque", "X:?query"] {
-            assert!(db.source_name(path).is_err(), "{path}");
+            assert_eq!(
+                db.source_name(path),
+                Err(SourceNameError::UnsupportedDriveRelativePath),
+                "{path}"
+            );
         }
         for path in ["C:/foo", "C:\\foo", "C://foo"] {
             assert_eq!(db.source_name(path).unwrap(), "c:/foo");
@@ -670,20 +1049,45 @@ mod tests {
             assert_eq!(db.file_id(uri), Some(id), "{uri}");
         }
         for uri in ["untitled:Untitled-1", "memory://Main", "empty:"] {
-            assert!(SourceDatabase::new(uri).is_err(), "{uri}");
+            assert!(
+                matches!(
+                    SourceDatabase::new(uri),
+                    Err(SourceDatabaseError::RootRequiresAbsolutePath)
+                ),
+                "{uri}"
+            );
+            let error = db.load_file(uri).unwrap_err();
+            assert!(matches!(
+                error,
+                SourceDatabaseError::VirtualSourceRequiresHost
+            ));
             assert_eq!(
-                db.load_file(uri).unwrap_err(),
+                error.to_string(),
                 "virtual sources must be supplied by the host"
             );
         }
-        for uri in [
-            "file:relative.kgr",
-            "file:///bad%",
-            "file:///bad%GG",
-            "file:///bad%00",
+        for (uri, expected) in [
+            (
+                "file:relative.kgr",
+                SourceNameError::FileUriRequiresAbsolutePath,
+            ),
+            ("file:///bad%", SourceNameError::InvalidUriEscape),
+            ("file:///bad%GG", SourceNameError::InvalidUriEscape),
+            ("file:///bad%00", SourceNameError::ContainsNul),
+            ("file:///bad%FF", SourceNameError::InvalidUriUtf8),
         ] {
-            assert!(db.source_name(uri).is_err(), "{uri}");
+            assert_eq!(db.source_name(uri), Err(expected), "{uri}");
         }
+        let before = db.snapshot();
+        let directory = normalize_source_name(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let error = db.load_file(&format!("{directory}/.")).unwrap_err();
+        let SourceDatabaseError::ReadFile { path, source } = &error else {
+            panic!("expected file read error, got {error:?}");
+        };
+        assert_eq!(path, &directory);
+        assert!(error.source().is_some_and(|cause| cause.is::<io::Error>()));
+        assert_eq!(error.to_string(), format!("{directory}: {source}"));
+        assert_eq!(db.snapshot().revision(), before.revision());
         assert_eq!(db.snapshot().file(id).unwrap().text(), "base");
     }
 
@@ -694,26 +1098,41 @@ mod tests {
             .set("main.kgr", "base".into(), SourceLayer::Base)
             .unwrap();
         let before = db.snapshot();
-        for name in [
-            "//server/share/main.kgr",
-            "\\\\server\\share\\main.kgr",
-            "/\\server/share/main.kgr",
-            "file://server/share/main.kgr",
-            "FILE://server/C:/project/main.kgr",
-            "file://localhost:80/share/main.kgr",
-            "file:////server/share/main.kgr",
-            "file://localhost//server/share/main.kgr",
-            "file:///%2Fserver/share/main.kgr",
-            "file:///%5Cserver/share/main.kgr",
+        let unc = SourceNameError::UnsupportedUncPath;
+        let remote = SourceNameError::UnsupportedRemoteFileAuthority;
+        for (name, expected) in [
+            ("//server/share/main.kgr", unc),
+            ("\\\\server\\share\\main.kgr", unc),
+            ("/\\server/share/main.kgr", unc),
+            ("file://server/share/main.kgr", remote),
+            ("FILE://server/C:/project/main.kgr", remote),
+            ("file://localhost:80/share/main.kgr", remote),
+            ("file:////server/share/main.kgr", unc),
+            ("file://localhost//server/share/main.kgr", unc),
+            ("file:///%2Fserver/share/main.kgr", unc),
+            ("file:///%5Cserver/share/main.kgr", unc),
         ] {
-            assert!(normalize_source_name(name).is_err(), "{name}");
-            assert!(SourceDatabase::new(name).is_err(), "{name}");
+            assert_eq!(normalize_source_name(name), Err(expected), "{name}");
             assert!(
-                db.set(name, "invalid".into(), SourceLayer::Overlay)
-                    .is_err(),
+                matches!(
+                    SourceDatabase::new(name),
+                    Err(SourceDatabaseError::Name(error)) if error == expected
+                ),
                 "{name}"
             );
-            assert!(db.load_file(name).is_err(), "{name}");
+            assert!(
+                matches!(
+                    db.set(name, "invalid".into(), SourceLayer::Overlay),
+                    Err(SourceDatabaseError::Name(error)) if error == expected
+                ),
+                "{name}"
+            );
+            let error = db.load_file(name).unwrap_err();
+            assert!(
+                matches!(error, SourceDatabaseError::Name(error) if error == expected),
+                "{name}"
+            );
+            assert_eq!(error.to_string(), expected.to_string());
         }
         assert_eq!(db.snapshot().revision(), before.revision());
         assert_eq!(db.snapshot().files().count(), 1);

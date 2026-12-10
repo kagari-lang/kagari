@@ -3,8 +3,8 @@
 `kagari-web` builds an actual `cdylib` plus a native-testable `rlib`. Only
 `wasm32-unknown-unknown` exports wasm-bindgen bindings. Default `source` forwards
 `kagari/source`; `--no-default-features` has no compiler/frontend and **no JS
-`compile` method**. Both use `kagari` with defaults disabled and `web` enabled,
-validated bytecode, `PreparedProgram`, and SDK owned interpreter execution.
+`compile` method**. Both use the runtime's `web` clock, verified Compact `.kbc` v2,
+and the actor-owned interpreter. Source mode uses the SDK with defaults disabled.
 
 ## Platform model and references
 
@@ -37,15 +37,15 @@ After `await init(...)` from the generated ES module:
 
 | Call | Return / behavior |
 | --- | --- |
-| `new BrowserSession()` | Installs the standard library and `web::print(String)`. Construction failure throws a JSON response string. |
+| `new BrowserSession()` | Installs the authored standard library and a bounded `std::io` sink. The artifact-only product verifies its bundled provider image and does not load declaration source. Application artifact loads cannot change the host contracts. Construction failure throws a JSON response string. |
 | `compile(source: string): string` | Source feature only. Compile `memory://main.kgr`, validate, load; status `ready` or `error`. |
 | `load_artifact(bytes: Uint8Array): string` | Decode, validate, load; status `ready` or `error`. |
-| `start(): string` | Queue zero-argument `ProgramEntry::Main`; status `runnable` or `error`. No body executes yet. |
+| `start(): string` | Queue the verified zero-argument entry; status `runnable` or `error`. No body executes yet. |
 | `drive(slice: number): string` | Integer `u32`, 1 through 100000; status `runnable`, `waiting`, `complete`, or `error`. |
 | `cancel(): void` | Request cancellation; keep driving to receive `KG_RUNTIME_CANCELLED`. Idle is a no-op. |
-| `reset(): string` | Cancel/drop the normal owner, drain retired executions, release loaded runtime; status `idle` or cleanup `error`. |
+| `reset(): string` | Request cancellation, retire the actor's queued and parked work, and release its program; status `idle`. |
 | `drain_output(): string` | Drain without driving; status `output`. |
-| `free(): void` | wasm-bindgen destructor; retires normal owners but cannot report cleanup errors. Prefer explicit `reset()` first. |
+| `free(): void` | wasm-bindgen destructor; retires the actor and releases its roots. |
 
 All returned strings parse as the same JSON envelope in both feature modes:
 
@@ -54,13 +54,15 @@ All returned strings parse as the same JSON envelope in both feature modes:
 ```
 
 Every JSON response drains pending output, including error/reset responses.
-`cancel()` does not drain. Each output element is exactly one `web::print` call
-(no newline is added). There is no arbitrary JS callback registration: the Rust
-callback copies bounded text into an `Arc<Mutex<...>>` queue; JS sees it only after
-runtime borrows end. For example:
+`cancel()` does not drain. Each `std::io::print` or `std::io::println` call queues
+one message, subject to the output limits. `print` does not add a newline;
+`println` adds `\n` to the same message and counts it against the byte limits.
+There is no arbitrary JS callback registration: the Rust callback copies bounded
+text into an `Arc<Mutex<...>>` queue; JS sees it only after runtime borrows end.
+For example:
 
 ```text
-use web::print;
+use std::io::print;
 fn main() -> u64 {
     print("hello 😀");
     18446744073709551615u64
@@ -74,9 +76,9 @@ fn main() -> u64 {
 - `f32`, `f64`: string `value`; Rust's shortest display, including `NaN`, `inf`,
   `-inf` and `-0`. Consumers choose whether/how to turn these into JS numbers.
 - `string`: string `value`, boolean `truncated`.
-- `opaque`: `kind` only (`char`, `tuple`, `range`, `array`, `map`, `set`, `enum`, `struct`,
-  `gc_handle`, `interface`, `closure`, `cell`, `host_root`, `host_path_view`,
-  `ephemeral`). No graph traversal, heap addresses or retained JS object handles.
+- `opaque`: `kind` only (`char`, `tuple`, `range`, `array`, `enum`, `struct`,
+  `gc_handle`, `interface`, `closure`, `host_root`).
+  No graph traversal, heap addresses or retained JS object handles.
 
 Values remain rooted through conversion, then the root and terminal execution
 owner are released. No recursive serialization or script formatting methods run.
@@ -116,7 +118,7 @@ start is byte 28, UTF-16 offset 26, line 1, character 19.
   chain. No external async providers are installed; `waiting` is reported without
   a JS wake callback. Cancellation/reset remains available; future async providers
   need an owned wake protocol rather than busy polling or reentrant JS callbacks.
-- Reset is normal SDK cancellation/retirement, **not** panic recovery. Rust panic,
+- Reset requests cooperative cancellation and drops the actor. A Rust panic,
   fatal WASM fault or unrecoverable allocation failure requires terminating and
   replacing the Worker/instance. Hard termination does not run cleanup or roll back
   completed effects. Compilation and long native operations are not preemptible.
@@ -197,9 +199,9 @@ cargo test -p kagari-web --lib tests::generate_browser_artifact -- --exact
 It writes **`target/fixtures/browser-basic.kbc`**, after validating and executing
 it natively through this adapter. Load its bytes in the artifact-only browser
 product, call `start()`, and `drive(1000)` until terminal. Expected output is
-`["artifact hello 😀"]`; expected result is
-`{"tag":"u64","value":"18446744073709551615"}`. Only the same installed bounded
-`web::print` callback is required, with no unsupported external provider.
+`["artifact hello 😀","one line\n"]`; expected result is
+`{"tag":"u64","value":"18446744073709551615"}`. The same bounded `std::io` sink
+handles both calls, with no additional external provider.
 
 For bounded product orchestration and freshness checks, run from `site/`:
 

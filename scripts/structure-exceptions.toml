@@ -1,47 +1,159 @@
 # Deliberate structural exceptions only; no grandfathered findings.
 # See docs/structure-checks.md for the schema and evidence requirements.
 # Add [[exceptions]] tables when a specific design is justified in review.
-# Re-export whitelist: empty. No file location is implicitly approved.
-# Each future reexport-whitelist entry must name one exact declaration.
+# No file location is implicitly approved. Each re-export entry names an exact declaration.
 
 [[exceptions]]
-path = "crates/kagari-runtime/src/module/execution/instruction.rs"
-rule = "effective-loc"
-max_loc = 1280
-reason = "One ordered execution enum; generated variants cannot live in separate ordinary modules."
-evidence = "docs/architecture/runtime/scalar-execution.md"
-
-[[exceptions]]
-path = "crates/kagari-runtime/src/module/execution/scalar.rs"
-rule = "effective-loc"
-max_loc = 2800
-reason = "One preparation match and shared fallback preserve single-stage operation/operand selection."
-evidence = "docs/architecture/runtime/scalar-execution.md"
-
-[[exceptions]]
-path = "crates/kagari-runtime/src/frame/cursor/scalars/execute.rs"
-rule = "effective-loc"
-max_loc = 2980
-reason = "One scalar dispatch loop preserves direct specialized arms and common PC/error publication."
-evidence = "docs/architecture/runtime/scalar-execution.md"
-
-[[exceptions]]
-path = "crates/kagari/src/program.rs"
+path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::program::{Program, ProgramPreparationError};"
-reason = "The SDK facade exposes the canonical Runtime executable product; all SDK/CLI/web consumers share this type rather than a second Program wrapper."
+declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, ScalarCompletion, StringCompletion, Task, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError}, heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, }, bundled::CompactProviders, managed::{ManagedType, NativeTarget}, payload::NativeData, }, scalar::Scalar, vm::{ ExecutionError, Limits, Location, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
+reason = "RE03 embedders share the canonical actor, publication proofs and sealed Host/Native installation. Public integration tests exercise branded callbacks, edge-free managed storage and detached String completion without exposing raw bank coordinates, heap slots, or registries."
 evidence = "docs/architecture/runtime.md"
 
 [[exceptions]]
-path = "crates/kagari/src/runtime.rs"
+path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::{ Runtime, loading::{LoadOptions, ReloadOptions}, };"
-reason = "SDK users receive the single canonical Runtime and publication options; no SDK execution wrapper remains."
+declaration = "pub use kagari_runtime::compact::{ AsyncFunc, Engine, HostPackage, Program, Runtime, SharedProgram, TypedFunc, };"
+reason = "The embedding SDK umbrella exposes the Runtime-owned installation, linked program, actor and typed handles without defining SDK wrappers."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/engine/source.rs"
+rule = "reexport-whitelist"
+declaration = "pub use exports::standard;"
+reason = "CLI and Web compose their source session and bundled Compact engine through the SDK source facade."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/engine/source.rs"
+rule = "reexport-whitelist"
+declaration = "pub use exports::{ArtifactOptions, SourceUpdateError, export, prepare};"
+reason = "The SDK source facade exposes one preparation, artifact export and reload path for the independently owned Runtime objects."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/aot.rs"
+rule = "reexport-whitelist"
+declaration = "pub use compact::AotBundle;"
+reason = "The AOT SDK facade publishes the single verified deployment bundle consumed by hosts and the CLI."
+evidence = "docs/spec/embedding-api.md"
+
+
+[[exceptions]]
+path = "crates/kagari-sema/src/db.rs"
+rule = "reexport-whitelist"
+declaration = "pub use body::BodyView;"
+reason = "The semantic database facade exposes its one lowering-qualified body view; Sema checking stays in db/body.rs."
+evidence = "docs/architecture/hir.md"
+
+[[exceptions]]
+path = "crates/kagari-sema/src/db.rs"
+rule = "reexport-whitelist"
+declaration = "pub use views::{DiagnosticView, ModuleView, ProjectView};"
+reason = "The semantic database facade exposes the canonical project, module and diagnostics-only views to callers without exposing their storage module."
+evidence = "docs/architecture/hir.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericNativeFn, GenericParam, GenericResult}, }, vm::native::generic::{GenericCtx, GenericOutput, GenericValue, LaneId}, };"
+reason = "An external Compact provider registers one open storage schema and uses checked Native applications without accessing heap slots, bank coordinates, or type registries."
 evidence = "docs/architecture/runtime.md"
 
 [[exceptions]]
-path = "crates/kagari/src/context.rs"
+path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::context::{ExecutionContext, JitPolicy};"
-reason = "The SDK facade shares invocation policy with standalone Runtime consumers."
+declaration = "pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};"
+reason = "The source-free Compact facade observation test uses canonical debugger targets, exact sites, steps and owned Watch results without exposing the scheduler or heap."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ api::value::{HostRoot, NativeRoot, RegisteredHost}, native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost}, vm::native::host::HostCtx, };"
+reason = "Embedders access actor-local Host and Native roots through checked Rust loans without accessing the store, heap, or proxy identities."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::vm::dto::serde::SerdeDto;"
+reason = "The Compact facade uses the same verified declaration queries and rooted reflection types for general embedding and Watch; no parallel value or layout authority is exposed."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ api::{ program::{StructBindError, StructFunc}, runtime::reflection::{ IndexedRoot, ReflectedRoot, StructField, StructFieldBindError, StructRoot, }, }, code::reflection::{FunctionMetadata, TypeMetadata, TypeMetadataError}, vm::aggregate::ReflectionAccessError, };"
+evidence = "docs/architecture/runtime.md"
+reason = "Typed Native return and actor ingress share exact structural DTO carriers without exposing layout or heap values."
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ api::value::DtoRoot, vm::dto::{ derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape}, named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto}, types::{Dto, DtoDecode, DtoEncode, DtoLimits, DtoReference, DtoType}, }, };"
+evidence = "docs/architecture/runtime.md"
+reason = "The serde_interop example uses the optional Serde carrier with the same admitted nominal DTO schemas and owned actor roots as the direct codec."
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::vm::dto::derive::SerdeFieldType;"
+evidence = "docs/architecture/runtime.md"
+reason = "KagariSchema expansions describe owned Serde fields through the same staged Compact declaration owner as direct DTO derives."
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::api::value::ArrayRoot;"
+reason = "The public Host reentry example retains an exact actor array lease across the callback and uses the existing indexed reflection boundary."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ native::binding::{NativeEnum, NativeNominalSchema, NativeStruct}, vm::native::enumeration::{NativeEnumField, NativeEnumVariant}, };"
+reason = "The source-free Native enum witness transports exact generic nominal and array identities through checked variant operations without exposing heap layouts or coordinates."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::vm::async_failure::{AsyncBoundary, TaskCancellation};"
+reason = "The SDK Task diagnostics expose detached spawn and await sites without publishing scheduler state or retaining executable code."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::vm::driver::{ TaskOrigin, events::{TaskEvent, TaskFailureEvent}, };"
+reason = "The SDK consumes bounded managed Task failures and detached admission identity through the Compact actor without exposing scheduler state."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::vm::native::traced::typed::TracedNative;"
+reason = "The stripped Native result integration binds exact traced child storage without exposing payload edges or GC roots to providers."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::api::program::inherent::{AsyncStructMethod, InherentBindError, StructMethod};"
+reason = "Public typed Script method bindings use independently verified member and executable evidence without exposing dispatch slots or adding reflection metadata."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::api::{ program::interface::{AsyncInterfaceMethod, InterfaceFunc, InterfaceMethod}, runtime::reflection::InterfaceRoot, };"
+reason = "Checked embedding dispatch on existing boxed interfaces uses the same linked view and receiver validation as script calls."
+evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::api::program::native_members::{ NativeAssociatedFunction, NativeMemberBindError, NativeMemberSelector, NativeMethod, };"
+reason = "Typed inherent Native member handles expose only existing retained call witnesses and preserve actor-local payload authority."
 evidence = "docs/architecture/runtime.md"

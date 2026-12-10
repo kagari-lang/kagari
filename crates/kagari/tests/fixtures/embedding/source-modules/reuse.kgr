@@ -1,0 +1,17 @@
+fn echo<T>(value: T) -> T {
+    value
+}
+
+struct P {
+    var n: i32,
+}
+
+fn b() -> i32 {
+    val p: P = P { n: echo(a()) };
+    p.n += 1;
+    val xs = [p.n, 2];
+    match 2147483647 {
+        2147483647 => -2147483648,
+        _ => xs[0] + xs.len() as i32,
+    }
+}

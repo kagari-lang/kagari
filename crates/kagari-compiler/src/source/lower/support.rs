@@ -1,30 +1,23 @@
 use crate::source::elaborate::model::{CheckedLocal, ValueBinding};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
-use kagari_common::{identity::table::DefinitionId, span::Span};
-use kagari_contract::{
-    operations::{BinaryOp, UnaryOp},
-    representation::semantic_representation,
-};
-use kagari_hir::{
-    compile_input::body::bindings::BindingId,
-    hir::{
-        expr::ops::{BinaryOp as HirBinaryOp, PrefixOp},
-        ids::{ExprId, PlaceId},
-    },
-    typeck::scalar::ScalarValue,
-    types::TypeId,
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::operations::{BinaryOp, UnaryOp};
+use kagari_hir::hir::{
+    expr::ops::{BinaryOp as HirBinaryOp, PrefixOp},
+    ids::{ExprId, PlaceId},
 };
 use kagari_mir::{
+    function::MirCarrier,
     ids::{LocalId, ModuleSlotId},
     instruction::{AggregateFieldRef, Constant, Instruction, MirValue, ValueBuffer},
 };
+use kagari_sema::{compile_input::body::bindings::BindingId, typeck::scalar::ScalarValue};
 use kagari_types::{
     language::Protocol,
-    scalar::IntegerType,
-    ty::{NominalTy, Ty},
+    scalar::{BuiltinType, IntegerType},
+    ty::{NominalTy, Ty, TyKind},
 };
-use std::{ops::ControlFlow, slice};
+use std::slice;
 
 pub(crate) fn lower_scalar(value: ScalarValue) -> Constant {
     match value {
@@ -54,61 +47,22 @@ impl FunctionLowerer<'_, '_> {
     ) -> Result<DefinitionId, MirLoweringError> {
         self.planner
             .catalog
-            .trait_(
-                &protocol
-                    .definition(&self.planner.definitions())
-                    .ok_or(MirLoweringError::MissingBinding("protocol identity"))?,
-            )
+            .trait_(&protocol.definition())
             .and_then(|contract| contract.methods.get(slot))
-            .map(|method| method.id)
+            .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))
-    }
-
-    pub(super) fn lower_host_path_arguments(
-        &mut self,
-        arguments: &[(u32, ExprId)],
-    ) -> Result<ControlFlow<MirValue, ValueBuffer>, MirLoweringError> {
-        let mut ordered = vec![None; arguments.len()];
-        for (slot, argument) in arguments {
-            let value = self.lower_expr(*argument)?;
-            if self.current_block_terminated() {
-                return Ok(ControlFlow::Break(value));
-            }
-            let Some(target) = ordered.get_mut(*slot as usize) else {
-                return Err(MirLoweringError::MissingBinding("host path argument slot"));
-            };
-            if target.replace(value).is_some() {
-                return Err(MirLoweringError::MissingBinding(
-                    "repeated source path argument",
-                ));
-            }
-        }
-        let values = ordered
-            .into_iter()
-            .map(|value| {
-                value.ok_or(MirLoweringError::MissingBinding(
-                    "missing host path argument",
-                ))
-            })
-            .collect::<Result<ValueBuffer, _>>()?;
-        Ok(ControlFlow::Continue(values))
     }
 
     pub(crate) fn bind_local(
         &mut self,
         binding: &CheckedLocal,
     ) -> Result<LocalId, MirLoweringError> {
-        let ty = if self.cell_locals.contains(&binding.id) {
-            ValueType::HeapObject
-        } else {
-            self.value_type(&binding.ty)?
-        };
-        let local = self.alloc_local(binding.name.clone(), ty, binding.span);
+        let carrier = self
+            .cell_locals
+            .contains(&binding.id)
+            .then_some(MirCarrier::Cell);
         let semantic = self.semantic_type(&binding.ty)?;
-        self.function
-            .semantic
-            .locals
-            .insert(local.index(), semantic);
+        let local = self.alloc_local(binding.name.clone(), semantic, binding.span, carrier);
         self.locals.insert(binding.id, local);
         Ok(local)
     }
@@ -129,7 +83,7 @@ impl FunctionLowerer<'_, '_> {
     }
 
     /// Authored value type before any explicit conversion operation.
-    pub(crate) fn expression_type(&self, id: ExprId) -> Option<TypeId> {
+    pub(crate) fn expression_type(&self, id: ExprId) -> Option<Ty> {
         self.source_body().value(id).map(|value| value.ty.clone())
     }
 
@@ -144,45 +98,42 @@ impl FunctionLowerer<'_, '_> {
         let ty = self
             .expression_type(expr_id)
             .ok_or(MirLoweringError::MissingExprType(expr_id))?;
-        let TypeId::Array(item) = ty else {
+        let TyKind::Array(item) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding(
                 "checked array literal element type",
             ));
         };
-        self.semantic_type(&item)
+        self.semantic_type(item)
     }
 
-    pub(crate) fn expr_type(&self, expr_id: ExprId) -> Result<ValueType, MirLoweringError> {
-        self.expression_type(expr_id)
-            .as_ref()
-            .map(|ty| self.value_type(ty))
-            .transpose()?
-            .ok_or(MirLoweringError::MissingExprType(expr_id))
+    pub(crate) fn expr_semantic_type(&self, expr_id: ExprId) -> Result<Ty, MirLoweringError> {
+        let ty = self
+            .expression_type(expr_id)
+            .ok_or(MirLoweringError::MissingExprType(expr_id))?;
+        self.semantic_type(&ty)
     }
 
-    pub(crate) fn place_type(&self, place_id: PlaceId) -> Result<ValueType, MirLoweringError> {
-        self.source_body()
+    pub(crate) fn place_semantic_type(&self, place_id: PlaceId) -> Result<Ty, MirLoweringError> {
+        let place = self
+            .source_body()
             .places
             .get(&place_id)
-            .map(|place| self.value_type(&place.ty))
-            .transpose()?
-            .ok_or(MirLoweringError::UnresolvedPlace(place_id))
+            .ok_or(MirLoweringError::UnresolvedPlace(place_id))?;
+        self.semantic_type(&place.ty)
     }
 
     pub(crate) fn aggregate_field_ref(
         &self,
         field: &DefinitionId,
-        receiver: &TypeId,
+        receiver: &Ty,
     ) -> Result<AggregateFieldRef, MirLoweringError> {
-        let field = self
-            .environment
-            .aggregates()
-            .field(field)
-            .expect("checked field contract");
-        let (receiver, reference) = match receiver {
-            TypeId::Reference { target, access } => (target.as_ref(), Some(*access)),
-            _ => (receiver, None),
-        };
+        let field = self.catalog.field(field).expect("checked field contract");
+        if self.catalog.native_type(&field.owner).is_some() {
+            return Err(MirLoweringError::UnsupportedExpr(
+                "Native type field access requires runtime field adapters",
+            ));
+        }
+
         let owner = self.nominal_instance(receiver)?;
         if owner.declaration != field.owner {
             return Err(MirLoweringError::MissingBinding("field instance owner"));
@@ -190,32 +141,23 @@ impl FunctionLowerer<'_, '_> {
         Ok(AggregateFieldRef {
             owner,
             slot: field.slot,
-            reference,
         })
     }
 
-    pub(crate) fn nominal_instance(&self, ty: &TypeId) -> Result<NominalTy, MirLoweringError> {
+    pub(crate) fn nominal_instance(&self, ty: &Ty) -> Result<NominalTy, MirLoweringError> {
         let types = self.planner.arguments(
             slice::from_ref(ty),
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
         let ty = &types[0];
-        if !ty.is_concrete()
-            && !self.function.semantic.generic.as_ref().is_some_and(|body| {
-                body.types_valid(
-                    [&self.planner.encode_type(ty)],
-                    &self.planner.options.cancel,
-                    &self.planner.definitions(),
-                )
-            })
-        {
+        if !ty.is_concrete() {
             return Err(MirLoweringError::MissingBinding(
                 "concrete nominal instance",
             ));
         }
-        let (TypeId::NativeObject(ty) | TypeId::Struct(ty) | TypeId::Enum(ty) | TypeId::Trait(ty)) =
-            ty
+        let (TyKind::NativeObject(ty) | TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty)) =
+            ty.kind()
         else {
             return Err(MirLoweringError::MissingBinding("nominal instance"));
         };
@@ -229,30 +171,97 @@ impl FunctionLowerer<'_, '_> {
         self.nominal_instance(&ty)
     }
 
-    pub(crate) fn lower_constant(&mut self, constant: Constant, ty: ValueType) -> MirValue {
+    pub(crate) fn lower_constant(&mut self, constant: Constant, ty: BuiltinType) -> MirValue {
+        self.lower_typed_constant(constant, Ty::builtin(ty))
+    }
+
+    pub(crate) fn lower_typed_constant(&mut self, constant: Constant, ty: Ty) -> MirValue {
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::LoadConst { dst, constant });
         dst
     }
 
     pub(crate) fn lower_unit(&mut self) -> MirValue {
-        self.lower_constant(Constant::Unit, ValueType::Unit)
+        self.lower_constant(Constant::Unit, BuiltinType::Unit)
+    }
+
+    pub(crate) fn register_type(&self, value: MirValue) -> Result<&Ty, MirLoweringError> {
+        self.function
+            .semantic
+            .registers
+            .get(&value.temp.index())
+            .ok_or(MirLoweringError::MissingBinding(
+                "MIR register payload type",
+            ))
+    }
+
+    pub(crate) fn local_type(&self, local: LocalId) -> Result<&Ty, MirLoweringError> {
+        self.function
+            .semantic
+            .locals
+            .get(&local.index())
+            .ok_or(MirLoweringError::MissingBinding("MIR local payload type"))
+    }
+
+    /// Copy a local home as-is, including an internal carrier if present.
+    pub(crate) fn load_local(&mut self, local: LocalId) -> Result<MirValue, MirLoweringError> {
+        let ty = self.local_type(local)?.clone();
+        let carrier = self.function.carriers.locals.get(&local.index()).copied();
+        let dst = self.alloc_carried_temp(ty, carrier);
+        self.emit(Instruction::LoadLocal { dst, local });
+        Ok(dst)
+    }
+
+    pub(crate) fn read_local(&mut self, local: LocalId) -> Result<MirValue, MirLoweringError> {
+        let value = self.load_local(local)?;
+        if self.function.carriers.locals.get(&local.index()) == Some(&MirCarrier::Cell) {
+            self.read_cell(value)
+        } else {
+            Ok(value)
+        }
+    }
+
+    pub(crate) fn read_cell(&mut self, cell: MirValue) -> Result<MirValue, MirLoweringError> {
+        let dst = self.alloc_temp(self.register_type(cell)?.clone());
+        self.emit(Instruction::ReadCell { dst, cell });
+        Ok(dst)
+    }
+
+    pub(crate) fn pack_arguments(
+        &mut self,
+        elements: ValueBuffer,
+    ) -> Result<MirValue, MirLoweringError> {
+        if elements.is_empty() {
+            return Ok(self.lower_unit());
+        }
+        self.make_tuple(elements)
+    }
+
+    /// Pack the exact operand types, not their shared physical representations.
+    pub(crate) fn make_tuple(
+        &mut self,
+        elements: ValueBuffer,
+    ) -> Result<MirValue, MirLoweringError> {
+        let ty = Ty::tuple(
+            elements
+                .iter()
+                .map(|&value| self.register_type(value).cloned())
+                .collect::<Result<_, _>>()?,
+        );
+        let dst = self.alloc_temp(ty);
+        self.emit(Instruction::MakeTuple { dst, elements });
+        Ok(dst)
     }
 
     pub(super) fn load_static(&mut self, slot: ModuleSlotId) -> MirValue {
         let ty = self.planner.static_slots[slot.index()].contract.ty.clone();
-        let dst = self.alloc_temp(semantic_representation(&ty));
-        self.function
-            .semantic
-            .registers
-            .insert(dst.temp.index(), ty);
+        let dst = self.alloc_temp(ty);
         self.emit(Instruction::LoadModule { dst, slot });
         dst
     }
 
     pub(crate) fn lower_binding(
         &mut self,
-        expr_id: ExprId,
         binding: ValueBinding,
     ) -> Result<MirValue, MirLoweringError> {
         let binding = match binding {
@@ -263,21 +272,7 @@ impl FunctionLowerer<'_, '_> {
             ValueBinding::Lexical(binding) => binding,
         };
         let local = self.lookup_binding(binding)?;
-        let is_cell = matches!(binding, BindingId::Local(id) if self.cell_locals.contains(&id));
-        let physical = if is_cell {
-            ValueType::HeapObject
-        } else {
-            self.expr_type(expr_id)?
-        };
-        let loaded = self.alloc_temp(physical);
-        self.emit(Instruction::LoadLocal { dst: loaded, local });
-        if is_cell {
-            let dst = self.alloc_temp(self.expr_type(expr_id)?);
-            self.emit(Instruction::ReadCell { dst, cell: loaded });
-            Ok(dst)
-        } else {
-            Ok(loaded)
-        }
+        self.read_local(local)
     }
 
     pub(crate) fn lower_unary_op(op: PrefixOp) -> UnaryOp {

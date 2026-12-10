@@ -1,0 +1,13 @@
+fn text() -> api::String {
+    "offline"
+}
+
+fn range() -> api::Range<i32> {
+    1..3
+}
+
+fn forward(target: api::Target) {
+    target.shared();
+    target.mutable();
+    target.plain();
+}

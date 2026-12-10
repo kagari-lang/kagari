@@ -30,7 +30,7 @@ part of the current foundational collection interface.
 Read-only views do not freeze referenced objects or other writable aliases.
 
 An interface may retain a checked durable host root as its concrete payload;
-this does not make host borrow tokens or path views valid heap payloads. See the
+this does not make host borrow tokens valid heap payloads. See the
 [host interface contract](traits.md#host-associated-outputs-and-interfaces).
 
 [Equality and hashing](#equality-and-hashing) defines explicit protocol selection
@@ -110,7 +110,8 @@ explicitly implement PartialEq using `self === other` for an object type.
 | Array / `Vec<T>` | Conditional content comparison when `T: PartialEq`; compare length and then corresponding elements in order. |
 | `HashSet<T>` | Conditional content comparison under `T: Eq + Hash`. |
 | `HashMap<K,V>` | Conditional content comparison under `K: Eq + Hash` and `V: PartialEq`. |
-| Native script object | Applicable registered implementation; no identity fallback. Existing host-handle/path restrictions remain separate. |
+| Opaque native object (`native struct Token;`) | Applicable `PartialEq` impl; no identity fallback. |
+| External handle (`host struct Player;`) | Not a `PartialEq` receiver; a handle is not a script equality key. |
 | Trait interface value | Requires an implementation for the interface value type itself; hidden receiver implementations are not automatically exposed. |
 | Generic T | Requires PartialEq evidence in the checked generic context. |
 | Function / closure | No automatic comparison. |
@@ -154,6 +155,11 @@ Different concrete object types may be compared without a common interface,
 boxing or PartialEq selection. The result tests the same underlying object;
 distinct objects compare unequal. `!==` negates that result. Neither operator
 is overloadable or invokes user comparison code.
+
+For two values of an opaque `native struct Token;`, `a === b` tests whether they
+refer to the same native object. For two values of `host struct Player;`,
+the same expression is a type error: a registry handle does not expose script
+object identity. `!==` has the same operand rule.
 
 Reject either operator at compile time if either operand is a trait interface,
 a value type, a function/closure or a bare generic parameter whose object category
@@ -218,7 +224,7 @@ PartialEq and remains stable through mutation and GC relocation.
 
 | Type | Supplied comparison | Supplied hash | Implementation owner |
 | --- | --- | --- | --- |
-| User Struct / enum | None | None | Explicit implementation in defining module |
+| User Struct / enum | None | None | Explicit implementation under package orphan rules |
 | Tuple | Conditional corresponding members | Conditional member hashes | Builtin |
 | Core Option / Result / Ordering / Bound / ControlFlow | Conditional variant/member comparison | Conditional variant/member hashes | Core library |
 | Array | Conditional ordered contents, PartialEq only | None | Standard library |
@@ -229,15 +235,15 @@ PartialEq and remains stable through mutation and GC relocation.
 The six collection interfaces provide bounded Debug, without PartialEq/Eq/Hash.
 Concrete collection bounds and cross-implementation helpers are specified in
 [collection content protocols](collection-access.md#content-protocols-and-helpers).
-Other interfaces, host handles/paths and function values gain no automatic equality
+Other interfaces, Host handles and function values gain no automatic equality
 or hashing; this does not open host equality implementations.
 
 ### Explicit Struct and enum implementations
 
 Struct and user enum declarations permit the same explicit implementations.
-Implementations of these canonical protocols must be in the type's defining
-module. This prevents a downstream import from changing equality for values
-already stored by a dependency. Generic implementations are selected for each
+The [package orphan rule](traits.md#coherence-guidance) prevents an unrelated
+downstream package from adding equality for a foreign type. Sibling modules of
+the type’s package share ownership; overlapping impls still conflict. Generic implementations are selected for each
 concrete instantiation under their declared bounds:
 
 
@@ -338,15 +344,15 @@ failure behavior. `===` never invokes a user callback.
 
 ### Hash containers and user obligations
 
-Map keys and Set elements continue to require `Eq + Hash`, including in generic
-code. A Map's values do not need those bounds. Lookup hashes the key, then uses
-the key equality selected at construction to distinguish candidate keys. Those
-[stored protocols](collection-access.md#stored-key-protocols-across-reload) retain
-their checked selection relationships, but each callback call uses the current
-implementation, including through host ScriptMap/ScriptSet handles. Hash/Eq bodies
-and helpers may change; compatible publication does not prove stable key behavior,
-rehash tables or pin old callbacks. Explicit content comparison is a separate
-caller-selected protocol.
+`HashMap` keys and `HashSet` elements require `Eq + Hash`; map values do not.
+The `Map` and `Set` interfaces do not impose those bounds on other implementations.
+Hash lookup hashes the key, then uses the selected key equality to distinguish
+candidates. The [stored protocols](collection-access.md#stored-key-protocols-across-reload)
+retain their checked selection relationships, but each callback call uses the
+current implementation. Hash/Eq bodies and helpers may change; compatible
+publication does not prove stable key behavior, rehash tables or pin old
+callbacks. Explicit interface content comparison is a separate caller-selected
+protocol.
 
 Users implementing these protocols must ensure:
 
@@ -418,10 +424,15 @@ For `root()[index()].field += rhs()`, projected-location evaluation is:
 4. Compute and validate the replacement, including overflow and resource checks.
 5. Commit one modification.
 
-Plain assignment follows the same order without reading the old value. A path
-denotes the current location, not a detached Rust reference or a pinned element.
-If RHS execution removes the location, the final write fails. RHS effects already
-performed remain visible. No mutable host borrow spans RHS execution.
+Plain assignment follows the same order without reading the old destination
+value. Intermediate identity-bearing projections are read from the current
+location at commit, not pinned before the RHS. If RHS execution removes that
+location, the final write fails and completed RHS effects remain visible.
+A direct Host field set does not call its getter; intermediate Host field reads
+can return ordinary managed objects or independent Host handles. A mutation of a
+returned object does not copy it back into the Host field. No mutable Host loan
+for the write spans RHS execution. Host fields do not support compound assignment;
+see [Host interop](host-interop.md#kagari-side-semantics).
 
 Arithmetic compound forms are `+=`, `-=`, `*=`, `/=` and `%=` with matching
 numeric operands. Bitwise forms are `&=`, `|=` and `^=` with matching integer
@@ -560,6 +571,10 @@ inventory are in [builtins](builtins.md#numeric-scalar-methods).
   an unsigned carry or borrow flag.
 - `saturating_add`, `saturating_sub` and `saturating_mul` clamp the mathematical
   result to the receiver's range; unsigned subtraction bottoms at zero.
+- `checked_pow`, `wrapping_pow` and `saturating_pow` take a `u32` exponent and
+  return 1 for exponent zero, including `0^0`. Otherwise checked power returns
+  `None` on overflow, wrapping power computes modulo 2^width, and saturating
+  power clamps the mathematical result (toward MIN for negative overflow).
 - Unsigned `wrapping_add_signed` adds a signed offset of the corresponding width
   and returns an unsigned result modulo 2^width. It is not installed on signed
   receivers.
@@ -576,7 +591,9 @@ not silently converted. Explicit casts retain the rules below.
 
 ## Floating-point utilities and math
 
-Installed `f32` and `f64` methods use exact, width-matched native scalar bindings:
+The [numeric API](builtins.md#numeric-scalar-methods) separates `core::num` float
+utilities from optional `std::math::FloatMath` extension methods. Both use exact,
+width-matched Native scalar bindings:
 `f32` operations do not widen to `f64` and narrow again. Arguments must have the
 declared types and are evaluated once, left to right. The
 [finite API inventory](builtins.md#numeric-scalar-methods) includes utilities,
@@ -681,6 +698,22 @@ infinity or underflow to subnormals or zero; negative exponents compute reciproc
 powers without trapping. `powi` and `powf` need not round identically even for
 integer-valued exponents. Neither is replaced with `exp(exponent * ln(base))`.
 
+### Other extended math
+
+`value.log(base)` returns NaN for a negative value, a nonpositive base or base 1.
+Otherwise it computes `value.ln() / base.ln()` at the declared width, including
+NaN and positive infinity inputs (an infinite base is not rejected). For either
+signed zero value and a finite valid base, the result is negative infinity for
+base greater than 1 and positive infinity for base less than 1.
+
+`value.lerp(target, t)` returns `value` exactly if `t` is either signed zero and
+`target` exactly if `t` is 1, even if the other endpoint is NaN or infinite.
+Otherwise it evaluates `value + (target - value) * t` at the declared width,
+without clamping `t` or introducing fused multiply-add. `signum` returns -1 or 1
+according to the input sign, including signed zero and infinity, and NaN for NaN.
+Other operations follow the matching-width host float functions and the precision
+boundary below.
+
 ### Precision and implementation references
 
 The correctly rounded `sqrt` guarantee is stronger than the contract for extended
@@ -710,8 +743,8 @@ that version is a reference, not a toolchain requirement:
   behavior; ordinary magnitude precision remains Rust-dependent.
 
 These native method calls are not added to compile-time evaluation. Existing scalar
-const operations and casts are unchanged. Native associated constants, a public RNG,
-full ray tracing and broader JIT/native execution are not supplied by this inventory.
+const operations and casts are unchanged. The Std math module constants are
+ordinary scalar declarations, not native associated constants.
 
 ## Explicit numeric conversions
 
@@ -732,8 +765,9 @@ or `<<` when the tokens would otherwise begin generic type arguments.
   object casts and user-defined `as` hooks are unsupported.
 
 The language's `From<S>` contract supports error conversion by `Result ?`,
-including identity and lossless primitive cases. Into and TryInto derive from
-From and TryFrom; fallible conversions preserve the destination's associated error.
+including identity and lossless primitive cases. The library's [`Into` and `TryInto`
+blanket impls](builtins.md#conversion-protocols) forward to `From` and `TryFrom`;
+they do not change cast semantics or the destination's associated error.
 FromStr and primitive parsing are also foundation contracts; see the
 [foundation inventory](builtins.md#foundation-trait-inventory). They do not imply restoring
 the whole parsing/helper catalog. Const numeric casts share runtime conversion

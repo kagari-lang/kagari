@@ -1,0 +1,22 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+static var RESUMES: i32 = 0;
+
+pub async fn receive(pending: Future<String>) -> String {
+    val wait = async |input: Future<String>| {
+        input.await
+    };
+    val child = wait(pending);
+    val parent = async {
+        child.await
+    };
+    val text = parent.await;
+    RESUMES += 1;
+    text
+}
+
+pub fn resumes() -> i32 {
+    RESUMES
+}

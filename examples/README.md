@@ -1,7 +1,12 @@
 # Kagari Examples
 
-These files show syntax that currently passes semantic checking and executes.
-From the repository root, run any standalone `.kgr` file with
+These files illustrate language and library contracts. Examples that use `Vec`,
+hash containers, String traversal or array/range iteration await collection
+provider restoration; their expected results below are not current run results.
+For an example independent of those providers, use [expressions.kgr](syntax/expressions.kgr).
+For provider-free generic iteration, see the [Script collection](../crates/kagari/tests/fixtures/embedding/installation/bag.kgr)
+and its [consumer](../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr).
+From the repository root, run a supported standalone `.kgr` file with
 `cargo run -p kagari-cli -- run <path>`. The CLI exits successfully when its
 assertions pass. Ordinary `syntax/*.kgr` programs returning `42` are discovered as
 independent SDK library tests, which check source and encoded-artifact execution.
@@ -43,7 +48,7 @@ The [error-stack example](error-stack.kgr) intentionally returns Err: running
 | Script Vec3/rays, analytic sphere hits/misses, normalization and local fixed-seed SplitMix64 sampling (64 samples) | [numeric-sampling.kgr](numeric-sampling.kgr) | `42`; public `sampling_checksum()` returns `0x396d503bb05c761a` |
 | Standard `PartialEq/Eq/Hash`, `Debug/Display`, generic bounds and structural/identity keys | [standard-traits.kgr](syntax/standard-traits.kgr) | `42` |
 | Custom/native iterators, associated Item and generic for loops | [iterators.kgr](syntax/iterators.kgr) | `42` |
-| Explicit and fallible conversion protocols, derived reverse calls | [conversions.kgr](syntax/conversions.kgr) | `42` |
+| Explicit and fallible conversion protocols, reverse calls through core blanket impls | [conversions.kgr](syntax/conversions.kgr) | `42` |
 | `Ordering`, `PartialOrd`/`Ord`, custom and generic comparisons | [ordering.kgr](syntax/ordering.kgr) | `42` |
 | `Add`/`Sub`/`Mul`/`Div`/`Rem`, `Neg`/`Not`, different operand and result types | [operators.kgr](syntax/operators.kgr) | `42` |
 | Read-only `Index`, generic access and shared returned objects | [index.kgr](syntax/index.kgr) | `42` |
@@ -91,9 +96,11 @@ host declarations installed by the `offline_nominal` integration test. They are
 not standalone CLI programs.
 
 [host-interfaces.kgr](host-interfaces.kgr) demonstrates associated outputs on a
-host type, qualified projections and static/dynamic interface calls returning
-`42`. Run `cargo run -p kagari --example host_interfaces` to install its
-offline declarations, compile without callbacks, then bind and execute. The
+Host handle, qualified projections and static/dynamic interface calls returning
+`42`. Run `cargo run -p kagari --example host_interfaces`: it installs `demo::Counter`
+with its schema and bindings, compiles without invoking the callbacks, then executes
+the decoded artifact with a registered Host root. The script imports `Counter`;
+redeclaring it as `host struct Counter;` would not supply that schema. The
 `host_interfaces` integration test also covers encoded artifacts, JIT-enabled
 execution, GC, reentry, permissions and hot reload.
 
@@ -101,7 +108,7 @@ Rust embedding examples use common declarations, explicit `bind` and installatio
 
 | Boundary | Command | Result |
 | --- | --- | --- |
-| One method set for runtime-owned Opaque and scoped Ref/RefMut; checked read/edit/take | `cargo run -p kagari --example scoped_host` | Both calls return hp=70; take returns hp=71 and old aliases reject access |
+| Runtime-owned Opaque methods, checked Rust read/edit loans and shared identity | `cargo run -p kagari --example scoped_host` | Script heals to hp=70; after a Rust edit, script inspects hp=71 through an alias |
 | DTO derive with a retained Opaque field | `cargo run -p kagari --example value_interop` | `Applied(Response { amount: 40 })` |
 | Optional schema-backed Serde | `cargo run -p kagari --example serde_interop --no-default-features --features source,serde` | `Applied(7, 20)` |
 | Cold declarations, encoded contracts and installed callbacks | `cargo run -p kagari-runtime --example offline_host` | Immutable configuration returns 42 |

@@ -5,11 +5,37 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+kagari-core-source.workspace = true
+kagari-format.workspace = true
+kagari-std-source.workspace = true
+kagari-hir.workspace = true
+kagari-lint.workspace = true
+kagari-sema.workspace = true
+kagari-base.workspace = true
+kagari-syntax.workspace = true
+kagari-types.workspace = true
 kagari-source.workspace = true
+kagari-package.workspace = true
+crossbeam-channel = "0.5"
+blake3 = "1"
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
+process-wrap = { version = "10.0.1", default-features = false, features = ["std", "process-group", "job-object", "kill-on-drop"] }
 serde.workspace = true
 serde_json = "1"
+tempfile = "3"
 
 [dev-dependencies]
 rstest.workspace = true
+
+[[bench]]
+name = "hir_baseline"
+path = "benches/hir_baseline/main.rs"
+harness = false
+test = false
+
+[[bench]]
+name = "hir_memory"
+path = "benches/hir_baseline/memory.rs"
+harness = false
+test = false

@@ -1,0 +1,6 @@
+use pkg::provider;
+
+fn main() -> i32 {
+    provider::source().wrap(true);
+    provider::late(7).value
+}

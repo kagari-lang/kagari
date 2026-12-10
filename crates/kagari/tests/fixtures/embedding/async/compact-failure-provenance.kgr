@@ -1,0 +1,77 @@
+use core::future::Future;
+
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
+use core::task::{Task, TaskScope};
+
+static var CHILD: Option<Task<i32>> = None;
+
+pub async fn crash(input: Future<i32>) -> i32 {
+    val value = input.await;
+    10 / (value - 4)
+}
+
+pub fn submit(scope: TaskScope, input: Future<i32>) -> bool {
+    match scope.spawn(crash(input)) {
+        Ok(task) => {
+            CHILD = Some(task);
+            true
+        },
+        Err(_) => false,
+    }
+}
+
+pub async fn observe() -> i32 {
+    match CHILD {
+        Some(task) => task.await,
+        None => -1,
+    }
+}
+
+pub async fn other() -> i32 {
+    match CHILD {
+        Some(task) => task.await,
+        None => -1,
+    }
+}
+
+async fn forward(previous: Task<i32>) -> i32 {
+    previous.await
+}
+
+pub fn relay(scope: TaskScope) -> bool {
+    match CHILD {
+        None => false,
+        Some(previous) => match scope.spawn(forward(previous)) {
+            Ok(task) => {
+                CHILD = Some(task);
+                true
+            },
+            Err(_) => false
+        }
+    }
+}
+
+pub fn cancel_current() {
+    match CHILD {
+        Some(task) => task.cancel(),
+        None => ()
+    }
+}
+
+async fn business_error() -> Result<i32, i32> {
+    Err(7)
+}
+
+pub fn submit_business_error(scope: TaskScope) -> bool {
+    match scope.spawn(business_error()) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}

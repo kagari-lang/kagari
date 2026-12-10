@@ -1,3 +1,7 @@
+use self::list_witness::sequence;
+
+use std::collections::{List, ListExt, MutableList, MutableListExt};
+
 fn main() -> bool {
     val empty: Vec<i32> = Vec::from([]);
     empty.sort();
@@ -8,5 +12,16 @@ fn main() -> bool {
         return false;
     }
     values.sort_by(|a, b| b.cmp(a));
-    alias[0] == 3 && alias[1] == 2 && alias[2] == 1 && alias[3] == 1
+    if !(alias[0] == 3 && alias[1] == 2 && alias[2] == 1 && alias[3] == 1) {
+        return false;
+    }
+    val backing = [3, 1, 2, 99];
+    val custom: MutableList<i32> = sequence(backing, 3);
+    val readonly: List<i32> = custom;
+    val copy = readonly.sorted();
+    if copy[0] != 1 || copy[1] != 2 || copy[2] != 3 || backing[0] != 3 {
+        return false;
+    }
+    custom.sort();
+    backing[0] == 1 && backing[1] == 2 && backing[2] == 3 && backing[3] == 99
 }

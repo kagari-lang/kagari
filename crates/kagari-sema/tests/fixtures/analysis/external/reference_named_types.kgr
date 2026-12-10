@@ -1,0 +1,7 @@
+pub native struct Ref<T> {
+    pub val value: T,
+}
+
+pub native struct RefMut<T, U> {
+    pub val value: U,
+}

@@ -1,0 +1,18 @@
+use core::option::Option;
+
+static var RETAINED: Option<fn(i32) -> i32> = Option::None;
+
+pub fn retain() {
+    RETAINED = Option::Some(saved());
+}
+
+pub fn retained(count: i32) -> i32 {
+    match RETAINED {
+        Option::Some(callback) => callback(count),
+        Option::None => -1,
+    }
+}
+
+pub fn release() {
+    RETAINED = Option::None;
+}

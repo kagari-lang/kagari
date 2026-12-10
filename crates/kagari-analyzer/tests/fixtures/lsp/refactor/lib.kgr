@@ -1,0 +1,19 @@
+pub mod math;
+
+mod a;
+
+mod b;
+
+pub use crate::math::sum as damage;
+
+fn private_tick() -> i32 {
+    1
+}
+
+pub(crate) fn crate_tick() -> i32 {
+    2
+}
+
+pub trait Compute {
+    fn run(self) -> i32;
+}

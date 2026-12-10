@@ -1,6 +1,6 @@
-use std::collections::{ List };
+use std::collections::{List};
 
-use std::ops::{ Index };
+use std::ops::{Index};
 
 struct Sequence<T> {
     val items: Vec<T>
@@ -13,6 +13,7 @@ struct Cursor<T> {
 
 impl<T> Iterator for Cursor<T> {
     type Item = T;
+
     fn next(self) -> Option<T> {
         val value = self.items.get(self.position);
         self.position += 1u64;
@@ -22,6 +23,7 @@ impl<T> Iterator for Cursor<T> {
 
 impl<T> Index<u64> for Sequence<T> {
     type Output = T;
+
     fn index(self, index: u64) -> T {
         self.items[index]
     }
@@ -29,8 +31,8 @@ impl<T> Index<u64> for Sequence<T> {
 
 impl<T> Iterable for Sequence<T> {
     type Item = T;
-    type Iter = Cursor<T>;
-    fn iter(self) -> Cursor<T> {
+
+    fn iter(self) -> Iterator<Item = T> {
         Cursor { items: self.items, position: 0u64 }
     }
 }
@@ -39,9 +41,11 @@ impl<T> List<T> for Sequence<T> {
     fn len(self) -> u64 {
         self.items.len()
     }
+
     fn is_empty(self) -> bool {
         self.items.is_empty()
     }
+
     fn get(self, index: u64) -> Option<T> {
         self.items.get(index)
     }

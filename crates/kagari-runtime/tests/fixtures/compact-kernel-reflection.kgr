@@ -1,0 +1,32 @@
+mod hidden {
+    pub struct Cell<T> {
+        pub var value: T,
+        pub val ready: bool,
+        val secret: i32,
+    }
+    pub fn first(value: i32) -> i32 {
+        value + 1
+    }
+    pub fn second(value: i32) -> i32 {
+        value + 2
+    }
+    pub fn identity<T>(value: T) -> T {
+        value
+    }
+}
+
+pub mod api {
+    pub use crate::hidden::Cell as Cell;
+    pub use crate::hidden::first as selected;
+    pub use crate::hidden::identity;
+    pub use crate as again;
+    pub type IntCell = crate::hidden::Cell<i32>;
+    pub type Open<T> = crate::hidden::Cell<T>;
+    pub type Count = i32;
+}
+
+pub use crate::api as mirror;
+
+pub use crate::hidden::{first, second};
+
+fn main() {}

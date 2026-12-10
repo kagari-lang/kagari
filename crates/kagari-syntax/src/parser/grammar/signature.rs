@@ -48,6 +48,22 @@ impl Parser<'_> {
             self.error_here(DiagnosticKind::ExpectedPath);
             return Required::Missing { at: self.anchor() };
         }
+        Required::Present(self.parse_started_path())
+    }
+
+    pub(crate) fn type_path_starts(&self) -> bool {
+        self.at(TokenKind::SelfTypeKw) || self.path_starts()
+    }
+
+    pub(crate) fn value_path_starts(&self) -> bool {
+        self.path_starts()
+            || (self.at(TokenKind::SelfTypeKw)
+                && self.nth_nontrivia_kind(1) == Some(TokenKind::ColonColon)
+                && self.nth_nontrivia_kind(2) == Some(TokenKind::Ident))
+    }
+
+    /// The caller admits the root in its grammar position. `Self` is never a tail segment.
+    pub(crate) fn parse_started_path(&mut self) -> Path {
         let mark = self.begin();
         let first = Name { token: self.take() };
         self.account_depth(1);
@@ -70,12 +86,12 @@ impl Parser<'_> {
             rest.push(PathSegment { separator, name });
         }
         let site = self.end(mark);
-        Required::Present(if rest.is_empty() {
+        if rest.is_empty() {
             Path::Single(first)
         } else {
             rest.shrink_to_fit();
             Path::Segmented(Box::new(PathSegments { site, first, rest }))
-        })
+        }
     }
 
     pub(crate) fn skip_angle_group(&self, cursor: &mut usize) -> bool {
@@ -102,6 +118,7 @@ impl Parser<'_> {
                 TokenKind::Ident
                 | TokenKind::CrateKw
                 | TokenKind::SelfKw
+                | TokenKind::SelfTypeKw
                 | TokenKind::SuperKw
                 | TokenKind::ColonColon
                 | TokenKind::Comma

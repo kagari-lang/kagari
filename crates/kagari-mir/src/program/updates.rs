@@ -1,6 +1,7 @@
 //! Publication evidence is produced explicitly, then checked against immutable MIR.
 mod canonical;
 mod context;
+pub mod edges;
 use crate::program::updates::context::Context;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -21,20 +22,21 @@ pub(crate) fn empty() -> UpdateEvidence {
 }
 
 use crate::function::MirModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        mapping::DefinitionMappingError, scoped::DefinitionReferences, table::DefinitionTable,
+        references::{DefinitionReferenceError, DefinitionReferences},
+        wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
-use kagari_contract::updates::wire::UpdateEvidenceRecord;
-use kagari_contract::{
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+use kagari_exec::{
+    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, SourceRecord,
         StaticInitializer, UpdateEvidence,
         admission::{self, Inventory},
         limits::{Budget, Limits, MAX_NESTED, UpdateError},
+        wire::UpdateEvidenceRecord,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -52,7 +54,6 @@ pub struct EvidenceInputs {
 pub fn build(
     modules: &[MirModule],
     inputs: EvidenceInputs,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
     let modules = modules.iter().collect::<Vec<_>>();
@@ -65,7 +66,7 @@ pub fn build(
         targets: vec![],
         selections: inputs.selections,
     };
-    let extraction = Context::new(&modules, definitions, cancel, &mut budget)?;
+    let extraction = Context::new(&modules, cancel, &mut budget)?;
     let mut classifications = inputs.classifications;
     for module in &modules {
         for function in &module.functions {
@@ -92,7 +93,9 @@ pub fn build(
     for (index, source) in evidence.sources.iter().enumerate() {
         budget.visit()?;
         if source.bodies.len() > MAX_NESTED
-            || source_indices.insert(source.declaration, index).is_some()
+            || source_indices
+                .insert(source.declaration.clone(), index)
+                .is_some()
         {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -106,8 +109,8 @@ pub fn build(
     for body in &evidence.bodies {
         budget.visit()?;
         let source = match &body.classification {
-            BodyClassification::Named(id) => Some(extraction.source(*id)),
-            BodyClassification::StaticInitializer(id) => Some(*id),
+            BodyClassification::Named(id) => Some(extraction.source(id)),
+            BodyClassification::StaticInitializer(id) => Some(id.clone()),
             _ => None,
         };
         if let Some(index) = source.and_then(|id| source_indices.get(&id)).copied() {
@@ -120,9 +123,9 @@ pub fn build(
             }
         }
     }
-    let index = inventory::collect(&modules, &evidence.bodies, definitions, cancel, &mut budget)?;
+    let index = inventory::collect(&modules, &evidence.bodies, cancel, &mut budget)?;
     evidence.targets = index.targets.clone();
-    admission::validate_inventory(&evidence, &index.borrowed(), definitions, &mut budget)?;
+    admission::validate_inventory(&evidence, &index.borrowed(), &mut budget)?;
     Ok(evidence)
 }
 
@@ -130,55 +133,59 @@ pub fn build(
 pub fn refresh(
     modules: &[MirModule],
     previous: &UpdateEvidence,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
 ) -> Result<UpdateEvidence, UpdateError> {
-    let modules = modules.iter().collect::<Vec<_>>();
+    refresh_borrowed(&modules.iter().collect::<Vec<_>>(), previous, cancel)
+}
+
+pub(super) fn refresh_borrowed(
+    modules: &[&MirModule],
+    previous: &UpdateEvidence,
+    cancel: &CancellationToken,
+) -> Result<UpdateEvidence, UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
-    preflight(previous, definitions, cancel, &mut budget)?;
-    let actual = extract(&modules, previous, definitions, cancel, &mut budget)?;
+    preflight(previous, cancel, &mut budget)?;
+    let actual = extract(modules, previous, cancel, &mut budget)?;
     let mut evidence = previous.clone();
     for (body, actual) in evidence.bodies.iter_mut().zip(actual) {
         body.actual_format = actual.actual_format;
         body.actual_instructions = actual.actual_instructions;
         body.requirement.calls = actual.requirement.calls;
     }
-    let index = inventory::collect(&modules, &evidence.bodies, definitions, cancel, &mut budget)?;
+    let index = inventory::collect(modules, &evidence.bodies, cancel, &mut budget)?;
     evidence.targets = index.targets.clone();
-    admission::validate_inventory(&evidence, &index.borrowed(), definitions, &mut budget)?;
+    admission::validate_inventory(&evidence, &index.borrowed(), &mut budget)?;
     Ok(evidence)
 }
 
 pub(crate) fn verify(
     modules: &[&MirModule],
     evidence: &UpdateEvidence,
-    definitions: &DefinitionTable,
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
-    let index = inventory::collect(modules, &evidence.bodies, definitions, cancel, &mut budget)?;
+    let index = inventory::collect(modules, &evidence.bodies, cancel, &mut budget)?;
     admission::validate_inventory(
         evidence,
         &Inventory {
             bodies: &index.bodies,
             ..index.borrowed()
         },
-        definitions,
         &mut budget,
     )?;
-    let actual = extract(modules, evidence, definitions, cancel, &mut budget)?;
+    let actual = extract(modules, evidence, cancel, &mut budget)?;
     let sources = evidence
         .sources
         .iter()
-        .map(|source| (source.declaration, source))
+        .map(|source| (&source.declaration, source))
         .collect::<HashMap<_, _>>();
-    let extraction = Context::new(modules, definitions, cancel, &mut budget)?;
+    let extraction = Context::new(modules, cancel, &mut budget)?;
     for body in &actual {
         budget.visit()?;
-        let source = match body.classification {
+        let source = match &body.classification {
             BodyClassification::Named(id) => Some(extraction.source(id)),
-            BodyClassification::StaticInitializer(id) => Some(id),
+            BodyClassification::StaticInitializer(id) => Some(id.clone()),
             _ => None,
         };
         if let Some(id) = source {
@@ -193,9 +200,12 @@ pub(crate) fn verify(
     }
     admission::validate_semantics(
         evidence,
-        modules
-            .iter()
-            .flat_map(|module| module.native_applications()),
+        &extraction.named,
+        modules.iter().flat_map(|module| {
+            module
+                .native_applications()
+                .map(|import| (&module.identity, import))
+        }),
         catalog,
         &mut budget,
     )
@@ -204,7 +214,6 @@ pub(crate) fn verify(
 fn extract(
     modules: &[&MirModule],
     evidence: &UpdateEvidence,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<BodyRecord>, UpdateError> {
@@ -215,7 +224,7 @@ fn extract(
             return Err(UpdateError::InvalidEvidence);
         }
     }
-    let extraction = Context::new(modules, definitions, cancel, budget)?;
+    let extraction = Context::new(modules, cancel, budget)?;
     let mut actual = Vec::new();
     for module in modules {
         for function in &module.functions {
@@ -241,33 +250,41 @@ fn extract(
     Ok(actual)
 }
 
-pub(crate) fn mapping_error(error: UpdateError) -> DefinitionMappingError {
+fn reference_error(error: UpdateError) -> DefinitionReferenceError {
     match error {
-        UpdateError::Cancelled => DefinitionMappingError::Cancelled,
-        UpdateError::LimitExceeded => DefinitionMappingError::LimitExceeded,
+        UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+        UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
         UpdateError::Identity(error) => error,
-        _ => DefinitionMappingError::InvalidContract,
+        _ => DefinitionReferenceError::InvalidContract,
+    }
+}
+
+fn definition_table_error(error: PortableDefinitionError) -> DefinitionReferenceError {
+    match error {
+        PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
+            DefinitionReferenceError::LimitExceeded
+        }
+        PortableDefinitionError::InvalidRecord | PortableDefinitionError::InvalidReference => {
+            DefinitionReferenceError::InvalidContract
+        }
     }
 }
 
 pub(crate) fn preflight(
     evidence: &UpdateEvidence,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
     let mut references = HashSet::new();
     evidence.visit_definition_ids(
         &mut |id| {
-            budget.visit().map_err(mapping_error)?;
-            references.insert(*id);
+            budget.visit().map_err(reference_error)?;
+            references.insert(id.clone());
             Ok(())
         },
         cancel,
     )?;
-    let encoding = definitions
-        .encode(references)
-        .map_err(DefinitionMappingError::from)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(definition_table_error)?;
     let _ = UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
     Ok(())
 }

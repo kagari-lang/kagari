@@ -1,0 +1,488 @@
+//! Independent admission for compact executable products.
+
+pub(super) mod closures;
+mod flow;
+mod liveness;
+mod origins;
+mod product;
+mod structure;
+mod tail;
+
+#[cfg(test)]
+mod tests;
+
+use self::{product::Product, structure::verify_function};
+use crate::{
+    catalog, evidence,
+    program::ModuleRef,
+    program::{CompactFunction, CompactProgram, CompactVTable, Origin, SlotType, SwitchTable},
+    word::DecodedInstruction,
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::interface::InterfaceCallContract,
+    declarations::{
+        NativeDeclaration,
+        host::{HostFunctionEffects, HostPassingStyle},
+    },
+    decode_limits::MAX_INSTRUCTIONS,
+    exec_types::{InterfaceTable, PublicItem},
+    ids::FunctionRef,
+    layout::{EnumLayout, StructLayout},
+    native_import::NativeImport,
+    statics::StaticDescriptor,
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use thiserror::Error;
+
+/// A synchronous Host call admits direct Host handles and scalars as parameters,
+/// with payload loans only for direct handles.
+/// Tuple results are admitted only for allocating Host adapters. Both Compact
+/// admission and the Rust installer check this executable subset.
+#[doc(hidden)]
+pub fn host_handle_call(native: &NativeDeclaration) -> bool {
+    let function = &native.function;
+    let signature = &function.signature;
+    let Some(policy) = &function.host_policy else {
+        return false;
+    };
+    let mut has_host = false;
+    signature.generic_params.is_empty()
+        && signature.bounds.is_empty()
+        && function.method_policy.receiver_access.is_none()
+        && native.callable_requirements.is_empty()
+        && native.concrete_result.is_none()
+        && policy.passing.len() == signature.params.len()
+        && policy
+            .passing
+            .iter()
+            .zip(&signature.params)
+            .all(|(style, param)| match style {
+                HostPassingStyle::Owned => true,
+                HostPassingStyle::SharedBorrow => matches!(param.ty.kind(), TyKind::Host(_)),
+                HostPassingStyle::UniqueBorrow => {
+                    matches!(param.ty.kind(), TyKind::Host(_))
+                        && policy.effects.may_mutate_host_state
+                }
+            })
+        && matches!(
+            policy.effects,
+            HostFunctionEffects {
+                may_read_immutable_configuration: false,
+                may_suspend: false,
+                ..
+            }
+        )
+        && signature
+            .params
+            .iter()
+            .all(|param| host_carrier(&param.ty, false, &mut has_host))
+        && host_carrier(
+            &signature.return_type,
+            policy.effects.may_allocate,
+            &mut has_host,
+        )
+        && has_host
+}
+
+fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
+    match ty.kind() {
+        TyKind::Host(_) => {
+            *has_host = true;
+            true
+        }
+        TyKind::Builtin(kind) => !matches!(kind, BuiltinType::Never | BuiltinType::String),
+        TyKind::Tuple(fields) if tuples => fields
+            .iter()
+            .all(|field| host_carrier(field, tuples, has_host)),
+        _ => false,
+    }
+}
+
+/// When a parked frame resumes relative to the instruction at its savepoint PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParkKind {
+    /// Execute this instruction next: function entry or a taken back-edge target.
+    Before,
+    /// Finish a pending call or `Await` without executing the instruction again.
+    Continuation,
+}
+
+/// Reference-local liveness at a verified savepoint.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParkLiveness {
+    /// Function-relative word PC of the instruction start (including a `Wide` prefix).
+    pub pc: u32,
+    pub kind: ParkKind,
+    refs: Box<[u64]>,
+    watched: Box<[u64]>,
+}
+
+impl ParkLiveness {
+    /// Bit `slot % 64` of word `slot / 64` identifies a program-live reference local.
+    /// Continuations exclude the old result value and do not retain operands just
+    /// for the pending operation: callee inputs and pending awaitables are owned separately.
+    pub fn ref_mask(&self) -> &[u64] {
+        &self.refs
+    }
+
+    /// Reference locals needed only by the debugger, with the same bit layout as
+    /// `ref_mask`. Includes pre-operation watches and watches reachable on resume.
+    /// These bits are disjoint from `ref_mask` and are not required for execution.
+    /// An empty mask means there are no watched reference locals in the body.
+    pub fn watch_mask(&self) -> &[u64] {
+        &self.watched
+    }
+}
+
+/// A compact product failed admission. No partial verification seal is returned.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    #[error("invalid compact product: {0}")]
+    InvalidProduct(&'static str),
+    #[error("compact verification limit exceeded: {0}")]
+    Limit(&'static str),
+    #[error("compact verification cancelled")]
+    Cancelled,
+}
+
+/// A generated body's verified lexical capture prefix.
+#[derive(Debug)]
+pub struct ClosureEntry {
+    entry_pc: usize,
+    refs: usize,
+    scalars: usize,
+    captures: Box<[SlotType]>,
+}
+
+impl ClosureEntry {
+    /// First executable word PC, after the capture declarations.
+    pub fn entry_pc(&self) -> usize {
+        self.entry_pc
+    }
+
+    /// Exact carriers in capture order, including `Cell` versus ordinary values.
+    pub fn captures(&self) -> &[SlotType] {
+        &self.captures
+    }
+
+    /// Incoming capture prefix lengths `(refs, scalars)`. Bind user parameters
+    /// after these slots, using the body's user-only signature.
+    pub fn capture_counts(&self) -> (usize, usize) {
+        (self.refs, self.scalars)
+    }
+}
+
+/// A verified scalar-only self-call followed by its ordinary fallback return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelfTailCall {
+    /// Word PC of the original call and its mandatory semantic origin.
+    pub call_pc: usize,
+    /// Word PC of the unchanged return, reached only by the call's fallthrough.
+    pub return_pc: usize,
+}
+
+/// An immutable compact product with independently verified tables and code.
+#[derive(Debug)]
+pub struct VerifiedCompactProgram {
+    program: CompactProgram,
+    decoded: Vec<Vec<DecodedInstruction>>,
+    owners: Vec<ModuleRef>,
+    vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
+    closures: Vec<Option<ClosureEntry>>,
+    park_liveness: Vec<Box<[ParkLiveness]>>,
+    self_tail_calls: Vec<Box<[SelfTailCall]>>,
+}
+
+/// Owned executable and admission facts, extracted without cloning.
+/// The derived tables describe only the unchanged `program`. These editable
+/// parts cannot be used to construct a verification seal.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct VerifiedCompactParts {
+    pub program: CompactProgram,
+    /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
+    pub decoded: Vec<Vec<DecodedInstruction>>,
+    /// Owning module of each program-wide `FunctionRef`.
+    pub owners: Vec<ModuleRef>,
+    /// Per module and vtable index, the exact checked interface application.
+    pub vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
+    /// Capture layouts indexed by program-wide `FunctionRef`.
+    pub closures: Vec<Option<ClosureEntry>>,
+    /// Savepoints indexed by program-wide `FunctionRef`. Every verified body has
+    /// a slice sorted by `(pc, kind)`, including synchronous bodies.
+    pub park_liveness: Vec<Box<[ParkLiveness]>>,
+    /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
+    pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
+}
+
+/// Exact, substituted types of one independently checked module-local vtable.
+#[derive(Debug)]
+pub struct VerifiedVTableAbi {
+    /// For a foreign alias, the verified supplier module and physical table index.
+    pub supplier: Option<(ModuleRef, usize)>,
+    /// Index of the authored implementation template in the supplier's public items.
+    pub declaration: usize,
+    /// The closed concrete receiver.
+    pub receiver: Ty,
+    /// The closed interface view, including associated outputs.
+    pub interface: Ty,
+}
+
+impl VerifiedCompactProgram {
+    /// Verify the complete product, its supported instructions, and its reload
+    /// evidence. Returns an error for invalid or unsupported products, exhausted
+    /// verification limits, or cancellation.
+    pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+        let catalog::AdmittedCatalog {
+            graph,
+            proofs,
+            vtables: vtable_abis,
+        } = catalog::verify_product(&program, cancel)?;
+        let closures = closures::collect(&program, cancel)?;
+        let mut budget = Budget::new(cancel);
+        let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
+        let mut decoded = Vec::with_capacity(program.functions.len());
+        let mut owners = Vec::with_capacity(program.functions.len());
+        let mut park_liveness = Vec::with_capacity(program.functions.len());
+        let mut self_tail_calls = Vec::with_capacity(program.functions.len());
+        for index in 0..program.functions.len() {
+            budget.check()?;
+            let verified = verify_function(&mut product, index, &mut budget)?;
+            decoded.push(verified.decoded);
+            owners.push(ModuleRef::new(verified.owner));
+            park_liveness.push(verified.park_liveness);
+            self_tail_calls.push(verified.self_tail_calls);
+        }
+        evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
+
+        budget.check()?;
+        Ok(Self {
+            program,
+            decoded,
+            owners,
+            vtable_abis,
+            closures,
+            park_liveness,
+            self_tail_calls,
+        })
+    }
+
+    /// Consume the seal and transfer its executable and derived tables to a linker.
+    pub fn into_parts(self) -> VerifiedCompactParts {
+        VerifiedCompactParts {
+            program: self.program,
+            decoded: self.decoded,
+            owners: self.owners,
+            vtable_abis: self.vtable_abis,
+            closures: self.closures,
+            park_liveness: self.park_liveness,
+            self_tail_calls: self.self_tail_calls,
+        }
+    }
+
+    /// Resolve the owning module of a program-wide function ID.
+    pub fn owner_module(&self, function: FunctionRef) -> Option<ModuleRef> {
+        self.owners.get(function.index()).copied()
+    }
+
+    /// The exact, unmodifiable product that was admitted.
+    pub fn program(&self) -> &CompactProgram {
+        &self.program
+    }
+
+    /// Read a body by its program-wide function ID.
+    pub fn function(&self, function: FunctionRef) -> Option<&CompactFunction> {
+        self.program.functions.get(function.index())
+    }
+
+    /// Instructions in word-PC order, excluding prefix and extension words.
+    pub fn instructions(&self, function: FunctionRef) -> Option<&[DecodedInstruction]> {
+        self.decoded.get(function.index()).map(Vec::as_slice)
+    }
+
+    /// Derived candidates in increasing word-PC order. No hint is serialized,
+    /// and `CallDirect` and its following return are unchanged. Frame reuse
+    /// still requires the selected target to be this exact executing body, with
+    /// no observer, active host reentry, or incompatible frame cleanup.
+    pub fn self_tail_calls(&self, function: FunctionRef) -> Option<&[SelfTailCall]> {
+        self.self_tail_calls
+            .get(function.index())
+            .map(AsRef::as_ref)
+    }
+
+    /// Look up the taken-poll origin by the logical start PC of a verified
+    /// `ForLoop`. Report overflow at the ordinary start origin instead.
+    /// Returns `None` for any other instruction or an unknown start PC.
+    pub fn for_loop_back_edge_origin(
+        &self,
+        function: FunctionRef,
+        start_pc: usize,
+    ) -> Option<&Origin> {
+        let code = self.instructions(function)?;
+        let index = code
+            .binary_search_by_key(&start_pc, |instruction| instruction.start_pc)
+            .ok()?;
+        let pc = code[index].for_loop_back_edge_origin_pc()? as u32;
+        let origins = &self.function(function)?.debug.origins;
+        let index = origins.binary_search_by_key(&pc, |entry| entry.pc).ok()?;
+        Some(&origins[index].origin)
+    }
+
+    /// Resolve a `Switch` table in its executing function. Case and default
+    /// offsets are relative to the `Switch` instruction's start PC.
+    pub fn switch_table(&self, function: FunctionRef, index: u32) -> Option<&SwitchTable> {
+        self.function(function)?.switches.get(index as usize)
+    }
+
+    /// Return the lexical capture layout of a generated closure, async block,
+    /// or async closure resume, even when its prefix is empty.
+    pub fn closure_entry(&self, function: FunctionRef) -> Option<&ClosureEntry> {
+        self.closures.get(function.index())?.as_ref()
+    }
+
+    /// Resolve UTF-8 literal text from the executing function's owning module.
+    pub fn string_literal(&self, function: FunctionRef, index: u32) -> Option<&str> {
+        let owner = self.owner_module(function)?.index();
+        self.program.modules[owner]
+            .constants
+            .get(index as usize)?
+            .string()
+    }
+
+    /// Resolve a struct layout index in the module owning `function`.
+    /// Indices are local to that module, not the nominal type's declaring module.
+    /// Both field reads and writes index `fields` in declaration order.
+    pub fn struct_layout(&self, function: FunctionRef, layout: u32) -> Option<&StructLayout> {
+        let owner = self.owner_module(function)?.index();
+        self.program.modules[owner].structures.get(layout as usize)
+    }
+
+    /// Resolve an enum layout index in the module owning `function`.
+    /// Variant and payload indices address the returned layout's declaration order.
+    pub fn enum_layout(&self, function: FunctionRef, layout: u32) -> Option<&EnumLayout> {
+        let owner = self.owner_module(function)?.index();
+        self.program.modules[owner]
+            .enumerations
+            .get(layout as usize)
+    }
+
+    /// Resolve a static operand in the module owning `function`.
+    /// The initializer is a program-wide body ID, not an ordinary call target.
+    pub fn static_descriptor(
+        &self,
+        function: FunctionRef,
+        index: u32,
+    ) -> Option<&StaticDescriptor<FunctionRef>> {
+        let owner = self.owner_module(function)?.index();
+        self.program.modules[owner].statics.get(index as usize)
+    }
+
+    /// Resolve a verified native import in the module owning `function`.
+    /// Ordinary calls and reserved Result transfers admit distinct import kinds.
+    pub fn native_import(&self, function: FunctionRef, index: u32) -> Option<&NativeImport> {
+        let owner = self.owner_module(function)?.index();
+        self.program.modules[owner]
+            .native_imports
+            .get(index as usize)
+    }
+
+    /// Resolve a `MakeInterface` operand to its supplier's table and declaration.
+    /// Use the application as stable witness identity, not the local index.
+    pub fn interface_vtable(
+        &self,
+        function: FunctionRef,
+        index: u32,
+    ) -> Option<(&CompactVTable, &InterfaceTable)> {
+        let owner = self.owner_module(function)?;
+        let index = index as usize;
+        let abi = self.vtable_abis[owner.index()].get(index)?;
+        let (supplier, index) = abi.supplier.unwrap_or((owner, index));
+        let module = &self.program.modules[supplier.index()];
+        let table = &module.vtables[index];
+        match &module.contract.public_items[abi.declaration] {
+            PublicItem::InterfaceTable(abi) => Some((table, abi)),
+            _ => unreachable!("verified interface table ABI"),
+        }
+    }
+
+    /// Resolve the checked contract addressed by a `CallInterface` operand.
+    /// The index is local to the executing function, not the module or vtable.
+    pub fn interface_call(
+        &self,
+        function: FunctionRef,
+        index: u32,
+    ) -> Option<&InterfaceCallContract> {
+        self.function(function)?.interface_calls.get(index as usize)
+    }
+
+    /// Derived masks sorted by `(pc, kind)`, with `Before` preceding `Continuation`
+    /// at a shared PC. Unreachable sites have empty live sets. Returns `None`
+    /// for unknown function IDs.
+    pub fn park_liveness(&self, function: FunctionRef) -> Option<&[ParkLiveness]> {
+        self.park_liveness.get(function.index()).map(Box::as_ref)
+    }
+}
+
+struct Budget<'a> {
+    cancel: &'a CancellationToken,
+    words: usize,
+    work: usize,
+    operands: usize,
+    park_bytes: usize,
+}
+
+impl<'a> Budget<'a> {
+    fn new(cancel: &'a CancellationToken) -> Self {
+        Self {
+            cancel,
+            words: MAX_INSTRUCTIONS,
+            work: 32 * MAX_INSTRUCTIONS,
+            operands: 2 * MAX_INSTRUCTIONS,
+            park_bytes: 64 * 1024 * 1024,
+        }
+    }
+
+    fn check(&self) -> Result<(), VerifyError> {
+        self.cancel.check().map_err(|_| VerifyError::Cancelled)
+    }
+
+    fn words(&mut self, count: usize) -> Result<(), VerifyError> {
+        charge(&mut self.words, count, "total function words")
+    }
+
+    fn work(&mut self, count: usize) -> Result<(), VerifyError> {
+        self.check()?;
+        charge(&mut self.work, count, "instruction verification work")
+    }
+
+    fn operands(&mut self, count: usize) -> Result<(), VerifyError> {
+        charge(
+            &mut self.operands,
+            count,
+            "expanded window arguments and switch edges",
+        )
+    }
+
+    fn park_bytes(&mut self, count: usize) -> Result<(), VerifyError> {
+        charge(&mut self.park_bytes, count, "total park liveness memory")
+    }
+}
+
+fn charge(remaining: &mut usize, count: usize, limit: &'static str) -> Result<(), VerifyError> {
+    *remaining = remaining
+        .checked_sub(count)
+        .ok_or(VerifyError::Limit(limit))?;
+    Ok(())
+}
+
+fn require(valid: bool, reason: &'static str) -> Result<(), VerifyError> {
+    if valid {
+        Ok(())
+    } else {
+        Err(VerifyError::InvalidProduct(reason))
+    }
+}

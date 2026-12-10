@@ -1,18 +1,13 @@
-//! Compiler-free host for a trusted bundle built by `kg build-aot`.
-use kagari::{
-    aot::AotBundle,
-    context::{ExecutionContext, JitPolicy},
-    engine::KagariEngine,
+//! Compiler-free host for a trusted bundle built by `kg build --aot`.
+use kagari::aot::{AotBundle, AotPolicy};
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::compact::{HostError, jit::BackendCounts};
+use kagari_stdlib::{io as script_io, portable};
+use std::{
+    env,
+    io::{self, Write},
+    path::PathBuf,
 };
-use kagari_runtime::execution::JitExecutionStatus;
-use kagari_runtime::{
-    host::{HostCallContext, HostError},
-    native::{builder::ModuleBuilder, host},
-    value::view::ValueView,
-};
-use kagari_stdlib as stdlib;
-use kagari_types::declaration::logging;
-use std::{env, path::PathBuf};
 
 fn main() {
     let path = PathBuf::from(
@@ -22,55 +17,47 @@ fn main() {
     )
     .canonicalize()
     .expect("bundle directory");
-    let context = ExecutionContext {
-        jit_policy: JitPolicy::Enabled,
-        ..Default::default()
-    };
+    let cancel = CancellationToken::default();
     // SAFETY: this example only accepts host-approved immutable bundles produced
     // by the matching Kagari build; it is not a loader for arbitrary uploaded DLLs.
-    let bundle = unsafe { AotBundle::load(&path, &context.cancellation) }.expect("trusted bundle");
-    // The CLI producer installs host::log. Loading validates all carried native
-    // declarations, including services unused by the selected scalar entry.
-    let mut engine = KagariEngine::builder().expect("engine registrations");
-    engine.install_all(stdlib::modules().unwrap()).unwrap();
-    let mut logging = ModuleBuilder::from_declaration(
-        logging::declaration().expect("logging declaration"),
-        engine.declarations(),
-        Default::default(),
+    let bundle = unsafe { AotBundle::load(&path, &cancel) }.expect("trusted bundle");
+    // The CLI producer installs std::io. Loading validates all carried native
+    // declarations, including services unused by the selected entry.
+    let output = script_io::bindings(|text, suffix| {
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.write_all(suffix.as_bytes()))
+            .and_then(|()| stdout.flush())
+            .map_err(|error| HostError::new(error.to_string()))
+    });
+    let engine = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
     )
-    .expect("logging module");
-    let log = logging.declared_function("log").expect("log function");
-    logging
-        .bind(
-            log,
-            host::callback(|cx: &mut HostCallContext<'_>, args: &[ValueView<'_>]| {
-                let [message] = args else {
-                    return Err(HostError::new("host.log expects one string argument"));
-                };
-                cx.read_string(message, |message| println!("{message}"))
-                    .map_err(|error| HostError::new(error.to_string()))?;
-                Ok(ValueView::unit())
-            }),
-        )
-        .expect("log binding");
-    engine
-        .install(logging.finish().expect("complete logging module"))
-        .expect("install logging");
-    let mut runtime = engine.build().expect("engine").runtime(context.clone());
-    let loaded = runtime
-        .load_program(bundle.program(), Default::default())
-        .expect("load program");
-    let native = bundle
-        .install(&mut runtime, &loaded)
-        .expect("install native entry");
-    let entry = bundle.entry();
-    let report = runtime
-        .execute_prepared(&loaded, entry, &[], &context, &native)
-        .expect("execute native code");
+    .expect("standard provider installation")
+    .into_engine();
+    let program = bundle
+        .link(&engine, AotPolicy::RequireEntry, &cancel)
+        .expect("link native entry");
+    let mut runtime = program.runtime(Default::default());
+    runtime.start_backend_observation();
+    let value = runtime.run_entry(&cancel).expect("execute native entry");
+    let counts = runtime.take_backend_observation().expect("observe frames");
+    let answer = value.scalar::<i32>().expect("i32 answer");
+    assert_eq!(answer, 42);
     assert_eq!(
-        report.jit.as_ref().expect("execution route").status,
-        JitExecutionStatus::Native
+        counts,
+        BackendCounts {
+            aot: 2,
+            ..BackendCounts::default()
+        }
     );
-    assert_eq!(report.return_value.as_i32(), Some(42));
-    println!("Native: 42 (compiler-free host)");
+    println!(
+        "answer: {answer}; frames: aot={}, interpreted={}, jit={} (compiler-free host)",
+        counts.aot, counts.interpreted, counts.jit
+    );
 }

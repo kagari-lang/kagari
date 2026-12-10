@@ -1,0 +1,9 @@
+pub fn answer() -> i32 {
+    val values = [40, 0];
+    values[1] = 2;
+    if !values.is_empty() && values.len() == 2u64 {
+        values[0] + values[1]
+    } else {
+        0
+    }
+}

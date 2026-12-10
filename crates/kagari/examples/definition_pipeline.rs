@@ -1,18 +1,14 @@
 //! Identity migration measurements; compile and allocator passes are separate.
-use kagari::engine::{KagariEngine, source::ArtifactOptions};
-use kagari_common::identity::{map::DefinitionContext, metadata::DefinitionMetadata};
-use kagari_runtime::{
-    Runtime, module::VerifiedProgram, module::entry::ProgramEntry, native::module::NativeModule,
-};
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
-use kagari_stdlib as standard;
+use kagari_stdlib::portable;
+
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     hint::black_box,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
     time::Instant,
 };
 
@@ -101,6 +97,7 @@ fn measure_setup<S, T>(
 }
 
 fn main() {
+    let cancel = CancellationToken::default();
     let mut source = "struct Player { var hp: i32 }\n".to_owned();
     for index in 0..32 {
         source.push_str(&format!("fn f{index}(p: Player) -> Player {{ p }}\n"));
@@ -109,83 +106,57 @@ fn main() {
         "fn identity<T>(value: T) -> T { value }\nfn main() -> i32 { f31(Player { hp: 31 }).hp }\n",
     );
     let analyzed = measure("fresh_analysis", || {
-        let engine =
-            KagariEngine::with_native_modules(Default::default(), standard::modules().unwrap())
-                .unwrap();
-        let file = engine
+        let session = SourceSession::standard(None, &cancel).unwrap();
+        let file = session
             .set_source("identity-benchmark.kgr", source.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = engine
-            .analyze(engine.source_snapshot(), &Default::default())
+        let snapshot = session
+            .analyze(session.source_snapshot(), &Default::default())
             .unwrap();
         assert!(
             snapshot
-                .file(file)
+                .module(file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .is_empty()
         );
-        (engine, snapshot)
+        (session, snapshot)
     });
     drop(analyzed);
     let artifact = measure("compile_artifact", || {
-        KagariEngine::with_native_modules(Default::default(), standard::modules().unwrap())
-            .unwrap()
-            .compile_to_artifact(
-                SourceFile::new("identity-benchmark.kgr", source.clone()),
-                ArtifactOptions::default(),
-            )
-            .unwrap()
+        let session = SourceSession::standard(None, &cancel).unwrap();
+        let checked = session
+            .compile_source(SourceFile::new("identity-benchmark.kgr", source.clone()))
+            .unwrap();
+        export(&checked, Default::default()).unwrap()
     });
-    println!(
-        "artifact_bytes={}",
-        artifact
-            .records()
-            .to_bytes(artifact.definitions())
-            .unwrap()
-            .len()
-    );
-    let definitions = DefinitionContext::new().unwrap();
-    let (table, records) = artifact.into_parts();
-    let program = DefinitionMetadata::checked(table, records.program, &Default::default()).unwrap();
-    let verified = measure("verified_program", || {
-        VerifiedProgram::new(program.clone(), &definitions).unwrap()
-    });
-    drop(measure("runtime_creation", Runtime::default));
-    let (first_runtime, first) =
-        measure_setup("runtime_import", standard_runtime, |mut runtime| {
-            let loaded = runtime
-                .load_verified_program("identity-benchmark", verified.clone())
-                .unwrap();
-            let _loaded_program = loaded;
-            let loaded = runtime.select_program(&_loaded_program).unwrap();
-            (runtime, loaded)
-        });
-    let mut second_runtime = standard_runtime();
-    let second = second_runtime
-        .load_verified_program("identity-benchmark", verified)
-        .unwrap();
-    let _second_program = second;
-    let second = second_runtime.select_program(&_second_program).unwrap();
-    println!(
-        "independent_runtime_shared_module={}",
-        Arc::ptr_eq(&first.bytecode, &second.bytecode)
-    );
-    let mut vm = first_runtime;
-    assert_eq!(
-        vm.execute_module(&first, ProgramEntry::Main, vm.execution_options())
-            .unwrap()
-            .return_value
-            .as_i32(),
-        Some(31)
-    );
-    black_box((vm, second_runtime, first, second));
-}
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    println!("artifact_bytes={}", bytes.len());
 
-// Standard installation is explicit setup, outside the executable import measurement.
-fn standard_runtime() -> Runtime {
-    let mut runtime = Runtime::default();
-    NativeModule::install_all(&standard::modules().unwrap(), &mut runtime).unwrap();
-    runtime
+    let decode = || {
+        let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)
+            .unwrap()
+            .into_parts();
+        assert!(source.is_none());
+        verified
+    };
+    drop(measure("decode_and_verify_stripped_artifact", decode));
+
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    let program = measure_setup("link_verified_program", decode, |verified| {
+        engine.link(verified, &cancel).unwrap()
+    })
+    .into_shared();
+    let mut first = measure("actor_on_shared_program", || {
+        program.runtime(Default::default())
+    });
+    let mut second = program.runtime(Default::default());
+    for actor in [&mut first, &mut second] {
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(31));
+    }
+    black_box((program, first, second));
 }

@@ -1,0 +1,177 @@
+use bench::numeric::native_step;
+
+use alloc::string::String;
+
+use core::ops::Add;
+
+fn step(state: i32) -> i32 {
+    (state * 3 + 7) % 251
+}
+
+fn add<T: Add<T>>(a: T, b: T) -> T::Output {
+    a + b
+}
+
+trait Step {
+    fn step(self, state: i32) -> i32;
+}
+
+impl Step for i32 {
+    fn step(self, state: i32) -> i32 {
+        (state * 3 + 7) % 251
+    }
+}
+
+struct Counter {
+    var value: i32
+}
+
+pub fn direct() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = (state * 3 + 7) % 251;
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn helper() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = step(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn concrete_generic() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = add(state * 3, 7) % 251;
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn interface() -> i32 {
+    val receiver: Step = 0;
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = receiver.step(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn capture_cell() -> i32 {
+    var state = 1;
+    val next = || {
+        state = (state * 3 + 7) % 251;
+        state
+    };
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        sum += next();
+        i += 1;
+    }
+    sum
+}
+
+pub fn field() -> i32 {
+    val counter = Counter { value: 1 };
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        counter.value = (counter.value * 3 + 7) % 251;
+        sum += counter.value;
+        i += 1;
+    }
+    sum
+}
+
+pub fn native_call() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = native_step(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+pub fn host_callback() -> i32 {
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = native_step(state);
+        sum += state;
+        i += 1;
+    }
+    sum
+}
+
+fn string_identity(text: String) -> String {
+    text
+}
+
+pub fn string_constants() -> i32 {
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        val text = if i % 2 == 0 {
+            "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        } else {
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra"
+        };
+        sum += text.len() as i32;
+        i += 1;
+    }
+    sum
+}
+
+pub fn string_calls() -> i32 {
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        val text = if i % 2 == 0 {
+            "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        } else {
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra"
+        };
+        val result = string_identity(text);
+        sum += result.len() as i32;
+        i += 1;
+    }
+    sum
+}
+
+pub fn byte_state() -> i32 {
+    val memory = [0u8; 256];
+    var state = 1u8;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = (((state as u32) * 13u32 + 17u32) as u8) ^ (state >> 3u32);
+        val index = ((i as u32) & 255u32) as u64;
+        memory[index] = ((memory[index] as u32) + (state as u32)) as u8;
+        sum += memory[index] as i32;
+        i += 1;
+    }
+    sum
+}

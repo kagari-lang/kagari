@@ -1,0 +1,62 @@
+fn increment(value: i32) -> i32 {
+    value + 1
+}
+
+fn numbers(initial: i32, index: u64, next: i32, _flag: bool) -> i32 {
+    val items = [increment(initial), next];
+    items[index] = next;
+    items[index]
+}
+
+fn words(index: u32) {
+    val items = ["first", "ä\n🦀"];
+    items[index] = "after";
+    val _read = items[index];
+}
+
+fn empty() -> [i32] {
+    []
+}
+
+fn before_first() {}
+
+fn before_second() {}
+
+fn parts() {
+    val _separator = "·";
+    val _read = [
+        {
+            before_first();
+            "first"
+        },
+        {
+            before_second();
+            "second"
+        }
+    ][0];
+}
+
+fn repeat_count(count: u64) -> u64 {
+    count
+}
+
+fn repeat_numbers(value: i32, count: u64, _other: u32) -> [i32] {
+    [increment(value); repeat_count(count)]
+}
+
+fn repeat_words() {
+    val _items = [
+        {
+            before_first();
+            "keep"
+        }; repeat_count(0)
+    ];
+}
+
+fn set_nested(items: [[i32]], index: u64, value: [i32]) {
+    items[index] = value;
+}
+
+fn set_wrapped(items: [(bool, [i32])], index: u64, value: (bool, [i32])) {
+    items[index] = value;
+}

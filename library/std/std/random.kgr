@@ -1,0 +1,50 @@
+//! Reproducible pseudorandom draws and in-place shuffling. No source of entropy is implicit.
+//!
+//! ```kgr
+//! use std::random::{Rng, shuffle};
+//! use std::collections::Vec;
+//!
+//! fn example() -> Vec<i32> {
+//!     val numbers = Vec::from([1, 2, 3, 4]);
+//!     shuffle(Rng::from_seed(42), numbers);
+//!     numbers
+//! }
+//! ```
+
+use crate::collections::Vec;
+
+/// A shared, explicitly seeded stream. Aliases advance the same stream.
+/// Uses SplitMix64 to expand the seed and Xoshiro256++ to generate words.
+/// Not suitable for cryptographic use.
+pub native struct Rng;
+
+impl Rng {
+    /// Start a new independent stream. Equal seeds produce equal draws.
+    pub native fn from_seed(seed: u64) -> Self;
+
+    /// Draw the next 64-bit word.
+    pub native fn next_u64(self) -> u64;
+
+    /// Draw a value in `[0.0, 1.0)` using the high 53 bits of one word.
+    pub native fn next_f64(self) -> f64;
+
+    /// Draw a boolean from the highest bit of one word.
+    pub native fn next_bool(self) -> bool;
+
+    /// Draw uniformly from `[min, max)` using rejection sampling.
+    /// Traps without advancing the stream if `min >= max`.
+    pub native fn range_i64(self, min: i64, max: i64) -> i64;
+
+    native fn sample_below(self, bound: u64) -> u64;
+}
+
+/// Shuffle `values` in place using Fisher–Yates. Lengths zero and one consume no draws.
+/// On cancellation, completed swaps and draws remain committed; elements are never lost or duplicated.
+pub fn shuffle<T>(rng: Rng, values: Vec<T>) {
+    var remaining = values.len();
+    while remaining > 1u64 {
+        val index = rng.sample_below(remaining);
+        remaining -= 1u64;
+        values.swap(remaining, index);
+    }
+}

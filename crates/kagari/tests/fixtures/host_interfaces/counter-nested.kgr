@@ -1,0 +1,9 @@
+use interfaces::Reader;
+
+pub host struct Counter {}
+
+impl Reader for Counter {
+    type Item = (Counter, i32);
+
+    native fn read(self, amount: i32) ->(Counter, i32);
+}

@@ -45,8 +45,8 @@ Execution model rules are defined separately in [execution.md](execution.md).
 Module execution rules are defined separately in [modules.md](modules.md).
 
 The executable subset currently includes field shorthand, remainder, inherent
-method calls, tuple/struct/enum destructuring, `for` over built-in iterable
-collections, and `loop` expressions with `break` values.
+method calls, tuple/struct/enum destructuring, `for` over values that satisfy the
+`Iterable` protocol, and `loop` expressions with `break` values.
 Structural modification through aliases invalidates existing collection cursors;
 the next source read traps. Closures use lexical capture; `var` captures share a GC-managed
 cell, and `val` captures copy the value under the ordinary value model.
@@ -123,9 +123,11 @@ The following keywords are reserved:
 - `loop`
 - `match`
 - `mod`
+- `native`
 - `pub`
 - `return`
 - `self`
+- `Self`
 - `static`
 - `struct`
 - `super`
@@ -136,6 +138,19 @@ The following keywords are reserved:
 - `type`
 - `where`
 - `while`
+
+`Self` is reserved for the contextual self type, as in `fn make() -> Self` or
+`Self::Item`. It cannot name a user declaration or binding (`struct Self {}` and
+`fn f<Self>()` are invalid). The same restriction applies to names supplied by
+structured declarations. `Self` may start a type path, or a qualified path such
+as `Self::Item` in an expression or pattern. It is not a `use` path root or an
+ordinary segment (`api::Self` is invalid). Lowercase `self` is unchanged.
+
+`host` is an ordinary identifier except in the item modifier position directly
+before `struct`, where it introduces a [Host declaration](#native-declarations).
+For example, `host struct Player;` declares a Host type named `Player`, but
+`struct host {}`, `native struct host;`, and `fn score(host: Player)` use `host`
+as a name.
 
 ### Literals
 
@@ -346,6 +361,7 @@ item_decl       ::= use_decl
                   | struct_item
                   | enum_item
                   | type_alias_item
+                  | native_or_host_struct_item
                   | trait_item
                   | impl_block ;
 
@@ -386,9 +402,10 @@ Notes:
   The initializer is checked even when unused and runs lazily on executing access,
   not during import or publication. `val` restricts rebinding, not object aliases.
 - attributes provide the extensibility point for features such as reflection and tooling annotations
-- `#[lang = "role"]` binds a reserved language role only in the installed core
-  trait source. HIR rejects unknown, duplicate, missing, malformed or unauthorized
-  bindings and checks the declaration's visibility, binders, parents and members.
+- `#[lang = "role"]` binds a reserved language role only on the canonical owning
+  module's trait declaration. Common HIR checking rejects unknown, duplicate,
+  missing, malformed or wrongly owned roles and independently checks visibility,
+  binders, parents and required member shapes; installed Rust bindings are irrelevant.
 - Only outer `#[...]` attributes are supported. The legacy `@...` form and
   inner `#![...]` attributes are rejected. This syntax does not introduce macros.
 - an intended future use is `#[reflect]`
@@ -507,19 +524,77 @@ fn example() -> Cell<i32> {
 `IntCell::make(true)` is rejected: the closed alias fixes `T` to `i32`; associated
 lookup cannot re-infer `Cell<bool>`. Open generic alias associated-function
 inference is not supported. Aliases do not change field/member visibility or grant
-new constructor capabilities to an opaque native target. Closed struct/enum alias
+new constructor capabilities to a Native target. Closed struct/enum alias
 patterns likewise preserve their fixed arguments; generic-alias patterns are not
 supported. A closed alias to `Cell<i32>` cannot match a `Cell<bool>` merely because
 both use the same nominal struct declaration.
 
 These are module declarations, not local aliases, associated-type definitions or
-trait aliases. Native declaration-mode `type Name;` remains a distinct opaque
-contract. Transparent aliases reject `builtin_type`, `lang` and `native`
-attributes even in declaration mode; those attributes cannot discard the target
-or grant it a new native identity. Ordinary `meta` and `tool` metadata remains
+trait aliases. `type` is used for aliases and associated types, not for nominal
+struct declarations. Transparent aliases reject `builtin_type` and `lang`
+attributes; those attributes cannot discard the target or grant it a new Native
+identity. `native` is a reserved keyword, not an attribute
+name or an ordinary identifier. Ordinary `meta` and `tool` metadata remains
 allowed under its existing validation rules. Rust-side registration aliases are
 not this source-language feature. See [module alias names and visibility](modules.md#transparent-alias-names)
 and [enforced alias bounds and interface values](traits.md#type-alias-bounds-and-interface-values).
+
+### Native Declarations
+
+```ebnf
+native_or_host_struct_item
+                 ::= visibility? ("native" | "host") "struct" IDENT generic_param_clause?
+                     (":" type_bound_list)? where_clause? (";" | "{" field_list? "}") ;
+```
+
+`native struct` declares a managed native type; `host struct` declares a handle
+to externally owned state. An unmodified `struct` declares a Script-managed type.
+
+The parser accepts a generic parameter clause, `:` bounds and a `where` clause,
+each optional, on either form. End the declaration with `;` or a braced field list.
+Managed native types can have type parameters. Declaration analysis rejects
+Host type parameters: `host struct Player<T>;` parses but is rejected even when
+unused. A Host declaration with bounds can pass declaration analysis and still
+fail [provider projection](standard-declarations.md#source-visible-declarations-and-executable-evidence).
+
+```text
+pub native struct Counter {
+    pub val label: String,
+    pub var count: i32,
+}
+
+pub host struct Player {
+    pub val score: i32,
+}
+
+fn score(host: Player) -> i32 {
+    host.score
+}
+
+impl Counter {
+    pub native fn new() -> Counter;
+    pub native fn read(self) -> i32;
+}
+```
+
+Native functions and methods end in a semicolon, not a Script body. An ordinary
+trait method without a body remains Required; an ordinary function or default
+with a body remains Script.
+
+Both `native struct` and `host struct` fields reuse ordinary field syntax,
+including visibility, `val`/`var`, attributes and type references. Struct
+literals cannot construct either kind of value; construction belongs to its
+provider. For example, `host.score` reads a declared field, but
+`Player { score: 0 }` cannot create a handle. Structured registrations and
+ordinary source use the same type checks. A checked declaration alone installs
+no callback, storage or field adapter; [executable admission](standard-declarations.md#source-visible-declarations-and-executable-evidence)
+requires the Host schema from registration.
+
+In a trait, `fn f(self);` is required, `fn f(self) { ... }` supplies a Script
+default, and `native fn f(self);` declares a Native default. An impl may
+inherit either default or provide a signature-compatible member. There is no
+`final` modifier. Host argument passing and storage access are binding contracts,
+not part of either declaration's syntax or of its uses. See [default methods](traits.md#default-methods).
 
 ### Modules and Imports
 
@@ -539,18 +614,21 @@ use_tail        ::= "as" IDENT
 
 use_tree_list   ::= use_tree ("," use_tree)* (",")? ;
 
-use_path        ::= path ;
+use_path        ::= path_segment ("::" path_segment)* ;
 ```
 
 Notes:
 
 - `mod name;` declares a module through external loading rules defined elsewhere.
 - `mod name { ... }` declares an inline module body.
-- `use` supports aliasing, globs, and grouped import trees.
-- Installed `core`, `alloc`, and `std` modules can be accessed by full paths
-  without a `use` declaration, such as `std::vec::Vec<i32>` or
-  `core::hash::Hash`. A local package root or explicit namespace alias takes
-  precedence. The implicit prelude comes from the installed declaration package.
+- `use` supports aliasing, globs, and grouped import trees. `use extension as _;`
+  references the resolved package without binding a local name; its impls can
+  participate even if no item is imported. A manifest alias alone has no such
+  effect. See [package participation](packages.md#checking-and-host-entries).
+- A package alias in the importing package's scope can be used in a qualified
+  path, such as `core::hash::Hash`, without a `use`. A package ID alone does not
+  create an alias. The same scope optionally selects the implicit prelude by
+  module identity; this selection is independent of aliases and source origin.
   The explicit `std::prelude` inventory is defined in [builtins](builtins.md#namespaces-and-prelude).
   Standard modules, native functions, traits and enum variants follow ordinary
   resolution, visibility and shadowing in independent Type and Value spaces. A local
@@ -558,8 +636,8 @@ Notes:
   space; ambiguous explicit imports remain errors. Named imports bind both available
   categories. Path prefixes select Type; terminals use their syntactic category.
   See [modules](modules.md) for the category table and conflict rules.
-  Declaration parsing and installed native attributes do not grant user source
-  code engine binding authority; see [standard declarations](standard-declarations.md).
+  Neither an import scope nor a parsed `native` declaration installs a binding;
+  see [standard declarations](standard-declarations.md).
 - An inline body creates a child module under the declaring module identity.
   Its public declarations can be reached through qualified paths; child source
   ranges retain their position in the physical file.
@@ -574,7 +652,7 @@ Notes:
 ### Structs and Enums
 
 ```ebnf
-struct_decl     ::= "struct" IDENT generic_param_clause? "{" field_list? "}" ;
+struct_decl     ::= "struct" IDENT generic_param_clause? where_clause? "{" field_list? "}" ;
 
 field_list      ::= field ("," field)* (",")? ;
 
@@ -583,12 +661,16 @@ field           ::= attribute* visibility? field_binding IDENT ":" type ;
 field_binding   ::= "val"
                   | "var" ;
 
-enum_decl       ::= "enum" IDENT generic_param_clause? "{" variant_list? "}" ;
+enum_decl       ::= "enum" IDENT generic_param_clause? where_clause? "{" variant_list? "}" ;
 
 variant_list    ::= variant ("," variant)* (",")? ;
 
 variant         ::= IDENT
-                  | IDENT "(" type_list? ")" ;
+                  | IDENT "(" type_list? ")"
+                  | IDENT "{" payload_field_list? "}" ;
+
+payload_field_list ::= payload_field ("," payload_field)* (",")? ;
+payload_field   ::= IDENT ":" type ;
 
 type_list       ::= type ("," type)* (",")? ;
 ```
@@ -598,19 +680,21 @@ type_list       ::= type ("," type)* (",")? ;
 ```ebnf
 trait_item      ::= visibility? trait_decl ;
 
-trait_decl      ::= "trait" IDENT generic_param_clause? supertrait_clause? "{" trait_member* "}" ;
+trait_decl      ::= "trait" IDENT generic_param_clause? supertrait_clause? where_clause? "{" trait_member* "}" ;
 
 supertrait_clause ::= ":" type_bound_list ;
 
-trait_member    ::= attribute* method_sig (";" | block) | associated_type_decl ;
-associated_type_decl ::= "type" IDENT (":" type_bound_list)? ";" ;
+trait_member    ::= attribute* (trait_method | associated_type_decl | associated_const_decl) ;
+trait_method    ::= "native" method_sig ";" | method_sig (";" | block) ;
+associated_type_decl ::= "type" IDENT generic_param_clause? (":" type_bound_list)? where_clause? ";" ;
+associated_const_decl ::= "const" IDENT ":" type ("=" expr)? ";" ;
 
 method_sig      ::= ("async")? "fn" IDENT generic_param_clause? "(" method_param_list? ")" return_type? where_clause? ;
 ```
 
 Notes:
 
-- trait members are methods and ordinary associated types
+- trait members are methods, associated types and scalar associated constants
 - attributes on trait members are the intended hook for future reflection or security-related metadata
 
 ### Binding and Field Writeability
@@ -635,7 +719,7 @@ Rules:
 - `val x = ...` declares a local binding that cannot be rebound
 - `var x = ...` declares a local binding that may be rebound
 - `val field: T` declares a field that cannot be assigned after initialization
-- `var field: T` declares a field that may be assigned through normal field or typed path mutation
+- `var field: T` declares a field that may be assigned through member syntax, subject to its access rules
 - assigning to a `val` local or `val` field is rejected
 - field writeability is not Rust borrowing and does not imply exclusive access
 - host-backed fields follow the same source-level rule when exposed as Kagari fields, plus host policy checks
@@ -795,13 +879,9 @@ where_predicate ::= type ":" type_bound_list ;
 
 trait_ref       ::= path generic_args? ;
 
-path            ::= path_segment ("::" path_segment)* ;
+path            ::= (path_segment | "Self") ("::" path_segment)* ;
 
-path_segment    ::= IDENT
-                  | "self"
-                  | "super"
-                  | "crate"
-                  | "Self" ;
+path_segment    ::= IDENT | "self" | "super" | "crate" ;
 ```
 
 Kagari does not include Rust reference type syntax such as `&T`, and it does not include caller-slot alias parameters.
@@ -817,7 +897,11 @@ Source code does not need to spell a trailing `()` expression; a block with no t
 Ordinary associated types use `type Item;` in traits and `type Item = T;`
 in trait implementations. Trait arguments can bind outputs (`Reader<Item = i32>`),
 and types can project them (`Self::Item`, `R::Item`, `<R as Reader>::Item`).
-A `where` target may be a generic parameter or its associated projection.
+A trailing header `where` precedes the opening brace of a struct, enum or trait;
+for a trait it follows any supertraits. The subject is the whole written type:
+`where Box<T>: Marker` requires `Box<T>`, not `T`, to implement `Marker`.
+Conditions independent of generic
+parameters and `Self` are [checked at declaration](traits.md#generic-bounds).
 See [traits.md](traits.md#ordinary-associated-types) for the authoritative rules;
 [the EBNF](../kagari.ebnf) defines their complete grammar.
 
@@ -830,12 +914,14 @@ impl_block      ::= inherent_impl
 inherent_impl   ::= "impl" generic_param_clause? type where_clause? "{" impl_item* "}" ;
 
 trait_impl      ::= "impl" generic_param_clause? trait_ref "for" type where_clause? "{" trait_impl_item* "}" ;
-trait_impl_item ::= attribute* method_decl | associated_type_def ;
-associated_type_def ::= "type" IDENT "=" type ";" ;
+trait_impl_item ::= attribute* (method_decl | associated_type_def | associated_const_def) ;
+associated_type_def ::= "type" IDENT generic_param_clause? "=" type where_clause? ";" ;
+associated_const_def ::= "const" IDENT ":" type "=" expr ";" ;
 
-impl_item       ::= attribute* method_decl ;
+impl_item       ::= attribute* method_decl
+                  | attribute* visibility? associated_const_def ;
 
-method_decl     ::= visibility? ("async")? "fn" IDENT generic_param_clause? "(" method_param_list? ")" return_type? where_clause? block ;
+method_decl     ::= visibility? ("native" method_sig ";" | method_sig block) ;
 
 method_param_list
                 ::= receiver_param ("," param_list)? (",")?
@@ -846,7 +932,8 @@ receiver_param  ::= "self"
 
 Notes:
 
-- the language distinguishes inherent `impl` from `impl Trait for Type`
+- an inherent `impl` can define a scalar constant, e.g. `pub const MAX: i32 = 42;`;
+  both type and initializer are required. See [Associated Constants](traits.md#associated-constants).
 - method receivers do not introduce Rust-style borrowing or caller-slot aliasing
 - method receivers use the ordinary parameter value model
 
@@ -896,7 +983,9 @@ Calling `outer(41)` returns `42`. Reading `base` directly inside `add` is an err
   exports cannot name them. Visibility modifiers and declarations in constant
   initializers are rejected. Applicable metadata/tool attributes and lexical lint
   policy are supported; unsupported reflection, registration and role attributes
-  remain errors. Local types, traits, impls and imports are not introduced.
+  remain errors. Unlike a local `fn`, a `struct` cannot be declared inside a
+  function body or nested block; declare it at module scope instead. Other local
+  types, traits, impls and imports are also unsupported.
 
 For example, a returned local value requires no captured environment:
 
@@ -933,7 +1022,7 @@ binding_kind    ::= "val"
 
 type_annotation ::= ":" type ;
 
-init_expr       ::= "=" expr ;
+init_expr       ::= "=" expr ("else" block)? ;
 
 assign_stmt     ::= place_expr assign_op expr ";" ;
 
@@ -974,8 +1063,14 @@ Kagari keeps Rust-like blocks and control-flow shape while using Kotlin-like `va
 - `var x = ...` declares a local binding that may be rebound.
 - function parameters are local bindings and cannot be rebound.
 - `const` declares a compile-time immutable value.
-- writeability of fields, host paths, and host APIs is controlled by `val`/`var`, type rules, and host policy.
-- `for` syntax is Rust-like and iterates over values accepted by the language iterable protocol.
+- writability of fields is controlled by `val`/`var`, types and visibility;
+  direct Host fields additionally require a writable handle and installed setter.
+  Compound assignment to a Host field is rejected. See
+  [Host field and method access](host-interop.md#kagari-side-semantics).
+- `for` syntax is Rust-like and requires the source to satisfy
+  [the `Iterable` protocol](builtins.md#iteration-protocols). An `Iterator` bound
+  alone is not enough. Core supplies `Iterable` for arrays and bounded
+  fixed-width integer ranges.
 
 Ordinary declarations use one pattern, including simple names, `_`, tuples and
 owned structs. An initializer is required; its optional omission in the recoverable
@@ -990,20 +1085,25 @@ The annotation describes the whole initializer and supplies its inference/coerci
 context. Leaf types come from checked projections, without per-leaf conversions.
 The initializer resolves in the previous lexical scope and executes exactly once;
 all new leaves become visible together after declaration completion. Thus RHS `x`
-in `val (x, y) = (x + 1, 3);` denotes the previous binding. Bare names and shorthand
-always bind in ordinary declarations, even when shadowing constants or constructors
-such as `None`; match and conditional patterns retain their constructor precedence.
+in `val (x, y) = (x + 1, 3);` denotes the previous binding. Without `else`, bare names and shorthand
+bind even when shadowing constants or constructors such as `None`. With `else`,
+bare variant names resolve as in `match` and binding conditions.
 `_` creates no local. The outer `val`/`var` controls every real leaf; rebinding an
 extracted leaf does not write back to the source object. Object leaves retain shared
 identity, and captured `var` leaves use shared cells.
 
-A declaration pattern must be type-valid and conservatively irrefutable. Literal,
-range and explicit variant patterns are rejected, including single-variant enums.
-Top-level alternatives are excluded; grouped/nested alternatives retain existing
-binding-consistency and conservative irrefutability rules, not general exhaustiveness
-analysis. Accepted declarations have no runtime match-failure path.
-Decomposition supports owned tuples and structs, not host objects, scoped references,
-path views or interface values. This restriction does not exclude otherwise valid
+Without `else`, the pattern must be conservatively irrefutable: literals, ranges
+and explicit variant patterns are rejected, even for single-variant enums.
+With `else`, a refutable pattern is allowed. For example,
+`var Some(n) = next() else { return; };` calls `next()` once. On success the
+statement introduces mutable `n` and skips the block. On failure the block runs
+in the pre-declaration scope: an outer `n` remains visible, but the pattern's `n`
+is not. The block must not complete normally on any path (`return`, a valid
+`break` or `continue`, or another diverging expression); the final `;` is required.
+Neither form accepts a bare top-level alternative or a match guard. Grouped and
+nested alternatives must bind the same names with the same types.
+Decomposition supports owned tuples, structs and enum payloads, not Host objects or
+interface values. This restriction does not exclude otherwise valid
 simple name/wildcard bindings of those values. Required extraction follows pattern
 source order; `_`, rest and nested subpatterns needing neither a binding nor a
 runtime decision cause no projection. Static field-access checks still apply.
@@ -1202,7 +1302,8 @@ expr_list       ::= expr ("," expr)* (",")? ;
 
 array_expr      ::= "[" (expr_list | expr ";" expr)? "]" ;
 
-struct_expr     ::= path generic_args? "{" struct_init? "}" ;
+struct_expr     ::= path generic_args? "{" struct_init? "}"
+                  | explicit_enum_path "{" field_init_list? "}" ;
 
 struct_init     ::= field_init_list
                   | struct_update_base
@@ -1242,12 +1343,13 @@ match_guard     ::= "if" expr ;
 match_body      ::= expr
                   | block ;
 
-literal         ::= INTEGER
+literal         ::= scalar_literal | BYTE_STRING ;
+
+scalar_literal  ::= INTEGER
                   | FLOAT
                   | CHAR
                   | BYTE_CHAR
                   | STRING
-                  | BYTE_STRING
                   | "true"
                   | "false" ;
 
@@ -1270,12 +1372,23 @@ See [String literals](#string-literals) for decoding and delimiter rules.
   type, including empty arrays. An empty array needs an element type from context
   or later constraints.
   Array elements are writable; length cannot change. `var` permits rebinding to a
-  different array without redirecting aliases of the old object. Use explicit
-  `Vec::from(array)` or `HashSet::from(array)` for growable library storage.
+  different array without redirecting aliases of the old object. Array syntax
+  does not construct growable library storage.
 
 - A `match` guard is evaluated after its pattern binds names. It must be `bool`;
   a false guard continues to the next arm, even for an otherwise irrefutable
   pattern. Guards are evaluated only for matching patterns.
+- For an enum scrutinee the arms must cover every possible variant **and payload**.
+  For example, `Event::Hit { ready: true, .. }` does not cover `Hit` with `ready`
+  false. Alternatives combine, but combinations of fields must be covered together.
+  A wildcard or binding can cover the remainder. A guard that can complete normally
+  adds no coverage, even `if true`; a guard that cannot complete covers its matched
+  cases because control cannot reach the next arm. A guard can mutate shared fields through
+  aliases before returning false. Coverage cannot combine mutually exclusive readings of a
+  writable field across such a guard as though the field had stayed unchanged. Provably uninhabited payloads
+  (such as `!`) need no arm. The diagnostic names missing or partially covered
+  variants in declaration order. This check is specific to enum scrutinees;
+  it does not diagnose redundant arms or prove arbitrary guard conditions.
 - `if val pattern = expr` and `while val pattern = expr` evaluate `expr` once
   per condition check. On a match, names are visible only in the then branch or
   loop body. A failed match selects `else` or exits the loop.
@@ -1291,19 +1404,12 @@ See [String literals](#string-literals) for decoding and delimiter rules.
 - Present bounds evaluate once, left to right, and have the same builtin integer
   type. Context supplies an endpoint type, otherwise normal integer inference
   applies. `RangeFull` has no type parameter. Bounds are immutable value data.
-- Ranges with a start implement `Iterable`: each `iter()` or `for` creates a fresh
-  lazy ascending cursor. `..` excludes the end and `..=` includes it. Reversed
-  finite bounds iterate zero times. Inclusive iteration through the integer maximum
-  terminates normally. Open-ended iteration traps when the next value would exceed
-  its integer type. Iteration retains cooperative cancellation points.
-- Collect explicitly when storage is needed, for example
-  `(0..4).iter().collect::<Vec<i32>>()`. Ranges without a start are bounds
-  descriptions, not iterable sequences. All six forms implement `RangeBounds<T>`
-  for array interval operations; `RangeFull` implements it for any `T`.
+- All six forms implement the authored `RangeBounds<T>` contract; `RangeFull`
+  implements it for any `T`. A bounds description is not an iterator. The
+  current bundle supplies no range cursor; `for` still requires an `Iterable`
+  implementation, as it does for any other source.
 - Array length is fixed at construction; there are no type-level lengths or
-  borrowed slice views. Array indexing accepts a single integer, not a range. Range values expose
-  `Iterable` and `RangeBounds`; range equality, ordering and hashing are not yet
-  standard protocols.
+  borrowed slice views. Array indexing accepts a single integer, not a range.
 - closure syntax is included at the surface level; capture behavior is specified in the non-grammatical constraints section.
 - struct literals permit field shorthand such as `Point { x, y }`.
 - Enum constructors accept `Token<i32>::Empty` and
@@ -1311,6 +1417,12 @@ See [String literals](#string-literals) for decoding and delimiter rules.
   use normal annotation resolution and bound checks, and supply payload context.
   Qualified and imported enum paths use the same declaration identity. Explicit
   arguments override contextual inference; incompatible enclosing types reject.
+- A named variant declares labels, not `val`/`var` fields: `Hit { amount: T, ready: bool }`.
+  Construct it with braces, e.g. `Event<i32>::Hit { ready, amount: read() }`.
+  Shorthand uses the same-named value. Supply each declared label exactly once;
+  unknown or repeated labels, positional calls and `..base` updates are errors.
+  Values evaluate once in written order and occupy the slots of their declared
+  labels, regardless of initializer order.
 - Struct literals accept explicit type arguments, such as `Marker<i32> { value: 7 }`.
   These arguments use annotation name resolution, arity and bound checks, and
   supply the field context even when an enclosing expression expects another type;
@@ -1321,9 +1433,7 @@ Unknown annotation members retain error types without suppressing independent
 constraints on known members. For example, `Map<f32, Missing>` reports the invalid
 Eq + Hash as well as the unknown type. An unknown key by itself does not establish
 an Eq + Hash violation; nested known key and element applications are still checked.
-User-type bounds follow the same rule when the outer type determines the result:
-`[Missing]` satisfies identity-based Eq + Hash and Iterable, but not numeric
-bounds. Recovery holes do not disprove a structural protocol; known siblings
+Recovery holes do not disprove a structural protocol; known siblings
 still enforce their requirements. General trait implementation lookup waits for
 the member types it needs to resolve.
 Standard bounds use the same rules in function calls and user-type applications.
@@ -1380,17 +1490,20 @@ range_pattern   ::= primary_pattern range_pattern_tail? ;
 range_pattern_tail ::= ".." range_bound
                      | "..=" range_bound ;
 
-range_bound     ::= literal | path ;
+pattern_literal ::= scalar_literal | "-" INTEGER | "-" FLOAT ;
+range_bound     ::= pattern_literal | path ;
 
-primary_pattern ::= "_" | literal | path | tuple_struct_pattern
+primary_pattern ::= "_" | pattern_literal | path | tuple_struct_pattern
                   | struct_pattern | tuple_pattern | parenthesized_pattern ;
 
 parenthesized_pattern ::= "(" pattern ")" ;
 
 tuple_pattern   ::= "(" ")"
-                  | "(" pattern "," (pattern ("," pattern)* (",")?)? ")" ;
+                  | "(" ".." ")"
+                  | "(" positional_pattern "," pattern_list? ")" ;
 
-pattern_list    ::= pattern ("," pattern)* (",")? ;
+positional_pattern ::= pattern | ".." ;
+pattern_list    ::= positional_pattern ("," positional_pattern)* (",")? ;
 
 tuple_struct_pattern
                 ::= path "(" pattern_list? ")" ;
@@ -1405,8 +1518,15 @@ field_pattern   ::= IDENT
                   | IDENT ":" pattern ;
 ```
 
-`(p)` groups a pattern; `(p,)` is a one-element tuple pattern. Named-field struct
-patterns require every declared field unless they end with one `..` rest marker.
+`(p)` groups a pattern; `(p,)` is a one-element tuple pattern. Tuples and positional
+variants accept at most one `..` per list, including `(..)` and `Packet::Data(..)`.
+In `(first, .., last)` the prefix counts from the start and the suffix from the
+end. The omitted span can be empty, but the explicit children must all fit.
+Rest does not bind or read the skipped slots.
+
+Braced struct and named-variant patterns match by label, not written position.
+`Event::Hit { amount: n, .. }` binds `n` from `amount`; `Event::Hit { amount, .. }`
+is shorthand. Both forms require every label unless they end with one `..`.
 For `Point { x, y }`, `Point { x, .. }` and `Point { .. }` explicitly omit fields;
 `Point { x }` is incomplete. Rest may omit zero fields and permits a trailing comma.
 Unknown/duplicate-field, nominal type, generic substitution and field-access checks
@@ -1432,8 +1552,12 @@ fn classify(value: char) -> i32 {
 These are matching predicates, not range construction or iteration. They do not
 enable `Range<char>` iteration or character range expressions outside patterns.
 
-Kagari does not accept Rust's reference/slice patterns or tuple/slice rest patterns.
-Ordinary local declarations use these patterns under the irrefutability and scope
+A minus may prefix an integer or float literal pattern, not an arbitrary expression.
+The signed value is checked against the target type: `-128` fits `i8`, `-129` does
+not, and even `-0` is invalid for an unsigned scrutinee. Negative `i32` bounds
+are allowed in two-ended ranges; negative floats do not introduce float ranges.
+Reference and slice patterns (including slice rest) are not supported.
+Local declarations use these patterns under the irrefutability and scope
 rules in [Blocks and Statements](#blocks-and-statements).
 
 ### Place Expressions
@@ -1541,9 +1665,9 @@ facts. Previously parsed declarations remain available to tools. Cancellation
 still returns cancellation rather than a successful partial parse.
 
 `AnalysisDatabase::set_parse_limits` and `KagariEngine::set_parse_limits` apply
-this policy to subsequent queries and compilation. Changing the policy invalidates
-cached declarations, signatures and bodies even when source revisions are equal;
-existing snapshots remain immutable. Any limit error prevents code generation.
+this policy to subsequent queries and compilation, even when source revisions
+are unchanged. Existing snapshots remain immutable. Any limit error prevents code
+generation.
 This diagnostic budget does not bound lexing, source size, syntax depth, or diagnostics
 generated by name resolution and type checking; those require separate limits.
 
@@ -1554,9 +1678,9 @@ consume additional entries; entries are released when they return, so sibling
 expressions do not accumulate depth. Zero rejects any such entry. Exceeding the
 budget reports `KG_COMPILE_LIMIT_EXCEEDED` for `parser nesting` at the next token,
 then preserves the unparsed suffix using the same stop mechanism. This resource
-error is additional to the ordinary diagnostic budget. Changing either parser
-limit invalidates dependent queries. Hosts should choose conservative limits for
-their thread stack size; raising this limit does not make parsing stackless.
+error is additional to the ordinary diagnostic budget. Hosts should choose
+conservative limits for their thread stack size; raising this limit does not make
+parsing stackless.
 
 `ParseLimits::max_tree_depth` bounds completed CST node depth (default 128).
 Tokens do not count; leaf nodes have depth one. The parser tracks subtree depths

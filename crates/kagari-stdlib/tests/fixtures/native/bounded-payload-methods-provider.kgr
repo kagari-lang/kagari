@@ -1,0 +1,13 @@
+pub trait Read {
+    fn read(self) -> i32;
+}
+
+pub native struct Holder<Element>;
+
+impl<Element> Holder<Element> {
+    pub native fn new() -> Holder<Element>;
+}
+
+impl<Element> Holder<Element> {
+    pub native fn read(self, item: Element) -> i32 where Element: Read;
+}

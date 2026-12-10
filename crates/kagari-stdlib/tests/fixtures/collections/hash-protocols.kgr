@@ -1,0 +1,102 @@
+use core::fmt::Debug;
+
+use std::collections::{HashMap, HashSet, Map, MutableMap, MutableSet, Set};
+
+struct Label {
+    var number: i32
+}
+
+static var DEBUG_SUM: i32 = 0;
+
+impl PartialEq for Label {
+    fn eq(self, other: Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl Debug for Label {
+    fn debug(self) -> String {
+        val number = self.number;
+        DEBUG_SUM += number;
+        "label:{number}"
+    }
+}
+
+fn map_protocols() -> bool {
+    val first = Label { number: 20 };
+    val second = Label { number: 22 };
+    val map: HashMap<i32, Label> = HashMap::new();
+    if map.insert(1, first).insert(2, second) !== map {
+        return false;
+    }
+    val write: MutableMap<i32, Label> = map;
+    val read: Map<i32, Label> = write;
+    if val Some(label) = read.get(1) {
+        label.number += 1;
+    } else {
+        return false;
+    }
+    if first.number != 21 || read.len() != 2 || !read.contains_key(2) || read.get(3) != None {
+        return false;
+    }
+    val entries: Iterable<Item = (i32, Label)> = read;
+    var total = 0;
+    for (key, label) in entries {
+        total += key + label.number;
+    }
+    val copy = HashMap<i32, Label>::from_iter([(2, second), (1, second), (1, Label { number: 21 })]);
+    if total != 46 || map != copy || copy.get(1) != Some(first) {
+        return false;
+    }
+    val rendered = "{map:?}";
+    if DEBUG_SUM != 43 || rendered != "HashMap(1: label:21, 2: label:22)" {
+        return false;
+    }
+    write.insert(2, first);
+    if read.get(2) != Some(first) || map == copy || write.remove(2) != Some(first) ||
+        read.contains_key(2) {
+        return false;
+    }
+    write.clear();
+    read.len() == 0 && map.get(1) == None && copy.len() == 2
+}
+
+fn set_protocols() -> bool {
+    val set: HashSet<i32> = HashSet::new();
+    if set.insert(7).insert(13) !== set {
+        return false;
+    }
+    val write: MutableSet<i32> = set;
+    val read: Set<i32> = write;
+    write.insert(22);
+    if read.len() != 3 || !read.contains(22) || read.contains(0) {
+        return false;
+    }
+    val cursor = read.iter();
+    var total = 0;
+    while val Some(value) = cursor.next() {
+        total += value;
+    }
+    val copy = HashSet<i32>::from_iter([22, 13, 7, 13]);
+    val different = HashSet<i32>::from_iter([13, 22, 8]);
+    val empty: HashSet<i32> = HashSet::from([]);
+    if total != 42 || set != copy || set == different || "{set:?}" != "HashSet(7, 13, 22)" ||
+        "{empty:?}" != "HashSet()" {
+        return false;
+    }
+    if !write.remove(13) || read.contains(13) || write.remove(13) {
+        return false;
+    }
+    write.clear();
+    read.len() == 0 && !set.contains(7) && copy.len() == 3
+}
+
+fn main() -> i32 {
+    if !map_protocols() {
+        return 1;
+    }
+    if !set_protocols() {
+        return 2;
+    }
+    42
+}

@@ -25,9 +25,21 @@ lifetime safety remain required.
 - [Engineering a Compiler review](#engineering-a-compiler-chapter-review): chapter-led
   assessment at `5b57c9a8`, reconciled with current storage/optimization boundaries.
 - [HIR architecture and module organization](#hir-architecture-and-module-organization):
-  staged validation, search context and remaining responsibility/API boundaries.
-- [Syntax and HIR follow-ups](#syntax-and-hir-follow-ups): historical-snapshot
-  retention and remaining ambiguous-prefix lookahead costs to evaluate.
+  remaining semantic helper, trait-resolution and test ownership questions.
+- [HIR crate boundaries and data model review](#hir-crate-boundaries-and-data-model-review):
+  historical audit at `50e284f22`, reconciled with the FA05 type and fact-storage changes.
+- [Shared crates boundary and consolidation review](#shared-crates-boundary-and-consolidation-review):
+  audit of `kagari-common`, `kagari-types`, `kagari-abi` and `kagari-contract` at `50e284f22`,
+  selecting the 3-crate Option A boundary (`kagari-base` / `kagari-types` / `kagari-exec`).
+  See [current ownership](architecture.md#crate-responsibility-target) for the FA03 result.
+- [Context-free DefinitionId and DefinitionContext retirement review](#context-free-definitionid-and-definitioncontext-retirement-review):
+  historical rationale for the shared declaration ID (implemented in FA01).
+  The [post-implementation review](#fa01-post-implementation-review) records remaining
+  correctness and duplicated-work findings. FA02 implemented [typed executable keys](architecture.md#executable-identity).
+- [Remaining frontend preparation costs](#remaining-frontend-preparation-costs):
+  snapshot-local graph and environment preparation that still runs on cache hits.
+- [Syntax and HIR follow-ups](#syntax-and-hir-follow-ups): remaining
+  ambiguous-prefix lookahead costs to evaluate.
 - [Source line-index costs](#source-line-index-costs): measure construction and
   UTF-16 conversion before changing byte scanning or source-update ownership.
 - [Copied-source mapping cleanup](#copied-source-mapping-cleanup): verify whether
@@ -50,13 +62,14 @@ lifetime safety remain required.
   the remaining lifecycle finding. Scalar storage, transition-owned parking and
   payload-independent version identity are implemented; bounded retention decisions
   and evidence are recorded below.
-- [Generated tuple bridges in source updates](#generated-tuple-bridges-in-source-updates):
-  retained-demand identity mapping runs before candidate generated implementations exist.
 - [Temporary scripts](#temporary-scripts-referencing-existing-installations):
   compile newly supplied code against versioned public contracts and explicitly
   link existing installations without duplicating game objects or statics.
+- [Map callback representation](#map-callback-representation): open decision on the iterator API before comparing callback types.
 - [Native expansion gates](#native-expansion-gates): requirements for future native
   coverage, not defects caused by the intentionally limited backend.
+- [Package ownership and documentation consistency](#package-ownership-and-documentation-consistency):
+  provider identity and alias ownership, reserved library packages, and relocation.
 - Historical timings, allocation data and reproduction details are retained under
   [performance measurements](performance-baseline.md#architecture-review-measurements-2026-10-03).
 
@@ -65,6 +78,38 @@ not rerun behavior tests or performance probes. The remaining SA entries still
 have their described representation or missing feature. Test preparation progress
 and pending measurements belong to the [existing task](test-preparation-plan.md),
 not a separate review finding. Reconfirm affected behavior when activating a task.
+
+## Map callback representation
+
+In [core](../library/core/core/iter.kgr), `IteratorExt::map<U>` returns `MapIterator<Self::Item, U>`.
+For `Iterator<Item = T>`, the result is `MapIterator<T, U>` regardless of the cursor's
+concrete type. The adapter stores `source: Iterator<Item = T>` and calls `source.next()`
+through that interface. The separate `fn(T) -> U` transform runs only on `Some`.
+
+`map` is a static extension, not a slot in an `Iterator` vtable. The adapter
+still erases the source at its field boundary: its named result depends on the
+item and callback result types, not on the concrete source. The deferred
+comparison below varies the callback representation, not that source contract.
+
+The source representation and the callback representation are separate decisions.
+[Rust 1.85.0's `Map<I, F>`](https://github.com/rust-lang/rust/blob/1.85.0/library/core/src/iter/adapters/map.rs)
+owns both `iter: I` and `f: F`. Its `next(&mut self)` calls `self.iter.next().map(&mut self.f)`
+with `F: FnMut(I::Item) -> B`. This explains how to retain the cursor without a pull
+closure; it does not establish a benefit from specializing the mapper in Kagari.
+Kagari aliases share cursor progress, and its [callable protocol](spec/traits.md#unified-callable-protocol)
+permits stateful callbacks without Rust's exclusive receiver borrow.
+
+**Deferred comparison:** hold the `Iterator<Item = T>` source field, input and
+mapper work fixed in each pair; vary only the stored `fn(T) -> U` versus a field
+of type `F` with `F: Fn(T) -> U`. Compare a named function, a capturing
+closure and a callable object (adapted to `fn` versus called through its bound).
+A function value used as `F` can still dispatch indirectly. Measure construction
+separately from repeated `next()` calls on one mapped cursor and a full
+`map(f).fold(...)` traversal. Sample concrete and interface routes separately where
+the selected API admits them; check equal results and callback counts. Report compilation
+cost and specialized code size apart from execution, and distinguish actual JIT
+execution from interpreter fallback. No benchmark has been run for this comparison;
+removing the upstream pull closure is not evidence for either callback choice.
 
 ## HIR architecture and module organization
 
@@ -75,94 +120,14 @@ illustrative; findings below concern actual responsibilities and consumers.
 The two earlier selected-body-context and terminating-guard defects are repaired
 and are not repeated here. This review activates no implementation migration.
 
-### P2: Protocol adaptation escapes the caller's search context
-
-[Implementation counting](../crates/kagari-hir/src/aggregates/implementations.rs)
-creates one `SearchBudget`, charges direct candidates, then calls
-`language::semantics::intrinsic_applies` when there is no direct match. That
-[protocol helper](../crates/kagari-hir/src/language/semantics.rs) can perform more
-catalog searches through `iteration_outputs` or conversion/ordering requirements.
-Those paths create fresh limits of 4096 or 100000 checks and depth 64, use a new
-`CancellationToken::default()`, and collapse search errors into `false` or `None`.
-[Native implementation selection](../crates/kagari-hir/src/aggregates/native.rs)
-has the same context loss. These are live paths used by checking and instance
-planning, not unused convenience functions.
-
-A public-API characterization used the installed standard catalog and this source:
-
-```text
-struct Cursor {}
-impl Iterator for Cursor {
-    type Item = i32;
-    fn next(self) -> Option<i32> { None }
-}
-fn main() {}
-```
-
-After analysis, obtain `Cursor`'s receiver from its source implementation, request
-`Protocol::Iterable.nominal(definitions)`, and call
-`AggregateCatalog::implementation_count_bounded` with empty assumptions and
-`max_depth: 64`. Let `N = catalog.implementations().count()`. The current catalog
-has `N = 224`: `max_checks: N - 1` returns `Err(LimitExceeded)`, while
-`max_checks: N` returns `Ok(1)`. The direct scan consumes all N candidate checks;
-the Iterator-to-Iterable adaptation then succeeds through newly budgeted searches.
-The N-relative construction, rather than the incidental catalog size, defines the
-reproduction. The existing direct-search limit works; nested work escapes it.
-
-This violates the documented candidate budget including recursive requirements.
-Separately, the call chain folds inner exhaustion into absence of an implementation;
-the probe did not exhaust those inner fixed budgets. The disconnected cancellation
-token is confirmed by the call chain; no cancellation latency was measured. The outer final cancellation check remains and can reject publication,
-so this is not evidence of successful publication after cancellation.
-
-Repair boundary: keep pure intrinsic shape rules in `language`; discharge
-catalog-dependent adaptation requirements through the existing caller-owned search
-budget/context and return distinct search errors. Preserve engine provenance,
-assumptions, candidate charging and ambiguity rules. Do not add another solver or
-cache. Extend the existing bounded-search owner in
-[implementation search tests](../crates/kagari-hir/src/aggregates/implementations/tests/search.rs)
-with the source Iterator scenario already covered by
-[native selection tests](../crates/kagari-hir/src/aggregates/native/tests.rs).
-
-### P2: Declaration attribute errors are checked only after full body analysis
-
-[`analyze_parsed`](../crates/kagari-hir/src/lib.rs) performs generic attribute-name
-validation after `analyze_prepared` has checked bodies. It is the only producer of
-`UnknownAttribute` and `UnsupportedAttribute`. Declaration, signature and selected
-body queries never execute that block. In contrast, `#[lang]` validation already
-belongs to [declaration preparation](../crates/kagari-hir/src/language/items.rs).
-
-For each of these independent files, install the standard catalog and query the
-same source snapshot through declarations, signatures, selected body and full
-analysis:
-
-```text
-#[reflect] fn good() -> i32 { 42 }
-```
-
-```text
-#[unknown] fn good() -> i32 { 42 }
-```
-
-Both declaration/signature results and selected-body diagnostics are empty;
-selected-body eligibility is `Complete`. Full analysis reports respectively
-`UnsupportedAttribute` and `UnknownAttribute`, but its body eligibility also
-remains `Complete`. `check_program` correctly rejects both files. This was
-confirmed through the public APIs, not inferred only from imports.
-
-An editor using staged header queries therefore misses required declaration
-errors, despite the selected-body API directing header diagnostics to its retained
-signature snapshot. The shared-validity decision precedes this late validation.
-This stage ownership problem leaves the errors outside the shared-validity
-evidence used by both paths. It is not a selected-body-only error or a bypass of
-executable admission.
-
-Repair boundary: validate generic attribute names and registered native spans once
-at declaration preparation, publish the resulting staged diagnostics/validity, and
-let full analysis aggregate them. Preserve `tool::*` passthrough, native authority,
-local declaration coverage and recovery. Reuse the existing full-analysis attribute
-fixtures and native-authority tests; add staged-query assertions at the declaration/
-signature query owner rather than duplicating language fixtures.
+The bounded implementation-count path now charges derived protocol work to the
+caller's budget and propagates typed search errors; the
+[bounded-search regression](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs)
+checks the additional Iterator-to-Iterable candidate/depth cost. This is not a
+change to [native selection](../crates/kagari-sema/src/aggregates/native.rs) or a
+general unification of proof and normalization. Sema's
+[trait-resolution review](hir-model-review.md#generic-substitution-and-trait-resolution)
+owns those remaining context and applicability questions.
 
 ### P3: Shared semantic utilities are owned by fact storage and checking files
 
@@ -171,14 +136,17 @@ The public model and catalog depend back on checking modules for pure operations
 | Operation | Current owner | Actual consumers |
 | --- | --- | --- |
 | Exact implementation matching | `typeck/table.rs::match_implementation` | Catalog candidate search, associated outputs and native selection; the helper does not read a `TypeTable`. |
-| Implementation overlap shape check | `typeck/check.rs::possibly_overlapping_impls` | Catalog policy and declaration checking; it does not use checker work state. |
-| Projection/type normalization with a supplied lookup | `typeck/associated.rs::normalize` | `TypeId::with_associated_types` and catalog normalization; it does not use the mutable preparation state in the same file. |
+| Possible implementation overlap by shape | `typeck/check.rs::possibly_overlapping_impls` | Catalog policy still calls this helper. The request-local coherence index uses the shared header matcher for cross-module comparisons. |
+| Projection/type normalization with a supplied lookup | `typeck/associated.rs::normalize` | `TyExt::with_associated_types` and catalog normalization; the walk does not use mutable checker state. |
 
-See the [fact table](../crates/kagari-hir/src/typeck/table.rs),
-[check orchestration](../crates/kagari-hir/src/typeck/check.rs),
-[associated checking](../crates/kagari-hir/src/typeck/associated.rs),
-[type model](../crates/kagari-hir/src/types.rs) and
-[catalog consumers](../crates/kagari-hir/src/aggregates/implementations.rs).
+See the [fact table](../crates/kagari-sema/src/typeck/table.rs),
+[check orchestration](../crates/kagari-sema/src/typeck/check.rs),
+[associated checking](../crates/kagari-sema/src/typeck/associated.rs),
+[sema type operations](../crates/kagari-sema/src/types.rs) and
+[catalog consumers](../crates/kagari-sema/src/aggregates/implementations.rs).
+FA05 shares the type representation and reuses cross-module overlap comparisons,
+but applicability, evidence and failure rules still need the semantic review in
+[HIR model review](hir-model-review.md#generic-substitution-and-trait-resolution).
 Changing a shared implementation-matching rule currently requires maintaining it
 inside a storage/checking owner which itself depends on the catalog. The actual
 semantic dependency is obscured even though there is only one implementation.
@@ -190,57 +158,13 @@ consume these same functions. Preserve limits and recovery distinctions; do not
 merge inference matching, which has different partial-information semantics, or
 move unrelated helpers into `common`.
 
-### P3: The public handoff surface retains unused process and catalog access
+### Remaining test ownership work
 
-A workspace consumer audit found no calls to `CheckedEnvironment::imported_functions`,
-`imported_statics` or `imported_constants` in
-[the admitted environment](../crates/kagari-hir/src/compile_input/environment.rs).
-Its `functions` field serves only the unused getter. Static/constant storage also
-serves the used `static_declaration`/`constant_value` projections and must remain.
-[BodyReuse](../crates/kagari-hir/src/typeck/reuse.rs) is public although all of its
-consumers are within HIR and its operations are crate-internal.
-
-`TypeTable::implementation_method` is another public bridge whose consumers are
-only HIR tests; production planning calls the catalog method. The current HIR guide
-explicitly documents that bridge, so it is not an undisclosed second solver.
-`CheckedAnalysis::to_unverified` likewise has admission-negative-test consumers,
-not current production compiler callers. These surfaces expose read-only or
-unverified records; no checked-input forgery was demonstrated.
-
-For this unpublished project, remove unused handoff getters/fields and narrow
-process-only visibility. Review the test-only bridges against concrete consumers:
-move equivalent selection assertions to the production catalog API before removing
-an unused bridge, and retain private support needed for admission-negative tests.
-Preserve independent identity, cancellation, budget and old-snapshot coverage.
-Do not introduce forwarding aliases or widen another module to compensate.
-
-### Remaining file and test ownership work
-
-The original design's concern about facade responsibilities remains partly open.
-`lib.rs` still owns `PreparedAnalysis`/`DeclaredAnalysis`, cross-module signature
-validation, signature reuse decisions, declaration preparation and full-body
-orchestration. Signature queries call back into these root implementations.
-`analysis.rs` combines position/type/binding projections with database inputs,
-cache orchestration and snapshot publication. The attribute finding above is a
-concrete stage-policy consequence; these locations are not extra semantic bugs
-merely because the files are large.
-
-The focused `queries` owner now contains calls, methods, namespaces, documentation,
-attributes and usage, with their existing module-local tests. Analysis stage modules
-have dropped the `_queries` suffix. Remaining position/type/binding helpers in
-`analysis.rs` and the root stage orchestration still need responsibility-led review.
-Move the remaining responsibilities in finite closures: stage checking/policy to
-its producer, request/reuse/publication to analysis and tool projections to queries.
-Keep the crate facade for documented entrypoints. Follow the actual owners
-without mechanically creating every directory in the historical sketch.
-
-Private tests largely use ordinary owner-local modules. Two concrete exceptions
-are [function completion](../crates/kagari-hir/src/analysis/tests/completion.rs) and
-[generic completion](../crates/kagari-hir/src/analysis/tests/generic_type/completion.rs):
-they exercise language acceptance through `analyze_source`, not cache/revision
-internals, and belong with existing crate-level typechecking contracts. Do not move
-all generic-type tests: neighboring cases genuinely test queries and reuse. No
-sufficient evidence was found to delete these cases as duplicate coverage.
+[Function completion](../crates/kagari-sema/src/analysis/tests/completion.rs) and
+[generic completion](../crates/kagari-sema/src/analysis/tests/generic_type/completion.rs)
+exercise language acceptance, not cache/revision internals. Sema's crate-level
+typechecking contracts are the proposed owner. Do not move neighboring tests that
+exercise queries or reuse, or delete completion cases without an equivalent oracle.
 
 ### Verified boundaries and review limits
 
@@ -255,7 +179,7 @@ it did not prove every expression-checking branch correct.
 
 The following design boundaries were found intact:
 
-- `hir`/lowering/source maps retain structural ownership and provenance; lowering
+- `hir`/lowering retain structural ownership and provenance; lowering
   does not perform name resolution or inference.
 - Resolver/import modules separate scopes, graph solving and staged projections;
   their borrowed preparation records do not reenter a mutable database.
@@ -281,17 +205,576 @@ Kagari retains its explicit cancellation errors, installed native authority,
 GC and reload semantics; no Salsa/unwinding or Rust ownership model is proposed.
 The finite repairs above reuse existing mechanisms and make no speed claim.
 
-Two temporary public-API characterization tests confirmed the P2 behaviors above
-(one attribute-query target covering two inputs and one bounded-search target).
-Their assertions recorded current defective behavior; passing those probes does
-not mean the findings are fixed. Temporary crate targets were removed. No Rust
-implementation changes remain, and no full-workspace tests were run. The existing
-structure/fmt/Clippy evidence at `75a8b7ee` remains valid; this review requires
-content/link/diff validation, not another build sweep. Physical body arenas, R8,
-general solver changes, the existing cache-retention follow-up and SA11 remain
-separate. Duplicate initializer token preparation was observed across update
+The original review used temporary public-API probes for attribute queries and
+bounded search at `75a8b7ee`. Those observations describe the review baseline,
+not validation of later changes. General solver changes and SA11 remain separate.
+Duplicate initializer token preparation was observed across update
 provenance and anonymous-instance identity, but its separate lifetime/use cases
 and unmeasured cost do not justify a new cache or a performance finding here.
+
+## HIR crate boundaries and data model review
+
+Source-level architectural review of `kagari-hir` at `50e284f22` (~47k non-test
+raw lines across 21 top-level modules), compared against pinned Rust (`5f4effd5795`,
+both `rustc` and `rust-analyzer`). This records observed structural findings and
+prioritized follow-ups; it activates no implementation migration and makes no
+measured performance claim. The active frontend plan records the subsequent
+[identity, storage and query cutovers](frontend-and-identity-architecture-plan.md).
+
+### Intact foundations
+
+- Stage layering (`AST -> LoweredModule -> ModuleGraph/Declarations -> Signatures/Aggregates -> Body -> CheckedProgram`)
+  keeps structural lowering separate from name resolution and type checking.
+- Side-table facts (`ResolvedNames`, `TypeTable`) remain decoupled from HIR syntax
+  nodes, supporting error recovery and depth-bounded queries (`declarations`,
+  `signatures`, `body`, `snapshot`).
+- Context-scoped `DefinitionId`/`DefinitionTable` isolation, cooperative
+  cancellation and analyzer/lint production separation remain intact.
+
+### Crate boundary and dependency findings
+
+1. **Executable provider admission leaked into `kagari-hir` (ownership fixed in FA02).**
+   The compiler's [admission](../crates/kagari-compiler/src/source/admission.rs)
+   now owns `ExecutableModule` matching, reserved runtime binding checks, and
+   Host path/schema and Native callable evidence. HIR retains checked source
+   views and semantic proofs, not provider records. FA02 removed `kagari-contract`
+   and `kagari-abi` from its normal dependency tree; HIR does not depend on their
+   successor, `kagari-exec`.
+2. **Reload and packaging consumers lived inside `kagari-hir` (ownership fixed in FA02).**
+   The compiler now owns [initializer evidence](../crates/kagari-compiler/src/source/provenance/update.rs)
+   and [the exact authored-source index](../crates/kagari-compiler/src/source/provenance.rs).
+   Both borrow checked source facts rather than producing HIR. Elimination of
+   duplicate initializer token preparation remains a separate measurement question.
+3. **Manifest dependency drift.**
+   FA02 removed unused `bincode` and moved bench-only `serde` to
+   `[dev-dependencies]` in [kagari-hir/Cargo.toml](../crates/kagari-hir/Cargo.toml).
+   `blake3` still serves one limit-fingerprint helper.
+4. **Writable identity allocator handoff (already tracked).**
+   `CheckedAnalysis::definition_context` and
+   `CheckedCompilation::definition_context` still expose the shared
+   `DefinitionContext` writer to `kagari-compiler`. See
+   [immutable HIR-to-compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff).
+
+### Data model and redundancy findings
+
+5. **Mirrored recursive type trees (superseded by FA05).**
+   [Shared `Ty`](../crates/kagari-types/src/ty.rs) replaces the separate frontend
+   `TypeId` tree with an `Arc`-backed representation, cached hash and flags.
+   Sema retains authored binder names separately in
+   [`NamedGenericParam`](../crates/kagari-sema/src/types.rs). Sharing the type
+   representation does not unify trait solving or remove executable validation.
+6. **24-byte qualified node IDs and module-wide `HirNodes` mismatch per-body queries.**
+   In the baseline [hir/ids.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/ids.rs), every body/syntax handle
+   (`ExprId`, `StmtId`, `BlockId`, `PlaceId`, `PatternId`, `TypeRefId`,
+   `LocalId`, `ParamId`) stores `{ arena: LoweringId(8B), owner: HirOwner(8B), index: u32(4B) }`
+   (24 bytes with padding), while the baseline
+   [hir/nodes.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/nodes.rs)
+   repeats `HirOwner` on every flat vector row and plain declaration IDs
+   (`FunctionId`, `StructId`, etc.) remain unchecked 4-byte `u32` indices. This
+   expands child references 6x, forces 26 `HashMap`s in `TypeTable` to hash
+   24-byte keys, and shifts unrelated functions' indices on any module edit.
+   - *Rust reference (`5f4effd5795`):*
+     [`rustc_hir_id::HirId`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_hir_id/src/lib.rs#L97-L102)
+     is 8 bytes (`OwnerId(u32)` + owner-relative `ItemLocalId(u32)`), and
+     [`TypeckResults`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/typeck_results.rs#L31-L57)
+     is per-owner using 4-byte `ItemLocalId` keys.
+     [`rust-analyzer`'s `Body` / `BodySourceMap`](https://github.com/rust-lang/rust/blob/5f4effd5795/src/tools/rust-analyzer/crates/hir-def/src/expr_store/body.rs#L39-L76)
+     stores each body in its own `ExpressionStore` with 4-byte `Idx<T>` handles,
+     separates syntax positions so trivia edits keep `Body` equal, and stores
+     [`InferenceResult`](https://github.com/rust-lang/rust/blob/5f4effd5795/src/tools/rust-analyzer/crates/hir-ty/src/infer.rs)
+     in dense `ArenaMap` vectors rather than hash maps. Kagari does not adopt
+     Salsa, but per-body ownership and compact relative IDs directly match its
+     selected-body query boundary (now `ModuleView::body`).
+7. **Monolithic signature/body storage (superseded by FA05).**
+   [Sema's `TypeTable`](../crates/kagari-sema/src/typeck/table.rs) is a query
+   projection over shared `SignatureFacts` and per-owner `BodyCheckResult`.
+   Body types use dense local slots; operation facts still have independent
+   storage where they can coexist at a site. Signature facts still retain an
+   implementation index, and the
+   [aggregate catalog](../crates/kagari-sema/src/aggregates.rs) builds its own
+   lookup records from checked signatures. Neither the table split nor sharing
+   aggregate storage eliminates that projection.
+8. **Legacy single-variant origin enums (baseline).**
+   `NodeOrigin::Source(Span)` and `DeclarationOrigin::Source(FileSpan)` were
+   single-variant wrappers after non-source frontend registration was retired.
+   See [HIR storage and IDs](architecture/hir.md#storage-and-ids) for the current
+   source-map model.
+9. **String-concatenated paths and uninterned node identifiers.**
+   The baseline [hir/expr.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/expr.rs) represented `m::run` as
+   `ExprKind::Name { name: "m::run", explicit_type: None }` and split
+   `Pair<i32>::make` across `name: "Pair::make"` plus `explicit_type: Some(t_pair)`,
+   requiring downstream `"::"` splitting and preventing uniform multi-segment
+   generic path representation. Node identifiers (`Name`, `Field`, `Local`) also
+   store standalone `String`s instead of interned symbols.
+
+### Candidate pre-MIR crate architecture (unactivated)
+
+This is the original proposal, not a current crate map. FA05 implements the
+HIR/sema crate seam and moves typed import projections into
+[`typed_imports`](../crates/kagari-sema/src/typed_imports.rs). Sema retains lexical
+body resolution and checked source views; executable provider admission remains
+in the compiler. See the [active plan](frontend-and-identity-architecture-plan.md)
+for the implemented boundary and remaining work.
+
+Workspace consumer inspection at `50e284f22` showed two clean dependency seams:
+
+- Neither `kagari-analyzer` nor `kagari-lint` calls `compile_input`,
+  `update_source` or `source_inspection`; all consumers live in
+  `kagari-compiler` and compiler-dependent SDK/test code.
+- Inside `kagari-hir/src/imports/`, pure namespace graph solving
+  (`builder`, `catalog`, `solver`, `resolve`, `bindings`, `participation`) has
+  zero dependency on `typeck`/`aggregates`/`types`, whereas
+  `imports/{types,functions,statics,constants}.rs` are signature-stage semantic
+  projections that depend on those checking modules. Likewise, `Declarations`
+  mixes declaration-identity collection with signature-stage `ImportedTypes`.
+
+Rather than mirroring `rustc`'s 6–7 separate frontend crates (which reflect
+macro-expansion/name-resolution interleaving absent in Kagari), a two-crate
+frontend split matching `rust-analyzer`'s `hir-def` / `hir-ty` boundary plus
+returning executable admission to `kagari-compiler` is the recommended target
+before MIR lowering:
+
+```text
+Stage 0 (unchanged)   kagari-common / kagari-syntax / kagari-source / kagari-package / kagari-types
+                            │
+                            ▼
+Stage 1               kagari-hir (~10k LOC, low churn, zero type/contract deps)
+                      model (Module + per-body Body/BodySourceMap + compact IDs + Path + Symbol)
+                      + lower + nameres (ModuleGraph/NamespaceCatalog/import solver)
+                      + resolver (lexical bindings/captures) + pure def_map
+                            │
+                            ▼
+Stage 2               kagari-sema (~25–30k LOC, zero kagari-contract/ABI deps)
+                      ty (interned/shared TypeId + TypeFlags)
+                      + signatures & semantic projections (former imports/{types,functions,statics,constants})
+                      + traits (AggregateCatalog / impl matching / normalization / language protocols)
+                      + body checking (per-body TypeTable / const_eval)
+                      + AnalysisDatabase & read-only CheckedProgram
+                       ├──► kagari-analyzer / kagari-lint (no admission/contract/MIR deps)
+                       └──► Stage 3: kagari-compiler (feature = "source")
+                            admission (CheckedProgram + ExecutableModule/Provider verification,
+                                       former compile_input; compiler-owned InstanceKind/generated IDs)
+                            + provenance (former update_source / source_inspection)
+                            + elaborate (THIR-like expansion)
+                            + instances / abi / layouts
+                            + mir_lower -> kagari-mir
+```
+
+Explicit non-splits:
+
+- **Do not split `hir` from `nameres` yet:** no current consumer uses lowered
+  HIR without name resolution (formatting consumes `kagari-syntax`), and an
+  extra crate boundary would widen `HirNodes`/`Module` internals to `pub`.
+- **Do not split `typeck` from `aggregates`/`traits`:** signature checking,
+  trait selection, projection normalization and body inference collaborate
+  tightly; splitting them across crates would introduce artificial callback
+  bridges.
+
+Incremental extraction order if activated:
+
+1. **Relocate compiler-only modules without adding a crate:** move
+   `compile_input`, `update_source` and `source_inspection` into
+   `kagari-compiler`, dropping `kagari-hir`'s `kagari-contract` and dead
+   manifest dependencies and closing the writable `DefinitionContext` handoff.
+2. **Establish a strict internal DAG inside `kagari-hir`:** move
+   `imports/{types,functions,statics,constants}.rs` and `ImportedTypes` out of
+   the name/declaration layer into the signature/semantic layer, and split
+   `TypeTable` into signature vs. body tables.
+3. **Extract `kagari-sema` along the established DAG seam:** once no upward
+   imports remain from `{hir, lower, nameres, resolver, def_map}` to semantic
+   checking, moving the upper modules into `kagari-sema` becomes mechanical.
+
+### Original prioritized follow-up sequence
+
+This sequence records the baseline proposal. Do not treat it as a second queue:
+use the active plan for implementation and acceptance evidence.
+
+- **P0 — Boundary and manifest cleanup:** remove dead `bincode` and move `serde`
+  to `[dev-dependencies]`; relocate provider admission (`compile_input` /
+  `source_registration` and its `kagari-contract` import), `update_source` and
+  `source_inspection` into `kagari-compiler`; complete the immutable
+  `DefinitionTable` compiler handoff; remove single-variant
+  `NodeOrigin`/`DeclarationOrigin` shells and consolidate stage ownership.
+- **P1 — Core semantic data models and DAG cut:** move semantic import
+  projections out of `imports/` and `ImportedTypes` out of `Declarations`;
+  split `TypeTable` into signature/contract and per-body tables; replace
+  recursive `TypeId` with a compact interned or `Arc`+`TypeFlags`
+  representation and reduce duplication with `kagari_types::Ty`; replace
+  `ExprKind::Name` `"::"` strings + split `explicit_type` with structured
+  `Path` segments; then extract `kagari-sema` along the resulting DAG boundary.
+- **P2 — Per-body storage and symbol density:** move toward per-body storage with
+  compact 4-byte/8-byte relative node IDs and dense body fact tables, plus
+  module/lowering-scoped identifier symbol interning.
+
+## Shared crates boundary and consolidation review
+
+Inventory and dependency audit of `kagari-common`, `kagari-types`, `kagari-abi`
+and `kagari-contract` at `50e284f22`. This records observed boundaries and the
+then-selected Option A consolidation direction. For the implemented FA03 boundary,
+see [current architecture](architecture.md#crate-responsibility-target). Deferred
+changes in the proposal below are not part of that consolidation.
+
+### Inventory and findings at the reviewed baseline
+
+| Crate | Non-test lines | Observed contents | Actual consumers |
+| --- | --- | --- | --- |
+| [`kagari-common`](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-common/src/lib.rs) | ~2.8k | `identity` (~85%), `span`, `cancellation`, `identifier`, `decode_limits` | Entire workspace, including `syntax`, `format`, `source`, `package`, `library/*`, `fuzz` |
+| [`kagari-types`](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-types/src/lib.rs) | ~12.6k | Pure static semantics (`ty`, `scalar`/`numeric`/`range`, `visibility`, `language`) **plus** ~6k lines of backend/host/executable declaration records, verification and `bincode` wire codecs (`declaration/*`), plus a second `decode_limits` | Frontend (`hir`, `analyzer`, `cli`, `web`) and all backend/runtime crates |
+| [`kagari-abi`](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-abi/src/lib.rs) | 255 | Internal JIT/AOT ↔ runtime physical `#[repr(C)]` call ABI (`native_call`), `ValueType`, backend artifact descriptors (`native`), runtime ABI version constants (`version`) | **Zero independent consumers:** every workspace crate depending on `kagari-abi` also depends on `kagari-contract` |
+| [`kagari-contract`](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-contract/src/lib.rs) | ~19k | Physical `representation`/`layout`/`slots`/`callable`/`host`/`native_import`, plus a trait proof catalog (`types/proofs/*`, ~2k), export verifier (`exports/*`, ~1.4k), reload update-demand verifier (`updates/*`, ~3.4k), source manifest (`source/*`, ~0.8k) and a third `decode_limits` | Backend/runtime crates (`mir`, `bytecode`, `compiler`, `codegen*`, `runtime`, `stdlib`, `kagari`), plus one leaking `FoundationNative` import in `kagari-hir` |
+
+Concrete issues:
+
+1. **`kagari-abi` added crate fragmentation without isolation.**
+   Originally split from `kagari-contract` (`bb7c4afa9`) to keep physical JIT/AOT
+   calling conventions separate from semantic contracts (not as a public host C
+   FFI crate; any future host C embedding API would live in a separate
+   host-facing crate such as `kagari-capi`). At this baseline it had only 255 lines, zero
+   consumers that do not already depend on `kagari-contract`, and splits
+   [`ValueType`](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-abi/src/representation.rs) from
+   [`semantic_representation`](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-contract/src/representation.rs)
+   across two crates.
+2. **Duplicate module names and three copies of `decode_limits.rs`.**
+   `decode_limits.rs` is duplicated across `kagari-common`, `kagari-types` and
+   `kagari-contract`. Top-level modules `callable`, `language`, `numeric` and
+   `types` collide between `kagari-types` and `kagari-contract`, obscuring
+   ownership.
+3. **`kagari-types` leaks backend/host declaration and wire payloads into the frontend.**
+   Frontend tools (`kagari-analyzer`, `kagari-web`, `kagari-hir`) need `Ty`,
+   `Visibility`, `Scalar`/`Numeric` and `Protocol`/`LangRole`, but currently pull
+   in `ExecutableModule`, `HostPathDeclaration`, `NativeDeclaration`,
+   `declaration::verify` and `declaration::wire`.
+4. **`kagari-contract` acts as an ~19k-line backend catch-all.**
+   Besides shared executable contracts, it hosts large reload-update (`updates/*`)
+   and source-manifest (`source/*`) subsystems that belong closer to
+   artifact/reload owners.
+
+### Selected direction: Option A — `kagari-base` / `kagari-types` / `kagari-exec`
+
+The original proposal follows. Its line counts are estimates; its possible
+`updates` and `source` relocations are not implemented by FA03.
+
+Adopt a strict 3-layer shared-crate boundary with boundary-enforcing names
+(deferring Option B's 2-crate merge so `kagari-syntax`, `kagari-format`,
+`kagari-package` and `fuzz` stay free of semantic type dependencies, and
+avoiding `kagari-core` / `kagari-foundation` which collide with `library/core`
+and `FoundationNative`):
+
+1. **`kagari-base` (renamed from `kagari-common`, language-agnostic base, ~2.8k):**
+   Retains `identity`, `span`, `cancellation`, `identifier` and the single
+   consolidated `decode_limits` module (eliminating copies in `kagari-types` and
+   `kagari-contract`). No language types, ABI or executable validation.
+2. **`kagari-types` (retained name, slimmed frontend+backend static language model, ~6k):**
+   Retains only pure static semantics (`ty`, `scalar`/`numeric`/`range`,
+   `visibility`, `language`/`Protocol`/`LangRole`). Relocates backend/host/
+   executable declarations (`ExecutableModule`, `HostPathDeclaration`,
+   `NativeDeclaration`, `declaration/wire/*`, `declaration/verify`) out to
+   `kagari-exec`.
+3. **`kagari-exec` (renamed from `kagari-contract` + absorbing `kagari-abi`; backend/runtime executable boundary; zero frontend deps):**
+   - Frontend crates (`syntax`, `hir`, future `sema`, `analyzer`, `lint`) must
+     not depend on `kagari-exec`.
+   - Absorbs 255-line `kagari-abi` as `kagari-exec::abi` (putting `ValueType`
+     and `semantic_representation` together), unless a concrete AOT/backend
+     consumer later removes its `kagari-exec` dependency and genuinely requires
+     a standalone physical ABI crate.
+   - Absorbs the backend/host/executable declaration and wire modules relocated
+     from `kagari-types`, renames colliding modules (`callable`, `language`,
+     `numeric`, `types`) to reflect executable roles, and evaluates relocating
+     artifact/reload-specific `updates/*` and `source/*` to `kagari-bytecode` or
+     a dedicated reload layer.
+
+### HIR-facing shared-crate slice and Source-to-Compiler handoff
+
+Exhaustive production-import audit of `crates/kagari-hir/src` at `d4f43d292`
+identifies exactly which shared-crate items belong to the Source → HIR →
+`CheckedProgram` pipeline and exposes two retired-frontend ghost fields still
+polluting lowered HIR:
+
+- **From `kagari-common` (target `kagari-base`):** `span::Span`,
+  `cancellation::{CancellationToken, Cancelled}`, `identity`
+  (`PackageId`, `ModuleIdentity`, `ModuleIdentityError`, path limits,
+  `DefinitionKind`, `DefinitionPath`), `identity::table`
+  (`DefinitionId`, `DefinitionTable`, `ModuleHandle`), `identity::metadata` /
+  `mapping` / `scoped`, and construction-internal `DefinitionContext` (not
+  re-exported through checked handoffs). `decode_limits` and `table::wire` are
+  unused by HIR.
+- **From `kagari-types` (retained pure static slice):**
+  - `scalar::{BuiltinType, IntegerType}`, `numeric`, `conversion`,
+    `range::RangeKind`, `surface`.
+  - `visibility::Visibility`, plus `NameNamespace` and `VariantShape` (promote
+    out of `declaration/` when slimming `kagari-types`).
+  - `language::{Protocol, role::LangRole, binding, comparison, requirements, adapter}`
+    together with the small portable header DTOs (`FnDecl`, `TraitDef`,
+    `TypeDef`, `VariantDef`, `Param`, `AssociatedTypeDef`) used by
+    [language/items/projection.rs](https://github.com/kagari-lang/kagari/blob/d4f43d2927894869f6139a82ba9f6fbfe4431c05/crates/kagari-hir/src/language/items/projection.rs)
+    for core protocol-shape validation.
+  - `ty::{Ty, NominalTy, GenericParam, GenericBound, matching::impl_headers_overlap, substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES}}`
+    and `declaration::ownership::trait_impl_orphan_error`.
+- **HIR ghost fields (removed in FA02):** `FunctionImplementation::Native` is
+  a unit variant, and the conversion role is derived only in the trait signature.
+  Compact `LoweredModule` ownership and representation remain FA04 work.
+- **Relocate out of HIR with `compile_input`:** all remaining
+  `kagari-types::declaration::{executable, host, native, path, verify, requirement}`
+  imports, `typeck/native_contracts.rs`, and the crate's single
+  `kagari-contract` import (`FoundationNative` in
+  [source_registration.rs](../crates/kagari-compiler/src/source/admission/source_registration.rs))
+  belong to `kagari-compiler`'s admission stage (`kagari-exec`), leaving the
+  entire Source → `CheckedProgram` pipeline strictly free of `kagari-exec`.
+
+Target Source → `CheckedProgram` → Compiler handoff spine:
+
+```text
+SourceSnapshot + Parse
+  -> [1] LoweredModule    (base::Span + types::{BuiltinType, Visibility, VariantShape}; zero DefinitionId/Ty)
+  -> [2] NameResolution   (ModuleGraph/NamespaceCatalog + DefMap + ResolvedNames; adds ModuleHandle/DefinitionId/NameNamespace)
+  -> [3] SemanticFacts    (SignatureTable + AggregateCatalog + per-body BodyTypeTable; adds types::{Ty, Protocol, Numeric, orphan/overlap})
+  -> [4] CheckedProgram   (read-only DefinitionTable + error-free module closure + ProgramExports; sole HIR/Sema -> compiler handoff)
+  === boundary: kagari-compiler enters kagari-exec ===
+  -> [5] AdmittedProgram  (reconciles CheckedProgram with ExecutableModule providers / FoundationNative + provenance + compiler-owned InstanceKind)
+  -> elaborate -> instances / layouts -> mir_lower -> kagari-mir
+```
+
+## Context-free DefinitionId and DefinitionContext retirement review
+
+Architectural audit of `DefinitionContext`, `DefinitionTable` and `DefinitionId`
+at `d4f43d292`, extending the existing
+[immutable HIR-to-compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff).
+This is the historical audit. FA01 implemented the shared name and retired
+context/table remapping; the [identity architecture](architecture.md#definition-identity-ownership)
+now owns the implemented contract. The [frontend plan](frontend-and-identity-architecture-plan.md)
+keeps executable identity (`ExecutableItem`) separate and supersedes the order below.
+
+### Empirical evidence and root cause
+
+Workspace-wide inspection at `d4f43d292` establishes three facts:
+
+1. **Zero external array indexing by `DefinitionId`:** outside
+   [the former table owner](https://github.com/kagari-lang/kagari/blob/d4f43d292/crates/kagari-common/src/identity/table.rs), `DefinitionId::index()`
+   has **0** production callers. Every HIR, contract, MIR, bytecode, compiler and
+   runtime structure stores `DefinitionId` in `HashMap`/`BTreeMap`, while runtime
+   execution hot loops already resolve declarations to dense runtime-local `u32`
+   slot indices during loading/publication.
+2. **Massive cross-boundary remapping boilerplate:** because `DefinitionId` binds
+   a mutable table ID (`table: DefinitionTableId, index: DefinitionIndex`), every
+   boundary between `AnalysisDatabase`, `NativeModule`, `BytecodeArtifact`,
+   `Runtime` and disassembly forces deep cloning and ID rewriting — accounting
+   for **41 `mapping.rs` files** and **64 files implementing `RemapDefinitions`**,
+   plus pervasive `DefinitionMetadata<T>` wrappers and `Arc<Mutex<DefinitionTableBuilder>>`
+   (`DefinitionContext`) leakage across immutable snapshots.
+3. **Pervasive table threading for basic metadata inspection:** production code
+   contains **1,257** calls to `.resolve()` / `.parent()` / `.module_of()` /
+   `.contains()` / `.lookup_*()`, forcing `&DefinitionTable` or `&DefinitionContext`
+   parameters across layers just to read a declaration's module, parent or name.
+
+In short, Kagari currently pays the full complexity cost of table-scoped integer
+IDs without capturing `rustc`'s `IndexVec<LocalDefId, T>` dense-indexing payoff.
+
+### Reference comparison (`rustc` `5f4effd5795`)
+
+- [`rustc_span::def_id::DefPathHash`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_span/src/def_id.rs#L61-L104)
+  provides a context-free 128-bit deterministic identifier across crate/session
+  boundaries, while [`rustc_middle::ty::InstanceKind`](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/instance.rs#L60)
+  separates compiler-generated shims/closures from source `DefId`s.
+- For Kagari, a pure 128-bit hash `DefId(u128)` would eliminate `RemapDefinitions`
+  and `Mutex` sharing, **but** would still require threading an auxiliary
+  `&DefNames` table through the 1,257 module/parent/name inspection calls and
+  verifying hash-to-path integrity when loading untrusted `.kbc` artifacts.
+- By contrast, an **8-byte immutable parent-linked `Arc<DefinitionNode>`**
+  (isomorphic to the compacted [ModuleIdentity](https://github.com/kagari-lang/kagari/blob/d4f43d292/crates/kagari-common/src/identity.rs))
+  eliminates *both* remapping and table threading, keeps zero collision/forgery
+  surface, and unifies `DefinitionId`/`DefinitionPath` and
+  `ModuleHandle`/`ModuleIdentity`.
+
+### Original target design
+
+1. **Context-free 8-byte persistent `DefinitionId`:**
+   ```rust
+   #[derive(Clone)]
+   pub struct DefinitionId(Arc<DefinitionNode>);
+
+   enum DefinitionNode {
+       Root {
+           hash: u64,              // process-local RandomState; never serialized
+           module: ModuleIdentity, // 8-byte Arc
+       },
+       Child {
+           hash: u64,              // incrementally hashed from (parent.hash, kind, occurrence, name)
+           parent: DefinitionId,   // O(1) shared parent chain
+           module: ModuleIdentity, // cached O(1) module accessor
+           kind: DefinitionKind,
+           occurrence: u32,
+           depth: u8,              // O(1) depth and MAX_IDENTITY_PATH_SEGMENTS checks
+           name: Box<str>,
+       },
+   }
+   ```
+   - **Properties:** 8-byte stack size (`Option<DefinitionId>` = 8 bytes); lock-free
+     `Send + Sync`; O(1) `Clone`, `Hash`, `module()`, `parent()`, `name()`, `kind()`,
+     `depth()`, and `Arc::ptr_eq` / `hash` fast-path `Eq`; deterministic canonical
+     path-lexicographical `Ord` (comparing `module()` in O(1) across modules and
+     typically 1–2 parent levels within the same module).
+   - **Wire format:** `.kbc` artifacts retain deduplicated tree encoding
+     (`PortableDefinitionTable` with `MAX_PORTABLE_IDENTITY_RECORDS` and
+     `MAX_IDENTITY_PATH_SEGMENTS` preflight limits). Decoding constructs shared
+     `Arc<DefinitionNode>` values in topological order once and discards the
+     temporary decode table immediately afterward.
+   - **Retirements:** `DefinitionContext`, `DefinitionTable`, `DefinitionTableBuilder`,
+     `DefinitionMetadata<T>`, `DefinitionPath`, `ModuleHandle`, and all 41
+     `mapping.rs` / 64 `RemapDefinitions` implementations become unnecessary.
+2. **Compiler-owned `ExecutableItem` (separate from source `DefinitionId`):**
+   Represent compiler-synthesized bodies and adapters explicitly (e.g.,
+   `Source(DefinitionId)`, `StaticInitializer(DefinitionId)`,
+   `Closure { owner: DefinitionId, index: u32 }`,
+   `AsyncResume { owner: DefinitionId, index: u32 }`, `IntrinsicBridge { ... }`)
+   instead of synthesizing fake source declarations under `DefinitionKind::Function`.
+3. **Explicit trade-offs accepted:**
+   - `DefinitionId` changes from `Copy` to `Clone` (8-byte atomic refcount, same
+     as `ModuleIdentity`). Runtime VM/JIT execution hot loops do not hold or clone
+     `DefinitionId` per instruction; they operate on load-time dense slot indices.
+   - `Ord` within the same module traverses a bounded parent chain (usually depth
+     1–2, max 64) rather than comparing raw allocation indices, trading a tiny
+     ordering cost for allocation-order-independent determinism.
+
+### Superseded 2-step sequence
+
+1. **Step 1 — Separate compiler-generated identities (`ExecutableItem`):**
+   Introduce `ExecutableItem` in `kagari-compiler` / `kagari-exec` and revoke
+   `CheckedAnalysis::definition_context()` and
+   `CheckedCompilation::definition_context()` so compiler lowering is strictly
+   read-only over HIR identities.
+2. **Step 2 — Replace table-scoped `DefinitionId` with 8-byte `Arc<DefinitionNode>`:**
+   Migrate `DefinitionId` (unifying `DefinitionPath` and `ModuleHandle` ->
+   `ModuleIdentity`), keep deduplicated tree codecs strictly at wire boundaries,
+   and remove `DefinitionContext`, `DefinitionTable`, `DefinitionMetadata` and
+   the 41 `mapping.rs` / 64 `RemapDefinitions` modules.
+
+### FA01 post-implementation review
+
+Reviewed `b671212cf..dd2ab011c`, including the partial cutover at `aaa097b3f`.
+Shared declaration names remain the right model. The issues below concern who
+owns a checked fact, whether a check supplies an independent guarantee, and what
+is recomputed after the old table is gone. Findings are from code-path inspection;
+no new reproductions or performance measurements were run. They do not replace
+FA01's recorded local acceptance or authorize FA02–FA06.
+
+#### Correctness and resource boundaries
+
+1. **P1 — Portable decoding no longer shares symbol text (FA01 regression).**
+   [The wire decoder](https://github.com/kagari-lang/kagari/blob/dd2ab011c/crates/kagari-common/src/identity/wire.rs#L193) resolves a
+   dictionary symbol for each child, but [`DefinitionId::child`](https://github.com/kagari-lang/kagari/blob/dd2ab011c/crates/kagari-common/src/identity/definition.rs#L77)
+   hashes and copies the whole name into that node. The old table shared symbol text.
+   A name used by many distinct nodes is now expanded repeatedly before semantic
+   admission, even if some nodes are unused. The file-byte limit and node count
+   do not bound that expansion in proportion to the file size. Share immutable
+   text and its precomputed hash within each decode; keep exact value equality,
+   dictionary validation, the 64/65 depth boundary, and existing wire bytes. Check
+   shared storage on a representative repeated symbol rather than asserting timing.
+2. **P1 — Invocation cancellation can poison a linked signature (FA01 regression).**
+   [`TypeArgument::parameter`](../crates/kagari-runtime/src/frame/types/arguments.rs#L113)
+   memoizes `Result`. Its derivation now reads the active execution's cancellation
+   token, while [`NativeCall::result_type_parameter`](../crates/kagari-runtime/src/native/context.rs#L408)
+   borrows the linked function's reusable signature. If first derivation observes
+   cancellation, the same error can be returned to later uncancelled invocations.
+   Preserve cancellation polling and cache only successful derivation, not
+   invocation-local errors. Exercise cancellation followed by successful retry on
+   the exact same prepared signature.
+3. **P1 — Preserved calls can use proofs outside the consuming closure (preexisting gap).**
+   [KBC](../crates/kagari-bytecode/src/program.rs#L388) and
+   [MIR](../crates/kagari-mir/src/program.rs#L789) check update semantics with a
+   publication-wide catalog, then check the explicit IDs against lexical scopes.
+   [`SharedCall::check`](https://github.com/kagari-lang/kagari/blob/dd2ab011c/crates/kagari-contract/src/callable/shared.rs#L113) may
+   satisfy a bound by finding an implementation not named by the edge. If a
+   consumer can see the trait but only a sibling supplies its implementation, the
+   ID walk cannot detect that proof lookup escaped the consumer's closure. This
+   concerns retained evidence, not a demonstrated bypass of ordinary emitted-call
+   verification. Check semantic proofs with the body placement's catalog. Put the
+   duplicated [MIR](../crates/kagari-mir/src/verify/ownership.rs#L173) and
+   [KBC](../crates/kagari-bytecode/src/program/identity.rs#L126) field-to-scope policy
+   in Contract, leaving each backend responsible for its actual inventory and
+   diagnostics. Keep authored recipe references lexical and source-to-materialized
+   body associations separately checked; a trait default may be placed in a module
+   its source does not import.
+
+#### Redundant work and ownership
+
+4. **P2 — Physical module lookup rebuilds every candidate prefix (FA01 regression).**
+   [`NamespaceCatalog::absolute`](../crates/kagari-hir/src/imports/catalog.rs#L558)
+   constructs and hashes a `ModuleIdentity` for each successive prefix. A rootless
+   package with a long absent path keeps doing work after physical matching is
+   impossible, without polling cancellation in that loop. The previous lookup
+   traversed existing module edges and short-circuited each probe on the first
+   missing component. [Analyzer navigation](../crates/kagari-analyzer/src/navigation.rs#L179)
+   repeats absolute lookup for each written prefix. Walk the catalog's physical
+   prefix index with cancellation and stop at a missing edge. Do not apply the
+   physical module depth limit to subsequent namespace or alias traversal.
+5. **P2 — The compiler discards and recomputes the same MIR verification.**
+   [`prepare_modules`](../crates/kagari-compiler/src/source/program/candidate.rs#L98)
+   verifies a module and strips the verified result. Evidence capture only borrows
+   those modules; [`optimize`](../crates/kagari-compiler/src/source/program/update_records.rs#L31)
+   verifies them again unchanged on the optimizing path. Carry the verified local
+   result through evidence capture. Keep final linked verification, which sees the
+   resulting product and enforces cross-module contracts.
+6. **P2 — Runtime rebuilds declaration and dependency facts already established by the seal.**
+   [Linked bytecode verification](../crates/kagari-bytecode/src/program.rs#L106)
+   inventories declarations by owner and computes each module's closure.
+   [Runtime adoption](../crates/kagari-runtime/src/module.rs#L279) rebuilds those
+   declaration sets. Each fresh [`LexicalDefinitions`](../crates/kagari-runtime/src/module/inventory.rs#L109)
+   that needs an external name walks the dependency graph and searches the sets,
+   even though the name identifies its logical owner. Retain reusable facts in the
+   exact verified product; keep recipient-specific Host slot matching separate.
+   [Interface member lookup](../crates/kagari-runtime/src/native/interfaces/binding.rs#L146)
+   likewise reconstructs a program-wide trait index and name nodes for each query.
+   Reuse declaration facts from the supplying version, not the current publication
+   or a process-wide cache.
+7. **P2 — Native drafts repeatedly build and discard complete inventories.**
+   [`define_type` and `define_trait`](../crates/kagari-runtime/src/native/assembly/draft.rs#L214)
+   rebuild the module's declaration set after every insertion and discard it.
+   [Catalog construction](../crates/kagari-runtime/src/native/catalog/ownership.rs#L138)
+   repeats the collection. Before FA01 the walk populated the identity table; it
+   now rescans growing prefixes of a batch without retaining anything. Check
+   early record-local errors or limits before inserting, and leave full membership
+   validation at sealing, where the inventory is actually consumed. In the
+   preexisting [KBC](../crates/kagari-bytecode/src/verifier/statics.rs#L32) and
+   [MIR](../crates/kagari-mir/src/verify/statics.rs#L46) static checks, a local slot
+   also searches its own list for the very record being iterated. Remove only that
+   local self-lookup; imported slots must still match the exact supplier record.
+
+#### Narrow remaining admission checks
+
+- [HIR callable admission](https://github.com/kagari-lang/kagari/blob/dd2ab011c/crates/kagari-hir/src/compile_input/program.rs#L208)
+  checks parameter and result types but omits bounds that
+  [ABI lowering consumes](../crates/kagari-compiler/src/source/lower/abi.rs#L371).
+  Inconsistent internal facts can carry an undeclared bound into lowering; this
+  is not a demonstrated source-language bypass. Cover compiler-consumed signature
+  references at the existing admission boundary, not by restoring a full analysis
+  re-walk.
+- [Preserved `Direct` edges](https://github.com/kagari-lang/kagari/blob/dd2ab011c/crates/kagari-contract/src/updates/admission/semantic.rs#L119)
+  require an exact declared callable but do not check type-argument arity. Use
+  the callable's checked binder facts; an optimized-away application need not
+  have a materialized target.
+
+Fix transient-error caching and decode expansion first, then proof scope, then
+remove redundant preparation. Preserve `SourceUnit` and `BodyKey` ownership,
+installation and generation isolation, exact Host bindings, and the distinction
+between wire structure and declaration membership. They establish different facts.
+
+## Remaining frontend preparation costs
+
+FA06 reuses bounded source and semantic products without sharing positional
+records across lowerings. It does not eliminate all preparation on warm queries:
+
+- [Sema declaration preparation](../crates/kagari-sema/src/db/declarations.rs)
+  still builds the module graph and current declaration records for each project
+  view. The [signature stage](../crates/kagari-sema/src/db/signatures.rs) binds
+  signature products to that view's declarations and source sites.
+- [Sema body environment preparation](../crates/kagari-sema/src/db/signatures/body_environment.rs)
+  still builds imported bindings and resolver inputs for selected modules. A
+  body-fact hit is not a hit for the full source-bound environment.
+
+Measure these costs on a representative warm editor workload before changing
+scheduling, key granularity or cache capacities. Preserve checked admission and
+retained snapshot behavior. Persistent reuse is a separate
+[roadmap follow-up](implementation-roadmap.md#post-fa06-on-disk-red-green-cache).
 
 ## Syntax and HIR follow-ups
 
@@ -299,32 +782,6 @@ These follow-ups remain outside the completed local contract repairs from the
 2026-11-06 reviews. Current grammar and optional-fact contracts live in the
 [syntax](architecture/syntax.md) and [HIR](architecture/hir.md) architecture.
 The original review baseline was `76ef0798767920649152dbbe235a0ea70bf8e21c`.
-
-### Historical body-cache retention: confirmed mechanism, impact still to measure
-
-`AnalysisDatabase::body_cache` retains one `Arc<FunctionAnalysis>` per declaration.
-Each result owns a complete `SignatureSnapshot`, whose file map retains physical
-parses and lowerings. [Body cache publication](../crates/kagari-hir/src/analysis/body.rs)
-removes entries for deleted declarations but does not retire older revisions of
-still-existing functions until those functions are queried again.
-
-A deterministic API probe used one file with four stable functions `a/b/c/d`.
-On each of four revisions it changed only a leading comment, queried a different
-function, saved a `Weak<FileSignatures>`, then dropped every caller-owned result
-and declaration snapshot. The number of live whole-file signature revisions grew
-1, 2, 3, 4. Dropping `SourceDatabase` left all four alive; dropping
-`AnalysisDatabase` released all of them. The weak-reference assertions passed.
-
-This is database-owned retention, not a permanent leak or invalid old snapshot.
-Its multiplier can grow with the number of distinct cached functions, retaining
-multiple old parse/HIR versions of the same file without an external reader.
-No RSS, allocation-byte total or realistic IDE peak was measured, so this is a
-cost follow-up rather than an established memory-exhaustion or correctness defect.
-
-Follow-up owner: selected-body cache ownership. Measure retained bytes and reuse
-value under editing before choosing a history/capacity policy or shared per-file
-reuse baseline. Preserve explicitly retained results, arena remapping and checked
-dependency inputs; reducing references must not weaken source identity checks.
 
 ### Ambiguous comma-separated comparison lookahead
 
@@ -493,9 +950,9 @@ into the current analysis view. This supports text copied into generated source,
 not arbitrary rewritten source maps or edit history.
 
 The read side is wired into
-[declaration source lookup](../crates/kagari-hir/src/analysis/declarations.rs),
-[documentation queries](../crates/kagari-hir/src/queries/documentation.rs)
-and [source collection](../crates/kagari-hir/src/source_inspection.rs).
+[project source lookup](../crates/kagari-sema/src/db/views.rs),
+[documentation queries](../crates/kagari-analyzer/src/documentation.rs)
+and [source collection](../crates/kagari-compiler/src/source/provenance.rs).
 However, the inspected production paths do not populate the mapping. Ordinary
 sources start with an empty vector; inline modules clone it while independently
 preserving their physical `origin`, original byte coordinates and shared content.
@@ -579,7 +1036,7 @@ not activate implementation or change the outstanding BO04/IP12 performance gate
 | **1. Overview of Compilation**, §§1.1-1.3, pp. 5-8, 14-15; §1.4, p. 21 | Keep distinct semantic, transformation and target owners. Evaluate compilation/preparation plus repeated execution, retained memory and lifecycle costs; fewer bytecode instructions alone are not an economic result. |
 | **2. Scanners**, §§2.5.3-2.5.4, pp. 69-73 | Token spans and retained source suit tooling. Inline modules now share their physical parse; that ownership change required no new scanner generator. Identifier/escape classification also has local temporary allocations, discussed below; no scanner rewrite is required. |
 | **3. Parsers**, §3.2.4, pp. 92-95; §§3.3.1-3.3.2, pp. 108-110 | Recursive descent, precedence handling and a lossless tree are appropriate. Inline-module subtrees now lower under their own contexts, preserving recovery and physical source offsets. The book does not make LR tables a prerequisite for a fast frontend. |
-| **4. Context-Sensitive Analysis**, pp. 161-167, 186-187, 194-201 | Preserve separate declaration/signature/body queries and stored checked answers. R8 should distinguish semantic dependencies from navigation freshness; never weaken revision/arena validation globally. Generic interface construction consumes checked bound evidence; performance work must preserve its proof boundary. |
+| **4. Context-Sensitive Analysis**, pp. 161-167, 186-187, 194-201 | Preserve separate declaration/signature/body queries and stored checked answers. Keep semantic reuse independent of navigation freshness without weakening revision/arena validation. Generic interface construction consumes checked bound evidence; performance work must preserve its proof boundary. |
 | **5. Intermediate Representations**, §§5.1-5.4, selected pp. 221-251; §5.5, selected pp. 253-263 | Typed block MIR plus side metadata is a viable hybrid IR. `TempId` is not an SSA definition. Context-owned module handles separate local identity from portable paths; SA11 is an interface/storage tradeoff, not a required migration. Any SSA proposal must justify its consumers and own merge edges, destruction and origins. |
 | **6. The Procedure Abstraction**, §§6.1-6.2, pp. 269-273; §6.4, pp. 297-298, 300-301; §6.5, pp. 308-311; §§6.6.2-6.7, pp. 317-322 | Keep call admission, parameter/result transfer, roots and retirement under runtime ownership. Optimize stable prepared facts and data movement, not away the call contract (SA21). R13's remaining type/code retention is distinct from the implemented transition-owned parking proof; neither it nor the accounting/discovery contracts justifies changing GC families. Managed native calls need the existing ABI/root gates. |
 | **7. Code Shape**, §§7.1-7.3.1, pp. 331-345; §7.4, pp. 350-356 | BO02/BO03 already implement direct destinations, control-only predicates and bounded constant operands. Keep checked commit and source observations. Arithmetic reassociation and expression reordering from examples do not override Kagari trap/evaluation order. |
@@ -612,15 +1069,11 @@ execution. Those differences constrain every proposed transformation.
   valid non-SSA code. A global value-numbering pass must use reaching definitions
   and dominance, or explicitly construct SSA, rather than assume one definition
   from the name `TempId`. A new permanent IR is not required for that decision.
-- **Frontend reuse needs sharper dependencies, not weaker identity.** R8
-  remains the owner of finer dependency invalidation. In particular, an imported function-body edit
-  can change source revision/arena without changing its callable contract; semantic
-  reuse must refresh navigation while preserving old snapshot validity. SA11's
-  redundant self IDs are not established as a performance bottleneck. Modules with
-  named local functions conservatively reject changed-revision signature/body
-  reuse so edits inside enclosing bodies cannot preserve stale local signatures.
-  Exact-revision caching remains available; finer local-declaration invalidation
-  belongs to R8 and must retain source/navigation ownership.
+- **Semantic reuse does not relax source identity.** FA06 can reuse pure facts
+  after a signature-preserving edit while binding navigation to the current view.
+  Named local functions include their enclosing body's structural fingerprint so
+  sibling signature edits invalidate the affected local facts. SA11's redundant
+  self IDs are not established as a performance bottleneck.
 - **Calls and GC already have necessary boundaries.**
   [Frame admission](../crates/kagari-runtime/src/frame/admission.rs) validates inputs,
   prepares storage with rollback and publishes the frame only on success. Caller
@@ -1016,11 +1469,10 @@ remain; no whole-module rebuild fallback or product cache hides source regenerat
 record work counts, noisy test-profile timings and whole-harness RSS, not universal
 complexity or runtime-speed claims. Full CI remains pending. Rust's mono collector
 informs root/use ownership, not removal of diagnostics or source-free witnesses.
-R8 remains conservative invalidation, not evidence of incorrect reuse.
 
 **Artifact reachability:** [add_implicit](../crates/kagari-hir/src/imports/resolve.rs)
 adds registered native APIs to nonnative dependency sets;
-[checked closure](../crates/kagari-hir/src/program.rs) and lowering can carry their
+[checked closure](../crates/kagari-sema/src/program.rs) and lowering can carry their
 contracts into an artifact, and [native linking](../crates/kagari-runtime/src/native/registry.rs)
 validates carried declarations. Availability versus actual executable dependency is
 therefore a concrete boundary to investigate. No fresh end-to-end missing-unused-
@@ -1039,7 +1491,7 @@ unused-source errors or relax loading validation to make artifacts smaller.
 | Preserve an extension point | Physical PC/location maps if justified instead of registered root frames; code-unit dependency ownership for future direct calls/inlining; logical debug origins and observer fallback. |
 | Not justified now | OSR/deoptimization, tiering controller, universal new SSA IR, speculative cross-generation inlining or concurrent/generational collector solely to enable LLVM. |
 
-[Native logical maps](../crates/kagari-contract/src/native.rs) name Register/Local
+[Native logical maps](../crates/kagari-exec/src/native.rs) name Register/Local
 slots; [jit_poll_execution](../crates/kagari-runtime/src/jit_abi.rs) records a logical
 point and performs ordinary registered-root collection. Neither publishes a live
 machine-register reference. [Cranelift check_subset](../crates/kagari-codegen-cranelift/src/emit.rs)
@@ -1174,7 +1626,7 @@ not established by this handoff. Historical BO04/IP12 failed gates remain unreso
 
 [Struct](../crates/kagari-hir/src/hir/item/adt.rs) stores its own `StructId`,
 although that ID also identifies its position in `Module.structs`. Consumers such
-as [signature checking](../crates/kagari-hir/src/typeck/check.rs) iterate over
+as [signature checking](../crates/kagari-sema/src/typeck/check.rs) iterate over
 `&Struct` and use `structure.id` to query semantic declarations and constraints.
 [Item lowering](../crates/kagari-hir/src/lower/item.rs) also uses the stored ID to
 publish `Item::Struct` before appending the declaration row. These are concrete
@@ -1194,15 +1646,15 @@ The first three duplicate their declaration-vector index. Fields and variants
 are nested records: a slot alone cannot identify a member across owners. Their
 IDs could also be reconstructed by a container, but only with the full arena,
 owner and slot context. Review these two categories separately, including their
-source-map and semantic-table consumers; this observation does not establish
+origin and semantic-table consumers; this observation does not establish
 that any of the five fields should be removed.
 
 [Function](../crates/kagari-hir/src/hir/item/function.rs) has the same
 container-derived self identity as the top-level ADT declarations above:
-`module.functions[index].id.index() == index`. The
-[source map](../crates/kagari-hir/src/source_map.rs) allocates `FunctionId` from
-its function-span vector. Current lowering reserves private slots before
-descending into children and fills each exact slot before publication. This
+`module.functions[index].id.index() == index`.
+[Lowering](../crates/kagari-hir/src/lower/context.rs) allocates `FunctionId` by reserving
+a private function slot before descending into children. It fills that slot, including the
+record's origin, before publication. This
 applies to module functions, named locals and trait/impl methods in the same
 collection; only module functions also enter Module.items.
 
@@ -1212,21 +1664,21 @@ functions and source locations. It is a redundant identity with convenience
 uses; removing it requires updating those consumers.
 Review retaining the field versus supplying `(FunctionId, &Function)` from the
 container and passing the identity explicitly to consumers. `FunctionId` itself
-must remain available for method links, name resolution, source maps and
+must remain available for method links, name resolution, origin lookup and
 `BodyOwner::Function`; only its duplication inside `Function` is under review.
 Any change must preserve allocation/storage order and snapshot identity mapping.
 Named local functions preserve that relationship when parent and child records
 finish at different times. Review this implemented reservation/finalization boundary
 without reintroducing a second function store or exposing incomplete records.
 
-Expression storage uses a different interface:
-[Body::expressions](../crates/kagari-hir/src/hir/body.rs) yields `(ExprId,
-&ExprData)`, reconstructing each ID from the container's arena, the row's owner
-and its index. `ExprData` contains no self ID. Both declarations and expressions
-have identities; the difference is where that identity is supplied to consumers.
+At the time of this review, `HirNodes::expressions` yielded `(ExprId, &ExprData)`,
+reconstructing each ID from the container's arena, the row's owner and its index.
+`ExprData` held no self ID. Both declarations and expressions had identities; the
+difference was where that identity was supplied to consumers. See the current
+[storage model](architecture/hir.md#storage-and-ids) for compact rows and qualified views.
 
 For structs, the duplicated invariant is
-`module.structs[index].id.index() == index`, with matching source-map slots.
+`module.structs[index].id.index() == index`. Each row owns its origin.
 Reordering rows or changing the stored ID independently can break those links.
 No current invariant violation or measured performance bottleneck was established
 by this review. `StructId` is lowering-local and carries only an index; retaining
@@ -1237,7 +1689,7 @@ self IDs with container-owned iteration returning `(ID, &record)` for the five
 ADT records and `Function` above; review other declarations only where the same
 issue applies.
 The identity interface and any field removals remain undecided.
-Preserve item order, source-map alignment, member ownership, semantic declaration
+Preserve item order, record origins, member ownership, semantic declaration
 mapping and snapshot/reuse remapping. Do not conflate inline binding/member IDs
 with redundant self IDs, or widen visibility/add forwarding APIs to hide the
 ownership question. Reuse existing declaration, navigation and snapshot contracts
@@ -1246,20 +1698,20 @@ This entry records a design review only and does not activate a migration.
 
 ## SA21 Unify Rust registration through NativeModule with scoped host access
 
-Registration, runtime-owned Opaque and scoped Ref/RefMut are implemented.
+Registration, runtime-owned Opaque and checked Host root/path access are implemented.
 Common NativeModule declarations, one bind entrypoint and atomic installation
 replace the former host aggregate, standalone format and parallel registration.
 Existing live-host consumers retain their checked root/path behavior. The completed
 HR/RF/RI plans are retired; Git history retains their phase ledgers.
 
 The [host interop specification](spec/host-interop.md) owns the storage/passing
-matrix, scoped loans, generated inline field paths and explicit method/trait
+matrix, Opaque loans, checked Host roots and paths, and explicit method/trait
 registration. The [embedding guide](spec/embedding-api.md#typed-native-registration)
 owns DTO/Serde conversion and runnable consumers. Rust traits and Kagari traits
-remain independent. Borrowed returns, general view trait forwarding, async
-retention and wider native reference execution remain outside this implementation;
-[the roadmap](implementation-roadmap.md#host-registration-and-interop-delivery)
-records those limits and pending exhaustive CI.
+remain independent. 9G removes the former script wrapper path without adding
+borrowed returns or extending Host/Opaque access. The
+[roadmap](implementation-roadmap.md#host-registration-and-interop-delivery)
+records scope and pending exhaustive CI.
 
 ### Call-boundary cost follow-up
 
@@ -1295,7 +1747,7 @@ owner instead. This is a deferred cleanup, not activated implementation.
 
 `family` duplicates facts already available through
 [BuiltinType::number_type and integer_layout](../crates/kagari-types/src/scalar.rs).
-Its current consumers in [HIR scalar checks](../crates/kagari-hir/src/builtin/surface.rs)
+Its current consumers in [semantic scalar checks](../crates/kagari-sema/src/builtin/surface.rs)
 only classify numeric types and signed-integer/float negation. Reuse scalar-owned
 facts for primitive checks and remove `BuiltinTypeFamily` when it has no remaining
 consumers. Generic operation requirements already use
@@ -1318,40 +1770,24 @@ model migration. The table is fixed data, not per-object metadata. No memory or
 speed improvement has been measured, and removing fields does not establish a
 byte saving without checking padding and the resulting layout.
 
-When activated, reuse the existing [standard type checks](../crates/kagari-hir/src/tests/typeck/standard.rs)
+When activated, reuse the existing [standard type checks](../crates/kagari-sema/src/tests/typeck/standard.rs)
 and constant-check contracts, with focused numeric/negation and builtin
 name/display coverage. Verify all consumers migrate without changing accepted
 programs or diagnostics; add coverage only for distinct missing rules.
 
 ## Architecture findings
 
-R7-R8 originated in the 2026-10-03 review of
+R7–R8 originated in the 2026-10-03 review of
 `9581f5ad2a754911d1edb92eb35e957a18d7b5df`. R7 is implemented and locally accepted;
 its [architecture](architecture.md#program-owned-instance-scheduling) and
 [measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
-own the result. R8 remains confirmed by source inspection at `88acbdb5`; its
-scaling has not been remeasured.
-Resolved findings and superseded implementation details are not retained as tasks.
+own the result. FA06 retires R8's original navigation-sensitive body-cache
+finding: the [semantic cache](../crates/kagari-sema/src/db/semantic_cache.rs)
+uses structural inputs and the current view owns source/navigation records. This
+is not finer-grained dependency tracking for every edit. Remaining frontend
+costs are tracked under [preparation](#remaining-frontend-preparation-costs).
 R13/R14 remain in the runtime review; R19 remains in the
-[chapter review](#engineering-a-compiler-chapter-review). R11/R12/R15-R18 are resolved
-and are not current queue entries.
-Each entry records its own evidence level and validation limits.
-
-| ID | Current finding | Focused follow-up and acceptance |
-| --- | --- | --- |
-
-| R8 / P2 | Body reuse compares imported functions using derived equality, including source/navigation identity; aggregate equality also compares inherent methods with their source sites. Signature-preserving edits can therefore prevent semantic reuse. | Separate semantic contracts from navigation identities. Validate signature-preserving versus contract-changing dependency edits without dropping source revision/arena validation. This is conservative invalidation, not evidence of a stale result. |
-
-Evidence owners:
-
-
-- R8: [body reuse](../crates/kagari-hir/src/analysis/body.rs),
-  [imported functions](../crates/kagari-hir/src/imports/functions.rs),
-  [source identities](../crates/kagari-hir/src/imports.rs) and
-  [aggregate equality](../crates/kagari-hir/src/aggregates.rs).
-
-These findings remain review items, not automatically activated tasks or new
-prerequisites for unrelated work.
+[chapter review](#engineering-a-compiler-chapter-review).
 
 ## Shared-body admission follow-ups
 
@@ -1421,9 +1857,9 @@ Hash fails identically but is unnecessary to reproduce it. This differs from pas
 a tuple through a checked shared construction requirement, which is covered by the
 [closed-table layout/budget contract](../crates/kagari-compiler/src/source/program/scheduler/tests.rs).
 
-Reproduction method for both: use `AnalysisDatabase` with the stdlib catalog and
-bound module paths, check the root program, then call the compiler MIR/bytecode
-entrypoints above with default options. For retained demands reuse the
+Reproduction method for both: snapshot the project with `SemanticDb` using the
+stdlib source inputs and bound module paths, check the root program, then call
+the compiler MIR/bytecode entrypoints above with default options. For retained demands reuse the
 [existing update-history helper](../crates/kagari-compiler/src/tests/source_programs/update_demands.rs).
 The comparison used detached baseline source and identical temporary test inputs;
 no ignored logs or probe files are required to reconstruct these cases. Follow-up
@@ -1432,10 +1868,11 @@ negative proof checks, not only disappearance of the current diagnostics.
 
 ## Shared declaration identity and Runtime-local instance identity
 
-Recorded at the user's request on 2026-11-09. Deferred architecture review; no
-implementation migration or concrete ID representation is activated.
+Recorded at the user's request on 2026-11-09. This historical review motivated
+FA01. The [architecture](architecture.md#definition-identity-ownership) describes
+current declaration and Runtime-local identity ownership.
 
-**Observed model.** [DefinitionAdmission](../crates/kagari-runtime/src/module/admission.rs)
+**Observed model at the review checkpoint.** [DefinitionAdmission](https://github.com/kagari-lang/kagari/blob/2c6e22dfd/crates/kagari-runtime/src/module/admission.rs)
 imports immutable Program declarations into each Runtime's definition context.
 This unifies independently supplied Program and host metadata in one local lookup
 space. It is an implementation choice: sharing one declaration does not require
@@ -1489,7 +1926,7 @@ original counts below describe the pre-migration baseline, not the current produ
 
 The historical pre-migration `i64` probe initializes `s = 0`, `i = 0`, runs
 `while i < n { s = s + i; i = i + 1; }` and returns s.
-Actual `kg emit` / `kg disasm` output contains 17 instructions. Each successful
+The baseline artifact disassembly contained 17 instructions. Each successful
 iteration traverses ten bytecode positions: load i/n, compare, branch, load s,
 add, store s, add, store i and jump. Constants zero/one are already outside the
 loop in that historical hoisted image, not the current block-local implementation.
@@ -1568,77 +2005,6 @@ with the former implementation's stored-receiver ordering. An asymmetric or
 effectful equality case must distinguish results and completed effects under
 current-call reload selection. This retains the semantic decision without treating
 retired files as a live Runtime defect or activating new collection work.
-
-## Generated tuple bridges in source updates
-
-**Status:** unresolved compiler preparation defect, observed during the body-update
-policy adjustment committed in `47161be3`. Owner: compiler retained-demand planning
-and implementation correspondence. This entry records follow-up work; it does not
-activate implementation or introduce a language restriction on tuple hot updates.
-
-**Scenario and impact.** Passing a tuple to a generic `T: PartialEq` operation can
-require a compiler-generated protocol implementation that delegates comparison to
-its elements. For example, `same((local1, item1), (local2, item2))` needs tuple
-comparison without a user-authored tuple `impl`. Old execution demands can retain
-references to that generated implementation. Even changing only an element's `eq`
-body can then fail source-update preparation with `Identity(InvalidContract)`.
-
-The [SDK source-update path](../crates/kagari/src/program/update.rs) uses
-`Compilation::lower_with_demands`, so this gap affects `Compilation::prepare_update(...)` when
-its retained demands contain the affected generated identities. Failure occurs
-before publication; the installed program remains unchanged. This is not the
-removed Hash/Eq protection graph or an intentional compatibility rejection.
-
-**Root cause.** The current sequence has an ordering and inventory mismatch:
-
-1. [Tuple bridge lowering](../crates/kagari-compiler/src/source/lower/instances/tuple_bridges.rs)
-   synthesizes implementation owners after authored implementations, using local
-   occurrence numbers. The observed old demand referenced `Impl(4)::eq`.
-2. [Runtime contract inventory](../crates/kagari-runtime/src/reload/contracts.rs)
-   includes generated bridge headers in retained metadata.
-3. [Program preparation](../crates/kagari-compiler/src/source/program.rs) calls
-   `import_retained` with the candidate's authored source declarations **before**
-   lowering creates its generated bridge owners.
-4. [Retained identity import](../crates/kagari-compiler/src/source/program/update_requests.rs)
-   cannot find the candidate implementation corresponding to that old generated
-   owner and rejects it. The missing owner need not have been removed by the user;
-   it may simply not have been generated yet.
-
-**Reproduction and evidence.** The original
-`shared_tuple_adapter_uses_current_operations_for_each_argument` scenarios now live
-in the named `tuple_local_element`, `tuple_new_argument` and `tuple_same_nominal`
-rows of `shared_collection_comparison_selects_current_operations` in the existing
-[generic reload tests](../crates/kagari/src/runtime/tests/embedding/generic_reload.rs).
-For a focused diagnostic reproduction, change only the `tuple_local_element`
-row's preparation mode from `ReloadPreparation::BodyOnlyArtifact` to
-`ReloadPreparation::ExpandRetainedApplications`, keeping its versioned source
-fixtures and assertions unchanged, then run:
-
-```text
-cargo test -p kagari --lib shared_collection_comparison_selects_current_operations::case_6_tuple_local_element -- --nocapture
-```
-
-That experiment failed in `update_requests::import_retained` during replacement
-preparation. The checked-in test retains its original independent artifact mode;
-it passes and is **not** a regression test proving demand-aware preparation works.
-Initial compilation/loading and complete-artifact body updates passed for the
-fixture, which combines tuple comparisons, generic trait methods, generic calls
-and collection comparisons. No claim is made that every tuple use fails or that
-independent compilation can omit historically required applications: strict
-runtime demand coverage remains mandatory. This documentation consolidation did
-not rerun the experiment.
-
-**Repair direction and acceptance.** Identify generated bridges by their semantic
-protocol/receiver contract, and reconcile old demands only when the corresponding
-candidate generated owners are available. When current source no longer reaches
-an old required bridge, materialize it through the normal checked planner before
-final coverage validation. Merely delaying lookup covers only the still-generated
-case. Do not copy old occurrence numbers, accept historical headers as candidate
-proof, drop demands or weaken executable/signature checks. Reuse the fixture to
-cover successful demand-aware body updates, changed generation order and bridges
-required only by retained execution; retain rejection of incompatible contracts
-and no-publication-on-failure assertions. Ordinary calls must still select current
-implementations. This is an engine responsibility, not a host-side workaround.
 
 ## Temporary scripts referencing existing installations
 
@@ -1765,8 +2131,8 @@ polling semantics. These are not bugs caused merely by lacking a larger backend.
 
 | Gate | Boundary observed at the reviewed baseline | Required decision and evidence |
 | --- | --- | --- |
-| General calls and values | [native_call.rs](../crates/kagari-abi/src/native_call.rs) transports runtime/result/status for zero arguments and Unit/Bool/i32 results | Define argument/result representation, helper calls, error propagation and cleanup once for both native backends |
-| Native GC roots | [native.rs](../crates/kagari-contract/src/native.rs), logical stack-map declarations, records logical Register/Local locations; no runtime physical map reader was found | Choose a shadow-root protocol or real physical frame/PC/location maps; prove objects survive collecting helpers, returned allocation, reentry and traps |
+| General calls and values | [native_call.rs](https://github.com/kagari-lang/kagari/blob/88acbdb5/crates/kagari-abi/src/native_call.rs) transports runtime/result/status for zero arguments and Unit/Bool/i32 results | Define argument/result representation, helper calls, error propagation and cleanup once for both native backends |
+| Native GC roots | [native.rs](https://github.com/kagari-lang/kagari/blob/88acbdb5/crates/kagari-contract/src/native.rs), logical stack-map declarations, records logical Register/Local locations; no runtime physical map reader was found | Choose a shadow-root protocol or real physical frame/PC/location maps; prove objects survive collecting helpers, returned allocation, reentry and traps |
 | Verified cross-module calls | [codegen/lib.rs](../crates/kagari-codegen/src/lib.rs) accepts a module seal; full binding proofs live in `VerifiedMirProgram` | Pass program-scoped verified target bindings or a typed runtime trampoline; backends must not redo name/type resolution |
 | Effect interpretation | Script calls carry `calls`/`may_trap`, not transitive allocation/write facts | Treat calls as conservative memory/GC barriers or compute conservative graph summaries before emitting LLVM `readonly`/`readnone`-style assumptions |
 | Tier-neutral callbacks | Synchronous `ScriptInvoker` selected the interpreter | Preserve pinned generation, captures, argument/result checks, shared call depth/cancellation, observers and trap origins when selecting compiled callbacks |
@@ -1800,7 +2166,7 @@ metadata schema for completed GC integration.
 
 Effect caution is similarly forward-looking. In
 [instruction.rs](../crates/kagari-mir/src/instruction.rs), reviewed script calls
-used `EffectSet::call`; [effects.rs](../crates/kagari-contract/src/effects.rs)
+used `EffectSet::call`; [effects.rs](https://github.com/kagari-lang/kagari/blob/88acbdb5/crates/kagari-contract/src/effects.rs)
 set only `calls` and `may_trap`. A callee can still allocate and mutate.
 The reviewed constant propagation treated calls as barriers and dead-code
 elimination required an empty effect set, so no miscompile was demonstrated. Individual
@@ -1826,5 +2192,191 @@ Keep recoverable HIR distinct from checked executable types. Readonly collection
 interfaces do not prove frozen storage, noalias or an exclusive native borrow;
 use the current [collection contracts](spec/collection-access.md) rather than
 historical type spellings. Preserve once-only evaluation, trap order, completed
-effects and pinned generations. The [contract/common responsibility review](architecture.md#contract-and-common-responsibility-cleanup)
+effects and pinned generations. The [shared-crate boundary](architecture.md#crate-responsibility-target)
 remains separate; renaming a mixed crate alone does not fix ownership.
+
+## Package ownership and documentation consistency
+
+Reviewed at `a82c7afd9` and reconciled with the source assembly and package ID
+changes through `d4f43d292`. These findings do not activate implementation work.
+
+- **One `host` dependency names two different things.** Strict acquisition uses
+  the manifest's `host` string as a catalog key, then uses the canonical
+  `PackageId` derived from `PackageFamily::host` to match the authored provider.
+  Editor analysis looks up that same manifest string as the exact exported
+  `PackageId`. Clarify how one manifest and one authored declaration batch can
+  serve both [strict acquisition](spec/packages.md#authored-native-provider-captures)
+  and [editor exports](spec/packages.md#editor-declaration-exports) without
+  requiring a catalog key equal to the derived identity.
+
+- **Local package identity and checkout relocation disagree.**
+  [Package identity](spec/packages.md#package-identity) derives local filesystem
+  identity from the canonical absolute manifest path, but the
+  [module loading acceptance criteria](spec/module-loading.md#acceptance-criteria)
+  still require identities to survive checkout relocation. Decide whether relocation
+  intentionally changes artifact/reload identity or local packages need a stable
+  logical origin; keep the source/artifact agreement requirement distinct.
+- **Exported provider aliases belong to the consumer's manifest today.** Each
+  project supplies another provider's alias edges through `[declaration_imports]`
+  because the export tree carries no scope metadata. Strict provider captures
+  instead carry their own package scopes. Revisit the ownership if sharing
+  multi-package exports makes consumers repeatedly reconstruct the same alias graph.
+- **Remaining wording drift.** The [language server foundation](architecture.md#language-server-foundation)
+  says there is no project discovery despite `DiskProject` and export watching.
+  [Trait coherence](spec/traits.md#coherence-guidance) says conflicts include
+  unused sibling dependencies, while the [package rules](spec/packages.md#checking-and-host-entries)
+  include sibling modules within participating packages, not unreferenced
+  dependency packages.
+
+## Core, alloc and std library boundary
+
+User direction recorded 2026-12-05 at `82c0f471b`. The source and executable
+ownership split is in place; acceptance remains partial. This work is independent
+of the `FA01`–`FA06` phases and the Native/Host syntax plan.
+
+### Observed boundary drift
+
+At the recorded baseline, `library/core` shipped mostly traits, enums and Script
+bodies, with private `kagari-runtime` helpers in `core::ops` and `core::result`.
+`library/std` and `kagari-stdlib` supplied the rest of the Native-backed
+foundation by injecting supplemental modules into `kagari-core` and `kagari-alloc`:
+
+- `library/std/core/num.kgr` mixed fundamental
+  scalar conversions (`From`/`TryFrom`/`Default`/`FromStr`), checked/wrapping/
+  saturating/overflowing integer policies, and IEEE-754 float bit/classification
+  utilities together with libm-dependent transcendental math (`sin`, `cos`,
+  `exp`, `ln`, `powf`, etc.).
+- `library/std/core/{char,array,task}.kgr` belonged to the `core` namespace
+  but was unavailable without optional `kagari-stdlib`.
+- `library/std/alloc/string_defaults.kgr` and `library/std/std/string.kgr` split
+  `String`'s type declaration, `Default` impl, and inherent methods across three
+  files and two packages.
+
+Because Kagari relies on explicit conversion traits, putting `core::num`
+conversions behind optional `kagari-stdlib` left minimal embeddings without
+those basic conversions. The same split made character conversion and array
+indexing/length depend on optional stdlib.
+
+### Current boundary
+
+Ownership follows **language-foundation semantics vs. optional library ecosystem**,
+not whether an operation has a Rust native implementation:
+
+1. **`kagari-core` + `kagari-alloc` (always present; owned exclusively by `library/core`, backed by `kagari-runtime` built-in bindings):**
+   - **Runtime built-in core bindings.** The verified
+     [`core.kbc`](../crates/kagari-core-image/core.kbc) supplies compiler admission
+     evidence and, with Runtime's exact [`core.map`](../crates/kagari-core-image/core.map)
+     selector map, Runtime registrations. Both are generated from the same checked
+     `library/core` source. Runtime does not consume source, HIR, the std image or
+     application bytes to prepare core. Normal declaration, storage and callable
+     validation still applies. The private `FoundationNative` path is unchanged.
+     See [image regeneration](native-registration.md#regenerate-the-bundled-images).
+   - **`core::num`.** Owns scalar `From`/`TryFrom`
+     (`TryFromIntError`), `Default`, `FromStr` (`ParseError`), `Sum`/`Product`,
+     explicit integer arithmetic/bit policies (`checked_*`, `saturating_*`,
+     `wrapping_*`, `overflowing_*`, `rotate_*`), and IEEE-754 float utilities
+     (`to_bits`/`from_bits`, classification, `abs`/`floor`/`ceil`/`round`/`trunc`/
+     `clamp`/`min`/`max`, correctly rounded `sqrt`).
+   - **`core::char` and `core::array`.** Own `char` conversions/`Default` and
+     builtin `[T]` operations (`len`, `is_empty`, `Index<u64>`, `PartialEq`).
+   - **`core::task`.** Owns `Task<T>`, `TaskScope`, `SpawnError`, `join` and
+     `try_join`, backed by Runtime. `std::task` re-exports all five.
+   - **`alloc::string`.** Owns `String`, `Default for String` and the inherent
+     methods in one module. The std facade does not define a cross-package impl.
+2. **`kagari-std` (optional standard library; owned exclusively by `library/std` + `kagari-stdlib`):**
+   - **Math library (`std::math`).** The `FloatMath` extension trait owns
+     extended float math (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
+     `exp`, `ln`, `powf`, `powi`), with impls for `f32` and `f64` and a re-export
+     in `std::prelude`. With std selected, `x.sin()` / `x.powf(y)`
+     can use that prelude or an explicit `use std::math::FloatMath;`. This
+     preserves package coherence without introducing a compiler exemption for
+     cross-package inherent impls on primitive types.
+   - **Collections and I/O.** Own the collection interfaces (`std::collections`)
+     and separately selected host-facing I/O (`std::io`). The split does not
+     restore deferred concrete collection providers.
+   - **Prelude and re-exports.** `library/std` contributes only `kagari-std`
+     modules. Its facades such as `std::num`, `std::char`, `std::array`,
+     `std::task` and `std::string` re-export the canonical definitions; the
+     prelude can also export `FloatMath` from `std` itself. Project/provider
+     inputs and editor exports cannot add or replace core/alloc modules.
+
+### Validation status
+
+Local focused tests passed for [runtime-only execution and name isolation](../crates/kagari-runtime/tests/core_foundation.rs),
+checked binding and storage admission, optional math through both imports, and
+Std provider loading with and without the output sink. The runtime-only client
+executes from direct verified bytecode and from a decoded source-free KBC. The
+SDK samples additionally exercise async composition, cancellation, host provider
+admission and hot-reloaded collection comparisons. The bundled image pairs pass
+`generate_standard_image --check`, and `scripts/check_features.py --core-only`
+passes for a standalone artifact consumer without the source frontend or stdlib.
+
+At this checkpoint, 14 sampled `kagari-stdlib` collection/standard tests failed
+source analysis on missing concrete containers or operations. The later
+[collection restoration](implementation-roadmap.md#library-owned-native-collections)
+records the installed providers and remaining scope. The full workspace and
+feature/platform matrices were not run locally.
+
+The follow-up separates the authoring catalog from the checked provider batch:
+only Runtime may supply core/alloc owners, including when the incoming catalog is
+projected from verified bytecode. Bundled image installation compares ordered
+callable requirements as well as Host policy before sealing. The core KBC and
+selector map share the image crate; their generator can run with `source` alone.
+`cargo test --locked -p kagari-compiler --lib host_contracts` passed all 10
+cases after the cutover. Runtime ownership rejection, stale Std adapter
+requirements, and image `--check` with and without stdlib also passed.
+
+The boundary review follow-up also:
+
+- Rejects editor declaration exports claiming any canonical Core or Alloc owner,
+  including a new module, without replacing the previous editor snapshot. A
+  separate prelude-rescan test checks that bare `String` follows the published
+  prelude, while array `len` still navigates to its Core declaration.
+- Retains verified provenance for public source nominal types in mixed Core/Alloc
+  modules, separately from Rust bindings and storage. A structured Native facade
+  can re-export `alloc::string::String` when it reaches the declaration through
+  its own dependencies; reachability from a sibling is insufficient. The positive
+  case also loads with the source-free Runtime.
+- Hashes both embedded image/map pairs in the WASM product fingerprint. A change
+  to any of the four files invalidates an existing product; no browser build was run.
+- Filters ordinary extension methods at lookup and completion by the canonical
+  traits in lexical scope (including preludes and `as _` imports). For example,
+  importing `std::num::ParseError` can make Std implementations available for
+  trait proofs, but does not expose `x.sin()`. Receiver bounds, inherited interface
+  methods and language protocol resolution retain their separate rules.
+- Routes the SDK artifact async-pair case through the `std::task` facade and
+  leaves the Runtime-only case on `core::task`.
+
+Focused checks passed for editor rescans and completion, package participation,
+Runtime-only Core and declaration/storage admission, SDK float methods and trait
+inheritance, default methods (26 cases), hot-reloaded collection comparison, and
+SDK artifact loading. The Std documentation examples now pass with explicit
+trait imports where needed. Both image checks passed after those edits. The site
+provenance, product and WASM Worker tests passed (28 cases, one Unix-only skip on
+Windows). The local structure, Rust formatting, workspace Clippy and diff checks
+passed. Full-workspace tests, the exhaustive feature/platform matrix and browser
+validation were not run.
+
+### Known costs (deferred)
+
+- **Embedded image size.** [Core KBC](../crates/kagari-core-image/core.kbc)
+  is 357,178 bytes and [Std KBC](../crates/kagari-stdlib/image/standard.kbc)
+  is 407,477 bytes. An embedding that links both images carries the Core
+  dependency closure twice because the Std image includes its own verified
+  copy. These are artifact sizes, not measured binary-size overhead.
+- **Per-runtime setup.** `Runtime::new()` reuses the prepared installation but
+  [`NativeInstallation::runtime`](../crates/kagari-runtime/src/native/installation.rs)
+  still clones its `NativeRegistry`, including the `BTreeMap` indexes, for each
+  instance. A future optimization could share the immutable baseline while
+  keeping per-runtime registrations isolated. No startup cost was measured.
+- **Provider preparation.** Preparing an installation with structured Native
+  modules copies the built-in registry into an owned seed and
+  [`install_batch`](../crates/kagari-runtime/src/native/module.rs) copies it again
+  for transactional staging. This is separate from the per-runtime copy after an
+  installation is prepared. No preparation cost was measured.
+
+These optimizations are outside the current library-boundary work.
+
+The [architecture](architecture.md#language-contracts-and-native-implementations)
+and [native declaration contract](spec/standard-declarations.md#core-image-and-bindings)
+own the continuing boundaries.

@@ -1,6 +1,6 @@
 # Frontend benchmarks
 
-This guide owns the current AST and HIR benchmark procedure. Recorded observations
+This guide owns the current AST, HIR and language-server benchmark procedures. Recorded observations
 belong in [Performance Measurements](performance-baseline.md); they apply only to
 their recorded images, inputs and environment. The runners validate evidence and
 report measurements, not performance acceptance budgets. Historical Rowan migration
@@ -13,9 +13,35 @@ benchmarks concurrently with timing; record machine/toolchain, features, environ
 cache state and workload alongside any result. These are manual campaigns, not the
 small correctness checks used for routine local validation (see [testing](testing.md#frontend-benchmark-checks)).
 
-The `kagari-hir` targets `ast_baseline`, `hir_baseline` and `hir_memory` are explicit
-Cargo `[[bench]]` targets with `harness = false` and `test = false`. Their custom
-drivers accept Cargo's injected `--bench` argument.
+`kagari-hir` owns `ast_baseline` (syntax and structural lowering).
+`kagari-analyzer` owns `hir_baseline` and `hir_memory` (analysis through
+`kagari-sema`). All three are explicit Cargo `[[bench]]` targets with
+`harness = false` and `test = false`; their drivers accept Cargo's injected
+`--bench` argument.
+
+## LSP: synthetic multi-package workspace over stdio
+
+The [LSP scale runner](../crates/kagari-analyzer/benches/lsp_scale/) drives the
+release `kagari-analyzer` process through its standard LSP transport. Use the
+500-file and 1,500-file workloads to measure 100,000 and 300,000 authored lines
+across twelve packages. Build the executable separately from measurement.
+
+```sh
+cargo build --locked --release -p kagari-analyzer --bin kagari-analyzer
+uv run python crates/kagari-analyzer/benches/lsp_scale/run.py --files 500 --output target/lsp-scale/100k
+uv run python crates/kagari-analyzer/benches/lsp_scale/run.py --files 1500 --output target/lsp-scale/300k
+uv run python crates/kagari-analyzer/benches/lsp_scale/rotation.py --files 500 --output target/lsp-scale/rotation
+```
+
+The runner divides client-observed latency from server timings. Source cache
+counts measure parses owned by Sema, and workspace discovery has its own phase.
+Versioned diagnostic notifications establish the end-to-end edit latency, while
+the worker trace measures compute. The trace timestamps also identify hover
+samples that overlap actual workspace-check work. Cold sessions start with a new
+language server process. Record OS file-cache conditions separately. The rotation
+control visits all twelve package contexts twice. For each visit, it checks
+the exact definition and the cache results for two consecutive edits, so the
+shared workspace size and the selected context's reuse can be assessed separately.
 
 ## AST: neutral same-lock comparisons
 
@@ -85,7 +111,7 @@ preserve provenance; do not point at an unrelated stale executable.
 ## HIR commands and defaults
 
 The [HIR runner](../scripts/benchmark_hir.py) builds both release bench targets with
-`cargo build --release --locked -p kagari-hir --bench hir_baseline --bench hir_memory`,
+`cargo build --release --locked -p kagari-analyzer --bench hir_baseline --bench hir_memory`,
 discovers their paths from Cargo's artifact messages, archives them and executes
 only the frozen copies. `hir_baseline` is the timing target and has no
 allocator wrapper. `hir_memory` is the separate System-allocator-instrumented target;
@@ -112,15 +138,21 @@ Without `--output`, the runner uses a timestamped `target/hir-benchmark/` direct
 
 For direct driver inspection, both executables accept `--workload`, `--size`,
 `--inputs` and `--check`; their defaults are **plain/96**, not the Python runner's
-full campaign. `--inputs` prints a manifest without executing analysis. A timing
-process performs one discarded suite warmup, then one measured suite; every route
-gets fresh databases. Memory and correctness processes have no warmup. HIR samples
-are operation blocks across fresh processes, not AST-style calibrated batches or
-individual-operation latency percentiles.
+full campaign. `--inputs` prints a manifest without executing analysis. For the
+compact-body memory workload, run the driver directly (it is not a runner case):
+
+```text
+cargo bench --locked -p kagari-analyzer --bench hir_memory -- --workload many_small_functions --size 96
+```
+
+A timing process performs one discarded suite warmup, then one measured suite;
+every route gets fresh databases. Memory and correctness processes have no warmup.
+HIR samples are operation blocks across fresh processes, not AST-style calibrated
+batches or individual-operation latency percentiles.
 
 ## HIR workloads and query routes
 
-The deterministic [workloads](../crates/kagari-hir/benches/hir_baseline/workloads.rs)
+The deterministic [workloads](../crates/kagari-analyzer/benches/hir_baseline/workloads.rs)
 use real shared standard-library declarations plus generated user sources:
 
 - `plain`: one physical file of arithmetic-chain functions and an explicit root
@@ -135,19 +167,29 @@ sources and edit revisions. The input hash includes length-framed filenames,
 original and edited text, generation recipe and route names. Read the manifest
 rather than treating the size label as bytes or total provider-inclusive functions.
 
-[Timing routes](../crates/kagari-hir/benches/hir_baseline/timing.rs) keep different
-public entry points independent; see [HIR query ownership](architecture/hir.md#query-work-reuse-and-publication).
+The [timing routes](../crates/kagari-analyzer/benches/hir_baseline/timing.rs) open
+[`SemanticDb`](../crates/kagari-sema/src/db.rs) views over authored standard-library
+and user documents. No executable providers are installed: the `install` block
+assembles the source capture with the selected scopes. `SemanticDb::snapshot` is
+declaration-only, but the benchmark's direct `snapshot` block also batches checks
+of all supplied logical modules. Repeat routes can exercise the
+[Sema caches](architecture/hir.md#query-work-reuse-and-publication); they do not
+assert a hit. Retained views keep their original facts and locations after edits.
 
 | Route | Measured work and preparation |
 | --- | --- |
-| `staged` | Install providers, then declarations, signatures after declarations, snapshot after signatures, `check_program`, result release and database release on one database. Later phases benefit from earlier preparation. |
-| `snapshot` | Direct cold-database snapshot, without preliminary declaration/signature queries; install and teardown are separate. |
-| `checked` | Independent direct snapshot plus `check_program` and teardown. The check validates the reachable checked closure, not execution or code generation. |
-| `warm` | Preparation snapshot, then an unchanged snapshot on the same database with the first result retained; report file-result sharing separately. |
-| `body_edit` / `signature_edit` | Retain old snapshot, update source, query edited snapshot, check the new program and release results/database. Preparation and source edit are separate metrics. |
-| `selected` | Declaration-only preparation and owner lookup, then `body` for `consumer_a::f0`. No full snapshot prewarms this query. |
-| `selected_warm` / `selected_signature_edit` | Prepare the selected result, then query it unchanged or after the dependency signature edit, retaining the first result. Full snapshot/program validation happens only after the selected measurements. |
-| `lifecycle` | Install, old snapshot/program check, body edit, new snapshot/program check, release old aliases, release new aliases, release analysis database. |
+| `staged` | Open one declaration-only project; measure lazy signature preparation, then whole-module analysis and `check_program` on that same view. Release results and database separately. |
+| `snapshot` | Open a project on a fresh database and batch-check all its logical modules in one block. Assembly and teardown are separate. |
+| `checked` | Direct `snapshot` block plus `check_program` and teardown. The gate uses the already checked reachable modules; it does not generate or execute code. |
+| `warm` | Retain the first fully analyzed view and open and analyze a second view from the same unchanged capture on the same database. This is not a lookup in the first view. |
+| `body_edit` / `signature_edit` | Retain the old fully analyzed view, edit and recapture source, open and analyze a new view on the same database, and check the new program. Source edit and teardown are separate blocks. |
+| `selected` | Time declaration-only preparation and owner lookup, then request `ModuleView::body` for `consumer_a::f0` on the same view. The selected block includes lazy signatures and body prerequisites, not a whole-module check. |
+| `selected_warm` | Retain the first `BodyView` and repeat the selected-body query on the same project. |
+| `selected_signature_edit` | Retain the first selected result, edit the dependency signature, then open a new project and query the same owner. `edited_selected_body` sums the new project's preparation and selected-body blocks; source edit is separate. |
+| `lifecycle` | Assemble the capture, analyze the old view and check its program, edit a body, analyze the new view and check its program, then release old results, new results and the database in order. |
+
+For all selected routes, whole-project analysis and program checking are validation only and
+run after the selected-query measurements.
 
 All timing sizes include staged, snapshot, checked and warm routes. At size 96,
 plain adds body edit and lifecycle, generic adds lifecycle, and dependency edits
@@ -161,37 +203,42 @@ retained old result still reports `i32`. A body-only edit changes the literal fr
 1 to 9 without changing the signature; plain/generic lifecycle edits change the
 first `x + 0` to `x + 9`. Assertions check actual source/revision changes, diagnostics,
 function/module counts, representative types, edited lowered literals and checked
-scalar facts, and old-result validity. These are
-analysis benchmarks; they do not execute the changed arithmetic.
+scalar facts, and old-result validity. These are analysis benchmarks; they do not
+execute the changed arithmetic.
 
-Selected-result construction counts are provenance of the returned result, not
-necessarily work done by the current query: a shared result can retain its earlier
-counts. Reuse observations remain in raw reports but are not cross-image semantic
-equality requirements in the [result validator](../scripts/hir_benchmark_results.py).
+The [result validator](../scripts/hir_benchmark_results.py) checks diagnostics,
+function/module counts and representative types, plus checked-closure size where
+admission runs. Edit and repeat routes report edit/retention or unchanged-source
+evidence as applicable. Selected routes report the function identity, its type and
+the full validation summary. Reports include no analysis-reuse counters or pointer
+identity observations.
 
 ## Timing, retention and cache interpretation
 
-Shared catalog initialization is reported separately as `provider_setup_ns`.
-Source database setup and empty analysis database creation precede measured query
-blocks; provider installation into each database is measured separately. Correctness
-walks and JSON reporting are outside timing blocks. Cold means **fresh analysis
-database**, not cold OS caches: timing processes warm code/allocator state, the
-catalog is shared within the process, and there is no OS cache flushing.
+Shared standard-source setup is reported separately as `provider_setup_ns`.
+Source database setup and empty `SemanticDb` creation precede the measured blocks.
+The `install` and `source_edit` blocks assemble or refresh the retained source
+capture; blocks that open a project clone that capture and use it as input.
+The driver times `check_program` separately where it occurs. Correctness walks and
+JSON reporting are outside timing blocks. Cold means **fresh `SemanticDb`**, not
+cold OS caches: timing processes warm code and allocator state, standard sources
+are shared within the process, and there is no OS cache flushing.
 
 `lifecycle/measured_sum_ns` is the sum of nine measured operation blocks, **not
-contiguous wall time**. Validation runs between blocks. Likewise, the staged route
-is conditioned on its earlier phases, not a decomposition of an independently timed
-direct snapshot. Do not sum medians or subtract independent routes to claim an
-end-to-end latency or isolated checker cost.
+contiguous wall time**. Validation runs between blocks. Staged metric names such as
+`signatures_after_declarations` and `snapshot_after_signatures` measure work on
+one already-opened view. They are not independent fresh requests or a decomposition
+of a direct route's timing. Do not sum medians or
+subtract independent routes to claim end-to-end latency or isolated checker cost.
 
-The [shared lifecycle](../crates/kagari-hir/benches/hir_baseline/scenarios.rs) keeps
+The [shared lifecycle](../crates/kagari-analyzer/benches/hir_baseline/scenarios.rs) keeps
 old/new snapshots and checked programs together, then drops all explicit old aliases,
 all explicit new aliases, and finally the analysis database. Its memory checkpoints
 are `baseline`, `old_snapshot`, `both_snapshots`, `old_released`, `new_released` and
-`database_released`. Database caches can retain facts after callers release their
-results; a small result-drop delta does not prove those facts have been freed.
+`database_released`. Releasing the result owners does not release inputs or facts still owned by Sema's
+caches or the surrounding source setup.
 
-The [allocation target](../crates/kagari-hir/benches/hir_baseline/memory.rs) records
+The [allocation target](../crates/kagari-analyzer/benches/hir_baseline/memory.rs) records
 process-cumulative successful requests, requested bytes, frees, freed bytes and live
 bytes. Successful reallocations count a new request and an old-layout free, including
 in-place reallocations. Only the peak window resets, to baseline live bytes; live and
@@ -202,18 +249,22 @@ speed proxy. Peaks track logical requested-live bytes, not temporary backing-sto
 overlap inside `System.realloc`; this synchronous probe is not a concurrent heap profiler. Validation allocations can enter the counters; JSON/report allocation
 starts after the last checkpoint.
 
-Source backing, the shared catalog and process facilities remain alive through
+Source backing, shared standard sources and process facilities remain alive through
 `database_released`. Residual live bytes or baseline deltas therefore need not be
 zero and are not inherently a leak. Unlike the narrower AST parser/view window,
 this checkpoint does not mean every process owner has been released.
 
 ## HIR archives and comparisons
 
-The Windows 2026-11-07 baseline was recorded before relocation from `examples/` to
-`benches/`. Changed harness paths, tooling and target fingerprints invalidate those
-old HIR runner archives for current comparisons. Retain their historical results;
-regenerate a baseline only for the next performance campaign, with no compatibility
-reader or full rerun for relocation alone.
+Archives made with a different HIR harness or runner, including reports with
+analysis-reuse counters, cannot be paired or used for saved-only comparisons with
+current runs, even if their input manifests match. This includes pre-FA05 archives
+from `crates/kagari-hir/benches/hir_baseline/` and archives from before the staged
+routes switched to `ProjectView`. The runner fingerprints harness paths, contents
+and Cargo configuration, not just inputs. Keep them as historical evidence.
+For a new matched campaign, run the same harness and runner on the pre-change source
+to freeze a new baseline. A build-only freeze with input manifests is not a sampled
+baseline.
 
 After freezing a baseline, make the intended production change without changing
 the dependency lock, harness, inputs or measurement environment, then run:
@@ -241,9 +292,10 @@ Selection/sample options do not apply to `--compare`; it uses saved cases and mo
 Both paths require matching machine/toolchain/environment, resolved build profiles
 and features, Cargo configuration fingerprints, lockfile, harness/tooling hashes,
 sample protocol and case inventory. Manifests and substantive semantic evidence
-must agree. Production source hashes may differ, but source/toolchain/environment
-changes during a campaign are rejected. Invalid, incomplete or mutated archives
-are not performance evidence.
+must agree. Build both revisions at the same absolute checkout path: Cargo's resolved
+configuration includes local package IDs with absolute paths. Production source
+hashes may differ, but source/toolchain/environment changes during a campaign are
+rejected. Invalid, incomplete or mutated archives are not performance evidence.
 
 Archives retain both target images with SHA-256, source fingerprints before/after,
 Git revision/status and dirty-diff hash, harness/tooling fingerprints, Cargo artifact

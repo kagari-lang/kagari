@@ -1,0 +1,40 @@
+use core::ops::{Bound, RangeBounds};
+
+use alloc::string::String;
+
+pub fn step(value: i32, adjustment: i32) -> i32 {
+    value - adjustment
+}
+
+pub fn other_scalars(flag: bool, wide: i64, fraction: f64, unit: ()) -> f64 {
+    fraction + fraction
+}
+
+pub fn bool_identity(flag: bool) -> bool {
+    flag
+}
+
+pub fn wide_add(left: i64, right: i64) -> i64 {
+    left + right
+}
+
+pub fn unit_identity(unit: ()) ->() {
+    unit
+}
+
+pub fn interpreted_only(first: i32, second: i32, index: u64) -> i32 {
+    val values = [first, second];
+    match (index..).start_bound() {
+        Bound::Included(start) => values[start],
+        _ => first,
+    }
+}
+
+fn answer(value: i32) -> [i32] {
+    val label: String = "ok";
+    [value + label.len() as i32]
+}
+
+fn main() -> i32 {
+    answer(40)[0i32]
+}

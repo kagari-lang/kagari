@@ -1,0 +1,5 @@
+use application::api::answer;
+
+fn main() -> i32 {
+    answer()
+}

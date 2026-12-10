@@ -1,0 +1,387 @@
+use std::slice;
+
+mod indexed;
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_source::source::SourceFile;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::{
+    api::{
+        compact_fixture::compile_fixture,
+        engine::Engine,
+        program::{BindError, Program, StructBindError, inherent::InherentBindError},
+        runtime::reflection::StructFieldBindError,
+        tests::stripped,
+        value::StringRoot,
+    },
+    heap::GcError,
+    native::bundled::CompactProviders,
+    vm::{ExecutionError, Fault, Limits, aggregate::ReflectionAccessError},
+};
+
+const URI: &str = "compact-kernel-value-reflection.kgr";
+const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-value-reflection.kgr");
+
+fn load_program(cancel: &CancellationToken) -> Program {
+    let draft = compile_fixture(SourceFile::new(URI, SOURCE), None, &[], cancel);
+    let product = stripped(draft, cancel);
+    CompactProviders::core(cancel)
+        .unwrap()
+        .into_engine()
+        .link(product, cancel)
+        .unwrap()
+}
+
+#[test]
+fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
+    let cancel = CancellationToken::default();
+    let program = load_program(&cancel);
+    let saved = program
+        .bind_struct::<()>("saved", "PublicCounter", &[])
+        .unwrap();
+    let fresh = program
+        .bind_struct::<()>("fresh", "PublicCounter", &[])
+        .unwrap();
+    let check = program.bind::<(), i32>("check").unwrap();
+    let label = program.bind::<(), StringRoot>("saved_label").unwrap();
+    let mut runtime = program.runtime(Limits::default());
+    let receiver = runtime.call_struct(&saved, (), &cancel).unwrap();
+    let alias = runtime.call_struct(&saved, (), &cancel).unwrap();
+    let ty = program.public_type("PublicCounter", &[]).unwrap().ty;
+    assert_eq!(runtime.reflect_type_of(&receiver).unwrap(), &ty);
+    assert_eq!(
+        runtime
+            .reflect_get_field::<i32>(&receiver, "count", &cancel)
+            .unwrap(),
+        5
+    );
+    assert!(
+        runtime
+            .reflect_get_field::<bool>(&receiver, "ready", &cancel)
+            .unwrap()
+    );
+    runtime
+        .reflect_set_field::<i32>(&receiver, "count", -7, &cancel)
+        .unwrap();
+    assert_eq!(
+        runtime
+            .reflect_get_field::<i32>(&alias, "count", &cancel)
+            .unwrap(),
+        -7
+    );
+    assert_eq!(runtime.call(check, (), &cancel).unwrap(), 92);
+
+    let fresh = runtime.call_struct(&fresh, (), &cancel).unwrap();
+    let text = "a".repeat(200) + "🦀";
+    let replacement = runtime.root_string(&text, &cancel).unwrap();
+    runtime
+        .reflect_set_field::<StringRoot>(&receiver, "label", &replacement, &cancel)
+        .unwrap();
+    runtime
+        .reflect_set_field::<StringRoot>(&fresh, "label", &replacement, &cancel)
+        .unwrap();
+    drop(replacement);
+    let independent = runtime
+        .reflect_get_field::<StringRoot>(&fresh, "label", &cancel)
+        .unwrap();
+    let detached_text = "independent".repeat(32);
+    let source = runtime.root_string(&detached_text, &cancel).unwrap();
+    runtime
+        .reflect_set_field::<StringRoot>(&fresh, "label", &source, &cancel)
+        .unwrap();
+    drop(source);
+    let detached = runtime
+        .reflect_get_field::<StringRoot>(&fresh, "label", &cancel)
+        .unwrap();
+    drop(fresh);
+    drop(
+        runtime
+            .root_string(&" ".repeat(512 * 1024), &cancel)
+            .unwrap(),
+    );
+    assert_eq!(runtime.string(&detached).unwrap(), detached_text);
+    assert_eq!(runtime.string(&independent).unwrap(), text);
+    let script = runtime.call(label, (), &cancel).unwrap();
+    assert_eq!(runtime.string(&script).unwrap(), text);
+}
+
+#[test]
+fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
+    let cancel = CancellationToken::default();
+    let program = load_program(&cancel);
+    assert!(matches!(
+        program.bind_struct::<()>("saved_label", "PublicCounter", &[]),
+        Err(StructBindError::Function(BindError::Signature))
+    ));
+    let shared = program.into_shared();
+    let saved = shared
+        .bind_struct::<()>("saved", "PublicCounter", &[])
+        .unwrap();
+    let check = shared.bind::<(), i32>("check").unwrap();
+    let mut runtime = shared.runtime(Limits::default());
+    let receiver = runtime.call_struct(&saved, (), &cancel).unwrap();
+    for field in ["secret_number", "missing"] {
+        assert!(matches!(
+            runtime.reflect_get_field::<i32>(&receiver, field, &cancel),
+            Err(ReflectionAccessError::Missing)
+        ));
+        assert!(matches!(
+            runtime.reflect_set_field::<i32>(&receiver, field, 0, &cancel),
+            Err(ReflectionAccessError::Missing)
+        ));
+    }
+    assert!(matches!(
+        runtime.reflect_get_field::<u32>(&receiver, "count", &cancel),
+        Err(ReflectionAccessError::Type)
+    ));
+    assert!(matches!(
+        runtime.reflect_set_field::<u32>(&receiver, "count", 0, &cancel),
+        Err(ReflectionAccessError::Type)
+    ));
+    assert!(matches!(
+        runtime.reflect_set_field::<bool>(&receiver, "ready", false, &cancel),
+        Err(ReflectionAccessError::ReadOnly)
+    ));
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(matches!(
+        runtime.reflect_set_field::<i32>(&receiver, "count", 0, &stopped),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::Cancelled,
+            ..
+        }))
+    ));
+
+    let mut sibling = shared.runtime(Limits::default());
+    assert!(matches!(
+        sibling.reflect_get_field::<i32>(&receiver, "missing", &cancel),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::Heap(GcError::InvalidSlot),
+            ..
+        }))
+    ));
+    let sibling_text = sibling.root_string("other actor", &cancel).unwrap();
+    assert!(matches!(
+        runtime.reflect_set_field::<StringRoot>(&receiver, "label", &sibling_text, &cancel),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::Heap(GcError::InvalidSlot),
+            ..
+        }))
+    ));
+    let mut foreign = load_program(&cancel).runtime(Limits::default());
+    assert!(matches!(
+        foreign.reflect_type_of(&receiver),
+        Err(ExecutionError {
+            fault: Fault::InvalidAggregateLayout,
+            ..
+        })
+    ));
+    assert!(
+        matches!(foreign.call_struct(&saved, (), &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
+    );
+
+    assert_eq!(runtime.call(check, (), &cancel).unwrap(), 104);
+    assert!(
+        runtime
+            .reflect_get_field::<bool>(&receiver, "ready", &cancel)
+            .unwrap()
+    );
+    let label = runtime
+        .reflect_get_field::<StringRoot>(&receiver, "label", &cancel)
+        .unwrap();
+    assert_eq!(runtime.string(&label).unwrap(), "initial");
+
+    let old_count = shared
+        .bind_struct_field::<i32>("PublicCounter", &[], "count")
+        .unwrap();
+    let fresh = shared
+        .bind_struct::<()>("fresh", "PublicCounter", &[])
+        .unwrap();
+    assert!(matches!(
+        shared.bind_struct_field::<i32>("PublicCounter", &[], "secret_number"),
+        Err(StructFieldBindError::Missing)
+    ));
+    assert!(matches!(
+        receiver.bind_field::<u32>("count"),
+        Err(StructFieldBindError::Signature)
+    ));
+    let replacement = SOURCE.replace(
+        "SAVED.count + SAVED.secret_number",
+        "SAVED.count + SAVED.secret_number + 1",
+    );
+    let draft = compile_fixture(SourceFile::new(URI, &replacement), None, &[], &cancel);
+    let update = shared.prepare_update(draft, &cancel).unwrap();
+    shared.publish(update).unwrap();
+    assert_eq!(runtime.call(check, (), &cancel).unwrap(), 105);
+    let current_saved = shared
+        .bind_struct::<()>("saved", "PublicCounter", &[])
+        .unwrap();
+    let reacquired = runtime.call_struct(&current_saved, (), &cancel).unwrap();
+    let new_count = shared
+        .bind_struct_field::<i32>("PublicCounter", &[], "count")
+        .unwrap();
+    let new_object = runtime.call_struct(&fresh, (), &cancel).unwrap();
+    assert!(old_count.is_mutable());
+    assert!(!receiver.bind_field::<bool>("ready").unwrap().is_mutable());
+    assert!(matches!(
+        runtime.set_struct_field(&new_object, &old_count, 0, &cancel),
+        Err(ReflectionAccessError::Generation)
+    ));
+    assert!(matches!(
+        runtime.get_struct_field(&reacquired, &new_count, &cancel),
+        Err(ReflectionAccessError::Generation)
+    ));
+    assert_eq!(
+        runtime
+            .get_struct_field(&new_object, &new_count, &cancel)
+            .unwrap(),
+        9
+    );
+    runtime
+        .set_struct_field(&reacquired, &old_count, 12, &cancel)
+        .unwrap();
+    assert_eq!(
+        runtime
+            .get_struct_field(&receiver, &old_count, &cancel)
+            .unwrap(),
+        12
+    );
+    assert_eq!(runtime.call(check, (), &cancel).unwrap(), 112);
+    let rebound = reacquired.bind_field::<i32>("count").unwrap();
+    assert_eq!(
+        runtime
+            .get_struct_field(&receiver, &rebound, &cancel)
+            .unwrap(),
+        12
+    );
+    assert!(matches!(
+        sibling.get_struct_field(&reacquired, &old_count, &cancel),
+        Err(ReflectionAccessError::Fault(_))
+    ));
+}
+
+#[test]
+fn reflected_methods_require_visible_exact_compiled_applications() {
+    let cancel = CancellationToken::default();
+    let program = load_program(&cancel);
+    let saved = program
+        .bind_struct::<()>("saved", "PublicCounter", &[])
+        .unwrap();
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let method = program
+        .bind_method::<(i32,), i32>("PublicCounter", &[], "selected", slice::from_ref(&i32_ty))
+        .unwrap();
+    let mut actor = program.runtime(Limits::default());
+    let object = actor.call_struct(&saved, (), &cancel).unwrap();
+    assert_eq!(
+        actor.call_method(&object, &method, (42,), &cancel).unwrap(),
+        42
+    );
+
+    assert!(matches!(
+        program.bind_method::<(u64,), u64>(
+            "PublicCounter",
+            &[],
+            "selected",
+            &[Ty::builtin(BuiltinType::U64)]
+        ),
+        Err(InherentBindError::Function(BindError::Missing))
+    ));
+    assert!(matches!(
+        program.bind_method::<(), i32>("PublicCounter", &[], "hidden", &[]),
+        Err(InherentBindError::Function(BindError::Missing))
+    ));
+    assert!(matches!(
+        program.bind_method::<(u64,), u64>(
+            "PublicCounter",
+            &[],
+            "selected",
+            slice::from_ref(&i32_ty)
+        ),
+        Err(InherentBindError::Function(BindError::Signature))
+    ));
+    assert!(matches!(
+        program.bind_associated_function::<(i32,), i32>(
+            "PublicCounter",
+            &[],
+            "selected",
+            slice::from_ref(&i32_ty)
+        ),
+        Err(InherentBindError::ReceiverKind)
+    ));
+    let mut sibling = program.runtime(Default::default());
+    assert!(matches!(
+        sibling.call_method(&object, &method, (42,), &cancel),
+        Err(ExecutionError {
+            fault: Fault::Heap(GcError::InvalidSlot),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn boxed_interface_methods_require_the_exact_view_and_receiving_actor() {
+    let cancel = CancellationToken::default();
+    let source = SourceFile::new(
+        "compact-kernel-interface-reflection.kgr",
+        include_str!("../../../../tests/fixtures/compact-kernel-interface-reflection.kgr"),
+    );
+    let draft = compile_fixture(source, None, &[], &cancel);
+    let program = Engine::default()
+        .link(stripped(draft, &cancel), &cancel)
+        .unwrap();
+    let integer = program.bind_interface_func::<()>("integer").unwrap();
+    let boolean = program.bind_interface_func::<()>("boolean").unwrap();
+    let child = program.bind_interface_func::<()>("child").unwrap();
+    let mut actor = program.runtime(Limits::default());
+    let integer = actor.call_interface_func(&integer, (), &cancel).unwrap();
+    let boolean = actor.call_interface_func(&boolean, (), &cancel).unwrap();
+    let child = actor.call_interface_func(&child, (), &cancel).unwrap();
+    let read = program
+        .bind_interface_method::<(), i32>(&integer, "read")
+        .unwrap();
+    let read_boolean = program
+        .bind_interface_method::<(), i32>(&boolean, "read")
+        .unwrap();
+    let read_parent = program
+        .bind_interface_method::<(), i32>(&child, "read")
+        .unwrap();
+    assert_eq!(
+        actor
+            .call_interface_method(&integer, &read, (), &cancel)
+            .unwrap(),
+        42
+    );
+    assert_eq!(
+        actor
+            .call_interface_method(&boolean, &read_boolean, (), &cancel)
+            .unwrap(),
+        7
+    );
+    assert_eq!(
+        actor
+            .call_interface_method(&child, &read_parent, (), &cancel)
+            .unwrap(),
+        42
+    );
+    assert!(matches!(
+        program.bind_interface_method::<(), u32>(&integer, "read"),
+        Err(BindError::Signature)
+    ));
+    assert!(matches!(
+        actor.call_interface_method(&boolean, &read, (), &cancel),
+        Err(ExecutionError {
+            fault: Fault::InvalidInterface,
+            ..
+        })
+    ));
+    let mut sibling = program.runtime(Default::default());
+    assert!(matches!(
+        sibling.call_interface_method(&integer, &read, (), &cancel),
+        Err(ExecutionError {
+            fault: Fault::Heap(GcError::InvalidSlot),
+            ..
+        })
+    ));
+}

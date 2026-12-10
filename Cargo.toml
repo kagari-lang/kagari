@@ -1,27 +1,29 @@
 [workspace]
 members = [
     "fuzz",
+    "library/core",
+    "library/std",
     "benchmarks/lua-comparison",
     "crates/kagari-codegen",
-    "crates/kagari-abi",
-    "crates/kagari-contract",
+    "crates/kagari-exec",
     "crates/kagari-types",
     "crates/kagari-stdlib",
     "crates/kagari-cli",
     "crates/kagari-analyzer",
     "crates/kagari-format",
     "crates/kagari-lint",
-    "crates/kagari-common",
+    "crates/kagari-base",
     "crates/kagari-source",
     "crates/kagari-package",
     "crates/kagari",
     "crates/kagari-hir",
+    "crates/kagari-sema",
     "crates/kagari-mir",
     "crates/kagari-bytecode",
+    "crates/kagari-core-image",
     "crates/kagari-compiler",
     "crates/kagari-codegen-cranelift",
     "crates/kagari-runtime",
-    "crates/kagari-gc",
     "crates/kagari-derive",
     "crates/kagari-syntax",
     "crates/kagari-web",
@@ -34,24 +36,27 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+kagari-core-image = { path = "crates/kagari-core-image" }
+kagari-core-source = { path = "library/core" }
+kagari-std-source = { path = "library/std" }
+kagari-analyzer = { path = "crates/kagari-analyzer" }
 kagari-format = { path = "crates/kagari-format" }
 kagari-lint = { path = "crates/kagari-lint" }
 kagari-codegen = { path = "crates/kagari-codegen" }
-kagari-abi = { path = "crates/kagari-abi" }
-kagari-contract = { path = "crates/kagari-contract" }
+kagari-exec = { path = "crates/kagari-exec" }
 kagari-types = { path = "crates/kagari-types" }
 kagari-stdlib = { path = "crates/kagari-stdlib" }
-kagari-common = { path = "crates/kagari-common" }
+kagari-base = { path = "crates/kagari-base" }
 kagari-source = { path = "crates/kagari-source" }
 kagari-package = { path = "crates/kagari-package" }
 kagari = { path = "crates/kagari", default-features = false }
 kagari-hir = { path = "crates/kagari-hir" }
+kagari-sema = { path = "crates/kagari-sema" }
 kagari-mir = { path = "crates/kagari-mir" }
 kagari-bytecode = { path = "crates/kagari-bytecode" }
 kagari-compiler = { path = "crates/kagari-compiler", default-features = false }
 kagari-codegen-cranelift = { path = "crates/kagari-codegen-cranelift" }
 kagari-runtime = { path = "crates/kagari-runtime" }
-kagari-gc = { path = "crates/kagari-gc" }
 kagari-derive = { path = "crates/kagari-derive" }
 kagari-syntax = { path = "crates/kagari-syntax" }
 cranelift-codegen = "0.137.0"
@@ -61,6 +66,7 @@ cranelift-module = "0.137.0"
 cranelift-native = "0.137.0"
 cranelift-object = "0.137.0"
 smallvec = "1.16.3"
+rustc-hash = "2.1.3"
 stacker = "0.1.25"
 serde = { version = "1.0", features = ["derive"] }
 bincode = "1.3"

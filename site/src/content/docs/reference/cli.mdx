@@ -13,14 +13,14 @@ assume a binary directory is on `PATH`.
 ## Check, then run
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/control-flow.kgr
-cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/control-flow.kgr
+cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/expressions.kgr
+cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/expressions.kgr
 ```
 
 `check` validates language rules without executing source. `run` compiles and
 calls the program's separate `main` entry. This example returns `42`; the default
 runner exits with zero and does not print that return value. See the
-<a href={page('start/quickstart')}>quickstart</a> for its source and result.
+<a href={source('examples/syntax/expressions.kgr')}>complete expression program</a>.
 
 A returned top-level `Result::Err` is different: the CLI reports it on stderr
 and exits with status 1. A handled inner `Err`, `Ok` or `None` does not by itself
@@ -30,30 +30,31 @@ produce that failure report. Traps such as checked overflow also fail execution;
 ## Select a command by task
 
 In this table, `kg` means the executable built above; through Cargo, replace it
-with `cargo run --locked -p kagari-cli --bin kg --`.
+with `cargo run --locked -p kagari-cli --bin kg --`. Put command options after
+the subcommand, as in `kg build --frozen`.
 
 | Task | Command form | Effect |
 | --- | --- | --- |
-| Inspect syntax only | `kg parse file.kgr` | Parses one file; does not establish type correctness. |
+| Check syntax only | `kg check --syntax-only file.kgr` | Parses one file; does not establish type correctness. |
 | Check language rules | `kg check file.kgr` | Reports required diagnostics, without execution or executable output. |
 | Check style too | `kg lint file.kgr` | Performs required checks and adds optional lint findings. |
 | Preview formatting changes | `kg fmt file.kgr --check` | Reports differences without writing. Exit 1 can mean formatting differences, not a language error. |
 | Apply formatting | `kg fmt file.kgr` | Rewrites changed files while preserving non-whitespace tokens, including comments. |
-| Build a single-file artifact | `kg emit -o output.kbc file.kgr` | Emits a complete bytecode artifact without running it. |
-| Execute an artifact | `kg run-artifact output.kbc` | Validates and runs the artifact without reading source or package manifests. Required native bindings must still match. |
+| Build a single-file artifact | `kg build file.kgr -o output.kbc` | Writes bytecode without running it. The default output is `file.kbc` next to the source. |
+| Execute an artifact | `kg run output.kbc` | Validates and interprets the artifact without reading source or package manifests. Required native bindings must still match. |
+| Inspect an artifact | `kg inspect output.kbc --list-functions` | Validates the artifact and lists its functions without executing them. |
 
 For a concrete artifact round trip, keep disposable output under `target/` in
 this checkout:
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- emit -o target/control-flow.kbc examples/syntax/control-flow.kgr
-cargo run --locked -p kagari-cli --bin kg -- run-artifact target/control-flow.kbc
+cargo run --locked -p kagari-cli --bin kg -- build examples/syntax/expressions.kgr -o target/expressions.kbc
+cargo run --locked -p kagari-cli --bin kg -- run target/expressions.kbc
 ```
 
-`emit` reports the written path. The following execution has the same successful,
-unprinted return value as source execution. An implicit `.kbc` path also selects
-artifact execution; an implicit source path selects source execution. Prefer
-explicit command names in documentation and automation.
+`build` reports the written path. The following execution has the same successful,
+unprinted return value as source execution. Bare file paths are not commands;
+use `kg run` for both `.kgr` and `.kbc` files.
 
 ## Select a project rather than a file
 
@@ -72,8 +73,8 @@ Do not combine an explicit source/artifact path with project selectors. Source
 discovery follows declared modules and dependencies rather than compiling every
 `.kgr` file it finds. Project formatting selects declared workspace members;
 check/lint also resolve their dependencies. Source and package `run` prepare code
-directly without writing a `.kbc` file or printing a `built` path. Use `build` or
-`emit` to save an artifact; package `run` still follows the same lockfile policy.
+directly without writing a `.kbc` file or printing a `built` path. Use `build`
+to save an artifact; package `run` still follows the same lockfile policy.
 
 Project resolution accepts `--locked`, `--offline` and `--frozen` (both).
 Acquisition is currently local only; these flags do not imply a package registry.
@@ -86,7 +87,7 @@ for selection, input roots and output locations.
 ## Read structured diagnostics
 
 ```sh
-cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/control-flow.kgr --message-format json
+cargo run --locked -p kagari-cli --bin kg -- check examples/syntax/expressions.kgr --message-format json
 ```
 
 For this successful standalone check, stdout ends with:
@@ -106,9 +107,10 @@ stack reports are a separate output contract.
 A successful source-tool command exits 0, including when it reports warnings.
 Language errors, denied lint findings, input/write errors or `fmt --check`
 differences exit 1. Argument/project-tool configuration errors exit 2. Argument
-parsing can fail before a JSON report exists, so capture stderr too. Currently
-`--help` also prints usage through the status-2 path; it is not a status-zero
-health check.
+parsing can fail before a JSON report exists, so capture stderr too. `kg --help`
+(or `kg -h` or `kg help`) and command-specific help (`kg help <COMMAND>` or
+`kg <COMMAND> --help`) print to stdout and exit 0. Running `kg` with no arguments
+prints usage to stderr and exits 2.
 
 ## Ask the linter what it checks
 
@@ -126,15 +128,19 @@ mode.
 
 `Kagari.tools.toml` configures project formatting and lint levels. Explicit file
 mode uses defaults and flags, without ancestor configuration discovery. Only
-`fmt` accepts stdin (`-`), and not together with `--check`.
+`fmt` accepts stdin (`--stdin` or `-`), and not together with `--check`.
 
 ## Native modes and precise references
 
-The default CLI features are empty. `--jit` requests execution support from a
-binary built with Cargo feature `jit`; it is not a checking option and does not
-mean every function compiles natively. `build-aot`/`run-aot` require feature `aot`
-and the separately documented trusted native-bundle workflow. They are not
-standalone executable packaging commands. See
+The default CLI features are empty. `kg run --jit file.kgr` requests source JIT
+from a binary built with Cargo feature `jit`; not every function compiles
+natively. `.kbc` artifacts are bytecode-only until MC03. `kg run --jit output.kbc`
+exits 2 instead of falling back; `kg run output.kbc` still interprets the artifact.
+
+With Cargo feature `aot`, `kg build --aot file.kgr -o bundle` builds from source,
+not from a `.kbc` file. `kg run --aot bundle` loads the trusted native bundle;
+`kg run bundle` rejects the directory. This is not a standalone executable
+packaging workflow. See
 <a href={page('reference/status')}>current limits</a> before choosing a native mode.
 
 The external <a href={source('docs/spec/toolchain-tools.md')}>source-tool contract</a>

@@ -622,10 +622,12 @@ semantics or infer missing suspension evidence.
 
 ### Semantic roles, factories and portable execution
 
-Register `Future<T>` and `Task<T>` as nominal managed native types with exactly one
-invariant output parameter and distinct checked language roles. The foundation
-exports Future from `core::future` and Task from `core::task`, with `std` facades and prelude
-names. Role checks use declaration identities and validated generic arity, not
+`Future<T>` and `Task<T>` are nominal managed native types with exactly one
+invariant output parameter and distinct checked language roles. Authored core
+owns `core::future::Future<T>` and Runtime binds its storage without a second
+provider. The task provider still owns `core::task::Task<T>`. Standard facades
+and the prelude re-export their declarations. Role checks use declaration
+identities and validated generic arity, not
 spelling, member lookup or a user-defined `await` method. Physical representation
 is the existing managed heap-object slot, with runtime-checked payload kind,
 owner and concrete output type. No new scalar ABI category is required.
@@ -772,7 +774,7 @@ not that every result handle has been dropped or remote IO rolled back.
 
 Allowed retained state: owned scalar/managed values, code pins, checked stable IDs,
 closure environments and rooted cursors. Prohibited retained state: Rust Ref/RefMut,
-host scoped borrows/ephemerals, prepared writable paths, frame mutation guards and
+scoped Host loans, prepared writable paths, frame mutation guards and
 an unfinished synchronous native/reentry activation. For-loop tests park real
 executions, force GC, permit source edits and verify that subsequent stale reads
 trap without repeating earlier effects. Nonstructural replacements remain visible.
@@ -780,7 +782,7 @@ Completion, cancellation and owner retirement release frame roots independently
 of GC timing. No source snapshot is required.
 
 Cold capture validation follows reachable managed values/cells with cycle detection,
-not just static outer types. Reject ephemeral or scoped host resources at creation
+not just static outer types. Reject non-suspendable Host capabilities at creation
 and revalidate actual reachable mutable state on drive/suspension. Declared owned
 host payloads must expose their traced edges; arbitrary raw host references cannot
 hide in a Future. Source diagnostics reject known-invalid captures, and portable

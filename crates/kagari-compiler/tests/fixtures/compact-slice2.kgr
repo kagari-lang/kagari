@@ -1,0 +1,21 @@
+pub fn checked(value: i32) -> i32 {
+    ((value + 127) - -128) * -3
+}
+
+pub fn not_immediate(value: i32) -> i32 {
+    (value + 128) + (3 - value)
+}
+
+pub fn wide(value: i64) -> i64 {
+    value + 7i64
+}
+
+pub fn loop_slots(seed: i32) -> i32 {
+    var seen = seed;
+    seen = seen + 1;
+    seen
+}
+
+fn main() -> i32 {
+    checked(5)
+}

@@ -1,12 +1,27 @@
-use test::probe::keep;
-
-fn main() {
-    val values = Vec::from([3, 1, 2]);
-    keep(values);
-    values.sort_by(
+pub fn guard_index_write() {
+    start();
+    val alias: Vec<i32> = VALUES;
+    VALUES.sort_by(
         |a, b| {
-            values[0] = 9;
+            alias[0] = 9;
             a.cmp(b)
+        }
+    );
+}
+
+pub fn guard_retain_get() {
+    start();
+    val alias: Vec<i32> = VALUES;
+    VALUES.retain(|item| alias.get(0) == Some(item));
+}
+
+pub fn guard_retain_set() {
+    start();
+    val alias: Vec<i32> = VALUES;
+    VALUES.retain(
+        |item| {
+            alias.set(0, item + 9);
+            true
         }
     );
 }

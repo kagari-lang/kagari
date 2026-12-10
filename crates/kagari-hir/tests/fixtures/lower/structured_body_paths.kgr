@@ -1,0 +1,20 @@
+fn inspect(value: i32) {
+    storage::current = value;
+    val plain = api::Choice::None;
+    val applied = api::Choice<i32>::None;
+    val named = api::Choice<i32>::Named { value };
+    val product = model::Cell<i32> { value };
+    val qualified = <model::Cell<i32> as api::Read>::read;
+    match named {
+        api::Choice::Some(value) => value,
+        api::Choice::Named { value } => value,
+        api::Choice::None => 0,
+    };
+    match product {
+        model::Cell { value } => value,
+    };
+    match value {
+        api::limits::MIN..=MAX => (),
+        _ => (),
+    };
+}

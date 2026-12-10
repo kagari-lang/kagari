@@ -1,0 +1,7 @@
+fn neighbor() -> i32 {
+    1
+}
+
+fn read() -> i32 {
+    left::make().score
+}

@@ -1,45 +1,47 @@
 //! Select a method recipe after substituting the caller's checked arguments.
 //!
 //! Recipes contain no MIR values. Emission owns operand evaluation and control flow;
-//! this planner owns implementation search, native/default selection and shared evidence.
+//! this planner owns implementation search, native/default selection and call evidence.
 
 use crate::source::{
     lower::{MirLoweringError, instances::InstancePlanner},
     types,
 };
-use kagari_common::{identity::table::DefinitionId, span::Span};
-use kagari_contract::{
-    callable::interface::InterfaceCallContract,
-    numeric::{NumericConversion, NumericOperation},
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::interface::{InterfaceCallContract, TypeNormalization},
+    numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
-    standard::RuntimePrimitive,
 };
-use kagari_hir::{
+use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
+use kagari_mir::instruction::CallTarget;
+use kagari_sema::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
-    hir::expr::ops::BinaryOp as HirBinaryOp,
-    language::semantics as traits,
-    native::NativeBinding,
+    resolver::resolved::ResolvedName,
     typeck::GenericBounds,
-    types::{NominalType, TypeId, TypeSubstitution},
+    types::{TyExt, TypeSubstitution},
 };
-use kagari_mir::instruction::CallTarget;
 use kagari_types::{
-    conversion, declaration::conversion::ConversionAdapter, integer::IntegerOp, language::Protocol,
+    conversion,
+    integer::IntegerOp,
+    language::Protocol,
     scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
 };
 
 use std::slice;
 
 pub(crate) struct MethodApplication<'a> {
-    pub interface: &'a NominalType,
-    pub receiver: &'a TypeId,
+    pub interface: &'a NominalTy,
+    pub receiver: &'a Ty,
     pub method: &'a DefinitionId,
-    pub arguments: &'a [TypeId],
+    pub arguments: &'a [Ty],
 }
 
 pub(crate) struct MethodPlan {
-    pub result: TypeId,
+    pub result: Ty,
     pub operation: MethodOperation,
 }
 
@@ -47,12 +49,12 @@ pub(crate) enum MethodOperation {
     Call(CallTarget),
     /// A function value receives the unpacked tuple elements.
     Callable {
-        params: Vec<TypeId>,
+        params: Vec<Ty>,
     },
     Identity,
     Protocol {
         protocol: Protocol,
-        receiver: TypeId,
+        receiver: Ty,
     },
     Convert(NumericConversion),
     Numeric(NumericOperation),
@@ -63,6 +65,107 @@ pub(crate) enum MethodOperation {
 }
 
 impl InstancePlanner<'_> {
+    pub(super) fn enqueue_interface_method(
+        &mut self,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("concrete interface slot application");
+        if !arguments.iter().all(Ty::is_concrete) {
+            return Err(invalid());
+        }
+        let implementation = declaration
+            .parent()
+            .and_then(|owner| self.catalog.implementation_signature(owner));
+        let parameters =
+            if let Some((implementation, method)) = self.catalog.default_method(declaration) {
+                let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
+                implementation.generic_params.len() + method.generic_params.len()
+                    - contract.generic_params.len()
+            } else if let Some(function) = self.native_function(declaration) {
+                function.generic_params.len()
+            } else {
+                let Some(ResolvedName::Function(function)) = self
+                    .module
+                    .environment()
+                    .declarations()
+                    .definition_target(declaration)
+                else {
+                    return Err(invalid());
+                };
+                self.module
+                    .environment()
+                    .signatures()
+                    .function(function)
+                    .ok_or(MirLoweringError::MissingTypedFunction(function))?
+                    .generic_params
+                    .len()
+            };
+        if arguments.len() != parameters {
+            if arguments.len() < parameters
+                && implementation.is_some_and(|implementation| {
+                    arguments.len() == implementation.generic_params.len()
+                })
+            {
+                // Method-local binders belong to static calls, not table applications.
+                return Ok(());
+            }
+            return Err(invalid());
+        }
+        if self.native_declaration(declaration).is_some() {
+            self.prepare_native_slot(declaration, arguments, span)?;
+        } else {
+            self.enqueue_declaration(declaration, arguments.to_vec(), span)?;
+        }
+        Ok(())
+    }
+
+    /// Preserve associated projections that disappear while applying a method's
+    /// checked signature. Executable verification rechecks these equalities.
+    fn method_normalizations(
+        &self,
+        method: &DefinitionId,
+        interface: &NominalTy,
+        receiver: &Ty,
+        arguments: &[Ty],
+    ) -> Result<Vec<TypeNormalization>, MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("interface signature normalization");
+        let signature = self.catalog.trait_method(method).ok_or_else(invalid)?;
+        if signature.generic_params.len() != interface.arguments.len() + arguments.len() {
+            return Err(invalid());
+        }
+        let mut substitution: TypeSubstitution = signature
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(interface.arguments.iter().chain(arguments).cloned())
+            .collect();
+        substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
+        let mut facts = Vec::new();
+        for ty in signature
+            .params
+            .iter()
+            .filter(|param| param.name != "self")
+            .map(|param| &param.ty)
+            .chain([&signature.return_type])
+        {
+            let source = ty
+                .substitute(&substitution)
+                .with_associated_types(interface, receiver);
+            let result = self.encode_type(&self.catalog.normalize_type(&source));
+            let source = self.encode_type(&source);
+            if source != result
+                && !facts
+                    .iter()
+                    .any(|fact: &TypeNormalization| fact.source == source)
+            {
+                facts.push(TypeNormalization { source, result });
+            }
+        }
+        Ok(facts)
+    }
+
     pub(crate) fn method_plan(
         &mut self,
         application: MethodApplication<'_>,
@@ -80,9 +183,10 @@ impl InstancePlanner<'_> {
         let receiver = self
             .arguments(slice::from_ref(receiver), substitution, span)?
             .remove(0);
-        let TypeId::Trait(interface) = self
-            .arguments(&[TypeId::Trait(interface.clone())], substitution, span)?
+        let TyKind::Trait(interface) = self
+            .arguments(&[Ty::interface(interface.clone())], substitution, span)?
             .remove(0)
+            .into_kind()
         else {
             unreachable!()
         };
@@ -91,33 +195,30 @@ impl InstancePlanner<'_> {
 
     fn applied_method_plan(
         &mut self,
-        mut interface: NominalType,
-        receiver: TypeId,
+        mut interface: NominalTy,
+        receiver: Ty,
         method: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         bounds: &GenericBounds,
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
         self.check()?;
-        if let Some((required, target)) =
-            traits::conversion_requirement(&interface, &receiver, Some(self.catalog))
+        if !receiver.is_concrete()
+            || !interface
+                .arguments
+                .iter()
+                .chain(interface.associated_types.values())
+                .chain(arguments)
+                .all(Ty::is_concrete)
         {
-            let method = self
-                .catalog
-                .trait_(&interface.declaration)
-                .and_then(|contract| contract.conversion_adapter.as_ref())
-                .and_then(|adapter| match adapter {
-                    ConversionAdapter::Reverse { method, .. } => Some(*method),
-                    _ => None,
-                })
-                .ok_or(MirLoweringError::MissingBinding(
-                    "registered forward conversion member",
-                ))?;
-            return self.applied_method_plan(required, target, &method, arguments, bounds, span);
+            return Err(MirLoweringError::MissingBinding(
+                "concrete method application",
+            ));
         }
-        let protocol = Protocol::from_definition(&interface.declaration, &self.definitions());
+
+        let protocol = Protocol::from_definition(&interface.declaration);
         if protocol == Some(Protocol::Fn)
-            && let TypeId::Function { params, result } = &receiver
+            && let TyKind::Function { params, result } = receiver.kind()
         {
             return Ok(MethodPlan {
                 result: *result.clone(),
@@ -126,13 +227,8 @@ impl InstancePlanner<'_> {
                 },
             });
         }
-        let parents = if let TypeId::Trait(child) = &receiver {
-            self.catalog.interface_closure(
-                &self.definitions(),
-                child,
-                &receiver,
-                &self.options.cancel,
-            )?
+        let parents = if let TyKind::Trait(child) = receiver.kind() {
+            self.dynamic_ancestry(child, &receiver)?
         } else {
             Vec::new()
         };
@@ -144,10 +240,7 @@ impl InstancePlanner<'_> {
             .trait_method(method)
             .ok_or(MirLoweringError::MissingBinding("operator signature"))?
             .clone();
-        let native_default = match &signature.default {
-            Some(MethodDefault::Native(binding)) => Some(binding.clone()),
-            _ => None,
-        };
+
         let contract = self
             .catalog
             .trait_(&interface.declaration)
@@ -168,12 +261,11 @@ impl InstancePlanner<'_> {
                     .zip(arguments.iter().cloned()),
             )
             .collect();
-        substitution.insert_receiver(contract.id, receiver.clone());
-        let instantiate = |ty: &TypeId| {
+        substitution.insert_receiver(contract.id.clone(), receiver.clone());
+        let instantiate = |ty: &Ty| {
             self.catalog.normalize_type(
-                &self.definitions(),
                 &ty.with_self(&contract.id, &receiver)
-                    .instantiate(&substitution)
+                    .substitute(&substitution)
                     .with_associated_types(&interface, &receiver),
             )
         };
@@ -183,31 +275,33 @@ impl InstancePlanner<'_> {
             .iter()
             .map(|param| instantiate(&param.ty))
             .collect::<Vec<_>>();
-        if matches!(receiver, TypeId::Generic(_))
-            || ((native_default.is_none()
-                || matches!(native_default, Some(NativeBinding::Default(_))))
-                && parents.contains(&interface))
-        {
-            let evidence = self.method_evidence(method, &interface, &receiver, arguments, span)?;
+        // Only the interface's own ancestry uses its vtable. A separate impl
+        // for the boxed interface type (such as Iterable for Iterator) is static.
+        if parents.contains(&interface) {
+            if !arguments.is_empty() {
+                return Err(MirLoweringError::MissingBinding(
+                    "fixed interface method slot",
+                ));
+            }
             let normalizations =
                 self.method_normalizations(method, &interface, &receiver, arguments)?;
             return Ok(MethodPlan {
                 result,
                 operation: MethodOperation::Call(CallTarget::InterfaceMethod(Box::new(
                     InterfaceCallContract {
-                        constructions: evidence.constructions,
+                        // The concrete dispatch slot owns its bound obligations.
+                        constructions: vec![],
                         normalizations,
-                        receiver: matches!(receiver, TypeId::Generic(_))
-                            .then(|| self.encode_type(&receiver)),
-                        operations: evidence.operations,
-                        arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
+                        receiver: None,
+                        operations: vec![],
+                        arguments: vec![],
                         interface: self.encode_nominal(&interface),
                         method_slot: signature.slot as u32,
                     },
                 ))),
             });
         }
-        if let TypeId::Builtin(input) = &receiver {
+        if let TyKind::Builtin(input) = receiver.kind() {
             let op = match protocol {
                 Some(Protocol::BitAnd) => Some(IntegerOp::BitAnd),
                 Some(Protocol::BitOr) => Some(IntegerOp::BitOr),
@@ -218,8 +312,8 @@ impl InstancePlanner<'_> {
                 _ => None,
             };
             if let Some(op) = op {
-                let rhs = match interface.arguments.first() {
-                    Some(TypeId::Builtin(rhs)) => Some(*rhs),
+                let rhs = match (interface.arguments.first()).map(Ty::kind) {
+                    Some(TyKind::Builtin(rhs)) => Some(*rhs),
                     None => None,
                     _ => return Err(MirLoweringError::MissingBinding("numeric rhs type")),
                 };
@@ -238,10 +332,9 @@ impl InstancePlanner<'_> {
             }
         }
         let implementation = self.implementation_method(method, &interface, &receiver, bounds)?;
-        if !matches!(native_default, Some(NativeBinding::Default(_)))
-            && let Some(protocol) = protocol
+        if let Some(protocol) = protocol
             && protocol.equality_protocol()
-            && !matches!(receiver, TypeId::Trait(_) | TypeId::Generic(_))
+            && !matches!((receiver).kind(), TyKind::Trait(_) | TyKind::Parameter(_))
             && implementation.is_none()
         {
             return Ok(MethodPlan {
@@ -249,7 +342,7 @@ impl InstancePlanner<'_> {
                 operation: MethodOperation::Protocol { protocol, receiver },
             });
         }
-        if native_default.is_some() && implementation.is_none() {
+        if signature.default == Some(MethodDefault::Native) && implementation.is_none() {
             return self.native_default_plan(&receiver, &interface, method, arguments, span);
         }
         if protocol == Some(Protocol::From) {
@@ -259,8 +352,9 @@ impl InstancePlanner<'_> {
                     operation: MethodOperation::Identity,
                 });
             }
-            if let (TypeId::Builtin(target), [TypeId::Builtin(source)]) =
-                (&receiver, interface.arguments.as_slice())
+            if let [source] = interface.arguments.as_slice()
+                && let (TyKind::Builtin(target), TyKind::Builtin(source)) =
+                    (receiver.kind(), source.kind())
                 && conversion::lossless_from(*source, *target)
             {
                 let conversion = NumericConversion {
@@ -280,12 +374,15 @@ impl InstancePlanner<'_> {
         }
         if let Some((declaration, mut implementation_arguments)) = implementation {
             implementation_arguments.extend_from_slice(arguments);
-            if self.native_function(&declaration).is_some() {
+            if self.native_declaration(&declaration).is_some() {
                 return self.native_implementation_plan(
                     &declaration,
                     &implementation_arguments,
                     &receiver,
-                    &result,
+                    &AppliedCallSignature {
+                        params,
+                        return_type: result,
+                    },
                     span,
                 );
             }
@@ -304,25 +401,7 @@ impl InstancePlanner<'_> {
                 operation: MethodOperation::Call(target),
             });
         }
-        if protocol == Some(Protocol::Iterable)
-            && result == receiver
-            && traits::iterator_requirement(&self.definitions(), &interface, &receiver).is_some_and(
-                |required| {
-                    traits::intrinsic_applies(
-                        &self.definitions(),
-                        &required,
-                        &receiver,
-                        Some(self.catalog),
-                        &Default::default(),
-                    )
-                },
-            )
-        {
-            return Ok(MethodPlan {
-                result,
-                operation: MethodOperation::Identity,
-            });
-        }
+
         let operation = match protocol {
             Some(protocol) if protocol.binary_operator() => {
                 let (op, source_op) = match protocol {
@@ -333,16 +412,16 @@ impl InstancePlanner<'_> {
                     Protocol::Rem => (BinaryOp::Rem, HirBinaryOp::Rem),
                     _ => unreachable!(),
                 };
-                if let TypeId::Builtin(
+                if let TyKind::Builtin(
                     input @ (BuiltinType::I8
                     | BuiltinType::I16
                     | BuiltinType::U8
                     | BuiltinType::U16
                     | BuiltinType::U32),
-                ) = receiver
+                ) = receiver.kind()
                 {
                     MethodOperation::Numeric(
-                        types::lower_numeric_operation(source_op, input, input)
+                        types::lower_numeric_operation(source_op, *input, *input)
                             .expect("checked integer arithmetic"),
                     )
                 } else {
@@ -351,12 +430,13 @@ impl InstancePlanner<'_> {
             }
             Some(protocol @ (Protocol::Neg | Protocol::Not)) => {
                 if protocol == Protocol::Neg
-                    && let TypeId::Builtin(input @ (BuiltinType::I8 | BuiltinType::I16)) = receiver
+                    && let TyKind::Builtin(input @ (BuiltinType::I8 | BuiltinType::I16)) =
+                        receiver.kind()
                 {
                     MethodOperation::NegateSmallInteger(NumericOperation {
                         op: IntegerOp::CheckedSub,
-                        input,
-                        rhs: Some(input),
+                        input: *input,
+                        rhs: Some(*input),
                     })
                 } else {
                     MethodOperation::Unary(if protocol == Protocol::Neg {

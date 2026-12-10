@@ -1,0 +1,5 @@
+use pkg::provider::LIMIT;
+
+fn read() -> i32 {
+    LIMIT
+}

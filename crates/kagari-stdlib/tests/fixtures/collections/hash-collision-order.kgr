@@ -1,0 +1,133 @@
+use std::collections::{HashMap, HashSet};
+
+use std::hash::Hash;
+
+struct Key {
+    val number: i32,
+    val tag: i32,
+    val hash_code: i64
+}
+
+static var HASHES: Vec<i32> = Vec::new();
+
+static var COMPARISONS: Vec<(i32, i32)> = Vec::new();
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        COMPARISONS.push((self.tag, other.tag));
+        self.number == other.number
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        HASHES.push(self.tag);
+        self.hash_code
+    }
+}
+
+fn colliding(number: i32, tag: i32) -> Key {
+    Key { number: number, tag: tag, hash_code: 7 }
+}
+
+fn saw(tag: i32, comparisons: [(i32, i32)]) -> bool {
+    val matches = HASHES == Vec::from([tag]) && COMPARISONS == Vec::from(comparisons);
+    HASHES.clear();
+    COMPARISONS.clear();
+    matches
+}
+
+fn map_collisions() -> i32 {
+    val map: HashMap<Key, i32> = HashMap::new();
+    val original = colliding(3, 3);
+    map.insert(colliding(1, 1), 10);
+    map.insert(colliding(2, 2), 20);
+    map.insert(original, 30);
+    map.insert(colliding(4, 4), 40);
+    if HASHES != Vec::from([1, 2, 3, 4]) ||
+        COMPARISONS != Vec::from([(2, 1), (3, 1), (3, 2), (4, 1), (4, 2), (4, 3)]) {
+        return 1;
+    }
+    HASHES.clear();
+    COMPARISONS.clear();
+    if map.remove(colliding(2, 12)) != Some(20) || !saw(12, [(12, 1), (12, 2)]) {
+        return 2;
+    }
+    map.insert(colliding(5, 5), 50);
+    if !saw(5, [(5, 1), (5, 3), (5, 4)]) {
+        return 3;
+    }
+    // Distinct hashes force growth without adding candidates to the collision group.
+    for id in 100..196 {
+        map.insert(Key { number: id, tag: id, hash_code: id as i64 }, id);
+        if !saw(id, []) {
+            return 4;
+        }
+    }
+    if map.get(colliding(2, 22)) != None || !saw(22, [(22, 1), (22, 3), (22, 4), (22, 5)]) {
+        return 5;
+    }
+    map.insert(colliding(3, 13), 33);
+    if !saw(13, [(13, 1), (13, 3)]) || map.get(original) != Some(33) || !saw(3, [(3, 1), (3, 3)]) {
+        return 6;
+    }
+    val seen = [false; 196];
+    var visited = 0;
+    for (key, value) in map {
+        val id = key.number;
+        if id == 3 && key !== original {
+            return 7;
+        }
+        val expected = match id {
+            1 => 10,
+            3 => 33,
+            4 => 40,
+            5 => 50,
+            _ => if id >= 100 && id < 196 {
+                id
+            } else {
+                return 8;
+            },
+        };
+        if seen[id] || value != expected {
+            return 8;
+        }
+        seen[id] = true;
+        visited += 1;
+    }
+    if visited != 100 || map.len() != 100 || HASHES.len() != 0 || COMPARISONS.len() != 0 {
+        return 9;
+    }
+    0
+}
+
+fn set_duplicate() -> bool {
+    val set: HashSet<Key> = HashSet::new();
+    val original = colliding(1, 1);
+    set.insert(original);
+    if !saw(1, []) {
+        return false;
+    }
+    val cursor = set.iter();
+    set.insert(colliding(1, 11));
+    if !saw(11, [(11, 1)]) || set.remove(colliding(2, 12)) || !saw(12, [(12, 1)]) {
+        return false;
+    }
+    if val Some(member) = cursor.next() {
+        return member === original && set.len() == 1;
+    }
+    false
+}
+
+fn main() -> i32 {
+    val map_result = map_collisions();
+    if map_result != 0 {
+        return map_result;
+    }
+    if !set_duplicate() {
+        return 10;
+    }
+    42
+}

@@ -12,10 +12,10 @@ not requirements imposed on the upcoming Runtime refactor. Before reactivation,
 recheck the transport/layout decisions and refresh affected cost baselines against
 the resulting execution model. Value structs remain separately deferred.
 
-Runtime detachment has withdrawn nominal collection backends. The EL00/enum
-measurement Rust consumer now uses checked script observers and compiles, but its
-Vec-based workload awaits NC reconnection. Historical `(retired)` paths and old
-measurements are not a current provider or performance claim.
+The [NC05 SDK regression](../crates/kagari/tests/compact_composition/enum_storage.rs)
+executes the original enum workload on restored Std Vec storage under the Compact
+heap quota. It checks behavioral results and GC retention, not the historical
+v1 allocation/timing counters. Production enum layout is unchanged.
 
 ## Purpose and scope
 
@@ -56,9 +56,9 @@ objects keep shared identity. Removing an enum wrapper need not change semantics
 
 Current physical ownership is nevertheless uniformly heap-based:
 
-- [Semantic representation](../crates/kagari-contract/src/representation.rs)
+- [Semantic representation](../crates/kagari-exec/src/abi/representation.rs)
   maps enums to `ValueType::HeapObject`.
-- [Enum layouts](../crates/kagari-contract/src/layout.rs) retain nominal type
+- [Enum layouts](../crates/kagari-exec/src/layout.rs) retain nominal type
   arguments, variant identities, payload types and `reports_failure` facts.
 - [Carriers](../crates/kagari-runtime/src/value/carriers.rs) transport scoped,
   stored or Host-rooted managed values; the actual
@@ -223,7 +223,7 @@ lifetime safety has been proved by another runtime's implementation.
 
 ## Layout ownership and preparation
 
-Keep HIR types nominal. `kagari-contract` owns the declarative representation
+Keep HIR types nominal. `kagari-exec` owns the declarative representation
 policy, validity rules and independent verification of enum layout evidence.
 The compiler consumes checked instantiated fields and semantic facts; backends
 consume verified layout operations without re-resolving syntax/types.
@@ -306,7 +306,7 @@ from Rust pointers. Full-width integers/floats retain all valid bits; no zero,
 NaN, negative-zero or user-constructor invariant supplies a niche by convention.
 
 Niche capacity and reservation arithmetic are checked. Exhausting a child's
-niches falls back to direct encoding. `Option<Infallible>` and similar residuals
+niches falls back to direct encoding. `Option<!>` and similar residuals
 have only their actually inhabited states; the encoding cannot manufacture a
 payload of an uninhabited type. Byte-size gains must be measured in specialized
 field/element storage, separately from fixed-size generic transport.
@@ -377,7 +377,7 @@ within the 24-byte budget; a root/slot/container's descriptor sits outside its
 element bytes. Transient owned snapshots may use descriptor plus 24-byte stack
 storage; they cannot widen every persistent Value or become untraced values.
 Logical slot/element bounds remain independent of byte length: a zero-byte
-Option<Infallible> record still has type provenance and a checked logical index.
+`Option<!>` record still has type provenance and a checked logical index.
 
 Slot/field/element owners retain bytes and the applied descriptor. A borrowed view
 contains the descriptor and a checked byte slice (24 bytes on the measured x64
@@ -947,10 +947,11 @@ StoredValues may not be safely extracted from its traced owner and treated as
 an independently rooted Rust value. Detached algorithms must keep it registered
 as protected work state or retain required temporary values before a collecting
 boundary. Any raw provider access retains the audited integration obligations of
-the [native collection plan](native-collections-plan.md#consolidated-native-api-surface);
-this proposal does not settle its queued unsafe-provider classification or
-activate the collector/collection ownership migration. Ordinary Native callers
-use retained handles and checked access rather than that raw provider boundary.
+the [open-generic Native boundary](architecture/runtime.md#open-generic-native-storage).
+This proposal does not settle the separate
+[unsafe-provider contract](implementation-roadmap.md#gc-library-redesign).
+Ordinary Native callers use retained handles and checked access rather than
+that raw provider boundary.
 
 ### HashMap insert/get walkthrough
 
@@ -1080,7 +1081,7 @@ source-free validation and measured production gains remain outstanding.
 | Phase | Work and required exit condition |
 | --- | --- |
 | EL00: model and baseline | Locally complete: existing-runtime measurements and finite layout/retention/span/copy models pass. Select 24-byte packed records, scoped typed views, eight-byte non-reused tokens and bounded recursive fallback; freeze niche and numeric acceptance rules below. This is model evidence, not integrated Runtime/backend acceptance. |
-| EL01: coherent direct-layout cutover | Update contract/ABI facts, lowering, source-free validation, Runtime storage/roots/origins, stdlib/native codecs, interpreter and native/AOT consumers. Support mandatory Option/Result/user shapes with explicit tags and preserve all error origins. Remove superseded assumptions that every enum is a heap object. |
+| EL01: coherent direct-layout cutover | Update executable contracts and ABI facts, lowering, source-free validation, Runtime storage/roots/origins, stdlib/native codecs, interpreter and native/AOT consumers. Support mandatory Option/Result/user shapes with explicit tags and preserve all error origins. Remove superseded assumptions that every enum is a heap object. |
 | EL02: compositional niche encoding | Implement checked bool/char/discriminant reservations and nested propagation through the same layout model. Keep direct encoding as the fallback and independent reference. Complete boundary rejection and actual native niche execution. This phase is required for delivery. |
 | EL03: behavioral and cost acceptance | Complete selected generic/storage/GC/origin/reload/source-free/native regressions, batch artifact regeneration and paired measurements against EL00. Resolve carried failures and diagnose architectural regressions before adding further specializations. |
 | EL04: documentation closure | Publish lasting contracts at architecture/spec/host/backend owners, transfer explicit remaining work and GCR obligations, then retire this design/plan. |
@@ -1162,12 +1163,10 @@ code also requires focused runs, formatting, structure and Clippy checks.
 
 ## EL00 evidence and frozen acceptance gates
 
-The [baseline example](../crates/kagari/examples/enum_layout_baseline/main.rs)
-loads the fixed [measurement program](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr).
-Its `model` mode owns finite layout, descriptor/origin-retention, typed-span and
-copy-cost probes. Those models do not participate in production execution and
-must be retired at EL01 after useful independent oracles move to their owners.
-They are not a second implementation or evidence of integrated backend/GC safety.
+The baseline example at `be9ad49df` owns the historical layout,
+descriptor/origin-retention, typed-span and copy-cost probes. It loaded the fixed
+[measurement program](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr).
+The old harness is not built on Compact.
 
 ### Reproduction and measurement boundary
 
@@ -1183,14 +1182,13 @@ its code, type and storage capacities. Inputs are supplied through typed host
 arguments, not compiled-in loop counts.
 
 ```text
-cargo run --release -p kagari --no-default-features --features source,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
-cargo run --release -p kagari --no-default-features --features source,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 off
-cargo run --release -p kagari --no-default-features --features source,kagari-runtime/execution-diagnostics --example enum_layout_baseline -- 1024 7 on
+cargo run --release -p kagari --no-default-features --features kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
 ```
 
-Run these sequentially, without concurrent builds/benchmarks. The second command
-disables automatic GC for allocation attribution and collects explicitly after
-each sample. The third uses the ordinary automatic policy for end-to-end timing.
+At the historical revision, runtime measurement modes used `1024 7 off` for
+explicit collection and `1024 7 on` for the ordinary automatic policy. Current
+Compact keeps the input size and observable results, not the retired manual GC
+or counter APIs. Measure sequentially without concurrent builds or benchmarks.
 Execution timers include host admission/result rooting but exclude result checking,
 printing and explicit collection. Source-to-artifact/prepared-program times were
 742.0 ms and 729.3 ms respectively. Engine setup was 454.5/450.8 ms, and fresh

@@ -1,448 +1,306 @@
 //! Candidate-scoped historical demands and routing into the ordinary module planner.
 
-use crate::source::lower::MirLoweringError;
-use kagari_common::{
+use crate::source::{
+    admission::CheckedCompilation,
+    lower::{LoweringRequests, MirLoweringError},
+};
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind,
-        map::DefinitionContext,
-        mapping::{DefinitionMapper, DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        scoped::{DefinitionReferences, RemapDefinitions},
-        table::{DefinitionTable, module::ModuleHandle},
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::{
-    types::{
-        ConcreteFunctionIdentity, PublicItem,
-        named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
+use kagari_exec::{
+    exec_types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract, PublicItem,
+        named::{
+            NamedDeclaration,
+            correspondence::{
+                DeclarationCorrespondence,
+                normalization::{DefinitionNormalization, NormalizeDefinitions},
+            },
+        },
         proofs::{ProofCatalog, implementation::Implementation},
     },
-    updates::{BodyApplication, DemandEnvelope, DemandRequests, InterfaceRequest},
-};
-use kagari_hir::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
-    types::{
-        TypeSubstitution,
-        semantic::{lower_type, raise_nominal_type, raise_type},
-    },
-};
-use kagari_mir::verify::VerifiedMirModule;
-use kagari_types::ty::{Ty, substitution::TypeTransformError};
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
+    layout::EnumLayout,
+    updates::{DemandEnvelope, DemandRequests, NativeWitness},
 };
 
-/// Borrow only candidate proof facts, retaining the shared identity scope that also
-/// names historical caller binders. Historical declarations are not proof authority.
+use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
+use std::collections::{HashMap, HashSet};
+
+/// Borrow candidate proof facts only; historical declarations are not proof authority.
 pub(super) fn proof_catalog<'a>(
-    modules: &'a [VerifiedMirModule],
-    definitions: &DefinitionTable,
+    modules: impl IntoIterator<Item = (&'a ModuleIdentity, &'a ModuleContract, &'a [EnumLayout])>,
     cancel: &CancellationToken,
 ) -> Result<ProofCatalog<'a>, TypeTransformError> {
     let mut implementations = Vec::new();
     let mut contracts = Vec::new();
-    for module in modules {
+    let mut enums = Vec::new();
+    let mut natives = Vec::new();
+    for (identity, abi, enumerations) in modules {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        for item in &module.abi.public_items {
+        let root = DefinitionId::root(identity.clone())
+            .map_err(|_| TypeTransformError::InvalidContract)?;
+        for item in &abi.public_items {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             match item {
                 PublicItem::InterfaceTable(table) => {
                     implementations.push(Implementation::Interface(table.as_ref()));
                 }
                 PublicItem::Trait(contract) => {
-                    let owner = definitions
-                        .lookup_root(&module.identity)
-                        .and_then(|root| {
-                            definitions.lookup_child(root, DefinitionKind::Trait, &contract.name, 0)
-                        })
-                        .ok_or(TypeTransformError::InvalidContract)?;
+                    let owner = root
+                        .child(DefinitionKind::Trait, &contract.name, 0)
+                        .map_err(|_| TypeTransformError::InvalidContract)?;
                     contracts.push((owner, contract));
                 }
                 _ => {}
             }
         }
         contracts.extend(
-            module
-                .abi
-                .trait_contracts
+            abi.trait_contracts
                 .iter()
-                .map(|contract| (contract.declaration, &contract.abi)),
+                .map(|contract| (contract.declaration.clone(), &contract.abi)),
         );
+        enums.extend(enumerations);
+        natives.extend(&abi.native_declarations);
     }
-    ProofCatalog::new(
-        implementations,
-        modules.iter().flat_map(|module| &module.enumerations),
-        contracts,
-        modules
-            .iter()
-            .flat_map(|module| &module.abi.native_declarations),
-        definitions,
-        cancel,
-    )
+    ProofCatalog::new(implementations, enums, contracts, natives, cancel)
 }
 
-/// Runtime supplies the metadata and its semantic implementation headers together.
-/// Only identities are imported here; an interned path never grants a callable target.
+/// Project historical implementation-owned demands onto the current authored headers.
+/// Ordinary declaration names are already portable; correspondence is not admission.
 pub(super) fn import_retained(
-    retained: &DefinitionMetadata<DemandEnvelope>,
+    retained: &DemandEnvelope,
     headers: &[NamedDeclaration],
     candidate: &[NamedDeclaration],
-    context: &DefinitionContext,
     cancel: &CancellationToken,
-) -> Result<DemandEnvelope, DefinitionMappingError> {
-    let mut correspondence = DeclarationCorrespondence::new()?;
-    let current = correspondence.import(
-        &candidate.to_vec(),
-        candidate.iter().cloned(),
-        &context.snapshot(),
-        cancel,
-    )?;
-    let old = correspondence.import(
-        retained.records(),
-        headers.iter().cloned(),
-        retained.definitions(),
-        cancel,
-    )?;
+) -> Result<DemandEnvelope, DefinitionReferenceError> {
+    check_cancel(cancel)?;
+    if retained.is_empty() {
+        return Ok(DemandEnvelope::default());
+    }
+    let mut correspondence = DeclarationCorrespondence::new();
+    let current = correspondence.import(&candidate.to_vec(), candidate.iter().cloned(), cancel)?;
+    let old = correspondence.import(retained, headers.iter().cloned(), cancel)?;
     let mut targets = HashMap::new();
-    for (source, mapped) in candidate.iter().zip(current.records()) {
+    for (source, mapped) in candidate.iter().zip(current) {
         check_cancel(cancel)?;
         let entry = targets
             .entry(mapped.declaration)
-            .or_insert(Some(source.declaration));
-        if *entry != Some(source.declaration) {
-            // Equivalent inherent blocks can split or merge. Their unambiguous
-            // named children are mapped first; never pick an occurrence arbitrarily.
+            .or_insert(Some(&source.declaration));
+        if *entry != Some(&source.declaration) {
+            // Equivalent inherent blocks can split or merge. Prefer their unambiguous
+            // named children; never pick an occurrence arbitrarily.
             *entry = None;
         }
     }
-    let definitions = old.definitions();
-    let mut mapped = HashMap::new();
-    old.records().visit_definition_ids(
-        &mut |id| {
-            check_cancel(cancel)?;
-            if mapped.contains_key(id) {
-                return Ok(());
-            }
-            let path = definitions.resolve(*id)?.to_path();
-            let target = if path
-                .path
-                .first()
-                .is_some_and(|part| part.kind == DefinitionKind::Impl)
-            {
-                let mut ancestor = *id;
-                let mut suffix = Vec::new();
-                let parent = loop {
-                    if let Some(Some(target)) = targets.get(&ancestor) {
-                        break *target;
-                    }
-                    let view = definitions.resolve(ancestor)?;
-                    let segment = view.last().ok_or(DefinitionMappingError::InvalidContract)?;
-                    if segment.kind == DefinitionKind::Impl {
-                        return Err(DefinitionMappingError::InvalidContract);
-                    }
-                    suffix.push(segment.to_owned());
-                    ancestor = definitions
-                        .parent(ancestor)?
-                        .ok_or(DefinitionMappingError::InvalidContract)?;
-                };
-                let mut target = parent;
-                for segment in suffix.into_iter().rev() {
-                    target = context.intern_child(
-                        target,
-                        segment.kind,
-                        segment.name,
-                        segment.occurrence,
-                    )?;
-                }
-                target
-            } else {
-                context.intern(&path)?
-            };
-            mapped.insert(*id, target);
-            Ok(())
-        },
-        cancel,
-    )?;
-    old.records().remap_definitions(&mut DefinitionMapper::new(
-        &mut |id| {
-            mapped
-                .get(id)
-                .copied()
-                .ok_or(DefinitionMappingError::InvalidContract)
-        },
-        &context.snapshot(),
+    old.normalize_definitions(&mut DefinitionNormalization::new(
+        &mut |id| project_retained(id, &targets, cancel),
         cancel,
     ))
 }
 
-#[derive(Default)]
+fn project_retained(
+    id: &DefinitionId,
+    targets: &HashMap<DefinitionId, Option<&DefinitionId>>,
+    cancel: &CancellationToken,
+) -> Result<DefinitionId, DefinitionReferenceError> {
+    check_cancel(cancel)?;
+    let segments = id.segments();
+    if segments
+        .first()
+        .is_none_or(|part| part.kind != DefinitionKind::Impl)
+    {
+        return Ok(id.clone());
+    }
+    let mut ancestor = id;
+    while let Some(parent) = ancestor.parent() {
+        if let Some(Some(target)) = targets.get(ancestor) {
+            let mut target = (*target).clone();
+            for segment in &segments[ancestor.depth()..] {
+                check_cancel(cancel)?;
+                target = target
+                    .child(segment.kind, segment.name, segment.occurrence)
+                    .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+            }
+            return Ok(target);
+        }
+        ancestor = parent;
+    }
+    Err(DefinitionReferenceError::InvalidContract)
+}
+
 pub(super) struct RequestQueue {
-    modules: HashMap<ModuleHandle, DemandRequests>,
-    delivered: HashMap<ModuleHandle, RequestCursor>,
+    modules: HashMap<ModuleIdentity, ModuleRequests>,
+}
+
+#[derive(Default)]
+struct ModuleRequests {
+    requests: DemandRequests,
+    boxes: Vec<InterfaceTableApplication>,
+    seen_boxes: HashSet<InterfaceTableApplication>,
+    delivered_boxes: usize,
+    native_witnesses: HashSet<NativeWitness>,
+    delivered: RequestCursor,
 }
 
 #[derive(Default)]
 struct RequestCursor {
     functions: usize,
+    native_witnesses: usize,
     constructions: usize,
-    shared: usize,
     layouts: usize,
-    interfaces: usize,
 }
 
 impl RequestCursor {
     fn at(requests: &DemandRequests) -> Self {
         Self {
             functions: requests.functions.len(),
+            native_witnesses: requests.native_witnesses.len(),
             constructions: requests.constructions.len(),
-            shared: requests.shared.len(),
             layouts: requests.layouts.len(),
-            interfaces: requests.interfaces.len(),
         }
     }
 
     fn has_pending(&self, requests: &DemandRequests) -> bool {
         self.functions < requests.functions.len()
+            || self.native_witnesses < requests.native_witnesses.len()
             || self.constructions < requests.constructions.len()
-            || self.shared < requests.shared.len()
             || self.layouts < requests.layouts.len()
-            || self.interfaces < requests.interfaces.len()
     }
 }
 
 impl RequestQueue {
-    #[cfg(test)]
-    pub fn module(&self, owner: ModuleHandle) -> Option<&DemandRequests> {
-        self.modules.get(&owner)
+    pub fn new(compilation: &CheckedCompilation<'_>) -> Self {
+        Self {
+            modules: compilation
+                .modules()
+                .iter()
+                .map(|module| {
+                    (
+                        module.source().module_identity().clone(),
+                        ModuleRequests::default(),
+                    )
+                })
+                .collect(),
+        }
     }
 
-    /// Deliver only newly appended requests; retain the complete receiver inventory.
-    pub fn take_pending(&mut self, owner: ModuleHandle) -> DemandRequests {
-        let Some(requests) = self.modules.get(&owner) else {
-            return DemandRequests::default();
-        };
-        let cursor = self.delivered.entry(owner).or_default();
+    /// Deliver only newly appended requests; retain the inventory for deduplication.
+    pub fn take_pending(
+        &mut self,
+        owner: &ModuleIdentity,
+    ) -> Result<LoweringRequests, MirLoweringError> {
+        let module = self.module_mut(owner)?;
+        let requests = &module.requests;
+        let cursor = &mut module.delivered;
         let delta = DemandRequests {
             functions: requests.functions[cursor.functions..].to_vec(),
+            native_witnesses: requests.native_witnesses[cursor.native_witnesses..].to_vec(),
             constructions: requests.constructions[cursor.constructions..].to_vec(),
-            shared: requests.shared[cursor.shared..].to_vec(),
             layouts: requests.layouts[cursor.layouts..].to_vec(),
-            interfaces: requests.interfaces[cursor.interfaces..].to_vec(),
         };
         *cursor = RequestCursor::at(requests);
-        delta
+        let boxes = module.boxes[module.delivered_boxes..].to_vec();
+        module.delivered_boxes = module.boxes.len();
+        Ok(LoweringRequests {
+            products: delta,
+            boxes,
+        })
     }
 
     pub fn has_pending(&self) -> bool {
-        self.modules.iter().any(|(owner, requests)| {
-            self.delivered.get(owner).map_or_else(
-                || !requests.is_empty(),
-                |cursor| cursor.has_pending(requests),
-            )
+        self.modules.values().any(|module| {
+            module.delivered.has_pending(&module.requests)
+                || module.delivered_boxes < module.boxes.len()
         })
+    }
+
+    fn module_mut(
+        &mut self,
+        owner: &ModuleIdentity,
+    ) -> Result<&mut ModuleRequests, MirLoweringError> {
+        self.modules
+            .get_mut(owner)
+            .ok_or(MirLoweringError::MissingBinding("requested output module"))
+    }
+
+    fn declaration_requests(
+        &mut self,
+        id: &DefinitionId,
+    ) -> Result<&mut DemandRequests, MirLoweringError> {
+        let owner = id.module();
+        Ok(&mut self.module_mut(owner)?.requests)
     }
 
     pub fn function(
         &mut self,
         instance: ConcreteFunctionIdentity,
-        definitions: &DefinitionTable,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self
-            .modules
-            .entry(
-                definitions
-                    .module_of(instance.declaration)
-                    .map_err(DefinitionMappingError::from)?,
-            )
-            .or_default();
+        let requests = &mut self.module_mut(instance.module())?.requests;
         Ok(insert(&mut requests.functions, instance))
     }
 
     pub fn construction(
         &mut self,
-        instance: ConcreteFunctionIdentity,
-        definitions: &DefinitionTable,
+        instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self
-            .modules
-            .entry(
-                definitions
-                    .module_of(instance.declaration)
-                    .map_err(DefinitionMappingError::from)?,
-            )
-            .or_default();
+        let requests = &mut self.module_mut(instance.key.module())?.requests;
         Ok(insert(&mut requests.constructions, instance))
     }
 
-    pub fn shared(
+    pub fn boxing(
         &mut self,
-        application: BodyApplication,
-        definitions: &DefinitionTable,
+        instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        let owner = definitions
-            .module_of(application.body.declaration)
-            .map_err(DefinitionMappingError::from)?;
-        Ok(insert(
-            &mut self.modules.entry(owner).or_default().shared,
-            application,
-        ))
+        let module = self.module_mut(instance.key.module())?;
+        if !module.seen_boxes.insert(instance.clone()) {
+            return Ok(false);
+        }
+        module.boxes.push(instance);
+        Ok(true)
     }
 
-    pub fn layouts(&mut self, layouts: HashMap<ModuleHandle, Vec<Ty>>) {
-        for (owner, layouts) in layouts {
-            self.modules
-                .entry(owner)
-                .or_default()
-                .layouts
-                .extend(layouts);
-        }
+    pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
+        let (TyKind::Struct(nominal) | TyKind::Enum(nominal)) = ty.kind() else {
+            return Err(MirLoweringError::MissingBinding(
+                "retained aggregate layout",
+            ));
+        };
+        let requests = self.declaration_requests(&nominal.declaration)?;
+        Ok(insert(&mut requests.layouts, ty))
     }
 
     pub fn apply(
         &mut self,
         batch: DemandRequests,
-        catalog: &AggregateCatalog,
-        definitions: &DefinitionTable,
-        root: ModuleHandle,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
         let mut changed = false;
         for instance in batch.functions {
             check_cancel(cancel)?;
-            changed |= self.function(instance, definitions)?;
+            changed |= self.function(instance)?;
+        }
+        for witness in batch.native_witnesses {
+            check_cancel(cancel)?;
+            let module = self.module_mut(&witness.importer)?;
+            if module.native_witnesses.insert(witness.clone()) {
+                module.requests.native_witnesses.push(witness);
+                changed = true;
+            }
         }
         for instance in batch.constructions {
             check_cancel(cancel)?;
-            changed |= self.construction(instance, definitions)?;
-        }
-        for application in batch.shared {
-            check_cancel(cancel)?;
-            changed |= self.shared(application, definitions)?;
+            changed |= self.construction(instance)?;
         }
         for ty in batch.layouts {
             check_cancel(cancel)?;
-            let owner = match &ty {
-                Ty::Struct(nominal) | Ty::Enum(nominal) => definitions
-                    .module_of(nominal.declaration)
-                    .map_err(DefinitionMappingError::from)?,
-                _ => {
-                    return Err(MirLoweringError::MissingBinding(
-                        "retained aggregate layout",
-                    ));
-                }
-            };
-            changed |= insert(&mut self.modules.entry(owner).or_default().layouts, ty);
+            changed |= self.layout(ty)?;
         }
-        for request in batch.interfaces {
-            check_cancel(cancel)?;
-            changed |= self.interface(request, catalog, definitions, root, cancel)?;
-        }
-        Ok(changed)
-    }
 
-    fn interface(
-        &mut self,
-        request: InterfaceRequest,
-        catalog: &AggregateCatalog,
-        definitions: &DefinitionTable,
-        root: ModuleHandle,
-        cancel: &CancellationToken,
-    ) -> Result<bool, MirLoweringError> {
-        let mut receivers = HashSet::new();
-        if let Some(receiver) = &request.receiver {
-            receivers.insert(receiver.clone());
-        } else {
-            // Dynamic requests cover every currently admitted concrete receiver,
-            // not an arbitrary specialization of an unused generic implementation.
-            for implementation in catalog.implementations() {
-                check_cancel(cancel)?;
-                if implementation.generic_params.is_empty() {
-                    receivers.insert(lower_type(&implementation.for_type));
-                }
-            }
-            for instance in self
-                .modules
-                .values()
-                .flat_map(|requests| &requests.constructions)
-            {
-                check_cancel(cancel)?;
-                if let Some(implementation) =
-                    catalog.implementation_signature(&instance.declaration)
-                {
-                    let bindings: TypeSubstitution = implementation
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .zip(instance.arguments.iter().map(raise_type))
-                        .collect();
-                    receivers.insert(lower_type(&implementation.for_type.instantiate(&bindings)));
-                }
-            }
-        }
-        let interface = raise_nominal_type(&request.interface);
-        let mut changed = false;
-        let mut found = false;
-        let mut receivers = receivers.into_iter().collect::<Vec<_>>();
-        // Deterministic module queues preserve function placement across hash seeds.
-        let mut order_error = None;
-        receivers.sort_by(|left, right| {
-            left.canonical_cmp(right, definitions, cancel)
-                .unwrap_or_else(|error| {
-                    order_error = Some(error);
-                    Ordering::Equal
-                })
-        });
-        if let Some(error) = order_error {
-            return Err(match error {
-                TypeTransformError::Cancelled => MirLoweringError::Cancelled,
-                _ => MirLoweringError::MissingBinding("retained receiver ordering"),
-            });
-        }
-        for receiver in receivers {
-            check_cancel(cancel)?;
-            let source_receiver = raise_type(&receiver);
-            let selected = catalog.concrete_interface_implementation(
-                definitions,
-                &interface,
-                &source_receiver,
-                &Default::default(),
-                ImplementationSearchLimits {
-                    max_checks: 100_000,
-                    max_depth: 64,
-                },
-                cancel,
-            )?;
-            let owner = if let Some((declaration, _)) = selected {
-                definitions
-                    .module_of(declaration)
-                    .map_err(DefinitionMappingError::from)?
-            } else if catalog.intrinsic_implementation(
-                definitions,
-                &interface,
-                &source_receiver,
-                &Default::default(),
-            ) {
-                root
-            } else {
-                continue;
-            };
-            found = true;
-            let concrete = InterfaceRequest {
-                receiver: Some(receiver),
-                ..request.clone()
-            };
-            changed |= insert(
-                &mut self.modules.entry(owner).or_default().interfaces,
-                concrete,
-            );
-        }
-        if !found {
-            return Err(MirLoweringError::MissingBinding(
-                "retained interface implementation",
-            ));
-        }
         Ok(changed)
     }
 }

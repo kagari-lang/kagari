@@ -1,0 +1,45 @@
+use alloc::string::String;
+
+pub struct Counter<T> {
+    var secret_number: i32,
+    var secret_text: String,
+    pub var count: T,
+    pub var label: String,
+    pub val ready: bool,
+}
+
+impl<T> Counter<T> {
+    pub fn selected<U>(self, value: U) -> U {
+        value
+    }
+
+    fn hidden(self) -> T {
+        self.count
+    }
+}
+
+pub type PublicCounter = Counter<i32>;
+
+static val SAVED: Counter<i32> = Counter {
+    secret_number: 99, secret_text: "hidden", count: 5, label: "initial", ready: true,
+};
+
+pub fn saved() -> Counter<i32> {
+    SAVED
+}
+
+pub fn fresh() -> Counter<i32> {
+    Counter { secret_number: 99, secret_text: "hidden", count: 9, label: "fresh", ready: true, }
+}
+
+pub fn check() -> i32 {
+    SAVED.count + SAVED.secret_number
+}
+
+pub fn saved_label() -> String {
+    SAVED.label
+}
+
+pub fn available_application() -> i32 {
+    SAVED.selected(41) + SAVED.hidden()
+}

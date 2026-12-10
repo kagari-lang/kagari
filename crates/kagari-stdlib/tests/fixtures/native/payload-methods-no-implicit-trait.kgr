@@ -1,0 +1,9 @@
+use example::methods::{Describe, Other};
+
+fn need<T: Describe>(value: T) -> String {
+    value.describe()
+}
+
+fn reject(value: Other) -> String {
+    need(value)
+}

@@ -1,13 +1,74 @@
-//! Match checked implementation templates against a requested executable contract.
+//! Compare implementation headers and match checked templates against executable contracts.
+mod overlap;
+#[cfg(test)]
+mod tests;
+
+use self::overlap::Comparison;
 use crate::{
     declaration::AssociatedTypeFamily,
     ty::{
-        GenericParam, NominalTy, Ty, shape,
+        GenericParam, NominalTy, Ty, TyKind,
+        shape::{self, ShapeBudget},
         substitution::{MAX_TYPE_NODES, TypeSubstitution, TypeTransformError},
     },
 };
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use std::iter::once;
 
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
+/// Can two headers for the same trait have a common receiver and applied arguments?
+///
+/// Definition IDs must already be in one identity space. Parameters are local to
+/// each header; bounds and projection normalization are not consulted. `false`
+/// proves disjointness; `true` also covers inconclusive or over-budget comparisons.
+/// This predicate does not select an implementation or establish trait evidence.
+pub fn impl_headers_overlap(
+    left_receiver: &Ty,
+    left_arguments: &[Ty],
+    right_receiver: &Ty,
+    right_arguments: &[Ty],
+) -> bool {
+    if left_arguments.len() != right_arguments.len() {
+        return false;
+    }
+    for (receiver, arguments) in [
+        (left_receiver, left_arguments),
+        (right_receiver, right_arguments),
+    ] {
+        if validate_overlap_header_shape(receiver, arguments, None).is_err() {
+            return true;
+        }
+    }
+    let mut comparison = Comparison::new();
+    for (left, right) in
+        once((left_receiver, right_receiver)).chain(left_arguments.iter().zip(right_arguments))
+    {
+        match comparison.pair(left, right) {
+            Some(true) => {}
+            Some(false) => return false,
+            None => return true,
+        }
+    }
+    true
+}
+
+/// Checks the same combined receiver-and-arguments shape budget as overlap matching.
+/// An invalid or oversized header cannot be pruned by its receiver constructor.
+///
+/// # Errors
+///
+/// Returns a shape error or caller cancellation; only a successful check
+/// permits constructor-based disjointness pruning.
+pub fn validate_overlap_header_shape(
+    receiver: &Ty,
+    arguments: &[Ty],
+    cancel: Option<&CancellationToken>,
+) -> Result<(), TypeTransformError> {
+    let mut budget = ShapeBudget::new();
+    for ty in once(receiver).chain(arguments) {
+        budget.visit(ty, 1, cancel)?;
+    }
+    Ok(())
+}
 
 /// The actual checked header, independently of its declaration/executable source.
 pub struct ImplementationPattern<'a> {
@@ -25,6 +86,29 @@ impl Clone for ImplementationPattern<'_> {
 }
 
 pub fn match_pattern<'a>(
+    pattern: ImplementationPattern<'a>,
+    interface: &'a NominalTy,
+    receiver: &'a Ty,
+    cancel: &CancellationToken,
+) -> Result<Option<TypeSubstitution<'a>>, TypeTransformError> {
+    let Some(bindings) = match_header(pattern, interface, receiver, cancel)? else {
+        return Ok(None);
+    };
+    for (member, expected) in &interface.associated_types {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        let Some(actual) = pattern.interface.associated_types.get(member) else {
+            return Ok(None);
+        };
+        if bindings.apply(actual, cancel)? != *expected {
+            return Ok(None);
+        }
+    }
+    Ok(Some(bindings))
+}
+
+/// Bind only the receiver and trait arguments. A header match does not establish
+/// applicability: the proof owner must check bounds and requested outputs.
+pub fn match_header<'a>(
     pattern: ImplementationPattern<'a>,
     interface: &'a NominalTy,
     receiver: &'a Ty,
@@ -61,15 +145,7 @@ pub fn match_pattern<'a>(
             return Ok(None);
         }
     }
-    for (member, expected) in &interface.associated_types {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        let Some(actual) = implemented.associated_types.get(member) else {
-            return Ok(None);
-        };
-        if bindings.apply(actual, cancel)? != *expected {
-            return Ok(None);
-        }
-    }
+
     Ok(Some(bindings))
 }
 
@@ -116,18 +192,8 @@ fn match_pairs<'a>(
             return Err(TypeTransformError::LimitExceeded);
         }
         remaining -= 1;
-        match (template, actual) {
-            (
-                Ty::Reference {
-                    target: left,
-                    access: la,
-                },
-                Ty::Reference {
-                    target: right,
-                    access: ra,
-                },
-            ) if la == ra => pending.push((left, right)),
-            (Ty::Parameter { owner, position }, actual)
+        match (template.kind(), actual.kind()) {
+            (TyKind::Parameter(GenericParam { owner, position }), _)
                 if parameters
                     .iter()
                     .any(|p| p.owner == *owner && p.position == *position) =>
@@ -140,10 +206,10 @@ fn match_pairs<'a>(
                     bindings.bind(owner, *position, actual);
                 }
             }
-            (Ty::Struct(left), Ty::Struct(right))
-            | (Ty::NativeObject(left), Ty::NativeObject(right))
-            | (Ty::Enum(left), Ty::Enum(right))
-            | (Ty::Trait(left), Ty::Trait(right)) => {
+            (TyKind::Struct(left), TyKind::Struct(right))
+            | (TyKind::NativeObject(left), TyKind::NativeObject(right))
+            | (TyKind::Enum(left), TyKind::Enum(right))
+            | (TyKind::Trait(left), TyKind::Trait(right)) => {
                 if left.declaration != right.declaration
                     || left.arguments.len() != right.arguments.len()
                     || !left
@@ -160,16 +226,16 @@ fn match_pairs<'a>(
                         .zip(right.associated_types.values()),
                 );
             }
-            (Ty::Tuple(left), Ty::Tuple(right)) if left.len() == right.len() => {
+            (TyKind::Tuple(left), TyKind::Tuple(right)) if left.len() == right.len() => {
                 pending.extend(left.iter().zip(right))
             }
 
             (
-                Ty::Function {
+                TyKind::Function {
                     params: left,
                     result: lr,
                 },
-                Ty::Function {
+                TyKind::Function {
                     params: right,
                     result: rr,
                 },
@@ -177,9 +243,11 @@ fn match_pairs<'a>(
                 pending.push((lr, rr));
                 pending.extend(left.iter().zip(right));
             }
-            (Ty::Range(left, a), Ty::Range(right, b)) if a == b => pending.push((left, right)),
+            (TyKind::Range(left, a), TyKind::Range(right, b)) if a == b => {
+                pending.push((left, right))
+            }
 
-            (Ty::Array(left), Ty::Array(right)) => pending.push((left, right)),
+            (TyKind::Array(left), TyKind::Array(right)) => pending.push((left, right)),
 
             (left, right) if left == right => {}
             _ => return Ok(None),
@@ -200,9 +268,28 @@ pub fn projection_output(
     arguments: &[Ty],
     cancel: &CancellationToken,
 ) -> Result<Option<Ty>, TypeTransformError> {
-    let Some(mut substitution) = match_pattern(pattern, interface, receiver, cancel)? else {
+    let Some(substitution) = match_pattern(pattern, interface, receiver, cancel)? else {
         return Ok(None);
     };
+    applied_output(
+        pattern.interface,
+        families,
+        substitution,
+        member,
+        arguments,
+        cancel,
+    )
+}
+
+/// Instantiate a selected header's output, including any family-local arguments.
+pub fn applied_output<'a>(
+    interface: &NominalTy,
+    families: &'a [AssociatedTypeFamily],
+    mut substitution: TypeSubstitution<'a>,
+    member: &DefinitionId,
+    arguments: &'a [Ty],
+    cancel: &CancellationToken,
+) -> Result<Option<Ty>, TypeTransformError> {
     if !arguments.is_empty() {
         let Some(family) = families.iter().find(|family| family.declaration == *member) else {
             return Ok(None);
@@ -215,8 +302,7 @@ pub fn projection_output(
         }
         return substitution.apply(&family.value, cancel).map(Some);
     }
-    pattern
-        .interface
+    interface
         .associated_types
         .get(member)
         .map(|value| substitution.apply(value, cancel))

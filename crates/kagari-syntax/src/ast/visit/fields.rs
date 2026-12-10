@@ -72,7 +72,7 @@ recovered_walk!(item::Item {
     TraitDef,
     ImplBlock,
     TypeAlias,
-    OpaqueTypeDef
+    NativeTypeDef
 });
 recovered_walk!(item::Member {
     MethodDef,
@@ -99,10 +99,13 @@ alternative_walk!(expr::StructEntry { Field, Update });
 alternative_walk!(expr::ClosureParams { Empty, List });
 alternative_walk!(expr::StringPart { Text, Hole });
 alternative_walk!(expr::PatternBound { Literal, Path });
+alternative_walk!(expr::PositionalPattern { Pattern, Rest });
+alternative_walk!(misc::VariantPayload { Tuple, Named });
 alternative_walk!(misc::GenericArgument { Type, Binding });
 alternative_walk!(misc::TraitApplication { Generic, Callable });
 alternative_walk!(item::FunctionBody { Block, Declaration });
 alternative_walk!(item::ModuleForm { External, Inline });
+alternative_walk!(item::NativeTypeModifier { Native, Host });
 
 impl Fields for SyntaxSite {
     fn fields<'a>(&'a self, owner: &'a Arc<ParsedFile>, output: &mut dyn FnMut(ElementRef<'a>)) {

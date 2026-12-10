@@ -1,13 +1,118 @@
 //! Declaration-driven enum operations used by protocol lowering.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
-use kagari_hir::types::TypeId;
-use kagari_mir::instruction::{Instruction, MirValue};
+
+use kagari_exec::{builtin_bridges::RuntimePrimitive, operations::BinaryOp};
+use kagari_mir::instruction::{Instruction, MirValue, Terminator, ValueBuffer};
+use kagari_sema::{language::semantics::ordering_type, types::TyExt};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 impl FunctionLowerer<'_, '_> {
+    /// Materialize the result of a checked built-in ordering method from scalar
+    /// comparisons. Each operand has already been evaluated by call lowering.
+    pub(crate) fn lower_builtin_order(
+        &mut self,
+        args: &[MirValue],
+        partial: bool,
+    ) -> Result<MirValue, MirLoweringError> {
+        let [lhs, rhs] = args else {
+            return Err(MirLoweringError::MissingBinding(
+                "built-in comparison arity",
+            ));
+        };
+        let input = self.function.semantic.registers.get(&lhs.temp.index());
+        let Some(TyKind::Builtin(input)) = input.map(Ty::kind) else {
+            return Ok(self.emit_intrinsic(order_primitive(partial), args));
+        };
+        let unordered = matches!(input, BuiltinType::F32 | BuiltinType::F64);
+        if input.integer_layout().is_none() && !unordered && *input != BuiltinType::Char {
+            return Ok(self.emit_intrinsic(order_primitive(partial), args));
+        }
+
+        let ordering = ordering_type(self.planner.catalog, false);
+        let result = ordering_type(self.planner.catalog, partial);
+        let dst = self.alloc_temp(self.semantic_type(&result)?);
+        let join = self.new_block();
+        for (operation, variant) in [(BinaryOp::Lt, 0), (BinaryOp::Gt, 2), (BinaryOp::Eq, 1)] {
+            // Only floating-point comparison can be unordered. Integers and
+            // Unicode scalars must be equal when both directional tests fail.
+            if operation == BinaryOp::Eq && !unordered {
+                let equal = self.make_ordering(&ordering, &result, partial, variant)?;
+                self.jump_with_arguments(join, &[(dst, equal)]);
+                break;
+            }
+            let cond = self.alloc_builtin(BuiltinType::Bool);
+            self.emit(Instruction::Binary {
+                dst: cond,
+                op: operation,
+                lhs: *lhs,
+                rhs: *rhs,
+            });
+            let matched = self.new_block();
+            let next = self.new_block();
+            self.set_terminator(Terminator::Branch {
+                cond,
+                then_block: matched,
+                else_block: next,
+            });
+            self.switch_to_block(matched);
+            let value = self.make_ordering(&ordering, &result, partial, variant)?;
+            self.jump_with_arguments(join, &[(dst, value)]);
+            self.switch_to_block(next);
+        }
+        if unordered {
+            if !partial {
+                return Err(MirLoweringError::MissingBinding("float total ordering"));
+            }
+            let none = self.construct_protocol_enum(&result, 1, ValueBuffer::new())?;
+            self.jump_with_arguments(join, &[(dst, none)]);
+        }
+        self.switch_to_block(join);
+        Ok(dst)
+    }
+
+    fn make_ordering(
+        &mut self,
+        ordering: &Ty,
+        result: &Ty,
+        partial: bool,
+        variant: usize,
+    ) -> Result<MirValue, MirLoweringError> {
+        let value = self.construct_protocol_enum(ordering, variant, ValueBuffer::new())?;
+        if partial {
+            self.construct_protocol_enum(result, 0, [value].into_iter().collect())
+        } else {
+            Ok(value)
+        }
+    }
+
+    fn construct_protocol_enum(
+        &mut self,
+        ty: &Ty,
+        variant: usize,
+        fields: ValueBuffer,
+    ) -> Result<MirValue, MirLoweringError> {
+        let enumeration = self.nominal_instance(ty)?;
+        self.planner.record_layout_root(
+            ty,
+            &self.instance.substitution,
+            self.function.debug.source_span,
+        )?;
+        let dst = self.alloc_temp(self.semantic_type(ty)?);
+        self.emit(Instruction::MakeEnum {
+            dst,
+            enumeration,
+            variant,
+            fields,
+        });
+        Ok(dst)
+    }
+
     pub(crate) fn test_enum_variant(
         &mut self,
-        ty: &TypeId,
+        ty: &Ty,
         value: MirValue,
         variant: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -17,7 +122,7 @@ impl FunctionLowerer<'_, '_> {
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_temp(ValueType::Bool);
+        let dst = self.alloc_builtin(BuiltinType::Bool);
         self.emit(Instruction::TestEnumVariant {
             dst,
             value,
@@ -29,17 +134,17 @@ impl FunctionLowerer<'_, '_> {
 
     pub(crate) fn read_enum_field(
         &mut self,
-        ty: &TypeId,
+        ty: &Ty,
         value: MirValue,
         variant: usize,
         index: usize,
     ) -> Result<MirValue, MirLoweringError> {
-        let TypeId::Enum(nominal) = ty else {
+        let TyKind::Enum(nominal) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding("enum field owner"));
         };
-        let template = self
-            .planner
-            .aggregate_catalog(&nominal.declaration)
+        let scoped = self.planner.definition_catalog(&nominal.declaration)?;
+        let template = scoped
+            .view()
             .enumeration(&nominal.declaration)
             .ok_or(MirLoweringError::MissingBinding("enum declaration"))?;
         let substitution = template
@@ -53,18 +158,14 @@ impl FunctionLowerer<'_, '_> {
             .get(variant)
             .and_then(|member| member.payload.get(index))
             .ok_or(MirLoweringError::MissingBinding("enum payload field"))?
-            .instantiate(&substitution);
+            .substitute(&substitution);
         let enumeration = self.nominal_instance(ty)?;
         self.planner.record_layout_root(
             ty,
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_temp(self.value_type(&member)?);
-        self.function
-            .semantic
-            .registers
-            .insert(dst.temp.index(), self.semantic_type(&member)?);
+        let dst = self.alloc_temp(self.semantic_type(&member)?);
         self.emit(Instruction::ReadEnumPayload {
             dst,
             value,
@@ -73,5 +174,13 @@ impl FunctionLowerer<'_, '_> {
             index,
         });
         Ok(dst)
+    }
+}
+
+fn order_primitive(partial: bool) -> RuntimePrimitive {
+    if partial {
+        RuntimePrimitive::ValuePartialCmp
+    } else {
+        RuntimePrimitive::ValueCmp
     }
 }

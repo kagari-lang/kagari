@@ -1,19 +1,23 @@
 use crate::test_support as support;
 
 use crate::{
+    error::PackageError,
     filesystem::FilesystemSources,
-    manifest::DependencySource,
+    input::InputTree,
+    manifest::{DependencySource, MAX_MANIFEST_BYTES},
+    modules::{SourceInput, VirtualSources},
     workspace::{MemberSelection, WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::cancellation::CancellationToken;
-use std::fs;
+use kagari_base::cancellation::CancellationToken;
+use std::{fs, sync::Arc};
 use support::{link_directory, scratch};
 
-fn load(files: &[(&str, &str)], directory: &str) -> WorkspaceInputs {
+const APP_MANIFEST: &str = "[package]\nname = 'app'\nversion = '1.0.0'";
+
+fn load(input: &impl InputTree, directory: &str) -> WorkspaceInputs {
     WorkspaceInputs::load(
-        &support::sources(files),
+        input,
         directory,
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &CancellationToken::default(),
@@ -37,7 +41,6 @@ fn virtual_workspace_discovers_globs_auto_members_inheritance_and_member_default
             "Kagari.toml",
             r#"
 [workspace]
-namespace = "example/project"
 members = ["packages/*"]
 exclude = ["packages/excluded"]
 default-members = ["packages/game"]
@@ -67,7 +70,8 @@ shared = { path = "shared" }
         ),
         ("packages/tool/src/lib.kgr", "invalid unselected body"),
     ];
-    let workspace = load(&files, "");
+    let input = support::sources(&files);
+    let workspace = load(&input, "");
     assert_eq!(workspace.members.len(), 4);
     assert_eq!(selected(&workspace, MemberSelection::Default), ["game"]);
     assert_eq!(
@@ -91,7 +95,7 @@ shared = { path = "shared" }
             .dependencies
             .is_empty()
     );
-    let member = load(&files, "packages/tool");
+    let member = load(&input, "packages/tool");
     assert_eq!(selected(&member, MemberSelection::Default), ["tool"]);
     assert_eq!(member.default_members, workspace.default_members);
     assert_eq!(
@@ -108,48 +112,54 @@ shared = { path = "shared" }
 #[test]
 fn root_package_and_standalone_select_one_root_without_creating_dependencies() {
     let root = load(
-        &[
+        &support::sources(&[
             (
                 "Kagari.toml",
-                "[package]\nname = 'root'\nversion = '1.0.0'\n[workspace]\nnamespace = 'example/root'\nmembers = ['child']",
+                "[package]\nname = 'root'\nversion = '1.0.0'\n[workspace]\nmembers = ['child']",
             ),
             (
                 "child/Kagari.toml",
                 "[package]\nname = 'child'\nversion = '1.0.0'",
             ),
-        ],
+        ]),
         "",
     );
     assert_eq!(selected(&root, MemberSelection::Default), ["root"]);
     assert!(root.members[""].manifest.dependencies.is_empty());
     let standalone = load(
-        &[(
-            "app/Kagari.toml",
-            "[package]\nname = 'app'\nversion = '1.0.0'\nnamespace = 'example/app'",
-        )],
+        &support::sources_with_id("test/standalone-app", &[("app/Kagari.toml", APP_MANIFEST)]),
         "app",
     );
     assert_eq!(selected(&standalone, MemberSelection::Workspace), ["app"]);
-    assert_eq!(standalone.members["app"].family.directory(), "");
+    assert_eq!(standalone.directory, "app");
 }
 
 #[test]
-fn explicit_external_members_keep_their_workspace_and_portable_relative_locator() {
+fn explicit_external_members_keep_their_workspace_and_acquired_family() {
     let files = [
         (
             "project/Kagari.toml",
-            "[workspace]\nnamespace = 'example/project'\nmembers = ['../external']",
+            "[workspace]\nmembers = ['../external']",
         ),
         (
             "external/Kagari.toml",
             "[package]\nname = 'external'\nversion = '1.0.0'\nworkspace = '../project'",
         ),
     ];
-    let workspace = load(&files, "external");
+    let input = support::sources(&files);
+    let workspace = load(&input, "external");
+    let manifest = input
+        .read(
+            "external/Kagari.toml",
+            MAX_MANIFEST_BYTES,
+            &CancellationToken::default(),
+        )
+        .unwrap()
+        .unwrap();
     assert_eq!(workspace.directory, "project");
     assert_eq!(
-        workspace.members["external"].family.directory(),
-        "../external"
+        workspace.members["external"].family,
+        input.package_family(&manifest.key, "external").unwrap()
     );
     assert_eq!(selected(&workspace, MemberSelection::Default), ["external"]);
 }
@@ -157,24 +167,26 @@ fn explicit_external_members_keep_their_workspace_and_portable_relative_locator(
 #[test]
 fn excluded_packages_can_be_standalone_but_unlisted_packages_cannot_inherit_membership() {
     let files = [
-        (
-            "Kagari.toml",
-            "[workspace]\nnamespace = 'example/root'\nexclude = ['excluded']",
-        ),
+        ("Kagari.toml", "[workspace]\nexclude = ['excluded']"),
         (
             "excluded/Kagari.toml",
-            "[package]\nname = 'excluded'\nversion = '1.0.0'\nnamespace = 'example/excluded'",
+            "[package]\nname = 'excluded'\nversion = '1.0.0'",
         ),
         (
             "unlisted/Kagari.toml",
             "[package]\nname = 'unlisted'\nversion = '1.0.0'",
         ),
     ];
-    assert_eq!(load(&files, "excluded").namespace, "example/excluded");
+    let input = support::sources(&files);
+    let excluded = load(&input, "excluded");
+    assert_eq!(excluded.directory, "excluded");
+    assert_eq!(
+        selected(&excluded, MemberSelection::Workspace),
+        ["excluded"]
+    );
     let error = WorkspaceInputs::load(
-        &support::sources(&files),
+        &input,
         "unlisted",
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &CancellationToken::default(),
@@ -189,14 +201,8 @@ fn nested_workspaces_are_not_merged_and_duplicate_member_names_are_rejected() {
     for (files, expected) in [
         (
             vec![
-                (
-                    "Kagari.toml",
-                    "[workspace]\nnamespace = 'outer'\nmembers = ['nested/child']",
-                ),
-                (
-                    "nested/Kagari.toml",
-                    "[workspace]\nnamespace = 'nested'\nmembers = ['child']",
-                ),
+                ("Kagari.toml", "[workspace]\nmembers = ['nested/child']"),
+                ("nested/Kagari.toml", "[workspace]\nmembers = ['child']"),
                 (
                     "nested/child/Kagari.toml",
                     "[package]\nname = 'child'\nversion = '1.0.0'",
@@ -206,10 +212,7 @@ fn nested_workspaces_are_not_merged_and_duplicate_member_names_are_rejected() {
         ),
         (
             vec![
-                (
-                    "Kagari.toml",
-                    "[workspace]\nnamespace = 'outer'\nmembers = ['a', 'b']",
-                ),
+                ("Kagari.toml", "[workspace]\nmembers = ['a', 'b']"),
                 (
                     "a/Kagari.toml",
                     "[package]\nname = 'same'\nversion = '1.0.0'",
@@ -222,17 +225,13 @@ fn nested_workspaces_are_not_merged_and_duplicate_member_names_are_rejected() {
             "duplicate workspace package name",
         ),
         (
-            vec![(
-                "Kagari.toml",
-                "[workspace]\nnamespace = 'outer'\ndefault-members = ['absent']",
-            )],
+            vec![("Kagari.toml", "[workspace]\ndefault-members = ['absent']")],
             "not a workspace member",
         ),
     ] {
         let error = WorkspaceInputs::load(
             &support::sources(&files),
             "",
-            None,
             WorkspaceLimits::default(),
             Default::default(),
             &cancel,
@@ -245,10 +244,7 @@ fn nested_workspaces_are_not_merged_and_duplicate_member_names_are_rejected() {
 #[test]
 fn whole_workspace_configuration_errors_block_single_member_selection() {
     let files = [
-        (
-            "Kagari.toml",
-            "[workspace]\nnamespace = 'example/root'\nmembers = ['good', 'bad']",
-        ),
+        ("Kagari.toml", "[workspace]\nmembers = ['good', 'bad']"),
         (
             "good/Kagari.toml",
             "[package]\nname = 'good'\nversion = '1.0.0'",
@@ -261,7 +257,6 @@ fn whole_workspace_configuration_errors_block_single_member_selection() {
     let error = WorkspaceInputs::load(
         &support::sources(&files),
         "good",
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &CancellationToken::default(),
@@ -276,12 +271,9 @@ fn whole_workspace_configuration_errors_block_single_member_selection() {
 }
 
 #[test]
-fn discovery_checks_namespace_input_bounds_and_cancellation() {
+fn discovery_checks_input_bounds_and_cancellation() {
     let sources = support::sources(&[
-        (
-            "Kagari.toml",
-            "[workspace]\nnamespace = 'example/root'\nmembers = ['packages/*']",
-        ),
+        ("Kagari.toml", "[workspace]\nmembers = ['packages/*']"),
         (
             "packages/a/Kagari.toml",
             "[package]\nname = 'a'\nversion = '1.0.0'",
@@ -299,47 +291,31 @@ fn discovery_checks_namespace_input_bounds_and_cancellation() {
         },
     ] {
         assert!(
-            WorkspaceInputs::load(&sources, "", None, limits, Default::default(), &cancel)
+            WorkspaceInputs::load(&sources, "", limits, Default::default(), &cancel)
                 .unwrap_err()
                 .to_string()
                 .contains("limit")
         );
     }
-    assert!(
-        WorkspaceInputs::load(
-            &sources,
-            "",
-            Some("different/root"),
-            WorkspaceLimits::default(),
-            Default::default(),
-            &cancel
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("disagree")
-    );
     cancel.cancel();
-    assert!(
+    assert!(matches!(
         WorkspaceInputs::load(
             &sources,
             "",
-            None,
             WorkspaceLimits::default(),
             Default::default(),
             &cancel
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("cancelled")
-    );
+        ),
+        Err(PackageError::Cancelled)
+    ));
 }
 
 #[test]
-fn filesystem_workspace_matches_virtual_members_and_defaults_after_relocation() {
+fn filesystem_checkouts_keep_virtual_members_and_defaults_but_not_family_ids() {
     let files = [
         (
             "project/Kagari.toml",
-            "[workspace]\nnamespace = 'example/project'\nmembers = ['packages/*', '../external']\ndefault-members = ['packages/a']",
+            "[workspace]\nmembers = ['packages/*', '../external']\ndefault-members = ['packages/a']",
         ),
         (
             "project/packages/a/Kagari.toml",
@@ -350,33 +326,83 @@ fn filesystem_workspace_matches_virtual_members_and_defaults_after_relocation() 
             "[package]\nname = 'external'\nversion = '1.0.0'\nworkspace = '../project'",
         ),
     ];
-    let virtual_workspace = load(&files, "project");
-    for _ in 0..2 {
+    let load_checkout = || {
         let root = scratch();
         for (name, text) in files {
             let path = root.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-        let workspace = WorkspaceInputs::load(
-            &FilesystemSources::new(&root).unwrap(),
-            "project",
-            None,
-            WorkspaceLimits::default(),
-            Default::default(),
-            &CancellationToken::default(),
-        )
-        .unwrap();
-        assert_eq!(workspace.default_members, virtual_workspace.default_members);
-        let families = |workspace: &WorkspaceInputs| {
-            workspace
-                .members
-                .iter()
-                .map(|(directory, package)| (directory.clone(), package.family.package_id()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(families(&workspace), families(&virtual_workspace));
+        load(&FilesystemSources::new(&root).unwrap(), "project")
+    };
+    let virtual_workspace = load(&support::sources(&files), "project");
+    let first = load_checkout();
+    let second = load_checkout();
+    for checkout in [&first, &second] {
+        assert_eq!(checkout.default_members, virtual_workspace.default_members);
+        assert!(checkout.members.keys().eq(virtual_workspace.members.keys()));
     }
+    for (directory, member) in &first.members {
+        let id = member.family.package_id();
+        assert_ne!(id, second.members[directory].family.package_id());
+        assert_ne!(id, virtual_workspace.members[directory].family.package_id());
+    }
+}
+
+#[test]
+fn local_family_uses_the_canonical_manifest_across_aliases_and_input_roots() {
+    let root = scratch();
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("Kagari.toml"), APP_MANIFEST).unwrap();
+    link_directory(&app, &root.join("alias")).unwrap();
+
+    let input = FilesystemSources::new(&root).unwrap();
+    let direct = load(&input, "app");
+    let alias = load(&input, "alias");
+    let narrower_root = load(&FilesystemSources::new(&app).unwrap(), "");
+    let id = direct.members["app"].family.package_id();
+    assert_eq!(id, alias.members["alias"].family.package_id());
+    assert_eq!(id, narrower_root.members[""].family.package_id());
+}
+
+#[test]
+fn virtual_family_uses_the_source_id_and_manifest_key() {
+    let files = [
+        ("app/Kagari.toml", APP_MANIFEST),
+        ("copy/Kagari.toml", APP_MANIFEST),
+    ];
+    let first = support::sources_with_id("test/first-project", &files);
+    let rebuilt = support::sources_with_id("test/first-project", &files);
+    let second = support::sources_with_id("test/second-project", &files);
+    let id = load(&first, "app").members["app"].family.package_id();
+    assert_eq!(id, load(&rebuilt, "app").members["app"].family.package_id());
+    assert_ne!(id, load(&second, "app").members["app"].family.package_id());
+    assert_ne!(id, load(&first, "copy").members["copy"].family.package_id());
+}
+
+#[test]
+fn virtual_project_requires_a_nonblank_source_id() {
+    let cancel = CancellationToken::default();
+    let input =
+        VirtualSources::new([("Kagari.toml".into(), Arc::from(APP_MANIFEST))], &cancel).unwrap();
+    let error = WorkspaceInputs::load(
+        &input,
+        "",
+        WorkspaceLimits::default(),
+        Default::default(),
+        &cancel,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, PackageError::Input { message, .. } if message.contains("requires a source ID")),
+        "{error}"
+    );
+    let error = input.with_source_id("   ").unwrap_err();
+    assert!(
+        matches!(&error, PackageError::Input { message, .. } if message.contains("source ID")),
+        "{error}"
+    );
 }
 
 #[test]
@@ -384,7 +410,7 @@ fn recursive_workspace_patterns_fail_at_depth_bounds_instead_of_publishing_parti
     let files = [
         (
             "Kagari.toml",
-            "[workspace]\nnamespace = 'example/root'\nmembers = ['packages/**/member']",
+            "[workspace]\nmembers = ['packages/**/member']",
         ),
         (
             "packages/one/two/member/Kagari.toml",
@@ -396,7 +422,6 @@ fn recursive_workspace_patterns_fail_at_depth_bounds_instead_of_publishing_parti
     let error = WorkspaceInputs::load(
         &provider,
         "",
-        None,
         WorkspaceLimits {
             max_depth: 1,
             ..WorkspaceLimits::default()
@@ -406,7 +431,7 @@ fn recursive_workspace_patterns_fail_at_depth_bounds_instead_of_publishing_parti
     )
     .unwrap_err();
     assert!(error.to_string().contains("depth exceeds limit"), "{error}");
-    assert_eq!(load(&files, "").members.len(), 1);
+    assert_eq!(load(&provider, "").members.len(), 1);
 }
 
 #[test]
@@ -415,7 +440,7 @@ fn workspace_rejects_two_members_pointing_at_one_physical_manifest() {
     fs::create_dir(root.join("shared")).unwrap();
     fs::write(
         root.join("Kagari.toml"),
-        "[workspace]\nnamespace = 'example/root'\nmembers = ['one', 'two']",
+        "[workspace]\nmembers = ['one', 'two']",
     )
     .unwrap();
     fs::write(
@@ -428,7 +453,6 @@ fn workspace_rejects_two_members_pointing_at_one_physical_manifest() {
     let error = WorkspaceInputs::load(
         &FilesystemSources::new(&root).unwrap(),
         "",
-        None,
         WorkspaceLimits::default(),
         Default::default(),
         &CancellationToken::default(),

@@ -13,6 +13,7 @@ pub(crate) struct Snapshot {
     pub candidates: usize,
     pub rounds: usize,
     pub scanned_bodies: usize,
+    pub collection_work: Duration,
     pub candidate_work: Duration,
 }
 
@@ -23,6 +24,7 @@ thread_local! {
         candidates: 0,
         rounds: 0,
         scanned_bodies: 0,
+        collection_work: Duration::ZERO,
         candidate_work: Duration::ZERO,
     }) };
 }
@@ -50,7 +52,7 @@ pub(crate) fn body() {
     COUNTS.set(counts);
 }
 
-/// Count a complete program candidate submitted for independent verification.
+/// Count the start of linked candidate assembly.
 pub(crate) fn candidate() {
     let mut counts = snapshot();
     counts.candidates += 1;
@@ -64,7 +66,14 @@ pub(crate) fn scanned_body() {
     COUNTS.set(counts);
 }
 
-/// Accumulate candidate snapshot, evidence, optimization and verification time.
+/// Accumulate product scheduling and demand planning time.
+pub(crate) fn collection_work(elapsed: Duration) {
+    let mut counts = snapshot();
+    counts.collection_work += elapsed;
+    COUNTS.set(counts);
+}
+
+/// Accumulate candidate assembly, evidence, optimization and linked verification time.
 pub(crate) fn candidate_work(elapsed: Duration) {
     let mut counts = snapshot();
     counts.candidate_work += elapsed;

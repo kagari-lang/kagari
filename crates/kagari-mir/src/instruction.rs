@@ -1,24 +1,20 @@
 use crate::ids::{BlockId, InstanceId, LocalId, ModuleSlotId, TempId};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
-use kagari_contract::{
-    callable::{
-        construction::evidence::{ConstructionRequirement, ConstructionWitness},
-        interface::InterfaceCallContract,
-        shared::SharedCall,
-        witness::OperationWitness,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::{
+        construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
+    declarations::host::HostFieldRef,
     effects::{EffectSet, runtime_primitive_effects},
+    exec_types::bridges::InterfaceTableKey,
     native_import::NativeImport,
-    numeric::{NumericConversion, NumericOperation},
+    native_import::callables::NativeCallableApplication,
+    numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
-    standard::RuntimePrimitive,
 };
-use kagari_types::{
-    declaration::path::HostPathDeclaration,
-    reference::ReferenceAccess,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -31,12 +27,11 @@ mod rewrite;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstructionTarget {
     Declared {
-        implementation: DefinitionId,
+        implementation: InterfaceTableKey,
         arguments: Vec<Ty>,
-        operations: Vec<OperationWitness>,
+        operations: Vec<NativeCallableApplication>,
         constructions: Vec<ConstructionWitness>,
     },
-    Bound(ConstructionRequirement),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,17 +44,6 @@ pub struct MirValue {
 pub struct AggregateFieldRef {
     pub owner: NominalTy,
     pub slot: usize,
-    pub reference: Option<ReferenceAccess>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathRef {
-    pub declaration: Option<HostPathDeclaration>,
-    pub contract_fingerprint: u64,
-    pub root_ty: ValueType,
-    pub result_ty: ValueType,
-    pub read_only: bool,
-    pub debug_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -124,13 +108,6 @@ pub enum Instruction {
     MakeTuple {
         dst: MirValue,
         elements: ValueBuffer,
-    },
-    RangeBound {
-        dst: MirValue,
-        value: MirValue,
-        range: Ty,
-        bound: Ty,
-        upper: bool,
     },
     MakeRange {
         dst: MirValue,
@@ -228,31 +205,17 @@ pub enum Instruction {
         index: MirValue,
         value: MirValue,
     },
-    ReadPath {
+    /// Invoke the getter for one declared field on a Host handle.
+    HostGetField {
         dst: MirValue,
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
+        receiver: MirValue,
+        field: HostFieldRef,
     },
-    SetPath {
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
+    /// Invoke the setter for one declared field on a writable Host handle.
+    HostSetField {
+        receiver: MirValue,
+        field: HostFieldRef,
         value: MirValue,
-    },
-    ModifyPath {
-        dst: Option<MirValue>,
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
-        op: BinaryOp,
-        value: MirValue,
-    },
-    MakePathView {
-        dst: MirValue,
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
     },
 }
 
@@ -270,7 +233,6 @@ pub enum Terminator {
 
 #[derive(Debug, Clone)]
 pub enum CallTarget {
-    Shared(Box<SharedCall>),
     SourceFunction(Box<SourceFunctionContract>),
     Function(InstanceId),
     InterfaceMethod(Box<InterfaceCallContract>),
@@ -286,16 +248,6 @@ pub enum CallTarget {
 }
 
 impl Instruction {
-    pub fn path_reference(&self) -> Option<&PathRef> {
-        match self {
-            Self::ReadPath { path, .. }
-            | Self::SetPath { path, .. }
-            | Self::ModifyPath { path, .. }
-            | Self::MakePathView { path, .. } => Some(path),
-            _ => None,
-        }
-    }
-
     pub fn effects(&self) -> EffectSet {
         match self {
             Self::Await { .. } => EffectSet {
@@ -355,7 +307,6 @@ impl Instruction {
             Self::MakeTuple { .. }
             | Self::MakeArray { .. }
             | Self::RepeatArray { .. }
-            | Self::RangeBound { .. }
             | Self::MakeFuture { .. }
             | Self::MakeClosure { .. }
             | Self::MakeCell { .. }
@@ -364,11 +315,6 @@ impl Instruction {
             | Self::MakeStruct { .. }
             | Self::MakeEnum { .. } => EffectSet::allocation(),
 
-            Self::ReadAggregateField { field, .. } | Self::WriteAggregateField { field, .. }
-                if field.reference.is_some() =>
-            {
-                EffectSet::native_call()
-            }
             Self::ReadAggregateField { .. }
             | Self::ReadCell { .. }
             | Self::ReadAggregateIndex { .. }
@@ -378,9 +324,8 @@ impl Instruction {
                 EffectSet::aggregate_write()
             }
             Self::WriteCell { .. } => EffectSet::aggregate_write(),
-            Self::ReadPath { .. } | Self::MakePathView { .. } => EffectSet::path_read(),
-            Self::SetPath { .. } => EffectSet::path_write(),
-            Self::ModifyPath { .. } => EffectSet::path_read().union(EffectSet::path_write()),
+            // Even getters may enter native code with observable effects.
+            Self::HostGetField { .. } | Self::HostSetField { .. } => EffectSet::native_call(),
         }
     }
 }
@@ -400,34 +345,17 @@ impl CallTarget {
             Self::Function(_) | Self::SourceFunction(_) | Self::Value(_) | Self::Closure { .. } => {
                 EffectSet::call()
             }
-            Self::InterfaceMethod(_) | Self::Shared(_) => EffectSet::runtime_call(),
+            Self::InterfaceMethod(_) => EffectSet::runtime_call(),
             Self::Native(_) => EffectSet::native_call(),
             Self::RuntimePrimitive(intrinsic) => runtime_primitive_effects(*intrinsic),
-            Self::RuntimeHelper(helper) => helper.effects(),
+            Self::RuntimeHelper(RuntimeHelper::DynamicCall) => EffectSet::runtime_call(),
         }
     }
 }
 
-impl RuntimeHelper {
-    pub fn effects(&self) -> EffectSet {
-        match self {
-            Self::DynamicCall => EffectSet::runtime_call(),
-            Self::ReflectTypeOf | Self::ReflectGetField(_) => {
-                EffectSet::runtime_call().union(EffectSet::aggregate_read())
-            }
-            Self::ReflectSetField(_) | Self::ReflectSetIndex => {
-                EffectSet::runtime_call().union(EffectSet::aggregate_write())
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub enum RuntimeHelper {
-    ReflectTypeOf,
-    ReflectGetField(String),
-    ReflectSetField(String),
-    ReflectSetIndex,
+    /// Non-executable placeholder for update canonicalization.
     DynamicCall,
 }
 
@@ -465,4 +393,4 @@ pub struct SourceFunctionContract {
     pub return_type: ValueType,
 }
 
-mod mapping;
+mod references;

@@ -1,49 +1,40 @@
 //! Translate checked source references once; executable layers retain only identities.
 
-use kagari_common::{
+use crate::source::admission::CheckedCompilation;
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        mapping::{DefinitionMappingError, check_cancel},
-        table::{DefinitionId, DefinitionTable, module::ModuleHandle},
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::exports::{ExportNamespace, ProgramExports, TypeExport};
-use kagari_hir::{
-    compile_input::program::CheckedCompilation,
-    imports::{SourceDeclRef, SourceItem},
-    program::exports::TypeExport as SourceTypeExport,
-    resolver::resolved::ResolvedName,
-    types::semantic::lower_type,
+use kagari_exec::exports::{ExportNamespace, ProgramExports, TypeExport};
+use kagari_hir::imports::{SourceDeclRef, SourceItem};
+use kagari_sema::{
+    program::exports::TypeExport as SourceTypeExport, resolver::resolved::ResolvedName,
 };
-use kagari_types::ty::{Ty, substitution::TypeTransformError};
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-};
+use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
+use std::{cmp::Ordering, collections::HashSet};
 
 pub(super) fn lower(
     program: &CheckedCompilation<'_>,
     cancel: &CancellationToken,
-) -> Result<ProgramExports, DefinitionMappingError> {
+) -> Result<ProgramExports, DefinitionReferenceError> {
     check_cancel(cancel)?;
-    let declaration = |source: &SourceDeclRef| -> Result<DefinitionId, DefinitionMappingError> {
+    let declaration = |source: &SourceDeclRef| -> Result<DefinitionId, DefinitionReferenceError> {
         check_cancel(cancel)?;
         let module = program
-            .module(source.unit.module)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .source_module(source.unit)
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         let SourceItem::Function(id) = source.item else {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         };
         module
             .environment()
             .definition(ResolvedName::Function(id))
-            .ok_or(DefinitionMappingError::InvalidContract)
+            .cloned()
+            .ok_or(DefinitionReferenceError::InvalidContract)
     };
-    let definitions = program
-        .module(program.root())
-        .expect("checked root")
-        .environment()
-        .definitions();
     Ok(ProgramExports {
         namespaces: program
             .exports()
@@ -52,15 +43,9 @@ pub(super) fn lower(
             .map(|(identity, namespace)| {
                 check_cancel(cancel)?;
                 Ok((
-                    definitions.module_identity(*identity)?.clone(),
+                    identity.clone(),
                     ExportNamespace {
-                        modules: namespace
-                            .modules
-                            .iter()
-                            .map(|(name, module)| {
-                                Ok((name.clone(), definitions.module_identity(*module)?.clone()))
-                            })
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                        modules: namespace.modules.clone(),
                         types: namespace
                             .types
                             .iter()
@@ -68,10 +53,10 @@ pub(super) fn lower(
                                 check_cancel(cancel)?;
                                 let export = match export {
                                     SourceTypeExport::Declaration(id) => {
-                                        TypeExport::Declaration(*id)
+                                        TypeExport::Declaration(id.clone())
                                     }
                                     SourceTypeExport::Closed(ty) => {
-                                        TypeExport::Closed(lower_type(ty))
+                                        TypeExport::Closed((ty).clone())
                                     }
                                     SourceTypeExport::OpenAlias { arity } => {
                                         TypeExport::OpenAlias { arity: *arity }
@@ -79,16 +64,16 @@ pub(super) fn lower(
                                 };
                                 Ok((name.clone(), export))
                             })
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                            .collect::<Result<_, DefinitionReferenceError>>()?,
                         functions: namespace
                             .functions
                             .iter()
                             .map(|(name, source)| Ok((name.clone(), declaration(source)?)))
-                            .collect::<Result<_, DefinitionMappingError>>()?,
+                            .collect::<Result<_, DefinitionReferenceError>>()?,
                     },
                 ))
             })
-            .collect::<Result<_, DefinitionMappingError>>()?,
+            .collect::<Result<_, DefinitionReferenceError>>()?,
         entry: program.exports().entry().map(declaration).transpose()?,
     })
 }
@@ -99,9 +84,8 @@ pub(super) fn lower(
 /// object authority to non-object aliases. Open aliases never contribute a template.
 pub(super) fn layout_requests(
     exports: &ProgramExports,
-    definitions: &DefinitionTable,
     cancel: &CancellationToken,
-) -> Result<HashMap<ModuleHandle, Vec<Ty>>, DefinitionMappingError> {
+) -> Result<Vec<Ty>, DefinitionReferenceError> {
     let mut roots = HashSet::new();
     for export in exports
         .namespaces
@@ -113,34 +97,37 @@ pub(super) fn layout_requests(
             continue;
         };
         if !ty.within_wire_limits() {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             check_cancel(cancel)?;
-            match ty {
-                Ty::Struct(nominal)
-                | Ty::Enum(nominal)
-                | Ty::Trait(nominal)
-                | Ty::NativeObject(nominal) => {
-                    if matches!(ty, Ty::Struct(_) | Ty::Enum(_)) {
+            match ty.kind() {
+                TyKind::Struct(nominal)
+                | TyKind::Enum(nominal)
+                | TyKind::Trait(nominal)
+                | TyKind::NativeObject(nominal) => {
+                    if matches!((ty).kind(), TyKind::Struct(_) | TyKind::Enum(_)) {
                         roots.insert(ty.clone());
                     }
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
                 }
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Ty::Reference { target, .. } | Ty::Array(target) | Ty::Range(target, _) => {
-                    pending.push(target)
-                }
+                TyKind::Array(target) | TyKind::Range(target, _) => pending.push(target),
 
-                Ty::Builtin(_) | Ty::Host(_) => {}
-                Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Projection { .. } => {
-                    return Err(DefinitionMappingError::InvalidContract);
+                TyKind::Builtin(_) | TyKind::Host(_) => {}
+                TyKind::Parameter(_)
+                | TyKind::SelfType(_)
+                | TyKind::Projection { .. }
+                | TyKind::Infer(_)
+                | TyKind::Unknown
+                | TyKind::Error => {
+                    return Err(DefinitionReferenceError::InvalidContract);
                 }
             }
         }
@@ -148,29 +135,17 @@ pub(super) fn layout_requests(
     let mut roots = roots.into_iter().collect::<Vec<_>>();
     let mut failure = None;
     roots.sort_by(|left, right| {
-        left.canonical_cmp(right, definitions, cancel)
-            .unwrap_or_else(|error| {
-                failure = Some(error);
-                Ordering::Equal
-            })
+        left.canonical_cmp(right, cancel).unwrap_or_else(|error| {
+            failure = Some(error);
+            Ordering::Equal
+        })
     });
     if let Some(error) = failure {
         return Err(match error {
-            TypeTransformError::Cancelled => DefinitionMappingError::Cancelled,
-            _ => DefinitionMappingError::InvalidContract,
+            TypeTransformError::Cancelled => DefinitionReferenceError::Cancelled,
+            _ => DefinitionReferenceError::InvalidContract,
         });
     }
 
-    let mut requests: HashMap<_, Vec<_>> = HashMap::new();
-    for ty in roots {
-        check_cancel(cancel)?;
-        let (Ty::Struct(nominal) | Ty::Enum(nominal)) = &ty else {
-            unreachable!()
-        };
-        requests
-            .entry(definitions.module_of(nominal.declaration)?)
-            .or_default()
-            .push(ty);
-    }
-    Ok(requests)
+    Ok(roots)
 }

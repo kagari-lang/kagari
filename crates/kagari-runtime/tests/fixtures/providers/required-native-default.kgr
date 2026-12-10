@@ -1,0 +1,7 @@
+pub trait Read {
+    native fn read(self) -> i32;
+}
+
+impl Read for i32 {}
+
+pub native fn invoke(value: i32) -> i32;

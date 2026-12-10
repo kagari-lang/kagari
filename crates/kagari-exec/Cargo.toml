@@ -1,0 +1,11 @@
+[package]
+name = "kagari-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kagari-types.workspace = true
+bincode.workspace = true
+kagari-base.workspace = true
+serde.workspace = true

@@ -1,0 +1,3 @@
+pub host struct A {}
+
+pub host struct B {}

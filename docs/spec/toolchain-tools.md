@@ -1,11 +1,54 @@
 # Toolchain tools
 
-`fmt`, `check` and `lint` are source tools. `disasm` inspects a validated artifact
-without source files; see [KBC disassembly](#kbc-disassembly). None executes scripts.
-`check` and `lint` use the same sealed native environment and required language
-checks as CLI compilation;
-neither emits MIR, bytecode or native products. See [CLI loading](module-loading.md#cli-loading)
-for dependency resolution, filesystem boundaries and execution commands.
+`kg` requires one of six explicit subcommands: `run`, `build`, `check`, `fmt`,
+`lint` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list;
+`kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
+help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
+stderr and exits 2. Unknown subcommands and bare file paths are usage errors.
+Place command-specific options after the subcommand, as in `kg build --frozen`.
+
+`fmt`, `check` and `lint` are source tools. `inspect` validates and disassembles
+an artifact without source files; see [KBC disassembly](#kbc-disassembly). None
+executes scripts. Full `check` and `lint` use the same sealed native environment
+and required language checks as CLI compilation; neither emits MIR, bytecode or
+native products. See [CLI loading](module-loading.md#cli-loading) for dependency
+resolution, filesystem boundaries, output defaults and execution commands.
+
+## Native execution options
+
+With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact
+code from source, and `kg run --jit <FILE.kbc>` independently verifies an existing
+Compact artifact. Both link through the SDK's Compact JIT and require the normal
+artifact entry to be JIT-compiled. An unsupported entry returns a preparation
+error before the script runs; other bodies may still be interpreted. Without the
+`jit` feature, `--jit` is a usage error. Use `kg run <FILE.kbc>` for ordinary
+artifact interpretation.
+
+On supported Windows hosts, `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a
+trusted native bundle from checked source. Use `kg run --aot <BUNDLE_DIR>` to
+load it explicitly. Both commands require native code for the normal entry;
+other bodies may interpret. The `Some(Native): VALUE` label describes the entry
+route, not the backend of every callee. The [JIT](jit.md) and [AOT](aot.md)
+contracts describe preparation and deployment limits.
+
+## Editor declaration inputs
+
+The editor checks effective project buffers, bundled core/alloc and authored
+`.kgr` exports with **no registrations**. The SDK's
+[declaration export](standard-declarations.md#engine-source-presentation) publishes
+only the supplied text at paths that encode module identities. The editor uses
+[project scopes and export discovery](packages.md#editor-declaration-exports),
+not a sidecar, to assemble the effective import environment before checking. If the
+published official prelude is temporarily absent, unrelated editing continues
+without it until a later rescan. Retained analyses keep their original source
+revisions and scopes.
+
+The checker reads `host struct Player` from the exported declaration. It
+does not infer a Host handle from the URI, an import alias or a hidden schema.
+An exported document has an ordinary editor overlay over its disk text.
+Navigation uses the real file URI and parsed range, never Rust locations or
+synthetic registration spans. None of this publishes files on behalf of CLI
+`check`, `lint`, `build` or `run`, or installs a callback.
 
 ## Commands and selection
 
@@ -17,6 +60,7 @@ kg fmt script.kgr              # standalone file; no project discovery
 kg fmt - < script.kgr > formatted.kgr
 kg check --workspace --message-format json
 kg check script.kgr
+kg check --syntax-only script.kgr
 kg lint -p app -D warnings
 kg lint script.kgr -A unused_binding
 kg lint --list-rules
@@ -44,13 +88,15 @@ unreadable, ambiguous or aliased modules never yield complete compilation inputs
 Check/lint report the affected root as incomplete and analyze other complete roots.
 Manifest/resolution failures remain request-wide. Cancellation stops further work.
 A lock candidate is published only after every selected root is acquired completely,
-before semantic checking. Check/lint may materialize the existing declaration cache;
-these side effects are distinct from source writes and executable emission.
+before semantic checking. CLI source commands analyze Native registrations directly;
+check and lint do not publish generated declaration files or emit executables.
 
-Only fmt supports stdin (`-`). It writes formatted text to stdout and diagnostics
-to stderr; `--check` is rejected with stdin. Check/lint support `--message-format
-human|json`; fmt reports to stderr. Rule help loads no project or engine. Tool
-commands reject execution/JIT/output options. There is no autofix mode.
+Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
+and diagnostics to stderr; `--check` is rejected with stdin. Check/lint support
+`--message-format human|json`; fmt reports to stderr. `check --syntax-only`
+requires one `.kgr` file and reports parser diagnostics without resolving imports,
+installing providers or checking types. Rule help loads no project or engine.
+These tools reject execution/JIT/output options. There is no autofix mode.
 
 Exit codes are 0 for success (including warnings), 1 for language errors, denied
 findings, invalid source suppression, formatting differences under `--check`, or
@@ -157,10 +203,24 @@ chooses line breaks. See [syntax architecture](../architecture/syntax.md#formatt
 
 Formatting changes whitespace only. It preserves non-whitespace tokens **including
 comments**, literal spelling and interpolation text; it performs no import sorting,
-parenthesis removal or comma insertion. Comments retain their text/order and
-leading/trailing/dangling attachment; prose is not reflowed. Complete interpolated
-strings are preserved verbatim, including physical newlines, continuation whitespace
-and delimiter spelling, even when layout requests a different newline style.
+parenthesis removal or comma insertion. Single-line import groups keep no padding
+inside their braces: `use pkg::{first, second};`. Comments retain their text/order and
+leading/trailing/dangling attachment; prose is not reflowed. In a file or inline
+module with items, one blank line follows the last `//!` in the module header,
+before the first item's outer docs, attributes or declaration. A doc-only module
+gets no extra padding. Within a module, trait,
+impl, struct field list or enum variant list, one blank line separates a preceding
+sibling (including any trailing comment) from the next sibling's leading `///` block.
+In traits and impls, a method is separated from each adjacent member by one blank
+line even without documentation. Consecutive undocumented associated types and
+constants stay compact. Leading comments and attributes stay with their method;
+trailing comments stay with the preceding member. These rules add no padding
+before the first member, between undocumented fields or variants, or in statements
+and expression lists.
+
+Complete interpolated strings are preserved verbatim, including physical newlines,
+continuation whitespace and delimiter spelling, even when layout requests a
+different newline style.
 Holes accept only identifiers with optional `:?`, not expressions or comments.
 Output has a final newline. Reformatting with the same options is idempotent.
 
@@ -235,34 +295,34 @@ do not imply that the analyzer implements new semantic LSP handlers.
 ## KBC disassembly
 
 ```sh
-kg disasm artifact.kbc
-kg disasm artifact.kbc --list-functions
-kg disasm artifact.kbc --function 'game::add_one'
-kg disasm artifact.kbc --function '@0:3' > function.txt
+kg inspect artifact.kbc
+kg inspect artifact.kbc --list-functions
+kg inspect artifact.kbc --function 'game::add_one'
+kg inspect artifact.kbc --function '@3' > function.txt
 ```
 
-`disasm` takes one explicit regular local file. It performs no source compilation,
+`inspect` takes one explicit regular local file. It performs no source compilation,
 project/configuration discovery, package resolution, directory recursion, source
 lookup, provider installation or execution. It does not accept stdin or fetch URLs.
 All modes use the same [complete offline artifact validation](artifacts.md#offline-disassembly-validation)
 before emitting normal output; selecting one function cannot hide invalid code in
 another function.
 
-- The default prints every script bytecode function in stored module/function
-  order, including private and generated bodies.
+- The default prints every script bytecode function in stored program body order,
+  including private and generated bodies. Offsets within a body are word PCs.
 - `--list-functions` prints the artifact summary and compact function headers:
   numeric selector, qualified identity, retained concrete instance arguments,
-  signature, instruction count, `may_suspend` and recorded effects. It omits
+  signature, asynchronous body marker, instruction count and encoded word count. It omits
   instruction bodies, descriptors/constants and detailed slot/debug tables.
 - `--function` prints one body and its referenced descriptors. The selector is an
-  exact underlying qualified name or `@<module-index>:<function-index>`. Both
-  indices are zero-based buffer slots in this artifact, not persistent identities
-  across rebuilds or reloads. Quote selectors for shell portability.
+  exact underlying qualified name or `@<function-index>`. The numeric index is
+  a zero-based slot in the artifact's program-wide body table and can change on
+  rebuild or reload. Quote selectors for shell portability.
 
 Static descriptors include declaration identity, semantic and physical type,
-visibility, mutability, supplier module and the supplier-local initializer selector.
-An imported descriptor resolves its initializer against the supplier, not the
-importer's function table. Selecting an otherwise-unused initializer still shows
+visibility, mutability, supplier module and the program-wide initializer selector.
+An imported descriptor identifies the initializer by its owning declaration.
+Selecting an otherwise-unused initializer still shows
 its owning descriptor and referenced layouts. `state=runtime-only` explicitly
 means no live cell state/value exists in the artifact; disassembly never initializes
 state. Retained initializer source metadata remains diagnostic, not type authority.
@@ -288,7 +348,7 @@ offline.
 | Status | Meaning |
 | --- | --- |
 | `0` | Successful output, including final flush |
-| `1` | File/read/write/flush failure (including a closed pipe), decoding/identity import/validation failure, or function-selection failure |
+| `1` | File/read/write/flush failure (including a closed pipe), decoding or validation failure, or function-selection failure |
 | `2` | Invalid command arguments |
 
 Validation and selector resolution precede normal output. A later write failure

@@ -1,0 +1,5 @@
+use game::api::Convert;
+
+struct MyScore {}
+
+impl<T> Convert<MyScore> for T {}

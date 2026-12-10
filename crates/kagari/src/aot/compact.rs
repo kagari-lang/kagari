@@ -1,0 +1,142 @@
+//! Compiler-free loading and admission of an exact trusted Compact bundle.
+use super::{
+    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, load_library, read_bounded,
+};
+use blake3::hash;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{artifact::CompactArtifact, native::bundle, wire::MAX_FILE_BYTES};
+use kagari_exec::{
+    jit::{JitEntry, JitEntryFn, JitImage},
+    native_bundle::{
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,
+        NativeBundleManifest, symbol,
+    },
+};
+use kagari_runtime::compact::{Engine, Program};
+use std::{path::Path, sync::Arc};
+
+/// The complete verified artifact and its optional per-body native implementation.
+/// Loading does not install providers or publish a program.
+#[derive(Debug)]
+pub struct AotBundle {
+    artifact: CompactArtifact,
+    image: JitImage,
+}
+
+impl AotBundle {
+    /// Check the manifest, both digests, the complete bytecode product and every
+    /// listed body before opening the DLL. Resolve all symbols before mounting.
+    ///
+    /// # Safety
+    /// The caller must trust the native producer and dependencies to uphold the
+    /// exact body semantics, stack bounds and native ABI without unwinding. The
+    /// absolute deployment directory and dependencies must remain immutable,
+    /// including path resolution, through verification and all retained uses.
+    /// Digests do not authenticate a publisher. The OS can execute initialization
+    /// and destruction code.
+    pub unsafe fn load(directory: &Path, cancel: &CancellationToken) -> Result<Self, AotError> {
+        check_cancel(cancel)?;
+        if !directory.is_absolute() {
+            return Err(AotError("bundle path must be absolute".into()));
+        }
+        if !cfg!(all(
+            target_arch = "x86_64",
+            target_os = "windows",
+            target_env = "msvc"
+        )) {
+            return Err(AotError(
+                "AOT loading currently requires x86_64 Windows MSVC".into(),
+            ));
+        }
+        let directory = directory.canonicalize()?;
+        let (manifest, artifact) = verify_deployment(&directory, cancel)?;
+        let count = artifact.program().program().functions.len();
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| AotError("cannot allocate native body table".into()))?;
+        entries.resize_with(count, || None);
+        check_cancel(cancel)?;
+        // SAFETY: metadata and both digests were checked; the caller guarantees
+        // that the same trusted image and dependencies remain at these paths.
+        let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
+            .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
+        for body in manifest.bodies {
+            check_cancel(cancel)?;
+            let name = symbol(body.function);
+            // SAFETY: load's caller vouches for the exported function's ABI,
+            // stack bound and exact correspondence to this verified body.
+            let function =
+                *unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
+                    AotError(format!("resolve Compact body {}: {error}", body.function))
+                })?;
+            entries[body.function as usize] = Some(unsafe {
+                JitEntry::new(
+                    function,
+                    body.stack_bytes as usize,
+                    body.code_bytes as usize,
+                )
+            });
+        }
+        check_cancel(cancel)?;
+        // SAFETY: every entry passed exact-body verification and keeps the
+        // immutable DLL alive through this single owner.
+        let image = unsafe { JitImage::new(entries, Arc::new(LibraryOwner { _library: library })) };
+        Ok(Self { artifact, image })
+    }
+
+    pub fn artifact(&self) -> &CompactArtifact {
+        &self.artifact
+    }
+
+    /// Link against installed providers and atomically mount the verified image.
+    pub fn link(
+        self,
+        engine: &Engine,
+        policy: AotPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<Program, AotError> {
+        let (program, _) = self.artifact.into_parts();
+        // SAFETY: load associated this image with this exact verifier seal.
+        unsafe {
+            engine.link_aot(
+                program,
+                self.image,
+                policy == AotPolicy::RequireEntry,
+                cancel,
+            )
+        }
+        .map_err(|error| AotError(error.to_string()))
+    }
+}
+
+fn verify_deployment(
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> Result<(NativeBundleManifest, CompactArtifact), AotError> {
+    let manifest = bundle::decode_manifest(
+        &read_bounded(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?,
+        BUILD_CONTRACT,
+    )
+    .map_err(|error| AotError(error.to_string()))?;
+    let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_FILE_BYTES as u64)?;
+    if hash(&bytecode).as_bytes() != &manifest.bytecode_digest {
+        return Err(AotError("bundle bytecode digest mismatch".into()));
+    }
+    check_cancel(cancel)?;
+    let image = read_bounded(&directory.join(IMAGE_FILE), MAX_IMAGE_BYTES)?;
+    if image.is_empty() || hash(&image).as_bytes() != &manifest.image_digest {
+        return Err(AotError(
+            "bundle image is empty or its digest differs".into(),
+        ));
+    }
+    drop(image);
+    let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
+        .map_err(|error| AotError(error.to_string()))?;
+    bundle::verify_bodies(&manifest, artifact.program(), cancel)
+        .map_err(|error| AotError(error.to_string()))?;
+    Ok((manifest, artifact))
+}
+
+#[cfg(all(test, feature = "source"))]
+mod tests;

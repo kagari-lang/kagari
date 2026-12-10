@@ -1,0 +1,30 @@
+use core::ops::{Bound, RangeBounds};
+
+fn leaf(dividend: i64, divisor: i64) -> i64 {
+    dividend / divisor
+}
+
+pub fn middle(first: i64, second: i64, index: u64, divisor: i64) -> i64 {
+    val values = [first, second];
+    val selected = match (index..).start_bound() {
+        Bound::Included(start) => start,
+        _ => 0u64,
+    };
+    leaf(values[selected], divisor) + first
+}
+
+pub fn caller(first: i64, second: i64, divisor: i64, through_middle: bool) -> i64 {
+    val result = if through_middle {
+        middle(first, second, 1u64, divisor)
+    } else {
+        leaf(first, divisor) + first
+    };
+    result - second
+}
+
+pub fn non_tail(depth: i32) -> i32 {
+    if depth == 0 {
+        return 2;
+    }
+    non_tail(depth - 1) + 1
+}

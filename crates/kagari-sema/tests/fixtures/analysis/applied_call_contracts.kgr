@@ -1,0 +1,19 @@
+use std::collections::List;
+
+fn read(values: List<i32>) -> i32 {
+    42
+}
+
+fn consume(value: i32) -> i32 {
+    value
+}
+
+fn stop() -> ! {
+    loop {}
+}
+
+fn run(callback: fn(i32) -> bool) {
+    read(Vec::from([1, 2]));
+    callback(1);
+    consume(stop());
+}

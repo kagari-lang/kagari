@@ -1,0 +1,7 @@
+fn draft_bonus() -> i32 {
+    game::retained()
+}
+
+fn score() -> i32 {
+    game::api::number() + draft_bonus()
+}

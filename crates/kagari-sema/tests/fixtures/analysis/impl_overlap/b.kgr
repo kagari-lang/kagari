@@ -1,0 +1,5 @@
+use common::api::Marker;
+
+struct BetaTag {}
+
+impl Marker<BetaTag> for i32 {}

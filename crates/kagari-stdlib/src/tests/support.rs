@@ -1,6 +1,9 @@
 //! Checked bytecode fixture preparation for standard-provider integration.
+#[path = "../../../kagari-runtime/tests/support/authored.rs"]
+pub(super) mod authored;
 #[path = "../../../kagari-runtime/tests/support/bytecode.rs"]
 pub(super) mod bytecode;
+pub(super) mod checked_provider;
 pub(super) mod native;
 
 use kagari_runtime::{

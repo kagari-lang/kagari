@@ -1,5 +1,9 @@
-fn main() -> [i32] {
-    [40]
+pub struct Payload {
+    pub val items: [i32]
+}
+
+pub fn make() -> Payload {
+    Payload { items: [40] }
 }
 
 pub fn healthy() -> i32 {

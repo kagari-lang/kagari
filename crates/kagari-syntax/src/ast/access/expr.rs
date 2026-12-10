@@ -176,7 +176,7 @@ impl<'a> Ast<'a, CallExpr> {
     /// let entries = &call.data().arguments.entries;
     /// assert_eq!(entries.len(), 3);
     /// assert!(matches!(entries[1].element, Required::Missing { .. }));
-    /// # Ok::<(), kagari_common::cancellation::Cancelled>(())
+    /// # Ok::<(), kagari_base::cancellation::Cancelled>(())
     /// ```
     pub fn args(self) -> impl Iterator<Item = ExprView<'a>> {
         self.list(&self.node.arguments).map(|expr| expr.view())

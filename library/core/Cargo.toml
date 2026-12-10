@@ -1,0 +1,12 @@
+[package]
+name = "kagari-core-source"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Authored Kagari core library sources for embedded frontends"
+include = ["src/lib.rs", "*.kgr"]
+
+[dependencies]
+blake3 = "1"
+kagari-base.workspace = true
+kagari-source.workspace = true

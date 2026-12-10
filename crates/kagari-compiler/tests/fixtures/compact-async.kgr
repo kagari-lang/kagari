@@ -1,0 +1,24 @@
+use core::future::Future;
+
+pub async fn chain(watched: [i32], seed: i32, pending: Future<[bool]>, adjust: bool) -> i32 {
+    var count = seed;
+    if adjust {
+        val branch = seed + 2;
+        count += branch;
+    }
+    val bump = || {
+        count += 1;
+        count
+    };
+    val before = bump();
+    val after = step(pending).await;
+    bump() + count + before + after
+}
+
+async fn step(pending: Future<[bool]>) -> i32 {
+    pending.await;
+    noop().await;
+    3
+}
+
+async fn noop() {}

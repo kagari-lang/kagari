@@ -1,439 +1,586 @@
-# Cranelift synchronous execution expansion plan
+# Cranelift JIT & Unified Native Backend Architecture (`J01`–`J06`)
 
-Status: planning complete; J01-J06 implementation and the call-stack decision
-are deferred by user direction until the interpreter is stable. The separate
-[AOT deployment contract](spec/aot.md) covers the implemented scalar native bundles
-and does not activate these phases. The
-[roadmap](implementation-roadmap.md#cranelift-synchronous-execution) owns queue
-placement. This document owns scope, phase order, design decisions, acceptance
-and the progress ledger. Proposed contracts below are not existing APIs.
+**Status:** architecture rebased onto the Compact split-bank runtime on
+2026-12-10 and reconciled against crate dependency gates, outer execution
+eligibility, shared Runtime admission, successor preparation, panic/unwind
+containment, and AOT mount protocol requirements. `J01`–`J05` are implemented
+and accepted locally on Windows x86_64; see the progress ledger for CI limits.
+This plan replaces the retired Oct 2026 `MIR + Value` draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
+owns queue placement and is synchronized with this scope; this document owns
+architecture, the four-entry call/admission contract, ABI/GC/reload/publish
+invariants, phase order (`J01`–`J06`), and acceptance criteria.
 
-User requirement recorded on 2026-10-25, with implementation explicitly deferred:
-[the native execution API boundary issue](implementation-roadmap.md#deferred-native-execution-api-boundary-review)
-requires stable public script handles and internal management of JIT/AOT products.
-The explicit host preparation-set/API and no-runtime-compilation assumptions below
-must be reconciled before activating the affected phases; they are not an accepted
-exception to that user requirement. This note does not start J01-J06 or choose a
-replacement API, compiler scheduling policy or call-stack model.
+## 1. Locked Architectural Decisions
 
-## Outcome and scope
+Four foundational decisions govern `J01`–`J06` and reconcile the previously
+deferred [native execution API boundary review](implementation-roadmap.md#deferred-native-execution-api-boundary-review):
 
-Compile most existing synchronous Kagari business code through Cranelift:
-parameters, locals, control flow, numeric operations, script calls, package calls,
-objects, collections, closures, interfaces and installed host operations.
-Coverage means executing the relevant script bodies as machine code, with explicit
-runtime helpers for operations whose semantics belong to runtime or libraries.
-Successful interpreter fallback does not establish native coverage.
+1. **Preserve strict crate dependency boundaries (zero gate relaxation):**
+   - Existing feature gates
+     ([scripts/check_features.py:133-159](../scripts/check_features.py#L133-L159))
+     forbid `kagari-runtime → kagari-codegen*` and
+     `kagari-codegen* → kagari-bytecode / kagari-runtime`. Do **not** relax pure
+     Runtime, AOT-loader, or codegen gates to build JIT.
+   - `kagari-exec` owns the shared ABI/projection/product contracts (`JitImage`,
+     `NativeCodeOwner`, and projected scalar bodies). `kagari-codegen` owns the
+     `unsafe CompactJitCompiler` contract. `kagari-bytecode` projects verified Compact bodies into `kagari-exec`
+     descriptors/sinks without adding any `codegen → bytecode` edge.
+   - `kagari` (SDK) wires JIT preparation under a dedicated source-free **`jit`
+     feature** (distinct from `source` and `native` which currently pulls
+     `kagari-compiler`). Validate **three separate dependency graphs** (normal
+     + build): pure interpreter (`--no-default-features`), AOT-loader-only
+     (`--no-default-features --features aot-load`), and source-free JIT
+     (`--no-default-features --features jit`, forbidding `kagari-compiler`,
+     `kagari-mir`, `kagari-sema`, `kagari-source`).
+   - Keep the existing scalar AOT ABI untouched until `J06`, then replace it as
+     one coherent mount-protocol cutover.
+2. **Outer backend eligibility (`allow_jit`) is separate from local `budget`:**
+   - Do **not** use `budget.is_none()` as the JIT gate: scheduler slices pass
+     `Some(MAX_TRANSFERS_PER_SLICE)` ([driver.rs:677-680](../crates/kagari-runtime/src/vm/driver.rs#L677-L680)),
+     but synchronous Native reentry from inside a slice calls
+     `drive_scoped(..., &mut None, ...)` ([reentry.rs:142-164](../crates/kagari-runtime/src/vm/reentry.rs#L142-L164)).
+   - Track outer execution backend eligibility (`allow_jit: bool`) separately
+     from local transfer `budget`:
+     - Top-level synchronous host entries (`Runtime::call`, `run_entry`,
+       unobserved) set `allow_jit = true`;
+     - Scheduler-driven tasks (`drive_ready`, `drive_bounded`, including
+       `kagari-web`) set `allow_jit = false`;
+     - Synchronous Host/Native reentry **inherits the outer execution's
+       `allow_jit`** (and still never suspends).
+   - **JIT synchronous frames never suspend** (zero OSR/deoptimization); all
+     scheduler-sliced tasks stay on the interpreter in v1, preserving task
+     rotation fairness and `kagari-web` single-Worker cancellation without
+     `SharedArrayBuffer` / COOP / COEP.
+3. **Reuse Runtime admission & poll first; defer unmeasured fast paths:**
+   - `J01` reuses Runtime's existing shared admission (`reserve_chain`) and
+     `poll` directly rather than inventing a second limit ledger, a combined
+     `poll_flag`, generated-code inline admission, or unverified 8-register
+     `CallConv::Fast` assumptions before measuring.
+   - Maintain a verifiable machine-stack safety boundary (distinct from
+     language-level `Limits.bytes` / `StackOverflow`; never fake language-level
+     `StackOverflow` with a guard-page probe or hardware trap).
+   - Defer combined `poll_flag`, generated-code inline admission, and
+     register-layout micro-optimizations until post-`J03` measurements prove
+     their value.
+4. **Separate three binding/publish contracts & cover both update entrypoints:**
+   - **Body-pinned `CodeLease` bindings:** module string constants
+     (`LoadString`/`LoadStringWide`) and `CallHelper` targets follow the
+     executing body's exact `CodeLease` (so a retained `v1` body reads `v1`
+     literals and calls `v1` helpers).
+   - **Active-installation dispatch:** ordinary `CallDirect` selects the
+     currently adopted image's implementation (so a retained `v1` body's
+     ordinary calls invoke `v2`).
+   - **Common successor preparation & `native-required` entry scope:** hook JIT
+     compilation into the shared successor preparation path used by **both**
+     `prepare_update` and `prepare_update_with`, distinguishing three outcomes:
+     1. *Unsupported body:* `native-required` applies **only to the explicitly
+        requested entry**, never as a whole-image coverage gate (an unrelated
+        `async` or unsupported body in the same candidate image must not block
+        a supported scalar entry!). Under hybrid policy, unsupported bodies are
+        marked interpreter-only (`None`); if the **explicitly requested entry**
+        itself is unsupported under `native-required`, reject before any script
+        effects (never silent fallback). Scheduler slices and their reentry
+        still execute on the interpreter.
+     2. *Compiler error or cancellation:* abort preparation, do **not** publish,
+        leave active image untouched;
+     3. *Stale publish:* discard candidate `StagedProgram` and its `JitImage`,
+        leave active image untouched.
+   - **Single JIT path / legacy exit schedule:** migrate `kg run --jit` onto the
+     unified `Engine` JIT entry once `J03` supports multi-function entries.
+     Migrate the other SDK `program::native::link_entry` consumers (benchmarks,
+     examples and tests) in the same phase and delete that JIT entry point.
+     Retain only the Runtime's single-entry native mount for scalar AOT until `J06`.
+   - `CompactJitCompiler` / compiled product constructors explicitly inherit the
+     existing **`unsafe` backend trust contract**: `BackendConfiguration`
+     fingerprints verify configuration compatibility, never that raw function
+     pointers obey the declared ABI or no-unwind invariant.
 
-Use the existing checked source -> verified MIR pipeline. Compile control flow and
-scalar operations directly; reuse runtime-owned allocation, access, calls, roots
-and failure services. Do not implement another type checker, bytecode dispatcher
-or collection library inside the backend. Helpers must perform named, checked
-operations rather than interpret arbitrary instructions one at a time.
+## 2. Crate Ownership & Dependency Graph
 
-The target is the synchronous behavior already specified by the language, not
-new syntax or previously unimplemented source semantics. In particular, generic
-templates use the current checked specialization/shared-body model; no runtime
-source specialization is introduced.
+```mermaid
+flowchart TD
+    Base["kagari-base / kagari-types"]
+    Exec["kagari-exec (JitAbi, ProjectedBody sink, NativeCodeOwner, JitImage)"]
+    Bytecode["kagari-bytecode (VerifiedCompactProgram -> Exec projection)"]
+    Codegen["kagari-codegen (unsafe CompactJitCompiler trait)"]
+    Cranelift["kagari-codegen-cranelift (Exec projection -> CLIF, JITModule / ObjectModule)"]
+    Runtime["kagari-runtime (Interpreter, GcHeap, CodeLease, JIT driver & helpers)"]
+    SDK["kagari (SDK: optional source-free `jit` feature wires projection + Cranelift into Engine)"]
 
-Exclude async factory/resume execution and suspension, native debugger callbacks,
-automatic hotness/first-call scheduling, LLVM, AOT, persisted machine code,
-speculative optimization, deoptimization and cross-function inlining. Async code
-and execution with an observer keep explicit pre-entry interpreter selection.
-Synchronous callbacks reached from async execution must preserve the existing
-session contracts; they do not authorize native suspension.
+    Base --> Exec
+    Base --> Bytecode
+    Exec --> Bytecode
+    Exec --> Codegen
+    Codegen --> Cranelift
+    Exec --> Runtime
+    Bytecode --> Runtime
+    Runtime --> SDK
+    Bytecode --> SDK
+    Cranelift -. "jit feature only" .-> SDK
+```
 
-Library-owned collection migration (NC) and host-registration unification (HR/SA21)
-remain separate tasks. The implemented
-[publication contract](spec/module-activation.md#live-installations-and-call-selection)
-selects current implementations for ordinary calls while retaining exact
-created/admitted computation bodies; publication is serialized at host-top-level
-synchronous boundaries. J01/J03 must
-consume the shared runtime selection owner rather than reproduce obsolete dependency
-pinning in a second native dispatch model. This runtime baseline does not activate
-J01-J06, broaden native coverage or change exact prepared-native code/version checks.
-This plan makes no numerical speedup or compilation-latency promise.
-
-## Baseline and architectural diagnosis
-
-Planning baseline: `e9f359d4`, inspected on 2026-10-14. No implementation changes
-or new Cargo validation were performed while preparing this plan.
-
-| Owner | Current evidence and intended disposition |
-| --- | --- |
-| [MIR instructions](../crates/kagari-mir/src/instruction.rs) | Already express locals, CFG terminators, calls, aggregates, paths, interfaces and closures. Consume checked facts instead of reinterpreting source syntax. |
-| [Backend input](../crates/kagari-codegen/src/lib.rs) | Supplies a module seal, function analysis and helper links. Add verified program-scoped call evidence before compiling cross-module targets. |
-| [Cranelift emission](../crates/kagari-codegen-cranelift/src/emit.rs) | Accepts zero-argument, single-block scalar functions. Replace this restriction incrementally while preserving verified origins and code ownership. |
-| [Native ABI](../crates/kagari-abi/src/native_call.rs) | Only runtime/result pointers and Unit/Bool/i32 transport. Replace coherently with an explicit argument/result/frame contract. Runtime Rust Value layout must stay private. |
-| [Native invocation](../crates/kagari-runtime/src/backend/native.rs) | Owns installation, runtime frame admission, status decoding and retained versions. Extend these owners rather than bypass them with raw generated calls. |
-| [Execution calls](../crates/kagari-runtime/src/frame/calls.rs), [native host calls](../crates/kagari-runtime/src/frame/native.rs) | Prepared targets and rooted host arguments already exist, but several entrypoints are coupled to the executing bytecode instruction. Factor shared validated operations; do not have JIT helpers fake an interpreter PC to select authority. |
-| [GC roots](../crates/kagari-runtime/src/gc/roots.rs) | Runtime owns registered slots and leases. Reuse this ownership for native root frames; empty scalar stack maps do not prove heap-reference support. |
-| [SDK preparation](../crates/kagari/src/program/native.rs), [VM selection](../crates/kagari-runtime/src/execution/native.rs) | Explicit preparation, per-program product caching and pre-entry fallback exist. Extend argument transport and function-boundary selection without runtime compilation. |
-| [Native tests](../crates/kagari/src/program/tests/cranelift_preparation.rs) | Assert real native execution, artifact correspondence, lifetime and reload. Extend existing semantic owners instead of creating a duplicate syntax smoke suite. |
-
-The narrow backend is an intentional baseline, not a demonstrated miscompile.
-Missing capability is mainly native execution machinery. Shared runtime checks
-are semantic costs; copying or skipping them is not an optimization. Existing
-interpreter cursor optimizations remain valid only inside their closed borrow
-scope and cannot be carried across collecting helpers or host reentry.
-
-For example, a damage function loops over units, reads armor, calculates damage,
-updates health and notifies a host callback. Today its entry falls back as soon as
-unsupported MIR is found. Under this plan its loop and arithmetic are generated
-code; checked object/host services perform reads, mutation and notification.
-Arguments remain rooted across notification, a callback observes the committed
-health change, and an error preserves earlier effects without replaying the loop.
-Both routes preserve the selected body's ownership and runtime call semantics.
-For resumed implementation work, the current runtime contract selects current
-implementations for ordinary calls, including from retained old bodies. The dated
-planning inventory above is historical evidence, not a claim of current native coverage.
-
-## Required design contracts
-
-### ABI, admission and errors
-
-J01 records the exact physical ABI in kagari-abi: argument count/representation,
-result ownership, context/frame handles, status and error retrieval. Before
-implementing this ABI, J01 settles the call-stack model described below, including
-any call-transfer/resume protocol needed by J03. Use explicit physical descriptors
-and runtime-owned handles or slots for reference-bearing values; never embed Rust Value, references, enum layouts or mutable heap pointers
-as an undocumented machine-code contract. Reserve no speculative alternate ABI.
-Scalar registers may remain unboxed inside a compiled function.
-
-SDK, VM, direct invocation and typed host-call entrypoints must agree on parameter
-admission, semantic types, heap ownership and return rooting. Generated code and
-helpers must not unwind through C frames. Runtime retains the structured error
-and trace while status transport distinguishes terminal success/failure and any
-nonterminal call transfer required by the selected model. Terminal exits release
-the owned frame and roots exactly once; a call transfer retains the caller state
-needed for resumption. Polling preserves sticky cancellation and trap origins;
-do not reintroduce instruction charging or generic permissions.
-
-Replace the old zero-argument API and affected consumers directly. Retain ABI
-identifiers but do not routinely bump them for this unpublished migration.
-Invalidate affected development artifacts and batch fixture regeneration at
-coherent boundaries. No compatibility alias or second invocation implementation.
-
-### Control flow and numeric semantics
-
-Lower verified MIR blocks and locals using Cranelift block parameters/variables.
-No additional shared SSA IR is required. Preserve checked arithmetic, conversion
-rules, signed division/remainder edge cases, shifts, floating-point comparisons
-and once-only left-to-right evaluation. Hardware instructions must not introduce
-an OS trap, different conversion result or changed failure order.
-
-Initially retain existing logical polling points and origins through CFG lowering,
-including loop backedges and returns. Helpers and long native library operations
-must keep cooperative cancellation. Poll removal/coalescing is separate measured
-work and requires proof of unchanged required safepoints and observable behavior.
-
-Cranelift's [FunctionBuilder documentation](https://docs.wasmtime.dev/api/cranelift_frontend/struct.FunctionBuilder.html)
-describes variable SSA construction and block parameters. Use those facilities
-against the repository's pinned version, not an assumed latest API. Its stack-map
-facilities do not supply Kagari's root ownership, host borrowing or reload rules.
-
-### Calls, program evidence and execution selection
-
-J03 extends the checked handoff with program-scoped target/signature evidence or
-sealed call-site descriptors installed by runtime. Codegen cannot recover targets
-by name, trust unchecked module offsets, or infer types from bytecode/source.
-Descriptors bind the caller's concrete function and logical call site, argument
-and result contracts, and checked supplying installation/declaration/application.
-Concrete code products still carry exact version evidence. Under the UP target,
-ordinary calls resolve a current implementation through runtime, rather than freezing
-the caller's dependency generation. Installation rejects foreign or mismatched
-evidence; retention of an old body is not itself a stale-call error.
-
-Use a shared runtime call transition/trampoline first. Runtime owns admission,
-frames, arguments, dependency selection, call depth, results and cleanup; the VM
-owns the interpreter executor and execution driver. Keep runtime independent of
-the VM crate. Refactor bytecode-specific wrappers onto shared services only where
-needed; do not expose private interpreter internals as a new backend interface.
-
-Preparation must cover dynamic targets as well as static call edges. The initial
-strategy conservatively inventories synchronous functions in each explicitly
-supplied Program and its verified module closure, including closure bodies,
-interface implementations and existing specializations/shared bodies. Deferred
-async factories/resume bodies remain excluded. Hosts can supply additional exact
-Program versions for retained callbacks; an entry's static call graph cannot prove
-that all targets passed as values have been prepared. Walk supplied closures with
-a finite visited worklist and explicit bounds. Exceeding a preparation bound is
-an explicit error, not silent omission of supported targets. J03 defines the
-concrete preparation-set API; J05 connects dynamic target resolution to it.
-
-Runtime owns the installed-code lookup; the SDK owns compilation and preparation
-sets, and the VM driver consumes runtime selection services. Lookup binds runtime
-identity, exact Program/module generation, concrete function and complete backend
-configuration identity. Shared bodies retain their checked invocation environment separately;
-lookup cannot substitute another generation or environment by matching a name.
-Explicit preparation sets and active invocations lease installed entries. Removing
-the last lease removes the lookup entry and releases its code/version retention;
-active invocations keep their handles until completion. Retained script callbacks
-keep their existing script dependencies but do not implicitly compile code or
-permanently retain every native installation. Per-runtime installed handles stay
-separate from reusable compiled products, without a self-retaining registry cycle.
-J03 must define and validate publication and lease release before enabling lookup.
-
-No compilation occurs in the execution loop. A valid target absent from the selected
-preparation set runs through an explicit interpreter decision before that callee's
-effects, with a distinct unprepared-target diagnostic; this does not count as native
-coverage. Invalid/stale evidence and compiler/link failures remain errors. Preserve
-complete backend/configuration/version cache identity; do not cache transient errors
-or a target's merely unprepared state as unsupported decisions.
-
-For example, a new-version entry can receive a host-retained old-version closure.
-Preparing both exact versions lets the driver resolve and execute the old closure's
-body natively with its matching capture layout. Under the current runtime contract,
-ordinary calls inside that body select current implementations, not its original
-dependency set. This native preparation-set example remains proposed J03/J05 work.
-Preparing only the new version selects interpretation for that closure before its
-effects; it must neither
-retarget to the new body nor compile on demand.
-
-The execution driver may select native or interpreter at a callee boundary and
-return to its caller, including host callbacks. This is normal mixed execution,
-not permission to restart a partially executed caller. A compiler/link error is
-an error. Unsupported callee selection must occur before that callee's effects.
-An observer conservatively selects interpretation for the entire execution.
-Unimplemented scheduling policies must be rejected explicitly rather than treated
-as automatic compilation; preserve explicit Enabled/Disabled entry behavior.
-
-J01 must settle machine-stack use before implementing the ABI or starting J02 CFG
-lowering; J03 implements calls using that decision. Prefer explicit call transfer to
-the VM execution driver using runtime-owned frames, so ordinary script depth does
-not imply unbounded C-stack recursion. Calling a helper that synchronously invokes
-the next body still retains the caller's machine frame and is not a stackless driver.
-
-For `f(x) { val y = g(x); y + x }`, a transfer-based design must save the continuation,
-the live `x` and the destination for `y`, then resume after the call exactly once.
-J01 records the physical transfer/return/failure statuses, continuation identity,
-live-value storage and frame ownership needed by J02 lowering and J03 dispatch.
-Reference-bearing continuation values must fit J04's root-publication contract.
-These internal call continuations do not authorize async suspension or host parking.
-
-If a bounded native stack chain is selected instead, J01 records its enforceable
-stack-space admission scheme and platform proof obligations, including generated
-frame sizes, helper/driver frames and synchronous host reentry. Before J03 enables
-recursion, validate the bound and its interaction with configured script depth and
-mixed calls on each supported platform. Explicit script continuations still require
-a separate bound for synchronous host reentry, whose host frames cannot be discarded.
-A script depth check alone is not a native-stack proof. Implement only the selected
-model; an unresolved decision blocks J01 exit rather than becoming a J03 ABI rewrite.
-
-### GC roots and operation helpers
-
-Use runtime-registered native root frames as the first implementation. J04 defines
-the mapping from MIR locals/temporaries to root slots and from sealed safepoints
-to initialized live values. A collecting/reentrant helper may run only after all
-necessary references are published. Never register uninitialized bits or retain
-frame/heap borrows across a collecting call or host callback.
-
-New objects and returned references stay protected continuously from allocation
-through destination publication. Transfer result protection before releasing the
-callee's roots. Clear slots consistently with the existing lifetime contract;
-avoid retaining dead objects for an entire long-running function without evidence.
-Validate runtime identity/generation on handle admission. Cleanup covers success,
-trap, cancellation, depth failure and host reentry. Physical machine-stack scanning
-is not required for this batch and cannot be silently substituted for this protocol.
-
-Provide focused helper families for allocation, fields/indexing, module state,
-enum payloads, interfaces, closures, installed calls and typed host paths. Reuse
-the existing operation owner; remove any superseded duplicated implementations.
-Complex numeric or library operations may use helpers where required to preserve
-semantics, while simple arithmetic and CFGs remain generated code.
-
-Treat calls as conservative memory/GC barriers unless checked evidence proves
-otherwise. Existing false effect bits do not establish transitive absence of
-allocation, mutation or callbacks. Preserve bounds/type/access checks, readonly
-alias behavior, mutation commits and collection revisions. Distinguish stored named
-callable identities from retained closure computations under UP; audit specialized
-collection callback invariants rather than mechanically replacing every stored
-version with latest lookup.
-
-## Coverage contract
-
-J01 inventories every current MIR instruction, terminator, call-target and value
-representation in this table's owning categories. Each receives a phase and a
-status: direct native, runtime helper, explicit mixed callee, or deferred fallback.
-Record concrete uncovered cases here; do not create a parallel progress queue.
-No percentage or overall Native report substitutes for this inventory.
-
-| User-visible category | Required coverage | Owner |
+| Crate | Owned responsibility | Explicitly forbidden |
 | --- | --- | --- |
-| Functions and scalar values | Parameters/results; Unit, Bool, I32, I64, U64, F32, F64 and checked conversions/operations; uninhabited exits preserve failure semantics | J01-J02 |
-| Local control flow | Bindings, mutation, blocks, if, loops, break/continue, return and short-circuit logic | J02 |
-| Script calls and packages | Static/associated calls, recursion, concrete generic specializations and verified cross-package targets | J03 |
-| Data and state | Strings, tuples, arrays/repetition, ranges, structures, enums, module slots, field/index access and assignment | J04 |
-| Patterns and propagation | Existing destructuring/match lowering, enum payload admission, Option/Result propagation and early-return cleanup | J02/J04 |
-| Callable objects and polymorphism | Captured/mutable closure cells, function values, interface construction/upcasts/dispatch, shared generic environments and checked operation witnesses | J05 |
-| Collections and iteration | Existing Vec/Map/Set contracts, iteration protocols, adapters, selected callbacks and range/collection for loops | J04-J05 |
-| Host integration | Installed functions/types, typed paths/views, scoped borrows, stored callbacks, reflection within declared metadata and synchronous reentry | J05 |
-| Async and debugging | Explicit whole-entry fallback for deferred async operations and observed execution; no partial native suspension | Deferred |
+| `kagari-exec` | `#[repr(C)]` `JitVmCtx`, `HelperTable`, `NativeCodeOwner`, `JitImage` / per-body metadata, verified projection sink/IR, `HeapLayoutContract` (when needed) | Cranelift types, private GC internals, `kagari-bytecode` |
+| `kagari-bytecode` | Independent verification of Compact bytecode and projecting verified bodies into `kagari-exec` descriptors/sinks | `kagari-codegen*`, `kagari-compiler`, `kagari-mir` |
+| `kagari-codegen` | `unsafe trait CompactJitCompiler` consuming `kagari-exec` projections and producing `JitImage` / object products | `kagari-bytecode`, `kagari-runtime`, source frontends |
+| `kagari-codegen-cranelift` | `Exec projection → CLIF` translator, `JITModule` / `ObjectModule` emission, `CodeMemory` (`Arc<dyn NativeCodeOwner>`) | `kagari-bytecode`, `kagari-runtime`, `kagari-compiler`, `kagari-sema`, `kagari-mir`, private GC offsets |
+| `kagari-runtime` | `CodeLease::jit: Option<JitImage>`, shared successor preparation hook, `allow_jit` eligibility, `Execution::run_jit`, `HelperTable`, internal `JIT ↔ Interp` return mode | `kagari-codegen*`, `cranelift-*`, `kagari-compiler` |
+| `kagari` / `kagari-cli` | Optional source-free `jit` feature wiring `kagari-bytecode` projection + `CraneliftBackend` into `Engine` behind stable public handles; AOT bundle packaging/loading (`J06`) | Pulling `kagari-compiler`/`kagari-mir` into source-free `jit` or `aot-load` |
 
-Syntax already lowered to existing operations needs no backend-specific parser
-rule. Known source-lowering gaps, including the shared generic Add issue recorded
-in the roadmap, must be reproduced before classification. Repair a bounded gap
-needed by this matrix at its semantic owner, or explicitly record a scope decision;
-do not silently count it as native coverage or broaden into a general compiler rewrite.
+## 3. Unified Four-Entry Call, Admission, Return & Failure Contract
 
-## Execution phases
+Every call crossing or staying inside JIT shares **one single admission and
+semantics contract** with the interpreter:
 
-Execute in order. Each phase is a coherent buildable checkpoint; split commits by
-responsibility when useful, retaining a named owner for carried errors. Default
-to buildable commits. If an unavoidable atomic API migration crosses crates,
-record the affected commands, diagnostics and resolution checkpoint here, disclose
-the break in commit bodies, and resolve it before starting the next phase.
+| Entry route | Image / Lease selection & `allow_jit` | Poll & Shared Logical Admission | Return transport | Frame identity, Cleanup & Recoverability |
+| --- | --- | --- | --- | --- |
+| **1. Host entry** (`Runtime::call`, `run_entry`) | Active adopted image on this actor (`self.adopt()` before entry); sets `allow_jit = true` when unobserved | Poll at entry; shared Runtime admission (`reserve_chain` covering both banks, frames, retained leases, committed `Limits.bytes`) **plus** explicit machine-stack safety bound | `Return*` polls **before** reading/publishing result; host exit runs `check_parkable` and creates public `Value::Ref` root only when crossing out to Rust host | Frame records `(lease_id, body_index, word_pc)`; failure/cancel pops entry suffix, releases roots, preserves exact `Location` & `FaultOrigin` |
+| **2. Ordinary script call** (`CallDirect`) | Active adopted image's current target for `stable_slot` (even when caller is a retained older `CodeLease`!); inherits `allow_jit` | **Caller polls at call PC first**, then invokes shared Runtime admission (exact overlapping dual-bank ends + frame & lease counts, even for scalar leaf functions) + machine-stack bound before committing callee frame | `Return*` polls **before** reading/publishing result; returns via **internal call-return mode** directly into caller's protected destination (NO host-exit `check_parkable`, NO public `RootSlab` root—scalars via `(status, i64)`, references via protected slots!) | Frame records `(target_lease_id, body_index, word_pc)`; caller frame keeps call PC; admission failure commits zero partial frame; fault pops callee suffix |
+| **3. Exact-lease helper call** (`CallHelper`) | **Caller's own exact `CodeLease`** (never active installation's `dispatch`!); inherits `allow_jit` | Same poll-then-admit order via shared Runtime admission; resolves helper `BodyIndex` in caller's `CodeLease::jit` (or interpreter on that exact `CodeLease`) | Same internal call-return mode (no host-exit escape check) | Frame records `(caller_lease_id, helper_body_index, word_pc)` so a retained `v1` body calling its `v1` helper executes `v1` |
+| **4. Synchronous Host/Native reentry** | **Preserves outer adopted image** (never adopts mid-call); **inherits outer `allow_jit`** (so scheduler-slice reentry stays on interpreter!) | Checks outer remaining limits + machine-stack headroom; opens isolated nested frame suffix without touching outer frames, roots, or Host loans | Returns cleanly across reentry boundary; outer caller reloads any cached `Scratch.refs` pointer on return | **Three rules:** (a) *Cleanup:* clean only nested suffix & inner roots/borrows; (b) *Terminal faults:* `Cancelled`, `StackOverflow`, `AllocationFailure`, etc. override a Native provider returning `Ok(...)` (outer result slot unpublished); (c) *Panics:* `catch_unwind` inside every `extern "C"` helper → return panic status → `resume_unwind` only after returning to Rust (see [`Invocation::helper`](../crates/kagari-runtime/src/vm/jit.rs#L274-L290)) |
 
-### J01: ABI and explicit preparation
+## 4. Core Data Structures, Execution Eligibility & Reload Compilation
 
-- Refresh the baseline inventory, runtime frame ownership and policy behavior.
-- Select and record the call-stack model before ABI implementation: continuation
-  transfer/resume and live-value ownership, or an enforceable native-stack bound.
-  Include mixed execution and synchronous host reentry; J03 implements the calls.
-- Record exact scalar/reference transport, error, frame and helper contracts here
-  before implementation. Implement scalar parameters/results across backend,
-  runtime, VM and SDK; define reference admission for J04 without accepting it early.
-- Replace obsolete entry consumers and keep preparation/cache ownership explicit.
-- Prove zero/multiple parameters, representation rejection, stale/foreign handles,
-  errors without C unwinding, source/artifact correspondence and explicit policy.
-- Exit: the selected call model fixes the ABI/frame and CFG-lowering obligations
-  for J02/J03; supported parameterized scalar functions really execute natively.
-  Legacy zero-argument scalar behavior and pre-entry fallback remain correct.
+### 4.1 `CodeLease`, `JitImage`, and Shared Successor Preparation
 
-### J02: scalar operations and CFGs
+- **Who owns JIT preparation:** `Engine` and `SharedProgram` store an optional
+  type-erased preparation hook (installed by `kagari` under the `jit` feature,
+  keeping `kagari-runtime` free of `kagari-codegen*`).
+- **Initial link & both update entrypoints (`prepare_update` & `prepare_update_with`):**
+  - Both update entrypoints flow through the same successor preparation helper.
+  - After validating the candidate against the exact committed `base` snapshot
+    and computing `wire_to_stable`, the preparation hook projects verified
+    bodies to `kagari-exec` and compiles one immutable `JitImage` (one
+    `JITModule`) owned directly by the candidate's shared `CodeLease`
+    **before** `publish`.
+  - Unsupported bodies record `None` in the table. Under native-required policy
+    reject only when the normal artifact entry is absent or unsupported (§1).
+    Compile errors, cancellation observed during preparation, or
+    stale `publish` drop the candidate `StagedProgram` + `JitImage` without
+    touching the committed active image.
+- **Per-actor, per-exact-body eligibility (including Debugger `D04`):**
+  - Never mutate shared `CodeLease` dispatch tables to disable JIT for one
+    actor or one breakpoint. Native eligibility is checked per actor and per
+    exact `(lease_id, body_index)` (covering retained older bodies cleanly), and
+    v1 never implies mid-function JIT→Interpreter deoptimization.
 
-- Implement block lowering, locals and terminators; complete existing scalar
-  numeric families and conversions through direct emission or justified helpers.
-- Test input-dependent branches, loops, early returns and short-circuit effects.
-  Constant folding must not erase the operation under test.
-- Prove overflow/division/conversion boundaries, floating-point special cases,
-  cancellation in loops and exact trap locations against interpreter semantics.
-- Exit: a parameterized scalar calculation with mutation and loops executes fully
-  natively without per-instruction interpreter dispatch.
+### 4.2 `JitVmCtx` & Conservative v1 ABI
 
-### J03: checked calls and mixed execution
+`JitVmCtx` lives on the stack of `Execution::run_jit` (single-actor,
+non-`Sync`). Shared Runtime ingress owns `J01` admission and the entry poll.
+The context carries one poll hook in `J01`; expand the helper contract when
+later phases add actual call and effect helpers:
 
-- Implement program call evidence and the call transitions selected in J01.
-- Implement bounded preparation of explicitly supplied Program versions, including
-  inventory of dynamic-target bodies, and the runtime installation lookup/leases.
-  Verify exact version/configuration selection, release after the last lease,
-  active-call retention, preparation bounds and explicit unprepared-target fallback.
-  Dynamic invocation support remains J05; no runtime compilation is introduced.
-- Implement execution-driver selection and validate the selected stack model before
-  enabling recursion, including values surviving mixed-call return transitions.
-- Support same-module, cross-module/package and recursive scalar script calls;
-  ensure specialized generic bodies use the same route.
-- Prove native-to-native, native-to-interpreter and interpreter-to-native calls,
-  depth exhaustion, cancellation, error propagation and old/new reload generations.
-- Exit: all in-scope scalar callees can be asserted native; explicitly unsupported
-  callees run once through the documented mixed-call boundary.
+- **Entry & call arguments (`J01`):** do not assume Win64 `CallConv::Fast`
+  places eight arguments in registers. The `J01` host C ABI passes
+  `(vmctx, args_ptr, out_ptr)` and returns `status: i32` with the scalar
+  result written only on success. Later reference results must travel via
+  protected GC-rooted slots, not the scalar ABI.
+- **Executable machine-stack admission rule (distinct from `Limits.bytes`):**
+  - Reuse the underlying `stacker::remaining_stack` probe and
+    `Fault::NativeStackOverflow`, not the Rust reentry predicate that accepts
+    unknown bounds.
+  - In `J01` (bounded call-free native frames), **before** entering generated
+    code, verify remaining machine stack headroom covers the compiled frame
+    plus helper safety margin; if headroom is below margin or cannot be proven,
+    reject immediately with `Fault::NativeStackOverflow` leaving zero residual
+    frames or published results (never substitute Windows `probestack_strategy
+    = inline` page probing for this admission check!).
+  - In `J03` (native-to-native calls), extend admission to track cumulative
+    machine-stack consumption across nested JIT frames.
+- **Safepoints (`J01`–`J03`):** share the Runtime entry poll and poll at
+  projected `Poll` and `Return*` (before publishing the return value). Preserve
+  back-edge and call polls when those operations enter the projection.
+  Inline single-byte `poll_flag` and generated-code inline admission remain
+  explicit post-`J03` measured optimizations, not `J01` prerequisites.
+- **Panic containment:** every `extern "C"` helper wraps potentially panicking
+  Host/GC/Native calls in `catch_unwind`. The shared Runtime
+  [`Invocation::helper`](../crates/kagari-runtime/src/vm/jit.rs#L274-L290) stores
+  the panic payload on the invocation and returns a failure status. Runtime
+  calls `resume_unwind` only after control returns to Rust.
 
-### J04: rooted values and aggregates
+## 5. Phased Implementation Plan (`J01`–`J06`)
 
-- Implement native root publication and protected arguments/results, then string,
-  object, enum, range, array, module-state and access helpers.
-- Extend general entry/call transport to admitted reference-bearing values.
-- Exercise allocation and return handoff with forced collection, roots live across
-  collecting calls, alias mutation, bounds/access traps and cancellation cleanup.
-- Exit: object-bearing functions, matching and propagation execute natively;
-  the same cases pass through encoded artifacts and retain exact generations.
+Execute strictly in order. Every phase runs interpreter-vs-JIT differential tests
+(exact values, `Fault` kind, exact single `Location` on `ExecutionError`,
+`FaultOrigin`, completed effects, and root cleanup), explicit test assertions
+proving **which frames actually executed as JIT**, and all four local quality
+gates.
 
-### J05: closures, interfaces and host/library integration
+### J01 — Minimal Vertical Loop: Dependency Wiring, Shared Admission & Parameterized Scalar Entry
 
-- Extend prepared calls and helpers to closure captures/cells, interface dispatch,
-  shared generic environments, installed native entries and typed host paths.
-- Reuse collection algorithms, iteration/default methods and retained selections.
-  Adapt ScriptInvoker/typed callback selection through the common driver.
-- Prove scoped borrow rejection, reentry, once-only mutation, callback errors,
-  structural revision checks and callbacks/interfaces surviving reload.
-- Assert native execution for targets supplied through closure/interface parameters
-  and host-retained callbacks, including a new entry invoking an old-version target
-  absent from its static call graph. Prepare both versions explicitly; also prove
-  that omitting the old version selects interpretation once without retargeting,
-  replay or on-demand compilation. Exercise the same boundary through encoded input.
-- Exit: a representative cross-package collection-processing operation with a
-  closure, interface call and host mutation executes its synchronous script bodies
-  natively. Library helper calls are identified separately from interpreted callees.
+Keep `J01` deliberately narrow—no calling fast paths, no cross-backend
+reference handoff, no multi-body AOT:
 
-### J06: acceptance and documentation consolidation
+- Define `JitVmCtx`, `HelperTable`, `JitImage`, and `kagari-exec` verified
+  projection contracts; keep `kagari-runtime` free of `kagari-codegen*` and
+  `kagari-codegen*` free of `kagari-bytecode`.
+- Add source-free `jit` feature in `kagari` SDK wiring `kagari-bytecode`
+  projection + `CraneliftBackend` into `Engine` (initial link + shared
+  successor preparation for **both** `prepare_update` and
+  `prepare_update_with`), keeping stable public handles and leaving old scalar
+  AOT untouched until `J06`.
+- Implement outer `allow_jit` eligibility (separate from local `budget`,
+  inherited by synchronous reentry), shared Runtime admission (`reserve_chain`)
+  and `poll` reuse, explicit machine-stack safety bound + Windows
+  `probestack_strategy = inline`, `catch_unwind` panic-containment trampoline,
+  and straight-line parameterized scalar lowering (`Unit`, `Bool`, `i32`,
+  `i64`, `f64`).
+- **Exit:**
+  - All three dependency-graph checks pass (`pure interpreter`,
+    `aot-load-only`, and `source-free jit` with zero `kagari-compiler`/
+    `kagari-mir`);
+  - Parameterized scalar entries execute natively on Windows x86_64 and via a
+    new lightweight **macOS ARM64 ABI smoke CI job** added in `J01` (full
+    platform matrix stays in `J06`), asserting actual JIT execution;
+  - **`native-required` entry scope:** verify with the same entry that (a) an
+    unrelated unsupported body in the same image still allows the scalar entry
+    to run natively, and (b) an unsupported requested entry is rejected before
+    any script effects;
+  - **Executable machine-stack rejection:** verify insufficient/unprovable
+    headroom returns `Fault::NativeStackOverflow` with zero residual frames or
+    results (independent of Windows inline page probing);
+  - **"Cancel at `ReturnScalar` delivers no result to caller"**, single-frame
+    capacity limit parity, and atomic compile-error/stale-publish handling
+    across both `prepare_update` and `prepare_update_with` pass;
+  - **`allow_jit` inheritance without `J05` marshaling:** route via
+    **interpreted outer `CallNative` → Rust provider → reenters the same
+    JIT-eligible scalar callback**, once from a synchronous Host entry (`JIT`)
+    and once from a scheduler slice (`Interpreter`), asserting actual backend
+    on both.
 
-- Close the coverage inventory using existing semantic suites and a small set of
-  distinct missing boundary cases. Require actual native selection for all claimed
-  script bodies, including nested calls and both source/encoded routes.
-- Keep fallback tests separate and prove no replay of completed effects.
-- Measure compilation/preparation, cold invocation, repeated execution and retained
-  code/root memory on fixed representative workloads; record environment and limits.
-  A performance miss triggers diagnosis, not an unbounded optimization phase.
-- Update current JIT/backend, embedding and architecture contracts only as features
-  become implemented; remove obsolete scalar-only statements and stale charging text.
-- Move remaining bounded gaps/CI acceptance to roadmap/review, move lasting contracts
-  to specifications and remove this completed plan. Git history retains the ledger.
+### J02 — Complete Scalar Operations & Control Flow
 
-## Validation and checkpoints
+Bytecode owns reachable block discovery and projects exact scalar operations and
+word PCs from the verifier seal. Exec owns the source-independent CFG and the
+in-process trap/poll ABI. Use the locked Cranelift frontend 0.137.1
+[`FunctionBuilder` variables and sealing](https://docs.rs/cranelift-frontend/0.137.1/cranelift_frontend/struct.FunctionBuilder.html)
+for slot merges. The argument-loading prologue is distinct from block zero so
+back edges cannot reload ingress arguments. Compact verification proves reachable
+slot initialization; the CLIF builder does not re-verify it.
+[`Switch`](https://docs.rs/cranelift-frontend/0.137.1/cranelift_frontend/struct.Switch.html)
+lowers contiguous ranges to jump tables and other keys to branch searches, using
+the complete Compact carrier before guarded table-index narrowing. No second MIR
+or scalar layout model is needed.
 
-Reuse contract owners: backend scalar emission, SDK cranelift_preparation and
-native_preparation, numeric_operations, existing language contracts, GC/reentry,
-package inputs, interfaces and reload. Select only the relevant test names/targets
-per phase; do not run this entire list locally as a disguised workspace sweep.
-Add cases only for uncovered semantics or native boundaries, not each new helper.
+- Lower full Compact CFG (`Jump`, `JumpBack`, `JumpIf*`, `JumpIfLtI32*`,
+  `ForLoopI32`/`ForLoopI64`, `Switch` via Cranelift `br_table` / sparse branch).
+- Lower all scalar widths (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`):
+  - Width- and sign-exact overflow checks (`u8` `127+1 = 128` succeeds, `255+1`
+    traps; signed `sadd_overflow`/`ssub_overflow`/`smul_overflow`);
+  - Guarded `div`/`rem` (`rhs == 0` and signed `MIN / -1` checked before
+    hardware `sdiv`/`srem`; defer constant-divisor multiply-shift strength
+    reduction to post-`J03` measured optimizations);
+  - Exact Kagari conversions (wrapping/truncating narrowing, saturating
+    float→int, `NaN → 0`); range-check the full independent shift count before
+    reducing it. For floating remainder, use a leaf Rust helper through
+    `JitVmCtx`: CLIF has no matching operation and expansion through division
+    and truncation changes large quotients and signed zero.
+  - Fused `ForLoop` committing step before polling back-edge, preserving
+    distinct step PC vs. `FaultOrigin::ForLoopBackEdge`.
+- **Exit:** enter hot scalar loop bodies directly (or via call-free loop
+  fixtures—since `arithmetic.kgr` and `branches.kgr` call hot functions from
+  `main`, their full-stack `main → hot` coverage moves to `J03`) asserting
+  actual JIT execution, exact conversion values, narrow unsigned/signed
+  overflow, `/0` & `MIN / -1`, `ForLoop` `FaultOrigin`, and loop cancellation.
 
-Representative commands, to narrow according to the actual change:
+### J03 — Scalar Direct Calls, Exact `CallHelper`, Mixed `JIT ↔ Interp` & Reload
+
+- Emit `CallDirect` (active adopted installation), `CallHelper` (caller's exact
+  `CodeLease`), and reload-safe self-tail enforcing all `can_reuse_tail` rules,
+  using **shared Runtime admission semantics** (exact overlapping dual-bank
+  outgoing windows + frames + leases; admission failure leaves zero
+  half-committed frame) plus cumulative machine-stack consumption checks across
+  native-to-native calls.
+- Migrate `kg run --jit`, benchmark and example callers to the unified `Engine`
+  JIT path and delete the old SDK `program::native::link_entry`. Keep the Runtime
+  single-entry AOT mount until `J06`.
+- **Exit:** full-stack `arithmetic`, `branches`, `calls`, `fibonacci`,
+  `tail_recursion`, `helper`, `concrete_generic`, `call_multi_arg_scalar` run
+  natively (asserting JIT on caller and callee); **tight overlapping outgoing
+  window call succeeds right at `Limits.bytes`**, over-limit fails cleanly
+  without committing a partial frame, and cumulative native recursion hits
+  `Fault::NativeStackOverflow` cleanly; scalar `JIT → Interp → JIT` passes;
+  **same public handle runs `v1` JIT → publish `v2` runs `v2` JIT → rejected
+  update keeps running `v2` JIT** (asserting actual JIT each time); `kagari-web`
+  and `drive_ready` task-fairness tests remain green.
+
+### J04 — Internal Reference Return, Rooted Ref Windows, Literals, `Result` Origins & Heap Helpers
+
+- Add an explicit **internal return boundary** in the interpreter
+  ([dispatch.rs](../crates/kagari-runtime/src/vm/dispatch.rs)): skip host-exit
+  `check_parkable` when returning from `Interp → JIT` while keeping the
+  returned `GcSlot` continuously rooted in a protected slot (never passing
+  references in `(status, i64)`).
+- Implement exact `callee_ref_base + ref_frame_slots` windows, overlap-window
+  clearing/restoration on entry/return/trap, real `Scratch.refs.len()` sync
+  before `poll_heap`, and provenance-safe `LoadString`/`LoadStringWide` reading
+  from the executing body's exact `CodeLease` module literal table (never
+  lowering `GcSlot` to integer `iconst`).
+- Define explicit scalar input marshaling/materialization for helpers such as
+  `ArrayRepeat` ([arrays.rs:195-214](../crates/kagari-runtime/src/vm/arrays.rs#L195-L214))
+  that currently read from `Scratch.scalars`.
+- Wire allocating, Host-checked, aggregate/array/enum/cell, **and `Result`
+  error-origin (`MakeResultErr`, `MakeErrResidual`, `ForwardErrOrigin`)**
+  operations through existing runtime helpers first (introducing
+  `HeapLayoutContract` inline fast paths only if post-`J04` measurements prove
+  the need).
+- Validate forced GC at every helper safepoint, alias mutation, Host-storage
+  rejection, and strict-provenance Miri on runtime root/helper boundaries.
+- **Exit:** `struct_field_*`, `array_i32_rw`, `array_ref_rw`,
+  `array_ref_rw_host`, `enum_match`, `string_eq_same_ref`,
+  `string_eq_different_length`, `string_eq_equal_length`, `option_chain`,
+  `result_chain` (verifying original `Err` `Location` preservation, not just
+  checksum!), `call_multi_arg_ref`, and **scoped Host reference return across
+  `JIT → Interp → JIT`** pass with asserted JIT execution. The unchanged
+  `byte_state` benchmark emits two `CallNative` array reads in its hot loop;
+  move its native execution gate to `J05` rather than special-case those imports.
+
+### J05 — Closures, Interfaces, Native Marshaling, Statics, Panic & Host Reentry
+
+- Implement JIT-to-Native staging (marshaling scalar args into `Scratch` call
+  windows for `CallNative`, rooting returned references across callback GC,
+  restoring caller windows on failure) and helper-owned `LoadStatic`/
+  `StoreStatic` (preserving `Cell::ReadyRef`'s heap static-root bank
+  [vm/statics.rs:35](../crates/kagari-runtime/src/vm/statics.rs#L35)).
+- Wire `MakeClosure`, `CallClosure`, `MakeInterface`, `UpcastInterface`,
+  `CallInterface`, and `HostGetField*`/`HostSetField*` through shared runtime
+  helpers. Existing reflective Host entry uses the same checked boundaries;
+  this phase does not add script reflection.
+- Enforce panic containment (`catch_unwind` → status → Rust `resume_unwind`,
+  allowing host catch-and-reuse of the actor) and terminal reentry fault
+  precedence.
+- Expose actor-local entry exclusions keyed by exact `(image_id, body_index)`.
+  This neither mutates shared images nor requires the interactive debugger
+  `D04` or mid-frame JIT inspection.
+- **Exit:** `byte_state`, `string_constants`, `string_calls`, `string_concat`,
+  `string_eq_equal_distinct`, `closure_*`, `capture_cell`, `interface`,
+  `interface_poly`, `native`, `host_callback` pass with asserted JIT execution;
+  **retained `v1` closure reads `v1` literal + calls `v1` `CallHelper` + calls
+  ordinary `v2` `CallDirect` that traps** (verifying both dispatch routes,
+  exact failing `Location` on `ExecutionError`, and `v1` literal identity);
+  **reentry cancellation ignored by provider returning `Ok`** asserts script
+  still fails cancelled with outer result slot unpublished; **Host provider
+  panic** unwinds cleanly back to Rust without crossing `extern "C"` and
+  preserves actor cleanup/reuse.
+
+### J06 — Multi-Body Windows AOT Mount Protocol, 47-Workload Harness & CI Gates
+
+- **AOT mount protocol cutover (Windows x86_64 MSVC):** replace the single-entry
+  scalar AOT producer/manifest/loader (including the Runtime's single-entry
+  `Engine::link_native_entry`) with a
+  bounded per-body table, complete `.kbc` binding, DLL code lease, explicit
+  native-required vs. fallback policy, and atomic mount—reusing the same
+  `Exec projection → CLIF` translator via `ObjectModule`. Cover Windows
+  `/NOENTRY` + `/NODEFAULTLIB` large-frame stack probing and libcall linking.
+  Non-Windows AOT dynamic loaders (`.dylib`/`.so`) remain explicit post-`J06`
+  work.
+- **Mandatory compiler-free AOT acceptance:** launch a standalone process built
+  without `kagari-compiler` or `kagari-codegen*`, load the multi-body AOT
+  bundle, execute cross-body calls **observing actual backend execution (not a
+  hardcoded Native label) to prove both caller and callee bodies ran from the
+  loaded DLL**, and test a negative bundle whose `.kbc` digest is valid while
+  callee metadata is corrupted (proving per-body verification, not early hash
+  rejection).
+- **47-workload 3-way benchmark & CI acceptance:** update
+  `benchmarks/lua-comparison` to remove the forced `--interpreter-only`
+  restriction on non-original suites and report 3-way **Interpreter vs. JIT vs.
+  AOT** across all **47 matched workloads** (`7 original + 11 forms + 29
+  micros`), tagging each row explicitly as **full-native / mixed / explicitly
+  unsupported** (without requiring every row to be 100% native or rewriting
+  stdlib native providers) and separating preparation time, code memory, and
+  steady-state execution time in [performance-baseline.md](performance-baseline.md).
+- **Full platform CI matrix:** expand the `J01` macOS ARM64 smoke job to the
+  complete macOS ARM64 + Windows x86_64 + Linux differential JIT + ABI matrix,
+  then update [spec/jit.md](spec/jit.md), [spec/codegen-backend.md](spec/codegen-backend.md),
+  and [spec/aot.md](spec/aot.md).
+
+## 6. Explicit Non-Goals for v1 (Measured Follow-Ups)
+
+- **Inline combined `poll_flag`, generated-code inline admission, constant-
+  divisor multiply-shift strength reduction, `HeapLayoutContract` inline heap
+  accesses & wide register-passing tuning:** evaluate only after `J03`/`J04`
+  measurements prove their overhead is material.
+- **Tiered hotness-based / background JIT compilation & non-Windows AOT loaders.**
+- **Scheduler-sliced `async` tasks & OSR deoptimization** (`allow_jit = false`
+  for `drive_ready` / `drive_bounded` in v1).
+- **Cross-function inlining, speculative devirtualization & enum/Option/Result unboxing**
+  ([enum-layout-design.md](enum-layout-design.md)).
+
+## 7. Validation & Quality Gates
+
+Every implementation checkpoint (`J01`–`J06`) runs focused affected tests plus:
 
 ```text
-cargo test -p kagari-codegen-cranelift --lib <affected_filter>
-cargo test -p kagari --lib -- program::tests::cranelift_preparation::<affected_filter>
-cargo test -p kagari --lib -- program::tests::native_preparation::<affected_filter>
-cargo test -p kagari-runtime --lib <affected_filter>
-cargo check -p kagari --no-default-features --features native --lib
 uv run --locked scripts/check_structure.py
+uv run --locked python scripts/check_features.py --boundaries-only
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 git diff --check
 ```
 
-Use --no-fail-fast when running multiple selected targets. At each implementation
-checkpoint manually review imports/reexports, semantic ownership, unsafe blocks,
-root/borrow lifetimes, cancellation, LOC and migration removals. Use normal Cargo
-profiles, target directory and default parallelism. Run
-`cargo clippy --workspace --all-targets -- -D warnings` locally for implementation
-acceptance; scoped Clippy remains optional during iteration.
-Documentation-only checkpoints need link/content/diff checks, not Cargo builds.
+- **Three dependency graphs (`J01`+):** pure interpreter, AOT-loader-only, and
+  source-free `jit` (normal + build).
+- **Miri gate (`J04`+):** strict-provenance Miri on runtime-side `JitVmCtx` /
+  `Scratch.refs` / helper-table boundary tests (outside JIT machine-code calls).
 
-CI owns full workspace tests, the complete source/native/source-free feature
-matrix and optional CLI JIT tests. Existing CI currently uses Ubuntu; J06 must
-explicitly establish native coverage on Windows x86_64 and Linux x86_64, and record
-other target support as unverified unless exercised. Do not claim host ISA discovery
-alone establishes portability. Native-only production dependencies must remain
-free of source analysis; use the existing feature-consumer checks in CI.
+## 8. Progress Ledger
 
-For native acceptance, assert execution selection for the tested function and
-relevant script callees using bounded test diagnostics, not a new public profiling
-subsystem. Report helper use and deliberate mixed execution separately. Use
-parameterized/non-foldable input or disabled MIR optimization where needed, plus
-representative optimized execution, so constant folding cannot fake support.
-Compare values, error kind/origin, completed effects, roots/frame cleanup and
-generation behavior, including forced GC and cancellation. Unrun CI is pending,
-not a passing local check; unresolved required rows prevent completion.
-
-## Progress ledger
-
-- [x] Record bounded plan, baseline evidence, phase order and ownership.
-- [x] Reconcile review: move call-model design to J01 and specify dynamic-target
-  preparation, installed-entry ownership and retained-version acceptance.
-- [ ] Reconcile the deferred native execution API boundary issue before activating
-  J01/J03: stable public handles, internal products and runtime-owned selection.
-- [ ] J01: call-stack model, exact ABI/inventory and scalar argument acceptance.
-- [ ] J02: scalar numeric/control-flow coverage and focused validation.
-- [ ] J03: checked calls, explicit preparation sets, installation leases and
-  mixed-execution acceptance.
-- [ ] J04: rooted values, aggregates and lifecycle acceptance.
-- [ ] J05: closures/interfaces/host/library coverage and reentry acceptance.
-- [ ] J06: inventory closure, focused final validation, measurements and docs.
-- [ ] CI: complete feature/backend and declared platform coverage.
-
-Carried implementation errors: none; implementation has not started. No speedup
-measurements or new test results are claimed. Exact physical ABI and call-driver
-mechanics must be settled in J01 before ABI/CFG implementation; J03 owns call
-implementation and the concrete preparation-set/installation API. These checkpoints
-do not authorize silently reducing coverage. Record newly demonstrated blockers
-and bounded scope decisions here. Implementation commits use Conventional Commits and a
-`Plan-Phase: J01` (or the corresponding phase) trailer.
+- [x] Reconcile `J01`–`J06` with crate boundary gates (`kagari-exec` projection,
+      SDK source-free `jit` feature), inherited `allow_jit` eligibility,
+      conservative shared-admission `J01`, dual update entrypoints
+      (`prepare_update`/`prepare_update_with`), panic containment, internal
+      reference return boundary, multi-body Windows AOT mount protocol, and
+      47-workload 3-way harness.
+- [x] `J01` implementation and Windows x86_64 local acceptance. Verified
+      parameterized scalar execution (including exact overflow PCs and signed
+      zero), return cancellation, logical and machine-stack rejection, same
+      callback through synchronous and scheduler-driven Native reentry, and
+      link plus both update preparation routes (failed/cancelled/stale
+      candidates leave the active image untouched). The tests check actual
+      backend entry and candidate code-owner cleanup.
+- [x] `J01` local gates: structure, format, workspace all-target Clippy,
+      JIT-feature Clippy, diff check, all three SDK dependency graphs, and
+      source-free `scripts/check_features.py --jit-only`. Sampled existing
+      Runtime Native reentry and AOT mount tests, plus
+      `scripts/check_aot.py` end-to-end DLL deployment, passed.
+- [ ] `J01` macOS ARM64 ABI smoke CI is wired but has not run here. Complete
+      workspace/feature/platform coverage remains CI. The pre-existing SDK
+      Windows AOT unit target (`cargo test -p kagari --features aot-build --lib
+      aot::compact::tests`) cannot resolve `crate::aot::tests` from
+      `aot/compact/tests/deployment.rs`; it is outside the JIT cutover and was
+      not changed. The standalone Windows deployment proof above is independent.
+- [x] `J02` implementation and Windows x86_64 local acceptance. Five projection
+      tests, four actual Cranelift ABI/CFG tests, six Runtime JIT tests, and six
+      SDK tests passed. SDK tests compare exact values, trap kind/message and
+      word PCs against the interpreter and observe native entry. For `ForLoop`,
+      the backend trace distinguishes the taken-edge poll from step overflow;
+      Runtime verifies distinct source spans and clean fault exits. Benchmark
+      smoke checks enter the existing `arithmetic` and `branches` hot bodies
+      directly with exact checksums; no benchmark timing claim is made. Sampled
+      legacy native descriptor tests and interpreter fused-loop behavior passed.
+- [x] `J02` local gates: structure, Rust and fixture formatting, workspace and
+      JIT-feature Clippy, diff check, all three SDK dependency graphs, and the
+      independent source-free `scripts/check_features.py --jit-only` consumer.
+      The existing macOS ARM64 SDK smoke runs the scalar/CFG cases in CI; it
+      was not run locally. Full workspace and platform acceptance remains CI.
+- [x] `J03` implementation and Windows x86_64 local acceptance. Generated calls
+      stage canonical scalar arguments in the native frame and pass a Compact
+      word PC; Runtime resolves active `CallDirect` or exact-lease `CallHelper`
+      and owns both stack checks and frame commit. Verified self-tail reuse
+      restarts block zero with the parallel argument snapshot. Projection,
+      Cranelift, Runtime and SDK tests cover call-window rejection, leaf faults
+      through `JIT → interpreter → JIT`, denied reuse of an old self-tail site,
+      and an unchanged typed handle across publication and stale rejection.
+      Actual recursion on a 512 KiB thread hits the machine-stack limit and
+      leaves the actor reusable. All eight exit workloads assert exact values
+      and native-frame counts: `arithmetic`, `branches`, `calls`, `fibonacci`,
+      `helper`, `concrete_generic`, `tail_recursion`, and `call_multi_arg_scalar`.
+- [x] `J03` migration and local gates. `kg run --jit`, original Lua benchmark
+      and `architecture_baseline` use the unified SDK; the duplicate production
+      single-entry JIT compiler is removed. CLI toolchain tests passed with and
+      without `jit`; both original Release checksum modes passed (not timing
+      evidence). The source-free consumer observes two native frames in a
+      stripped artifact. Legacy scalar ABI and compiler-free Windows DLL
+      deployment passed independently. Sampled scheduler fairness and
+      `drive_ready` failure delivery, plus Web library tests with and without
+      source, passed. Structure, Rust/fixture formatting, workspace all-target
+      and JIT-feature Clippy, dependency boundaries and diff checks passed.
+- [ ] `J03` macOS ARM64 native smoke and full CI matrices remain unrun locally.
+      The pre-existing Windows SDK AOT unit-target issue noted under `J01` was
+      not addressed; the independent `check_aot.py` deployment passed.
+- [x] `J04` Windows x86_64 local acceptance. Reference-bearing bodies keep
+      both outgoing banks in Runtime; heap effects use exact word PCs and a
+      native-stack packet of up to two scalar inputs and one scalar output.
+      No heap pointer or borrowed bank crosses the ABI. The shared call
+      handoff restores overlapping windows and copies a reference into the
+      caller's live destination before dropping the callee bank. The escape
+      check is applied to external returns from either backend, not internal
+      calls. Literals resolve against the executing lease. Tests verify forced
+      GC with a nonfirst ref argument, scalar repeat count marshaling, alias
+      mutation, leaf trap PCs and reuse, scoped Host returns and storage
+      rejection, and original `Err` constructor location. The Win64 Miri
+      witness invokes the real Rust helper thunk, not machine code. All
+      in-scope micro workloads assert exact results and JIT entries; an
+      independent source-free consumer observes a native array-returning call.
+      Projection, backend, Runtime and SDK JIT tests, sampled Host/Result,
+      scheduler and CLI regressions, dependency boundaries, compiler-free
+      Windows AOT deployment, and local quality gates passed. `byte_state`
+      remains a `J05` gate.
+- [x] `J04` scalar guard versus `1485130e1`. Release (workspace defaults),
+      Rust 1.100.0/MSVC, i9-12900K, Windows 11; reused build cache, default Cargo
+      parallelism. Run the original runner directly with JIT enabled on each
+      retained executable in seven alternating process pairs, reversing route
+      order on odd pairs. Each route has three warmups and 11 samples; compute
+      ratios from paired process medians, excluding preparation. Candidate /
+      baseline medians [min, max]: `entry` 1.018 [0.998, 1.073], `arithmetic`
+      0.997 [0.980, 1.004], `branches` 0.989 [0.977, 1.001], `calls` 1.002
+      [0.953, 1.023], `fibonacci` 0.988 [0.960, 1.024]. All checksums passed.
+      The existing short-call deficit is not addressed here. Preparation is
+      noisy and separate; no speedup claim for the scalar guard or managed
+      code. Source-free Windows validated locally; macOS ARM64 and the full
+      platform/feature matrix remain CI.
+- [x] `J05` Windows x86_64 local acceptance. Scalar Native calls copy just the
+      admitted outgoing snapshot, without changing scalar self-tail staging.
+      Closure ingress loads the verified scalar capture prefix and user
+      parameters; references remain in the Runtime banks. Dynamic script calls
+      use shared stack admission, and a cold static commits its initializer
+      before retrying only the original access. Tests exercise cold and warm
+      statics, GC, sticky poison, exact v1 literal identity and helper
+      selection (the HashValue helper interprets), a failing v2 ordinary call,
+      cancellation swallowed by a Host provider, and panic cleanup with actor
+      and loan reuse. `set_jit_exclusions` affects only the named actor and
+      exact image/body; it does not retain images or introduce deoptimization.
+      The named workloads, including unchanged `byte_state` and
+      `string_concat`, assert measured JIT frame entries and checksums.
+- [x] `J05` local gates. Focused projection, Cranelift, Runtime and SDK tests,
+      sampled interpreter/CLI regressions, source-free JIT and compiler-free
+      Windows DLL deployment, dependency boundaries, and local quality
+      gates passed. Strict-provenance Miri passed the JIT root-helper and
+      dual-bank Native reentry witnesses. The additional source-driven
+      scoped callback unwind test passed normally but did not complete under
+      Windows Miri: isolation rejects `GetCurrentDirectoryW`, and a retry
+      without isolation timed out. Native code, macOS ARM64 and the full
+      feature/platform matrix are not validated by local Miri.
+- [x] `J05` scalar guard versus `564a643bb`, same Release machine and seven
+      alternating process-pair method as `J04`; all checksums passed. The
+      first integrated binary had `calls` +6.5% and `fibonacci` +5.9%. Moving
+      dynamic dispatch out of the direct script path left JIT execution ratios
+      (candidate/baseline median [min, max]) `entry` 0.991 [0.969, 1.098],
+      `arithmetic` 0.877 [0.875, 0.892], `branches` 0.995 [0.965, 1.028],
+      `calls` 1.034 [0.989, 1.623], and `fibonacci` 1.043 [0.991, 1.089].
+      The largest `calls` outlier also affected interpretation. Residual
+      short-call and eager preparation costs are not solved: verified link
+      plus JIT preparation was about 1.31–1.43× on these cases. Do not infer
+      heap/Native route speedups or attribute the arithmetic delta to an
+      isolated optimization. Wider performance work remains separate from
+      `J06`'s correctness and measurement cutover.
+- [x] `J06` replaces the single-entry mount and retired result/status-tag ABI.
+      Windows x64 SSE2 AOT emits a sparse body table through `ObjectModule`
+      using the JIT translator and Runtime ingress. The independent verifier
+      checks exact body owner, entry PC and eligibility before the DLL opens.
+      SDK tests pass valid-digest callee corruption against an inert image to
+      distinguish metadata rejection from OS loading, and check failed and
+      cancelled publication cleanup. Runtime tests cover required-entry policy,
+      bytecode fallback on update, exact retained closure execution and old
+      image-owner release, and scheduler frame observation across slices.
+- [x] `J06` Windows deployment and benchmark acceptance. `check_aot.py` passed
+      with `lld-link` 16.0.4: the compiler-free process returned `42` with two
+      observed AOT frames and zero interpreter/JIT frames, using the wide-call
+      and floating-remainder witness. The CLI rejected the implicit directory
+      route, and overflow matched the interpreter's word PC and source span.
+      The Release checksum and seven-process timing runs passed for all 47
+      matched workloads; each native route was 46 full-native and one mixed.
+      [Measured coverage, preparation and throughput](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot)
+      are recorded separately. No J05 speedup or cold-start parity is claimed.
+- [x] `J06` Windows focused projection, object, Runtime, SDK and CLI tests,
+      three dependency-graph checks, the standalone JIT consumer, fixture
+      formatting, benchmark tooling, and all four local quality gates passed.
+      Strict-provenance Miri passed the rooted-reference and dual-bank reentry
+      witnesses on the Rust side; it did not execute generated machine code.
+- [ ] Remote CI: Linux x64, macOS ARM64 and Windows x64 JIT ABI/differential
+      and source-free consumer jobs are configured. Windows also runs AOT
+      object/bundle/reload and independent deployment checks plus the 47-route
+      checksum run. Remote execution and the workspace-wide test matrix have
+      not been validated locally.

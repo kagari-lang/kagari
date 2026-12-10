@@ -1,0 +1,75 @@
+pub host struct Player {
+    pub var hp: i32
+}
+
+pub fn read(player: Player) -> i32 {
+    player.hp
+}
+
+pub fn make_array(player: Player) -> [Player] {
+    player.hp = 21;
+    [player]
+}
+
+pub fn store_nested(player: Player) {
+    val value = ((player, 11), true);
+    value[0][0].hp = 23;
+    val items = [value];
+}
+
+pub fn call_opaque(player: Player) -> i32 {
+    val closure = || player.hp;
+    val items = [(true, (closure, 7))];
+    val (_, (get, _)) = items[0];
+    get()
+}
+
+pub enum Label {
+    Original,
+    Replacement
+}
+
+pub fn repeat_array(player: Player) {
+    player.hp = 22;
+    val words = ["original"; 3];
+    words[0] = "replacement";
+}
+
+static var SAVED: [Label] = [Label::Original];
+
+pub fn saved() -> [Label] {
+    SAVED
+}
+
+pub fn mutate_element(player: Player) {
+    player.hp = 31;
+    SAVED[0] = Label::Replacement;
+}
+
+pub fn overwrite_static(player: Player) {
+    player.hp = 32;
+    SAVED = [Label::Replacement];
+}
+
+fn missing_player() -> Player {
+    val empty: [Player] = [];
+    empty[0]
+}
+
+static var SUPPLIER: fn() -> Player = || missing_player();
+
+pub fn supply(player: Player) {
+    SUPPLIER = || player;
+}
+
+fn fetch_player() -> Player {
+    val player = SUPPLIER();
+    player.hp = player.hp + 1;
+    player
+}
+
+static val INITIALIZED: Player = fetch_player();
+
+pub fn initialized_hp() -> i32 {
+    INITIALIZED.hp
+}

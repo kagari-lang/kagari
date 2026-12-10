@@ -1,0 +1,11 @@
+pub native struct FieldCount;
+
+pub trait Counted {
+    fn len(self) -> u64;
+}
+
+impl Counted for FieldCount {
+    native fn len(self) -> u64;
+}
+
+pub native fn split(text: String, separator: String) -> Counted;

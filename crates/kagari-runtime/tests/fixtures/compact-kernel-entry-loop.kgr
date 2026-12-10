@@ -1,0 +1,7 @@
+fn spin() {
+    loop {}
+}
+
+fn main() {
+    spin();
+}

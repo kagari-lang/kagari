@@ -1,0 +1,15 @@
+fn select(a: i32, take: bool, b: i32) -> i32 {
+    if take {
+        a * b
+    } else {
+        b - a
+    }
+}
+
+pub fn add_three(n: i32) -> i32 {
+    n + 3
+}
+
+fn main() -> i32 {
+    add_three(select(9, true, 1))
+}

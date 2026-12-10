@@ -21,7 +21,7 @@ impl Identity for Number {
 impl Child for Number {}
 
 fn main() -> i32 {
-    val value: Child = Number {};
+    val value = Number {};
     val item: Item = value.identity(Item { value: 42 });
     item.value
 }

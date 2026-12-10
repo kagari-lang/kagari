@@ -1,5 +1,9 @@
 use core::hash::Hash;
 
+pub fn added_bridge() -> Hash {
+    true
+}
+
 pub fn primitive() -> Hash {
     42
 }

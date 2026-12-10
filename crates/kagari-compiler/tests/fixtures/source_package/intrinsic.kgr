@@ -1,0 +1,17 @@
+use alloc::string::String;
+
+use core::hash::Hash;
+
+fn first() -> i32 {
+    7
+}
+
+fn main() -> String {
+    val pair = (42, 3);
+    val boxed: Hash = pair;
+    if boxed.hash() == pair.hash() {
+        " witness ".trim()
+    } else {
+        ""
+    }
+}

@@ -1,58 +1,27 @@
 //! Static expression evidence and explicit authored ownership before optimization.
 
 use crate::source::{
-    lower::{MirLoweringError, instances::MirLoweringOptions, module_contract, optimize_module},
+    admission::CheckedCompilation,
+    lower::{MirLoweringError, module_contract},
     program::update_source,
+    provenance::update::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        map::DefinitionContext,
-        mapping::{DefinitionMappingError, check_cancel},
-        metadata::DefinitionMetadata,
-        table::DefinitionId,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::{
-    types::{
+use kagari_exec::{
+    exec_types::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
     },
-    updates::{
-        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
-        limits::MAX_NESTED,
-    },
+    updates::{CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, limits::MAX_NESTED},
 };
-use kagari_hir::{
-    compile_input::program::CheckedCompilation,
-    update_source::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
-};
-use kagari_mir::{function::MirModule, program::updates, verify::verify_mir};
-use std::collections::HashMap;
 
-pub(super) fn optimize(
-    modules: Vec<MirModule>,
-    evidence: UpdateEvidence,
-    context: &DefinitionContext,
-    options: &MirLoweringOptions,
-) -> Result<(Vec<MirModule>, UpdateEvidence), MirLoweringError> {
-    if options.optimization.is_none() {
-        return Ok((modules, evidence));
-    }
-    let definitions = context.snapshot();
-    let modules = modules
-        .into_iter()
-        .map(|module| {
-            let metadata =
-                DefinitionMetadata::checked(definitions.clone(), module, &options.cancel)?;
-            let module = verify_mir(metadata, &options.cancel)?;
-            optimize_module(module, options).map(|module| module.into_unverified().into_records())
-        })
-        .collect::<Result<Vec<_>, MirLoweringError>>()?;
-    let evidence = updates::refresh(&modules, &evidence, &definitions, &options.cancel)
-        .map_err(MirLoweringError::Update)?;
-    Ok((modules, evidence))
-}
+use std::collections::HashMap;
 
 /// Associate every lowered recipe with its actual authored owner, including
 /// default bodies placed under a foreign impl and generated closure/resume bodies.
@@ -60,25 +29,25 @@ pub(super) fn attach_bodies(
     sources: &[SourceRecord],
     bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
     cancel: &CancellationToken,
-) -> Result<Vec<SourceRecord>, DefinitionMappingError> {
+) -> Result<Vec<SourceRecord>, DefinitionReferenceError> {
     let mut sources = sources.to_vec();
     let mut indices = HashMap::new();
     let mut owners = HashMap::new();
     for (index, source) in sources.iter().enumerate() {
         check_cancel(cancel)?;
-        if indices.insert(source.declaration, index).is_some() {
-            return Err(DefinitionMappingError::InvalidContract);
+        if indices.insert(source.declaration.clone(), index).is_some() {
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         if source.bodies.len() > MAX_NESTED {
-            return Err(DefinitionMappingError::LimitExceeded);
+            return Err(DefinitionReferenceError::LimitExceeded);
         }
         for body in &source.bodies {
             check_cancel(cancel)?;
             if owners
-                .insert(body.clone(), source.declaration)
+                .insert(body.clone(), source.declaration.clone())
                 .is_some_and(|old| old != source.declaration)
             {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
         }
     }
@@ -86,17 +55,17 @@ pub(super) fn attach_bodies(
         check_cancel(cancel)?;
         let index = indices
             .get(&source)
-            .ok_or(DefinitionMappingError::InvalidContract)?;
+            .ok_or(DefinitionReferenceError::InvalidContract)?;
         if owners
-            .insert(body.clone(), source)
+            .insert(body.clone(), source.clone())
             .is_some_and(|old| old != source)
         {
-            return Err(DefinitionMappingError::InvalidContract);
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         let source = &mut sources[*index];
         if !source.bodies.contains(&body) {
             if source.bodies.len() >= MAX_NESTED {
-                return Err(DefinitionMappingError::LimitExceeded);
+                return Err(DefinitionReferenceError::LimitExceeded);
             }
             source.bodies.push(body);
         }
@@ -119,29 +88,20 @@ pub(super) fn collect(
     for module in program.modules() {
         check_cancel(cancel)?;
         let inventory = module_contract(module, cancel)?;
-        let collected =
-            update_source::collect(module, &inventory.records().named_declarations, cancel)?;
+        let collected = update_source::collect(module, &inventory.named_declarations, cancel)?;
         evidence.bodies.extend(collected.bodies.iter().cloned());
         evidence
             .initializers
             .extend(collected.initializers.iter().cloned());
-        declarations.extend(inventory.into_records().named_declarations);
+        declarations.extend(inventory.named_declarations);
     }
-    evidence.canonical_order(
-        program
-            .module(program.root())
-            .expect("checked root")
-            .environment()
-            .definitions(),
-        cancel,
-    )?;
+    evidence.canonical_order(cancel)?;
     Ok(lower(evidence, declarations, cancel)?)
 }
 
 fn empty(declaration: DefinitionId) -> SourceRecord {
     SourceRecord {
         declaration,
-        generic: None,
         tokens: vec![],
         inputs: vec![],
         calls: vec![],
@@ -153,21 +113,24 @@ fn lower(
     evidence: SourceEvidence,
     declarations: Vec<NamedDeclaration>,
     cancel: &CancellationToken,
-) -> Result<SourceInputs, DefinitionMappingError> {
+) -> Result<SourceInputs, DefinitionReferenceError> {
     let mut sources = Vec::new();
     let mut indices = HashMap::new();
     for body in evidence.bodies {
         check_cancel(cancel)?;
-        if indices.insert(body.declaration, sources.len()).is_some() {
-            return Err(DefinitionMappingError::InvalidContract);
+        if indices
+            .insert(body.declaration.clone(), sources.len())
+            .is_some()
+        {
+            return Err(DefinitionReferenceError::InvalidContract);
         }
         let mut record = empty(body.declaration);
         if body.kind == SourceBodyKind::StaticInitializer {
             let range = body
                 .initializer
-                .ok_or(DefinitionMappingError::InvalidContract)?;
+                .ok_or(DefinitionReferenceError::InvalidContract)?;
             if range.start != 0 || range.end != body.tokens.len() || body.tokens.is_empty() {
-                return Err(DefinitionMappingError::InvalidContract);
+                return Err(DefinitionReferenceError::InvalidContract);
             }
             record.tokens = body
                 .tokens
@@ -191,8 +154,8 @@ fn lower(
         if !matches!(declaration.contract, NamedContract::Alias(_))
             && !indices.contains_key(&declaration.declaration)
         {
-            indices.insert(declaration.declaration, sources.len());
-            sources.push(empty(declaration.declaration));
+            indices.insert(declaration.declaration.clone(), sources.len());
+            sources.push(empty(declaration.declaration.clone()));
         }
     }
     let initializers = evidence
@@ -220,7 +183,7 @@ fn append_fact(
     record: &mut SourceRecord,
     fact: &SourceFact,
     cancel: &CancellationToken,
-) -> Result<(), DefinitionMappingError> {
+) -> Result<(), DefinitionReferenceError> {
     check_cancel(cancel)?;
     let added = 6usize
         .checked_add(fact.targets.len())
@@ -231,14 +194,14 @@ fn append_fact(
                 .checked_mul(2)
                 .and_then(|related| count.checked_add(related))
         })
-        .ok_or(DefinitionMappingError::LimitExceeded)?;
+        .ok_or(DefinitionReferenceError::LimitExceeded)?;
     if record
         .inputs
         .len()
         .checked_add(added)
         .is_none_or(|length| length > MAX_NESTED)
     {
-        return Err(DefinitionMappingError::LimitExceeded);
+        return Err(DefinitionReferenceError::LimitExceeded);
     }
     record
         .inputs
@@ -250,7 +213,7 @@ fn append_fact(
     record.inputs.extend(
         fact.targets
             .iter()
-            .copied()
+            .cloned()
             .map(CanonicalOperand::Declaration),
     );
     record
@@ -290,7 +253,6 @@ fn fact_kind(kind: FactKind) -> u64 {
         FactKind::Await => 19,
         FactKind::Capture => 20,
         FactKind::Binding => 21,
-        FactKind::HostAccess => 22,
     }
 }
 

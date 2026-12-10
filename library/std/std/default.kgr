@@ -1,0 +1,9 @@
+//! Explicit implementation-defined construction through Default.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn absent<T>() -> Option<T> { Option<T>::default() }
+//! ```
+
+pub use core::default::Default;

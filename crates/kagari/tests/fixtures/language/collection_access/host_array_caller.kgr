@@ -1,0 +1,7 @@
+use demo;
+
+fn main() -> i32 {
+    val source = demo::values();
+    val copy = [source[0], 2];
+    copy[0] + copy[1]
+}

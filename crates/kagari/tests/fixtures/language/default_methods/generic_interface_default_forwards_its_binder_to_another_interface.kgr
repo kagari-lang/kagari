@@ -5,7 +5,7 @@ trait Identity {
 }
 
 trait Forward {
-    fn forward<T>(self, target: Identity, value: T) -> T {
+    fn forward<I: Identity, T>(self, target: I, value: T) -> T {
         target.identity(value)
     }
 }
@@ -17,8 +17,8 @@ impl Identity for Number {}
 impl Forward for Number {}
 
 fn main() -> i32 {
-    val target: Identity = Number {};
-    val source: Forward = Number {};
+    val target = Number {};
+    val source = Number {};
     val text: String = source.forward(target, "key");
     if text == "key" {
         source.forward(target, 42)

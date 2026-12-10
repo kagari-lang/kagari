@@ -1,0 +1,5 @@
+use demo::bindings::NativeRead;
+
+struct Values {}
+
+impl NativeRead for Values {}

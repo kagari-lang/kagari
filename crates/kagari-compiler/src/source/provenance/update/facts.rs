@@ -1,0 +1,453 @@
+//! Local checked static-expression facts, without transitive dependency protection.
+
+use super::{BodyBuilder, FactKind, SourceBudget, definition};
+use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
+use kagari_hir::{
+    collections::HashMap,
+    hir::{
+        expr::ExprKind,
+        ids::{ExprId, HirOwner},
+    },
+};
+use kagari_sema::{
+    CheckedAnalysis,
+    declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
+    typeck::table::{
+        CallTarget, ResolvedCall, ResolvedInterfaceImplementation, ResolvedTypeTarget,
+    },
+};
+use kagari_types::ty::{GenericParam, Ty};
+use std::iter::once;
+
+impl BodyBuilder {
+    fn reference(
+        &mut self,
+        module: &CheckedAnalysis,
+        span: Span,
+        name: ResolvedName,
+        budget: &mut SourceBudget<'_>,
+    ) -> Result<(), DefinitionReferenceError> {
+        let target = module.declarations.target(name.clone()).or_else(|| {
+            if let ResolvedName::Definition(id) = &name {
+                module
+                    .imported_functions
+                    .get(&name)
+                    .map(|function| &function.site)
+                    .or_else(|| {
+                        module
+                            .aggregates
+                            .inherent_method_by_id(id)
+                            .map(|method| &method.site)
+                    })
+                    .or_else(|| module.imported_constants.get(id).map(|item| &item.site))
+                    .or_else(|| module.imported_statics.get(id).map(|item| &item.site))
+                    .or_else(|| {
+                        module
+                            .declarations
+                            .imported_types()
+                            .target(id)
+                            .map(|item| &item.declaration)
+                    })
+            } else {
+                None
+            }
+        });
+        if let Some(target) = target {
+            match target.id {
+                DeclarationId::Definition(ref id) => {
+                    return self.fact(span, FactKind::Reference, vec![id.clone()], vec![], budget);
+                }
+                DeclarationId::GenericParameter {
+                    ref owner,
+                    position,
+                } => {
+                    return self.fact(
+                        span,
+                        FactKind::Type,
+                        vec![],
+                        vec![
+                            GenericParam {
+                                owner: owner.into(),
+                                position,
+                            }
+                            .as_type(),
+                        ],
+                        budget,
+                    );
+                }
+                DeclarationId::Binding(_) => {}
+            }
+        }
+        let (binding, ty) = match name {
+            ResolvedName::Local(id) => (
+                module.lowered.module.local_span(id),
+                module.typed.type_table().local_type(id),
+            ),
+            ResolvedName::Param(id) => (
+                module.lowered.module.parameter_site(id).name_or_full(),
+                module
+                    .typed
+                    .signatures()
+                    .parameter(id)
+                    .map(|param| param.ty.clone()),
+            ),
+
+            ResolvedName::Namespace(_) | ResolvedName::Module(_) => return Ok(()),
+            _ => return Err(DefinitionReferenceError::InvalidContract),
+        };
+        self.fact(
+            span,
+            FactKind::Binding,
+            vec![],
+            ty.as_ref().cloned().into_iter().collect(),
+            budget,
+        )?;
+        let related = self.site(binding);
+        self.body
+            .facts
+            .last_mut()
+            .expect("inserted binding")
+            .related
+            .push(related);
+        Ok(())
+    }
+
+    fn call(
+        &mut self,
+        module: &CheckedAnalysis,
+        span: Span,
+        call: &ResolvedCall,
+        value: bool,
+        budget: &mut SourceBudget<'_>,
+    ) -> Result<(), DefinitionReferenceError> {
+        let mut types: Vec<_> = call.type_arguments.to_vec();
+        let (kind, targets) = match &call.target {
+            CallTarget::SourceFunction(id) => (
+                if value {
+                    FactKind::FunctionValue
+                } else {
+                    FactKind::Call
+                },
+                vec![id.clone()],
+            ),
+            CallTarget::Function(id) => (
+                if value {
+                    FactKind::FunctionValue
+                } else {
+                    FactKind::Call
+                },
+                vec![definition(module, ResolvedName::Function(*id))?],
+            ),
+            CallTarget::TraitMethod { method, interface } => {
+                let receiver = call
+                    .receiver
+                    .and_then(|id| module.typed.type_table().expr_type(id));
+                types.insert(0, Ty::interface((interface).clone()));
+                if let Some(receiver) = receiver {
+                    types.insert(0, receiver.clone());
+                }
+
+                (FactKind::TraitCall, vec![method.clone()])
+            }
+            CallTarget::Value => (FactKind::Call, vec![]),
+            CallTarget::TerminatingCallee => return Ok(()),
+        };
+        self.fact(span, kind, targets, types, budget)?;
+        if let Some(signature) = &call.signature {
+            self.fact(
+                span,
+                FactKind::Signature,
+                vec![],
+                signature
+                    .params
+                    .iter()
+                    .cloned()
+                    .chain([signature.return_type.clone()])
+                    .collect(),
+                budget,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn expression(
+        &mut self,
+        module: &CheckedAnalysis,
+        id: ExprId,
+        kind: &ExprKind,
+        budget: &mut SourceBudget<'_>,
+    ) -> Result<(), DefinitionReferenceError> {
+        let table = module.typed.type_table();
+        let span = module.lowered.module.expr_span(id);
+        if let Some(ty) = table.expr_type(id) {
+            self.fact(span, FactKind::Type, vec![], vec![ty.clone()], budget)?;
+        }
+        if let Some(name) = module.names.expr_resolution(id) {
+            self.reference(module, span, name, budget)?;
+        }
+        if let Some(call) = table.call_resolution(id) {
+            self.call(
+                module,
+                span,
+                &call,
+                matches!(kind, ExprKind::Name { .. }),
+                budget,
+            )?;
+        }
+        if let Some(receiver) = table.protocol_receiver(id) {
+            self.fact(
+                span,
+                FactKind::Protocol,
+                vec![],
+                vec![receiver.clone()],
+                budget,
+            )?;
+        }
+        if let Some(constant) = table.associated_const(id) {
+            self.fact(
+                span,
+                FactKind::AssociatedConstant,
+                vec![constant.member.clone()],
+                once(constant.receiver.clone())
+                    .chain(
+                        constant
+                            .interface
+                            .iter()
+                            .map(|ty| Ty::interface((ty).clone())),
+                    )
+                    .collect(),
+                budget,
+            )?;
+        }
+        if let Some(field) = table.expr_field(id) {
+            self.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
+        }
+        if let Some(init) = table.struct_init(id) {
+            self.fact(
+                span,
+                FactKind::Construction,
+                [init.structure.clone()]
+                    .into_iter()
+                    .chain(init.fields.iter().flatten().cloned())
+                    .chain(init.base_fields.iter().cloned())
+                    .collect(),
+                vec![],
+                budget,
+            )?;
+        }
+        if let Some(init) = table.enum_constructor(id) {
+            self.fact(
+                span,
+                FactKind::Construction,
+                [init.enumeration.clone()]
+                    .into_iter()
+                    .chain(init.variant.clone())
+                    .collect(),
+                vec![],
+                budget,
+            )?;
+        }
+        if let Some(iteration) = table.iteration(id) {
+            self.fact(
+                span,
+                FactKind::Protocol,
+                vec![],
+                vec![
+                    Ty::interface(iteration.into_interface.clone()),
+                    iteration.iterator.clone(),
+                    Ty::interface(iteration.next_interface.clone()),
+                    iteration.item.clone(),
+                ],
+                budget,
+            )?;
+        }
+        if let Some(propagation) = table.propagation(id) {
+            self.call(module, span, &propagation.branch, false, budget)?;
+            self.call(module, span, &propagation.from_residual, false, budget)?;
+            self.fact(
+                span,
+                FactKind::Member,
+                vec![
+                    propagation.break_variant.clone(),
+                    propagation.continue_variant.clone(),
+                ],
+                vec![propagation.return_type.clone()],
+                budget,
+            )?;
+        }
+        if let Some((receiver, interface)) = table.callable_coercion(id) {
+            self.fact(
+                span,
+                FactKind::Protocol,
+                vec![],
+                vec![receiver.clone(), Ty::interface(interface.clone())],
+                budget,
+            )?;
+        }
+        if let Some(coercion) = table.interface_coercion(id) {
+            let mut types = vec![
+                coercion.concrete_type.clone(),
+                Ty::interface(coercion.interface_type.clone()),
+            ];
+            let targets = match &coercion.implementation {
+                ResolvedInterfaceImplementation::Declared {
+                    declaration,
+                    arguments,
+                } => {
+                    types.extend(arguments.iter().cloned());
+                    vec![declaration.clone()]
+                }
+                ResolvedInterfaceImplementation::Bound { interface } => {
+                    types.push(Ty::interface((interface).clone()));
+                    vec![]
+                }
+                ResolvedInterfaceImplementation::Intrinsic
+                | ResolvedInterfaceImplementation::Upcast => vec![],
+            };
+            let kind = match &coercion.implementation {
+                ResolvedInterfaceImplementation::Declared { .. } => FactKind::DeclaredCoercion,
+                ResolvedInterfaceImplementation::Bound { .. } => FactKind::BoundCoercion,
+                ResolvedInterfaceImplementation::Intrinsic => FactKind::IntrinsicCoercion,
+                ResolvedInterfaceImplementation::Upcast => FactKind::InterfaceUpcast,
+            };
+            self.fact(span, kind, targets, types, budget)?;
+        }
+        match kind {
+            ExprKind::Await { expr } => {
+                let types = table
+                    .expr_type(*expr)
+                    .as_ref()
+                    .cloned()
+                    .into_iter()
+                    .collect();
+                self.fact(span, FactKind::Await, vec![], types, budget)?;
+            }
+            ExprKind::Closure { .. } | ExprKind::AsyncBlock { .. } => {
+                let creation = match kind {
+                    ExprKind::AsyncBlock { .. } => FactKind::AsyncBlock,
+                    ExprKind::Closure { is_async: true, .. } => FactKind::AsyncClosure,
+                    _ => FactKind::Closure,
+                };
+                self.fact(span, creation, vec![], vec![], budget)?;
+                for capture in module.names.closure_captures(id) {
+                    self.reference(module, span, capture.clone(), budget)?;
+                    self.body
+                        .facts
+                        .last_mut()
+                        .ok_or(DefinitionReferenceError::InvalidContract)?
+                        .kind = FactKind::Capture;
+                }
+            }
+            ExprKind::Missing => return Err(DefinitionReferenceError::InvalidContract),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn collect(
+    module: &CheckedAnalysis,
+    owners: &HashMap<HirOwner, usize>,
+    builders: &mut [BodyBuilder],
+    budget: &mut SourceBudget<'_>,
+) -> Result<(), DefinitionReferenceError> {
+    let hir = &module.lowered.module.nodes;
+    let table = module.typed.type_table();
+    for (id, expression) in hir.expressions() {
+        budget.charge(1, 0)?;
+        if let Some(index) = owners.get(&id.owner()) {
+            builders[*index].expression(module, id, &expression.kind, budget)?;
+        }
+    }
+    for (id, _) in hir.places() {
+        budget.charge(1, 0)?;
+        let Some(index) = owners.get(&id.owner()) else {
+            continue;
+        };
+        let body = &mut builders[*index];
+        let span = hir.place_span(id);
+        if let Some(name) = module.names.place_resolution(id) {
+            body.reference(module, span, name, budget)?;
+        }
+        if let Some(ty) = table.place_type(id) {
+            body.fact(span, FactKind::Type, vec![], vec![ty.clone()], budget)?;
+        }
+        if let Some(field) = table.place_field(id) {
+            body.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
+        }
+        if let Some(interface) = table.place_index(id) {
+            body.fact(
+                span,
+                FactKind::Protocol,
+                vec![],
+                vec![Ty::interface(interface.clone())],
+                budget,
+            )?;
+        }
+        if let Some((interface, method)) = table.place_index_write(id) {
+            body.fact(
+                span,
+                FactKind::Protocol,
+                vec![method.clone()],
+                vec![Ty::interface(interface.clone())],
+                budget,
+            )?;
+        }
+    }
+    for (id, span) in hir.type_ref_sites() {
+        budget.charge(1, 0)?;
+        let Some(body) = owners.get(&id.owner()) else {
+            continue;
+        };
+        let initializer = builders[*body].span;
+        if span.start < initializer.start || span.end > initializer.end {
+            continue;
+        }
+        if let Some(fact) = table.type_ref(id) {
+            let target = match &fact.target {
+                Some(ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id)) => {
+                    Some(id.clone())
+                }
+                _ => None,
+            };
+            builders[*body].fact(
+                span,
+                FactKind::Type,
+                target.into_iter().collect(),
+                vec![fact.ty.clone()],
+                budget,
+            )?;
+        }
+        if let Some(interface) = table.constraint(id) {
+            builders[*body].fact(
+                span,
+                FactKind::Protocol,
+                vec![],
+                vec![Ty::interface(interface.clone())],
+                budget,
+            )?;
+        }
+    }
+    for (id, _) in hir.patterns() {
+        budget.charge(1, 0)?;
+        let Some(body) = owners.get(&id.owner()) else {
+            continue;
+        };
+        let targets = table
+            .pattern_fields(id)
+            .unwrap_or_default()
+            .iter()
+            .cloned()
+            .chain(table.pattern_variant(id).cloned())
+            .collect();
+        builders[*body].fact(
+            hir.pattern_span(id),
+            FactKind::Member,
+            targets,
+            vec![],
+            budget,
+        )?;
+    }
+    Ok(())
+}

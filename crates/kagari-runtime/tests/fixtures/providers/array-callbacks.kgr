@@ -1,0 +1,6 @@
+native fn from_fn<T>(count: u64, callback: fn(u64) -> T) -> [T];
+
+fn main() -> i32 {
+    val values = from_fn(2u64, |index: u64| [20 + (index as i32) * 2]);
+    values[0u64][0u64] + values[1u64][0u64]
+}

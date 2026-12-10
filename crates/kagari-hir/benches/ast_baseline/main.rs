@@ -16,30 +16,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::lower::lower_module;
 use kagari_source::source::SourceFile;
 use kagari_syntax::{
     ast::{module::ModuleSyntax, views::ExprView, visit::NodeRef},
     lexer::lex,
-    parser::{Parse, ParseMode, ParseOptions, parse},
+    parser::{Parse, ParseOptions, parse},
 };
 use serde_json::{Value, json};
 
 use crate::workloads::Workload;
 
-fn parse_source(workload: &Workload, source: &SourceFile) -> Parse {
-    let mode = if workload.declarations {
-        ParseMode::Declarations
-    } else {
-        ParseMode::Source
-    };
+fn parse_source(_workload: &Workload, source: &SourceFile) -> Parse {
     parse(
         source,
-        ParseOptions {
-            mode,
-            ..Default::default()
-        },
+        ParseOptions::default(),
         &CancellationToken::default(),
     )
     .expect("fresh cancellation token")
@@ -107,7 +99,7 @@ fn verify(workload: &Workload) -> Value {
         diagnostics += parsed.diagnostics().len();
         fields += read_fields(&selected_expressions(&parsed.module()));
         if !workload.erroneous && !workload.declarations {
-            functions += lower_module(source).module.functions.len();
+            functions += lower_module(source).module.headers.functions.len();
         }
     }
     assert_eq!(

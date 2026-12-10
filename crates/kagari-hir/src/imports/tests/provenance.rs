@@ -1,245 +1,99 @@
 use crate::{
     hir::item::module::ImportLeaf,
     imports::{
-        BindingOrigin, DirectiveResolution, ImportKind, LocalName, ModuleGraph, ModuleOrderError,
-        NamespaceId, ResolvedTarget, SourceUnit,
-        bindings::LookupOutcome,
+        InstalledPrefixId, LocalName, ModuleGraph, ModuleOrderError, NamespaceId, ResolvedTarget,
+        SourceUnit,
         catalog::{LookupContext, LookupResult, NamespaceResult},
-        tests::{analyze, insert},
     },
     lower::lower_module,
-    resolver::{resolved::DeclarationNames, table::NameResolution},
 };
-use kagari_common::{
-    identity::{
-        ModuleIdentity, map::DefinitionContext, metadata::DefinitionMetadata,
-        table::DefinitionTableError,
-    },
-    span::Span,
-};
-use kagari_source::{
-    diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
-};
+use kagari_base::{identity::ModuleIdentity, span::Span};
+use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::parser::{ParseOptions, parse};
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::sync::Arc;
 
 #[test]
-fn module_handles_require_the_owning_context_prefix_and_actual_namespace() {
-    let lowered = lower_module(&SourceFile::new("same", "pub fn value() {}"));
-    let context = DefinitionContext::new().unwrap();
-    let graph = ModuleGraph::build([&lowered], &context, &Default::default()).unwrap();
-    let foreign = ModuleGraph::build(
-        [&lowered],
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let unit = SourceUnit::of(&lowered, &graph.catalog.definitions);
-    let foreign_unit = SourceUnit::of(&lowered, &foreign.catalog.definitions);
+fn catalog_checks_exact_source_units_and_actual_prefix_membership() {
+    let identity = ModuleIdentity::new("test", ["same"]).unwrap();
+    let lowered = lower_module(
+        &SourceFile::new_in_module("same", "pub fn value() {}", identity.clone()).unwrap(),
+    );
+
+    let late = ModuleIdentity::new("test", ["not_installed"]).unwrap();
+    let cancel = Default::default();
+    let graph = ModuleGraph::build([&lowered], &cancel).unwrap();
+    let foreign = ModuleGraph::build([&lowered], &cancel).unwrap();
+    let unit = graph.catalog.source_unit(&identity).unwrap();
+    let foreign_unit = foreign.catalog.source_unit(&identity).unwrap();
     assert_eq!(unit.file, foreign_unit.file);
     assert_eq!(unit.revision, foreign_unit.revision);
     assert_eq!(unit.arena, foreign_unit.arena);
-    assert_ne!(unit.module, foreign_unit.module);
-    assert!(!foreign_unit.matches(&lowered, &graph.catalog.definitions));
-    let late = context
-        .intern_module(&ModuleIdentity::single_file("late"))
-        .unwrap();
-    let ctx = LookupContext::new(&unit.module);
-    for (handle, error) in [
-        (foreign_unit.module, DefinitionTableError::ForeignTable),
-        (late, DefinitionTableError::InvalidIndex),
-    ] {
-        assert!(graph.node(&handle).is_none());
-        assert_eq!(
-            graph.reachable_order(&handle, &Default::default()),
-            Err(ModuleOrderError::Identity(error))
-        );
-        let prefix = NamespaceId::InstalledPrefix(handle);
-        assert_eq!(
-            graph
-                .catalog
-                .lookup_member(
-                    &ctx,
-                    &prefix,
-                    "value",
-                    NameNamespace::Value,
-                    &Default::default()
-                )
-                .unwrap(),
-            LookupResult::StaleSource
-        );
-        assert_eq!(
-            graph
-                .catalog
-                .namespace_of(
-                    &ctx,
-                    &ResolvedTarget::Namespace(prefix),
-                    &Default::default()
-                )
-                .unwrap(),
-            NamespaceResult::StaleSource
-        );
-        assert_eq!(
-            graph
-                .catalog
-                .lookup_member(
-                    &LookupContext::new(&handle),
-                    &NamespaceId::Module(unit.clone()),
-                    "value",
-                    NameNamespace::Value,
-                    &Default::default()
-                )
-                .unwrap(),
-            LookupResult::StaleSource
-        );
-    }
-    assert!(!graph.catalog.valid(&foreign_unit));
-    let imports = graph.imports_for(&unit).unwrap().clone();
-    let names = DeclarationNames {
-        items: imports.scope.clone(),
-        imports,
-        catalog: graph.catalog.clone(),
-    };
-    assert!(
-        DefinitionMetadata::checked(
-            graph.catalog.definitions.clone(),
-            names.clone(),
-            &Default::default()
-        )
-        .is_ok()
-    );
-    assert!(
-        DefinitionMetadata::checked(
-            foreign.catalog.definitions.clone(),
-            names.clone(),
-            &Default::default()
-        )
-        .is_err()
-    );
-    let mixed = DeclarationNames {
-        catalog: foreign.catalog.clone(),
-        ..names
-    };
-    assert!(
-        DefinitionMetadata::checked(
-            graph.catalog.definitions.clone(),
-            mixed,
-            &Default::default()
-        )
-        .is_err()
-    );
-    // Registering an identity is not the same as adding a graph/source namespace.
-    let rebuilt = ModuleGraph::build([&lowered], &context, &Default::default()).unwrap();
-    assert!(rebuilt.catalog.definitions.module_identity(late).is_ok());
-    assert!(rebuilt.node(&late).is_none());
+    assert_ne!(unit, foreign_unit);
+    assert!(unit.matches(&lowered, &graph.catalog));
+    assert!(!foreign_unit.matches(&lowered, &graph.catalog));
+    assert!(graph.imports_for(&foreign_unit).is_none());
+    assert!(graph.catalog.module_for_unit(&foreign_unit).is_none());
     assert_eq!(
-        rebuilt.reachable_order(&late, &Default::default()),
-        Err(ModuleOrderError::Missing(ModuleIdentity::single_file(
-            "late"
-        )))
+        graph.reachable_order(&late, &cancel),
+        Err(ModuleOrderError::Missing(late))
     );
-}
 
-#[test]
-fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
-    let mut sources = SourceDatabase::default();
-    insert(&mut sources, "m", "pub mod nested;");
-    let leaf = insert(
-        &mut sources,
-        "m::nested",
-        "pub fn value() -> i32 { 7 } pub struct Data {}",
-    );
-    let text = "// 中文😀\r\nuse pkg::m::{nested::value as v, nested::Data};\r\nuse pkg::m; fn main(x: m::nested::Data) -> i32 { m::nested::value() + v() }";
-    let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&sources);
-    assert!(
-        snapshot.check_program(root, &Default::default()).is_ok(),
-        "{:?}",
-        snapshot.file(root).unwrap().result().diagnostics()
-    );
-    let imports = &snapshot.file(root).unwrap().result().facts().names.imports;
-    assert_eq!(imports.directives.len(), 3);
-    let [first, second, third] = imports.directives.as_slice() else {
-        unreachable!()
+    let ctx = LookupContext::new(&unit);
+    let root = graph
+        .catalog
+        .absolute(&ctx, &["crate".into()], NameNamespace::Type, &cancel)
+        .unwrap()
+        .hit()
+        .unwrap();
+    let ResolvedTarget::Namespace(prefix @ NamespaceId::InstalledPrefix(_)) = root.target else {
+        panic!("expected an installed package root");
     };
-    assert!(matches!(&first.kind, ImportKind::Named { alias: Some(name) } if name.as_str() == "v"));
-    assert!(matches!(second.kind, ImportKind::Named { alias: None }));
-    assert!(matches!(third.kind, ImportKind::Named { alias: None }));
+    let package = ModuleIdentity::root(identity.package().clone());
+    assert_eq!(graph.catalog.module_for_namespace(&prefix), Some(&package));
+    assert!(graph.node(&package).is_none());
     assert_eq!(
-        &text[first.span.range.start..first.span.range.end],
-        "nested::value as v"
+        foreign
+            .catalog
+            .namespace_of(&LookupContext::new(&foreign_unit), &root.target, &cancel)
+            .unwrap(),
+        NamespaceResult::StaleSource
     );
     assert_eq!(
-        &text[second.span.range.start..second.span.range.end],
-        "nested::Data"
+        graph
+            .catalog
+            .lookup_member(
+                &LookupContext::new(&foreign_unit),
+                &NamespaceId::Module(unit),
+                "value",
+                NameNamespace::Value,
+                &cancel
+            )
+            .unwrap(),
+        LookupResult::StaleSource
     );
-    assert_eq!(first.root_span, second.root_span);
+
+    let uninstalled = NamespaceId::InstalledPrefix(InstalledPrefixId {
+        anchor: unit,
+        depth: 1,
+    });
+    assert!(graph.catalog.module_for_namespace(&uninstalled).is_none());
     assert_eq!(
-        &text[first.root_span.range.start..first.root_span.range.end],
-        "pkg::m::{nested::value as v, nested::Data}"
+        graph
+            .catalog
+            .namespace_of(&ctx, &ResolvedTarget::Namespace(uninstalled), &cancel)
+            .unwrap(),
+        NamespaceResult::NotNamespace
     );
-    for path in ["m::nested::Data", "m::nested::value()"] {
-        let offset = text.rfind(path).unwrap();
-        let root_hit = snapshot.source_target_at(root, offset).unwrap();
-        assert!(
-            matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.identity(unit.module).path == ["m"])
-        );
-        let child = snapshot
-            .source_target_at(root, offset + "m::".len())
-            .unwrap();
-        assert!(
-            matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.identity(unit.module).path == ["m", "nested"])
-        );
-        let target = snapshot
-            .source_target_at(root, offset + "m::nested::".len())
-            .unwrap();
-        assert!(
-            matches!(target.target, ResolvedTarget::Source(ref source) if source.unit.file == leaf)
-        );
-        assert!(matches!(
-            target.via.first(),
-            Some(BindingOrigin::NamedImport(_))
-        ));
-    }
-    let lowered = lower_module(&SourceFile::new("root", text));
-    for (slot, tokens) in [
-        vec!["pkg", "m", "nested", "value"],
-        vec!["pkg", "m", "nested", "Data"],
-        vec!["pkg", "m"],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let sites = lowered.source_map.import_path(slot);
-        assert_eq!(sites.len(), tokens.len());
-        for ((_, span), token) in sites.iter().zip(tokens) {
-            assert_eq!(&text[span.start..span.end], token);
-            let hit = snapshot.source_target_at(root, span.start);
-            if token == "pkg" && slot < 2 {
-                // Source-only package roots have no namespace target or enclosing leaf fallback.
-                assert!(hit.is_none());
-                continue;
-            }
-            let hit = hit.unwrap();
-            match token {
-                "pkg" => assert!(matches!(hit.target,
-                    ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.identity(unit.module).path == ["m"])),
-                "m" | "nested" => assert!(matches!(hit.target,
-                    ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.identity(unit.module).path == if token == "m" { vec!["m"] } else { vec!["m", "nested"] })),
-                _ => assert!(matches!(hit.target,
-                    ResolvedTarget::Source(ref source) if source.unit.file == leaf)),
-            }
-        }
-    }
-    let grouped_root = text.find("pkg::m").unwrap() + "pkg::".len();
-    assert!(
-        snapshot
-            .module_documentation_at(root, grouped_root)
-            .is_some()
+    assert_eq!(
+        graph
+            .catalog
+            .lookup_member(&ctx, &uninstalled, "value", NameNamespace::Value, &cancel)
+            .unwrap(),
+        LookupResult::NotNamespace
     );
+    assert!(graph.catalog.source_declarations(&unit).is_some());
+    assert!(graph.catalog.source_declarations(&foreign_unit).is_none());
 }
 
 #[test]
@@ -279,7 +133,8 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
             assert_eq!(span.end, text.len());
         }
         let lowered = lower_module(&source);
-        let [import] = lowered.module.imports.as_slice() else {
+        let imports = lowered.module.imports_with_sites().collect::<Vec<_>>();
+        let [(import, site)] = imports.as_slice() else {
             panic!("one recovered leaf expected for {text}");
         };
         assert_eq!(
@@ -288,26 +143,21 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
         );
         assert_eq!(import.local_name(), (!path.is_empty()).then_some(path));
         assert!(matches!(import.kind, ImportLeaf::Named { alias: None }));
-        assert_eq!(import.root_span, import.span);
-        assert_eq!(&text[import.span.start..import.span.end], leaf);
+        assert_eq!(site.root, site.leaf);
+        assert_eq!(&text[site.leaf.start..site.leaf.end], leaf);
         if text == "use ;" {
-            assert_eq!(import.span, Span::new(4, 4));
+            assert_eq!(site.leaf, Span::new(4, 4));
         }
-        let sites = lowered.source_map.import_path(0);
-        assert_eq!(sites.len(), usize::from(!path.is_empty()));
-        if let [(_, span)] = sites {
-            assert_eq!(&text[span.start..span.end], "a");
-            assert_eq!(span.start, 4);
-        }
-        let graph = ModuleGraph::build(
-            [&lowered],
-            &DefinitionContext::new().unwrap(),
-            &Default::default(),
-        )
-        .unwrap();
+
+        let graph = ModuleGraph::build([&lowered], &Default::default()).unwrap();
         let facts = graph
-            .imports_for(&SourceUnit::of(&lowered, &graph.catalog.definitions))
+            .imports_for(&graph.catalog.unit_for_lowering(&lowered).unwrap())
             .unwrap();
+        let [directive] = facts.directives.as_slice() else {
+            panic!("one recovered directive expected for {text}");
+        };
+        assert_eq!(directive.span, source.span(site.leaf));
+        assert_eq!(directive.root_span, source.span(site.root));
         assert_eq!(
             facts
                 .diagnostics
@@ -316,170 +166,11 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
                 .collect::<Vec<_>>(),
             [DiagnosticKind::UnknownName { name: path.into() }]
         );
-        assert_eq!(facts.diagnostics[0].span, Some(import.span));
+        assert_eq!(facts.diagnostics[0].span, Some(site.leaf));
         for namespace in NameNamespace::ALL {
             assert!(facts.scope.lookup(path, namespace).is_none());
         }
     }
-}
-
-#[test]
-fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
-    let mut sources = SourceDatabase::default();
-    let tree = insert(
-        &mut sources,
-        "tree",
-        "pub mod middle; pub fn value() -> i32 { 7 }",
-    );
-    insert(&mut sources, "tree::middle", "pub mod leaf;");
-    let text = "// 中文😀\r\nuse super::super::{value as v, middle::leaf as current};\r\nuse super::super::super::super::value as missing;\r\nfn main() -> i32 { v() }";
-    let file = insert(&mut sources, "tree::middle::leaf", text);
-    let snapshot = analyze(&sources);
-    let facts = &snapshot.file(file).unwrap().result().facts().names.imports;
-    assert_eq!(facts.directives.len(), 3);
-    assert_eq!(
-        facts
-            .diagnostics
-            .iter()
-            .map(|d| d.kind.clone())
-            .collect::<Vec<_>>(),
-        [DiagnosticKind::UnknownName {
-            name: "super::super::super::super::value".into()
-        }]
-    );
-    assert!(snapshot.check_program(file, &Default::default()).is_err());
-    let lowered = lower_module(&SourceFile::new("leaf", text));
-    for (slot, expected) in [
-        vec!["super", "super", "value"],
-        vec!["super", "super", "middle", "leaf"],
-        vec!["super", "super", "super", "super", "value"],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let sites = lowered.source_map.import_path(slot);
-        assert_eq!(sites.len(), expected.len());
-        for (index, ((_, span), token)) in sites.iter().zip(expected).enumerate() {
-            assert_eq!(&text[span.start..span.end], token);
-            let hit = snapshot.source_target_at(file, span.start);
-            if slot == 2 && index >= 2 {
-                // The third `super` reaches the absent package-root namespace; the fourth underflows.
-                assert!(
-                    hit.is_none(),
-                    "package root/underflow must not resolve at {span:?}"
-                );
-                continue;
-            }
-            let hit = hit.unwrap();
-            if slot == 0 && index == 2 {
-                assert!(matches!(hit.target,
-                    ResolvedTarget::Source(ref source) if source.unit.file == tree));
-            } else {
-                let expected_path = match index {
-                    0 | 2 => vec!["tree", "middle"],
-                    1 => vec!["tree"],
-                    3 => vec!["tree", "middle", "leaf"],
-                    _ => unreachable!(),
-                };
-                assert!(matches!(hit.target,
-                    ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
-                        if snapshot.module_graph().catalog.identity(unit.module).path == expected_path));
-            }
-        }
-    }
-    let call = snapshot
-        .source_target_at(file, text.rfind("v()").unwrap())
-        .unwrap();
-    assert!(matches!(call.target, ResolvedTarget::Source(ref source) if source.unit.file == tree));
-    assert!(
-        matches!(call.via.first(), Some(BindingOrigin::NamedImport(id)) if id == &facts.directives[0].id)
-    );
-    for namespace in NameNamespace::ALL {
-        assert!(facts.scope.lookup("missing", namespace).is_none());
-    }
-}
-
-#[test]
-fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
-    let mut sources = SourceDatabase::default();
-    insert(&mut sources, "library", "pub fn value() -> i32 { 7 }");
-    insert(&mut sources, "left", "pub use pkg::library::value;");
-    insert(&mut sources, "right", "pub use pkg::library::value;");
-    let text = "use pkg::left::*; use pkg::right::*; fn main() -> i32 { value() }";
-    let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&sources);
-    assert!(snapshot.check_program(root, &Default::default()).is_ok());
-    let hit = snapshot
-        .source_target_at(root, text.rfind("value()").unwrap())
-        .unwrap();
-    assert_eq!(
-        hit.via
-            .iter()
-            .filter(|origin| matches!(origin, BindingOrigin::GlobImport(_)))
-            .count(),
-        2
-    );
-    let broken_text = "use pkg::left::missing as value; use pkg::right::*; use missing::Option; fn main() -> i32 { value() }";
-    let broken = insert(&mut sources, "broken", broken_text);
-    let snapshot = analyze(&sources);
-    let imports = &snapshot
-        .file(broken)
-        .unwrap()
-        .result()
-        .facts()
-        .names
-        .imports;
-    assert!(matches!(
-        imports.scope.lookup("value", NameNamespace::Value),
-        Some(NameResolution::Unique(_))
-    ));
-    assert!(matches!(
-        imports.scope.lookup("Option", NameNamespace::Type),
-        Some(NameResolution::Unique(_))
-    ));
-    assert!(matches!(&imports.directives[0].resolution,
-        DirectiveResolution::Named(outcomes) if outcomes.types == LookupOutcome::Absent && outcomes.values == LookupOutcome::Absent));
-    assert!(snapshot.check_program(broken, &Default::default()).is_err());
-    assert!(
-        imports.dependencies.iter().any(|module| snapshot
-            .module_graph()
-            .catalog
-            .identity(*module)
-            .path
-            == ["left"])
-    );
-    assert!(
-        snapshot
-            .source_target_at(broken, broken_text.rfind("value()").unwrap())
-            .is_some()
-    );
-}
-
-#[test]
-fn unused_leaf_imports_keep_facade_and_implementation_dependencies() {
-    let mut sources = SourceDatabase::default();
-    insert(&mut sources, "library", "pub fn value() -> i32 { 1 }");
-    insert(&mut sources, "facade", "pub use pkg::library::value;");
-    let root = insert(&mut sources, "root", "use pkg::facade::value; fn main() {}");
-    let snapshot = analyze(&sources);
-    let imports = &snapshot.file(root).unwrap().result().facts().names.imports;
-    for name in ["facade", "library"] {
-        assert!(
-            imports.directives[0]
-                .direct_dependencies
-                .iter()
-                .any(|module| snapshot.module_graph().catalog.identity(*module).path == [name])
-        );
-        assert!(
-            imports.dependencies.iter().any(|module| snapshot
-                .module_graph()
-                .catalog
-                .identity(*module)
-                .path
-                == [name])
-        );
-    }
-    assert!(snapshot.check_program(root, &Default::default()).is_ok());
 }
 
 #[test]
@@ -492,14 +183,9 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         "same",
         "fn right() -> i32 { 2 } use missing::two;",
     ));
-    let graph = ModuleGraph::build(
-        [&left, &right],
-        &DefinitionContext::new().unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
+    let graph = ModuleGraph::build([&left, &right], &Default::default()).unwrap();
     for (lowered, own, other) in [(&left, "left", "right"), (&right, "right", "left")] {
-        let unit = SourceUnit::of(lowered, &graph.catalog.definitions);
+        let unit = graph.catalog.unit_for_lowering(lowered).unwrap();
         let facts = graph.imports_for(&unit).unwrap();
         assert_eq!(facts.directives[0].id.unit, unit);
         assert!(facts.scope.lookup(own, NameNamespace::Value).is_some());
@@ -512,27 +198,13 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         )));
     }
     assert!(matches!(
-        graph.reachable_order(
-            &graph
-                .catalog
-                .definitions
-                .lookup_module(left.source.module_identity())
-                .unwrap(),
-            &Default::default()
-        ),
+        graph.reachable_order(left.source.module_identity(), &Default::default()),
         Err(ModuleOrderError::InvalidImports(_))
     ));
-    let ctx = LookupContext {
-        importer: &graph
-            .catalog
-            .definitions
-            .lookup_module(left.source.module_identity())
-            .unwrap(),
-        observations: None,
-        avoid: None,
-    };
+    let importer = graph.catalog.unit_for_lowering(&left).unwrap();
+    let ctx = LookupContext::new(&importer);
     let path = [
-        left.source.module_identity().package.0.clone(),
+        left.source.module_identity().package().as_str().to_owned(),
         "left".into(),
     ];
     assert!(matches!(
@@ -552,18 +224,25 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
     );
     let first = lower_module(&source);
     let second = lower_module(&source);
-    let definitions = DefinitionContext::new().unwrap();
-    let importer = definitions
-        .intern_module(&ModuleIdentity::single_file("other"))
-        .unwrap();
-    let old = ModuleGraph::build([&first], &definitions, &Default::default()).unwrap();
-    let new = ModuleGraph::build([&second], &definitions, &Default::default()).unwrap();
-    let ctx = LookupContext {
-        importer: &importer,
-        observations: None,
-        avoid: None,
+
+    let importer = lower_module(&SourceFile::new("other", ""));
+    let old = ModuleGraph::build([&first, &importer], &Default::default()).unwrap();
+    let new = ModuleGraph::build([&second, &importer], &Default::default()).unwrap();
+    let old_importer = old.catalog.unit_for_lowering(&importer).unwrap();
+    let new_importer = new.catalog.unit_for_lowering(&importer).unwrap();
+    let ctx = LookupContext::new(&old_importer);
+    let current_ctx = LookupContext::new(&new_importer);
+    let old_unit = old.catalog.unit_for_lowering(&first).unwrap();
+    let ns = NamespaceId::Module(old_unit);
+    let current_unit = new.catalog.unit_for_lowering(&second).unwrap();
+    assert_eq!(current_unit.file, old_unit.file);
+    assert_eq!(current_unit.revision, old_unit.revision);
+    assert_ne!(current_unit.arena, old_unit.arena);
+    let wrong_arena = SourceUnit {
+        arena: old_unit.arena,
+        ..current_unit
     };
-    let ns = NamespaceId::Module(SourceUnit::of(&first, &old.catalog.definitions));
+    assert!(new.catalog.module_for_unit(&wrong_arena).is_none());
     let LookupResult::Found(hit) = old
         .catalog
         .lookup_member(&ctx, &ns, "Data", NameNamespace::Type, &Default::default())
@@ -573,13 +252,19 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
     };
     assert_eq!(
         new.catalog
-            .namespace_of(&ctx, &hit.target, &Default::default())
+            .namespace_of(&current_ctx, &hit.target, &Default::default())
             .unwrap(),
         NamespaceResult::StaleSource
     );
     assert_eq!(
         new.catalog
-            .lookup_member(&ctx, &ns, "Data", NameNamespace::Type, &Default::default())
+            .lookup_member(
+                &current_ctx,
+                &ns,
+                "Data",
+                NameNamespace::Type,
+                &Default::default()
+            )
             .unwrap(),
         LookupResult::StaleSource
     );
@@ -595,9 +280,7 @@ fn relowered_same_revision_targets_are_stale_and_strong_collisions_do_not_filter
             .unwrap(),
         LookupResult::Ambiguous(_)
     ));
-    let facts = old
-        .imports_for(&SourceUnit::of(&first, &old.catalog.definitions))
-        .unwrap();
+    let facts = old.imports_for(&old_unit).unwrap();
     assert!(
         facts
             .scope

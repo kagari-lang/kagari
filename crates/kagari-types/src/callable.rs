@@ -1,90 +1,25 @@
-//! Callable implementation selectors with scoped definition identities. Signatures belong to the
-//! declarations lowered from HIR; these identities never reconstruct a signature.
-use crate::{
-    reference::ReferenceAccess,
-    ty::{
-        Ty,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
-};
-use kagari_common::{cancellation::CancellationToken, identity::table::DefinitionId};
-use serde::{Deserialize, Serialize};
+//! Callable kinds and signatures, without binding identities or receiver access policy.
 
-/// Declaration policy is independent of the implementation's provider or entry.
-/// Required methods must permit an implementation; defaults may forbid replacement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MethodPolicy {
-    pub override_allowed: bool,
-    /// A short Rust payload loan required by an explicitly registered member.
-    /// This does not change the nominal receiver's storage or expose Rust traits.
-    pub receiver_access: Option<ReferenceAccess>,
-}
+mod references;
 
-impl Default for MethodPolicy {
-    fn default() -> Self {
-        Self {
-            override_allowed: true,
-            receiver_access: None,
-        }
-    }
-}
+use crate::ty::{Ty, TyKind};
 
-/// A requirement has no executable entry until implementation selection resolves
-/// it. Script bodies and registered Rust entries are executable targets.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum CallableImplementation {
+/// Distinguishes requirements and the two body kinds without selecting an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallableKind {
     Required,
     Script,
-    Native(DefinitionId),
-    /// A trait default applies an ordinary registered function template. Its
-    /// arguments belong to the enclosing trait/method binder, including Self.
-    NativeDefault(NativeDefaultApplication),
+    Native,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NativeDefaultApplication {
-    pub declaration: DefinitionId,
-    pub arguments: Vec<Ty>,
+/// A declared receiver loan names a nominal receiver or its checked binder.
+/// Executable call validation separately checks the installed storage form.
+pub fn receiver_type_valid(ty: &Ty) -> bool {
+    matches!(
+        (ty).kind(),
+        TyKind::Struct(_) | TyKind::NativeObject(_) | TyKind::Parameter(_) | TyKind::SelfType(_)
+    )
 }
-
-impl NativeDefaultApplication {
-    pub fn apply(
-        &self,
-        substitution: &TypeSubstitution<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, TypeTransformError> {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if self.arguments.len() > 4096 {
-            return Err(TypeTransformError::LimitExceeded);
-        }
-        Ok(Self {
-            declaration: self.declaration,
-            arguments: self
-                .arguments
-                .iter()
-                .map(|argument| substitution.apply(argument, cancel))
-                .collect::<Result<_, _>>()?,
-        })
-    }
-}
-
-impl CallableImplementation {
-    pub fn apply(
-        &self,
-        substitution: &TypeSubstitution<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, TypeTransformError> {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        Ok(match self {
-            Self::NativeDefault(application) => {
-                Self::NativeDefault(application.apply(substitution, cancel)?)
-            }
-            _ => self.clone(),
-        })
-    }
-}
-
-mod mapping;
 
 /// Parameter and result semantics, independent of an executable target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

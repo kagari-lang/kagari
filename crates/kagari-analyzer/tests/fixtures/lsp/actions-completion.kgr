@@ -1,0 +1,7 @@
+//! Package help.
+
+mod api;
+
+fn run() -> i32 {
+    hel()
+}

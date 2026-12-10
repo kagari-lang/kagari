@@ -1,0 +1,59 @@
+pub trait Transform {
+    fn step(self) -> i32;
+}
+
+pub struct Input {
+    val count: i32
+}
+
+impl Transform for Input {
+    fn step(self) -> i32 {
+        self.count + 1
+    }
+}
+
+native fn apply<T: Transform + TransformAgain>(value: T) -> i32;
+
+native fn upcast(value: Input) -> Transform;
+
+pub native struct Meter;
+
+impl Transform for Meter {
+    native fn step(self) -> i32;
+}
+
+native fn meter(value: i32) -> Meter;
+
+native fn add(meter: Meter, value: i32) -> i32;
+
+pub fn run(value: i32) -> i32 {
+    val data = Input { count: value };
+    val readout = upcast(data);
+    apply(data) + readout.step()
+}
+
+pub fn select_native(value: i32) -> i32 {
+    apply(meter(value))
+}
+
+pub fn update(value: i32) -> i32 {
+    val meter = meter(value);
+    val previous = add(meter, 1);
+    previous * 10 + add(meter, 2)
+}
+
+pub trait TransformAgain {
+    fn next(self) -> i32;
+}
+
+impl TransformAgain for Input {
+    fn next(self) -> i32 {
+        self.count + 2
+    }
+}
+
+impl TransformAgain for Meter {
+    fn next(self) -> i32 {
+        200
+    }
+}

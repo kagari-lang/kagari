@@ -1,264 +1,466 @@
-use super::collect_module_abi;
-use crate::tests::common::compilation;
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        elaborate::{
-            elaborate,
-            model::{CheckedExprKind, CheckedPlaceKind},
-        },
-        program::lower_program_to_mir,
-    },
+use crate::source::{
+    admission::{AdmissionError, CheckedCompilation},
+    lower::{MirLoweringError, module_contract},
+    program::{SourceProgramError, lower_program_with_demands},
 };
+use crate::tests::{common::source_free_compact, provider};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
-    artifact::{ArtifactBuildOptions, ArtifactCompatibility, KbcArtifact},
-    program::verified::VerifiedBytecodeProgram,
+    verify::{VerifiedCompactProgram, VerifyError},
+    word::{Opcode, Operands, encode},
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, map::DefinitionContext, metadata::DefinitionMetadata,
+use kagari_exec::{
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
+    },
+    exec_types::{PublicItem, verify},
+    ids::FunctionRef,
 };
-use kagari_contract::types::{PublicItem, verify};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
 use kagari_mir::{
-    codec::{decode_program, encode_program},
-    program::verify_program as verify_mir_program,
+    function::{MirFunction, MirModule},
+    instruction::{CallTarget, Instruction, Terminator},
+    verify::{MirVerificationErrorKind, verify_mir},
 };
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
-    declaration::{
-        FieldDef, TypeDef, TypeDefKind,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        module::ModuleDecl,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    },
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{NominalTy, Ty},
     visibility::Visibility,
 };
-use std::sync::Arc;
 
 #[test]
-fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
-    let context = DefinitionContext::new().unwrap();
-    let mut module = ModuleDecl::new(ModuleIdentity {
-        package: PackageId("example".into()),
-        path: vec!["roots".into()],
-    });
-    module.types.push(TypeDef {
-        name: "Player".into(),
-        kind: TypeDefKind::Host(HostTypePolicy {
-            ownership: HostTypeOwnership::HostRoot,
-            reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
-        }),
-        generic_params: vec![],
-        bounds: vec![],
-        fields: vec![FieldDef {
-            name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
-            visibility: Visibility::Public,
-            mutable: true,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: PathAccess::ReadWrite,
-            }),
-        }],
-        variants: vec![],
-    });
-    module.collect_definitions(&context).unwrap();
-    let player = module
-        .definition(DefinitionKind::Struct, "Player", &context.snapshot())
-        .unwrap();
-    let hp = context
-        .snapshot()
-        .lookup_child(player, DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    module.paths.push(HostPathDeclaration {
-        root: player,
-        segments: vec![HostPathSegmentDeclaration::Field(hp)],
-        access: PathAccess::ReadWrite,
-        schema_epoch: 1,
-    });
-    module.types[0].fields.push(FieldDef {
-        name: "parent".into(),
-        ty: Ty::Host(player),
-        visibility: Visibility::Private,
-        mutable: false,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: PathAccess::ReadOnly,
-        }),
-    });
-    module.collect_definitions(&context).unwrap();
-    let metadata = Arc::new(
-        DefinitionMetadata::checked(context.snapshot(), module, &Default::default()).unwrap(),
-    );
-    let mut providers = kagari_stdlib::catalog::shared().unwrap();
-    providers.push(metadata.clone());
-    let mut database = AnalysisDatabase::default();
-    database.set_native_modules(providers);
+fn sealed_host_type_does_not_authorize_a_new_native_entry() {
+    let cancel = Default::default();
     let mut sources = SourceDatabase::default();
     let root = sources
-        .set("external-abi.kgr", "use example::roots::Player; pub fn relay(player: Player) -> Player { player.hp += 1; val hp = player.hp; player } fn main() {}".into(), SourceLayer::Base)
-        .unwrap();
-    let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let declared = snapshot
-        .declaration_snapshot()
-        .files()
-        .find(|file| *file.source().module_identity() == metadata.records().identity)
-        .unwrap();
-    let analyzed = snapshot.file(declared.source().id()).unwrap();
-    assert!(
-        analyzed.result().diagnostics().is_empty(),
-        "{:?}",
-        analyzed.result().diagnostics()
-    );
-    let program = snapshot
-        .check_program(declared.source().id(), &Default::default())
-        .unwrap();
-    let input = compilation(&program);
-    let abi = collect_module_abi(input.module(input.root()).unwrap());
-    let [PublicItem::Type(ty)] = abi.public_items.as_slice() else {
-        panic!("external type ABI")
-    };
-    assert_eq!(ty.kind, metadata.records().types[0].kind);
-    assert_eq!(ty.fields[0], metadata.records().types[0].fields[0]);
-    assert_eq!(
-        ty.fields[1].host_policy,
-        metadata.records().types[0].fields[1].host_policy
-    );
-    assert_eq!(ty.fields[1].visibility, Visibility::Private);
-    let Ty::Host(parent) = ty.fields[1].ty else {
-        panic!("nominal external member")
-    };
-    assert_eq!(
-        analyzed.definitions().resolve(parent).unwrap().to_path(),
-        metadata.definitions().resolve(player).unwrap().to_path()
-    );
-    verify::validate(
-        &abi.public_items,
-        &metadata.records().identity,
-        &Default::default(),
-        analyzed.definitions(),
-    )
-    .unwrap();
-    // This exercises the previously failing recursive external dependency through
-    // both portable products and rejects schema copies that disagree with providers.
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-
-    let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let compilation = CheckedCompilation::from_program(&checked, &Default::default()).unwrap();
-    let mut expanded_paths = Vec::new();
-    for module in compilation.modules() {
-        for input in module.bodies() {
-            let body = elaborate(input, &Default::default()).unwrap();
-            let definitions = input.environment().definitions();
-            for value in &body.operations {
-                if let CheckedExprKind::HostRead(path) = &value.kind {
-                    assert_eq!(
-                        &module.source().text()[value.span.start..value.span.end],
-                        "player.hp"
-                    );
-                    expanded_paths.push(path.contract.fingerprint(definitions).unwrap());
-                }
-            }
-            for (id, place) in &body.places {
-                if let CheckedPlaceKind::Host(path) = &place.kind {
-                    let span = input.place_span(*id).unwrap();
-                    assert_eq!(&module.source().text()[span.start..span.end], "player.hp");
-                    expanded_paths.push(path.contract.fingerprint(definitions).unwrap());
-                }
-            }
-        }
-    }
-    let mut emitted_paths = mir
-        .modules()
-        .iter()
-        .flat_map(|module| &module.functions)
-        .flat_map(|function| &function.blocks)
-        .flat_map(|block| &block.instructions)
-        .filter_map(|instruction| instruction.path_reference())
-        .map(|path| path.contract_fingerprint)
-        .collect::<Vec<_>>();
-    expanded_paths.sort_unstable();
-    emitted_paths.sort_unstable();
-    assert_eq!(expanded_paths.len(), 2);
-    assert_eq!(expanded_paths, emitted_paths);
-
-    let wire = encode_program(&mir, &Default::default()).unwrap();
-    let restored = decode_program(&wire, &Default::default()).unwrap();
-    assert_eq!(
-        wire,
-        encode_program(&restored, &Default::default()).unwrap()
-    );
-    let bytecode = lower_program_to_bytecode(&restored, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    let bytecode = bytecode
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    VerifiedBytecodeProgram::new(bytecode.clone(), &context, &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        bytecode.clone(),
-        ArtifactBuildOptions::default(),
-        &context,
-        &Default::default(),
-    )
-    .unwrap();
-    let bytes = artifact.to_bytes(&context.snapshot()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert_eq!(
-        bytes,
-        decoded.records().to_bytes(decoded.definitions()).unwrap()
-    );
-    let decoded = decoded
-        .import_into(&context, &Default::default())
-        .unwrap()
-        .into_records();
-    decoded
-        .validate_for_loader(
-            &ArtifactCompatibility::default(),
-            &context,
-            &Default::default(),
+        .set(
+            "bounce.kgr",
+            include_str!("../../../../tests/fixtures/host-evidence-only.kgr").into(),
+            SourceLayer::Base,
         )
         .unwrap();
-
-    let mut forged_mir = restored
-        .into_unverified()
-        .import_into(&context, &Default::default())
+    let mut database = SemanticDb::default();
+    let source = sources.snapshot();
+    let signatures = database.snapshot(source.clone(), &cancel).unwrap();
+    let game = signatures
+        .modules()
+        .find(|file| file.source().module_identity().path_eq(&["game"]))
         .unwrap()
-        .into_records();
-    let caller = forged_mir
-        .modules
-        .iter_mut()
-        .find(|module| module.identity == checked.root().lowered.source.module_identity().clone())
+        .source();
+    let owner = DefinitionId::root(game.module_identity().clone()).unwrap();
+    let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
+    let schema = TypeDeclaration {
+        declaration: player,
+        definition: TypeDef {
+            name: "Player".into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::Opaque,
+                reflection: HostReflectionPolicy::Hidden,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
+        },
+    };
+    let evidence = ExecutableModule {
+        identity: game.module_identity().clone(),
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: vec![schema],
+        host_fields: vec![],
+    };
+    let snapshot = database.snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let Err(AdmissionError::MissingNativeEvidence(entry)) =
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(game.module_identity(), &evidence)],
+            &cancel,
+        )
+    else {
+        panic!("a Host schema cannot authorize an authored Native callable")
+    };
+    assert_eq!(entry.name(), Some("bounce"));
+}
+
+#[test]
+fn host_field_lowering_preserves_current_location_and_external_schema() {
+    let cancel = Default::default();
+    let caller_owner = ModuleIdentity::root("relay");
+    let provider_owner = ModuleIdentity::new("example", ["roots"]).unwrap();
+    let mut sources = SourceDatabase::default();
+    let root = provider::document(
+        &mut sources,
+        "relay.kgr",
+        &caller_owner,
+        include_str!("../../../../tests/fixtures/registered-host-fields.kgr"),
+    );
+    provider::document(
+        &mut sources,
+        "roots.kgr",
+        &provider_owner,
+        include_str!("../../../../tests/fixtures/host-field-provider.kgr"),
+    );
+    let source = provider::with_dependency(
+        sources.snapshot(),
+        &caller_owner,
+        "example",
+        &provider_owner,
+    );
+    let mut database = SemanticDb::default();
+    let owner = DefinitionId::root(provider_owner.clone()).unwrap();
+    let host = |name| owner.child(DefinitionKind::HostType, name, 0).unwrap();
+    let player = host("Player");
+    let child = host("Child");
+    let audit = host("Audit");
+    let member = |owner: &DefinitionId, name| {
+        HostFieldRef::new(owner.child(DefinitionKind::Field, name, 0).unwrap()).unwrap()
+    };
+    let baseline = member(&player, "baseline");
+    let hp = member(&child, "hp");
+    let boxed = member(&player, "boxed");
+    let schema = |declaration: &DefinitionId, fields| TypeDeclaration {
+        declaration: declaration.clone(),
+        definition: TypeDef {
+            name: declaration.name().unwrap().into(),
+            kind: TypeDefKind::Host(HostTypePolicy {
+                ownership: HostTypeOwnership::HostRoot,
+                reflection: HostReflectionPolicy::Metadata,
+            }),
+            generic_params: vec![],
+            bounds: vec![],
+            variants: vec![],
+            fields,
+        },
+    };
+    let field_def = |name: &str, ty, visibility, mutable| FieldDef {
+        name: name.into(),
+        ty,
+        visibility,
+        mutable,
+        host_policy: Some(HostFieldPolicy { readable: true }),
+    };
+    let schemas = vec![
+        schema(
+            &player,
+            vec![
+                field_def(
+                    "parent",
+                    Ty::host(player.clone()),
+                    Visibility::Private,
+                    false,
+                ),
+                field_def(
+                    "baseline",
+                    Ty::host(child.clone()),
+                    Visibility::Public,
+                    false,
+                ),
+                field_def(
+                    "boxed",
+                    Ty::structure(NominalTy {
+                        declaration: owner.child(DefinitionKind::Struct, "Boxed", 0).unwrap(),
+                        arguments: vec![],
+                        associated_types: Default::default(),
+                    }),
+                    Visibility::Public,
+                    false,
+                ),
+            ],
+        ),
+        schema(
+            &child,
+            vec![
+                field_def(
+                    "hp",
+                    Ty::builtin(BuiltinType::I32),
+                    Visibility::Public,
+                    true,
+                ),
+                field_def("audit", Ty::host(audit.clone()), Visibility::Private, false),
+            ],
+        ),
+        // Audit never appears in the client’s slot types or field operands.
+        schema(&audit, vec![]),
+    ];
+    let evidence = ExecutableModule {
+        identity: provider_owner.clone(),
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: schemas.clone(),
+        host_fields: vec![hp.clone(), boxed.clone(), baseline.clone()],
+    };
+    let snapshot = database.snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let admit = |evidence: &ExecutableModule| {
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(&provider_owner, evidence)],
+            &cancel,
+        )
+        .unwrap()
+    };
+    let input = admit(&evidence);
+    let provider = input.module(&provider_owner).unwrap();
+    let abi = module_contract(provider, &Default::default()).unwrap();
+    for schema in &schemas {
+        assert!(
+            abi.public_items
+                .contains(&PublicItem::Type(schema.definition.clone()))
+        );
+    }
+    verify::validate(&abi.public_items, &provider_owner, &cancel).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let caller = mir
+        .modules()
+        .iter()
+        .find(|m| &m.identity == mir.root())
         .unwrap();
-    assert_eq!(caller.external_types.len(), 1);
-    caller.external_types[0].definition.fields[0].mutable = false;
-    caller.external_types[0].definition.fields[0]
-        .host_policy
-        .as_mut()
-        .unwrap()
-        .path_access = PathAccess::ReadOnly;
-    assert!(verify_mir_program(forged_mir, &context, &Default::default()).is_err());
+    assert_eq!(caller.external_types.len(), schemas.len());
+    assert!(
+        schemas
+            .iter()
+            .all(|schema| caller.external_types.contains(schema))
+    );
+    assert_relay_order(caller, &baseline, &hp);
 
-    let mut forged_bytecode = bytecode;
-    let caller_index = forged_bytecode.root.index();
-    forged_bytecode.modules[caller_index].external_types[0]
+    let bytecode = source_free_compact(&mir, &cancel);
+    let decoded = bytecode.program();
+    let root = decoded.root;
+    let caller_bytecode = &decoded.modules[root.index()];
+    assert_eq!(caller_bytecode.host_fields.len(), 3);
+    assert!(
+        [&baseline, &hp, &boxed]
+            .into_iter()
+            .all(|field| caller_bytecode.host_fields.contains(field))
+    );
+    let caller_body = |name| {
+        decoded
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(index, body)| {
+                let id = FunctionRef::new(index);
+                (bytecode.owner_module(id) == Some(root)
+                    && body.identity.declaration.name() == Some(name))
+                .then_some(id)
+            })
+            .unwrap()
+    };
+    let update = caller_body("update_boxed");
+    let mut operations = Vec::new();
+    for instruction in bytecode.instructions(update).unwrap() {
+        match (instruction.opcode, instruction.operands) {
+            (Opcode::HostGetFieldRef, Operands::Field { field, .. }) => {
+                assert_eq!(caller_bytecode.host_fields[field as usize], boxed);
+                operations.push("get boxed");
+            }
+            (Opcode::SetStructFieldScalar, _) => operations.push("write count"),
+            (Opcode::HostSetFieldScalar | Opcode::HostSetFieldRef, _) => {
+                panic!("GC field assignment must not copy back to Host")
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(operations, ["get boxed", "write count", "get boxed"]);
+
+    // A caller's copied field policy must agree with the defining module.
+    let mut wrong_schema = decoded.clone();
+    wrong_schema.modules[root.index()]
+        .external_types
+        .iter_mut()
+        .find(|schema| schema.declaration == child)
+        .unwrap()
         .definition
         .fields[0]
         .mutable = false;
-    forged_bytecode.modules[caller_index].external_types[0]
+    assert_eq!(
+        VerifiedCompactProgram::new(wrong_schema, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("external type differs from its owner")
+    );
+    let relay = caller_body("relay");
+    let invalid = u32::try_from(caller_bytecode.host_fields.len()).unwrap();
+    let setter = bytecode
+        .instructions(relay)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::HostSetFieldScalar)
+        .unwrap();
+    let Operands::Field {
+        receiver,
+        value,
+        field,
+    } = setter.operands
+    else {
+        panic!("Host setter requires a field operand");
+    };
+    assert_eq!(caller_bytecode.host_fields[field as usize], hp);
+    let replacement = encode(
+        setter.opcode,
+        Operands::Field {
+            receiver,
+            value,
+            field: invalid,
+        },
+    )
+    .unwrap();
+    let mut wrong_field = decoded.clone();
+    wrong_field.functions[relay.index()].words[setter.start_pc..setter.next_pc]
+        .copy_from_slice(replacement.as_words());
+    assert_eq!(
+        VerifiedCompactProgram::new(wrong_field, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("host field descriptor")
+    );
+
+    let mut forged = caller.clone().into_unverified();
+    forged
+        .external_types
+        .iter_mut()
+        .find(|schema| schema.declaration == child)
+        .unwrap()
         .definition
         .fields[0]
-        .host_policy
-        .as_mut()
-        .unwrap()
-        .path_access = PathAccess::ReadOnly;
-    assert!(VerifiedBytecodeProgram::new(forged_bytecode, &context, &Default::default()).is_err());
+        .mutable = false;
+    assert_eq!(
+        verify_mir(forged, &cancel).unwrap_err().kind,
+        MirVerificationErrorKind::ReadOnlyField
+    );
+
+    // A binding for the writable leaf is not authority to read its intermediate receiver.
+    let incomplete = ExecutableModule {
+        host_fields: vec![hp, boxed],
+        ..evidence
+    };
+    assert!(matches!(
+        lower_program_with_demands(&admit(&incomplete), &Default::default(), None),
+        Err(SourceProgramError::Lowering {
+            error: MirLoweringError::MissingBinding("no registered binding for checked Host field"),
+            ..
+        })
+    ));
+}
+
+fn assert_relay_order(caller: &MirModule, baseline: &HostFieldRef, hp: &HostFieldRef) {
+    let relay = caller.functions.iter().find(|f| f.name == "relay").unwrap();
+    let steps = |stop| {
+        let mut steps = Vec::new();
+        let mut captured_array = None;
+        let mut replacement = None;
+        let mut committed = false;
+        let mut index = None;
+        let mut value = None;
+        let mut player = None;
+        let mut child = None;
+        for instruction in relay_instructions(relay, stop) {
+            match instruction {
+                Instruction::LoadLocal { dst, local } if *local == relay.params[1].local => {
+                    replacement = Some(*dst);
+                }
+                Instruction::Call {
+                    callee: CallTarget::Function(id),
+                    dst,
+                    ..
+                } => {
+                    let name = caller.functions[id.index()].name.as_str();
+                    match name {
+                        "select_target" => captured_array = *dst,
+                        "index" => index = *dst,
+                        "delta" => value = *dst,
+                        other => panic!("unexpected relay call: {other}"),
+                    }
+                    steps.push(name);
+                }
+                Instruction::ReadAggregateIndex {
+                    dst,
+                    base,
+                    index: operand,
+                } => {
+                    assert_eq!(Some(*base), captured_array);
+                    assert_eq!(Some(*operand), index);
+                    player = Some(*dst);
+                    steps.push("index read");
+                }
+                Instruction::HostGetField {
+                    dst,
+                    receiver,
+                    field,
+                } if field == baseline => {
+                    assert_eq!(
+                        Some(*receiver),
+                        if committed { replacement } else { player }
+                    );
+                    child = Some(*dst);
+                    steps.push("get baseline");
+                }
+                Instruction::HostGetField {
+                    receiver, field, ..
+                } => {
+                    assert_eq!(field, hp);
+                    assert_eq!(Some(*receiver), child);
+                    steps.push("get hp");
+                }
+                Instruction::HostSetField {
+                    receiver,
+                    field,
+                    value: operand,
+                } => {
+                    assert_eq!(field, hp);
+                    assert_eq!(Some(*receiver), child);
+                    assert_eq!(Some(*operand), value);
+                    committed = true;
+                    steps.push("set hp");
+                }
+                _ => (),
+            }
+        }
+        steps
+    };
+    assert_eq!(steps(true), ["select_target", "index"]);
+    assert_eq!(
+        steps(false),
+        [
+            "select_target",
+            "index",
+            "delta",
+            "index read",
+            "get baseline",
+            "set hp",
+            "get baseline",
+            "get hp"
+        ]
+    );
+}
+
+// The fixture has one `if stop` and no loops. Walk the chosen branch rather
+// than treating basic-block storage order as execution order.
+fn relay_instructions(function: &MirFunction, stop: bool) -> Vec<&Instruction> {
+    let mut instructions = Vec::new();
+    let mut next = function.entry;
+    for _ in &function.blocks {
+        let block = &function.blocks[next.index()];
+        instructions.extend(&block.instructions);
+        next = match block.terminator.as_ref().unwrap() {
+            Terminator::Jump(target) => *target,
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => {
+                if stop {
+                    *then_block
+                } else {
+                    *else_block
+                }
+            }
+            Terminator::Return(_) => return instructions,
+            other => panic!("unexpected relay terminator: {other:?}"),
+        };
+    }
+    panic!("relay did not return")
 }

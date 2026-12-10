@@ -1,0 +1,35 @@
+fn named(x: i32) -> i32 {
+    x
+}
+
+fn folded() -> i32 {
+    1 + 2
+}
+
+fn local() -> fn(i32) -> i32 {
+    fn inner(x: i32) -> i32 {
+        x
+    }
+    inner
+}
+
+fn closure() -> fn(i32) -> i32 {
+    |x: i32| x
+}
+
+fn other_closure() -> fn(i32) -> i32 {
+    |x: i32| 42
+}
+
+async fn asynchronous(x: i32) -> i32 {
+    val factory = async || {
+        val block = async {
+            val read = || x;
+            read()
+        };
+        block.await
+    };
+    factory().await
+}
+
+static val VALUE: i32 = 7;

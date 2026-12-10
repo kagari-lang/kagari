@@ -1,0 +1,3 @@
+pub host struct Item {
+    pub val score: i32,
+}

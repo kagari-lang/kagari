@@ -16,14 +16,14 @@ fn keep<T>(value: T) -> T {
 }
 
 trait Capture {
-    fn capture<T>(self, value: T) -> fn() -> i32 {
-        val boxed: Box<Wrapped<T>> = Box { item: Wrapped::Some(value) };
+    fn capture(self, value: Item) -> fn() -> i32 {
+        val boxed: Box<Wrapped<Item>> = Box { item: Wrapped::Some(value) };
         boxed.item = Wrapped::Some(value);
         || {
-            val held: Box<Wrapped<T>> = keep(boxed);
+            val held: Box<Wrapped<Item>> = keep(boxed);
             match held.item {
                 Wrapped::Some(inner) => {
-                    val again: T = keep(inner);
+                    val again: Item = keep(inner);
                     helper()
                 },
                 Wrapped::None => 0

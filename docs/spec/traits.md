@@ -5,10 +5,9 @@ This document defines Kagari traits and their use as interface value types.
 The main goal is to preserve useful abstraction mechanisms from Rust-like languages while keeping the script-facing model closer to Kotlin interfaces than Rust trait objects.
 
 Reflection rules are defined separately in [reflection.md](reflection.md).
-The 26 language traits are explicit standard-library registrations under core's
-ops, cmp, hash, fmt, iter and convert modules; see the
-[registration declarations](../../crates/kagari-stdlib/src/foundation.rs).
-Their generated KGR views are analyzed as ordinary traits. Reserved
+The 26 language traits are declared in [authored core source](../../library/core/),
+in the `ops`, `cmp`, `hash`, `fmt`, `iter` and `convert` modules. They are checked
+as ordinary source traits, whether or not the host installs stdlib. Reserved
 `#[lang = "role"]` attributes identify declarations for syntax and implicit value
 rules; an application trait with the same name does not acquire that role.
 Native libraries register their declarations and Rust implementations together.
@@ -39,7 +38,6 @@ The current trait scope excludes:
 - specialization
 - negative impls
 - auto traits
-- full Rust-style coherence and orphan behavior
 - higher-rank bounds
 - higher-kinded type parameters and projection-heavy solving beyond the bounded associated type normalizer
 
@@ -58,15 +56,17 @@ Debug also remain available through compatible interfaces; boxing adds no protoc
 Concrete applied implementations can become interface values, including generic
 receiver shapes such as `Vec<T>` becoming `List<T>`. Existing interface values
 upcast through declared parents. Their arguments remain invariant, and their
-checked associated outputs and receiver generations are preserved. Shared generic
-methods and ordinary trait-bound calls do not require a universal Object type.
+checked associated outputs and receiver generations are preserved. Ordinary
+trait-bound calls do not require a universal Object type.
 Identity operators require statically known concrete object operands, as specified
 in [value semantics](value-semantics.md#operators-and-defaults).
 
 A declared bound supplies interface-construction evidence for a type parameter or
-an associated projection already proved by the bounded solver. This works in
-specialized functions and shared generic methods, including defaults, overrides,
-private helpers and retained closures. For example:
+an associated projection already proved by the bounded solver. Inside a trait's
+default method, its own `Self` can use the enclosing trait bound in the same way:
+`IteratorExt::map` stores `self` as `Iterator<Item = Self::Item>`, not as an
+iterator of an arbitrary item type. This works in specialized functions and
+methods, including defaults, overrides, private helpers and retained closures. For example:
 
 ```text
 trait Read { fn read(self) -> i32; }
@@ -95,12 +95,16 @@ can construct later using their pinned evidence, including after reload. This
 provides neither Any nor downcasts, broader host-reference escape, nested-container
 conversion or common-trait inference.
 
-Source-authored impl targets remain concrete receiver types; installed native
+A [blanket impl](#blanket-trait-implementations) can match a type parameter;
+this does not make a trait eligible for dynamic dispatch. Installed native
 implementations may also define protocols on nominal interface values. Their
 signatures, type-owned protocol ownership and executable targets are checked by
-the same declaration/proof owners. The standard library uses this registration
-path for Iterator's Iterable adapter and collection-interface Debug.
-No collection name grants the implementation or its methods.
+the same declaration/proof owners. The standard library's collection-interface
+`Debug` is ordinary script. Identity `Iterable` for the applied
+`Iterator<Item = T>` interface is an explicit Script implementation in
+[core::iter](../../library/core/core/iter.kgr), not an implicit conversion or a
+blanket implementation for `I: Iterator`. A concrete type may explicitly
+implement both traits; each remains subject to ordinary coherence checks.
 
 ## Accepted interface conversion context
 
@@ -178,10 +182,32 @@ Required constants must be defined in the impl; an explicit definition overrides
 the default and must have the declared type. Unknown or duplicate definitions
 are errors. Associated constants are not module-scope names or exports.
 
-`T::VALUE`, `Self::VALUE`, and concrete type paths resolve from satisfied trait
-bounds or implementations, including supertraits. Multiple same-named members
-are ambiguous; `<T as Trait>::VALUE` selects the owning trait explicitly. The
-compiler specializes each access into its checked scalar value.
+An inherent impl defines a constant directly on its receiver; no trait declaration
+is needed. Both type and initializer are required. For example:
+
+```kagari
+struct Limits {}
+impl Limits {
+    const STEP: i32 = 21;
+    pub const MAX: i32 = Self::STEP * 2;
+}
+```
+
+`Limits::MAX` selects the applicable inherent member before trait candidates.
+Visibility applies to the member itself; importing the owner (even under an alias)
+does not expose its private constants. A generic owner requires its arguments,
+e.g. `Sized<Limits>::WIDTH`, and the applied receiver must satisfy the impl bounds.
+Same-named inherent constants on overlapping receivers are rejected. Initializers
+may reference other local constants, including via `Self::STEP`; cycles and
+invalid unused definitions are errors. A client function reads the provider's
+checked scalar, not a runtime field or a new module-level export. This does not
+permit cross-module references in constant initializers.
+
+For trait lookup, `T::VALUE`, `Self::VALUE` and concrete type paths use satisfied
+bounds or implementations, including supertraits. Multiple trait candidates are
+ambiguous. If `Limits` also implements a trait `DefaultLimit` declaring `MAX`,
+`<Limits as DefaultLimit>::MAX` selects the trait member and `Limits::MAX` the
+inherent one. Both accesses lower to their checked scalar values.
 
 A trait declaring associated constants, and every trait inheriting it, supports
 only static dispatch: it cannot be used as an interface value type. The same
@@ -336,9 +362,12 @@ The important properties are:
 - no runtime interface object is required in the common static generic case
 - no downcast is involved
 
-Bounds resolve in their declaring generic scope. A `where` predicate must name
-a generic parameter or an associated projection rooted in a generic parameter;
-an unknown name or an unrelated concrete type is an invalid target.
+Bounds resolve in their declaring generic scope. A `where` predicate constrains
+the written type: it may be a parameter, a projection, a composite such as
+`Box<T>`, or a concrete type. For `struct Wrap<T> where Box<T>: Marker {}`,
+using `Wrap<i32>` requires `Box<i32>: Marker`, not `i32: Marker`. A closed
+requirement is checked even on an unused declaration; an unknown subject is a
+name error, not evidence for the bound.
 Methods inherit their impl's inline and `where` constraints. A method's own
 constraints apply only within that method. If a method declares a parameter with
 the same name as an inherited parameter, its uses and bounds refer to the method
@@ -368,8 +397,8 @@ Static trait-method calls infer method-local generic arguments from their
 arguments and expected result, check those arguments against the method's
 bounds, and specialize reachable local or dependency-defined implementations.
 The method's arguments follow the implementation's type arguments in the
-concrete instance key. Interface calls retain method arguments separately and
-use the shared generic entry specified below.
+concrete instance key. Dynamic calls instead select fixed-signature interface
+slots on an already applied interface.
 
 ### Contextual static factories
 
@@ -386,8 +415,7 @@ added. Without sufficient constraints, Self remains uninferred even if only one
 implementation exists. Incompatible or unproven receivers remain diagnostics.
 Concrete `Item::make()`, generic `T::make()` and qualified
 `<Item as Factory>::make()` retain ordinary static dispatch and ambiguity rules.
-In shared generic bodies, a bound operation's owner type is distinct from a
-value-level receiver. Only a declared `self` parameter consumes a receiver value;
+A bound operation's owner type is distinct from a value-level receiver. Only a declared `self` parameter consumes a receiver value;
 a static call forwards precisely its declared value arguments, even when empty.
 The selected operation identity and lexical type evidence remain checked across
 reload; ordinary calls select the current implementation, including calls made
@@ -413,19 +441,22 @@ OrderedNumber have no special meaning: without a declaration they are unknown
 traits, and user declarations with those names are ordinary traits. Operators
 still select validated core language-role identities, not same-spelled traits.
 
-Shared generic calls carry checked operations for these requirements, including
+Specialization selects checked operations for these requirements, including
 primitive Neg/Add/Sub/Mul/Div/Rem adapters. Binding Output and leaving it as a
 projection are both supported; neither permits a mismatched executable result.
 Primitive execution retains [checked numeric and failure semantics](failure-semantics.md),
 including source-width overflow checks and once-only ordered evaluation. A user
-implementation executes its own checked body. Shared dispatch does not search for
-traits at runtime or require constructing an interface value for a bound receiver.
+implementation executes its own checked body. A static bound does not require
+runtime trait lookup or construction of an interface value.
 
 ### Generic aggregates
 
-Struct and enum declarations retain generic binders and inline bounds in checked
-signatures. Type applications such as `Cell<i32>` resolve those binders, check
-arity, and preserve declaration identity through imports and facades. Independent
+Struct, enum and trait headers retain both inline bounds and trailing `where`
+predicates. On a trait, `where` follows the supertraits, as in
+`trait Reader<T>: Base where Box<T>: Marker {}`. Members can use the header
+assumptions; a use of `Reader<T>` as a bound, interface type or implemented
+trait must establish its substituted requirements. Type applications such as
+`Cell<i32>` check arity and preserve declaration identity through imports and facades. Independent
 signature queries check applied bounds in parameters, returns, fields and payloads
 after constructing the shared aggregate catalog. Body analysis consumes those
 signatures and checks local annotations and constructors.
@@ -573,20 +604,7 @@ trait TraitName<T1, T2> {
 }
 ```
 
-Grammar shape:
-
-```ebnf
-trait_item       ::= visibility? trait_decl ;
-
-trait_decl       ::= "trait" IDENT generic_param_clause? supertrait_clause? "{" trait_member* "}" ;
-supertrait_clause ::= ":" type_bound_list ;
-
-trait_member     ::= attribute* trait_method | associated_type_decl ;
-trait_method     ::= method_sig (";" | block) ;
-associated_type_decl ::= "type" IDENT generic_param_clause? (":" type_bound_list)? where_clause? ";" ;
-
-method_sig       ::= "fn" IDENT generic_param_clause? "(" method_param_list? ")" return_type? where_clause? ;
-```
+See the [trait grammar](syntax.md#traits) for required, Script and Native members.
 
 Trait members are limited to:
 
@@ -598,45 +616,45 @@ Trait members are limited to:
 
 Trait implementation is distinct from inherent `impl`.
 
-Example:
+For example, a package can implement an imported trait for its own generic type:
 
 ```kagari
-impl Display for Player {
-    fn to_string(self) -> String {
-        self.name
-    }
+use core::fmt::Display;
+use alloc::string::String;
+
+struct Label<T> { val value: T }
+
+impl<T: Display> Display for Label<T> {
+    fn display(self) -> String { self.value.display() }
 }
 ```
 
-Generic implementation:
+`impl<T> Label<T>` without a trait introduces inherent methods or constants instead. See the
+[impl grammar](syntax.md#impl-blocks-and-methods) and [coherence rules](#coherence-guidance).
 
-```kagari
-impl<T> Display for Vec<T>
-where T: Display
-{
-    fn to_string(self) -> String {
-        ...
-    }
-}
+### Blanket trait implementations
+
+A trait impl may use its own type parameter as the entire receiver, not just
+inside a pattern such as `Holder<T>`. For example:
+
+```text
+trait Marker {}
+trait Ready<A> {}
+impl<T: Marker> Ready<T> for T {}
 ```
 
-Grammar shape:
+If `Job: Marker`, the impl proves `Job: Ready<Job>`, not `Job: Ready<bool>`:
+the two occurrences of `T` must denote the same type. The same proof works in
+generic code given `T: Marker`. This rule is for trait impls, not inherent impls;
+it neither relaxes standard-protocol ownership nor creates an interface value.
 
-```ebnf
-impl_block        ::= inherent_impl
-                    | trait_impl ;
-
-inherent_impl     ::= "impl" generic_param_clause? type where_clause? "{" impl_item* "}" ;
-
-trait_impl        ::= "impl" generic_param_clause? trait_ref "for" type where_clause? "{" impl_item* "}" ;
-
-trait_ref         ::= path generic_args? ;
-```
-
-This keeps the language model clear:
-
-- `impl Type { ... }` means inherent methods
-- `impl Trait for Type { ... }` means trait implementation
+Blanket methods use ordinary value passing. Passing a managed `self` preserves
+its identity and aliases; it neither clones the object nor lends a Rust reference.
+Frame rooting, cancellation and trap cleanup are unchanged. A bare-receiver
+blanket must be present at initial publication: [compatible reload](module-activation.md#compatible-declaration-changes)
+cannot add an impl for existing types. A retained caller keeps its selected body
+and type environment; an ordinary call inside it uses the current implementation
+of the already checked declaration.
 
 ## Generic Bounds
 
@@ -660,6 +678,13 @@ Bounds are simple trait references:
 ```kagari
 where T: Display + Clone
 ```
+
+A `where` condition that does not depend on `Self` or a generic parameter must hold
+when the declaration is checked, even if it is never used. In a trait `Sequence`,
+`where Sequence: Eq` tests the named interface type, not the implementing `Self`.
+A resolved type without the required implementation is an unsatisfied bound, not an
+unknown name. Check the whole condition: `where Receiver: Accepts<T>` still depends
+on `T` and must be proved for the chosen application.
 
 Ordinary associated projections and associated equality bindings are supported.
 Higher-rank bounds, arbitrary type equalities and implicit type-level computation
@@ -685,7 +710,7 @@ base trait from a static extension trait when both surfaces are needed.
 | Other parameters and return type | No unresolved `Self`, including nested occurrences such as `Option<Self>`, tuples or function signatures. All types must be representable by the runtime value model. |
 | Ordinary associated types | Bind every output to a caller-known type; normalize projections and check its declared bounds for hidden `Self` dependencies. |
 | Trait type parameters | Resolve through the applied interface type and check their bounds. |
-| Method type parameters | Allowed through the existing checked shared-generic call contract; each call supplies arguments and bound evidence. |
+| Method type parameters | Static-only. A method-local type parameter on any declared or inherited member prevents use as an interface value. |
 | Method bounds | Must be checkable from the interface contract, method arguments and available evidence; no additional dependency on the hidden concrete receiver type. |
 | Parents | Every applied parent recursively satisfies these rules with consistent arguments and associated outputs. |
 | Associated functions without `self` | Static-only; their presence prevents the trait from becoming an interface. |
@@ -716,13 +741,13 @@ trait CloneLike {
 trait Mapper {
     fn map<T: Display>(self, value: T) -> String;
 }
-// Method generics do not prevent interface use.
+// Mapper is a static trait even though its bounds do not depend on Self.
 
 trait Related<T> {}
 trait Processor {
     fn process<T: Related<Self>>(self, value: T);
 }
-// Processor cannot be an interface: its call bound needs the hidden Self.
+// Processor is static-only: its method has a type parameter and a bound on Self.
 
 trait Source {
     type Item: Related<Self>;
@@ -739,11 +764,13 @@ body alone does not make the public interface incompatible.
 
 Kagari's PartialEq is incompatible because `eq` takes `other: Self`; Eq is
 incompatible through that parent. Debug, Display and Hash are checked by their
-actual signatures, not rejected by reserved identity. Iterator, Iterable and
-Index must satisfy the same applied-output and parent checks, without a name
-exemption. GAT/constant exclusions are explicit support limits, not consequences
-of the rule about Self. This design retains Kagari's generic interface methods;
-it does not import Rust's blanket restriction on method type parameters.
+actual signatures, not rejected by reserved identity. `Iterator`, `Iterable` and
+`Index` must satisfy the same exact applied-output and parent checks, without a
+name exemption. For example, calling `iter()` on `Iterable<Item = i32>` returns
+an ordinary `Iterator<Item = i32>` interface value; it does not erase an associated
+output or adapt the result using a special dispatch rule. GAT/constant exclusions
+are explicit support limits, not consequences of the rule about Self. Method-local
+type parameters likewise restrict the dynamic surface, not static trait use.
 
 Diagnostics should identify the offending member/parent and the reason, such as
 `CloneLike cannot be used as an interface: method copy returns erased Self`.
@@ -759,21 +786,19 @@ which interface the user requests; compatibility determines whether it is legal.
 
 Trait methods and inherent methods may have generic parameters in the syntax.
 
-Generic methods are callable through both statically known receivers and interface
-values. Each call supplies its method type arguments and proves their constraints.
-Interface dispatch selects the concrete implementation's override or inherited
-default; holding an object through an interface must not bypass that selection.
+Generic trait methods remain callable on concrete types or through static
+bounds. Each call supplies its method type arguments, proves their constraints,
+and selects a concrete Script or Native application. A trait that declares or
+inherits such a member cannot be used as a dynamic interface value type, even if
+the member is never called. A trait's own type parameters are different: for
+example, `Forward<i32>` can be a dynamic interface if each method has a fixed
+signature after applying `i32`.
 
-Static calls may specialize the implementation. Dynamic calls use checked shared
-entries with explicit type/constraint arguments and may select a precompiled
-specialization when available. Shared script bodies and native bindings obey the
-same signature and constraint rules. Runtime execution does not infer source types
-or require call-time monomorphization. An enclosing generic function may forward
-its checked generic environment, including through retained closures.
-
-This contract supports both script and native shared generic implementations;
-[collection methods](collection-access.md#foundation-algorithms) are consumers of
-the same general interface mechanism.
+An extension trait can provide generic methods for values of a different,
+dynamic-compatible trait without adding slots to that trait. For example,
+`IteratorExt::map` specializes the helper call even when the receiver is an
+`Iterator<Item = i32>` value. Its calls to that value's `next` still select the
+receiver's implementation.
 
 ## Receiver Model
 
@@ -789,6 +814,18 @@ Receiver semantics:
 - receiver passing uses the ordinary parameter value model
 
 This is intentionally not Rust borrowing.
+
+An unqualified ordinary trait method, such as `x.sin()`, uses traits declared in
+or imported into the calling module, including imports through its prelude.
+`use std::math::FloatMath as _;` admits the trait's methods without binding its
+name. A reference to `std::num::ParseError` makes Std implementations participate
+in checking but does not import `FloatMath`. Imports affect candidate lookup,
+not whether an existing implementation proves a bound or conflicts with another.
+
+Methods from a receiver's declared bounds or interface type remain available
+through that surface, including inherited methods. Explicitly qualified trait
+calls resolve the written trait path. The compiler-recognized language protocols
+retain their checked call and operator rules.
 
 ## Planned Downcast
 
@@ -830,27 +867,54 @@ This avoids conflating:
 
 ## Type-Checking Guidance
 
-Trait resolution is intentionally simple.
-
-Trait resolution uses:
-
-- explicit impl lookup by concrete type
-- explicit bound lookup by generic parameter
-- no overlapping impls
-- clear ambiguity errors rather than aggressive inference
-
-If there are multiple plausible impl candidates, the compiler rejects the program instead of selecting one implicitly.
+Selection matches the receiver and the applied trait's ordered arguments with
+one substitution. Call arguments and the expected result can determine a binder
+that the receiver alone does not fix. A matching pattern is only a candidate:
+the checker must prove its substituted bounds from visible implementations or
+the caller's bounds, then normalize associated outputs to check any requested
+equalities. It does not guess an undetermined argument or use a goal to prove
+itself. Search is bounded and cancellable; ambiguity, a cycle or exhausted
+search is not evidence. Source-free executable verification checks the required
+proofs against the executable dependency closure.
 
 ## Coherence Guidance
 
-Kagari does not use Rust's full coherence model.
+An `impl Trait<A, B> for R` belongs to the package of the module declaring the
+impl. If that package owns `Trait`, the orphan check passes. Otherwise inspect
+`R`, then `A`, then `B`, in order. At least one input must have a type constructor
+owned by the impl package. No uncovered impl parameter may appear before the
+first such input. A bare parameter or an unresolved projection containing an
+impl parameter is uncovered there. A constructor covers its arguments, but it
+is local only by its **own** identity: `[Local]` does not make the array type local.
+Bounds and associated output bindings are not inputs to this check.
 
-Coherence rule:
+For example, given `game::api::Convert<S>`, the sibling module `game::compat`
+may implement `Convert<bool> for i32`; an unrelated `plugin` may not. If `Score`
+belongs to `plugin`, consider these alternative headers there:
 
-- within one compilation world, there must be at most one visible impl of a given trait for a given concrete type
+| Header | Orphan check |
+| --- | --- |
+| `impl Convert<bool> for Score` | Passes: local receiver. |
+| `impl<T> Convert<Score> for T` | Fails: uncovered `T` precedes `Score`. |
+| `impl<T> Convert<Score> for [T]` | Passes: the array covers `T`; the next input is local. |
+| `impl Convert<bool> for [Score]` | Fails: neither outer input is local. |
 
-This rule is simple enough to understand and enforce.
-Looser host integration behavior requires a separate language or host-ABI extension.
+This is the rule for **all trait impls**, including conversions and registrations.
+A package alias, re-export, or Rust binding does not transfer ownership. Inherent
+methods have separate defining-module rules. Passing the orphan check neither
+grants visibility nor proves that an impl satisfies its trait or protocol.
+
+Two headers for the same trait conflict if their receiver and ordered trait
+arguments can match the same application. Each header's binders are independent;
+renaming `T` does not create a disjoint impl. In the [blanket example](#blanket-trait-implementations), a separate
+`Ready<Job> for Job` conflicts even if `Job` does not implement `Marker` today.
+Bounds and associated outputs do not distinguish overlapping headers, but
+`Ready<i32> for Job` and `Ready<bool> for Job` have disjoint trait arguments.
+
+Conflicts reject the whole [checked package closure](packages.md#checking-and-host-entries),
+including unused sibling dependencies. Portable named impl headers undergo the
+same orphan and conservative overlap checks. There is no declaration-order priority,
+specialization or negative impl.
 
 ## Host Interoperability
 
@@ -863,7 +927,7 @@ A host object may:
 - participate in `is<T>` and `downcast<T>` if the runtime assigns it a stable concrete type identity
 
 Host borrowing rules do not leak into the script trait model.
-If a host-backed value is exposed through an interface, method calls must still respect host registration, declared access, path mutation and call-boundary rules.
+If a host-backed value is exposed through an interface, method calls must still respect host registration, declared access and call-boundary rules.
 Concrete host types with a checked applied trait table satisfy matching static
 trait bounds. Ordered arguments distinguish `Readable<i32>` from
 `Readable<bool>` on the same host type. A specialized bound call selects the
@@ -877,7 +941,7 @@ Durable host root handles can also be converted to concrete interface values.
 The current trait system includes:
 
 - trait declarations with methods
-- concrete and generic trait impls, specialized at compile time
+- concrete, patterned and conditional blanket trait impls, with compile-time selection
 - generic trait bounds through `where`
 - static method lookup through bounds
 - trait names usable directly as interface value types
@@ -890,7 +954,7 @@ The current trait system includes:
 The current trait system excludes:
 
 - script-level `dyn` trait-object syntax
-- associated consts
+- interface dispatch for traits requiring associated constants
 - specialization
 - interface dispatch for non-interface-compatible methods
 
@@ -924,7 +988,7 @@ Semantic checking applies it to private trait implementations as well, before
 any executable interface table is generated.
 An applied generic trait can be an interface type when its methods meet the
 interface rules; the trait's own type parameters do not count as method-local
-generic parameters. Method-local arguments are checked at each interface call.
+generic parameters. Method-local arguments are checked only on static calls.
 Local and imported interface annotations use these same contracts for argument
 checking, Self substitution, and definition queries. Invalid parameter types retain
 Error facts without discarding later parameters or unrelated declarations.
@@ -963,10 +1027,8 @@ An embedding path that already has a linked implementation can create and
 retain such a value explicitly:
 
 ```rust,ignore
-let value = runtime.make_interface(&loaded_impl, table_index, concrete_value)?;
-let rooted = runtime.root_value(value).expect("valid runtime-owned value");
-let value = rooted.value(runtime.gc()).expect("owning runtime");
-let result = runtime.invoke_interface_method(&value, &method_id, &[])?;
+let interface = runtime.make_interface(&loaded_impl, table_index, &concrete_value)?;
+let result = runtime.invoke_interface_method(&interface, &method_id, &[])?;
 ```
 
 The root must remain alive while the host retains the value. The table index
@@ -981,7 +1043,7 @@ concrete implementations reject the whole reachable closure during signature
 checking, including when unused. Generic templates use the same conservative
 overlap rule across modules as within one module; distinct concrete trait
 applications stay independent. Reachable methods in generic dependency
-implementations are specialized for the receiver's concrete type arguments and
+implementations are specialized for the impl's ordered type arguments and
 linked to the defining module by instance identity. Further trait extensions are
 tracked in the [implementation roadmap](../implementation-roadmap.md).
 
@@ -1026,11 +1088,17 @@ returns `42` from both numeric and string interface instances.
 ### Host Associated Outputs and Interfaces
 
 An offline common `ImplDecl` contains the trait application, ordered concrete
-inputs, associated type bindings and the method mapping. Each output is keyed by
+inputs, associated type bindings and the impl's own method signatures. For a
+source trait the importer must resolve its visible owner; a native binding does
+not declare the trait or grant access to private members. Each output is keyed by
 its trait-owned member identity and has a portable `Ty`. Every declared output must appear
 exactly once, even when no method is called. Signature analysis and artifact
 verification check output bounds and substitute outputs, trait inputs and `Self`
-into the full method contract. Host projections normalize at compile time.
+into the full method contract. Host projections normalize at compile time. An
+independently installed source-trait pin does not change these checked facts or
+supply a compiler reference. Runtime validates the pin against the selected
+executable closure before publication, as specified by
+[Host trait admission](host-interop.md#interaction-with-traits).
 
 A host receiver can satisfy a static generic bound or be converted to a fully
 bound interface such as `Reader<Item = i32>`. The compiler emits a concrete
@@ -1041,8 +1109,8 @@ the mapping and forwarding code before execution. Host effects, installed bindin
 cancellation and call-scoped receiver borrowing remain enforced.
 
 The interface payload may retain a registered durable `HostRoot`, whose registry
-ownership, concrete type and schema are checked. Borrow tokens and path views
-cannot be retained in an interface. Boxing does not transfer ownership of the
+ownership, concrete type and schema are checked. Borrow tokens cannot be
+retained in an interface. Boxing does not transfer ownership of the
 underlying host object to the script GC. An embedding must explicitly root the
 interface while retaining it. Interface objects retain checked implementation/type
 evidence; ordinary method calls select current bodies. Admitted frames retain exact
@@ -1050,7 +1118,7 @@ code, and synchronous host reentry prevents publication until that scope ends.
 Tuple method parameters and results validate any nested host roots as well.
 
 See [host-interfaces.kgr](../../examples/host-interfaces.kgr) and run
-`cargo run -p kagari --example host_interfaces` for offline compilation
+`cargo run -p kagari --features stdlib --example host_interfaces` for artifact compilation
 followed by runtime binding and static/dynamic calls returning `42`.
 
 ### Remaining Execution Work
@@ -1093,10 +1161,13 @@ returns `42` through static calls, inherited projections and dynamic parent view
 
 ### Default Methods
 
-A trait method with a body supplies a default implementation for script impls
-that omit that method. An explicit implementation takes precedence. Every
-default body is checked in the trait's own declaration context, including when
-no implementation uses it. Required methods without bodies remain mandatory.
+Omitting a method with a default inherits the trait’s implementation. An explicit
+member with a matching substituted signature overrides it; a mismatch is an
+error, not a request to fall back to the default. Required methods remain mandatory.
+This applies to Script and Native defaults whether the trait or impl comes from
+source or Rust registration. There is no final-method syntax or provider veto.
+Every Script default body is checked in the trait’s own declaration context,
+even if no impl uses it.
 
 `self.method()` in a default body selects the concrete receiver's implementation,
 including explicit overrides and parent implementations. Static calls,
@@ -1114,16 +1185,11 @@ module does not change the default body. Debug locations and breakpoints retain
 the original source module and span. No runtime default-method search, name
 resolution or generic specialization is performed.
 
-Offline host trait tables continue to map every declared method explicitly;
-omitted host mappings do not invoke script defaults in this checkpoint.
-
-Registered native defaults appear in generated traits as forwarding bodies to
-private typed native helpers. These bodies obey the same declaration-context
-checking rule, even when unused. Only a checked single call that forwards each
-parameter once, in order, and agrees with the registered generic application may
-lower directly to the native helper. This adds no script call frame and preserves
-native cancellation, traps and cleanup. Required methods still have no body;
-explicit implementations override defaults when their declaration permits it.
+A registered Script default can call a private Native helper; that is an ordinary
+checked body, including its argument order, not a recipe inferred from a name.
+At source-free load, a body claiming to inherit an installed default must still
+match its independent [installation contract](standard-declarations.md#checked-executable-contracts).
+An explicit override does not authenticate a substituted inherited body.
 
 See [default-methods.kgr](../../examples/syntax/default-methods.kgr), which returns
 `42` through default and overridden static/dynamic calls.
@@ -1131,11 +1197,11 @@ See [default-methods.kgr](../../examples/syntax/default-methods.kgr), which retu
 ## Standard protocol identities
 
 The language protocols, including value/operator traits, Try/FromResidual for propagation and From for implicit identity/lossless conversion,
-Iterator/Iterable and the six collection interfaces, are listed in
+and Iterator/Iterable, are listed alongside the six optional collection interfaces in
 [builtins](builtins.md). They use ordinary declaration identities, bounds and
 static method resolution. Intrinsic implementations are compiler/runtime owned;
 user definitions named Eq or Debug do not gain intrinsic behavior. Script Structs
-and enums may explicitly implement PartialEq/Eq/Hash in their defining module.
+and enums may explicitly implement PartialEq/Eq/Hash under the [package orphan rule](#coherence-guidance).
 Eq requires PartialEq, and custom Hash requires both. Generic impl bounds must
 establish those requirements. There are no identity defaults or implicit user-enum
 comparison. The [equality and hashing contract](value-semantics.md#equality-and-hashing)
@@ -1143,11 +1209,16 @@ defines conditional library implementations, member composition, custom key
 callbacks and key stability.
 Explicit equality, hashing and nominal formatting methods are checked,
 specialized and linked through the ordinary static implementation path.
-Operator and ordering impls are also restricted to script Structs/enums in the
-type's defining module. Native host tables may implement Debug/Display, but not
-these operator, ordering or equality protocols. Applied operator inputs and
-associated Output identities are checked before static specialization and again
-when loading portable implementation metadata.
+Among the reserved language protocols, an external Host receiver may explicitly
+implement `From`, `Debug` and `Display`. This rule is about the receiver, not
+whether the impl body is Script or Native. For example, in the package that owns
+`host struct Player;`, `impl PartialEq for Player` is rejected. For an
+ordinary opaque `native struct Token;`, its package may provide
+`impl PartialEq for Token` with a matching `eq` method. Neither type gets `==` merely
+from its declaration. Ordinary traits and [Host conversions](host-interop.md#host-conversions),
+including `TryFrom`, follow their own contracts and the same package coherence rules.
+Applied operator inputs and associated `Output` identities are checked before
+static specialization and again when loading portable implementation metadata.
 The [structural rules](#interface-compatibility-rules) govern every applied trait.
 PartialEq is incompatible because of `other: Self`, and Eq inherits that restriction.
 Debug, Display and Hash can become dynamic interfaces. Collection interfaces and
@@ -1161,10 +1232,11 @@ extensions over this shared identity and bound infrastructure.
 
 ## Unified callable protocol
 
-`core::ops::Fn<Args>` is a prelude trait with an associated `Output` and
-`fn call(self, args: Args) -> Self::Output`. Values of type `fn(...) -> R`, including closures, automatically
-implement it for their parameter tuple and result. User types may implement it
-with the ordinary `impl Fn<(T,)> for Receiver` syntax.
+`core::ops::Fn<Args>` has an associated `Output` and
+`fn call(self, args: Args) -> Self::Output`. The standard prelude re-exports it.
+Values of type `fn(...) -> R`, including closures, automatically implement it for
+their parameter tuple and result. User types may implement it with the ordinary
+`impl Fn<(T,)> for Receiver` syntax when `Fn` is in scope.
 
 In a trait reference, `Fn(A, B) -> R` abbreviates
 `Fn<(A, B), Output = R>`. Zero arguments use `()`, a single argument uses `(A,)`,

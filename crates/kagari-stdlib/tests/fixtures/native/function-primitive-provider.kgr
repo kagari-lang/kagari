@@ -1,0 +1,1 @@
+pub native fn count(text: String) -> u64;

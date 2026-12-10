@@ -1,0 +1,23 @@
+//! Shared cursors and lazy traversal.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn count<I: Iterator>(it: I) -> u64 { it.count() }
+//! ```
+
+pub use core::iter::{
+    ChainIterator,
+    EnumerateIterator,
+    FilterIterator,
+    FilterMapIterator,
+    FromIterator,
+    Iterable,
+    Iterator,
+    MapIterator,
+    Product,
+    SkipIterator,
+    Sum,
+    TakeIterator,
+    ZipIterator
+};

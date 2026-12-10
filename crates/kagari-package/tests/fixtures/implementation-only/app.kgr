@@ -1,0 +1,7 @@
+mod inputs;
+
+use model::{Read, Data};
+
+pub fn run() -> i32 {
+    Data<i32> {}.read(1i32)
+}

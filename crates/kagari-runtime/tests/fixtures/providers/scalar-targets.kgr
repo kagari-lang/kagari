@@ -1,0 +1,11 @@
+pub trait Identity {
+    fn identity(self) -> Self;
+}
+
+impl Identity for i32 {
+    native fn identity(self) -> i32;
+}
+
+impl Identity for i64 {
+    native fn identity(self) -> i64;
+}

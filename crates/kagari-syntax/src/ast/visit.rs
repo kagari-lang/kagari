@@ -8,7 +8,7 @@ mod fields;
 
 use std::{iter, sync::Arc};
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::{
@@ -346,7 +346,7 @@ node_refs! {
     ImplBlock: item::ImplBlock => ImplBlock,
     MethodDef: item::MethodDef => MethodDef,
     TypeAlias: item::TypeAlias => TypeAliasDef,
-    OpaqueTypeDef: item::OpaqueTypeDef => AssociatedType,
+    NativeTypeDef: item::NativeTypeDef => NativeTypeDef,
     AssociatedType: item::AssociatedType => AssociatedType,
     Attribute: item::Attribute => Attribute,
     AttributeArgs: item::AttributeArgs => AttributeArgs,
@@ -370,6 +370,8 @@ node_refs! {
     Field: misc::Field => Field,
     VariantList: misc::VariantList => VariantList,
     Variant: misc::Variant => Variant,
+    NamedPayload: misc::NamedPayload => FieldList,
+    PayloadField: misc::PayloadField => Field,
     TuplePayload: misc::TuplePayload => TypeList,
     Type: ty::TypeSyntax => TypeSyntax,
     QualifiedType: ty::QualifiedType => QualifiedType,
@@ -432,7 +434,7 @@ impl<'a> NodeRef<'a> {
             Self::TraitDef(node) => node.node.attributes.as_slice(),
             Self::ImplBlock(node) => node.node.attributes.as_slice(),
             Self::TypeAlias(node) => node.node.attributes.as_slice(),
-            Self::OpaqueTypeDef(node) => node.node.attributes.as_slice(),
+            Self::NativeTypeDef(node) => node.node.attributes.as_slice(),
             Self::AssociatedType(node) => node.node.attributes.as_slice(),
             Self::MethodDef(node) => node.node.attributes.as_slice(),
             Self::Field(node) => node.node.attributes.as_slice(),
@@ -456,7 +458,7 @@ impl<'a> NodeRef<'a> {
             Self::EnumDef(node) => node.name(),
             Self::TraitDef(node) => node.name(),
             Self::TypeAlias(node) => node.name(),
-            Self::OpaqueTypeDef(node) => node.name(),
+            Self::NativeTypeDef(node) => node.name(),
             Self::AssociatedType(node) => node.name(),
             Self::MethodDef(node) => node.name(),
             Self::Field(node) => node.name(),

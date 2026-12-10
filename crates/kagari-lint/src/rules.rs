@@ -1,20 +1,26 @@
 //! Rule predicates use syntax spelling and HIR-owned identity/validity facts.
 
-use crate::{Finding, registry::LintId};
-use kagari_common::cancellation::{CancellationToken, Cancelled};
-use kagari_hir::{analysis::FileAnalysis, hir::item::Item, queries::usage::BindingKind};
+use crate::{
+    Finding, LintError,
+    registry::LintId,
+    usage::{self, BindingKind},
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_hir::hir::item::Item;
+use kagari_sema::db::ModuleView;
 use kagari_source::identity::FileSpan;
 use kagari_syntax::ast::{borrow::Ast, misc::ParamList, visit::NodeRef};
 
 pub(crate) fn collect(
-    file: &FileAnalysis,
+    file: &ModuleView<'_>,
     out: &mut Vec<Finding>,
     cancel: &CancellationToken,
-) -> Result<(), Cancelled> {
-    let facts = file.result().facts();
+) -> Result<(), LintError> {
+    let facts = file.analyze(cancel)?.facts();
     let exempt: Vec<_> = facts
         .lowered
         .module
+        .headers
         .impls
         .iter()
         .filter(|implementation| implementation.trait_ref.is_some())
@@ -22,15 +28,18 @@ pub(crate) fn collect(
         .filter_map(|method| {
             facts
                 .lowered
-                .source_map
-                .item_name_span(Item::Function(method.function))
+                .module
+                .item_site(Item::Function(method.function))
+                .name
         })
         .collect();
-    for node in file.syntax().descendants() {
+    let declarations_eligible = file.declarations_eligible(cancel)?;
+    let syntax = file.syntax();
+    for node in syntax.descendants() {
         cancel.check()?;
         // Module traversal excludes child bodies; bodyless callable parameters
         // have their known owner here instead of recovering it through parents.
-        if file.declarations_eligible() {
+        if declarations_eligible {
             match node {
                 NodeRef::FnDef(function) if function.body().is_none() => {
                     declaration_parameters(file, function.param_list(), out)
@@ -57,13 +66,13 @@ pub(crate) fn collect(
             | NodeRef::GenericParam(_)
             | NodeRef::Variant(_)
             | NodeRef::AssociatedType(_)
-            | NodeRef::OpaqueTypeDef(_) => LintId::NonUpperCamelCase,
+            | NodeRef::NativeTypeDef(_) => LintId::NonUpperCamelCase,
             NodeRef::ConstDef(_) | NodeRef::StaticDef(_) => LintId::NonUpperCaseGlobals,
             NodeRef::FnDef(_)
             | NodeRef::MethodDef(_)
             | NodeRef::ModuleDef(_)
             | NodeRef::Field(_)
-                if file.declarations_eligible() && !exempt.contains(&span) =>
+                if declarations_eligible && !exempt.contains(&span) =>
             {
                 LintId::NonSnakeCase
             }
@@ -74,10 +83,12 @@ pub(crate) fn collect(
         }
     }
 
-    for binding in file.binding_usage(cancel)? {
+    for binding in usage::binding_usage(file, cancel)? {
         cancel.check()?;
         let name = &binding.declaration.name;
-        let location = binding.declaration.location;
+        let Some(location) = binding.declaration.source_location() else {
+            continue;
+        };
         naming(file, LintId::NonSnakeCase, name, location, out);
         if binding.reads == 0 && !name.starts_with('_') && name != "self" {
             let id = match binding.kind {
@@ -105,7 +116,7 @@ pub(crate) fn collect(
 }
 
 fn declaration_parameters(
-    file: &FileAnalysis,
+    file: &ModuleView<'_>,
     parameters: Ast<'_, ParamList>,
     out: &mut Vec<Finding>,
 ) {
@@ -124,7 +135,13 @@ fn declaration_parameters(
     }
 }
 
-fn naming(file: &FileAnalysis, id: LintId, name: &str, location: FileSpan, out: &mut Vec<Finding>) {
+fn naming(
+    file: &ModuleView<'_>,
+    id: LintId,
+    name: &str,
+    location: FileSpan,
+    out: &mut Vec<Finding>,
+) {
     let spelling = name.trim_start_matches('_');
     if spelling.is_empty() {
         return;
@@ -151,7 +168,13 @@ fn naming(file: &FileAnalysis, id: LintId, name: &str, location: FileSpan, out: 
     }
 }
 
-fn push(file: &FileAnalysis, id: LintId, span: FileSpan, message: String, out: &mut Vec<Finding>) {
+fn push(
+    file: &ModuleView<'_>,
+    id: LintId,
+    span: FileSpan,
+    message: String,
+    out: &mut Vec<Finding>,
+) {
     out.push(Finding {
         id,
         span,

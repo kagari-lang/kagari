@@ -1,0 +1,11 @@
+native struct Counter<T>;
+
+native fn put<T>(value: T) -> Counter<T>;
+
+native fn get<T>(counter: Counter<T>) -> T;
+
+fn main() -> i32 {
+    val signed = put(20i32);
+    val wide = put(22u64);
+    get(signed) + (get(wide) as i32)
+}

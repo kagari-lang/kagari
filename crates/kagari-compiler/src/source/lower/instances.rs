@@ -1,81 +1,80 @@
-use crate::source::lower::{
-    MirLoweringError, ModuleLoweringInputs, instances::state::InstanceState,
-};
-use kagari_abi::representation::ValueType;
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{
-        DefinitionKind,
-        map::DefinitionContext,
-        mapping::DefinitionMappingError,
-        table::{DefinitionId, DefinitionTable, module::ModuleHandle},
+use crate::source::{
+    admission::{CheckedCompilation, CheckedModule},
+    lower::{
+        BoxingProofs, MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
+        instances::{lexical_sites::LexicalSites, state::InstanceState},
+        scope_module_catalog,
     },
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_contract::{
-    native_import::NativeImport, representation::semantic_representation,
-    statics::StaticDescriptor, types::ConcreteFunctionIdentity, updates::BodyClassification,
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    declarations::NativeDeclaration,
+    exec_types::{
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
+        MAX_EXECUTABLE_NESTING,
+        bridges::{InterfaceTableKey, ProtocolHelper},
+    },
+    native_import::NativeImport,
+    statics::StaticDescriptor,
+    updates::BodyClassification,
 };
-use kagari_hir::{
-    aggregates::{
-        AggregateCatalog, implementations::ImplementationSearchLimits, traits::MethodDefault,
-    },
-    compile_input::program::CheckedModule,
+use kagari_hir::hir::{
+    ids::{BodyOwner, ExprId, FunctionId, StaticId},
+    item::Item,
+};
+use kagari_mir::{
+    ids::InstanceId,
+    passes::{OptLevel, PassOptions},
+};
+use kagari_sema::{
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits, traits::MethodDefault},
     declarations::DeclarationId,
-    hir::{
-        ids::{BodyOwner, ExprId, FunctionId, StaticId},
-        item::Item,
-    },
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
     typeck::GenericBounds,
-    types::{
-        GenericParameterType, NominalType, TypeId, TypeSubstitution,
-        semantic::{lower_nominal_type, lower_type},
-    },
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_mir::{ids::InstanceId, passes::PassOptions};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    slice,
+    ptr, slice,
 };
 
-pub(crate) mod bridge_identities;
+use key::InstanceKey;
 
-use bridge_identities::{BridgeIdentities, BridgeKey};
-
-mod adapters;
 mod callables;
 mod calls;
 mod coercions;
 mod constants;
 mod constructions;
-mod defaults;
+mod host_fields;
 mod interface_coercions;
+mod key;
+mod lexical_sites;
 mod locals;
 pub(crate) mod methods;
 mod native;
-mod native_application;
 mod native_methods;
 mod operation_dependencies;
 mod requests;
 mod results;
 pub(crate) mod selection;
-mod shared;
 pub(super) mod state;
 mod statics;
-mod tuple_bridges;
-mod views;
 
 #[derive(Debug, Clone)]
 pub struct MirLoweringOptions {
-    /// Optional bounded MIR simplification; None preserves the diagnostic lowering form.
-    pub optimization: Option<PassOptions>,
+    /// Bounded optimization of the normalized SSA product.
+    pub optimization: PassOptions,
     pub max_generic_instances: usize,
     pub max_type_nodes: usize,
     pub max_type_depth: usize,
@@ -86,7 +85,10 @@ pub struct MirLoweringOptions {
 impl Default for MirLoweringOptions {
     fn default() -> Self {
         Self {
-            optimization: None,
+            optimization: PassOptions {
+                level: OptLevel::None,
+                ..PassOptions::default()
+            },
             max_generic_instances: 1024,
             max_type_nodes: 8192,
             max_type_depth: 64,
@@ -96,26 +98,17 @@ impl Default for MirLoweringOptions {
     }
 }
 
-/// Checked source arguments remain local to specialization planning. They are
-/// converted only when a concrete MIR identity is emitted.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct InstanceKey {
-    pub declaration: DefinitionId,
-    pub arguments: Vec<TypeId>,
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct Instance {
     pub classification: InstanceClassification,
     pub callable: Option<CallableInstance>,
-    pub resume: bool,
-    pub origin: ModuleHandle,
+    pub origin: ModuleIdentity,
     pub id: InstanceId,
     pub body: InstanceBody,
     pub key: InstanceKey,
     pub substitution: TypeSubstitution,
     pub closure: Option<ExprId>,
-    pub protocol: Option<(Protocol, TypeId)>,
+    pub protocol: Option<(Protocol, Ty)>,
 }
 
 /// Chosen at source/planner creation, never from capture count or generated spelling.
@@ -133,13 +126,13 @@ pub(super) enum InstanceClassification {
 impl InstanceClassification {
     pub fn lower(&self, identity: &ConcreteFunctionIdentity) -> BodyClassification {
         match self {
-            Self::Named(id) => BodyClassification::Named(*id),
+            Self::Named(id) => BodyClassification::Named(id.clone()),
             Self::Closure(owner) => BodyClassification::Closure(owner.clone()),
             Self::Async(owner) => BodyClassification::Async(owner.clone()),
             Self::Resume(owner) => BodyClassification::Resume(owner.clone()),
             Self::Adapter(owner) => BodyClassification::Adapter(owner.clone()),
             Self::IntrinsicAdapter => BodyClassification::IntrinsicAdapter(identity.clone()),
-            Self::StaticInitializer(id) => BodyClassification::StaticInitializer(*id),
+            Self::StaticInitializer(id) => BodyClassification::StaticInitializer(id.clone()),
         }
     }
 }
@@ -148,150 +141,112 @@ impl InstanceClassification {
 pub(super) enum InstanceBody {
     Function(FunctionId),
     Static(StaticId),
+    Protocol(Span),
 }
 
 impl InstanceBody {
-    pub fn owner(self) -> BodyOwner {
+    pub fn owner(self) -> Option<BodyOwner> {
         match self {
-            Self::Function(id) => BodyOwner::Function(id),
-            Self::Static(id) => BodyOwner::Static(id),
+            Self::Function(id) => Some(BodyOwner::Function(id)),
+            Self::Static(id) => Some(BodyOwner::Static(id)),
+            Self::Protocol(_) => None,
         }
     }
 
     pub fn function(self) -> Option<FunctionId> {
         match self {
             Self::Function(id) => Some(id),
-            Self::Static(_) => None,
+            Self::Static(_) | Self::Protocol(_) => None,
         }
     }
 
-    pub fn span(self, module: &CheckedModule<'_>) -> Span {
-        match self {
-            Self::Function(id) => module
-                .declaration_span(Item::Function(id))
-                .expect("admitted function span"),
-            Self::Static(id) => module
-                .declaration_span(Item::Static(id))
-                .expect("admitted static span"),
-        }
-    }
-}
-
-impl Instance {
-    pub(super) fn lower(
-        &self,
-        catalog: &AggregateCatalog,
-        options: &MirLoweringOptions,
-        definitions: &DefinitionTable,
-        span: Span,
-    ) -> Result<ConcreteFunctionIdentity, MirLoweringError> {
-        let mut remaining = options.max_type_nodes;
-        let arguments = self
-            .key
-            .arguments
-            .iter()
-            .enumerate()
-            .filter(|(_, argument)| !matches!(argument, TypeId::Generic(parameter)
-                if definitions.contains(parameter.owner, self.key.declaration).expect("checked instance owner")))
-            .map(|(index, argument)| {
-                let argument = instantiate(argument, None, options, &mut remaining, 0, span)?;
-                if !argument.is_concrete() {
-                    return Err(unresolved_type(&argument, definitions, span));
-                }
-                // A protocol adapter's second identity argument describes a
-                // declaration application, not a runtime interface value. In
-                // particular Iterable must not acquire an erased Iter output.
-                if index == 1 && self.protocol.is_some() {
-                    let TypeId::Trait(interface) = argument else {
-                        return Err(MirLoweringError::MissingBinding("protocol adapter application"));
-                    };
-                    Ok(Ty::Trait(lower_nominal_type(
-                        &catalog.canonical_interface_application(definitions, &interface),
-                    )))
-                } else {
-                    Ok(lower_type(&catalog.canonical_value_type(definitions, &argument)))
-                }
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(ConcreteFunctionIdentity {
-            declaration: self.key.declaration,
-            arguments,
-        })
+    /// An authored location when available, otherwise an unlocated diagnostic anchor.
+    /// The fallback must never be used as authored-source or debug-origin evidence.
+    pub fn diagnostic_span(self, module: &CheckedModule<'_>) -> Span {
+        let item = match self {
+            Self::Function(id) => Item::Function(id),
+            Self::Static(id) => Item::Static(id),
+            Self::Protocol(span) => return span,
+        };
+        module
+            .declaration_span(item)
+            .expect("admitted instance declaration")
     }
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct CallableInstance {
-    pub receiver: TypeId,
-    pub interface: NominalType,
+    pub receiver: Ty,
+    pub interface: NominalTy,
     pub span: Span,
 }
 
 #[derive(Clone)]
 pub(super) struct InterfaceBridgeRequest {
-    pub declaration: DefinitionId,
-    pub parameters: Vec<GenericParam>,
-    pub receiver: TypeId,
-    pub interface: NominalType,
+    pub origin: ModuleIdentity,
+    pub key: InterfaceTableKey,
+    pub receiver: Ty,
+    pub interface: NominalTy,
     pub span: Span,
 }
 
 pub(super) struct InstancePlanner<'a> {
     module: &'a CheckedModule<'a>,
-    pub context: &'a DefinitionContext,
-    pub bridge_identities: &'a mut BridgeIdentities,
-    pub catalog: &'a AggregateCatalog,
-    modules: &'a HashMap<ModuleHandle, &'a CheckedModule<'a>>,
+    // A default body's spans belong to its trait, not its impl-owned placement.
+    pub span_origin: ModuleIdentity,
+    pub catalog: &'a CatalogView<'a>,
+    pub module_catalog: &'a CatalogView<'a>,
+    compilation: &'a CheckedCompilation<'a>,
+    native_declarations: &'a HashMap<DefinitionId, NativeDeclaration>,
     pub options: &'a MirLoweringOptions,
     pub instances: Vec<Instance>,
     pub static_slots: Vec<StaticDescriptor<InstanceId>>,
-    pub layout_roots: Vec<(TypeId, Span)>,
+    pub layout_roots: Vec<(Ty, Span)>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
-    pub interface_instances: Vec<ConcreteFunctionIdentity>,
-    // Append-only table positions introduced by program construction closure,
-    // not module-local layout obligations. Their debit follows all module checks.
-    pub closed_bridge_instances: HashSet<usize>,
+    pub interface_instances: Vec<InterfaceTableApplication>,
+    pub(super) boxing_proofs: Vec<BoxingProofs>,
     keys: HashMap<InstanceKey, InstanceId>,
-    // One receiving identity per authored local declaration for this planner.
-    local_function_placements: HashMap<DefinitionId, DefinitionId>,
-    // Shared by all generated descendants of one initializer in this planner.
-    static_lexical_tokens: HashMap<(ModuleHandle, StaticId), Vec<Span>>,
+
+    lexical_sites: LexicalSites,
     generic_count: usize,
     operation_depth: usize,
-    interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,
+    interfaces: HashSet<(DefinitionId, Vec<Ty>)>,
     instruction_count: usize,
     failure: Option<Diagnostic>,
 }
 
 impl<'a> InstancePlanner<'a> {
     /// Encode value types after source substitution and implementation selection.
-    pub fn encode_type(&self, ty: &TypeId) -> Ty {
-        lower_type(&self.catalog.canonical_value_type(&self.definitions(), ty))
+    pub fn encode_type(&self, ty: &Ty) -> Ty {
+        self.catalog.canonical_value_type(ty)
     }
 
     /// Encode an applied declaration without turning its constraints into a value view.
-    pub fn encode_nominal(&self, nominal: &NominalType) -> NominalTy {
-        lower_nominal_type(
-            &self
-                .catalog
-                .canonical_interface_application(&self.definitions(), nominal),
-        )
+    pub fn encode_nominal(&self, nominal: &NominalTy) -> NominalTy {
+        self.catalog.canonical_interface_application(nominal)
     }
 
-    pub fn definitions(&self) -> DefinitionTable {
-        self.context.snapshot()
+    fn declaration_module(&self, id: &DefinitionId) -> Option<&'a CheckedModule<'a>> {
+        self.compilation.module(id.module())
     }
 
-    pub fn module_handle(&self, id: DefinitionId) -> ModuleHandle {
-        self.definitions()
-            .module_of(id)
-            .expect("checked compilation definition")
+    fn owns(&self, id: &DefinitionId) -> bool {
+        self.declaration_module(id)
+            .is_some_and(|module| ptr::eq(module, self.module))
     }
 
-    pub fn owner_handle(&self) -> ModuleHandle {
-        self.module.handle()
+    fn output_root(&self) -> &'a DefinitionId {
+        self.module
+            .environment()
+            .declarations()
+            .root()
+            .expect("checked output module")
+    }
+
+    pub fn owner_identity(&self) -> &'a ModuleIdentity {
+        self.module.source().module_identity()
     }
 
     pub fn enqueue_resume(
@@ -300,11 +255,14 @@ impl<'a> InstancePlanner<'a> {
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
-        let mut key = parent.key.clone();
-        key.declaration = self
-            .context
-            .intern_child(key.declaration, DefinitionKind::Function, "$resume", 0)
-            .map_err(DefinitionMappingError::from)?;
+        let factory = parent.lower(self.catalog, self.options, span)?;
+        let key = self.generated_key(
+            GeneratedEntry::AsyncResume {
+                factory: factory.clone().into(),
+            },
+            parent.key.arguments.clone(),
+            span,
+        )?;
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
@@ -312,13 +270,7 @@ impl<'a> InstancePlanner<'a> {
         let mut resume = parent.clone();
         resume.id = InstanceId::new(self.instances.len());
         resume.key = key.clone();
-        resume.resume = true;
-        resume.classification = InstanceClassification::Resume(parent.lower(
-            self.catalog,
-            self.options,
-            &self.definitions(),
-            span,
-        )?);
+        resume.classification = InstanceClassification::Resume(factory);
         self.keys.insert(key, resume.id);
         self.instances.push(resume);
         Ok(InstanceId::new(self.instances.len() - 1))
@@ -328,14 +280,15 @@ impl<'a> InstancePlanner<'a> {
         module: &'a CheckedModule<'a>,
         options: &'a MirLoweringOptions,
         inputs: &'a ModuleLoweringInputs<'a>,
-        bridge_identities: &'a mut BridgeIdentities,
+        module_catalog: &'a CatalogView<'a>,
         state: InstanceState,
     ) -> Self {
         Self {
-            bridge_identities,
-            context: inputs.context,
-            catalog: inputs.catalog,
-            modules: &inputs.modules_by_handle,
+            catalog: inputs.catalog(),
+            module_catalog,
+            compilation: inputs.compilation,
+            span_origin: module.source().module_identity().clone(),
+            native_declarations: &inputs.native_declarations,
             module,
             options,
             instances: state.instances,
@@ -344,12 +297,12 @@ impl<'a> InstancePlanner<'a> {
             host_types: state.host_types,
             interface_bridges: state.interface_bridges,
             interface_instances: state.interface_instances,
+            boxing_proofs: state.boxing_proofs,
             native_targets: state.native_targets,
             keys: state.keys,
-            local_function_placements: state.local_function_placements,
-            static_lexical_tokens: state.static_lexical_tokens,
+
+            lexical_sites: state.lexical_sites,
             generic_count: state.generic_count,
-            closed_bridge_instances: state.closed_bridge_instances,
             operation_depth: 0,
             interfaces: state.interfaces,
             instruction_count: state.instruction_count,
@@ -366,168 +319,111 @@ impl<'a> InstancePlanner<'a> {
             host_types: self.host_types,
             interface_bridges: self.interface_bridges,
             interface_instances: self.interface_instances,
+            boxing_proofs: self.boxing_proofs,
             native_targets: self.native_targets,
             keys: self.keys,
-            local_function_placements: self.local_function_placements,
-            static_lexical_tokens: self.static_lexical_tokens,
+
+            lexical_sites: self.lexical_sites,
             generic_count: self.generic_count,
-            closed_bridge_instances: self.closed_bridge_instances,
             interfaces: self.interfaces,
             instruction_count: self.instruction_count,
             failure: self.failure,
         }
     }
 
-    pub fn origin(&self, instance: &Instance) -> &'a CheckedModule<'a> {
-        self.modules[&instance.origin]
+    pub fn source_module(
+        &self,
+        origin: &ModuleIdentity,
+    ) -> Result<&'a CheckedModule<'a>, MirLoweringError> {
+        self.compilation
+            .module(origin)
+            .ok_or(MirLoweringError::MissingBinding("instance source module"))
     }
 
-    pub fn aggregate_catalog(&self, declaration: &DefinitionId) -> &'a AggregateCatalog {
-        self.modules
-            .get(&self.module_handle(*declaration))
-            .map(|module| module.environment().aggregates())
-            .unwrap_or(self.catalog)
+    pub fn origin(&self, instance: &Instance) -> Result<&'a CheckedModule<'a>, MirLoweringError> {
+        self.source_module(&instance.origin)
+    }
+
+    pub fn source_catalog(
+        &self,
+        module: &'a CheckedModule<'_>,
+    ) -> Result<ScopedCatalog<'a>, MirLoweringError> {
+        if ptr::eq(module, self.module) {
+            return Ok(ScopedCatalog::Borrowed(self.module_catalog));
+        }
+        scope_module_catalog(module, self.compilation, self.catalog, &self.options.cancel)
+    }
+
+    pub fn definition_catalog(
+        &self,
+        declaration: &DefinitionId,
+    ) -> Result<ScopedCatalog<'a>, MirLoweringError> {
+        match self.declaration_module(declaration) {
+            Some(module) => self.source_catalog(module),
+            None => Ok(ScopedCatalog::Borrowed(self.catalog)),
+        }
     }
 
     pub fn enqueue_protocol(
         &mut self,
         parent: &Instance,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        self.enqueue_protocol_body(
-            (parent.origin, parent.body, parent.substitution.clone()),
-            protocol,
-            ty,
-            span,
-            None,
-            false,
-        )
+        self.enqueue_protocol_body(parent.origin.clone(), protocol, ty, span, None)
     }
 
     pub(super) fn enqueue_selected_protocol(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
-        interface: &NominalType,
+        ty: &Ty,
+        interface: &NominalTy,
         span: Span,
-        shared_tuple: bool,
     ) -> Result<InstanceId, MirLoweringError> {
-        let parent = self
-            .module
-            .headers()
-            .functions
-            .first()
-            .map(|function| InstanceBody::Function(function.id))
-            .or_else(|| {
-                self.module
-                    .headers()
-                    .statics
-                    .first()
-                    .map(|item| InstanceBody::Static(item.id))
-            })
-            .ok_or(MirLoweringError::MissingBinding(
-                "protocol adapter source context",
-            ))?;
         self.enqueue_protocol_body(
-            (self.owner_handle(), parent, TypeSubstitution::default()),
+            self.span_origin.clone(),
             protocol,
             ty,
             span,
-            (protocol.iteration()
-                || matches!(
-                    protocol,
-                    Protocol::Fn
-                        | Protocol::From
-                        | Protocol::Neg
-                        | Protocol::Add
-                        | Protocol::Sub
-                        | Protocol::Mul
-                        | Protocol::Div
-                        | Protocol::Rem
-                ))
-            .then_some(interface),
-            shared_tuple,
+            Some(interface),
         )
     }
 
     fn enqueue_protocol_body(
         &mut self,
-        context: (ModuleHandle, InstanceBody, TypeSubstitution),
+        origin: ModuleIdentity,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         span: Span,
-        interface: Option<&NominalType>,
-        shared_tuple: bool,
+        interface: Option<&NominalTy>,
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
-        let (origin, body, substitution) = context;
-        let arity = match ty {
-            TypeId::Tuple(items)
-                if (shared_tuple || !ty.is_concrete())
-                    && matches!(protocol, Protocol::PartialEq | Protocol::Hash) =>
-            {
-                Some(items.len())
-            }
-            _ => None,
-        };
-        let root = self
-            .context
-            .intern_root(self.module.source().module_identity())
-            .map_err(DefinitionMappingError::from)?;
-        let declaration = self
-            .context
-            .intern_child(
-                root,
-                DefinitionKind::Function,
-                &format!(
-                    "$derived_{}{}",
-                    if arity.is_some() { "tuple_" } else { "" },
-                    protocol.name()
-                ),
-                arity.unwrap_or(0) as u32,
+        let root = self.output_root();
+        let receiver = self.encode_type(ty);
+        if !receiver.is_concrete() || !receiver.within_wire_limits() {
+            return Err(unresolved_type(ty, span));
+        }
+        let interface = if ProtocolHelper::requires_application(protocol) {
+            Some(
+                self.encode_nominal(interface.ok_or(MirLoweringError::MissingBinding(
+                    "protocol helper application",
+                ))?),
             )
-            .map_err(DefinitionMappingError::from)?;
-        let shared_arguments = arity.map(|arity| {
-            (0..arity)
-                .map(|position| {
-                    TypeId::Generic(GenericParameterType {
-                        owner: declaration,
-                        position,
-                        name: format!("T{position}"),
-                    })
-                })
-                .collect::<Vec<_>>()
-        });
-        let receiver = shared_arguments
-            .as_ref()
-            .map(|arguments| TypeId::Tuple(arguments.clone()))
-            .unwrap_or_else(|| ty.clone());
-        // A shared adapter owns its binders even when first requested by a
-        // concrete call. Its body must not depend on the requester's binders.
-        let substitution = shared_arguments
-            .as_ref()
-            .map(|arguments| {
-                arguments
-                    .iter()
-                    .map(|argument| {
-                        let TypeId::Generic(parameter) = argument else {
-                            unreachable!("canonical tuple adapter parameter");
-                        };
-                        (parameter.clone(), argument.clone())
-                    })
-                    .collect()
-            })
-            .unwrap_or(substitution);
+        } else {
+            None
+        };
         let key = InstanceKey {
-            declaration,
-            arguments: shared_arguments.unwrap_or_else(|| {
-                [Some(ty.clone()), interface.cloned().map(TypeId::Trait)]
-                    .into_iter()
-                    .flatten()
-                    .collect()
-            }),
+            generated: Some(
+                GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                    protocol,
+                    receiver,
+                    interface,
+                })
+                .into(),
+            ),
+            declaration: root.clone(),
+            arguments: vec![],
         };
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
@@ -544,22 +440,21 @@ impl<'a> InstancePlanner<'a> {
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
             classification: InstanceClassification::IntrinsicAdapter,
-            resume: false,
             callable: None,
             origin,
             id,
-            body,
+            body: InstanceBody::Protocol(span),
             key,
-            substitution,
+            substitution: Default::default(),
             closure: None,
-            protocol: Some((protocol, receiver)),
+            protocol: Some((protocol, ty.clone())),
         });
         self.record_layout_root(ty, &Default::default(), span)?;
         Ok(id)
     }
 
     pub fn native_function(&self, declaration: &DefinitionId) -> Option<&TypedFunction> {
-        let module = self.modules.get(&self.module_handle(*declaration))?;
+        let module = self.declaration_module(declaration)?;
         let ResolvedName::Function(id) = module
             .environment()
             .declarations()
@@ -574,14 +469,14 @@ impl<'a> InstancePlanner<'a> {
             .iter()
             .find(|function| {
                 function.id == id
-                    && matches!(function.implementation, FunctionImplementation::Native(_))
+                    && matches!(function.implementation, FunctionImplementation::Native)
             })
     }
 
     pub fn enqueue_declaration(
         &mut self,
         declaration: &DefinitionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         if let Some(ResolvedName::Function(function)) = self
@@ -592,12 +487,12 @@ impl<'a> InstancePlanner<'a> {
         {
             return self.enqueue(function, arguments, span);
         }
-        let (implementation, method) = self
-            .catalog
-            .default_method(&self.definitions(), declaration)
-            .ok_or(MirLoweringError::MissingBinding(
-                "default method declaration",
-            ))?;
+        let (implementation, method) =
+            self.catalog
+                .default_method(declaration)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "default method declaration",
+                ))?;
         if method.default != Some(MethodDefault::Script) {
             return Err(MirLoweringError::MissingBinding(
                 "native default requires template selection",
@@ -609,16 +504,13 @@ impl<'a> InstancePlanner<'a> {
             .ok_or(MirLoweringError::MissingBinding("default trait contract"))?;
         let count = implementation.generic_params.len();
         let method_params = &method.generic_params[contract.generic_params.len()..];
-        if arguments.len() != count + method_params.len()
-            || arguments.iter().any(|ty| {
-                !ty.is_concrete()
-                    && !matches!(ty, TypeId::Generic(parameter) if parameter.owner == *declaration)
-            })
+        if arguments.len() != count + method_params.len() || !arguments.iter().all(Ty::is_concrete)
         {
             return Err(MirLoweringError::MissingBinding("default method arguments"));
         }
         let key = InstanceKey {
-            declaration: *declaration,
+            generated: None,
+            declaration: declaration.clone(),
             arguments,
         };
         if let Some(id) = self.keys.get(&key) {
@@ -630,8 +522,8 @@ impl<'a> InstancePlanner<'a> {
             .cloned()
             .zip(key.arguments[..count].iter().cloned())
             .collect();
-        let receiver = implementation.for_type.instantiate(&impl_substitution);
-        let applied = implementation.trait_type.instantiate(&impl_substitution);
+        let receiver = implementation.for_type.substitute(&impl_substitution);
+        let applied = implementation.trait_type.substitute(&impl_substitution);
         let mut substitution: TypeSubstitution = contract
             .generic_params
             .iter()
@@ -644,10 +536,12 @@ impl<'a> InstancePlanner<'a> {
                     .zip(key.arguments[count..].iter().cloned()),
             )
             .collect();
-        substitution.insert_receiver(contract.id, receiver);
-        let origin = self.modules.get(&self.module_handle(method.id)).ok_or(
-            MirLoweringError::MissingBinding("default body source module"),
-        )?;
+        substitution.insert_receiver(contract.id.clone(), receiver);
+        let origin =
+            self.declaration_module(&method.id)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "default body source module",
+                ))?;
         let Some(ResolvedName::Function(function)) = origin
             .environment()
             .declarations()
@@ -657,15 +551,14 @@ impl<'a> InstancePlanner<'a> {
                 "default body source function",
             ));
         };
-        let origin = self.module_handle(method.id);
+        let origin = origin.source().module_identity().clone();
         if !key.arguments.is_empty() {
             self.charge_layout_instance(span)?;
         }
         let id = InstanceId::new(self.instances.len());
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
-            classification: InstanceClassification::Named(*declaration),
-            resume: false,
+            classification: InstanceClassification::Named(declaration.clone()),
             callable: None,
             origin,
             id,
@@ -691,45 +584,42 @@ impl<'a> InstancePlanner<'a> {
 
     pub fn intrinsic_interface_bridge(
         &mut self,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
         span: Span,
-    ) -> Result<DefinitionId, MirLoweringError> {
+    ) -> Result<InterfaceTableKey, MirLoweringError> {
         self.check()?;
-        if let Some(request) = self
+        let id = InterfaceTableKey::intrinsic(
+            self.owner_identity().clone(),
+            self.encode_type(receiver),
+            self.encode_nominal(interface),
+        );
+        if self
             .interface_bridges
             .iter()
-            .find(|request| &request.receiver == receiver && &request.interface == interface)
+            .any(|request| request.key == id)
         {
-            return Ok(request.declaration);
+            return Ok(id);
         }
-
-        let root = self
-            .context
-            .intern_root(self.module.source().module_identity())
-            .map_err(DefinitionMappingError::from)?;
-        let id = self.bridge_identities.intern(
-            self.context,
-            root,
-            self.module.headers().implementations.len(),
-            BridgeKey::Intrinsic(receiver.clone(), interface.clone()),
-        )?;
+        if !id.valid() {
+            return Err(MirLoweringError::MissingBinding(
+                "closed intrinsic bridge key",
+            ));
+        }
+        if is_bare_tuple_protocol(interface) && matches!(receiver.kind(), TyKind::Tuple(_)) {
+            self.charge_layout_instance(span)?;
+        }
         self.interface_bridges.push(InterfaceBridgeRequest {
-            declaration: id,
-            parameters: Vec::new(),
+            origin: self.span_origin.clone(),
+            key: id.clone(),
             receiver: receiver.clone(),
             interface: interface.clone(),
             span,
         });
-        self.interface_instances.push(ConcreteFunctionIdentity {
-            declaration: id,
+        self.interface_instances.push(InterfaceTableApplication {
+            key: id.clone(),
             arguments: vec![],
         });
-        let protocol = Protocol::from_definition(&interface.declaration, &self.definitions())
-            .ok_or(MirLoweringError::MissingBinding(
-                "intrinsic interface protocol",
-            ))?;
-        self.enqueue_selected_protocol(protocol, receiver, interface, span, false)?;
         Ok(id)
     }
 
@@ -763,33 +653,27 @@ impl<'a> InstancePlanner<'a> {
     pub(super) fn record_interface(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<(), MirLoweringError> {
-        let canonical;
-        let arguments = if arguments.iter().all(TypeId::is_concrete) {
-            arguments
-        } else {
-            let contract = self.catalog.implementation_signature(declaration).ok_or(
-                MirLoweringError::MissingBinding("shared interface template"),
-            )?;
-            canonical = contract
-                .generic_params
-                .iter()
-                .cloned()
-                .map(TypeId::Generic)
-                .collect::<Vec<_>>();
-            canonical.as_slice()
-        };
-        if self.interfaces.insert((*declaration, arguments.to_vec())) {
+        self.check()?;
+        if !arguments.iter().all(Ty::is_concrete) {
+            return Err(MirLoweringError::MissingBinding(
+                "closed interface table arguments",
+            ));
+        }
+        if self
+            .interfaces
+            .insert((declaration.clone(), arguments.to_vec()))
+        {
             if !arguments.is_empty() {
                 self.charge_layout_instance(span)?;
             }
-            self.interface_instances.push(ConcreteFunctionIdentity {
-                declaration: *declaration,
+            self.interface_instances.push(InterfaceTableApplication {
+                key: declaration.clone().into(),
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             });
-            self.require_iterator_view(declaration, arguments, span)?;
+
             if let Some(contract) = self.catalog.implementation_signature(declaration) {
                 let substitution = contract
                     .generic_params
@@ -797,30 +681,27 @@ impl<'a> InstancePlanner<'a> {
                     .cloned()
                     .zip(arguments.iter().cloned())
                     .collect();
-                let receiver = contract.for_type.instantiate(&substitution);
-                let interface = contract.trait_type.instantiate(&substitution);
+                let receiver = contract.for_type.substitute(&substitution);
+                let interface = contract.trait_type.substitute(&substitution);
                 let assumptions = contract
                     .bounds
                     .iter()
                     .map(|(ty, constraints)| {
                         (
-                            ty.instantiate(&substitution),
+                            ty.substitute(&substitution),
                             constraints
                                 .iter()
-                                .map(|parent| parent.instantiate(&substitution))
+                                .map(|parent| parent.substitute(&substitution))
                                 .collect(),
                         )
                     })
                     .collect();
                 self.require_parent_interfaces(&receiver, &interface, &assumptions, span)?;
             }
-            if self.module_handle(*declaration) == self.owner_handle()
+            if self.owns(declaration)
                 && let Some(contract) = self.catalog.implementation_signature(declaration)
             {
-                for method in self
-                    .catalog
-                    .implementation_methods(&self.definitions(), contract)
-                {
+                for method in self.catalog.implementation_methods(contract) {
                     self.enqueue_interface_method(&method, arguments, span)?;
                 }
             }
@@ -830,8 +711,8 @@ impl<'a> InstancePlanner<'a> {
 
     pub fn require_parent_interfaces(
         &mut self,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
         assumptions: &GenericBounds,
         span: Span,
     ) -> Result<(), MirLoweringError> {
@@ -843,7 +724,6 @@ impl<'a> InstancePlanner<'a> {
             let selected = self
                 .catalog
                 .concrete_interface_implementation(
-                    &self.definitions(),
                     &parent,
                     receiver,
                     assumptions,
@@ -858,18 +738,14 @@ impl<'a> InstancePlanner<'a> {
                 // Static-only parents keep operation evidence. A compatible
                 // parent additionally needs a table for dynamic upcasts.
                 if self.catalog.intrinsic_implementation(
-                    &self.definitions(),
                     &parent,
                     receiver,
                     assumptions,
+                    &self.options.cancel,
                 ) {
                     if self
                         .catalog
-                        .interface_incompatibility(
-                            &self.definitions(),
-                            &parent,
-                            &self.options.cancel,
-                        )
+                        .interface_incompatibility(&parent, &self.options.cancel)
                         .map_err(|_| {
                             MirLoweringError::MissingBinding("parent interface compatibility")
                         })?
@@ -884,13 +760,11 @@ impl<'a> InstancePlanner<'a> {
                 ));
             };
             self.record_interface(&declaration, &arguments, span)?;
-            if self.module_handle(declaration) == self.owner_handle() {
+            if self.owns(&declaration) {
                 let signature = self.catalog.implementation_signature(&declaration).ok_or(
                     MirLoweringError::MissingBinding("parent interface contract"),
                 )?;
-                let methods = self
-                    .catalog
-                    .implementation_methods(&self.definitions(), signature);
+                let methods = self.catalog.implementation_methods(signature);
                 for method in methods {
                     self.enqueue_interface_method(&method, &arguments, span)?;
                 }
@@ -901,7 +775,7 @@ impl<'a> InstancePlanner<'a> {
 
     pub(super) fn record_layout_root(
         &mut self,
-        ty: &TypeId,
+        ty: &Ty,
         substitution: &TypeSubstitution,
         span: Span,
     ) -> Result<(), MirLoweringError> {
@@ -915,10 +789,10 @@ impl<'a> InstancePlanner<'a> {
     pub fn enqueue(
         &mut self,
         function: FunctionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        self.enqueue_script(self.module, function, arguments, None, span)
+        self.enqueue_script(self.module, function, arguments, span)
     }
 
     /// Instantiates a checked script callable from its owning source module.
@@ -926,8 +800,8 @@ impl<'a> InstancePlanner<'a> {
         &mut self,
         module: &'a CheckedModule<'a>,
         function: FunctionId,
-        arguments: Vec<TypeId>,
-        placement: Option<DefinitionId>,
+        arguments: Vec<Ty>,
+
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
@@ -955,15 +829,24 @@ impl<'a> InstancePlanner<'a> {
             return Err(MirLoweringError::MissingBinding("checked type arguments"));
         }
         for argument in &arguments {
-            if !argument.is_concrete()
-                && !matches!(argument, TypeId::Generic(parameter) if parameter.owner == *declaration)
-            {
-                return Err(unresolved_type(argument, &self.definitions(), span));
+            if !argument.is_concrete() {
+                return Err(unresolved_type(argument, span));
             }
         }
-        let key = InstanceKey {
-            declaration: placement.unwrap_or(*declaration),
-            arguments,
+        let key = if self.owns(declaration) {
+            InstanceKey {
+                generated: None,
+                declaration: declaration.clone(),
+                arguments,
+            }
+        } else {
+            self.generated_key(
+                GeneratedEntry::RelocatedLocal {
+                    authored: declaration.clone(),
+                },
+                arguments,
+                span,
+            )?
         };
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
@@ -994,10 +877,9 @@ impl<'a> InstancePlanner<'a> {
             .collect();
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
-            classification: InstanceClassification::Named(*declaration),
-            resume: false,
+            classification: InstanceClassification::Named(declaration.clone()),
             callable: None,
-            origin: self.module_handle(*declaration),
+            origin: module.source().module_identity().clone(),
             id,
             body: InstanceBody::Function(function),
             key,
@@ -1012,27 +894,20 @@ impl<'a> InstancePlanner<'a> {
         &mut self,
         parent: &Instance,
         closure: ExprId,
-        is_async: bool,
-        resume: bool,
+        kind: ClosureKind,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        self.check()?;
-        let position = self
-            .static_lexical_position(parent, span)?
-            .map_or(closure.index(), |position| position as usize);
-        let declaration = self
-            .context
-            .intern_child(
-                parent.key.declaration,
-                DefinitionKind::Function,
-                &format!("closure_{position}"),
-                0,
-            )
-            .map_err(DefinitionMappingError::from)?;
-        let key = InstanceKey {
-            declaration,
-            arguments: parent.key.arguments.clone(),
-        };
+        let position = self.lexical_position(parent, span)?;
+        let owner = parent.lower(self.catalog, self.options, span)?;
+        let key = self.generated_key(
+            GeneratedEntry::Closure {
+                owner: owner.clone().into(),
+                site: position,
+                kind,
+            },
+            parent.key.arguments.clone(),
+            span,
+        )?;
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
@@ -1045,17 +920,16 @@ impl<'a> InstancePlanner<'a> {
         }
         let id = InstanceId::new(self.instances.len());
         self.keys.insert(key.clone(), id);
-        let owner = parent.lower(self.catalog, self.options, &self.definitions(), span)?;
-        let classification = if resume || is_async {
-            InstanceClassification::Async(owner)
-        } else {
-            InstanceClassification::Closure(owner)
+        let classification = match kind {
+            ClosureKind::Sync => InstanceClassification::Closure(owner),
+            ClosureKind::AsyncFactory | ClosureKind::AsyncBlock => {
+                InstanceClassification::Async(owner)
+            }
         };
         self.instances.push(Instance {
             classification,
-            resume,
             callable: None,
-            origin: parent.origin,
+            origin: parent.origin.clone(),
             id,
             body: parent.body,
             key,
@@ -1066,12 +940,38 @@ impl<'a> InstancePlanner<'a> {
         Ok(id)
     }
 
+    fn generated_key(
+        &self,
+        entry: GeneratedEntry,
+        arguments: Vec<Ty>,
+        span: Span,
+    ) -> Result<InstanceKey, MirLoweringError> {
+        let mut depth = 1;
+        let mut parent = entry.enclosing();
+        while let Some(owner) = parent {
+            if depth == MAX_EXECUTABLE_NESTING {
+                return Err(MirLoweringError::diagnostic(limit_diagnostic(
+                    "executable nesting",
+                    MAX_EXECUTABLE_NESTING,
+                    span,
+                )));
+            }
+            depth += 1;
+            parent = owner.enclosing();
+        }
+        Ok(InstanceKey {
+            declaration: self.output_root().clone(),
+            arguments,
+            generated: Some(entry.into()),
+        })
+    }
+
     pub fn arguments(
         &self,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         substitution: &TypeSubstitution,
         span: Span,
-    ) -> Result<Vec<TypeId>, MirLoweringError> {
+    ) -> Result<Vec<Ty>, MirLoweringError> {
         let mut remaining = self.options.max_type_nodes;
         arguments
             .iter()
@@ -1084,14 +984,14 @@ impl<'a> InstancePlanner<'a> {
                     0,
                     span,
                 )
-                .map(|ty| self.catalog.normalize_type(&self.definitions(), &ty))
+                .map(|ty| self.catalog.normalize_type(&ty))
             })
             .collect()
     }
 
     pub fn value_type(
         &self,
-        ty: &TypeId,
+        ty: &Ty,
         substitution: &TypeSubstitution,
         span: Span,
     ) -> Result<ValueType, MirLoweringError> {
@@ -1105,26 +1005,31 @@ impl<'a> InstancePlanner<'a> {
             0,
             span,
         )?;
-        let ty = self.catalog.normalize_type(&self.definitions(), &ty);
-        if !ty.is_concrete()
-            && !substitution
-                .values()
-                .any(|value| matches!(value, TypeId::Generic(_)))
-        {
-            return Err(unresolved_type(&ty, &self.definitions(), span));
+        let ty = self.catalog.normalize_type(&ty);
+        if !ty.is_concrete() {
+            return Err(unresolved_type(&ty, span));
         }
-        Ok(semantic_representation(&lower_type(&ty)))
+        Ok(semantic_representation(&ty))
     }
+}
+
+fn is_bare_tuple_protocol(interface: &NominalTy) -> bool {
+    interface.arguments.is_empty()
+        && interface.associated_types.is_empty()
+        && matches!(
+            Protocol::from_definition(&interface.declaration),
+            Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
+        )
 }
 
 fn limit_diagnostic(resource: &'static str, limit: usize, span: Span) -> Diagnostic {
     Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit }).with_span(span)
 }
 
-fn unresolved_type(ty: &TypeId, definitions: &DefinitionTable, span: Span) -> MirLoweringError {
+fn unresolved_type(ty: &Ty, span: Span) -> MirLoweringError {
     MirLoweringError::diagnostic(
         Diagnostic::error(DiagnosticKind::UnresolvedConcreteType {
-            type_name: ty.display_name(definitions),
+            type_name: ty.display_name(),
         })
         .with_span(span),
     )
@@ -1133,13 +1038,13 @@ fn unresolved_type(ty: &TypeId, definitions: &DefinitionTable, span: Span) -> Mi
 // Count while cloning, including replacement trees. Growing recursive instances
 // cannot allocate an unbounded type before discovering that the limit was crossed.
 fn instantiate(
-    ty: &TypeId,
+    ty: &Ty,
     substitution: Option<&TypeSubstitution>,
     options: &MirLoweringOptions,
     remaining: &mut usize,
     depth: usize,
     span: Span,
-) -> Result<TypeId, MirLoweringError> {
+) -> Result<Ty, MirLoweringError> {
     options
         .cancel
         .check()
@@ -1151,12 +1056,12 @@ fn instantiate(
             span,
         )));
     }
-    if let TypeId::Generic(parameter) = ty
+    if let TyKind::Parameter(parameter) = ty.kind()
         && let Some(replacement) = substitution.and_then(|substitution| substitution.get(parameter))
     {
         return instantiate(replacement, None, options, remaining, depth, span);
     }
-    if let TypeId::SelfType(owner) = ty
+    if let TyKind::SelfType(owner) = ty.kind()
         && let Some(replacement) =
             substitution.and_then(|substitution| substitution.receiver(owner))
     {
@@ -1171,56 +1076,52 @@ fn instantiate(
     }
     *remaining -= 1;
     let mut child = |ty| instantiate(ty, substitution, options, remaining, depth + 1, span);
-    Ok(match ty {
-        TypeId::Tuple(elements) => {
-            TypeId::Tuple(elements.iter().map(&mut child).collect::<Result<_, _>>()?)
+    Ok(match ty.kind() {
+        TyKind::Tuple(elements) => {
+            Ty::tuple(elements.iter().map(&mut child).collect::<Result<_, _>>()?)
         }
-        TypeId::Function { params, result } => TypeId::Function {
+        TyKind::Function { params, result } => Ty::new(TyKind::Function {
             params: params.iter().map(&mut child).collect::<Result<_, _>>()?,
             result: Box::new(child(result)?),
-        },
-        TypeId::Range(element, kind) => TypeId::Range(Box::new(child(element)?), *kind),
+        }),
+        TyKind::Range(element, kind) => Ty::range(Box::new(child(element)?), *kind),
 
-        TypeId::Array(element) => TypeId::Array(Box::new(child(element)?)),
-        TypeId::Reference { target, access } => TypeId::Reference {
-            target: Box::new(child(target)?),
-            access: *access,
-        },
+        TyKind::Array(element) => Ty::array(Box::new(child(element)?)),
 
-        TypeId::NativeObject(nominal)
-        | TypeId::Struct(nominal)
-        | TypeId::Enum(nominal)
-        | TypeId::Trait(nominal) => {
-            let instance = NominalType {
+        TyKind::NativeObject(nominal)
+        | TyKind::Struct(nominal)
+        | TyKind::Enum(nominal)
+        | TyKind::Trait(nominal) => {
+            let instance = NominalTy {
                 associated_types: nominal
                     .associated_types
                     .iter()
-                    .map(|(id, ty)| Ok((*id, child(ty)?)))
+                    .map(|(id, ty)| Ok((id.clone(), child(ty)?)))
                     .collect::<Result<_, MirLoweringError>>()?,
-                declaration: nominal.declaration,
+                declaration: nominal.declaration.clone(),
                 arguments: nominal
                     .arguments
                     .iter()
                     .map(&mut child)
                     .collect::<Result<_, _>>()?,
             };
-            match ty {
-                TypeId::NativeObject(_) => TypeId::NativeObject(instance),
-                TypeId::Struct(_) => TypeId::Struct(instance),
-                TypeId::Enum(_) => TypeId::Enum(instance),
-                _ => TypeId::Trait(instance),
+            match ty.kind() {
+                TyKind::NativeObject(_) => Ty::native_object(instance),
+                TyKind::Struct(_) => Ty::structure(instance),
+                TyKind::Enum(_) => Ty::enumeration(instance),
+                _ => Ty::interface(instance),
             }
         }
-        TypeId::Projection {
+        TyKind::Projection {
             receiver,
             interface,
             member,
             arguments,
-        } => TypeId::Projection {
+        } => Ty::new(TyKind::Projection {
             arguments: arguments.iter().map(&mut child).collect::<Result<_, _>>()?,
             receiver: Box::new(child(receiver)?),
-            interface: Box::new(NominalType {
-                declaration: interface.declaration,
+            interface: Box::new(NominalTy {
+                declaration: interface.declaration.clone(),
                 arguments: interface
                     .arguments
                     .iter()
@@ -1229,11 +1130,11 @@ fn instantiate(
                 associated_types: interface
                     .associated_types
                     .iter()
-                    .map(|(id, ty)| Ok((*id, child(ty)?)))
+                    .map(|(id, ty)| Ok((id.clone(), child(ty)?)))
                     .collect::<Result<_, MirLoweringError>>()?,
             }),
-            member: *member,
-        },
+            member: member.clone(),
+        }),
         _ => ty.clone(),
     })
 }

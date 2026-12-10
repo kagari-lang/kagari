@@ -1,0 +1,7 @@
+use core::option::Option;
+
+use core::result::Result;
+
+pub native fn wrap(input: Option<(String, String)>) -> Result<Option<(String, String)>, String>;
+
+pub native fn inspect(input: Result<Option<(String, String)>, String>) -> i32;

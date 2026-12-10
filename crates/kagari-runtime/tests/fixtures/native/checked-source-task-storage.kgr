@@ -1,0 +1,11 @@
+use core::future::Future;
+
+use core::task as _;
+
+trait Marker {}
+
+native struct Local<T: Marker>;
+
+pub fn factory() -> fn() -> Future<[i32]> {
+    async || [41, 42]
+}

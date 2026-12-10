@@ -11,8 +11,10 @@ const manifest = parseToml(readFileSync(new URL('../../zed/extension.toml', impo
 test('all shipped queries compile against the shipped grammar', () => {
   for (const file of ['highlights.scm', 'brackets.scm', 'overrides.scm']) assert.ok(query(file));
   assert.equal(manifest.grammars.kagari.path, 'editors/tree-sitter-kagari');
-  assert.equal(manifest.language_servers, undefined);
-  assert.equal(manifest.lib, undefined);
+  assert.deepEqual({ ...manifest.language_servers['kagari-analyzer'] }, {
+    name: 'Kagari Language Server', languages: ['Kagari'],
+  });
+  assert.equal(manifest.lib.kind, 'Rust');
   assert.deepEqual(config.path_suffixes, ['kgr']);
   assert.equal(config.grammar, 'kagari');
   assert.deepEqual(config.line_comments, ['// ']);
@@ -49,6 +51,12 @@ test('declaration/type captures and bracket pairs use syntax, not name guesses',
     ['function', 'run'], ['variable.parameter', 'n:']]) {
     assert.equal(effectiveCapture(found, text.indexOf(value)), name, `${name}: ${value}`);
   }
+  const handles = 'pub host\nstruct Player { pub val host: i32 } native struct host; native fn host();';
+  const handleCaptures = captures(handles);
+  for (const [needle, scope] of [['host\nstruct', 'keyword'], ['host:', 'property'], ['host;', 'type'],
+    ['host()', 'function']]) {
+    assert.equal(effectiveCapture(handleCaptures, handles.indexOf(needle)), scope, needle);
+  }
   const names = 'fn main() { val isize = 1i64; val usize = 1u64; isize + usize }';
   const nameCaptures = captures(names);
   for (const name of ['isize', 'usize']) {
@@ -62,6 +70,14 @@ test('declaration/type captures and bracket pairs use syntax, not name guesses',
     const close = match.captures.find(capture => capture.name === 'close');
     assert.ok(open && close);
     assert.ok(open.node.startIndex < close.node.startIndex);
+  }
+});
+
+test('named variant payloads highlight declarations without field binding keywords', () => {
+  const text = 'enum Event<T> where T: Show { Hit { amount: T } }';
+  const found = captures(text);
+  for (const [needle, scope] of [['Hit', 'variant'], ['amount', 'property'], ['T }', 'type'], ['where', 'keyword']]) {
+    assert.equal(effectiveCapture(found, text.indexOf(needle)), scope, needle);
   }
 });
 

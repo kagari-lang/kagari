@@ -1,0 +1,3 @@
+use exact::api::{Exposed, Private};
+
+pub native fn inspect(value: Exposed) -> i32;

@@ -1,0 +1,11 @@
+use demo::bindings::NativeRead;
+
+struct Reader {}
+
+impl NativeRead for Reader {}
+
+fn main() {
+    val value = Reader {};
+    value.read();
+    value.fixed();
+}

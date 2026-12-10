@@ -1,0 +1,1 @@
+pub native fn record(value: i32) -> i32;

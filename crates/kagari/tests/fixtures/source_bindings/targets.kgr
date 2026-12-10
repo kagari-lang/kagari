@@ -1,0 +1,33 @@
+pub type Number = i32;
+
+pub native fn number(input: Number) -> Number;
+
+pub trait Marker {}
+
+pub trait Read {
+    native fn read(self) -> Number;
+}
+
+pub trait Other {
+    fn required(self) -> i32;
+
+    fn scripted(self) -> i32 {
+        1
+    }
+}
+
+pub struct Packet<T> {
+    val value: T
+}
+
+pub struct Fallback {}
+
+impl Read for Fallback {}
+
+impl<T> Read for Packet<T> where T: Marker {
+    native fn read(self) -> Number;
+}
+
+impl Packet<i32> {
+    pub native fn read(self) -> Number;
+}

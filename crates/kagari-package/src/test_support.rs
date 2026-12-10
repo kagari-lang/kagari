@@ -1,5 +1,5 @@
 use crate::modules::VirtualSources;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -17,12 +17,18 @@ use std::{io, process::Command};
 use std::os::unix::fs::symlink;
 
 pub fn sources(files: &[(&str, &str)]) -> VirtualSources {
+    sources_with_id("test/package-inputs", files)
+}
+
+pub fn sources_with_id(source_id: &str, files: &[(&str, &str)]) -> VirtualSources {
     VirtualSources::new(
         files
             .iter()
             .map(|(name, text)| (name.to_string(), Arc::from(*text))),
         &CancellationToken::default(),
     )
+    .unwrap()
+    .with_source_id(source_id)
     .unwrap()
 }
 

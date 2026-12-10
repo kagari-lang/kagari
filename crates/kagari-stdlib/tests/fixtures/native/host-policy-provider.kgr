@@ -1,0 +1,11 @@
+pub native fn echo(text: String) -> String;
+
+pub native fn configuration() -> i32;
+
+pub native fn fail() -> i32;
+
+pub native fn cancel() -> i32;
+
+pub native fn panic() -> i32;
+
+pub native fn unclassified();

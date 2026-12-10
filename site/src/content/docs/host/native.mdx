@@ -6,59 +6,53 @@ description: Declare, bind and install native APIs explicitly, with checked conv
 import { page, source } from '@site/links.mjs';
 
 The <a href={page('host/overview')}>first host</a> lets a script call
-`application::text::split`. Now consider adding a `Player.heal` method as well.
+`application::text::split_once`. Now consider adding a `Player.heal` method as well.
 In both cases the script needs a declaration, the runtime needs a checked Rust
-implementation, and the engine must install the completed module. A Rust function
+implementation, and the host must install the matching bindings. A Rust function
 or trait implementation alone supplies none of those script-visible declarations.
 
 ## Declare what the script may call
 
 Open the complete
-<a href={source('crates/kagari/examples/typed_native.rs')}>`typed_native.rs` example</a>
-alongside this page. It creates `ModuleBuilder::new("application::text",
-builder.declarations())`, then obtains the installed semantic types with
-`String::kagari_type(text.declarations())` and
-`Vec::<String>::kagari_type(text.declarations())`.
+<a href={source('crates/kagari/examples/typed_native.rs')}>`typed_native.rs` example</a>.
+It captures the authored
+<a href={source('crates/kagari/examples/typed_native/text.kgr')}>`text.kgr` document</a>
+under the canonical module `application::text`. The document owns the signature
+and documentation:
 
-Its `FunctionDecl::new("split")` names two parameters, `text` and `separator`,
-with the string type and declares a `Vec<String>` result. `define_function`
-returns the declaration handle later passed to `bind`. The documentation on that
-declaration describes literal splitting and preserved empty fields; it is part of
-the authored API rather than a signature inferred from Rust documentation.
+```kagari
+pub native fn split_once(text: String, separator: String) -> Option<(String, String)>;
+```
 
-Why look up types through this catalog? The application depends on the installed
-String and Vec providers, including their nominal identities. Conversion does not
-silently install a provider or equate every collection of strings with that Vec.
-A script `Array<String>` is not interchangeable with the declared `Vec<String>`,
-even if it is empty.
+`String` and `Option` come from the bundled core source. They need no optional
+standard library. The declaration alone does not install `split_once`.
 
 ## Bind the implementation, then install
 
-This is an exact **excerpt**, not a complete host: `text`, `split` and the imports
-are established earlier in `typed_native.rs`.
+This **excerpt** selects the local declaration by name, not by repeating its
+signature in a Rust builder:
 
 ```rust
-    text.bind(
-        split,
-        |cx: &mut NativeContext<'_>,
-         (text, separator): (String, String)|
-         -> NativeResult<Vec<String>> {
-            cx.collect(text.split(&separator).map(str::to_owned))
-        },
-    )
-    .unwrap();
-    builder.install(text.finish().unwrap()).unwrap();
+bindings.bind(
+    NativeTarget::Function { name: "split_once" },
+    |_cx: &mut NativeContext<'_>,
+     (text, separator): (String, String)|
+     -> NativeResult<Option<(String, String)>> {
+        Ok(text
+            .split_once(&separator)
+            .map(|(head, tail)| (head.to_owned(), tail.to_owned())))
+    },
+)?;
 ```
 
-`bind` checks the callback against the explicit declaration. Its outer tuple is
-the argument pack, not a script tuple parameter. `finish` rejects incomplete
-module bindings; `install` validates and adds the completed module transactionally.
-Only after that does `builder.build()` seal the engine used to compile the script.
-The `use application::text::split;` in the script resolves the installed API;
-it is not a request to discover an arbitrary Rust symbol.
+The outer tuple is the argument pack, not a script tuple parameter.
+`install_source_providers` validates the captured declarations and prepares the
+adapters before `builder.build()`. In the caller's `PackageEnvironment`, the
+`application` alias selects the provider package. That edge, not installation
+alone, makes `use application::text::split_once;` resolvable.
 
 Run `cargo run -p kagari --example typed_native` from the repository root. The
-wrapper receives `hello,雪,` and the host prints `["hello", "雪", ""]`. This checks
+wrapper receives `hello,雪,` and the host prints `Some(("hello", "雪,"))`. This checks
 both directions of owned conversion as well as the registered callback. If its
 Rust argument/result types disagree with the declaration, binding must fail rather
 than waiting for a matching-looking call to reinterpret the values.
@@ -74,39 +68,29 @@ VM can interrupt arbitrary Rust work.
 
 For a concrete receiver, use the longer canonical
 <a href={source('crates/kagari/examples/scoped_host.rs')}>`scoped_host.rs` example</a>.
-It defines `Player` with `native_data!`, registers the script type using
-`define_type("Player")`, and attaches `NativeStorage::data::<Player>()` before
-finishing the type declaration. That proof is appropriate for its fixed,
-reference-free `hp: i32` payload; it is not permission to store untraced script
-references inside arbitrary Rust data.
+Its <a href={source('crates/kagari/examples/scoped_host/actors.kgr')}>authored API</a>
+declares `pub native struct Player;` and its Native methods. Rust defines the
+payload with `native_data!` and registers `NativeStorage::data::<Player>()` with
+`bind_storage`.
+That proof is appropriate for its fixed, reference-free `hp: i32` payload; it does
+not allow untraced script references inside arbitrary Rust data.
 
-Inside the example's `implementation.inherent_impl` closure, the following exact
-**excerpt** declares and binds one method. Imports, the type registration and the
-surrounding fallible closure are omitted here, not replaced by an invented host.
+The `heal` adapter uses a checked mutable loan:
 
 ```rust
-                let heal = methods.define_method(
-                    MethodDecl::instance("heal")
-                        .receiver_access(ReferenceAccess::Mutable)
-                        .parameter("amount", Type::i32())
-                        .returns(Type::i32()),
-                )?;
-                methods.bind(
-                    heal,
-                    |cx: &mut LoanContext<'_>, (player, amount): (&mut Player, i32)| {
-                        cx.poll()?;
-                        player.hp += amount;
-                        Ok(player.hp)
-                    },
-                )?;
+let heal = PendingBinding::implementation(
+    |cx: &mut LoanContext<'_>, (player, amount): (&mut Player, i32)| {
+        cx.poll()?;
+        player.hp += amount;
+        Ok(player.hp)
+    },
+);
 ```
 
-The declaration requires mutable receiver access. The borrowed callback's first
-tuple element supplies that receiver; `LoanContext` permits polling but not script
-invocation or heap allocation while the Rust loan is active. The binding serves
-both a runtime-owned opaque Player and a scoped `RefMut<Player>` through checked
-adapters. A `Ref<Player>` can call the separately declared shared `inspect` method,
-not upgrade itself to call `heal`.
+`bind_contract` selects `heal` in the written `impl Player` and specifies
+`ReferenceAccess::Mutable`. `LoanContext` permits polling but not script
+invocation or heap allocation during the loan. The binding edits Runtime-owned
+Opaque storage. The separate `inspect` binding uses a shared loan of that payload.
 
 ## Keep schemas, traits and access separate
 
@@ -117,9 +101,20 @@ methods and trait impls still need explicit declarations and bindings; implement
 a same-named Rust trait does not satisfy a script trait bound automatically.
 
 Choose a DTO when independent owned conversion is intended, an `Opaque<T>` when
-identity-preserving runtime storage is intended, or a scoped view when Rust keeps
-the external object. Continue with
-<a href={page('host/ownership')}>ownership and scoped access</a> before lending one.
+identity-preserving runtime storage is intended. When Rust keeps the external
+object, expose operations through explicit Host adapters. The editor sees that
+handle as `pub host struct Player;`, distinct from this example's opaque
+`pub native struct Player;`. Neither declaration supplies storage or borrows. To
+compile against the Host handle, supply its authored declaration and separate
+`HostRegistrations { types, fields }` with exact checked schemas and field
+bindings. For structured `NativeModule` authoring, use
+`ModuleBuilder::define_host_field(owner, name)` and `bind_host_field(&field, binding)`.
+Both routes use `HostFieldBinding::new(getter)` with `.with_setter(prepare)` exactly
+for `var` fields. The setter prepares a `PreparedHostFieldWrite`; it does not
+implicitly read the old value or emit a dirty record. See the
+<a href={source('docs/spec/host-interop.md#host-field-registration')}>field binding contract</a>
+and the <a href={source('docs/native-registration.md#collection-sealing-and-preparation')}>Runtime assembly guide</a>. Continue with
+<a href={page('host/ownership')}>ownership and scoped access</a> for the distinction.
 The <a href={source('docs/spec/host-interop.md')}>host interop contract</a> and
 <a href={source('docs/spec/embedding-api.md#typed-native-registration')}>typed conversion rules</a>
 define the supported forms and failure boundaries beyond these two examples.

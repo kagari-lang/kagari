@@ -1,5 +1,5 @@
 //! Source document identity and revision-bound locations.
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 

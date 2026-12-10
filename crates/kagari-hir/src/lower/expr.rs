@@ -1,21 +1,24 @@
-//! Expression transformations and source-site recording; parentheses do not allocate HIR nodes.
+//! Expression transformations and node origins; parentheses do not allocate HIR nodes.
 
 use crate::{
     hir::{
         expr::{
-            ClosureParam, Condition, ExprData, ExprKind, FieldInit, MatchArm,
+            ClosureParam, Condition, FieldInit, LoweredExpr, LoweredExprPath, MatchArm,
             literal::{Literal, LiteralKind},
             ops::PrefixOp,
         },
         ids::ExprId,
-        stmt::BlockData,
-        ty::{TypeData, TypeKind},
+        path::Path,
     },
-    lower::context::{Lowerer, lower_binary_op, syntax_span, token_span},
+    lower::{
+        context::{Lowerer, lower_binary_op, syntax_span, token_span},
+        ty::lower_path,
+    },
 };
 use kagari_syntax::ast::{
     borrow::Ast,
-    expr::{BindingCondition, PrefixOp as AstPrefixOp},
+    expr::{BindingCondition, PathExpr, PrefixOp as AstPrefixOp},
+    misc::GenericArgList,
     views::{ExprView, StringPartView},
 };
 
@@ -24,9 +27,68 @@ use kagari_source::literal::decode_string_fragment_with_cancellation;
 mod literal;
 mod pattern;
 
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
+
+pub(super) fn lower_plain_path(path: Ast<'_, PathExpr>) -> Option<Path<'_>> {
+    if path.generic_args().is_some() || path.qualified_type().is_some() {
+        return None;
+    }
+    Some(lower_path(path.path()))
+}
+
+/// Names retained by constructor pattern lookup.
+pub(super) fn lower_written_path(path: Ast<'_, PathExpr>) -> Path<'_> {
+    if let Some(qualified) = path.qualified_type() {
+        return qualified
+            .member()
+            .into_iter()
+            .map(|name| name.source_text())
+            .collect();
+    }
+    path.path()
+        .into_iter()
+        .flat_map(|base| base.segments())
+        .chain(path.name())
+        .map(|name| name.source_text())
+        .collect()
+}
 
 impl Lowerer {
+    fn lower_expr_path<'a>(
+        &mut self,
+        path: Option<Ast<'a, PathExpr>>,
+        constructor_args: Option<Ast<'_, GenericArgList>>,
+    ) -> LoweredExprPath<'a> {
+        let base = path.and_then(|path| path.path());
+        if let Some(qualified) = path.and_then(|path| path.qualified_type()) {
+            let projection = self.lower_qualified_type(&qualified);
+            let constructor_application = constructor_args.map(|args| {
+                let mut span = syntax_span(&args);
+                span.start = syntax_span(&qualified).start;
+                let kind = self.applied_type_kind(None, args);
+                self.alloc_type(span, kind)
+            });
+            return LoweredExprPath::Qualified {
+                projection,
+                constructor_application,
+            };
+        }
+        let Some(arguments) = constructor_args.or_else(|| path?.generic_args()) else {
+            return LoweredExprPath::Plain(lower_path(base));
+        };
+        let mut span = syntax_span(&arguments);
+        if let Some(path) = path {
+            span.start = syntax_span(&path).start;
+        }
+        let kind = self.applied_type_kind(base, arguments);
+        LoweredExprPath::Applied {
+            application: self.alloc_type(span, kind),
+            member: path
+                .and_then(|path| path.name())
+                .and_then(|name| name.text()),
+        }
+    }
+
     /// Prefers binding-condition syntax over the plain expression accessor and supplies missing children for recovery.
     pub(crate) fn lower_condition(
         &mut self,
@@ -54,7 +116,7 @@ impl Lowerer {
         }
     }
 
-    /// Lowers one expression recursively and records its navigation sites.
+    /// Lowers one expression recursively and retains its node origin.
     ///
     /// Parentheses return the inner ID directly. Interpolation becomes string/format
     /// parts, constructor shorthand creates name expressions, and calls retain callee,
@@ -65,41 +127,9 @@ impl Lowerer {
             return self.missing_expr();
         }
         let kind = match expr {
-            ExprView::BlockExpr(block) => ExprKind::Block(self.lower_block(block)),
-            ExprView::PathExpr(path) => ExprKind::Name {
-                name: path.name_text().unwrap_or_default(),
-                explicit_type: path
-                    .qualified_type()
-                    .map(|ty| self.lower_qualified_type(&ty))
-                    .or_else(|| {
-                        path.generic_args().map(|arguments| {
-                            let args = arguments.args().map(|arg| self.lower_type(&arg)).collect();
-                            let name = path.path().and_then(|path| path.text()).unwrap_or_default();
-                            let mut span = syntax_span(&arguments);
-                            if let Some(base) = path.path() {
-                                span.start = token_span(&base).start;
-                            }
-                            let bindings = self.lower_associated_bindings(&arguments);
-                            let id = self.alloc_type(
-                                span,
-                                TypeData {
-                                    kind: TypeKind::Generic {
-                                        name,
-                                        args,
-                                        bindings,
-                                        callable_syntax: false,
-                                        positional_after_binding: arguments
-                                            .positional_after_binding(),
-                                    },
-                                },
-                            );
-                            if let Some(base) = path.path().and_then(|path| path.segments().last())
-                            {
-                                self.source_map.insert_type_name(id, token_span(&base));
-                            }
-                            id
-                        })
-                    }),
+            ExprView::BlockExpr(block) => LoweredExpr::Block(self.lower_block(block)),
+            ExprView::PathExpr(path) => LoweredExpr::Name {
+                path: self.lower_expr_path(Some(*path), None),
             },
             ExprView::InterpolatedString(string) => {
                 let mut parts = SmallVec::new();
@@ -116,12 +146,10 @@ impl Lowerer {
                                 text.expect("FormatText tokens have validated literal syntax");
                             parts.push(self.alloc_expr(
                                 token.body_span(),
-                                ExprData {
-                                    kind: ExprKind::Literal(Literal {
-                                        kind: LiteralKind::String,
-                                        text,
-                                    }),
-                                },
+                                LoweredExpr::Literal(Literal {
+                                    kind: LiteralKind::String,
+                                    text,
+                                }),
                             ));
                         }
                         StringPartView::Hole(part) => {
@@ -131,19 +159,17 @@ impl Lowerer {
                                 .unwrap_or_else(|| self.missing_expr());
                             parts.push(self.alloc_expr(
                                 syntax_span(&part),
-                                ExprData {
-                                    kind: ExprKind::FormatPart {
-                                        expr,
-                                        debug: part.debug(),
-                                    },
+                                LoweredExpr::FormatPart {
+                                    expr,
+                                    debug: part.debug(),
                                 },
                             ));
                         }
                     }
                 }
-                ExprKind::InterpolatedString(parts)
+                LoweredExpr::InterpolatedString(parts)
             }
-            ExprView::Error(_) => ExprKind::Missing,
+            ExprView::Error(_) => LoweredExpr::Missing,
             ExprView::Literal(literal) => self.lower_literal_expr(literal),
             ExprView::ParenExpr(paren) => {
                 return paren
@@ -151,19 +177,19 @@ impl Lowerer {
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr());
             }
-            ExprView::AwaitExpr(node) => ExprKind::Await {
+            ExprView::AwaitExpr(node) => LoweredExpr::Await {
                 expr: node
                     .expr()
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::PropagateExpr(node) => ExprKind::Propagate {
+            ExprView::PropagateExpr(node) => LoweredExpr::Propagate {
                 expr: node
                     .expr()
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::CastExpr(cast) => ExprKind::Cast {
+            ExprView::CastExpr(cast) => LoweredExpr::Cast {
                 expr: cast
                     .expr()
                     .map(|expr| self.lower_expr(&expr))
@@ -173,7 +199,7 @@ impl Lowerer {
                     .map(|ty| self.lower_type(&ty))
                     .unwrap_or_else(|| self.synthetic_named_type("<missing>")),
             },
-            ExprView::PrefixExpr(prefix) => ExprKind::Prefix {
+            ExprView::PrefixExpr(prefix) => LoweredExpr::Prefix {
                 op: match prefix.operator() {
                     Some(AstPrefixOp::Negate) => PrefixOp::Neg,
                     Some(AstPrefixOp::Not) => PrefixOp::Not,
@@ -184,7 +210,7 @@ impl Lowerer {
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::BinaryExpr(binary) => ExprKind::Binary {
+            ExprView::BinaryExpr(binary) => LoweredExpr::Binary {
                 lhs: binary
                     .lhs()
                     .map(|expr| self.lower_expr(&expr))
@@ -198,13 +224,13 @@ impl Lowerer {
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::RangeExpr(range) => ExprKind::Range {
+            ExprView::RangeExpr(range) => LoweredExpr::Range {
                 start: range.start().map(|expr| self.lower_expr(&expr)),
                 end: range.end().map(|expr| self.lower_expr(&expr)),
                 inclusive: range.inclusive(),
             },
 
-            ExprView::CallExpr(call) => ExprKind::Call {
+            ExprView::CallExpr(call) => LoweredExpr::Call {
                 type_args: call
                     .generic_args()
                     .map(|args| args.args().map(|ty| self.lower_type(&ty)).collect()),
@@ -217,14 +243,14 @@ impl Lowerer {
                     .map(|arg| self.lower_expr(&arg))
                     .collect::<SmallVec<[_; 4]>>(),
             },
-            ExprView::FieldExpr(field) => ExprKind::Field {
+            ExprView::FieldExpr(field) => LoweredExpr::Field {
                 receiver: field
                     .receiver()
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
                 name: field.name_text().unwrap_or_default(),
             },
-            ExprView::IndexExpr(index) => ExprKind::Index {
+            ExprView::IndexExpr(index) => LoweredExpr::Index {
                 receiver: index
                     .receiver()
                     .map(|expr| self.lower_expr(&expr))
@@ -234,56 +260,16 @@ impl Lowerer {
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::IfExpr(if_expr) => ExprKind::If {
+            ExprView::IfExpr(if_expr) => LoweredExpr::If {
                 condition: self.lower_condition(if_expr.binding_condition(), if_expr.condition()),
                 then_branch: match if_expr.then_branch() {
                     Some(block) => self.lower_block(&block),
-                    None => self.alloc_block(
-                        syntax_span(if_expr),
-                        BlockData {
-                            statements: smallvec![],
-                            tail_expr: None,
-                        },
-                    ),
+                    None => self.reserve_block(syntax_span(if_expr)),
                 },
                 else_branch: if_expr.else_branch().map(|expr| self.lower_expr(&expr)),
             },
-            ExprView::StructExpr(struct_expr) => ExprKind::StructInit {
-                explicit_type: struct_expr.generic_args().map(|arguments| {
-                    let args = arguments.args().map(|arg| self.lower_type(&arg)).collect();
-                    let name = struct_expr
-                        .path()
-                        .and_then(|path| path.name_text())
-                        .unwrap_or_default();
-                    let mut span = syntax_span(&arguments);
-                    if let Some(path) = struct_expr.path() {
-                        span.start = syntax_span(&path).start;
-                    }
-                    let bindings = self.lower_associated_bindings(&arguments);
-                    let id = self.alloc_type(
-                        span,
-                        TypeData {
-                            kind: TypeKind::Generic {
-                                name,
-                                args,
-                                bindings,
-                                callable_syntax: false,
-                                positional_after_binding: arguments.positional_after_binding(),
-                            },
-                        },
-                    );
-                    if let Some(base) = struct_expr
-                        .path()
-                        .and_then(|path| path.path()?.segments().last())
-                    {
-                        self.source_map.insert_type_name(id, token_span(&base));
-                    }
-                    id
-                }),
-                path: struct_expr
-                    .path()
-                    .and_then(|path| path.name_text())
-                    .unwrap_or_default(),
+            ExprView::StructExpr(struct_expr) => LoweredExpr::StructInit {
+                path: self.lower_expr_path(struct_expr.path(), struct_expr.generic_args()),
                 fields: struct_expr
                     .field_list()
                     .fields()
@@ -297,17 +283,14 @@ impl Lowerer {
                                     return self.missing_expr();
                                 };
                                 let span = token_span(&name);
-                                let id = self.alloc_expr(
+                                self.alloc_expr(
                                     span,
-                                    ExprData {
-                                        kind: ExprKind::Name {
-                                            name: field.name_text().unwrap_or_default(),
-                                            explicit_type: None,
-                                        },
+                                    LoweredExpr::Name {
+                                        path: LoweredExprPath::Plain(Path::single(
+                                            name.source_text(),
+                                        )),
                                     },
-                                );
-                                self.source_map.insert_expr_reference(id, span);
-                                id
+                                )
                             }),
                     })
                     .collect::<SmallVec<[_; 4]>>(),
@@ -317,7 +300,7 @@ impl Lowerer {
                         .unwrap_or_else(|| self.missing_expr())
                 }),
             },
-            ExprView::MatchExpr(match_expr) => ExprKind::Match {
+            ExprView::MatchExpr(match_expr) => LoweredExpr::Match {
                 scrutinee: match_expr
                     .scrutinee()
                     .map(|expr| self.lower_expr(&expr))
@@ -338,36 +321,30 @@ impl Lowerer {
                     })
                     .collect::<SmallVec<[_; 4]>>(),
             },
-            ExprView::LoopExpr(loop_expr) => ExprKind::Loop {
+            ExprView::LoopExpr(loop_expr) => LoweredExpr::Loop {
                 body: loop_expr
                     .body()
                     .map(|body| self.lower_block(&body))
-                    .unwrap_or_else(|| {
-                        self.alloc_block(
-                            syntax_span(loop_expr),
-                            BlockData {
-                                statements: smallvec![],
-                                tail_expr: None,
-                            },
-                        )
-                    }),
+                    .unwrap_or_else(|| self.reserve_block(syntax_span(loop_expr))),
             },
-            ExprView::AsyncBlockExpr(block) => ExprKind::AsyncBlock {
+            ExprView::AsyncBlockExpr(block) => LoweredExpr::AsyncBlock {
                 body: block
                     .body()
                     .map(|body| self.lower_expr(&ExprView::BlockExpr(body)))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::ClosureExpr(closure) => ExprKind::Closure {
+            ExprView::ClosureExpr(closure) => LoweredExpr::Closure {
                 is_async: closure.is_async(),
                 params: closure
                     .params()
                     .map(|param| ClosureParam {
-                        name: param
-                            .name()
-                            .and_then(|name| name.text())
-                            .unwrap_or_default(),
-                        local: self.alloc_local_id(syntax_span(&param)),
+                        local: self.alloc_local(
+                            syntax_span(&param),
+                            param
+                                .name()
+                                .and_then(|name| name.text())
+                                .unwrap_or_default(),
+                        ),
                         ty: param.ty().map(|ty| self.lower_type(&ty)),
                     })
                     .collect(),
@@ -376,7 +353,7 @@ impl Lowerer {
                     .map(|body| self.lower_expr(&body))
                     .unwrap_or_else(|| self.missing_expr()),
             },
-            ExprView::TupleExpr(tuple) => ExprKind::Tuple(
+            ExprView::TupleExpr(tuple) => LoweredExpr::Tuple(
                 tuple
                     .elements()
                     .map(|expr| self.lower_expr(&expr))
@@ -392,9 +369,9 @@ impl Lowerer {
                     .next()
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr());
-                ExprKind::ArrayRepeat { value, count }
+                LoweredExpr::ArrayRepeat { value, count }
             }
-            ExprView::ArrayExpr(array) => ExprKind::Array {
+            ExprView::ArrayExpr(array) => LoweredExpr::Array {
                 elements: array
                     .elements()
                     .map(|expr| self.lower_expr(&expr))
@@ -403,72 +380,6 @@ impl Lowerer {
             },
         };
 
-        let id = self.alloc_expr(syntax_span(expr), ExprData { kind });
-        match expr {
-            ExprView::FieldExpr(field) => {
-                if let Some(name) = field.name() {
-                    self.source_map.insert_expr_reference(id, token_span(&name));
-                }
-            }
-            ExprView::PathExpr(path) => {
-                let mut prefix = String::new();
-                let mut sites = Vec::new();
-                let segments = path
-                    .path()
-                    .map(|path| path.segments().collect::<Vec<_>>())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .chain(path.name());
-                for segment in segments {
-                    if let Some(name) = segment.text() {
-                        if !prefix.is_empty() {
-                            prefix.push_str("::");
-                        }
-                        prefix.push_str(&name);
-                        sites.push((prefix.clone(), token_span(&segment)));
-                    }
-                }
-                self.source_map.insert_expr_path(id, sites);
-                let name = path
-                    .name()
-                    .or_else(|| path.path()?.segments().last())
-                    .or_else(|| path.qualified_type()?.member());
-                if let Some(name) = name {
-                    self.source_map.insert_expr_reference(id, token_span(&name));
-                }
-                if let Some(path_segments) = path.path() {
-                    let mut previous = None;
-                    let mut last = None;
-                    for segment in path_segments.segments() {
-                        previous = last;
-                        last = Some(segment);
-                    }
-                    let owner = if path.name().is_some() {
-                        last
-                    } else {
-                        previous
-                    };
-                    if let Some(owner) = owner {
-                        self.source_map.insert_expr_owner(id, token_span(&owner));
-                    }
-                }
-            }
-            ExprView::StructExpr(struct_expr) => {
-                if let Some(name) = struct_expr
-                    .path()
-                    .and_then(|path| path.name().or_else(|| path.path()?.segments().last()))
-                {
-                    self.source_map.insert_expr_reference(id, token_span(&name));
-                }
-                let spans = struct_expr
-                    .field_list()
-                    .fields()
-                    .map(|field| field.name().map(|name| token_span(&name)))
-                    .collect();
-                self.source_map.insert_struct_fields(id, spans);
-            }
-            _ => {}
-        }
-        id
+        self.alloc_expr(syntax_span(expr), kind)
     }
 }

@@ -1,0 +1,87 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+pub fn make_box(value: i32) -> [i32] {
+    [value]
+}
+
+pub fn make_holder(dead: [i32], kept: [i32]) -> [[i32]] {
+    [dead, kept]
+}
+
+pub fn read_box(values: [i32]) -> i32 {
+    values[0]
+}
+
+fn take_item(holder: [[i32]], index: u64) -> [i32] {
+    val item = holder[index];
+    holder[index] = [0];
+    item
+}
+
+fn add_to_box(values: [i32], delta: i32) -> [i32] {
+    values[0] = values[0] + delta;
+    values
+}
+
+pub async fn with_cell(seed: i32, values: [i32], bias: i32, pending: Future<i32>) -> i32 {
+    var count = seed;
+    val bump = |delta: i32| {
+        count += delta;
+        count
+    };
+    val before = bump(2);
+    val resumed = pending.await;
+    val after = bump(resumed);
+    before * 100 + after * 10 + count + read_box(values) + bias
+}
+
+async fn inner(pending: Future<i32>, kept: [i32]) -> [i32] {
+    val value = pending.await;
+    add_to_box(kept, value)
+}
+
+pub async fn outer(holder: [[i32]], watched: [i32], pending: Future<i32>) -> [i32] {
+    val prefix = {
+        val dead = take_item(holder, 0);
+        read_box(dead)
+    };
+    val result = inner(pending, take_item(holder, 1)).await;
+    add_to_box(result, prefix)
+}
+
+pub async fn write_after_wait(pending: Future<i32>, values: [i32]) {
+    val value = pending.await;
+    add_to_box(values, value);
+}
+
+pub async fn index_after_wait(pending: Future<i32>, values: [i32]) -> i32 {
+    val index = pending.await;
+    values[index]
+}
+
+pub async fn string_after_wait(pending: Future<String>, effects: [i32]) -> String {
+    val text = pending.await;
+    add_to_box(effects, 1);
+    text
+}
+
+pub fn generated_future(pending: Future<i32>, kept: [i32], seed: i32, bias: i32) -> Future<i32> {
+    var shared = seed;
+    val factory = async |delta: i32, values: [i32]| {
+        val ready = pending.await;
+        shared += delta;
+        kept[0] + ready + shared + values[0] + bias
+    };
+    val child = factory(7, [19]);
+    val parent = async {
+        shared += 2;
+        kept[0] = kept[0] + 1;
+        val before = shared;
+        val result = child.await;
+        result * 100 + shared * 10 + before + bias
+    };
+    shared += 3;
+    parent
+}

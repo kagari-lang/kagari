@@ -1,4 +1,10 @@
-# Syntax fuzzing
+# Fuzzing
+
+The workspace package `kagari-syntax-fuzz` provides the `syntax` and `compact`
+libFuzzer targets. Both use the optional `fuzzing` feature. The replay commands
+use ordinary Cargo without libFuzzer or a sanitizer.
+
+## Syntax fuzzing
 
 `syntax` exercises the public `kagari-syntax` parser and AST consumers. The
 workspace library contains the oracle; its optional `fuzzing` feature adds the
@@ -91,3 +97,57 @@ Investigate whether the parser or the oracle violated its documented contract.
 After fixing a confirmed defect, retain a minimized seed or add coverage to its
 existing semantic test owner; avoid duplicate tests of the same boundary. Keep
 generated corpora, coverage and campaign logs out of Git.
+
+## Compact bytecode fuzzing (MC03 Slice 2)
+
+`compact` sends each input verbatim to `kagari_bytecode::compact::wire::decode`.
+Any decoded product goes to `VerifiedCompactProgram::new`. If raw decoding
+fails, the target also tries an eight-byte recipe followed by a compact file:
+
+| Little-endian field | Meaning |
+| --- | --- |
+| `u16` | Function selector, modulo the decoded function count |
+| `u16` | Raw word selector, modulo that function's word count |
+| `u32` | XOR mask for the selected word, including prefixes and extensions |
+
+The structured route decodes the embedded file, changes one word in memory,
+and verifies it without repairing counts, origins or update evidence. Empty
+function/word tables have no mutation site. Decode and admission errors are
+expected; panics, timeouts and sanitizer findings are failures. Arbitrary
+inputs are never sent to the interpreter or JIT, even if admitted. Targeted
+semantic rejection assertions belong to the compact verifier's unit tests.
+
+### Stable replay and corpus generation
+
+Run from the repository root. If `cargo fuzz` or its sanitizer is unavailable,
+run this deterministic smoke check instead:
+
+```text
+cargo run --locked -p kagari-syntax-fuzz --features compact --example compact_seed
+```
+
+The example emits the compiler's existing
+[`compact-scalar.kgr`](../crates/kagari-compiler/tests/fixtures/compact-scalar.kgr)
+fixture, decodes the exact encoded bytes, and requires independent admission
+before replaying. It checks empty, truncated and intact raw inputs, then replays
+five fixed masks at every word using the same entrypoint as libFuzzer. It does
+not replace coverage-guided fuzzing. To also write the raw seed and its
+zero-mask structured counterpart, pass an output directory:
+
+```text
+cargo run --locked -p kagari-syntax-fuzz --features compact --example compact_seed -- target/fuzz-seeds/compact
+```
+
+### Bounded coverage-guided run
+
+Use the nightly, C++ and sanitizer setup above. Create an empty
+`target/fuzz-corpus/compact` directory for generated inputs, then run:
+
+```text
+cargo +nightly fuzz run compact --features fuzzing,compact target/fuzz-corpus/compact target/fuzz-seeds/compact -- -seed=1 -runs=10000 -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048
+```
+
+The harness also caps input at 64 KiB, including the recipe if present. This
+campaign cap does not change the production decoder's limits. Keep generated
+seeds and corpus files under ignored `target/`; crash files go to ignored
+`fuzz/artifacts/compact`. Replay

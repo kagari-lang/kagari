@@ -1,0 +1,7 @@
+pub trait Make {
+    fn make(value: bool) -> i32;
+}
+
+impl Make for i32 {
+    native fn make(value: bool) -> i32;
+}

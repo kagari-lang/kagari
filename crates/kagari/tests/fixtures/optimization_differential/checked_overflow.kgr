@@ -1,0 +1,12 @@
+static var EFFECT: i32 = 0;
+
+fn main() -> i32 {
+    EFFECT += 1;
+    val result = 2147483647 + 1;
+    EFFECT += 100;
+    result
+}
+
+pub fn effect() -> i32 {
+    EFFECT
+}

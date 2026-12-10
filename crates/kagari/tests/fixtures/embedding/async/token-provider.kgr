@@ -1,0 +1,5 @@
+pub native struct Token;
+
+pub native fn make(seed: i32) -> Token;
+
+pub native fn read(token: Token) -> i32;

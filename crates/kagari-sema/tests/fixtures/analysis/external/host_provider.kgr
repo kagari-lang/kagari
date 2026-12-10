@@ -1,0 +1,6 @@
+pub host struct Player {
+    pub var hp: i32,
+    pub val rank: i32,
+    val hidden: i32,
+    pub val scores: [i32]
+}

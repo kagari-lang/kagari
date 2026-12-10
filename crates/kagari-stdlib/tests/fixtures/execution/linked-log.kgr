@@ -1,4 +1,0 @@
-fn main() -> i32 {
-    print("linked");
-    7
-}

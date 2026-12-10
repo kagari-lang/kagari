@@ -1,0 +1,14 @@
+use core::result::Result;
+
+pub host struct Player {
+    pub val team: Team,
+    pub var score: i32
+}
+
+pub host struct Team {
+    pub val members: [Player]
+}
+
+impl Player {
+    pub native fn add_score(self, amount: i32) -> Result<i32, String>;
+}

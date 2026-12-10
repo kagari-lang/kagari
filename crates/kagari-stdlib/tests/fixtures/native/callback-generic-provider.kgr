@@ -1,0 +1,3 @@
+pub native fn identity<T>(value: T) -> T;
+
+pub native fn probe(value: u64) -> u64;

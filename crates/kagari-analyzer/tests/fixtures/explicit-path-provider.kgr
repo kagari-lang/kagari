@@ -1,0 +1,5 @@
+pub host struct Item;
+
+impl Item {
+    pub native fn read_selected(self, amount: i32) -> i32;
+}

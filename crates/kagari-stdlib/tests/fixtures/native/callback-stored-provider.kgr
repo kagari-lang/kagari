@@ -1,0 +1,5 @@
+pub native struct Handler;
+
+pub native fn new(callback: fn(i32) -> i32) -> Handler;
+
+pub native fn invoke(handler: Handler) -> i32;

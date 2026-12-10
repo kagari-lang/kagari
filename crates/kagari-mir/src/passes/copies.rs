@@ -8,6 +8,7 @@ use crate::{
     passes::{PassStatistics, Work},
     verify::MirVerificationError,
 };
+
 use std::{collections::HashMap, mem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,6 +63,10 @@ fn simplify_function(
             definitions[dst.temp.index()] += 1;
         }
     }
+    for parameter in function.blocks.iter().flat_map(|block| &block.parameters) {
+        work.charge(1)?;
+        definitions[parameter.temp.index()] += 1;
+    }
     let mut aliases = function
         .temps
         .iter()
@@ -72,8 +77,11 @@ fn simplify_function(
         })
         .collect::<Vec<_>>();
     let semantic = &function.semantic.registers;
+    let carriers = &function.carriers.registers;
     let same = |a: MirValue, b: MirValue| {
-        a.ty == b.ty && semantic.get(&a.temp.index()) == semantic.get(&b.temp.index())
+        a.ty == b.ty
+            && semantic.get(&a.temp.index()) == semantic.get(&b.temp.index())
+            && carriers.get(&a.temp.index()) == carriers.get(&b.temp.index())
     };
 
     let order = function
@@ -177,6 +185,16 @@ fn simplify_function(
                 work.charge(locals.len())?;
                 locals.fill(None);
             }
+            if remove && function.debug.observes_statement(span) {
+                // Keep the observation at its original scope without rereading the local.
+                // Uses still receive the alias; DCE can coalesce identical adjacent stops.
+                let dst = instruction.output().expect("forwarded definition");
+                instruction = Instruction::Move {
+                    dst,
+                    src: aliases[dst.temp.index()],
+                };
+                remove = false;
+            }
             if !remove {
                 retained.push(instruction);
                 spans.push(span);
@@ -205,6 +223,10 @@ fn simplify_function(
         work.charge(1)?;
         if let Some(terminator) = &mut block.terminator {
             terminator.rewrite_input(|value| *value = aliases[value.temp.index()]);
+        }
+        for value in block.edge_arguments.iter_mut().flatten() {
+            work.charge(1)?;
+            *value = aliases[value.temp.index()];
         }
     }
 

@@ -1,0 +1,11 @@
+pub native struct Counter;
+
+pub native fn new() -> Counter;
+
+pub native fn bump(counter: Counter) -> i32;
+
+pub native fn remember(callback: fn(i32) -> i32);
+
+pub native fn invoke(value: i32) -> i32;
+
+pub native fn guarded(counter: Counter) -> i32;

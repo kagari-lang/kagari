@@ -1,0 +1,5 @@
+const VALUE: i32 = read();
+
+fn read() -> bool {
+    true
+}

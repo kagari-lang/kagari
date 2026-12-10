@@ -1,6 +1,7 @@
-use crate::{FormatError, Newline, Options, format};
-use kagari_common::cancellation::CancellationToken;
+use crate::{FormatError, Newline, Options, RangeEdit, format, format_range, shape, tokens};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::source::SourceFile;
+use kagari_syntax::{ast::visit::NodeRef, parser::parse};
 use rstest::rstest;
 use std::{
     fs,
@@ -20,6 +21,14 @@ fn formatted(text: &str, width: usize) -> String {
 }
 
 #[rstest]
+#[case::native_declarations(
+    "native-declarations",
+    include_str!("../tests/fixtures/layout/native-declarations.input.kgr"),
+    include_str!("../tests/fixtures/layout/native-declarations.expected.kgr"),
+    100,
+    true,
+    Some(30)
+)]
 #[case::type_aliases(
     "type-aliases",
     include_str!("../tests/fixtures/layout/type-aliases.input.kgr"),
@@ -81,8 +90,16 @@ fn formatted(text: &str, width: usize) -> String {
 #[case::static_binding_comment("static-binding-comment", include_str!("../tests/fixtures/layout/static-binding-comment.input.kgr"), include_str!("../tests/fixtures/layout/static-binding-comment.expected.kgr"), 100, true, Some(30))]
 #[case::attributed_generic_struct("attributed-generic-struct", include_str!("../tests/fixtures/layout/attributed-generic-struct.input.kgr"), include_str!("../tests/fixtures/layout/attributed-generic-struct.expected.kgr"), 100, true, None)]
 #[case::enum_variants("enum-variants", include_str!("../tests/fixtures/layout/enum-variants.input.kgr"), include_str!("../tests/fixtures/layout/enum-variants.expected.kgr"), 100, true, None)]
+#[case::documented_siblings(
+    "documented-siblings",
+    include_str!("../tests/fixtures/layout/documented-siblings.input.kgr"),
+    include_str!("../tests/fixtures/layout/documented-siblings.expected.kgr"),
+    100,
+    true,
+    Some(30)
+)]
 #[case::trait_associated_items("trait-associated-items", include_str!("../tests/fixtures/layout/trait-associated-items.input.kgr"), include_str!("../tests/fixtures/layout/trait-associated-items.expected.kgr"), 100, true, None)]
-#[case::grouped_use_alias("grouped-use-alias", include_str!("../tests/fixtures/layout/grouped-use-alias.input.kgr"), include_str!("../tests/fixtures/layout/grouped-use-alias.expected.kgr"), 100, true, None)]
+#[case::grouped_use_alias("grouped-use-alias", include_str!("../tests/fixtures/layout/grouped-use-alias.input.kgr"), include_str!("../tests/fixtures/layout/grouped-use-alias.expected.kgr"), 100, true, Some(32))]
 #[case::match_enum_pattern("match-enum-pattern", include_str!("../tests/fixtures/layout/match-enum-pattern.input.kgr"), include_str!("../tests/fixtures/layout/match-enum-pattern.expected.kgr"), 100, true, None)]
 #[case::match_struct_rest_pattern("match-struct-rest-pattern", include_str!("../tests/fixtures/layout/match-struct-rest-pattern.input.kgr"), include_str!("../tests/fixtures/layout/match-struct-rest-pattern.expected.kgr"), 100, true, None)]
 #[case::tuple_binding_pattern("tuple-binding-pattern", include_str!("../tests/fixtures/layout/tuple-binding-pattern.input.kgr"), include_str!("../tests/fixtures/layout/tuple-binding-pattern.expected.kgr"), 100, true, None)]
@@ -115,6 +132,65 @@ fn layout_fixtures(
             "fixture=tests/fixtures/layout/{fixture}; width={width}; narrow idempotence"
         );
     }
+}
+
+#[rstest]
+#[case::smallest_statement("1;", "val first = 1;")]
+#[case::sibling_sequence("2;", "val first = 1; // note\n        val second = 2;")]
+fn range_preserves_siblings_grammar_and_trailing_comments(
+    #[case] end_token: &str,
+    #[case] replacement: &str,
+) {
+    let text = include_str!("../tests/fixtures/layout/range-siblings.input.kgr");
+    let source = SourceFile::new("range.kgr", text);
+    let first = text.find("val first").unwrap();
+    let end = text.find(end_token).unwrap() + end_token.len();
+    let edit = format_range(
+        &source,
+        Span::new(text.find("1;").unwrap(), end),
+        Options::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        edit,
+        Some(RangeEdit {
+            range: Span::new(first, end),
+            replacement: replacement.into(),
+        })
+    );
+    let RangeEdit { range, replacement } = edit.unwrap();
+    let mut updated = text.to_owned();
+    updated.replace_range(range.start..range.end, &replacement);
+    assert_eq!(&updated[..first], &text[..first]);
+    assert_eq!(&updated[first + replacement.len()..], &text[end..]);
+    assert!(updated.contains("val first = 1; // note\n"));
+
+    let updated = SourceFile::new("range.kgr", &updated);
+    let cancel = CancellationToken::default();
+    let original_parse = parse(&source, Default::default(), &cancel).unwrap();
+    let updated_parse = parse(&updated, Default::default(), &cancel).unwrap();
+    assert!(updated_parse.diagnostics().is_empty());
+    assert_eq!(
+        shape(NodeRef::ModuleBody(original_parse.module().body()), &cancel).unwrap(),
+        shape(NodeRef::ModuleBody(updated_parse.module().body()), &cancel).unwrap()
+    );
+    assert_eq!(
+        tokens(source.text(), &cancel).unwrap(),
+        tokens(updated.text(), &cancel).unwrap()
+    );
+}
+
+#[test]
+fn range_refuses_malformed_source_even_outside_the_selection() {
+    let text = "fn run() {}\nfn broken(";
+    let result = format_range(
+        &SourceFile::new("broken.kgr", text),
+        Span::new(0, text.find('\n').unwrap()),
+        Options::default(),
+        &Default::default(),
+    );
+    assert!(matches!(result, Err(FormatError::Diagnostics(records)) if !records.is_empty()));
 }
 
 #[rstest]

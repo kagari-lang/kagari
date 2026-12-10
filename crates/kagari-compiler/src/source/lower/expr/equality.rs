@@ -2,25 +2,55 @@ use crate::source::lower::{
     MirLoweringError, instances::selection::ProtocolPlan, state::FunctionLowerer,
 };
 use bincode::{DefaultOptions, Options};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{mapping::DefinitionMappingError, scoped::DefinitionReferences};
-use kagari_contract::{operations::BinaryOp, standard::RuntimePrimitive};
-use kagari_hir::types::TypeId;
+use kagari_base::identity::{
+    references::{DefinitionReferenceError, DefinitionReferences},
+    wire::{PortableDefinitionError, PortableDefinitionTable},
+};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive, declarations::wire::leaf::NominalTyRecord,
+    operations::BinaryOp,
+};
+use kagari_sema::language::semantics::ordering_type;
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
 };
-use kagari_types::{
-    declaration::wire::leaf::NominalTyRecord, language::Protocol, scalar::BuiltinType, ty::Ty,
-};
 use std::{collections::HashSet, fmt::Write};
+
+fn protocol_result(protocol: Protocol) -> BuiltinType {
+    if protocol == Protocol::PartialEq {
+        BuiltinType::Bool
+    } else {
+        BuiltinType::I64
+    }
+}
 
 impl FunctionLowerer<'_, '_> {
     pub(crate) fn emit_intrinsic(
         &mut self,
         intrinsic: RuntimePrimitive,
         args: &[MirValue],
-        ty: ValueType,
     ) -> MirValue {
+        let ty = match intrinsic {
+            RuntimePrimitive::ValuePartialCmp | RuntimePrimitive::ValueCmp => {
+                let ty = ordering_type(
+                    self.planner.catalog,
+                    intrinsic == RuntimePrimitive::ValuePartialCmp,
+                );
+                self.planner.encode_type(&ty)
+            }
+            RuntimePrimitive::ValueEq => Ty::builtin(BuiltinType::Bool),
+            RuntimePrimitive::ValueHash => Ty::builtin(BuiltinType::I64),
+            RuntimePrimitive::ValueDebug
+            | RuntimePrimitive::ValueDisplay
+            | RuntimePrimitive::StringPartsJoin => Ty::builtin(BuiltinType::String),
+            RuntimePrimitive::Assert => Ty::builtin(BuiltinType::Unit),
+        };
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::Call {
             dst: Some(dst),
@@ -33,33 +63,29 @@ impl FunctionLowerer<'_, '_> {
     pub(crate) fn lower_protocol(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
         let plan = self
             .planner
             .protocol_plan(protocol, ty, &self.implementation_bounds)?;
-        if matches!(plan, ProtocolPlan::Tuple(_) | ProtocolPlan::Enum(_)) {
+        // Structural equality is an operation in the current body, not a
+        // call to a generated target. Any selected member method is still an
+        // ordinary call that resolves to its current implementation.
+        if protocol == Protocol::Hash
+            && matches!(plan, ProtocolPlan::Tuple(_) | ProtocolPlan::Enum(_))
+        {
             let function = self.planner.enqueue_protocol(
                 &self.instance,
                 protocol,
                 ty,
                 self.function.debug.source_span,
             )?;
-            let dst = self.alloc_temp(if protocol == Protocol::PartialEq {
-                ValueType::Bool
-            } else {
-                ValueType::I64
-            });
-            let callee = if matches!(ty, TypeId::Tuple(_)) && !ty.is_concrete() {
-                self.shared_tuple_protocol(function, protocol, ty)?
-            } else {
-                CallTarget::Function(function)
-            };
+            let dst = self.alloc_builtin(protocol_result(protocol));
             self.emit(Instruction::Call {
                 dst: Some(dst),
-                callee,
+                callee: CallTarget::Function(function),
                 args: args.iter().copied().collect(),
             });
             Ok(dst)
@@ -71,7 +97,7 @@ impl FunctionLowerer<'_, '_> {
     pub(crate) fn lower_protocol_body(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -84,7 +110,7 @@ impl FunctionLowerer<'_, '_> {
     fn emit_protocol_plan(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
         depth: usize,
         plan: ProtocolPlan,
@@ -95,14 +121,10 @@ impl FunctionLowerer<'_, '_> {
                 "protocol composition exceeds type depth limit",
             ));
         }
-        let result_ty = if protocol == Protocol::PartialEq {
-            ValueType::Bool
-        } else {
-            ValueType::I64
-        };
+
         if matches!(plan, ProtocolPlan::Primitive) {
             if protocol == Protocol::PartialEq {
-                let dst = self.alloc_temp(ValueType::Bool);
+                let dst = self.alloc_builtin(BuiltinType::Bool);
                 self.emit(Instruction::Binary {
                     dst,
                     op: BinaryOp::Eq,
@@ -111,7 +133,7 @@ impl FunctionLowerer<'_, '_> {
                 });
                 return Ok(dst);
             }
-            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, args, result_ty));
+            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, args));
         }
         match plan {
             ProtocolPlan::Method { interface, method } => {
@@ -121,15 +143,10 @@ impl FunctionLowerer<'_, '_> {
             ProtocolPlan::Tuple(members) => {
                 let mut inputs = Vec::new();
                 for (index, member) in members.iter().enumerate() {
-                    let index = self.lower_constant(Constant::I32(index as i32), ValueType::I32);
+                    let index = self.lower_constant(Constant::I32(index as i32), BuiltinType::I32);
                     let mut values = Vec::new();
                     for base in args {
-                        let dst = self.alloc_temp(self.value_type(member)?);
-                        let semantic = self.semantic_type(member)?;
-                        self.function
-                            .semantic
-                            .registers
-                            .insert(dst.temp.index(), semantic);
+                        let dst = self.alloc_temp(self.semantic_type(member)?);
                         self.emit(Instruction::ReadAggregateIndex {
                             dst,
                             base: *base,
@@ -145,18 +162,12 @@ impl FunctionLowerer<'_, '_> {
                 self.enum_protocol(protocol, ty, args, &variants, depth)
             }
             ProtocolPlan::Runtime => {
-                let dst = self.alloc_temp(result_ty);
                 let intrinsic = if protocol == Protocol::PartialEq {
                     RuntimePrimitive::ValueEq
                 } else {
                     RuntimePrimitive::ValueHash
                 };
-                self.emit(Instruction::Call {
-                    dst: Some(dst),
-                    callee: CallTarget::RuntimePrimitive(intrinsic),
-                    args: args.iter().copied().collect(),
-                });
-                Ok(dst)
+                Ok(self.emit_intrinsic(intrinsic, args))
             }
         }
     }
@@ -164,7 +175,7 @@ impl FunctionLowerer<'_, '_> {
     fn combine_protocol(
         &mut self,
         protocol: Protocol,
-        inputs: &[(TypeId, Vec<MirValue>)],
+        inputs: &[(Ty, Vec<MirValue>)],
         tag: Option<Constant>,
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -172,42 +183,19 @@ impl FunctionLowerer<'_, '_> {
             let mut hashes = ValueBuffer::new();
             if let Some(tag) = tag {
                 let ty = if matches!(tag, Constant::Str(_)) {
-                    ValueType::Str
+                    BuiltinType::String
                 } else {
-                    ValueType::I64
+                    BuiltinType::I64
                 };
                 hashes.push(self.lower_constant(tag, ty));
             }
             for (ty, args) in inputs {
                 hashes.push(self.lower_protocol(protocol, ty, args, depth + 1)?);
             }
-            let tuple_type = Ty::Tuple(
-                hashes
-                    .iter()
-                    .map(|value| match value.ty {
-                        ValueType::Str => Ty::Builtin(BuiltinType::String),
-                        _ => Ty::Builtin(BuiltinType::I64),
-                    })
-                    .collect(),
-            );
-            let tuple = self.alloc_temp(ValueType::HeapObject);
-            self.function
-                .semantic
-                .registers
-                .insert(tuple.temp.index(), tuple_type);
-            self.emit(Instruction::MakeTuple {
-                dst: tuple,
-                elements: hashes,
-            });
-            let dst = self.alloc_temp(ValueType::I64);
-            self.emit(Instruction::Call {
-                dst: Some(dst),
-                callee: CallTarget::RuntimePrimitive(RuntimePrimitive::ValueHash),
-                args: [tuple].into_iter().collect(),
-            });
-            return Ok(dst);
+            let tuple = self.make_tuple(hashes)?;
+            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, &[tuple]));
         }
-        let dst = self.alloc_temp(ValueType::Bool);
+        let dst = self.alloc_builtin(BuiltinType::Bool);
         let fail = self.new_block();
         let join = self.new_block();
         for (ty, args) in inputs {
@@ -220,13 +208,11 @@ impl FunctionLowerer<'_, '_> {
             });
             self.switch_to_block(next);
         }
-        let yes = self.lower_constant(Constant::Bool(true), ValueType::Bool);
-        self.emit(Instruction::Move { dst, src: yes });
-        self.set_terminator(Terminator::Jump(join));
+        let yes = self.lower_constant(Constant::Bool(true), BuiltinType::Bool);
+        self.jump_with_arguments(join, &[(dst, yes)]);
         self.switch_to_block(fail);
-        let no = self.lower_constant(Constant::Bool(false), ValueType::Bool);
-        self.emit(Instruction::Move { dst, src: no });
-        self.set_terminator(Terminator::Jump(join));
+        let no = self.lower_constant(Constant::Bool(false), BuiltinType::Bool);
+        self.jump_with_arguments(join, &[(dst, no)]);
         self.switch_to_block(join);
         Ok(dst)
     }
@@ -234,22 +220,22 @@ impl FunctionLowerer<'_, '_> {
     fn enum_protocol(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
-        variants: &[(usize, Vec<TypeId>)],
+        variants: &[(usize, Vec<Ty>)],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
-        let dst = self.alloc_temp(if protocol == Protocol::PartialEq {
-            ValueType::Bool
-        } else {
-            ValueType::I64
-        });
+        let dst = self.alloc_builtin(protocol_result(protocol));
         let join = self.new_block();
         let fail = self.new_block();
         for (variant, members) in variants {
+            // A variant with a Never payload cannot be constructed or projected.
+            if members.iter().any(Ty::is_never) {
+                continue;
+            }
             let matched = self.new_block();
             let next = self.new_block();
-            let cond = self.enum_test(ty, args[0], *variant)?;
+            let cond = self.test_enum_variant(ty, args[0], *variant)?;
             self.set_terminator(Terminator::Branch {
                 cond,
                 then_block: matched,
@@ -257,7 +243,7 @@ impl FunctionLowerer<'_, '_> {
             });
             self.switch_to_block(matched);
             if protocol == Protocol::PartialEq {
-                let cond = self.enum_test(ty, args[1], *variant)?;
+                let cond = self.test_enum_variant(ty, args[1], *variant)?;
                 let payload = self.new_block();
                 self.set_terminator(Terminator::Branch {
                     cond,
@@ -270,88 +256,77 @@ impl FunctionLowerer<'_, '_> {
             for (index, member) in members.iter().enumerate() {
                 let values = args
                     .iter()
-                    .map(|arg| self.enum_member(ty, *arg, *variant, index, member))
+                    .map(|arg| self.read_enum_field(ty, *arg, *variant, index))
                     .collect::<Result<Vec<_>, _>>()?;
                 inputs.push((member.clone(), values));
             }
-            // Declaration identity, not the current slot, survives variant reordering.
-            let tag = if let TypeId::Enum(nominal) = ty {
-                let declaration = &self
-                    .planner
-                    .catalog
-                    .enumeration(&nominal.declaration)
-                    .ok_or(MirLoweringError::MissingBinding("enum hash identity"))?
-                    .variants[*variant]
-                    .id;
-                // Hash tags encode reachable symbolic identities canonically; process-local
-                // table/index values and declaration insertion order never affect the tag.
-                let nominal = self.planner.encode_nominal(nominal);
-                let definitions = self.planner.definitions();
-                let cancel = &self.planner.options.cancel;
-                let mut references = HashSet::from([*declaration]);
-                nominal.visit_definition_ids(
-                    &mut |id| {
-                        references.insert(*id);
-                        Ok(())
-                    },
-                    cancel,
-                )?;
-                let encoding = definitions
-                    .encode(references)
-                    .map_err(DefinitionMappingError::from)?;
-                let nominal = NominalTyRecord::encode(&nominal, &encoding, cancel)?;
-                let variant = encoding
-                    .reference(*declaration)
-                    .map_err(DefinitionMappingError::from)?;
-                let bytes = DefaultOptions::new()
-                    .with_fixint_encoding()
-                    .with_little_endian()
-                    .serialize(&(encoding.table, nominal, variant))
-                    .expect("validated enum identity");
-                let mut encoded = String::new();
-                for byte in bytes {
-                    write!(encoded, "{byte:02x}").expect("String write");
-                }
-                Constant::Str(encoded)
+            let tag = if protocol == Protocol::Hash {
+                Some(self.enum_hash_tag(ty, *variant)?)
             } else {
-                Constant::I64(*variant as i64)
+                None
             };
-            let result = self.combine_protocol(protocol, &inputs, Some(tag), depth)?;
-            self.emit(Instruction::Move { dst, src: result });
-            self.set_terminator(Terminator::Jump(join));
+            let result = self.combine_protocol(protocol, &inputs, tag, depth)?;
+            self.jump_with_arguments(join, &[(dst, result)]);
             self.switch_to_block(next);
         }
         self.set_terminator(Terminator::Jump(fail));
         self.switch_to_block(fail);
         let zero = if protocol == Protocol::PartialEq {
-            self.lower_constant(Constant::Bool(false), ValueType::Bool)
+            self.lower_constant(Constant::Bool(false), BuiltinType::Bool)
         } else {
-            self.lower_constant(Constant::I64(0), ValueType::I64)
+            self.lower_constant(Constant::I64(0), BuiltinType::I64)
         };
-        self.emit(Instruction::Move { dst, src: zero });
-        self.set_terminator(Terminator::Jump(join));
+        self.jump_with_arguments(join, &[(dst, zero)]);
         self.switch_to_block(join);
         Ok(dst)
     }
 
-    fn enum_test(
-        &mut self,
-        ty: &TypeId,
-        value: MirValue,
-        variant: usize,
-    ) -> Result<MirValue, MirLoweringError> {
-        self.test_enum_variant(ty, value, variant)
-    }
-
-    fn enum_member(
-        &mut self,
-        ty: &TypeId,
-        value: MirValue,
-        variant: usize,
-        index: usize,
-        member: &TypeId,
-    ) -> Result<MirValue, MirLoweringError> {
-        let _ = member; // The declaration owns the payload type.
-        self.read_enum_field(ty, value, variant, index)
+    fn enum_hash_tag(&self, ty: &Ty, variant: usize) -> Result<Constant, MirLoweringError> {
+        let TyKind::Enum(nominal) = ty.kind() else {
+            return Ok(Constant::I64(variant as i64));
+        };
+        // Hash tags encode symbolic identities, not current slots or process-local IDs.
+        let declaration = &self
+            .planner
+            .catalog
+            .enumeration(&nominal.declaration)
+            .ok_or(MirLoweringError::MissingBinding("enum hash identity"))?
+            .variants[variant]
+            .id;
+        let nominal = self.planner.encode_nominal(nominal);
+        let cancel = &self.planner.options.cancel;
+        let mut references = HashSet::from([declaration.clone()]);
+        nominal.visit_definition_ids(
+            &mut |id| {
+                references.insert(id.clone());
+                Ok(())
+            },
+            cancel,
+        )?;
+        let encoding =
+            PortableDefinitionTable::encode(&references).map_err(|error| match error {
+                PortableDefinitionError::RecordLimit
+                | PortableDefinitionError::InvalidIdentity(_) => {
+                    DefinitionReferenceError::LimitExceeded
+                }
+                PortableDefinitionError::InvalidRecord
+                | PortableDefinitionError::InvalidReference => {
+                    DefinitionReferenceError::InvalidContract
+                }
+            })?;
+        let nominal = NominalTyRecord::encode(&nominal, &encoding, cancel)?;
+        let variant = encoding
+            .reference(declaration)
+            .map_err(|_| DefinitionReferenceError::InvalidContract)?;
+        let bytes = DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_little_endian()
+            .serialize(&(encoding.table, nominal, variant))
+            .expect("validated enum identity");
+        let mut encoded = String::new();
+        for byte in bytes {
+            write!(encoded, "{byte:02x}").expect("String write");
+        }
+        Ok(Constant::Str(encoded))
     }
 }

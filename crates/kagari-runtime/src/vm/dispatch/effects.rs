@@ -1,0 +1,267 @@
+//! Dispatch operations that can use the heap, a provider, or another frame.
+
+use kagari_bytecode::{
+    program::SlotBank,
+    word::{Opcode, formatting::BuiltinFormat, hashing::HashInput},
+};
+
+use super::FrameEffect;
+use crate::{
+    code::{BodyIndex, ClosureTarget, PreparedFunc, aggregate::AggregateSite},
+    vm::{
+        CallFrame, Execution, Fault, aggregate::TailAllocation, futures::Await,
+        interfaces::InterfaceDispatch,
+    },
+};
+
+impl Execution<'_> {
+    #[inline(never)]
+    pub(in crate::vm) fn dispatch_effect(
+        &mut self,
+        frame: CallFrame,
+        epoch: u64,
+        body: &PreparedFunc,
+    ) -> Result<FrameEffect, Fault> {
+        self.advance(frame.word_pc());
+        let instruction = body.instruction(frame.word_pc());
+        let op = instruction.opcode;
+        let ext = instruction.extension();
+        let s = |slot: u32| frame.scalar_base as usize + slot as usize;
+        let r = |slot: u32| frame.ref_base as usize + slot as usize;
+        match op {
+            Opcode::MakeArrayScalar | Opcode::MakeArrayRef => {
+                let bank = if op == Opcode::MakeArrayScalar {
+                    SlotBank::Scalar
+                } else {
+                    SlotBank::Ref
+                };
+                self.make_array(frame, instruction.a(), instruction.b(), ext.bits(), bank)?;
+            }
+            Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef => {
+                let bank = if op == Opcode::ArrayRepeatScalar {
+                    SlotBank::Scalar
+                } else {
+                    SlotBank::Ref
+                };
+                self.repeat_array(
+                    frame,
+                    instruction.a(),
+                    instruction.b(),
+                    instruction.c(),
+                    bank,
+                )?;
+            }
+            Opcode::ArrayGetScalar
+            | Opcode::ArrayGetRef
+            | Opcode::ArraySetScalar
+            | Opcode::ArraySetRef => self.array_access(
+                [frame.ref_base as usize, frame.scalar_base as usize],
+                op,
+                instruction.a(),
+                instruction.b(),
+                instruction.c(),
+            )?,
+            Opcode::DisplayString => {
+                self.display_string(frame, instruction.a(), instruction.b())?;
+            }
+            Opcode::FormatBuiltin => {
+                self.format_builtin(
+                    frame,
+                    instruction.a(),
+                    instruction.b(),
+                    BuiltinFormat::decode(instruction.c()).expect("verified builtin format"),
+                )?;
+            }
+            Opcode::HashValue => {
+                self.hash_value(
+                    frame,
+                    instruction.a(),
+                    instruction.b(),
+                    HashInput::decode(instruction.c()).expect("verified compact hash mode"),
+                )?;
+            }
+            Opcode::StringEq | Opcode::StringNotEq => {
+                let left = self.scratch.refs[r(instruction.b())];
+                let right = self.scratch.refs[r(instruction.c())];
+                let equal = self.string_equal(left, right)?;
+                self.scratch.scalars[s(instruction.a())] =
+                    u64::from(equal == (op == Opcode::StringEq));
+            }
+            Opcode::IdentityEq | Opcode::IdentityNotEq => {
+                let same =
+                    self.scratch.refs[r(instruction.b())] == self.scratch.refs[r(instruction.c())];
+                self.scratch.scalars[s(instruction.a())] =
+                    u64::from(same == (op == Opcode::IdentityEq));
+            }
+            Opcode::StringPartsJoin => {
+                self.join_strings(frame, instruction.a(), instruction.b(), instruction.c())?
+            }
+            Opcode::StrConcatN => {
+                self.concat_strings(
+                    frame,
+                    instruction.a(),
+                    instruction.b(),
+                    instruction.c(),
+                    ext.bits(),
+                )?;
+            }
+            Opcode::LoadStaticScalar
+            | Opcode::LoadStaticRef
+            | Opcode::StoreStaticScalar
+            | Opcode::StoreStaticRef => {
+                if !self.access_static(frame, op, instruction.index(), instruction.a(), false)? {
+                    return Ok(FrameEffect::EnteredInitializer);
+                }
+            }
+            Opcode::MakeClosure => {
+                self.make_closure(
+                    frame,
+                    instruction.c(),
+                    [instruction.a(), instruction.b()],
+                    ClosureTarget::decode(ext.function_target()),
+                )?;
+            }
+            Opcode::MakeFuture => {
+                self.make_future(
+                    frame,
+                    instruction.c(),
+                    [instruction.a(), instruction.b()],
+                    BodyIndex::new(ext.function_target()),
+                )?;
+            }
+            Opcode::Await => {
+                match self.await_value(
+                    frame,
+                    instruction.a(),
+                    instruction.await_result().expect("verified Await result"),
+                )? {
+                    Await::Ready => {}
+                    Await::Entered => {
+                        return Ok(FrameEffect::EnteredFrame);
+                    }
+                    Await::Pending(pending) => {
+                        return Ok(FrameEffect::Waiting(pending));
+                    }
+                }
+            }
+            Opcode::HostGetFieldScalar
+            | Opcode::HostGetFieldRef
+            | Opcode::HostSetFieldScalar
+            | Opcode::HostSetFieldRef => {
+                self.host_field(frame, op, instruction.a(), instruction.b(), ext.bits())?;
+            }
+            Opcode::MakeInterface => {
+                let bank = if instruction.c() == 0 {
+                    SlotBank::Ref
+                } else {
+                    SlotBank::Scalar
+                };
+                self.make_interface(frame, instruction.a(), instruction.b(), bank, ext.bits())?;
+            }
+            Opcode::UpcastInterface => {
+                self.upcast_interface(frame, instruction.a(), instruction.b())?;
+            }
+            Opcode::CallInterface => {
+                self.poll()?;
+                if let InterfaceDispatch::EnteredScript = self.call_interface(
+                    frame,
+                    instruction.a(),
+                    ext.interface_contract(),
+                    [instruction.b(), instruction.c()],
+                    ext.interface_result().expect("verified interface result"),
+                    false,
+                )? {
+                    return Ok(FrameEffect::EnteredFrame);
+                }
+            }
+            Opcode::MakeCellRef
+            | Opcode::MakeCellScalar
+            | Opcode::ReadCellRef
+            | Opcode::ReadCellScalar
+            | Opcode::WriteCellRef
+            | Opcode::WriteCellScalar => {
+                self.cell(frame, op, instruction.a(), instruction.b())?;
+            }
+            Opcode::CallHelper => {
+                self.poll()?;
+                self.call_helper(
+                    frame,
+                    BodyIndex::new(ext.function_target()),
+                    [instruction.a(), instruction.b()],
+                    instruction.direct_result().expect("verified helper result"),
+                )?;
+                return Ok(FrameEffect::EnteredFrame);
+            }
+            Opcode::CallNative => {
+                self.call_native(frame, instruction)?;
+            }
+            Opcode::MakeRange => {
+                self.make_range(
+                    frame,
+                    instruction,
+                    ext.range_kind().expect("verified Range shape"),
+                )?;
+            }
+            Opcode::RangeBound => {
+                self.range_bound(
+                    frame,
+                    instruction,
+                    ext.range_kind().expect("linked RangeBound shape"),
+                )?;
+            }
+            Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr | Opcode::MakeTuple => {
+                let AggregateSite::Construct { tag, counts } = body.aggregate_site(ext.bits())
+                else {
+                    unreachable!("linked construction site");
+                };
+                let bases = [instruction.a(), instruction.b()];
+                if op == Opcode::MakeResultErr {
+                    self.make_result_err(frame, instruction.c(), bases, tag, counts)?;
+                } else {
+                    let allocation = match op {
+                        Opcode::MakeStruct => TailAllocation::Struct(epoch),
+                        Opcode::MakeTuple => TailAllocation::Tuple,
+                        _ => TailAllocation::Ordinary(tag),
+                    };
+                    self.construct_tail(frame, instruction.c(), bases, allocation, counts)?;
+                }
+            }
+            Opcode::MakeErrResidual | Opcode::ForwardErrOrigin => {
+                // The sealed site has already authenticated the reserved
+                // import and exact types. This does not dispatch a native.
+                self.forward_error_trace(
+                    r(instruction.a()),
+                    self.scratch.refs[r(instruction.b())],
+                    self.scratch.refs[r(instruction.c())],
+                )?;
+            }
+            Opcode::GetStructFieldScalar
+            | Opcode::GetStructFieldRef
+            | Opcode::GetTupleFieldScalar
+            | Opcode::GetTupleFieldRef
+            | Opcode::GetEnumPayloadScalar
+            | Opcode::GetEnumPayloadRef
+            | Opcode::EnumTag
+            | Opcode::TestEnumVariant => {
+                let site = body.aggregate_site(ext.bits());
+                self.read_aggregate(
+                    [frame.ref_base as usize, frame.scalar_base as usize],
+                    instruction.a(),
+                    instruction.b(),
+                    site,
+                )?;
+            }
+            Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {
+                let site = body.aggregate_site(ext.bits());
+                self.write_struct_field(
+                    [frame.ref_base as usize, frame.scalar_base as usize],
+                    instruction.a(),
+                    instruction.b(),
+                    site,
+                )?;
+            }
+            _ => unreachable!("unsupported opcode rejected at compact link"),
+        }
+        Ok(FrameEffect::Continue)
+    }
+}

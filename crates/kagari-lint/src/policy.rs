@@ -1,26 +1,19 @@
 //! Optional findings receive levels here; language diagnostics never enter this policy.
 
-use crate::{Finding, registry::LintId};
-use kagari_common::{
+use crate::{Finding, LintError, attributes, registry::LintId};
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
     span::Span,
 };
-use kagari_hir::{
-    analysis::FileAnalysis,
-    lower::{AttributeFact, AttributeValue},
-    queries::attributes::AttributeTarget,
-};
+use kagari_hir::hir::attribute::{AttributeFact, AttributeForm, AttributeTarget, AttributeValue};
+use kagari_sema::db::ModuleView;
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, literal::decode_string_literal,
     presentation::DiagnosticRecord,
 };
-use kagari_syntax::ast::visit::NodeRef;
 use serde::Deserialize;
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, HashSet},
-};
+use std::{cmp::Reverse, collections::BTreeMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,69 +41,49 @@ pub(crate) struct Scope {
 }
 
 pub(crate) fn scopes(
-    file: &FileAnalysis,
-    errors: &mut Vec<DiagnosticRecord>,
+    file: &ModuleView<'_>,
+    mut errors: Option<&mut Vec<DiagnosticRecord>>,
     cancel: &CancellationToken,
-) -> Result<Vec<Scope>, Cancelled> {
-    // The linter owns accepted policy targets; HIR supplies uninterpreted scopes.
-    let mut targets = HashSet::new();
-    for node in file.syntax().descendants() {
-        cancel.check()?;
-        if matches!(
-            node,
-            NodeRef::FnDef(_)
-                | NodeRef::MethodDef(_)
-                | NodeRef::StructDef(_)
-                | NodeRef::EnumDef(_)
-                | NodeRef::TraitDef(_)
-                | NodeRef::TypeAlias(_)
-                | NodeRef::ImplBlock(_)
-                | NodeRef::ConstDef(_)
-                | NodeRef::StaticDef(_)
-                | NodeRef::AssociatedType(_)
-                | NodeRef::OpaqueTypeDef(_)
-                | NodeRef::ModuleDef(_)
-                | NodeRef::UseDecl(_)
-        ) {
-            let range = node.body_span();
-            targets.insert((range.start, range.end));
-        }
-    }
+) -> Result<Vec<Scope>, LintError> {
+    // Policy scopes are projected from HIR's typed attribute attachments.
     let mut scopes = Vec::new();
-    for scoped in file.scoped_attributes() {
+    for (attribute, span) in file.lowered().module.attributes() {
         cancel.check()?;
-        let attribute = scoped.attribute;
         let level = match attribute.name.as_str() {
             "tool::allow" => Level::Allow,
             "tool::warn" => Level::Warn,
             "tool::deny" => Level::Deny,
             _ => continue,
         };
-        let rules = if targets.contains(&(attribute.target_span.start, attribute.target_span.end)) {
-            arguments(attribute)
-        } else {
-            Err("lint policy requires a supported declaration target".into())
+        let site =
+            attributes::policy_site(file, attribute.target).map_err(LintError::ModuleIdentity)?;
+        if errors.is_none() && site.module.is_none() {
+            continue;
+        }
+        let rules = match attribute.target {
+            AttributeTarget::Item(_)
+            | AttributeTarget::Use(_)
+            | AttributeTarget::AssociatedConst { .. }
+            | AttributeTarget::AssociatedType { .. } => arguments(attribute),
+            AttributeTarget::Field(_) | AttributeTarget::Variant(_) => {
+                Err("lint policy requires a supported declaration target".into())
+            }
         };
         let rules = match rules {
             Ok(rules) => rules,
             Err(message) => {
-                errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(attribute.span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                if let Some(errors) = errors.as_deref_mut() {
+                    errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                }
                 continue;
             }
         };
-        let (range, inherited) = match scoped.target {
-            AttributeTarget::Declaration(range) => (range, None),
-            AttributeTarget::Module {
-                declaration,
-                identity,
-            } => (declaration, Some(identity)),
-        };
-        if let Some(location) = file.source().span(range) {
+        if let Some(location) = file.source().span(site.declaration) {
             scopes.push(Scope {
                 module: file.source().module_identity().clone(),
-                inherited,
+                inherited: site.module,
                 location,
-                order: attribute.span.start,
+                order: span.start,
                 level,
                 rules,
             });
@@ -126,14 +99,12 @@ fn arguments(attribute: &AttributeFact) -> Result<Vec<LintId>, String> {
             attribute.name
         )
     };
-    if attribute.value.is_some() {
+    let AttributeForm::Arguments(args) = &attribute.form else {
+        return Err(invalid());
+    };
+    if args.is_empty() {
         return Err(invalid());
     }
-    let args = attribute
-        .arguments
-        .as_ref()
-        .filter(|args| !args.is_empty())
-        .ok_or_else(invalid)?;
     args.iter()
         .map(|arg| {
             if arg.name.is_some() {
@@ -159,7 +130,7 @@ pub(crate) fn apply(
             scope
                 .inherited
                 .as_ref()
-                .map_or(scope.module.path.len(), |module| module.path.len()),
+                .map_or(scope.module.path_len(), ModuleIdentity::path_len),
             scope.inherited.is_none(),
             Reverse(scope.location.range.end - scope.location.range.start),
             scope.order,
@@ -178,10 +149,10 @@ pub(crate) fn apply(
             .filter(|scope| scope.rules.contains(&finding.id))
         {
             cancel.check()?;
-            let inherited = scope.inherited.as_ref().is_some_and(|module| {
-                module.package == finding.module.package
-                    && finding.module.path.starts_with(&module.path)
-            });
+            let inherited = scope
+                .inherited
+                .as_ref()
+                .is_some_and(|module| finding.module.is_within(module));
             let local = scope.location.file == finding.span.file
                 && scope.location.revision == finding.span.revision
                 && contains(scope.location.range, finding.span.range);

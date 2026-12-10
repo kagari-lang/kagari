@@ -6,6 +6,8 @@
 (function_item name: (identifier) @function)
 (method_item name: (identifier) @function)
 (struct_item name: (type_identifier) @type)
+(external_struct_item name: (type_identifier) @type)
+(external_struct_item "host" @keyword)
 (enum_item name: (type_identifier) @enum)
 (trait_item name: (type_identifier) @type)
 (module_item name: (identifier) @label)
@@ -15,6 +17,7 @@
 (parameter name: (identifier) @variable.parameter)
 (closure_parameter name: (identifier) @variable.parameter)
 (field_declaration name: (identifier) @property)
+(variant_field name: (identifier) @property)
 (field_expression field: (identifier) @property)
 (field_initializer name: (identifier) @property)
 (field_pattern name: (identifier) @property)
@@ -25,7 +28,7 @@
 
 ["as" "async" "await" "break" "const" "continue" "crate" "else"
  "enum" "fn" "for" "trait" "if" "impl" "in" "loop" "match" "mod"
- "pub" "return" "self" "static" "struct" "super" "use" "val" "var" "type"
+ "native" "pub" "return" "self" "static" "struct" "super" "use" "val" "var" "type"
  "where" "while"] @keyword
 
 (boolean_literal) @boolean

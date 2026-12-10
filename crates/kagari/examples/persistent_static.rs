@@ -1,11 +1,15 @@
 //! Persistent state, fixed recipes and current helper calls through the source embedding API.
-//! Run: cargo run -p kagari --example persistent_static --no-default-features --features source
+//! Run: cargo run -p kagari --example persistent_static --no-default-features --features stdlib
 
-use kagari::{engine::KagariEngine, runtime::Runtime};
-use kagari_runtime::module::InstalledProgram;
-use kagari_runtime::reload::ReloadValidationError;
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, prepare},
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::compact::{Runtime, SharedProgram};
 use kagari_source::source::SourceFile;
-use kagari_stdlib as stdlib;
+
+const URI: &str = "persistent-static.kgr";
 
 const V1: &str = r#"
 struct Box { var value: i32 }
@@ -25,33 +29,32 @@ pub fn ready() -> i32 { READY }
 pub fn late() -> i32 { LATE }
 "#;
 
-fn call(runtime: &mut Runtime, module: &InstalledProgram, entry: &str) -> i32 {
-    runtime
-        .execute_typed(module, entry, (), &Default::default())
+fn call(actor: &mut Runtime, program: &SharedProgram, entry: &str) -> i32 {
+    actor
+        .call(
+            program.bind::<(), i32>(entry).unwrap(),
+            (),
+            &Default::default(),
+        )
         .unwrap()
 }
 
 fn main() {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
-    let first = engine
-        .compile_to_program(
-            SourceFile::new("persistent-static.kgr", V1),
-            Default::default(),
-        )
-        .unwrap();
-    let mut runtime = engine.runtime(Default::default());
-    let old = runtime.load_program(&first, Default::default()).unwrap();
-    let retained_current_code = runtime
-        .bind_function::<(), i32>(&old.root(), "current_code")
-        .unwrap();
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
+    let first = session.compile_source(SourceFile::new(URI, V1)).unwrap();
+    let verified = prepare(&first, &Default::default()).unwrap();
+    let program = engine.link(verified, &cancel).unwrap().into_shared();
+    let mut runtime = program.runtime(Default::default());
+    let retained_current_code = program.bind::<(), i32>("current_code").unwrap();
 
-    assert_eq!(call(&mut runtime, &old, "next"), 1);
-    assert_eq!(call(&mut runtime, &old, "ready"), 10);
+    assert_eq!(call(&mut runtime, &program, "next"), 1);
+    assert_eq!(call(&mut runtime, &program, "ready"), 10);
     let before = (
-        call(&mut runtime, &old, "next"),
-        call(&mut runtime, &old, "bump_object"),
-        call(&mut runtime, &old, "callback"),
+        call(&mut runtime, &program, "next"),
+        call(&mut runtime, &program, "bump_object"),
+        call(&mut runtime, &program, "callback"),
     );
     assert_eq!(before, (2, 2, 12));
     println!(
@@ -62,36 +65,33 @@ fn main() {
     // Keep every static declaration and direct initializer expression unchanged.
     // Ordinary helper bodies may change, including helpers called by cold recipes.
     let v2 = V1.replace("fn version() -> i32 { 10 }", "fn version() -> i32 { 20 }");
-    let second = engine
-        .compile_to_program(
-            SourceFile::new("persistent-static.kgr", v2),
-            Default::default(),
-        )
+    let second = session
+        .check_file_replacement(&first, URI.into(), v2, &cancel)
         .unwrap();
-    runtime
-        .program(&old)
-        .map_err(ReloadValidationError::Runtime)
-        .and_then(|base| base.prepare_replacement(&second, &Default::default()))
-        .and_then(|candidate| runtime.replace_program(&old, &candidate, Default::default()))
+    let update = session
+        .prepare_update(&program, &second, &Default::default())
         .unwrap();
-    let current = old.clone();
+    program.publish(update).unwrap();
 
     // Reload neither resets COUNT nor replaces BOX. A val binding still permits
     // mutation of the object's var field; old and new code share the same object.
-    assert_eq!(call(&mut runtime, &current, "object"), 2);
-    assert_eq!(call(&mut runtime, &current, "ready"), 10);
+    assert_eq!(call(&mut runtime, &program, "object"), 2);
+    assert_eq!(call(&mut runtime, &program, "ready"), 10);
     let after = (
-        call(&mut runtime, &current, "next"),
-        call(&mut runtime, &current, "bump_object"),
-        call(&mut runtime, &current, "callback"),
-        call(&mut runtime, &current, "current_code"),
+        call(&mut runtime, &program, "next"),
+        call(&mut runtime, &program, "bump_object"),
+        call(&mut runtime, &program, "callback"),
+        call(&mut runtime, &program, "current_code"),
     );
     assert_eq!(after, (3, 3, 23, 23));
-    assert_eq!(call(&mut runtime, &old, "object"), 3);
-    assert_eq!(call(&mut runtime, &old, "current_code"), 23);
+    assert_eq!(call(&mut runtime, &program, "object"), 3);
+    assert_eq!(call(&mut runtime, &program, "current_code"), 23);
     // CALLBACK retains its closure body, but its call to version selects V2.
     // A named function binding likewise follows the current implementation.
-    assert_eq!(runtime.call(&retained_current_code, ()).unwrap(), 23);
+    assert_eq!(
+        runtime.call(retained_current_code, (), &cancel).unwrap(),
+        23
+    );
     println!(
         "After reload: counter={}, object={}, retained callback calling V2={}, V2 code={}",
         after.0, after.1, after.2, after.3
@@ -99,15 +99,14 @@ fn main() {
 
     // LATE still enters V1's original recipe, whose ordinary call selects V2's helper.
     // In contrast, READY above keeps its already initialized value of 10.
-    let late = call(&mut runtime, &current, "late");
+    let late = call(&mut runtime, &program, "late");
     assert_eq!(late, 20);
     println!("First read of untouched LATE after reload: {late} (V1 recipe, V2 helper)");
 
     // A separate runtime installs new cells rather than reusing this installation.
-    let mut fresh_runtime = engine.runtime(Default::default());
-    let fresh = fresh_runtime
-        .load_program(&second, Default::default())
-        .unwrap();
+    let verified = prepare(&second, &Default::default()).unwrap();
+    let fresh = engine.link(verified, &cancel).unwrap().into_shared();
+    let mut fresh_runtime = fresh.runtime(Default::default());
     let installed = (
         call(&mut fresh_runtime, &fresh, "next"),
         call(&mut fresh_runtime, &fresh, "object"),
@@ -116,7 +115,7 @@ fn main() {
     );
     assert_eq!(installed, (1, 1, 21, 20));
     assert_eq!(call(&mut fresh_runtime, &fresh, "ready"), 20);
-    assert_eq!(call(&mut runtime, &current, "current_code"), 23);
+    assert_eq!(call(&mut runtime, &program, "current_code"), 23);
     println!(
         "Fresh V2 installation: counter={}, object={}, callback={}, LATE={}",
         installed.0, installed.1, installed.2, installed.3

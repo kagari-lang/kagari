@@ -1,12 +1,12 @@
 //! Load one source package closure and explicitly call several public entries.
 
-use kagari::engine::KagariEngine;
-use kagari_common::cancellation::CancellationToken;
+use kagari::engine::source::{SourceSession, prepare};
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
 };
-use kagari_stdlib as stdlib;
+use kagari_stdlib::portable;
 use std::path::PathBuf;
 
 fn main() {
@@ -14,39 +14,24 @@ fn main() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/package-workspace");
     let sources = FilesystemSources::new(&directory).expect("approved source directory");
     let cancel = CancellationToken::default();
-    let project = ProjectInputs::load(
-        &sources,
-        "",
-        &ProjectOptions {
-            // A host can supply a namespace; if also declared, both must agree.
-            namespace: Some("examples/game".into()),
-            ..Default::default()
-        },
-        &cancel,
-    )
-    .expect("package project");
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
-    let checked = engine
+    let project = ProjectInputs::load(&sources, "", &ProjectOptions::default(), &cancel)
+        .expect("package project");
+    let session = SourceSession::standard(None, &cancel).expect("source session");
+    let checked = session
         .compile_package(&project.programs()["gameplay"], &cancel)
         .expect("checked package");
-    let program = engine
-        .prepare(&checked, Default::default())
-        .expect("verified program");
-    let mut runtime = engine.runtime(Default::default());
-    let loaded = runtime
-        .load_program(program.program(), Default::default())
-        .expect("loaded program");
-    let context = Default::default();
-    let login = runtime
-        .execute_typed::<(), i32>(&loaded, "on_login", (), &context)
-        .expect("public entry");
-    let tick = runtime
-        .execute_typed::<(), i32>(&loaded, "tick", (), &context)
-        .expect("public entry");
-    let damage = runtime
-        .execute_typed::<(i32,), i32>(&loaded, "damage", (21,), &context)
-        .expect("public alias");
+    let verified = prepare(&checked, &Default::default()).expect("verified program");
+    let engine = portable::installation(Default::default(), &cancel)
+        .expect("standard providers")
+        .into_engine();
+    let program = engine.link(verified, &cancel).expect("linked program");
+    let mut actor = program.runtime(Default::default());
+    let login = program.bind::<(), i32>("on_login").expect("public entry");
+    let tick = program.bind::<(), i32>("tick").expect("public entry");
+    let damage = program.bind::<(i32,), i32>("damage").expect("public alias");
+    let login = actor.call(login, (), &cancel).unwrap();
+    let tick = actor.call(tick, (), &cancel).unwrap();
+    let damage = actor.call(damage, (21,), &cancel).unwrap();
     assert_eq!((login, tick, damage), (40, 2, 42));
     println!("on_login={login}, tick={tick}, damage(21)={damage}");
 }

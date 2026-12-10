@@ -1,0 +1,15 @@
+use test::async_sdk::request;
+
+pub async fn work(tag: i32) -> i32 {
+    val parked_payload = (tag, 37);
+    val reply = request(tag).await;
+    reply + 1
+}
+
+pub async fn left() -> i32 {
+    work(10).await
+}
+
+pub async fn right() -> i32 {
+    work(20).await
+}

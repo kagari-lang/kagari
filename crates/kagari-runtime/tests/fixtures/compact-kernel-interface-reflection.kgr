@@ -1,0 +1,39 @@
+pub trait Reader {
+    type Item;
+
+    fn read(self) -> i32;
+}
+
+pub trait Child: Reader<Item = i32> {}
+
+struct Integer {}
+
+impl Reader for Integer {
+    type Item = i32;
+
+    fn read(self) -> i32 {
+        42
+    }
+}
+
+impl Child for Integer {}
+
+impl Reader for bool {
+    type Item = bool;
+
+    fn read(self) -> i32 {
+        7
+    }
+}
+
+pub fn integer() -> Reader<Item = i32> {
+    Integer {}
+}
+
+pub fn boolean() -> Reader<Item = bool> {
+    true
+}
+
+pub fn child() -> Child {
+    Integer {}
+}

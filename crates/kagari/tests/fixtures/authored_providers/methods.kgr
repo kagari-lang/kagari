@@ -1,0 +1,17 @@
+pub trait Read {
+    native fn read(self) -> i32;
+}
+
+pub struct Inherited {}
+
+impl Read for Inherited {}
+
+pub struct Explicit {}
+
+impl Read for Explicit {
+    native fn read(self) -> i32;
+}
+
+impl Explicit {
+    pub native fn raw(self) -> i32;
+}

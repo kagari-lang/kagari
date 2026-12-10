@@ -1,8 +1,13 @@
 pub trait Identity {
-    fn identity<T>(self, value: T) -> T {
+    fn identity(self, value: i32) -> i32 {
         value
     }
-    fn delayed<T>(self, value: T) -> fn() -> T {
+
+    fn identity_item(self, value: Item) -> Item {
+        value
+    }
+
+    fn delayed(self, value: Item) -> fn() -> Item {
         || value
     }
 }
@@ -25,16 +30,4 @@ pub fn make() -> Child {
 
 pub fn item() -> Item {
     Item { value: 42 }
-}
-
-pub fn scalar_evidence(target: Child) -> i32 {
-    target.identity(1)
-}
-
-pub fn object_evidence(target: Child, value: Item) -> Item {
-    target.identity(value)
-}
-
-pub fn closure_evidence(target: Child, value: Item) -> fn() -> Item {
-    target.delayed(value)
 }

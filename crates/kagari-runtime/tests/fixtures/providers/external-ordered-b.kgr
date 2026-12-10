@@ -1,0 +1,28 @@
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+native struct Ordered<T>;
+
+native fn empty<T>() -> Ordered<T>;
+
+native fn insert<T>(items: Ordered<T>, key: i32, value: T);
+
+native fn take_largest<T>(items: Ordered<T>) -> Option<T>;
+
+static var SAVED: Option<Ordered<String>> = None;
+
+pub fn step() -> String {
+    match SAVED {
+        Some(_) => {
+            val items: Ordered<i32> = empty();
+            insert(items, 9, 90);
+            insert(items, 2, 20);
+            match take_largest(items) {
+                Some(value) => "B: {value}",
+                None => "B: empty",
+            }
+        },
+        None => "B: unstaged",
+    }
+}

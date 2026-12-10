@@ -2,53 +2,61 @@
 
 pub mod analysis;
 pub(crate) mod compilation;
+mod exports;
 pub(crate) mod inputs;
 
+#[cfg(feature = "stdlib")]
+pub use exports::standard;
+pub use exports::{ArtifactOptions, SourceUpdateError, export, prepare};
+
 use crate::{
-    BytecodeArtifact, CompileResult,
+    CompileResult,
     engine::{
-        KagariEngine,
         packages::PackageBuildInput,
-        source::{analysis::SourceAnalysis, compilation::Compilation, inputs::CheckedInputs},
+        source::{analysis::SourceAnalysis, inputs::CheckedInputs},
+        source_providers::{ProviderSelection, SourceProviders},
     },
     error::{CompilationPhase, EmbeddingError},
-    program::{Compilation as PreparedCompilation, Program},
 };
 
 use blake3::Hasher;
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KAGARI_COMPILER_FINGERPRINT};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, metadata::DefinitionMetadata, table::DefinitionId},
+    identity::{ModuleIdentity, PackageId},
 };
-use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_hir::{
-    analysis::{
-        AnalysisSnapshot, body::FunctionAnalysis, declarations::DeclarationSnapshot,
-        error::AnalysisError, signatures::SignatureSnapshot,
-    },
-    compile_input::program::{AdmissionError, CheckedCompilation},
+use kagari_compiler::source::{
+    COMPILER_FINGERPRINT,
+    admission::{AdmissionError, CheckedCompilation},
+};
+use kagari_core_source::{LIBRARY as FOUNDATION, packaged_modules};
+use kagari_package::snapshot::ProgramInputs;
+use kagari_sema::{
+    analysis::{error::AnalysisError, inputs::AnalysisInputs},
+    db::{ProjectView, SemanticDb},
     program::CheckedProgram,
     typeck::const_budget::ConstLimits,
 };
-use kagari_mir::passes::PassOptions;
-use kagari_package::{error::PackageError, snapshot::ProgramInputs};
 use kagari_source::{
     identity::FileId,
     source::SourceFile,
-    source_database::{SourceLayer, SourceSnapshot},
+    source_database::{
+        SourceAssemblyError, SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot,
+    },
 };
 use kagari_syntax::parser::ParseLimits;
-use std::sync::Arc;
+use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
-fn analysis_error(error: AnalysisError) -> EmbeddingError {
+pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     match error {
         AnalysisError::Cancelled => EmbeddingError::Cancelled,
         AnalysisError::InvalidSourceRange(file) => EmbeddingError::Source {
             message: format!("invalid inline source extent for {file:?}"),
         },
         AnalysisError::Identity(error) => EmbeddingError::Source {
-            message: format!("invalid analysis definition metadata: {error}"),
+            message: format!("invalid analysis definition: {error}"),
+        },
+        AnalysisError::ModuleIdentity(error) => EmbeddingError::Source {
+            message: error.to_string(),
         },
         AnalysisError::Imports(error) => EmbeddingError::Source {
             message: error.to_string(),
@@ -57,6 +65,29 @@ fn analysis_error(error: AnalysisError) -> EmbeddingError {
             message: error.to_string(),
         },
     }
+}
+
+pub(super) fn assembly_error(error: SourceAssemblyError) -> EmbeddingError {
+    match error {
+        SourceAssemblyError::Documents(SourceDatabaseError::CaptureCancelled) => {
+            EmbeddingError::Cancelled
+        }
+        error => EmbeddingError::Source {
+            message: error.to_string(),
+        },
+    }
+}
+
+pub(super) fn is_foundation_file(file: &SourceFile) -> bool {
+    packaged_modules()
+        .iter()
+        .any(|builtin| builtin.id() == file.id())
+}
+
+fn is_foundation_package(package: &PackageId) -> bool {
+    packaged_modules()
+        .iter()
+        .any(|builtin| builtin.module_identity().package() == package)
 }
 
 #[derive(Debug)]
@@ -80,7 +111,12 @@ impl CheckedModule {
         &self,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedCompilation<'_>> {
-        CheckedCompilation::from_program(&self.program, cancel).map_err(|error| match error {
+        let admitted = self
+            .inputs
+            .source_providers
+            .providers
+            .admit(&self.program, cancel);
+        admitted.map_err(|error| match error {
             AdmissionError::Cancelled => EmbeddingError::Cancelled,
             error => EmbeddingError::Compilation {
                 phase: CompilationPhase::MirLowering,
@@ -110,70 +146,51 @@ impl CheckedModule {
     }
 }
 
-/// Controls one source preparation request independently of Cargo features.
-///
-/// Bounded MIR simplification is enabled by default. Native support being built
-/// into the SDK does not retain compiler input unless this request asks for it.
-#[derive(Debug, Clone)]
-pub struct PreparationOptions {
-    pub lowering: MirLoweringOptions,
-    #[cfg(feature = "native")]
-    pub retain_native_input: bool,
+/// Source and analysis state with callback-free provider contracts. It owns no
+/// runtime installation or actor, and preparing one does not create either.
+#[derive(Debug)]
+pub struct SourceSession {
+    source_providers: Arc<SourceProviders>,
+    sources: RefCell<SourceDatabase>,
+    analysis: RefCell<SemanticDb>,
 }
 
-impl Default for PreparationOptions {
-    fn default() -> Self {
-        Self {
-            lowering: MirLoweringOptions {
-                optimization: Some(PassOptions::default()),
-                ..MirLoweringOptions::default()
-            },
-            #[cfg(feature = "native")]
-            retain_native_input: false,
-        }
+impl SourceSession {
+    pub(super) fn new(
+        root: Option<&str>,
+        source_providers: Arc<SourceProviders>,
+    ) -> CompileResult<Self> {
+        let sources = match root {
+            Some(root) => SourceDatabase::new(root)?,
+            None => SourceDatabase::default(),
+        };
+        let analysis = SemanticDb::new(sources.root())?;
+        Ok(Self {
+            source_providers,
+            sources: RefCell::new(sources),
+            analysis: RefCell::new(analysis),
+        })
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct ArtifactOptions {
-    /// Explicitly export the exact authored source package. Independent of debug/MIR options.
-    pub retain_source: bool,
-    pub build: ArtifactBuildOptions,
-    pub lowering: MirLoweringOptions,
-    /// Controls native input generated from the same verified MIR as bytecode.
-    /// Supersedes any opaque payload in `build.portable_mir`.
-    pub native_input: NativeInputExport,
-}
-
-impl Default for ArtifactOptions {
-    fn default() -> Self {
-        Self {
-            retain_source: false,
-            build: ArtifactBuildOptions::default(),
-            lowering: MirLoweringOptions {
-                optimization: Some(PassOptions::default()),
-                ..MirLoweringOptions::default()
-            },
-            native_input: NativeInputExport::default(),
-        }
+    /// Start with fresh source and query state at the same root and provider selection.
+    pub fn new_session(&self) -> Self {
+        Self::new(
+            Some(self.sources.borrow().root()),
+            self.source_providers.clone(),
+        )
+        .expect("captured source root")
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NativeInputExport {
-    #[default]
-    PortableMir,
-    /// This artifact cannot be compiled natively without fresh compiler input.
-    BytecodeOnly,
-}
+    pub(super) fn analysis_inputs(&self) -> Arc<AnalysisInputs> {
+        self.analysis.borrow().inputs()
+    }
 
-impl KagariEngine {
-    /// Identifies captured package inputs in this engine's compilation environment.
+    /// Identifies captured package inputs in this session's compilation environment.
     ///
-    /// Includes exact source selections/bytes/aliases, complete installed native and
-    /// offline Host declarations, parser/constant/diagnostic limits and the compiler
-    /// contract identifier. It excludes runtime state/callback captures and physical
-    /// tooling origins. This does not check source or validate an executable product.
+    /// Includes exact source selections, bytes and aliases, library defaults, checked
+    /// provider evidence, query limits and the compiler contract identifier. It excludes
+    /// runtime state/callback captures and physical tooling origins. This does not check
+    /// source or validate an executable product.
     /// Lowering options and emitted artifact bytes must also participate in product
     /// storage; the identifier alone never authorizes skipping artifact validation.
     pub fn package_fingerprint(
@@ -186,11 +203,12 @@ impl KagariEngine {
             .borrow()
             .environment_fingerprint(cancel)
             .map_err(analysis_error)?;
-        let mut hash = Hasher::new_derive_key("kagari package compiler input v1");
+        let mut hash = Hasher::new_derive_key("kagari package compiler input v3");
+        hash.update(self.source_providers.fingerprint());
         for field in [
             inputs.fingerprint(),
             environment.as_str(),
-            KAGARI_COMPILER_FINGERPRINT,
+            COMPILER_FINGERPRINT,
         ] {
             hash.update(&(field.len() as u64).to_le_bytes());
             hash.update(field.as_bytes());
@@ -224,7 +242,9 @@ impl KagariEngine {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let root = self.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
-        SourceAnalysis::new(self.analyze(self.source_snapshot(), cancel)?, root, None)
+        let source = self.prepare_session_snapshot(cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
+        SourceAnalysis::capture(snapshot, root, None, providers)
     }
 
     /// Checks one captured package and its complete declared dependency closure.
@@ -255,28 +275,22 @@ impl KagariEngine {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        let source = inputs
-            .source_snapshot(&mut self.sources.borrow_mut(), cancel)
-            .map_err(|error| match error {
-                PackageError::Cancelled => EmbeddingError::Cancelled,
-                error => EmbeddingError::Source {
-                    message: error.to_string(),
-                },
-            })?;
-        let root = ModuleIdentity {
-            package: inputs.root().family.package_id(),
-            path: Vec::new(),
-        };
+        let source = inputs.source_snapshot(&mut self.sources.borrow_mut(), cancel)?;
+        let root = ModuleIdentity::root(inputs.root().family.package_id());
         let file = source
             .module(&root)
             .ok_or_else(|| EmbeddingError::Source {
                 message: format!("captured package root is absent: {root}"),
             })?
             .id();
-        SourceAnalysis::new(
-            self.analyze(source, cancel)?,
+        let recipients = inputs.default_import_recipients();
+        let source = self.prepare_snapshot(source, &recipients, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, true, cancel)?;
+        SourceAnalysis::capture(
+            snapshot,
             file,
             Some(PackageBuildInput::capture(self, inputs, cancel)?),
+            providers,
         )
     }
 
@@ -289,80 +303,137 @@ impl KagariEngine {
         self.sources
             .borrow_mut()
             .set(name, text, layer)
-            .map_err(|message| EmbeddingError::Source { message })
+            .map_err(Into::into)
     }
 
     pub fn load_source(&self, path: &str) -> CompileResult<FileId> {
         self.sources
             .borrow_mut()
             .load_file(path)
-            .map_err(|message| EmbeddingError::Source { message })
+            .map_err(Into::into)
     }
 
     pub fn bind_module(&self, name: &str, module: ModuleIdentity) -> CompileResult<FileId> {
+        if packaged_modules()
+            .iter()
+            .any(|builtin| builtin.module_identity() == &module)
+        {
+            return Err(EmbeddingError::Source {
+                message: format!("cannot bind packaged foundation module: {module}"),
+            });
+        }
         self.sources
             .borrow_mut()
             .bind_module(name, module)
-            .map_err(|message| EmbeddingError::Source { message })
+            .map_err(Into::into)
     }
 
     pub fn close_overlay(&self, name: &str) -> CompileResult<()> {
         self.sources
             .borrow_mut()
             .close_overlay(name)
-            .map_err(|message| EmbeddingError::Source { message })
+            .map_err(Into::into)
     }
 
+    /// Snapshot the session's editable input, before adding library and provider sources.
     pub fn source_snapshot(&self) -> SourceSnapshot {
         self.sources.borrow().snapshot()
     }
 
+    /// Apply this engine's installed convenience library documents and import defaults
+    /// to the selected recipient packages.
+    ///
+    /// General analysis (`analyze`, `compile_snapshot`, `declarations`, `signatures`, `body`)
+    /// honors the snapshot's package scopes without applying convenience defaults.
+    pub fn prepare_snapshot<'a>(
+        &self,
+        source: SourceSnapshot,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let providers = &self.source_providers;
+        let captured = providers.capture_bundle(&source, cancel)?;
+        let mut importers = BTreeSet::new();
+        for package in recipients {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if !providers.owns_package(package) && !is_foundation_package(package) {
+                importers.insert(package.clone());
+            }
+        }
+        let mut assembly = source.assembly();
+        assembly.add_files(captured.documents);
+        if !importers.is_empty() {
+            assembly.add_aliases(&importers, &captured.bundle.aliases);
+            if let Some(prelude) = &captured.bundle.prelude {
+                assembly.add_prelude(&importers, prelude);
+            }
+        }
+        assembly.finish(cancel).map_err(assembly_error)
+    }
+
+    /// Snapshot the session's editable input and apply this engine's installed
+    /// convenience library defaults to its loose caller packages.
+    pub fn prepare_session_snapshot(
+        &self,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
+        let source = self.source_snapshot();
+        let recipients = source.package_ids();
+        self.prepare_snapshot(source, &recipients, cancel)
+    }
+
+    fn assemble_source(
+        &self,
+        source: SourceSnapshot,
+        strict: bool,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(SourceSnapshot, ProviderSelection)> {
+        let (additional, providers) = self.source_providers.capture(&source, strict, cancel)?;
+        let mut assembly = source.assembly();
+        assembly.add_common_aliases(&FOUNDATION.aliases());
+        assembly.add_files(additional);
+        let source = assembly.finish(cancel).map_err(assembly_error)?;
+        Ok((source, providers))
+    }
+
+    fn analyze_inputs(
+        &self,
+        source: SourceSnapshot,
+        strict: bool,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(ProjectView, ProviderSelection)> {
+        let (source, providers) = self.assemble_source(source, strict, cancel)?;
+        let snapshot = self
+            .analysis
+            .borrow_mut()
+            .snapshot(source, cancel)
+            .map_err(analysis_error)?;
+        Ok((snapshot, providers))
+    }
+
+    /// Analyze all logical modules after assembling foundation and selected providers.
+    /// Use [`Self::declarations`] to open a project and deepen only the queries you need.
     pub fn analyze(
         &self,
         source: SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<AnalysisSnapshot> {
-        self.analysis
-            .borrow_mut()
-            .snapshot(source, cancel)
-            .map_err(analysis_error)
+    ) -> CompileResult<ProjectView> {
+        let project = self.declarations(source, cancel)?;
+        project
+            .analyze_modules(project.modules().map(|module| module.source().id()), cancel)
+            .map_err(analysis_error)?;
+        Ok(project)
     }
 
-    /// Parse and collect module declarations without resolving or checking bodies.
+    /// Parse and collect module declarations without checking signatures or bodies.
     pub fn declarations(
         &self,
         source: SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<DeclarationSnapshot> {
-        self.analysis
-            .borrow_mut()
-            .declarations(source, cancel)
-            .map_err(analysis_error)
-    }
-
-    /// Check declaration signatures without resolving or checking function bodies.
-    pub fn signatures(
-        &self,
-        source: SourceSnapshot,
-        cancel: &CancellationToken,
-    ) -> CompileResult<SignatureSnapshot> {
-        self.analysis
-            .borrow_mut()
-            .signatures(source, cancel)
-            .map_err(analysis_error)
-    }
-
-    /// Query one function body and module-constant prerequisites by declaration identity.
-    pub fn body(
-        &self,
-        source: SourceSnapshot,
-        function: &DefinitionId,
-        cancel: &CancellationToken,
-    ) -> CompileResult<Option<Arc<FunctionAnalysis>>> {
-        self.analysis
-            .borrow_mut()
-            .body(source, function, cancel)
-            .map_err(analysis_error)
+    ) -> CompileResult<ProjectView> {
+        self.analyze_inputs(source, false, cancel)
+            .map(|(project, _)| project)
     }
 
     pub fn compile_snapshot(
@@ -371,67 +442,7 @@ impl KagariEngine {
         file: FileId,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        SourceAnalysis::new(self.analyze(source, cancel)?, file, None)?.check(cancel)
-    }
-
-    /// Lower captured checked source directly into reusable executable input.
-    ///
-    /// The result owns its identities and debug facts independently of this engine.
-    /// Runtime installation still checks host bindings and reload compatibility.
-    pub fn prepare(
-        &self,
-        checked: &CheckedModule,
-        options: PreparationOptions,
-    ) -> CompileResult<PreparedCompilation> {
-        let compilation = Compilation::lower(checked, &options.lowering)?;
-        let prepared = PreparedCompilation::from_compilation(compilation, &options, None)?;
-        options
-            .lowering
-            .cancel
-            .check()
-            .map_err(|_| EmbeddingError::Cancelled)?;
-        Ok(prepared)
-    }
-
-    /// Check source and retain explicit preparation inputs for updates/native code.
-    pub fn compile(
-        &self,
-        source: SourceFile,
-        options: PreparationOptions,
-    ) -> CompileResult<PreparedCompilation> {
-        let checked = self
-            .analyze_source(source, &options.lowering.cancel)?
-            .check(&options.lowering.cancel)?;
-        self.prepare(&checked, options)
-    }
-
-    /// Compile an executable product, discarding source/MIR preparation inputs.
-    pub fn compile_to_program(
-        &self,
-        source: SourceFile,
-        options: PreparationOptions,
-    ) -> CompileResult<Program> {
-        self.compile(source, options)
-            .map(PreparedCompilation::into_program)
-    }
-
-    /// Explicitly export checked source as an editable portable artifact.
-    pub fn emit_artifact(
-        &self,
-        checked: &CheckedModule,
-        options: ArtifactOptions,
-    ) -> CompileResult<DefinitionMetadata<BytecodeArtifact>> {
-        Compilation::lower(checked, &options.lowering)?.export(options)
-    }
-
-    pub fn compile_to_artifact(
-        &self,
-        source: SourceFile,
-        artifact_options: ArtifactOptions,
-    ) -> CompileResult<DefinitionMetadata<BytecodeArtifact>> {
-        let checked = self
-            .analyze_source(source, &artifact_options.lowering.cancel)?
-            .check(&artifact_options.lowering.cancel)?;
-        self.emit_artifact(&checked, artifact_options)
+        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
+        SourceAnalysis::capture(snapshot, file, None, providers)?.check(cancel)
     }
 }

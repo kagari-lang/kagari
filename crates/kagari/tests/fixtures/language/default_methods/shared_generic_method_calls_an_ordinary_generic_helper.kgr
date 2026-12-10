@@ -17,6 +17,6 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val source: Forward = Source {};
+    val source = Source {};
     source.forward(21) + source.forward(Item { value: 21 }).value
 }

@@ -1,0 +1,8 @@
+use alloc::string::String;
+
+pub native struct GameConfig;
+
+pub struct Input {
+    pub var label: String,
+    pub var config: GameConfig
+}

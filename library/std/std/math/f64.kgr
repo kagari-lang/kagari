@@ -1,0 +1,25 @@
+//! Mathematical constants rounded to `f64`.
+
+/// The ratio of a circle's circumference to its diameter.
+pub const PI: f64 = 3.141592653589793;
+
+/// A full turn in radians, or 2π.
+pub const TAU: f64 = 6.283185307179586;
+
+/// Euler's number, the base of the natural logarithm.
+pub const E: f64 = 2.718281828459045;
+
+/// A quarter turn in radians, or π/2.
+pub const FRAC_PI_2: f64 = 1.5707963267948966;
+
+/// An eighth turn in radians, or π/4.
+pub const FRAC_PI_4: f64 = 0.7853981633974483;
+
+/// The positive square root of 2.
+pub const SQRT_2: f64 = 1.4142135623730951;
+
+/// The natural logarithm of 2.
+pub const LN_2: f64 = 0.6931471805599453;
+
+/// The natural logarithm of 10.
+pub const LN_10: f64 = 2.302585092994046;

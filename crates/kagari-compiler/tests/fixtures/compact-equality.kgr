@@ -1,0 +1,52 @@
+use core::cmp::PartialEq;
+
+use core::option::{Option, Some, None};
+
+fn option_diff(left: Option<i8>, right: Option<i8>) -> bool {
+    left != right
+}
+
+fn none_eq(left: Option<!>, right: Option<!>) -> bool {
+    left == right
+}
+
+struct Key {
+    val value: i8
+}
+
+static var comparisons: i32 = 0;
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        comparisons += 1;
+        self.value % 10i8 == other.value % 10i8
+    }
+}
+
+fn composite_eq(left: (i8, Option<Key>), right: (i8, Option<Key>)) -> bool {
+    left == right
+}
+
+pub fn check() {
+    val missing: Option<i8> = None;
+    val only_none: Option<!> = None;
+    val one = Key { value: 1i8 };
+    val eleven = Key { value: 11i8 };
+    val equalities_match = !option_diff(missing, missing) && option_diff(missing, Some(40i8)) &&
+        option_diff(Some(40i8), Some(41i8)) &&
+        !option_diff(Some(40i8), Some(40i8)) &&
+        none_eq(only_none, only_none) &&
+        !composite_eq((1i8, Some(one)), (2i8, Some(eleven))) &&
+        comparisons == 0 &&
+        composite_eq((1i8, Some(one)), (1i8, Some(eleven))) &&
+        comparisons == 1;
+    // The Compact acceptance runner takes a Unit entry; trap on a failed check.
+    val _ = 1 /
+        (
+        if equalities_match {
+            1
+        } else {
+            0
+        }
+    );
+}

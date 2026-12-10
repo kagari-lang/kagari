@@ -132,8 +132,9 @@ restrictions; syntactic recognition is not executable support.
   Module `type_alias_item` requires `=` and exposes `name` and target `type` fields;
   generic parameters and an optional where clause (before `=` or after the target,
   not both) are retained as children.
-  Trait/impl `associated_type` remains distinct. Native opaque `type Name;`
-  declarations are not ordinary script module items.
+  Trait/impl `associated_type` remains distinct. `native struct` and `host struct`
+  use `external_struct_item`, with a `name` field and an optional field-list `body`.
+  `host` is an anonymous token in the modifier position and an identifier elsewhere.
 - Names: `identifier`, `type_identifier`, `path`, `type_path`, `generic_path`.
   Declaration/member names have `name` fields; ordinary bindings have a `pattern`
   field, including a `path` for a simple name. `function_item` and
@@ -203,14 +204,16 @@ interpolating its name; update expressions are not permitted inside holes. Exist
 TextMate rules cover this syntax without semantic guesses about `Default` or
 other referenced names.
 
-### Declaration patterns and struct rest
+### Declaration patterns and rest
 
 Ordinary `val`/`var` declarations share the existing pattern nodes used by match,
 for and binding conditions. The declaration root excludes an unparenthesized
 alternative; grouped and nested alternatives still use `or_pattern`. Named-field
-struct patterns permit one final `rest_pattern` (`..`), optionally followed by a
-comma. Tuple/slice rest remains unsupported. Complete field coverage, binding
-consistency and irrefutability belong to static checking, not this editor grammar.
+patterns permit one final `rest_pattern` (`..`), optionally followed by a comma.
+Tuple and positional variant patterns permit one `rest_pattern` anywhere in the
+list, as in `(first, .., last)` or `Packet::Data(.., last)`. Slice patterns are
+not supported. Arity, field coverage, binding consistency and irrefutability
+belong to static checking, not this editor grammar.
 
 For `val (left, Point { x: renamed, .. }) = pair;`, the query tree is:
 

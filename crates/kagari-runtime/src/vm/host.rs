@@ -1,0 +1,356 @@
+//! Host proxy ingress, field execution, and managed retention checks.
+
+use std::{any::Any, collections::HashSet, sync::Arc};
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
+use kagari_types::ty::{Ty, TyKind};
+
+use crate::{
+    code::NamedEntry,
+    heap::{GcError, GcHeap, GcSlot, storage::StringBuilder},
+    host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
+};
+
+use super::{
+    Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm, poll_heap,
+    scratch::{Loan, Scratch},
+};
+
+const STRING_COPY_BYTES: usize = 4096;
+
+impl Vm {
+    pub(crate) fn insert_host<T: Any + Send>(
+        &mut self,
+        schema: &Arc<HostSchema>,
+        value: T,
+    ) -> Result<HostHandle, Fault> {
+        Ok(self
+            .host
+            .as_mut()
+            .ok_or(HostFault::MissingSchema)?
+            .insert_host(schema, value)?)
+    }
+
+    pub(crate) fn host_root(
+        &mut self,
+        handle: HostHandle,
+        expected: &Ty,
+    ) -> Result<TypedRoot, Fault> {
+        let access = self.host.as_mut().ok_or(HostFault::MissingSchema)?.access();
+        access.validate_ingress(handle, expected)?;
+        root_proxy(&mut self.heap, handle, expected)
+    }
+
+    pub(crate) fn remove_host(&mut self, handle: HostHandle) -> Result<(), Fault> {
+        self.host
+            .as_mut()
+            .ok_or(HostFault::MissingSchema)?
+            .access()
+            .remove_host(handle)?;
+        Ok(())
+    }
+
+    /// Lend one external Rust payload to a synchronous entry without exposing
+    /// the actor, store, or an unbranded scoped capability to the caller.
+    pub(crate) fn run_scoped_host<T: Any + Send>(
+        &mut self,
+        schema: &Arc<HostSchema>,
+        value: &mut T,
+        entry: &NamedEntry,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.adopt()?;
+        let function = self
+            .active
+            .resolve_named(entry)
+            .ok_or(Fault::InvalidEntry)?;
+        let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
+        let [first, tail @ ..] = body.signature.params.as_slice() else {
+            return Err(Fault::InvalidEntry.into());
+        };
+        if first != schema.ty() || tail.len() != arguments.len() {
+            return Err(Fault::InvalidEntry.into());
+        }
+        let banks = [
+            body.total_refs + body.max_out_refs,
+            body.total_scalars + body.max_out_scalars,
+        ];
+        let mut loan;
+        let scratch = if let Some(scratch) = &mut self.dedicated {
+            if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {
+                **scratch = Scratch::default();
+            }
+            scratch
+        } else {
+            loan = Loan::take(self.limits.bytes, banks);
+            loan.scratch()
+        };
+        let store = self
+            .host
+            .as_mut()
+            .ok_or_else(|| Fault::from(HostFault::MissingSchema))?;
+        store
+            .scope_host(schema, value, |access, handle| {
+                let proxy = root_proxy(
+                    &mut self.heap,
+                    access.admit_scoped(&handle, first).map_err(Fault::from)?,
+                    first,
+                )?;
+                let mut args = Vec::new();
+                args.try_reserve_exact(arguments.len() + 1)
+                    .map_err(|_| Fault::AllocationFailure)?;
+                args.push(Argument::Ref(&proxy));
+                args.extend_from_slice(arguments);
+                Execution {
+                    image: &self.active,
+                    scratch,
+                    heap: &mut self.heap,
+                    statics: &mut self.statics,
+                    limits: self.limits,
+                    cancel,
+                    host: Some(access),
+                    tasks: self.tasks.as_deref_mut(),
+                    native: Some(&mut self.native),
+                    observation: self.observation.as_mut(),
+                    #[cfg(test)]
+                    before_instruction: None,
+                }
+                .run(function, &args)
+            })
+            .map_err(Fault::from)?
+    }
+}
+
+fn root_proxy(heap: &mut GcHeap, handle: HostHandle, expected: &Ty) -> Result<TypedRoot, Fault> {
+    let slot = heap.alloc_host_handle(handle)?;
+    // SAFETY: the fresh proxy is live and no safepoint has occurred.
+    let root = unsafe { heap.root(slot) }?;
+    Ok(TypedRoot {
+        ty: expected.clone(),
+        root,
+    })
+}
+
+fn snapshot_ref(
+    heap: &GcHeap,
+    slot: GcSlot,
+    kind: HostRefKind,
+    cancel: &CancellationToken,
+) -> Result<HostRefValue, Fault> {
+    // SAFETY: the verified input stays in its frame; this read cannot collect.
+    unsafe {
+        match kind {
+            HostRefKind::Handle => Ok(HostRefValue::Handle(
+                heap.host_handle(slot).ok_or(HostFault::StaleHandle)?,
+            )),
+            HostRefKind::String => {
+                let source = heap.string(slot)?;
+                let mut text = String::new();
+                text.try_reserve_exact(source.len())
+                    .map_err(|_| Fault::AllocationFailure)?;
+                let mut offset = 0;
+                while offset < source.len() {
+                    cancel.check().map_err(|_| Fault::Cancelled)?;
+                    let end = source.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
+                    text.push_str(&source[offset..end]);
+                    offset = end;
+                }
+                Ok(HostRefValue::String(text))
+            }
+        }
+    }
+}
+
+fn write_fault(error: HostFault) -> Fault {
+    match error {
+        HostFault::Cancelled => Fault::Cancelled,
+        error => error.into(),
+    }
+}
+
+impl Execution<'_> {
+    pub(super) fn host_field(
+        &mut self,
+        frame: CallFrame,
+        op: Opcode,
+        receiver: u32,
+        value: u32,
+        field: u32,
+    ) -> Result<(), Fault> {
+        self.poll()?;
+        let ref_base = frame.ref_base as usize;
+        let slot = self.scratch.refs[ref_base + receiver as usize];
+        // SAFETY: the exact, initialized receiver is rooted in its frame.
+        let handle = unsafe { self.heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
+        let lease = self.frame_lease(frame).clone();
+        let field = lease
+            .body(frame.body)
+            .expect("linked Host body")
+            .host_field(field);
+        let access = self.host.as_mut().ok_or(HostFault::MissingSchema)?;
+        match op {
+            Opcode::HostGetFieldScalar => {
+                let bits = access.get_scalar(handle, field)?;
+                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                self.scratch.scalars[frame.scalar_base as usize + value as usize] = bits;
+            }
+            Opcode::HostSetFieldScalar => {
+                let bits = self.scratch.scalars[frame.scalar_base as usize + value as usize];
+                access
+                    .set_scalar(handle, field, bits, self.cancel)
+                    .map_err(write_fault)?;
+            }
+            Opcode::HostGetFieldRef => {
+                let result = access.get_ref(handle, field)?;
+                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                let slot = match result {
+                    HostRefValue::String(text) => self.materialize_host_string(&text)?,
+                    HostRefValue::Handle(handle) => self.heap.alloc_host_handle(handle)?,
+                };
+                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                // No safepoint occurs between allocation and publication.
+                self.scratch.refs[ref_base + value as usize] = slot;
+            }
+            Opcode::HostSetFieldRef => {
+                let slot = self.scratch.refs[ref_base + value as usize];
+                let kind = field.ref_kind().ok_or(HostFault::FieldBindingMismatch)?;
+                let input = snapshot_ref(self.heap, slot, kind, self.cancel)?;
+                access
+                    .set_ref(handle, field, input, self.cancel)
+                    .map_err(write_fault)?;
+            }
+            _ => unreachable!("linked Host access"),
+        }
+        Ok(())
+    }
+
+    fn materialize_host_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
+        let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
+        let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
+            // SAFETY: all live managed operands are in the active banks; the
+            // returned String and its pending builder are both Rust-owned.
+            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+        })
+        .map_err(|fault| match fault {
+            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+            fault => fault,
+        })?;
+        let mut offset = 0;
+        while offset < text.len() {
+            self.poll()?;
+            let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
+            builder.push(&text[offset..end]);
+            offset = end;
+        }
+        Ok(self.heap.finish_string(builder)?)
+    }
+
+    pub(super) fn validate_host_entry(&self, slot: GcSlot, expected: &Ty) -> Result<(), Fault> {
+        if matches!(expected.kind(), TyKind::Host(_)) {
+            // SAFETY: checked entry has resolved a live same-actor root.
+            let handle = unsafe { self.heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
+            self.host
+                .as_ref()
+                .ok_or(HostFault::MissingSchema)?
+                .validate_ingress(handle, expected)?;
+        }
+        Ok(())
+    }
+
+    /// Inspect the actual reachable values, not just their nominal type. Cells,
+    /// closures and interface values can hide a Host capability. The caller owns
+    /// all roots until this non-collecting check completes.
+    pub(super) fn check_parkable(&self, roots: &[GcSlot], watch_only: bool) -> Result<bool, Fault> {
+        let Some(access) = &self.host else {
+            return Ok(true);
+        };
+        let mut work = Vec::new();
+        let mut seen = HashSet::new();
+        work.try_reserve_exact(roots.len())
+            .map_err(|_| Fault::AllocationFailure)?;
+        work.extend_from_slice(roots);
+        while let Some(slot) = work.pop() {
+            self.cancel.check().map_err(|_| Fault::Cancelled)?;
+            if slot.is_null() || seen.contains(&slot) {
+                continue;
+            }
+            seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
+            seen.insert(slot);
+            // SAFETY: these are rooted, same-heap objects or leased literals.
+            // Neither this check nor Host capability inspection collects.
+            if let Some(handle) = unsafe { self.heap.host_handle(slot) } {
+                match access.check_retention(handle) {
+                    Ok(()) => {}
+                    Err(HostFault::ScopedRetention | HostFault::BorrowConflict) if watch_only => {
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                // SAFETY: the same rooted graph stays live and pushing edges
+                // to the worklist does not reenter or modify the heap.
+                unsafe {
+                    self.heap.visit_edges(slot, &mut |edges| {
+                        work.try_reserve(edges.len())
+                            .map_err(|_| GcError::AllocationFailure)?;
+                        work.extend_from_slice(edges);
+                        Ok(())
+                    })
+                }
+                .map_err(|error| match error {
+                    GcError::AllocationFailure => Fault::AllocationFailure,
+                    error => error.into(),
+                })?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Tuples are transparent values for ordinary storage. Do not follow the
+    /// retention edges of closures, interfaces, native objects, or other owners.
+    pub(super) fn reject_host_storage(&self, slots: &[GcSlot]) -> Result<(), Fault> {
+        if self.host.is_none() {
+            return Ok(());
+        }
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+        for &slot in slots {
+            self.check_storage_value(slot, &mut pending, &mut seen)?;
+        }
+        while let Some(fields) = pending.pop() {
+            for &field in fields {
+                self.check_storage_value(field, &mut pending, &mut seen)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_storage_value<'a>(
+        &'a self,
+        slot: GcSlot,
+        pending: &mut Vec<&'a [GcSlot]>,
+        seen: &mut HashSet<GcSlot>,
+    ) -> Result<(), Fault> {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        // SAFETY: callers supply rooted operands. Following immutable tuple
+        // fields does not collect, reenter, or inspect opaque object payloads.
+        if unsafe { self.heap.host_handle(slot) }.is_some() {
+            return Err(Fault::HostStorage);
+        }
+        if let Some(fields) = unsafe { self.heap.tuple_refs(slot) }
+            && !fields.is_empty()
+            && !seen.contains(&slot)
+        {
+            seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
+            pending
+                .try_reserve(1)
+                .map_err(|_| Fault::AllocationFailure)?;
+            seen.insert(slot);
+            pending.push(fields);
+        }
+        Ok(())
+    }
+}

@@ -3,6 +3,7 @@ trait Factory {
         val items = Vec::from([value]);
         || items
     }
+
     fn consume<R: Reader<Iterable<Item = i32>>>(self, reader: R, value: Iterable<Item = i32>) -> i32 {
         reader.read(value)
     }
@@ -47,7 +48,7 @@ fn main() -> i32 {
     if choose_iter(false, Vec::from([3, 4]), Vec::from([8])) != 8 {
         return 0;
     }
-    val factory: Factory = 0;
+    val factory = 0;
     val later = factory.later(42);
     if consume(0, later()) != 42 {
         return 0;

@@ -1,0 +1,15 @@
+use std::io::println;
+
+fn four(text: String) -> String {
+    "{text}{text}{text}{text}"
+}
+
+fn main() -> String {
+    val sixteen = four(four("x"));
+    val two_fifty_six = four(four(sixteen));
+    val block = four(four(two_fifty_six));
+    val output = block.slice(0u64, 4095u64);
+    println("{output}😀");
+    val result = four(block).slice(0u64, 16383u64);
+    "{result}😀"
+}

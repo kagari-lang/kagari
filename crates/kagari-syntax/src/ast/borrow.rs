@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::{
     ast::{
-        expr::{Expr, Literal, PathExpr, Pattern},
+        expr::{Expr, Literal, PathExpr, Pattern, PatternLiteral},
         item::{Attribute, AttributeValue, Item, Member},
         misc::{Name, Path},
         site::{RecoveryPosition, SeparatedList, SyntaxSite, Unexpected},
@@ -62,6 +62,15 @@ impl NodeData for Name {
 impl NodeData for Literal {
     fn site(&self) -> SyntaxSite {
         self.token.site()
+    }
+}
+
+impl NodeData for PatternLiteral {
+    fn site(&self) -> SyntaxSite {
+        SyntaxSite {
+            first: self.minus.map_or(self.value.token.index(), Token::index),
+            end: self.value.token.index() + 1,
+        }
     }
 }
 
@@ -166,7 +175,7 @@ enum_sites!(Item {
     TraitDef,
     ImplBlock,
     TypeAlias,
-    OpaqueTypeDef
+    NativeTypeDef
 });
 enum_sites!(Member {
     MethodDef,

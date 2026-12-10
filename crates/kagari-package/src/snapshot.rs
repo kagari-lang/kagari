@@ -1,18 +1,20 @@
 use crate::{
     error::PackageError,
     graph::{PackageSource, ResolvedGraph},
-    host::hash_field,
-    identity::{PackageSelection, SourceRevision},
+    identity::{PackageSelection, hash_field},
     modules::{ModuleDiscovery, ModuleLimits, ModuleTree, SourceInput},
     path,
 };
 use blake3::Hasher;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
-    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+    source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Immutable source/module capture for one exact selection.
 #[derive(Debug, Clone)]
@@ -83,48 +85,41 @@ impl ProgramInputs {
         for (selection, package) in &self.packages {
             cancel.check()?;
             let id = selection.family.package_id();
-            let mut hash = Hasher::new_derive_key("kagari selected package input v1");
-            hash_selection(&mut hash, selection);
+
             scopes.insert(
                 id.clone(),
                 PackageScope {
-                    dependencies: package
+                    dependency_aliases: package
                         .dependencies
                         .iter()
-                        .map(|(alias, selection)| (alias.clone(), selection.family.package_id()))
+                        .map(|(alias, selection)| selection.dependency(alias))
+                        .map(|edge| (edge.name, edge.target))
                         .collect(),
-                    selection: hash.finalize().to_hex().to_string(),
+                    prelude: None,
+                    selection_fingerprint: Some(selection.fingerprint()),
                 },
             );
             for (module, location) in &package.tree.modules {
                 cancel.check()?;
-                if location.inline_range.is_some() {
-                    continue;
-                }
-                let name = format!("package://{}/{}", id.0, module.join("/"));
+                let name = format!("package://{}/{}", id, module.join("/"));
                 let name = format!("{name}/source.kgr");
                 let file = &package.tree.files[&location.file];
                 captured.push(CapturedSource {
                     key: name,
-                    module: ModuleIdentity {
-                        package: id.clone(),
-                        path: module.clone(),
-                    },
+                    module: ModuleIdentity::new(id.clone(), module)
+                        .map_err(|error| PackageError::input(&file.origin, error.to_string()))?,
                     text: file.text.to_string(),
                     display_name: file.origin.clone(),
                 });
             }
         }
         let environment = PackageEnvironment::new(scopes)
-            .map_err(|message| PackageError::input("package environment", message))?;
+            .map_err(|error| PackageError::input("package environment", error.to_string()))?;
         sources
             .replace_captured(captured, environment, cancel)
-            .map_err(|message| {
-                if cancel.check().is_err() {
-                    PackageError::Cancelled
-                } else {
-                    PackageError::input("package sources", message)
-                }
+            .map_err(|error| match error {
+                SourceDatabaseError::CaptureCancelled => PackageError::Cancelled,
+                error => PackageError::input("package sources", error.to_string()),
             })
     }
 
@@ -138,6 +133,16 @@ impl ProgramInputs {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// Project-authored packages eligible for frontend convenience import defaults.
+    /// Host-supplied packages retain their own explicit scopes.
+    pub fn default_import_recipients(&self) -> BTreeSet<PackageId> {
+        self.packages
+            .keys()
+            .filter(|selection| selection.family.host_source().is_none())
+            .map(|selection| selection.family.package_id())
+            .collect()
     }
 }
 
@@ -169,7 +174,7 @@ impl ResolvedGraph {
         let closure = self.closure(root, cancel)?;
         let mut packages = BTreeMap::new();
         let mut hash = Hasher::new_derive_key("kagari program source input v1");
-        hash_selection(&mut hash, root);
+        root.hash_into(&mut hash);
         let mut physical = BTreeMap::new();
         let mut remaining = limits;
         for selection in closure {
@@ -194,7 +199,7 @@ impl ResolvedGraph {
             };
             remaining.max_modules = remaining
                 .max_modules
-                .saturating_sub(discovery.modules().len());
+                .saturating_sub(discovery.logical_module_count());
             remaining.max_total_bytes = remaining.max_total_bytes.saturating_sub(
                 discovery
                     .files()
@@ -237,12 +242,12 @@ impl ResolvedGraph {
                 }
             }
             let fingerprint = content.finalize().to_hex().to_string();
-            hash_selection(&mut hash, &selection);
+            selection.hash_into(&mut hash);
             hash_field(&mut hash, fingerprint.as_bytes());
             hash.update(&(package.dependencies.len() as u64).to_le_bytes());
             for (alias, dependency) in &package.dependencies {
                 hash_field(&mut hash, alias.as_bytes());
-                hash_selection(&mut hash, dependency);
+                dependency.hash_into(&mut hash);
             }
             packages.insert(
                 selection,
@@ -264,19 +269,5 @@ impl ResolvedGraph {
             discoveries,
             errors,
         })
-    }
-}
-
-fn hash_selection(hash: &mut Hasher, selection: &PackageSelection) {
-    hash_field(hash, selection.family.package_id().0.as_bytes());
-    hash_field(hash, selection.version.to_string().as_bytes());
-    match &selection.revision {
-        SourceRevision::Local => {
-            hash_field(hash, b"local");
-        }
-        SourceRevision::Host(revision) => {
-            hash_field(hash, b"host");
-            hash_field(hash, revision.as_bytes());
-        }
     }
 }

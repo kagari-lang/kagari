@@ -16,27 +16,35 @@ publication equally for source-built and source-free programs.
 
 ## Module Identity and Package Roots
 
-`ModuleIdentity { package: PackageId, path: Vec<String> }` is the portable logical
-identity. A package root has `path: []`; `mod combat` extends it to `["combat"]`.
+`ModuleIdentity` identifies a module by its opaque package ID and ordered path
+segments. A package root has no segments; `mod combat` adds `"combat"`.
+The segments together may contain at most 65,535 UTF-8 bytes, excluding the
+package and display separators. Constructing, extending or decoding a longer
+path returns an error. The separate 64-segment limit is enforced by source
+validation, declaration-name construction and portable decoding, not by
+`ModuleIdentity` construction itself.
+The wire record still contains the package string and a sequence of strings;
+shared storage, offsets and the process-local hash are not serialized.
 Physical source origins and file revisions are separate diagnostic inputs. Runtime
 handles and epochs identify an installation/generation, not another source field
-inside `ModuleIdentity`. [Package identity](packages.md#portable-identity) defines
-relocation-stable families and exact selections. Host loading returns an installed
+inside `ModuleIdentity`. [Package identity](packages.md#package-identity) defines
+source-derived families and exact selections. Host loading returns an installed
 `Program`; public `Module` navigation is a live logical namespace capability, not
 source acquisition or a physical executable slot. The [embedding specification](embedding-api.md#installed-programs-and-public-paths)
 owns that API, and the [activation specification](module-activation.md#live-installations-and-call-selection)
 owns its lifecycle and call selection.
 
 An approved filesystem directory or virtual source tree supplies package inputs.
-The root manifest supplies a namespace, or the host supplies one; if both do, they
-must agree. The manifest and caller's dependency catalog define available source
-packages. Installed native APIs are explicit engine inputs. A root cannot grant
-native registration privileges through its name or source contents.
+Filesystem packages use their canonical manifest paths as origins; a host supplies
+source IDs for its virtual projects and exact host packages. The manifest and caller's
+dependency catalog define available source packages. Installed native APIs are explicit
+engine inputs. A root cannot grant native registration privileges through its name
+or source contents.
 
 Single-file embedding needs no manifest and synthesizes a distinct unnamed root
 whose package identity derives from the normalized source name. Hosts requiring
-identity across file moves can supply explicit module bindings. General package
-identity comes from the portable namespace/locator, not an absolute checkout path.
+identity across file moves can supply explicit module bindings. Moving a filesystem
+package changes its compiled identity, not its workspace-relative lock locator.
 
 ## Source Discovery and Imports
 
@@ -67,17 +75,23 @@ resolution; there is no separate loader fallback order.
 
 ## Builtin Modules
 
-Builtin modules are provided by the runtime or host.
-They are resolved by stable module identity, not by files on disk.
-
-Builtin modules include standard language facilities defined in [builtins.md](builtins.md).
+Source frontends use shared library assembly to put the
+[packaged core and alloc modules](builtins.md#namespaces-and-prelude) into the
+complete source snapshot under stable module identities, without searching a
+checkout or installing a runtime. Core and alloc supply no prelude. Optional
+`kagari-std` modules come from explicit SDK selection or, for editor analysis only,
+from the [declaration export tree](packages.md#editor-declaration-exports). Only
+`library/core` supplies modules in `kagari-core` and `kagari-alloc`; other inputs
+cannot extend or replace them.
 
 ## Bytecode Artifact Loading
 
 A complete `.kbc` Program can be loaded without source or package configuration.
 Bounded decoding and executable verification validate its identities, formats,
 root/member graph, public exports, layouts and call contracts before publication.
-Required native/Host bindings must match installed contracts. Runtime ownership,
+Required Native/Host bindings must match installed contracts, including Runtime's
+built-in core/alloc contracts from the [verified core image and map](standard-declarations.md#core-image-and-bindings).
+The application artifact cannot supply that bootstrap authority. Runtime ownership,
 debug policy and reload compatibility remain independent checks; fingerprints do
 not bypass them. [Artifacts](artifacts.md) owns the exact envelope/linking contract.
 
@@ -86,33 +100,50 @@ Source-free execution does not fetch current package versions or compare against
 an ambient checkout. Invalid artifacts never execute; choosing to rebuild instead
 belongs to host/tool policy.
 
-## Module Cache
+## Source Analysis and Build Products
 
-Analysis may reuse immutable syntax and checked query products under their source,
-selection and provider validity contracts. [Package build inputs](packages.md#build-inputs-and-updates)
-define complete closure/environment identity and affected-root reporting. Current
-CLI shared storage addresses emitted products but does not skip source checking or
-compilation. Future persisted compilation caches must also account for actual
-compiler revisions/options and continue executable validation.
+Each analysis request parses and lowers current source inputs and checks the stages
+it requests, without consulting previous source parses or semantic results. Inline
+modules share the physical parse within the request, and retained snapshots remain
+queryable without a new request. Validated registration metadata can be retained independently; its HIR is
+allocated afresh. Generated documents are ordinary source inputs to an editor
+request, not retained parses attached to registrations.
+
+[Package build inputs](packages.md#build-inputs-and-updates) define complete
+closure/environment identity and affected-root reporting. Current CLI shared storage
+addresses emitted products but does not skip source checking or compilation. Future
+persisted compilation caches must also account for actual compiler revisions/options
+and continue executable validation.
 
 ## CLI Loading
 
 The CLI uses the same loader model as embedded hosts.
 
-The `kagari-cli` package provides the `kg` executable. Commands select source or
-project work explicitly:
+The `kagari-cli` package provides the `kg` executable. A subcommand is required;
+there is no implicit file execution. See [CLI help and source tools](toolchain-tools.md)
+for help, formatting, linting and offline inspection.
 
-- `parse <file.kgr>` parses one file.
-- `check [file.kgr]` checks a file, or the selected package closures when omitted.
-- `build` emits a complete artifact for each selected package without execution.
-- `emit [-o file.kbc] <file.kgr>` emits a standalone file's artifact.
-- `run [file.kgr]` compiles and invokes the selected root's separate `main` entry.
-- `run-artifact <file.kbc>` validates and executes an existing artifact without
-  reading package manifests or source files.
+- `kg check [FILE.kgr]` checks a file or the selected package closures;
+  `kg check --syntax-only <FILE.kgr>` parses just that file.
+- `kg build` writes a complete artifact for each selected package without running
+  it. `kg build <FILE.kgr> [-o <OUT.kbc>]` builds a standalone artifact instead.
+  Without `-o`, the standalone artifact is `<stem>.kbc` next to the source file.
+- `kg run` compiles and invokes the selected project's separate `main` entry;
+  `kg run <FILE.kgr>` compiles and runs a standalone source file.
+- `kg run <FILE.kbc>` validates and interprets an existing artifact without reading
+  package manifests or source files.
+- `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a native bundle;
+  `kg run --aot <BUNDLE_DIR>` is the only route that loads one. It is an explicit
+  [trust decision](aot.md#example-and-verification), not directory auto-detection.
 
-An implicit source path runs source and an implicit `.kbc` path runs an artifact.
-`--jit` and `--no-jit` select execution policy; they are rejected for other commands.
-Project options cannot be combined with an explicit source or artifact path.
+Without `--aot`, an explicit `run` target must be a regular `.kgr` or `.kbc` file;
+unsupported extensions and directory operands are usage errors (exit 2). Missing
+or unreadable inputs and invalid artifact contents are input failures (exit 1).
+`--jit` and `--no-jit` apply only to `run` without `--aot`. With the CLI `jit`
+feature, `--jit` requests native preparation for source input. During MC01–MC02,
+`kg run --jit <FILE.kbc>` is a usage error (exit 2), not interpreter fallback;
+see [native execution options](toolchain-tools.md#native-execution-options).
+Project options cannot be combined with an explicit target.
 
 For project commands, find the nearest `Kagari.toml` from the invoking directory,
 or use `--manifest-path <Kagari.toml>`. The package loader discovers the owning
@@ -132,13 +163,13 @@ Embedding hosts supply their own approved providers. Only declared module trees
 and dependencies are captured, with the loader's canonical-path and resource limits.
 Workspace ownership, dependency names and source visibility remain package/HIR rules.
 
-All project members share `<workspace>/target/kagari`: generated native declaration
-views live under `declarations`, and `build` writes complete `.kbc` products under
-`programs`. Source/package `run` prepares verified code directly: it publishes no
-incidental artifact and prints no `built` path. Package acquisition, lockfile policy
-and declaration views remain the same; `run --output` is invalid.
-Products are addressed by checked source/selection/alias inputs, native and offline
-Host contracts, query limits, the compiler contract identifier and emitted bytes.
+Project `build` writes complete `.kbc` products under the shared
+`<workspace>/target/kagari/programs` directory. Source/package `run` prepares
+verified code directly: it publishes no incidental artifact and prints no `built`
+path. Both use the same package acquisition, lockfile policy and structured
+registrations. Neither reads or writes generated Native declarations; `run --output`
+is invalid. Products are addressed by checked source/selection/alias inputs,
+registration contracts, query limits, the compiler contract identifier and emitted bytes.
 Matching complete inputs and output bytes can share a file; edits retain earlier
 products. Publication of shared
 products is atomic and checks existing bytes before reuse. This is output storage,
@@ -189,5 +220,6 @@ Module loading is complete when:
 - imports resolve deterministically through package roots and host-provided dependencies
 - duplicate module paths are rejected
 - invalid artifacts and mismatched installed contracts are rejected before execution
-- loader cache invalidation respects source, dependency, compiler, runtime, and host registry fingerprints
+- stored product selection respects build-input fingerprints, and loading independently
+  checks [artifact compatibility](artifacts.md#compatibility-rules) against runtime and installed contracts
 - CLI loading and embedding loading share the same semantics

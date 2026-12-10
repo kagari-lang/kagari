@@ -1,0 +1,438 @@
+use std::sync::Arc;
+
+use kagari_bytecode::word::ResultSlot;
+use kagari_exec::ids::FunctionRef;
+
+use crate::{
+    code::{BodyIndex, CodeLease, PreparedFunc},
+    heap::{GcSlot, InterfaceReceiver},
+};
+
+use super::{
+    CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT,
+    jit::check_native_call_stack,
+};
+
+/// Ownership transfer for both overlapping banks. The caller retains its locals;
+/// the outgoing area is consumed at admission and restored, cleared of refs,
+/// before exposing a return value. The caller PC stays parked until return.
+pub(super) struct CallHandoff {
+    outgoing: [usize; 2],
+    arguments: [usize; 2],
+    caller_ends: [usize; 2],
+}
+
+pub(super) struct Captures<'a> {
+    pub(super) refs: &'a [GcSlot],
+    pub(super) scalars: &'a [u64],
+}
+
+pub(super) enum CallPrefix<'a> {
+    None,
+    Closure(Captures<'a>),
+    Future(Captures<'a>),
+    Interface(InterfaceReceiver),
+}
+
+pub(super) struct ScriptCall<'body, 'prefix> {
+    pub(super) index: BodyIndex,
+    pub(super) body: &'body PreparedFunc,
+    pub(super) retained: Option<Arc<CodeLease>>,
+    pub(super) prefix: CallPrefix<'prefix>,
+}
+
+impl Execution<'_> {
+    pub(super) fn call_helper(
+        &mut self,
+        caller: CallFrame,
+        index: BodyIndex,
+        bases: [u32; 2],
+        result: ResultSlot,
+    ) -> Result<(), Fault> {
+        let handoff = self.call_handoff(caller, bases);
+        let lease = Arc::clone(self.frame_lease(caller));
+        let body = lease.body(index).expect("verified exact helper target");
+        self.admit_script_call(
+            handoff,
+            ScriptCall {
+                index,
+                body,
+                retained: (caller.image != 0).then(|| Arc::clone(&lease)),
+                prefix: CallPrefix::None,
+            },
+            result,
+            false,
+        )?;
+        Ok(())
+    }
+
+    /// Enter the current body of `slot` for an ordinary call from `caller`.
+    #[inline]
+    pub(super) fn call(
+        &mut self,
+        caller: CallFrame,
+        caller_body: &PreparedFunc,
+        slot: FunctionRef,
+        bases: [u32; 2],
+        result: ResultSlot,
+    ) -> Result<CallFrame, Fault> {
+        // Ordinary calls select current code even in a retained frame.
+        let index = self
+            .image
+            .body_index(slot)
+            .expect("linked current dispatch");
+        let body = self.image.code.body(index).expect("linked direct target");
+        self.admit_script_call(
+            CallHandoff::new(caller_body, caller, bases),
+            ScriptCall {
+                index,
+                body,
+                retained: None,
+                prefix: CallPrefix::None,
+            },
+            result,
+            false,
+        )
+    }
+
+    pub(super) fn admit_script_call(
+        &mut self,
+        handoff: CallHandoff,
+        target: ScriptCall<'_, '_>,
+        result: ResultSlot,
+        from_native: bool,
+    ) -> Result<CallFrame, Fault> {
+        let reserved =
+            handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
+        self.check_reserved_call_stack(&reserved, from_native)?;
+        Ok(reserved.enter(self.scratch))
+    }
+
+    pub(super) fn script_stack_requirement(
+        &self,
+        lease: &CodeLease,
+        index: BodyIndex,
+        from_native: bool,
+    ) -> Option<usize> {
+        let stack_bytes = self
+            .select_native_entry(lease, index)
+            .map(|(_, entry)| entry.stack_bytes());
+        // A native caller needs room for a nested Rust drive even for an interpreted target.
+        stack_bytes.or(from_native.then_some(0))
+    }
+
+    /// Check without collecting or committing any part of the reserved call.
+    pub(super) fn check_reserved_call_stack(
+        &self,
+        reserved: &ReservedCall<'_>,
+        from_native: bool,
+    ) -> Result<(), Fault> {
+        let lease = reserved.retained.as_deref().unwrap_or(&self.image.code);
+        if let Some(bytes) = self.script_stack_requirement(lease, reserved.frame.body, from_native)
+        {
+            check_native_call_stack(bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Restart a certified scalar-only tail site in the active body.
+    #[inline]
+    pub(super) fn restart_self_tail(
+        &mut self,
+        caller: CallFrame,
+        body: &PreparedFunc,
+        slot: FunctionRef,
+        outgoing: u32,
+    ) -> Option<usize> {
+        #[cfg(test)]
+        if self.before_instruction.is_some() {
+            return None;
+        }
+        if caller.image != 0
+            || self.image.body_index(slot) != Some(caller.body)
+            || !matches!(caller.destination(), ReturnTo::Caller(_))
+        {
+            return None;
+        }
+        debug_assert_eq!((body.total_refs, body.max_out_refs), (0, 0));
+        let base = caller.scalar_base as usize;
+        let start = base + outgoing as usize;
+        let count = body.scalar_param_count;
+        if count != 0 {
+            // Outgoing slots already contain the parallel argument snapshot.
+            self.scratch.scalars.copy_within(start..start + count, base);
+        }
+        let frame = self.scratch.frames.last_mut().expect("active tail frame");
+        frame.pc = body.entry_pc;
+        frame.destination |= TAIL_ELIDED_BIT;
+        Some(body.entry_pc as usize)
+    }
+
+    pub(super) fn call_handoff(&self, caller: CallFrame, bases: [u32; 2]) -> CallHandoff {
+        CallHandoff::new(self.body(caller), caller, bases)
+    }
+
+    /// Retire `frame` and hand `returned` to its caller. Returns the frame
+    /// then on top, whose cursor is the instruction after the call, or the
+    /// same static access once its initializer finished and is to be retried.
+    pub(super) fn return_to_caller(
+        &mut self,
+        frame: CallFrame,
+        returned: Returned,
+    ) -> Result<CallFrame, Fault> {
+        let destination = frame.destination();
+        if let ReturnTo::Static(slot) = destination {
+            self.finish_static(slot, returned)?;
+        }
+        let caller = self.scratch.frames[self.scratch.frames.len() - 2];
+        if let (ReturnTo::Caller(ResultSlot::Ref(slot)), Returned::Ref(value)) =
+            (destination, returned)
+        {
+            // Caller locals precede the overlapping argument window. Publish
+            // the reference before retiring the callee's root bank or lease.
+            self.scratch.refs[caller.ref_base as usize + slot as usize] = value;
+        }
+        self.scratch.frames.pop();
+        if frame.image != 0 {
+            debug_assert_eq!(frame.image as usize, self.scratch.images.len());
+            self.scratch.images.pop();
+        }
+        self.call_handoff(caller, [0, 0]).restore(self.scratch);
+        let ReturnTo::Caller(result) = destination else {
+            // Retry only the static instruction, with caller locals intact.
+            return Ok(caller);
+        };
+        match (returned, result) {
+            (Returned::Unit, ResultSlot::Unit) => {}
+            (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
+                self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits
+            }
+            (Returned::Ref(_), ResultSlot::Ref(_)) => {}
+            _ => unreachable!("verified return bank"),
+        }
+        let pc = caller.word_pc();
+        self.advance(self.body(caller).instruction(pc).next_pc(pc));
+        Ok(*self
+            .scratch
+            .frames
+            .last()
+            .expect("surviving compact caller"))
+    }
+}
+
+impl CallHandoff {
+    /// The transfer out of `caller`, whose running body is `from`.
+    #[inline]
+    pub(super) fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
+        let r = caller.ref_base as usize;
+        let s = caller.scalar_base as usize;
+        let outgoing = [r + from.total_refs, s + from.total_scalars];
+        Self {
+            outgoing,
+            arguments: [r + bases[0] as usize, s + bases[1] as usize],
+            caller_ends: [
+                outgoing[0] + from.max_out_refs,
+                outgoing[1] + from.max_out_scalars,
+            ],
+        }
+    }
+
+    pub(super) fn entry() -> Self {
+        Self {
+            outgoing: [0, 0],
+            arguments: [0, 0],
+            caller_ends: [0, 0],
+        }
+    }
+
+    fn placement(&self, body: &PreparedFunc, prefix: &CallPrefix<'_>) -> ([usize; 2], [usize; 2]) {
+        let mut users = [body.ref_param_count, body.scalar_param_count];
+        match prefix {
+            CallPrefix::Interface(InterfaceReceiver::Ref(_)) => users[0] -= 1,
+            CallPrefix::Interface(InterfaceReceiver::Scalar(_)) => users[1] -= 1,
+            CallPrefix::Future(_) => users = [0, 0],
+            CallPrefix::None | CallPrefix::Closure(_) => {}
+        }
+        let base = |bank: usize| {
+            if users[bank] == 0 {
+                self.outgoing[bank]
+            } else {
+                self.arguments[bank]
+            }
+        };
+        ([base(0), base(1)], users)
+    }
+
+    /// Commit only if the current image and cached capacity can admit the call.
+    #[inline]
+    pub(super) fn try_enter_active(
+        self,
+        scratch: &mut Scratch,
+        target: ScriptCall<'_, '_>,
+        result: ResultSlot,
+        limits: Limits,
+    ) -> Option<()> {
+        if target.retained.is_some() {
+            return None;
+        }
+        let ([refs, scalars], users) = self.placement(target.body, &target.prefix);
+        let frame = CallFrame {
+            body: target.index,
+            pc: target.body.entry_pc,
+            ref_base: u32::try_from(refs).ok()?,
+            scalar_base: u32::try_from(scalars).ok()?,
+            image: 0,
+            destination: CallFrame::to_caller(result),
+        };
+        let ends = frame.checked_bank_ends(target.body)?;
+        if !scratch.admits(ends, limits) {
+            return None;
+        }
+        ReservedCall {
+            frame,
+            ends,
+            ref_outgoing: self.outgoing[0],
+            users,
+            prefix: target.prefix,
+            retained: None,
+        }
+        .enter(scratch);
+        Some(())
+    }
+
+    /// Reserve both banks, the frame, and any exact lease without consuming
+    /// staged arguments. Only spare capacity can change on failure.
+    #[inline]
+    pub(super) fn reserve<'a>(
+        self,
+        scratch: &mut Scratch,
+        target: ScriptCall<'_, 'a>,
+        destination: ReturnTo,
+        limits: Limits,
+    ) -> Result<ReservedCall<'a>, Fault> {
+        let (bases, users) = self.placement(target.body, &target.prefix);
+        let retain = target.retained.is_some();
+        let frame = CallFrame::new(
+            target.index,
+            target.body.entry_pc,
+            scratch.image_index(retain)?,
+            bases,
+            destination,
+        )?;
+        let ends = frame.bank_ends(target.body)?;
+        scratch.reserve(ends[0], ends[1], retain, limits)?;
+        Ok(ReservedCall {
+            frame,
+            ends,
+            ref_outgoing: self.outgoing[0],
+            users,
+            prefix: target.prefix,
+            retained: target.retained,
+        })
+    }
+
+    pub(super) fn stage_interface_receiver(
+        mut self,
+        scratch: &mut Scratch,
+        receiver: InterfaceReceiver,
+        arguments: [usize; 2],
+        limits: Limits,
+    ) -> Result<Self, Fault> {
+        let bank = usize::from(matches!(receiver, InterfaceReceiver::Scalar(_)));
+        let base = self.outgoing[bank];
+        let user_args = arguments[bank] - 1;
+        let end = base
+            .checked_add(arguments[bank])
+            .ok_or(Fault::StackOverflow)?;
+        let mut required = [scratch.refs.len(), scratch.scalars.len()];
+        if end > required[bank] {
+            required[bank] = end;
+            scratch.reserve_chain(required, scratch.frames.len(), scratch.images.len(), limits)?;
+            scratch.refs.resize(required[0], GcSlot::NULL);
+            scratch.scalars.resize(required[1], 0);
+        }
+        let source = self.arguments[bank];
+        match receiver {
+            InterfaceReceiver::Ref(slot) => {
+                stage_receiver(&mut scratch.refs, base, source, user_args, slot)
+            }
+            InterfaceReceiver::Scalar(bits) => {
+                stage_receiver(&mut scratch.scalars, base, source, user_args, bits)
+            }
+        }
+        self.arguments[bank] = base;
+        Ok(self)
+    }
+
+    pub(super) fn argument_bases(&self) -> [usize; 2] {
+        self.arguments
+    }
+
+    pub(super) fn restore(&self, scratch: &mut Scratch) {
+        let [refs, scalars] = self.caller_ends;
+        debug_assert!(refs <= scratch.refs.capacity());
+        debug_assert!(scalars <= scratch.scalars.capacity());
+        scratch.set_ref_end(refs);
+        scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        scratch.set_scalar_end(scalars);
+    }
+}
+
+/// An infallible handoff onto the same scratch, before another stack mutation
+/// or safepoint. The caller still owns its original banks until `enter`.
+pub(super) struct ReservedCall<'a> {
+    frame: CallFrame,
+    ends: [usize; 2],
+    ref_outgoing: usize,
+    users: [usize; 2],
+    prefix: CallPrefix<'a>,
+    retained: Option<Arc<CodeLease>>,
+}
+
+impl ReservedCall<'_> {
+    #[inline]
+    pub(super) fn enter(self, scratch: &mut Scratch) -> CallFrame {
+        let [refs, scalars] = self.ends;
+        let ref_base = self.frame.ref_base as usize;
+        let scalar_base = self.frame.scalar_base as usize;
+        let (prefix_refs, prefix_scalars): (&[_], &[_]) = match &self.prefix {
+            CallPrefix::None => (&[], &[]),
+            CallPrefix::Closure(captures) | CallPrefix::Future(captures) => {
+                (captures.refs, captures.scalars)
+            }
+            CallPrefix::Interface(receiver) => receiver.banks(),
+        };
+        scratch.set_ref_end(refs);
+        scratch.set_scalar_end(scalars);
+        bind_prefix(&mut scratch.refs, ref_base, self.users[0], prefix_refs);
+        bind_prefix(
+            &mut scratch.scalars,
+            scalar_base,
+            self.users[1],
+            prefix_scalars,
+        );
+        scratch.refs[self.ref_outgoing..ref_base].fill(GcSlot::NULL);
+        scratch.refs[ref_base + prefix_refs.len() + self.users[0]..].fill(GcSlot::NULL);
+        if let Some(lease) = self.retained {
+            scratch.images.push(lease);
+        }
+        scratch.frames.push(self.frame);
+        self.frame
+    }
+}
+
+fn stage_receiver<T: Copy>(slots: &mut [T], base: usize, source: usize, args: usize, receiver: T) {
+    // A zero-length wire window need not point into the outgoing bank.
+    if args != 0 {
+        slots.copy_within(source..source + args, base + 1);
+    }
+    slots[base] = receiver;
+}
+
+fn bind_prefix<T: Copy>(bank: &mut [T], base: usize, users: usize, captures: &[T]) {
+    if !captures.is_empty() {
+        let end = base + captures.len();
+        bank.copy_within(base..base + users, end);
+        bank[base..end].copy_from_slice(captures);
+    }
+}

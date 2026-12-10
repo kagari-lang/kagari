@@ -1,0 +1,23 @@
+use core::cmp::PartialOrd;
+
+use effect_probe::{Driver, cancel_here, drive};
+
+static var COMMITTED: i32 = 0;
+
+pub fn produce(seed: i32) -> i32 {
+    if seed < 0 {
+        cancel_here()
+    } else {
+        seed * 2 + 1
+    }
+}
+
+pub fn run(driver: Driver, mode: i32, seed: i32) -> i32 {
+    val result = drive(driver, mode, seed);
+    COMMITTED = result;
+    result + seed
+}
+
+pub fn committed() -> i32 {
+    COMMITTED
+}

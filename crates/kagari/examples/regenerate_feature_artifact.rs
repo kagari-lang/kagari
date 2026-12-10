@@ -1,19 +1,33 @@
-//! Emit the default SDK feature fixture, or `<source.kgr> <output.kbc>` using stdlib only.
-use kagari::engine::KagariEngine;
+//! Emit SDK feature fixtures, or compile `<source.kgr> <output.kbc>` with `stdlib`.
+//! The `source` feature alone supports `--fixture`, `--core-only`,
+//! `--native-async` and `--native-enums`.
+use kagari::engine::source::{SourceSession, export};
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
-use kagari_stdlib as stdlib;
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
-// The producer and independent consumer install the exact same public provider.
-#[path = "../tests/support/native_enums.rs"]
-mod native_enums;
-#[path = "../tests/support/native_provider.rs"]
-mod provider;
+#[path = "../tests/support/async_fixture.rs"]
+mod async_fixture;
+
+#[path = "../tests/support/native_enum_fixture.rs"]
+mod native_enum_fixture;
+
+// Share fixture emission and the independently authorized contracts.
+#[path = "../tests/artifact_features/fixture_source.rs"]
+mod fixture_source;
 #[path = "../tests/support/try_carrier.rs"]
 mod try_carrier;
+
+enum Providers {
+    Core,
+    NativeAsync,
+    NativeEnums,
+    Authored,
+    Fixture,
+}
 
 fn main() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -21,47 +35,83 @@ fn main() {
         .and_then(Path::parent)
         .expect("workspace root");
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (source_path, output, install_fixture_providers) = match args.as_slice() {
-        [] => (
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feature_artifact.kgr"),
-            workspace.join("target/fixtures/feature_artifact.kbc"),
-            true,
+    match args.as_slice() {
+        [] => {
+            let inputs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let outputs = workspace.join("target/fixtures");
+            emit(
+                inputs.join("feature_artifact.kgr"),
+                outputs.join("feature_artifact.kbc"),
+                Providers::Fixture,
+            );
+            emit(
+                inputs.join("language/conversion_traits/reverse-conversions-call-the-destination-implementation.kgr"),
+                outputs.join("reverse_conversions.kbc"),
+                Providers::Authored,
+            );
+        }
+        [source, output] => emit(source.into(), output.into(), Providers::Authored),
+        [flag, source, output] if flag == "--fixture" => {
+            emit(source.into(), output.into(), Providers::Fixture)
+        }
+        [flag, source, output] if flag == "--core-only" => {
+            emit(source.into(), output.into(), Providers::Core)
+        }
+        [flag, source, output] if flag == "--native-async" => {
+            emit(source.into(), output.into(), Providers::NativeAsync)
+        }
+        [flag, source, output] if flag == "--native-enums" => {
+            emit(source.into(), output.into(), Providers::NativeEnums)
+        }
+        _ => panic!(
+            "usage: regenerate_feature_artifact [[--fixture | --core-only | --native-async | --native-enums] <source.kgr> <output.kbc>]"
         ),
-        [source, output] => (PathBuf::from(source), PathBuf::from(output), false),
-        _ => panic!("usage: regenerate_feature_artifact [<source.kgr> <output.kbc>]"),
-    };
-    let source_name = if install_fixture_providers {
-        "memory://feature-artifact.kgr".to_owned()
-    } else {
-        source_path.to_string_lossy().into_owned()
-    };
-    let source = SourceFile::new(
-        source_name,
-        fs::read_to_string(&source_path).expect("read artifact source"),
-    );
-    let mut builder = KagariEngine::builder().unwrap();
-    builder.install_all(stdlib::modules().unwrap()).unwrap();
-    if install_fixture_providers {
-        builder
-            .install(provider::module(Default::default()))
-            .unwrap();
-        builder.install(native_enums::module().unwrap()).unwrap();
-        builder.install(try_carrier::module().unwrap()).unwrap();
     }
-    let artifact = builder
-        .build()
-        .unwrap()
-        .compile_to_artifact(source, Default::default())
-        .unwrap();
+}
+
+fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
+    let text = fs::read_to_string(&source_path).expect("read artifact source");
+    let cancel = CancellationToken::default();
+    let bytes = match providers {
+        Providers::Fixture => fixture_source::emit(&text, &cancel),
+        Providers::Core => {
+            let session = SourceSession::core(None, &cancel).unwrap();
+            source_bytes(&session, &source_path, text, &cancel)
+        }
+        Providers::NativeAsync => async_fixture::emit(&text, &cancel),
+        Providers::NativeEnums => native_enum_fixture::emit(&text, &cancel),
+        Providers::Authored => {
+            #[cfg(feature = "stdlib")]
+            {
+                let session = SourceSession::standard(None, &cancel).unwrap();
+                source_bytes(&session, &source_path, text, &cancel)
+            }
+            #[cfg(not(feature = "stdlib"))]
+            panic!("enable the stdlib feature to compile with standard providers");
+        }
+    };
     if let Some(parent) = output
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         fs::create_dir_all(parent).unwrap();
     }
-    fs::write(
-        output,
-        artifact.records().to_bytes(artifact.definitions()).unwrap(),
-    )
-    .unwrap();
+    fs::write(output, bytes).unwrap();
+}
+
+fn source_bytes(
+    session: &SourceSession,
+    path: &Path,
+    text: String,
+    cancel: &CancellationToken,
+) -> Vec<u8> {
+    let source = SourceFile::new(path.to_string_lossy(), text);
+    let checked = session
+        .analyze_source(source, cancel)
+        .and_then(|analysis| analysis.check(cancel))
+        .unwrap();
+    export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap()
 }

@@ -1,0 +1,9 @@
+use left::value as imported;
+
+fn main() -> i32 {
+    imported()
+}
+
+fn qualified() -> i32 {
+    left::value()
+}

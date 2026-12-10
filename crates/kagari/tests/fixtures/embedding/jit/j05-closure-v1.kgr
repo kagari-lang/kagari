@@ -1,0 +1,58 @@
+use alloc::string::String;
+
+use core::cmp::{Eq, PartialEq};
+
+use core::hash::Hash;
+
+use core::option::{None, Option, Some};
+
+use core::result::{Err, Ok, Result};
+
+struct Key {
+    val value: i32
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        TRACE = Err(self.value);
+        13i64
+    }
+}
+
+static var TRACE: Result<i32, i32> = Ok(0);
+
+static var SAVED: Option<fn(i32) -> String> = None;
+
+pub fn save(salt: i32) {
+    SAVED = Some(
+        |divisor: i32| {
+            val text = "retained-v1";
+            (Key { value: salt }, true).hash();
+            current(divisor);
+            text
+        }
+    );
+}
+
+pub fn invoke(divisor: i32) -> String {
+    match SAVED {
+        Some(callback) => callback(divisor),
+        None => "missing"
+    }
+}
+
+pub fn current(divisor: i32) -> i32 {
+    14 / divisor
+}
+
+fn main() -> Result<i32, i32> {
+    TRACE
+}

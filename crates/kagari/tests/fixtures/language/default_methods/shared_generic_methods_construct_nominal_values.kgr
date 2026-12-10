@@ -6,6 +6,7 @@ trait Wrap {
     fn wrap<T>(self, value: T) -> Box<T> {
         Box { value: value }
     }
+
     fn update<T>(self, target: Box<T>, value: T) -> T {
         val old = target.value;
         target.value = value;
@@ -22,7 +23,7 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val source: Wrap = Source {};
+    val source = Source {};
     val left = source.wrap(20);
     val right = source.wrap(Item { value: 21 });
     if source.update(left, 21) != 20 {

@@ -1,0 +1,17 @@
+//! Application-owned Unicode text functions.
+
+use alloc::string::String;
+
+use core::option::Option;
+
+/// Split text around the first literal separator, preserving empty fields.
+///
+/// # Parameters
+///
+/// - `text`: The text to split.
+/// - `separator`: A literal separator, which may be empty.
+///
+/// # Returns
+///
+/// An optional owned pair of fields, in source order.
+pub native fn split_once(text: String, separator: String) -> Option<(String, String)>;

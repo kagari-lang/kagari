@@ -1,15 +1,15 @@
 //! Child module headers and flattened import syntax, before graph construction.
 
-use crate::hir::ids::ModuleId;
-use kagari_common::span::Span;
-use kagari_types::visibility::Visibility;
+use crate::hir::ids::{ModuleId, UseId};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
+use std::ops::Range;
 
-/// A child module header stored in its parent's Module.modules, not the child HIR.
+/// A child module header stored in its parent's ModuleItems.modules, not the child HIR.
 ///
 /// ```text
 /// pub mod nested { fn value() -> i32 { 1 } }
 /// ModuleDecl { id: m, visibility: Public, name: "nested", inline: true }
-/// m -> parent.modules[m.index()]; matching SourceMap module span
+/// m -> parent.modules[m.index()]; Module::item_site gives the authored site
 /// analysis preparation -> separate child SourceUnit and LoweredModule for value
 /// ```
 ///
@@ -20,7 +20,7 @@ use kagari_types::visibility::Visibility;
 /// collection. Analysis owns child-source preparation and physical-offset routing.
 #[derive(Debug, Clone)]
 pub struct ModuleDecl {
-    /// Parent-local slot in `Module.modules`.
+    /// Parent-local slot in `ModuleItems.modules`.
     pub id: ModuleId,
     /// Visibility declared on the child module header.
     pub visibility: Visibility,
@@ -30,42 +30,51 @@ pub struct ModuleDecl {
     pub inline: bool,
 }
 
-/// One flattened use-tree leaf, stored inline in Module.imports before resolution.
+/// One authored use declaration in `ModuleItems.uses`, even when recovery yields no leaves.
+///
+/// `imports` selects its contiguous flattened leaves in `ModuleItems.imports`. This is
+/// structural attachment identity only; import resolution still consumes the leaves.
+/// The source map contains the complete declaration range.
+#[derive(Debug, Clone)]
+pub struct UseDecl {
+    pub id: UseId,
+    pub imports: Range<usize>,
+}
+
+/// One flattened use-tree leaf, stored inline in ModuleItems.imports before resolution.
 ///
 /// ```text
 /// pub use pkg::math::{sum as add, value, ops::*};
 /// imports = [
 ///     Import { visibility: Public, segments: ["pkg", "math", "sum"],
-///              kind: Named { alias: Some("add") }, root_span: root_tree, span: sum_leaf },
+///              kind: Named { alias: Some("add") } },
 ///     Import { visibility: Public, segments: ["pkg", "math", "value"],
-///              kind: Named { alias: None }, root_span: root_tree, span: value_leaf },
+///              kind: Named { alias: None } },
 ///     Import { visibility: Public, segments: ["pkg", "math", "ops"],
-///              kind: Glob, root_span: root_tree, span: glob_leaf },
+///              kind: Glob },
 /// ]
 /// local_name() -> Some("add"), Some("value"), None respectively
 /// ```
 ///
 /// `segments` retain the flattened written path, not a normalized or resolved target.
-/// `span` is the terminal use-tree leaf token range (including its alias when
-/// present); `root_span` is the outer use-tree token range, here
+/// `ImportSite::leaf` is the terminal use-tree leaf token range (including its alias when
+/// present); `ImportSite::root` is the outer use-tree token range, here
 /// `pkg::math::{sum as add, value, ops::*}`, excluding `pub use` and the semicolon.
-/// SourceMap separately retains path-prefix sites by import slot.
+/// Editor path-prefix sites derive from the matching authored syntax.
 /// Without `pub`, visibility is Private. Import analysis builds directives and
 /// Type/Value bindings from these leaves; a glob is not expanded into more HIR
 /// Import records, and one named leaf may resolve in both namespaces.
 #[derive(Debug, Clone)]
 pub struct Import {
+    /// Optional explicit namespace category; ordinary use syntax selects both.
+    pub namespace: Option<NameNamespace>,
     /// Named/aliased leaf or glob; see the source-to-field examples above.
     pub kind: ImportLeaf,
-    /// Outer use-tree token range shared by all its flattened leaves.
-    pub root_span: Span,
     /// Written use visibility, retained for later import/re-export access checks.
     pub visibility: Visibility,
     /// Accumulated written segments, including relative roots; a glob excludes `*`.
     /// Recovery may leave this empty. Aliases are stored in `kind`, not this path.
     pub segments: Vec<String>,
-    /// This terminal use-tree leaf token range, including any alias syntax.
-    pub span: Span,
 }
 
 /// The terminal form of a flattened Import, independent of path and visibility.
@@ -74,6 +83,7 @@ pub struct Import {
 /// | --- | --- | --- |
 /// | `use pkg::sum;` | `Named { alias: None }` | `Some("sum")` |
 /// | `use pkg::sum as add;` | `Named { alias: Some("add") }` | `Some("add")` |
+/// | `use pkg as _;` | `Named { alias: Some("_") }` | `None` |
 /// | `use pkg::*;` | `Glob` | `None` |
 ///
 /// Named imports retain an optional written alias, not a selected semantic target.
@@ -90,18 +100,12 @@ pub enum ImportLeaf {
 }
 
 impl Import {
-    /// Returns the alias or written terminal, or None for a glob/empty recovered path.
+    /// Returns the binding name, if this leaf introduces one.
     pub fn local_name(&self) -> Option<&str> {
         match &self.kind {
-            ImportLeaf::Named { alias } => alias
-                .as_deref()
-                .or_else(|| self.segments.last().map(String::as_str)),
+            ImportLeaf::Named { alias: Some(alias) } => (alias != "_").then_some(alias.as_str()),
+            ImportLeaf::Named { alias: None } => self.segments.last().map(String::as_str),
             ImportLeaf::Glob => None,
         }
     }
 }
-
-/// Ordered `Vec<ModuleDecl>` storage for the owning declaration records.
-pub type ModuleDeclBuffer = Vec<ModuleDecl>;
-/// Ordered `Vec<Import>` storage for the owning declaration records.
-pub type ImportBuffer = Vec<Import>;

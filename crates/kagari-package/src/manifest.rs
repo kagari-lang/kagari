@@ -6,7 +6,7 @@ mod normalize;
 mod tests;
 
 use crate::error::PackageError;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identifier::is_package_alias};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -26,6 +26,12 @@ pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub struct Manifest {
     pub package: Option<Package>,
     pub workspace: Option<Workspace>,
+    /// Optional editor declaration export directory, relative to this manifest.
+    pub declarations_dir: Option<String>,
+    /// Editor-only aliases for generated importers, keyed by exact declaration package ID.
+    /// Each alias names another package ID in the same declaration tree, not a path.
+    #[serde(default)]
+    pub declaration_imports: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
 }
@@ -40,8 +46,6 @@ pub struct Package {
     pub root: String,
     /// Explicit owning workspace directory, relative to this manifest.
     pub workspace: Option<String>,
-    /// Portable source namespace for a standalone acquisition root.
-    pub namespace: Option<String>,
 }
 
 /// Cargo-style package grouping and explicit dependency inheritance.
@@ -53,7 +57,6 @@ pub struct Workspace {
     #[serde(default)]
     pub exclude: Vec<String>,
     pub default_members: Option<Vec<String>>,
-    pub namespace: Option<String>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
 }
@@ -129,11 +132,69 @@ impl Manifest {
             message: error.message().into(),
         })?;
         manifest.validate(origin)?;
+        manifest.validate_declaration_imports(origin, cancel)?;
         cancel.check()?;
         Ok(manifest)
+    }
+
+    fn validate_declaration_imports(
+        &self,
+        origin: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), PackageError> {
+        for (importer, aliases) in &self.declaration_imports {
+            cancel.check()?;
+            if importer.is_empty() {
+                return Err(PackageError::input(
+                    origin,
+                    "declaration_imports: empty importer package ID",
+                ));
+            }
+            for (alias, target) in aliases {
+                cancel.check()?;
+                if !is_package_alias(alias) {
+                    return Err(PackageError::input(
+                        origin,
+                        format!(
+                            "declaration_imports for {importer:?}: invalid dependency alias {alias:?}"
+                        ),
+                    ));
+                }
+                if target.is_empty() {
+                    return Err(PackageError::input(
+                        origin,
+                        format!(
+                            "declaration_imports for {importer:?}: empty package ID for {alias:?}"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 fn default_root() -> String {
     DEFAULT_ROOT.into()
+}
+
+#[cfg(test)]
+mod declaration_import_tests {
+    use super::Manifest;
+    use kagari_base::cancellation::CancellationToken;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::empty_importer("[declaration_imports.'']", "empty importer package ID")]
+    #[case::empty_target("[declaration_imports.owner]\napi = ''", "empty package ID")]
+    #[case::reserved_alias(
+        "[declaration_imports.owner]\nself = 'api'",
+        "invalid dependency alias"
+    )]
+    fn invalid_declaration_imports(#[case] table: &str, #[case] expected: &str) {
+        let manifest = format!("[workspace]\n{table}");
+        let error =
+            Manifest::parse("Kagari.toml", &manifest, &CancellationToken::default()).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }

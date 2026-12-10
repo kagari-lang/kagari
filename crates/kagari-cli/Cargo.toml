@@ -11,6 +11,7 @@ name = "kg"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 kagari-stdlib.workspace = true
 kagari-lint.workspace = true
 kagari-format.workspace = true
@@ -22,17 +23,16 @@ kagari-package.workspace = true
 kagari-types.workspace = true
 kagari-source.workspace = true
 thiserror.workspace = true
-kagari-common.workspace = true
-kagari = { workspace = true, features = ["source"] }
+kagari-base.workspace = true
+kagari = { workspace = true, features = ["stdlib"] }
 kagari-bytecode.workspace = true
-kagari-codegen-cranelift = { workspace = true, optional = true }
 kagari-syntax.workspace = true
 kagari-runtime.workspace = true
 
 [features]
 default = []
-aot = ["dep:kagari-codegen-cranelift", "kagari/aot-build"]
-jit = ["dep:kagari-codegen-cranelift", "kagari/native"]
+aot = ["kagari/aot-build"]
+jit = ["kagari/jit"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

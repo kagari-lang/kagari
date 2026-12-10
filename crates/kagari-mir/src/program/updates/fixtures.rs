@@ -1,34 +1,27 @@
-//! Explicit evidence production for hand-authored source-free codec fixtures.
+//! Explicit evidence production for hand-authored MIR admission fixtures.
 use crate::{
     function::MirModule,
-    program::{
-        records::MirProgram,
-        updates::{self, EvidenceInputs},
-    },
+    program::updates::{self, EvidenceInputs},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{map::DefinitionContext, mapping::DefinitionMappingError};
-use kagari_contract::{
-    types::named::{NamedContract, NamedDeclaration},
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{FnDecl, callable::CallableImplementation},
+    exec_types::named::{NamedContract, NamedDeclaration},
     updates::{
         BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
         limits::UpdateError,
     },
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param},
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{GenericParam, Ty},
     visibility::Visibility,
 };
 
 use std::collections::{HashMap, btree_map::Entry};
 
-pub(crate) fn evidence(
-    modules: &mut [MirModule],
-    context: &DefinitionContext,
-) -> Result<UpdateEvidence, UpdateError> {
+pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, UpdateError> {
     let mut classifications = HashMap::new();
     let mut sources = Vec::new();
     let mut initializers = Vec::new();
@@ -42,13 +35,13 @@ pub(crate) fn evidence(
             let initializer = module.module_slots.iter().find(|slot| {
                 slot.contract.supplier == module.identity && slot.initializer == function.id
             });
-            // Initializer result types are explicit authority, including in malformed
-            // codec fixtures; a physical carrier must not repair missing evidence.
+            // Initializer result types are explicit authority; a physical carrier
+            // must not repair missing evidence in malformed fixtures.
             if function.semantic.result.is_none() && initializer.is_none() {
                 function.semantic.result = scalar(function.return_type);
             }
             let classification = if let Some(slot) = initializer {
-                BodyClassification::StaticInitializer(slot.contract.declaration)
+                BodyClassification::StaticInitializer(slot.contract.declaration.clone())
             } else {
                 if !module
                     .abi
@@ -56,61 +49,57 @@ pub(crate) fn evidence(
                     .iter()
                     .any(|record| record.declaration == function.instance.declaration)
                 {
-                    let name = context
-                        .snapshot()
-                        .resolve(function.instance.declaration)
-                        .map_err(DefinitionMappingError::from)?
-                        .last()
+                    let name = function
+                        .instance
+                        .declaration
+                        .name()
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .name
                         .to_owned();
                     module.abi.named_declarations.push(NamedDeclaration {
-                        declaration: function.instance.declaration,
+                        declaration: function.instance.declaration.clone(),
                         visibility: Visibility::Private,
                         ambiguous_local_body: None,
                         contract: NamedContract::Function(FnDecl {
-                            name,
                             implementation: CallableImplementation::Script,
                             host_policy: None,
                             method_policy: Default::default(),
-                            generic_params: function
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or_else(Vec::new, |body| body.parameters.clone()),
-                            bounds: function
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or_else(Vec::new, |body| body.bounds.clone()),
-                            params: function
-                                .semantic
-                                .params
-                                .values()
-                                .enumerate()
-                                .map(|(index, ty)| Param {
-                                    name: format!("arg{index}"),
-                                    mutable: false,
-                                    ty: ty.clone(),
-                                })
-                                .collect(),
-                            return_type: function
-                                .semantic
-                                .result
-                                .clone()
-                                .ok_or(UpdateError::InvalidEvidence)?,
+                            signature: FnSignatureCore {
+                                name,
+                                generic_params: (0..function.instance.arguments.len())
+                                    .map(|position| GenericParam {
+                                        owner: (&function.instance.declaration).into(),
+                                        position,
+                                    })
+                                    .collect(),
+                                bounds: vec![],
+                                params: function
+                                    .semantic
+                                    .params
+                                    .values()
+                                    .enumerate()
+                                    .map(|(index, ty)| Param {
+                                        name: format!("arg{index}"),
+                                        mutable: false,
+                                        ty: ty.clone(),
+                                    })
+                                    .collect(),
+                                return_type: function
+                                    .semantic
+                                    .result
+                                    .clone()
+                                    .ok_or(UpdateError::InvalidEvidence)?,
+                            },
                         }),
                     });
                 }
-                BodyClassification::Named(function.instance.declaration)
+                BodyClassification::Named(function.instance.declaration.clone())
             };
             classifications.insert(function.instance.clone(), classification);
         }
         for declaration in &module.abi.named_declarations {
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
-                    declaration: declaration.declaration,
-                    generic: None,
+                    declaration: declaration.declaration.clone(),
                     tokens: vec![],
                     inputs: vec![],
                     calls: vec![],
@@ -124,8 +113,7 @@ pub(crate) fn evidence(
             .filter(|slot| slot.contract.supplier == module.identity)
         {
             sources.push(SourceRecord {
-                declaration: slot.contract.declaration,
-                generic: None,
+                declaration: slot.contract.declaration.clone(),
                 tokens: vec![SourceToken {
                     kind: 0,
                     text: "source-free initializer recipe".into(),
@@ -135,17 +123,11 @@ pub(crate) fn evidence(
                 bodies: vec![],
             });
             initializers.push(StaticInitializer {
-                declaration: slot.contract.declaration,
+                declaration: slot.contract.declaration.clone(),
             });
         }
     }
-    initializers.sort_by_key(|initializer| {
-        context
-            .snapshot()
-            .resolve(initializer.declaration)
-            .unwrap()
-            .to_path()
-    });
+    initializers.sort_by(|left, right| left.declaration.cmp(&right.declaration));
     updates::build(
         modules,
         EvidenceInputs {
@@ -154,19 +136,12 @@ pub(crate) fn evidence(
             selections: vec![],
             classifications,
         },
-        &context.snapshot(),
         &Default::default(),
     )
 }
 
-pub(crate) fn certify(mut program: MirProgram, context: &DefinitionContext) -> MirProgram {
-    program.update_evidence = evidence(&mut program.modules, context)
-        .expect("source-free fixture supplies true executable evidence");
-    program
-}
-
 fn scalar(value: ValueType) -> Option<Ty> {
-    Some(Ty::Builtin(match value {
+    Some(Ty::builtin(match value {
         ValueType::Never => BuiltinType::Never,
         ValueType::Unit => BuiltinType::Unit,
         ValueType::Bool => BuiltinType::Bool,

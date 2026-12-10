@@ -1,0 +1,37 @@
+use alloc::string::String;
+
+use core::option::Option;
+
+use core::result::Result;
+
+pub struct Request {
+    pub var targetId: i64,
+    pub var power: i32,
+    pub var nested: (Choice, Choice, Choice, Choice, Choice),
+    pub var maybe: Option<String>,
+    pub var result: Result<(bool, u64, i64), String>,
+    pub var label: String
+}
+
+pub enum Choice {
+    no_data,
+    one_value(i16),
+    pair_values(String, u32),
+    skipped_payload,
+    partial_payload(i8, f32)
+}
+
+pub struct Transformed {
+    pub var value: i32
+}
+
+pub struct Graph {
+    pub var value: i32,
+    pub var children: Option<Graph>
+}
+
+pub struct Chars {
+    pub var raw: char,
+    pub var nested: (char, char, char),
+    pub var maybe: Option<char>
+}

@@ -1,5 +1,15 @@
-use game::serde::Request;
+use core::option::Option;
+
+use game::serde::{Chars, Request, Transformed};
 
 pub fn inspect(input: Request) -> i32 {
     input.power
+}
+
+pub fn read_chars(value: Chars) -> Option<char> {
+    value.maybe
+}
+
+pub fn read_transformed(value: Transformed) -> i32 {
+    value.value
 }

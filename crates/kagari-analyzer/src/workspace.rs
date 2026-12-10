@@ -1,0 +1,301 @@
+//! Live editor sources, buffer lifetimes and their matching analysis inputs.
+
+use self::disk_project::DiskProject;
+use crate::AnalyzerQueries;
+use kagari_base::cancellation::CancellationToken;
+use kagari_core_source::include_foundation;
+use kagari_package::identity::PackageSelection;
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ProjectView, SemanticDb},
+};
+use kagari_source::{
+    diagnostic::Diagnostic,
+    identity::{FileId, FileSpan},
+    source_database::{SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::ErrorKind,
+    path::Path,
+};
+
+/// Detached filesystem discovery and root-scoped semantic inputs.
+pub mod discovery;
+mod disk_project;
+mod local;
+mod project;
+
+#[cfg(test)]
+mod tests;
+
+/// Owns the live documents of a project and their analysis contexts.
+/// Analysis uses authored source, including the packaged foundation, not runtime registrations.
+pub struct EditorWorkspace {
+    sources: SourceDatabase,
+    analysis: SemanticDb,
+    disk_project: Option<DiskProject>,
+    buffers: BTreeSet<String>,
+}
+
+/// Analysis of the requested physical files in one exact importing package context.
+/// A file shared by selections occurs in each relevant group, with the same FileId.
+/// Without a local package owner, `selection` is `None`.
+pub struct ContextAnalysis {
+    pub selection: Option<PackageSelection>,
+    pub files: BTreeSet<FileId>,
+    pub snapshot: ProjectView,
+}
+
+impl ContextAnalysis {
+    /// Resolve a physical byte position without an importer hint. Return a span
+    /// only when all owners of the requested file agree on its physical target.
+    pub fn common_definition(
+        contexts: &[Self],
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<FileSpan>, AnalysisError> {
+        let mut targets = contexts
+            .iter()
+            .filter(|context| context.files.contains(&file))
+            .map(|context| {
+                Ok::<_, AnalysisError>(
+                    context
+                        .snapshot
+                        .queries()
+                        .definition_at(file, offset, cancel)?
+                        .and_then(|declaration| declaration.source_location()),
+                )
+            });
+        let Some(first) = targets.next().transpose()?.flatten() else {
+            return Ok(None);
+        };
+        for target in targets {
+            if target? != Some(first) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(first))
+    }
+}
+
+impl EditorWorkspace {
+    /// Takes ownership of the project's base documents, module bindings and package environment.
+    pub fn new(sources: SourceDatabase) -> Result<Self, SourceDatabaseError> {
+        let analysis = SemanticDb::new(sources.root())?;
+        Ok(Self {
+            sources,
+            analysis,
+            disk_project: None,
+            buffers: BTreeSet::new(),
+        })
+    }
+
+    /// Read-only access to physical documents and overlays. For disk projects their
+    /// package bindings belong to the contextual snapshots returned by `analyze_files`.
+    pub fn sources(&self) -> &SourceDatabase {
+        &self.sources
+    }
+
+    /// Whether a source name is at or below the configured export directory, even
+    /// if it does not exist or has not yet appeared in a declaration scan.
+    pub fn contains_declaration_path(&self, name: &str) -> bool {
+        let Some(directory) = self
+            .declaration_directory()
+            .and_then(Path::to_str)
+            .and_then(|dir| self.sources.source_name(dir).ok())
+        else {
+            return false;
+        };
+        self.sources
+            .source_name(name)
+            .is_ok_and(|name| Path::new(&name).starts_with(directory))
+    }
+
+    /// Opens an editor overlay, capturing the local disk base if the project has not supplied one.
+    /// Declaration discovery runs separately and never replaces the overlay.
+    pub fn open(&mut self, name: &str, text: String) -> Result<FileId, String> {
+        let name = self
+            .sources
+            .source_name(name)
+            .map_err(|error| error.to_string())?;
+        if self.buffers.contains(&name) {
+            return Err(format!("document already open: {name}"));
+        }
+        self.capture_missing_base(&name)?;
+        let id = self
+            .sources
+            .set(&name, text, SourceLayer::Overlay)
+            .map_err(|error| error.to_string())?;
+        self.buffers.insert(name);
+        if let Some(project) = &mut self.disk_project {
+            project.refresh_file(
+                id,
+                &mut self.sources,
+                &self.buffers,
+                &CancellationToken::default(),
+            )?;
+        }
+        Ok(id)
+    }
+
+    fn capture_missing_base(&mut self, name: &str) -> Result<(), String> {
+        let path = Path::new(name);
+        if !path.is_absolute()
+            || self
+                .sources
+                .file_id(name)
+                .is_some_and(|id| self.sources.snapshot().file(id).is_some())
+        {
+            return Ok(());
+        }
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => self
+                .sources
+                .load_file(name)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            Ok(_) => Err(format!("{name}: not a regular source file")),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("{name}: {error}")),
+        }
+    }
+
+    /// Replaces the full text of an open document.
+    pub fn change(&mut self, name: &str, text: String) -> Result<(), String> {
+        let name = self
+            .sources
+            .source_name(name)
+            .map_err(|error| error.to_string())?;
+        if !self.buffers.contains(&name) {
+            return Err("document is not open".into());
+        }
+        let id = self
+            .sources
+            .set(&name, text, SourceLayer::Overlay)
+            .map_err(|error| error.to_string())?;
+        if let Some(project) = &mut self.disk_project {
+            project.refresh_file(
+                id,
+                &mut self.sources,
+                &self.buffers,
+                &CancellationToken::default(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Closes a view, revealing its current base or removing a document with no base.
+    pub fn close(&mut self, name: &str) -> Result<(), String> {
+        let name = self
+            .sources
+            .source_name(name)
+            .map_err(|error| error.to_string())?;
+        if !self.buffers.contains(&name) {
+            return Err("document is not open".into());
+        }
+        let id = self.sources.file_id(&name);
+        self.sources
+            .close_overlay(&name)
+            .map_err(|error| error.to_string())?;
+        self.buffers.remove(&name);
+        if let (Some(project), Some(id)) = (&mut self.disk_project, id) {
+            project.refresh_file(
+                id,
+                &mut self.sources,
+                &self.buffers,
+                &CancellationToken::default(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Checks the entire workspace only if it has one consistent set of bindings.
+    /// Use `analyze_files` for navigation and diagnostics across independent selections.
+    /// The returned result retains both across subsequent edits, closes and Host refreshes.
+    pub fn analyze(&mut self, cancel: &CancellationToken) -> Result<ProjectView, String> {
+        if let Some(project) = &self.disk_project {
+            return project.analyze_all(&mut self.analysis, &self.sources, cancel);
+        }
+        let source = include_foundation(self.sources.snapshot(), cancel)
+            .map_err(|error| error.to_string())?;
+        self.analysis
+            .snapshot(source, cancel)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Checks only the contexts of the requested files. Each snapshot binds the
+    /// current physical revisions to canonical modules in that selection's closure.
+    pub fn analyze_files(
+        &mut self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ContextAnalysis>, String> {
+        self.query_files(files, cancel, |selection, files, db, source| {
+            Ok(ContextAnalysis {
+                selection,
+                files,
+                snapshot: db.snapshot(source, cancel).map_err(|e| e.to_string())?,
+            })
+        })
+    }
+
+    /// Collects physical diagnostics for the requested files in all their importing contexts.
+    /// A source error in one context must not prevent publication for another.
+    pub fn file_diagnostics(
+        &mut self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
+        let mut diagnostics = BTreeMap::<_, Vec<_>>::new();
+        self.query_files(files, cancel, |_, files, db, source| {
+            let mut records = match db.snapshot(source.clone(), cancel) {
+                Ok(project) => project.diagnostics_for(files.iter().copied(), cancel),
+                Err(AnalysisError::ModuleIdentity(_)) => db.recover_diagnostics(source, cancel),
+                Err(error) => return Err(error.to_string()),
+            }
+            .map_err(|error| error.to_string())?
+            .into_diagnostics();
+            for file in files {
+                cancel
+                    .check()
+                    .map_err(|_| "project diagnostics cancelled")?;
+                diagnostics
+                    .entry(file)
+                    .or_default()
+                    .extend(records.remove(&file).unwrap_or_default());
+            }
+            Ok(())
+        })?;
+        cancel
+            .check()
+            .map_err(|_| "project diagnostics cancelled")?;
+        Ok(diagnostics)
+    }
+
+    fn query_files<T>(
+        &mut self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+        mut query: impl FnMut(
+            Option<PackageSelection>,
+            BTreeSet<FileId>,
+            &mut SemanticDb,
+            SourceSnapshot,
+        ) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        if let Some(project) = &mut self.disk_project {
+            return project.query_files(&self.sources, files, cancel, query);
+        }
+        let source =
+            include_foundation(self.sources.snapshot(), cancel).map_err(|e| e.to_string())?;
+        Ok(vec![query(
+            None,
+            files.into_iter().collect(),
+            &mut self.analysis,
+            source,
+        )?])
+    }
+}

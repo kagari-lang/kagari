@@ -1,0 +1,11 @@
+use core::convert::From;
+
+static var STATE: char = 'a';
+
+pub fn read() -> u32 {
+    u32::from(STATE)
+}
+
+pub fn write() {
+    STATE = '🙂';
+}

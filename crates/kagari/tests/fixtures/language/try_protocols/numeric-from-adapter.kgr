@@ -1,0 +1,13 @@
+trait Converter<S, D: From<S>> {
+    fn convert(self, value: S) -> D {
+        D::from(value)
+    }
+}
+
+impl Converter<i32, i64> for i32 {}
+
+fn main() -> i64 {
+    val converter: Converter<i32, i64> = 0;
+    val result: i64 = converter.convert(42i32);
+    result
+}

@@ -1,88 +1,83 @@
 //! Same recurrence through concrete and dynamic boundaries, plus bounded byte state.
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics;
-use kagari_stdlib as stdlib;
 
-use crate::{Options, profile};
-use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program};
-use kagari_bytecode::instruction::BinaryOp;
-use kagari_runtime::{
-    native::{
-        binding::NativeResult, builder::ModuleBuilder, context::NativeCall,
-        declarations::FunctionDecl, types::Type,
-    },
-    numeric,
-    value::view::ValueView,
+use crate::{
+    Options, benchmark_sdk,
+    comparison::{Case, Comparison, Entry, Report},
+    compile_artifact, profile, unused_output, verify_artifact,
 };
-use kagari_source::source::SourceFile;
+use kagari::engine::source::{self, SourceSession};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
+    },
+    native_import::binding_id,
+};
+use kagari_runtime::compact::{Engine, HostPackage, NativeCtx, NativeFault, NativeFn};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
+    source_database::{CapturedSource, SourceDatabase},
+};
+use kagari_stdlib::portable;
+use kagari_types::{
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+};
 use mlua::{Error as LuaError, Function, Lua};
-use std::{hint::black_box, time::Instant};
+use std::{fmt::Write, hint::black_box, time::Instant};
 
 const N: i32 = 5_000;
-const SOURCE: &str = r#"
-use bench::numeric::native_step;
-use core::ops::Add;
-fn step(state: i32) -> i32 { (state * 3 + 7) % 251 }
-fn add<T: Add<T>>(a: T, b: T) -> T::Output { a + b }
-trait Step { fn step(self, state: i32) -> i32; }
-impl Step for i32 { fn step(self, state: i32) -> i32 { (state * 3 + 7) % 251 } }
-trait Forward { fn forward<T>(self, value: T) -> T { value } }
-impl Forward for i32 {}
-struct Counter { var value: i32 }
-pub fn direct() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = (state * 3 + 7) % 251; sum += state; i += 1; } sum }
-pub fn helper() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = step(state); sum += state; i += 1; } sum }
-pub fn concrete_generic() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = add(state * 3, 7) % 251; sum += state; i += 1; } sum }
-pub fn interface() -> i32 { val receiver: Step = 0; var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = receiver.step(state); sum += state; i += 1; } sum }
-pub fn shared_generic() -> i32 { val receiver: Forward = 0; var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = receiver.forward((state * 3 + 7) % 251); sum += state; i += 1; } sum }
-pub fn capture_cell() -> i32 { var state = 1; val next = || { state = (state * 3 + 7) % 251; state };
-    var sum = 0; var i = 0; while i < 5000 { sum += next(); i += 1; } sum }
-pub fn field() -> i32 { val counter = Counter { value: 1 }; var sum = 0; var i = 0;
-    while i < 5000 { counter.value = (counter.value * 3 + 7) % 251; sum += counter.value; i += 1; } sum }
-pub fn native() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = native_step(state); sum += state; i += 1; } sum }
-pub fn host_callback() -> i32 { var state = 1; var sum = 0; var i = 0;
-    while i < 5000 { state = native_step(state); sum += state; i += 1; } sum }
-fn string_identity(text: String) -> String { text }
-pub fn string_constants() -> i32 { var sum = 0; var i = 0;
-    while i < 5000 {
-        val text = if i % 2 == 0 { "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
-            else { "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra" };
-        sum += text.len() as i32; i += 1;
-    } sum }
-pub fn string_calls() -> i32 { var sum = 0; var i = 0;
-    while i < 5000 {
-        val text = if i % 2 == 0 { "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
-            else { "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-extra" };
-        val result = string_identity(text);
-        sum += result.len() as i32; i += 1;
-    } sum }
-pub fn byte_state() -> i32 { val memory: Vec<u8> = Vec::from([0u8; 256]); var state = 1u8; var sum = 0; var i = 0;
-    while i < 5000 {
-        state = (((state as u32) * 13u32 + 17u32) as u8) ^ (state >> 3u32);
-        val index = ((i as u32) & 255u32) as u64;
-        memory[index] = ((memory[index] as u32) + (state as u32)) as u8;
-        sum += memory[index] as i32;
-        i += 1;
-    } sum }
-"#;
+const SOURCE: &str = include_str!("../workloads/source_forms.kgr");
+const NATIVE_SOURCE: &str = include_str!("../workloads/source_forms_numeric.kgr");
+const FORMS: &[&str] = &[
+    "direct",
+    "helper",
+    "concrete_generic",
+    "interface",
+    "capture_cell",
+    "field",
+    "native",
+    "byte_state",
+    "host_callback",
+    "string_constants",
+    "string_calls",
+];
 
-fn native_step(_: &mut NativeCall<'_>, state: i32) -> NativeResult<i32> {
-    host_step(state)
+pub(super) fn emit_fixture(enabled: bool, name: &str, source: &str) {
+    if enabled {
+        // Report the embedded compiler inputs, not a second read from the working tree.
+        let mut hex = String::with_capacity(source.len() * 2);
+        for byte in source.bytes() {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        eprintln!("BENCH_FIXTURE,{name},{hex}");
+    }
 }
 
-fn host_step(state: i32) -> NativeResult<i32> {
-    let multiplied = numeric::binary(BinaryOp::Mul, ValueView::from(state), ValueView::from(3i32))?;
-    let added = numeric::binary(BinaryOp::Add, multiplied, ValueView::from(7i32))?;
-    Ok(
-        numeric::binary(BinaryOp::Rem, added, ValueView::from(251i32))?
-            .as_i32()
-            .expect("checked scalar recurrence"),
-    )
+struct NativeStep;
+
+impl NativeFn for NativeStep {
+    type Args = (i32,);
+    type Output = i32;
+
+    fn call<'call>(_: &mut NativeCtx<'call, '_>, (state,): (i32,)) -> Result<i32, NativeFault> {
+        host_step(state)
+    }
+}
+
+fn host_step(state: i32) -> Result<i32, NativeFault> {
+    state
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(7))
+        .and_then(|value| value.checked_rem(251))
+        .ok_or(NativeFault::Failed("checked scalar recurrence"))
 }
 
 fn reference(name: &str) -> i32 {
@@ -160,52 +155,148 @@ fn lua_source(name: &str) -> String {
     )
 }
 
-pub(super) fn run(options: &Options) {
-    let mut builder = KagariEngine::builder().expect("standard engine");
-    builder.install_all(stdlib::modules().unwrap()).unwrap();
-    let mut native = ModuleBuilder::new("bench::numeric", builder.declarations())
-        .expect("benchmark native module");
-    let step = native
-        .define_function(
-            FunctionDecl::new("native_step")
-                .parameter("state", Type::i32())
-                .returns(Type::i32()),
-        )
+fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
+    emit_fixture(options.fixture_evidence, "source_forms.kgr", SOURCE);
+    emit_native_fixture(options.fixture_evidence);
+    let text = options.profile.as_ref().map_or_else(
+        || SOURCE.to_owned(),
+        |name| {
+            assert!(
+                FORMS.contains(&name.as_str()),
+                "unknown source-form workload"
+            );
+            format!("{SOURCE}\nfn main() -> i32 {{ {}() }}\n", export_name(name))
+        },
+    );
+    compile_native_fixture("source-forms", "source_forms.kgr", &text, |start| {
+        setup("source_to_artifact", "forms_module", N, start);
+    })
+}
+
+pub(super) fn emit_native_fixture(enabled: bool) {
+    emit_fixture(enabled, "source_forms_numeric.kgr", NATIVE_SOURCE);
+}
+
+pub(super) fn compile_native_fixture(
+    root: &str,
+    filename: &str,
+    text: &str,
+    record_compile: impl FnOnce(Instant),
+) -> (Engine, Vec<u8>) {
+    let cancel = CancellationToken::default();
+    let bench = PackageId::new("bench");
+    let native = ModuleIdentity::new(bench.clone(), ["numeric"]).unwrap();
+    let root = ModuleIdentity::root(root);
+    let packages = PackageEnvironment::new(
+        [
+            (
+                root.package().clone(),
+                PackageScope {
+                    dependency_aliases: [("bench".into(), bench.clone())].into(),
+                    ..Default::default()
+                },
+            ),
+            (bench, Default::default()),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let capture = |name: &str, module, text: &str| {
+        SourceDatabase::default()
+            .replace_captured(
+                vec![CapturedSource {
+                    key: format!("memory://{name}"),
+                    display_name: name.into(),
+                    module,
+                    text: text.into(),
+                }],
+                packages.clone(),
+                &cancel,
+            )
+            .unwrap()
+    };
+    let providers = capture("source_forms_numeric.kgr", native.clone(), NATIVE_SOURCE);
+    let application = capture(filename, root.clone(), text);
+    let binding = binding_id(&native, "native_step").unwrap();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let contract = ExecutableModule {
+        identity: native,
+        native_declarations: vec![NativeDeclaration {
+            declaration: binding.clone(),
+            function: FnDecl {
+                signature: FnSignatureCore {
+                    name: "native_step".into(),
+                    params: vec![Param {
+                        name: "state".into(),
+                        ty: scalar.clone(),
+                        mutable: false,
+                    }],
+                    generic_params: vec![],
+                    bounds: vec![],
+                    return_type: scalar,
+                },
+                implementation: CallableImplementation::Native(binding.clone()),
+                method_policy: Default::default(),
+                host_policy: None,
+            },
+            concrete_result: None,
+            callable_requirements: vec![],
+        }],
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let source = SourceSession::standard(None, &cancel)
+        .unwrap()
+        .with_providers(providers, vec![contract.clone()], &cancel)
         .unwrap();
-    native.bind(step, native_step).unwrap();
-    builder.install(native.finish().unwrap()).unwrap();
-    let engine = builder.build().unwrap();
+    let providers = portable::installation(
+        portable::InstallationOptions {
+            output: Some(unused_output()),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    let (engine, ()) =
+        HostPackage::install_with_providers(providers, &[contract], &cancel, |host| {
+            host.bind_native::<NativeStep>(&binding)
+        })
+        .unwrap();
+
     let start = Instant::now();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("source_forms.kgr", SOURCE),
-            Default::default(),
-        )
-        .expect("source forms compilation");
+    let file = application.module(&root).unwrap().id();
+    let checked = source
+        .compile_snapshot(application, file, &cancel)
+        .unwrap_or_else(|error| panic!("{filename} compilation: {error:?}"));
+    let artifact = source::export(&checked, Default::default()).expect("benchmark artifact");
+    let bytes = artifact
+        .to_bytes(&cancel)
+        .expect("benchmark artifact encoding");
+    record_compile(start);
+    (engine, bytes)
+}
+
+fn compile_migration(options: &Options) -> (Engine, Vec<u8>) {
+    let name = "source_forms_shared_generic_fixed.kgr";
+    let source = include_str!("../workloads/source_forms_shared_generic_fixed.kgr");
+    emit_fixture(options.fixture_evidence, name, source);
+    let (sdk, engine) = benchmark_sdk();
+    let cancel = CancellationToken::default();
+    let start = Instant::now();
+    let artifact = compile_artifact(&sdk, SourceFile::new(name, source), &cancel);
+    setup("source_to_artifact", "forms_migration_module", N, start);
+    (engine, artifact)
+}
+
+pub(super) fn setup(phase: &str, module: &str, size: i32, start: Instant) {
     println!(
-        "source_to_artifact,forms_module,kagari_vm,{N},1,0,{},0",
+        "{phase},{module},kagari_vm,{size},1,0,{},0",
         start.elapsed().as_nanos()
     );
-    let start = Instant::now();
-    let prepared = Program::from_artifact(artifact, &Default::default(), &Default::default())
-        .expect("forms verification");
-    println!(
-        "artifact_prepare,forms_module,kagari_vm,{N},1,0,{},0",
-        start.elapsed().as_nanos()
-    );
-    let context = ExecutionContext::default();
-    let start = Instant::now();
-    let mut runtime = engine.runtime(context.clone());
-    println!(
-        "runtime_init,forms_module,kagari_vm,{N},1,0,{},0",
-        start.elapsed().as_nanos()
-    );
-    let start = Instant::now();
-    let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
-    println!(
-        "program_link,forms_module,kagari_vm,{N},1,0,{},0",
-        start.elapsed().as_nanos()
-    );
+}
+
+pub(super) fn lua_with_native_step() -> Lua {
     let lua = Lua::new();
     lua.globals()
         .set(
@@ -214,20 +305,83 @@ pub(super) fn run(options: &Options) {
                 .unwrap(),
         )
         .unwrap();
-    let mut names = [
-        "direct",
-        "helper",
-        "concrete_generic",
-        "interface",
-        "shared_generic",
-        "capture_cell",
-        "field",
-        "native",
-        "byte_state",
-        "host_callback",
-        "string_constants",
-        "string_calls",
-    ];
+    lua
+}
+
+pub(super) fn warm_pair(
+    options: &Options,
+    name: &str,
+    expected: i32,
+    mut execute: impl FnMut(&str) -> i32,
+) {
+    for _ in 0..options.warmups {
+        for engine in ["kagari_vm", "lua54"] {
+            assert_eq!(execute(engine), expected, "warmup {name}/{engine}");
+        }
+    }
+}
+
+pub(super) fn measure_pair(
+    options: &Options,
+    name: &str,
+    size: i32,
+    expected: i32,
+    mut execute: impl FnMut(&str) -> i32,
+) {
+    for sample in 0..options.samples {
+        let mut engines = ["kagari_vm", "lua54"];
+        if (sample % 2 == 1) != options.reverse {
+            engines.reverse();
+        }
+        for engine in engines {
+            let start = Instant::now();
+            let value = black_box(execute(engine));
+            let elapsed = start.elapsed().as_nanos();
+            assert_eq!(value, expected, "{name}/{engine}");
+            println!("execute,{name},{engine},{size},1,{sample},{elapsed},{value}");
+        }
+    }
+}
+
+pub(super) fn run(options: &Options) {
+    let (module, names, (engine, artifact)) = if options.shared_generic_migration {
+        (
+            "forms_migration_module",
+            ["shared_generic"].as_slice(),
+            compile_migration(options),
+        )
+    } else {
+        ("forms_module", FORMS, compile_forms(options))
+    };
+    let cancel = CancellationToken::default();
+    let start = Instant::now();
+    let verified = verify_artifact(&artifact, &cancel);
+    setup("artifact_prepare", module, N, start);
+    let start = Instant::now();
+    let program = engine.link(verified, &cancel).unwrap();
+    setup("program_link", module, N, start);
+    let comparison = options.compare_native().then(|| {
+        Comparison::prepare(
+            &program,
+            engine,
+            &artifact,
+            Report {
+                name: module,
+                size: N,
+            },
+            Default::default(),
+            &cancel,
+            options.aot,
+        )
+    });
+    let mut paired_runtime = comparison.is_none().then(|| {
+        let start = Instant::now();
+        let runtime = program.runtime(Default::default());
+        setup("runtime_init", module, N, start);
+        runtime
+    });
+    let lua = lua_with_native_step();
+    let mut names = names.to_vec();
     if let Some(selected) = &options.profile {
         assert!(
             names.contains(&selected.as_str()),
@@ -247,51 +401,57 @@ pub(super) fn run(options: &Options) {
         }
         let entry: Function = lua.load(lua_source(name)).eval().unwrap();
         let expected = reference(name);
+        if let Some(comparison) = &comparison {
+            let workload = format!("forms_{name}");
+            let start = Instant::now();
+            let mut runtime = program.runtime(Default::default());
+            setup("runtime_init", &workload, N, start);
+            let case = Case {
+                report: Report {
+                    name: &workload,
+                    size: N,
+                },
+                batch: 1,
+                expected,
+            };
+            comparison.measure(
+                options,
+                case,
+                Entry::Named(export_name(name)),
+                &mut runtime,
+                || entry.call::<i32>(()).unwrap(),
+            );
+            continue;
+        }
+        let runtime = paired_runtime.as_mut().expect("interpreter timing actor");
+        let function = program.bind::<(), i32>(export_name(name)).unwrap();
         let mut execute = |engine: &str| {
             if engine == "lua54" {
                 return entry.call::<i32>(()).unwrap();
             }
-            let report = runtime.execute(&loaded, name, &[], &context).unwrap();
-            report.return_value.as_i32().expect("i32 forms result")
+            runtime.call(function, (), &cancel).unwrap()
         };
         #[cfg(feature = "diagnostics")]
         if options.diagnostics {
             assert_eq!(execute("lua54"), expected);
-            let mut diagnostic_runtime = engine.runtime(context.clone());
-            let diagnostic_module = diagnostic_runtime
-                .load_program(&prepared, Default::default())
-                .unwrap();
-            diagnostics::measure(
-                &mut diagnostic_runtime,
-                &diagnostic_module,
-                &context,
-                name.into(),
-                expected,
-            );
+            diagnostics::measure(name, expected, || execute("kagari_vm"));
             continue;
         }
-        for _ in 0..options.warmups {
-            for engine in ["kagari_vm", "lua54"] {
-                assert_eq!(execute(engine), expected);
-            }
-        }
+        warm_pair(options, name, expected, &mut execute);
         if options.profile.is_some() {
             profile::count_lua(&lua, &entry, expected);
-            profile::run(&mut runtime, &loaded, &context, name.into(), name, expected);
+            profile::run(name, expected, || execute("kagari_vm"));
+            profile::count_entry(runtime, expected);
             continue;
         }
-        for sample in 0..options.samples {
-            let mut engines = ["kagari_vm", "lua54"];
-            if (sample % 2 == 1) != options.reverse {
-                engines.reverse();
-            }
-            for engine in engines {
-                let start = Instant::now();
-                let value = black_box(execute(engine));
-                let elapsed = start.elapsed().as_nanos();
-                assert_eq!(value, expected, "{name}/{engine}");
-                println!("execute,forms_{name},{engine},{N},1,{sample},{elapsed},{value}");
-            }
-        }
+        measure_pair(options, &format!("forms_{name}"), N, expected, execute);
+    }
+}
+
+fn export_name(name: &str) -> &str {
+    if name == "native" {
+        "native_call"
+    } else {
+        name
     }
 }

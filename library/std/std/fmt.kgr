@@ -1,0 +1,9 @@
+//! Diagnostic and user-facing formatting.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn show<T: std::fmt::Display>(v: T) -> String { v.display() }
+//! ```
+
+pub use core::fmt::{Debug, Display};

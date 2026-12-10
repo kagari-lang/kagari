@@ -1,0 +1,9 @@
+use demo::Counter;
+
+use interfaces::api::Reader;
+
+pub fn run(counter: Counter) -> i32 {
+    counter.read(0);
+    val reader: Reader<i32, Item = i32> = counter;
+    reader.read(42)
+}

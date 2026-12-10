@@ -1,0 +1,23 @@
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+native struct Ordered<T>;
+
+native fn empty<T>() -> Ordered<T>;
+
+native fn insert<T>(items: Ordered<T>, key: i32, value: T);
+
+native fn take_largest<T>(items: Ordered<T>) -> Option<T>;
+
+static var SAVED: Option<Ordered<String>> = None;
+
+pub fn step() -> String {
+    val items: Ordered<String> = empty();
+    insert(items, 7, "superseded");
+    insert(items, -4, "Alice from A 🦀");
+    insert(items, 20, "highest");
+    insert(items, 7, "replacement");
+    SAVED = Some(items);
+    "A: staged"
+}

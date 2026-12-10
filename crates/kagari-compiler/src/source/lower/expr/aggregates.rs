@@ -1,9 +1,11 @@
-use crate::source::elaborate::model::IndexRead;
+use crate::source::elaborate::model::{HostField, IndexRead};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::table::DefinitionId;
-use kagari_hir::{hir::ids::ExprId, typeck::table::ResolvedHostPath, types::TypeId};
-use kagari_mir::instruction::{Instruction, MirValue, PathRef, StructFieldInit};
+use kagari_base::identity::definition::DefinitionId;
+
+use kagari_hir::hir::ids::ExprId;
+use kagari_mir::instruction::{Instruction, MirValue, StructFieldInit};
+use kagari_sema::types::TyExt;
+use kagari_types::ty::TyKind;
 use smallvec::SmallVec;
 use std::ops::ControlFlow;
 
@@ -17,7 +19,7 @@ impl FunctionLowerer<'_, '_> {
             ControlFlow::Continue(elements) => elements,
             ControlFlow::Break(value) => return Ok(value),
         };
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeTuple { dst, elements });
         Ok(dst)
     }
@@ -31,7 +33,7 @@ impl FunctionLowerer<'_, '_> {
             ControlFlow::Continue(elements) => elements,
             ControlFlow::Break(value) => return Ok(value),
         };
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeArray {
             dst,
             element: self.array_element_type(expr_id)?,
@@ -55,22 +57,11 @@ impl FunctionLowerer<'_, '_> {
             }
             values.push(value);
         }
-        let source = self
-            .expression_type(expr_id)
-            .ok_or(MirLoweringError::MissingExprType(expr_id))?;
-        let ty = self
-            .planner
-            .arguments(
-                &[source],
-                &self.instance.substitution,
-                self.function.debug.source_span,
-            )?
-            .remove(0);
-        let ty = self.planner.encode_type(&ty);
+        let ty = self.expr_semantic_type(expr_id)?;
         let mut values = values.into_iter();
         let first = start.and_then(|_| values.next());
         let last = end.and_then(|_| values.next());
-        let dst = self.alloc_temp(ValueType::HeapObject);
+        let dst = self.alloc_temp(ty.clone());
         self.emit(Instruction::MakeRange {
             dst,
             start: first,
@@ -120,7 +111,7 @@ impl FunctionLowerer<'_, '_> {
                     self.expression_span(base_id),
                 )?
                 .remove(0);
-            let TypeId::Struct(owner) = &receiver else {
+            let TyKind::Struct(owner) = receiver.kind() else {
                 return Err(MirLoweringError::MissingBinding(
                     "checked struct update base",
                 ));
@@ -136,16 +127,14 @@ impl FunctionLowerer<'_, '_> {
                 .collect();
             for declaration in base_fields {
                 let field = self.aggregate_field_ref(&declaration, &receiver)?;
-                let signature = self.environment.aggregates().field(&declaration).ok_or(
-                    MirLoweringError::MissingBinding("checked struct update field"),
-                )?;
-                let ty = signature.ty.instantiate(&substitution);
-                let value = self.alloc_temp(self.value_type(&ty)?);
-                let semantic = self.semantic_type(&ty)?;
-                self.function
-                    .semantic
-                    .registers
-                    .insert(value.temp.index(), semantic);
+                let signature =
+                    self.catalog
+                        .field(&declaration)
+                        .ok_or(MirLoweringError::MissingBinding(
+                            "checked struct update field",
+                        ))?;
+                let ty = signature.ty.substitute(&substitution);
+                let value = self.alloc_temp(self.semantic_type(&ty)?);
                 let slot = field.slot;
                 self.emit(Instruction::ReadAggregateField {
                     dst: value,
@@ -155,7 +144,7 @@ impl FunctionLowerer<'_, '_> {
                 lowered_fields.push(StructFieldInit { slot, value });
             }
         }
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeStruct {
             dst,
             structure: self.expr_nominal_instance(expr_id)?,
@@ -164,36 +153,22 @@ impl FunctionLowerer<'_, '_> {
         Ok(dst)
     }
 
-    pub(super) fn lower_host_path_read(
+    pub(super) fn lower_host_field_read(
         &mut self,
         expr_id: ExprId,
-        checked: ResolvedHostPath,
+        checked: HostField<ExprId>,
     ) -> Result<MirValue, MirLoweringError> {
-        let root_or_view = self.lower_expr(checked.root)?;
+        let receiver = self.lower_expr(checked.receiver)?;
         if self.current_block_terminated() {
-            return Ok(root_or_view);
+            return Ok(receiver);
         }
-        let dynamic_args = match self.lower_host_path_arguments(&checked.dynamic_arguments)? {
-            ControlFlow::Break(value) => return Ok(value),
-            ControlFlow::Continue(values) => values,
-        };
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
-        let fingerprint = checked
-            .contract
-            .fingerprint(&self.planner.definitions())
-            .map_err(|_| MirLoweringError::MissingBinding("checked host path contract"))?;
-        self.emit(Instruction::ReadPath {
+        let ty = self.expr_semantic_type(expr_id)?;
+        self.planner.verify_host_field(&checked.field, &ty, false)?;
+        let dst = self.alloc_temp(ty);
+        self.emit(Instruction::HostGetField {
             dst,
-            root_or_view,
-            dynamic_args,
-            path: PathRef {
-                declaration: Some(checked.declaration),
-                contract_fingerprint: fingerprint,
-                root_ty: root_or_view.ty,
-                result_ty: dst.ty,
-                read_only: true,
-                debug_name: "host path read".into(),
-            },
+            receiver,
+            field: checked.field,
         });
         Ok(dst)
     }
@@ -212,7 +187,7 @@ impl FunctionLowerer<'_, '_> {
             .expression_type(receiver)
             .ok_or(MirLoweringError::MissingExprType(receiver))?;
         let field = self.aggregate_field_ref(&field, &receiver_ty)?;
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::ReadAggregateField { dst, base, field });
         Ok(dst)
     }
@@ -235,7 +210,7 @@ impl FunctionLowerer<'_, '_> {
         if let IndexRead::Method(call) = operation {
             return self.lower_selected_operator(&call, &[base, index]);
         }
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::ReadAggregateIndex { dst, base, index });
         Ok(dst)
     }

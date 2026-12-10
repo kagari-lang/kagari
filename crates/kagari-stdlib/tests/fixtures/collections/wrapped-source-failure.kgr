@@ -1,9 +1,54 @@
-use test::probe::keep;
+use self::list_witness::{Sequence, sequence};
 
-fn main() {
-    val values = Vec::from([1, 2]);
-    keep(values);
-    for item in [4, 5].map(|item| item).zip(values.filter(|item| item > 0)).enumerate() {
-        values.push(item[0] as i32);
+use std::collections::MutableList;
+
+static var VALUES: Sequence<i32> = sequence([1, 2, 0, 0], 2);
+
+static var LEFT_PULLS: i32 = 0;
+
+static var RIGHT_TESTS: i32 = 0;
+
+static var WRITES: i32 = 0;
+
+pub fn attempt() {
+    VALUES = sequence([1, 2, 0, 0], 2);
+    LEFT_PULLS = 0;
+    RIGHT_TESTS = 0;
+    WRITES = 0;
+    val left = sequence([4, 5], 2).iter().map(
+        |item| {
+            LEFT_PULLS += 1;
+            item
+        }
+    );
+    val right = VALUES.iter().filter(
+        |item| {
+            RIGHT_TESTS += 1;
+            item > 0
+        }
+    );
+    val alias: MutableList<i32> = VALUES;
+    for item in left.zip(right).enumerate() {
+        alias.push(item[0] as i32);
+        WRITES += 1;
     }
+}
+
+pub fn committed() ->(i32, i32, i32, i32, i32, i32) {
+    (LEFT_PULLS, RIGHT_TESTS, WRITES, VALUES[0], VALUES[1], VALUES[2])
+}
+
+pub fn cutoff() -> bool {
+    val alias: MutableList<i32> = VALUES;
+    val cursor = alias.iter();
+    val limited = cursor.take(1u64);
+    val first = limited.next();
+    alias.push(9);
+    if val Some(item) = first {
+        if val None = limited.next() {
+            val fresh = alias.iter();
+            return item == 1 && fresh.count() == 4 && VALUES[3] == 9;
+        }
+    }
+    false
 }

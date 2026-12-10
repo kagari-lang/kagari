@@ -1,267 +1,259 @@
-//! Navigate a public namespace, bind once, retain objects and call current code.
-//! This uses an explicitly finite source environment, not the default foundation's
-//! unknown protected callback closure, which can reject otherwise valid body updates.
-//! Run with `cargo run -p kagari --example host_objects`.
-use kagari::{engine::KagariEngine, program::Program};
-use kagari_bytecode::artifact::KbcArtifact;
-use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::program::CheckedCompilation};
-use kagari_runtime::native::{interfaces::Interface, objects::Object};
-use kagari_runtime::reload::ReloadValidationError;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_stdlib as stdlib;
-use kagari_stdlib::{modules, namespaces};
-use std::{
-    future::{Future, poll_fn},
-    pin::Pin,
-    sync::Arc,
-    task::Poll,
+//! Keep script-owned objects and executable bindings across a publication.
+//! Bind Player inherent methods directly and use typed roots for arguments,
+//! results and reflection, including direct calls through boxed Reader values.
+//! Run with `cargo run -p kagari --example host_objects --features stdlib`.
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, export},
 };
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_derive::KagariValue;
+use kagari_runtime::compact::{
+    DriveStatus, DtoRoot, DtoSchema, Limits, LinkError, NamedDto, Parameter, ReflectionAccessError,
+    Runtime, StructField, Task,
+};
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use std::sync::Arc;
 
-use tokio::runtime::Builder;
+const PACKAGE: &str = "host-objects";
+const SOURCE: &str = include_str!("host_objects/player.kgr");
+const RELOADED: &str = include_str!("host_objects/player-reloaded.kgr");
 
-const SOURCE: &str = r#"
-pub fn score() -> i32 { -1 }
-pub mod api { pub use crate::players as users; }
-pub mod players {
-use core::future::Future;
-pub struct Player { pub var hp: i32 }
-pub type Avatar = Player;
-impl Player {
-    pub fn new() -> Player { Player { hp: 100 } }
-    pub fn damage(self, amount: i32) -> i32 { self.hp -= amount; self.hp }
-    pub async fn heal(self, amount: i32) -> Player { self.hp += amount; self }
-    pub async fn fresh() -> Player { Player::new() }
+#[derive(KagariValue)]
+#[kagari(name = "Player")]
+struct PlayerFields {
+    hp: i32,
 }
-pub trait Reader {
-    type Item;
-    fn read(self) -> i32;
-    fn later(self) -> Future<Self::Item>;
-}
-impl Reader for Player {
-    type Item = Player;
-    fn read(self) -> i32 { self.hp }
-    fn later(self) -> Future<Player> { async { self } }
-}
-pub fn score() -> i32 { Player::new().hp }
-pub fn alternate() -> i32 { Player::new().hp + 1 }
-pub use self::score as selected;
-pub fn reader(player: Player) -> Reader<Item = Player> { player }
-pub fn roundtrip(player: Player) -> Player { player }
-pub async fn roundtrip_async(player: Player) -> Player { player }
-pub async fn make() -> Player { Player::new() }
-// Concrete member applications remain the compiler's responsibility.
-pub async fn evidence() -> i32 {
-    val p = Player::fresh().await;
-    val q = p.heal(1).await;
-    q.damage(1)
-}
-}
-"#;
 
-fn prepare(hp: i32) -> Program {
-    // Supply only this script and the complete Future storage provider it needs.
-    // No provider is trimmed and no protected evidence is removed or overridden;
-    // initial preparation and reload both use the normal artifact validator.
-    let mut sources = SourceDatabase::default();
-    let root = sources
-        .set(
-            "player.kgr",
-            SOURCE.replace("hp: 100", &format!("hp: {hp}")).replace(
-                "score as selected",
-                if hp == 100 {
-                    "score as selected"
-                } else {
-                    "alternate as selected"
-                },
-            ),
-            SourceLayer::Base,
-        )
-        .unwrap();
-    let future = modules()
-        .unwrap()
-        .iter()
-        .map(|module| module.to_declaration())
-        .find(|module| module.records().identity == namespaces::module("core", "future"))
-        .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    analysis.set_native_modules(vec![Arc::new(future)]);
-    let snapshot = analysis
-        .snapshot(sources.snapshot(), &Default::default())
-        .unwrap();
-    let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let mir = lower_program_to_mir(
-        &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
-        &Default::default(),
+struct PlayerSchema;
+
+impl DtoSchema for PlayerSchema {
+    fn declaration() -> DefinitionId {
+        let module = ModuleIdentity::new(PACKAGE, ["players"]).unwrap();
+        DefinitionId::root(module)
+            .and_then(|root| root.child(DefinitionKind::Struct, "Player", 0))
+            .unwrap()
+    }
+}
+
+type Player = DtoRoot<NamedDto<PlayerSchema, PlayerFields>>;
+
+fn artifact(source: &str, cancel: &CancellationToken) -> Vec<u8> {
+    let session = SourceSession::core(None, cancel).unwrap();
+    let file = SourceFile::new_in_module(
+        "memory://host-objects/player.kgr",
+        source,
+        ModuleIdentity::root(PACKAGE),
     )
     .unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-    let artifact =
-        KbcArtifact::from_verified(bytecode, Default::default(), &Default::default()).unwrap();
-    Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+    let entry = file.id();
+    let sources = SourceSnapshot::single_file(Arc::new(file));
+    let checked = session.compile_snapshot(sources, entry, cancel).unwrap();
+    export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap()
 }
 
-pub fn main() {
-    let engine =
-        KagariEngine::with_native_modules(Default::default(), stdlib::modules().unwrap()).unwrap();
-    let prepared = prepare(100);
-    let mut runtime = engine.runtime(Default::default());
-    let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
-    // `api` is a namespace-only facade. Keep its canonical child across reload.
-    let facade = runtime.module(&loaded.root(), "api").unwrap();
-    let users = runtime.module(&facade, "users").unwrap();
-    let player_type = runtime.bind_type(&users, "Avatar", &[]).unwrap();
-    let root_score = runtime
-        .bind_function::<(), i32>(&loaded.root(), "score")
-        .unwrap();
-    let score = runtime.bind_function::<(), i32>(&users, "score").unwrap();
-    let selected = runtime
-        .bind_function::<(), i32>(&users, "selected")
-        .unwrap();
-    assert_eq!(runtime.call(&root_score, ()).unwrap(), -1);
-    assert_eq!(runtime.call(&score, ()).unwrap(), 100);
-    assert_eq!(runtime.call(&selected, ()).unwrap(), 100);
-    let new = runtime
-        .bind_associated_function::<(), Object>(&player_type, "new")
-        .unwrap();
-    let make = runtime
-        .bind_async_function::<(), Object>(&users, "make")
-        .unwrap();
-    let hp = runtime.bind_field::<i32>(&player_type, "hp").unwrap();
-    let damage = runtime
-        .bind_method::<(i32,), i32>(&player_type, "damage")
-        .unwrap();
-    let heal = runtime
-        .bind_async_method::<(i32,), Object>(&player_type, "heal")
-        .unwrap();
-    let fresh = runtime
-        .bind_async_associated_function::<(), Object>(&player_type, "fresh")
-        .unwrap();
-    let roundtrip = runtime
-        .bind_function::<(Object,), Object>(&users, "roundtrip")
-        .unwrap();
-    let reader = runtime
-        .bind_function::<(Object,), Interface>(&users, "reader")
-        .unwrap();
-    let player = runtime.call(&new, ()).unwrap();
-    let alias = runtime.call(&roundtrip, (player.clone(),)).unwrap();
-    assert_eq!(runtime.get(&player, &hp).unwrap(), 100);
-    runtime.set(&alias, &hp, 90).unwrap();
-    assert_eq!(runtime.call_method(&player, &damage, (10,)).unwrap(), 80);
+fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let artifact = CompactArtifact::from_bytes(bytes, cancel).unwrap();
+    assert!(artifact.source_package().is_none());
+    artifact.into_parts().0
+}
 
-    let executor = Builder::new_current_thread().build().unwrap();
-    let healed = executor
-        .block_on(runtime.call_async_method(&player, &heal, (5,)).unwrap())
-        .unwrap();
-    assert_eq!(runtime.get(&healed, &hp).unwrap(), 85);
-    let fresh_player = executor
-        .block_on(runtime.call_async(&fresh, ()).unwrap())
-        .unwrap();
-    assert_eq!(runtime.get(&fresh_player, &hp).unwrap(), 100);
-    // Script supplies the Interface; there is no arbitrary Rust Object-to-trait cast.
-    let view = runtime.call(&reader, (player.clone(),)).unwrap();
-    let read = view
-        .member(&mut runtime, "read")
-        .and_then(|member| runtime.bind_interface_method::<(), i32>(&member))
-        .unwrap();
-    let later = view
-        .member(&mut runtime, "later")
-        .and_then(|member| runtime.bind_async_interface_method::<(), Object>(&member))
-        .unwrap();
-    assert_eq!(runtime.call_interface_method(&view, &read, ()).unwrap(), 85);
-    let same = executor
-        .block_on(
-            runtime
-                .call_async_interface_method(&view, &later, ())
-                .unwrap(),
-        )
-        .unwrap();
-    runtime.set(&same, &hp, 84).unwrap();
-    assert_eq!(runtime.get(&alias, &hp).unwrap(), 84);
+fn finish(actor: &mut Runtime, task: Task<Player>) -> Player {
+    // These tasks only run script and have no pending host operation. Driving
+    // the actor completes their ready work before the outcome is read.
+    actor.drive_ready().unwrap();
+    task.outcome().unwrap().result().unwrap()
+}
 
-    // Submitted arguments and callable authority are retained before publication.
-    let echo = runtime
-        .bind_async_function::<(Object,), Object>(&users, "roundtrip_async")
+fn main() {
+    let cancel = CancellationToken::default();
+    let first = artifact(SOURCE, &cancel);
+    let replacement = artifact(RELOADED, &cancel);
+    let program = core_engine(&cancel)
+        .unwrap()
+        .link(decode(&first, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 256 * 1024,
+        ..Default::default()
+    });
+
+    let path = |member| format!("api::users::{member}");
+    let avatar = path("Avatar");
+    let expected = program.public_type(&avatar, &[]).unwrap().ty;
+    assert_eq!(expected, Player::ty());
+    let root_score = program.bind::<(), i32>("score").unwrap();
+    let score = program.bind::<(), i32>(&path("score")).unwrap();
+    let selected = program.bind::<(), i32>(&path("selected")).unwrap();
+    assert_eq!(actor.call(root_score, (), &cancel).unwrap(), -1);
+    assert_eq!(actor.call(score, (), &cancel).unwrap(), 100);
+    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 100);
+    let new = program
+        .bind_associated_function::<(), Player>(&avatar, &[], "new", &[])
         .unwrap();
-    let argument = runtime.call(&new, ()).unwrap();
-    let mut pending = runtime.submit_async(&echo, (argument.clone(),)).unwrap();
-    runtime.set(&argument, &hp, 123).unwrap();
+    let make = program.bind_async::<(), Player>(&path("make")).unwrap();
+    let damage = program
+        .bind_method::<(i32,), i32>(&avatar, &[], "damage", &[])
+        .unwrap();
+    let heal = program
+        .bind_async_method::<(i32,), Player>(&avatar, &[], "heal", &[])
+        .unwrap();
+    let fresh = program
+        .bind_async_associated_function::<(), Player>(&avatar, &[], "fresh", &[])
+        .unwrap();
+    let roundtrip = program
+        .bind::<(Player,), Player>(&path("roundtrip"))
+        .unwrap();
+    let reflect = program
+        .bind_struct::<(Player,)>(&path("roundtrip"), &avatar, &[])
+        .unwrap();
+    let initial_hp = program
+        .bind_struct_field::<i32>(&avatar, &[], "hp")
+        .unwrap();
+    let hp = |actor: &mut Runtime, player: &Player, field: &StructField<i32>| {
+        let root = actor.call_struct(&reflect, (player,), &cancel).unwrap();
+        assert_eq!(actor.reflect_type_of(&root).unwrap(), &expected);
+        actor.get_struct_field(&root, field, &cancel).unwrap()
+    };
+    let set_hp = |actor: &mut Runtime, player: &Player, field: &StructField<i32>, value| {
+        let root = actor.call_struct(&reflect, (player,), &cancel).unwrap();
+        actor
+            .set_struct_field(&root, field, value, &cancel)
+            .unwrap();
+    };
+
+    let player = actor.call(new, (), &cancel).unwrap();
+    let alias = actor.call(roundtrip, (&player,), &cancel).unwrap();
+    assert_eq!(hp(&mut actor, &player, &initial_hp), 100);
+    set_hp(&mut actor, &alias, &initial_hp, 90);
+    let player_receiver = actor.call_struct(&reflect, (&player,), &cancel).unwrap();
+    assert_eq!(
+        actor
+            .call_method(&player_receiver, &damage, (10,), &cancel)
+            .unwrap(),
+        80
+    );
+    let healed = actor
+        .submit_async_method(&player_receiver, &heal, (5,), &cancel)
+        .unwrap();
+    let healed = finish(&mut actor, healed);
+    assert_eq!(hp(&mut actor, &healed, &initial_hp), 85);
+    let fresh_player = actor.submit(fresh, (), &cancel).unwrap();
+    let fresh_player = finish(&mut actor, fresh_player);
+    assert_eq!(hp(&mut actor, &fresh_player, &initial_hp), 100);
+
+    let reader = program
+        .bind_interface_func::<(Player,)>(&path("reader"))
+        .unwrap();
+    let view = actor
+        .call_interface_func(&reader, (&player,), &cancel)
+        .unwrap();
+    let read = program
+        .bind_interface_method::<(), i32>(&view, "read")
+        .unwrap();
+    let later = program
+        .bind_async_interface_method::<(), Player>(&view, "later")
+        .unwrap();
+    // Both methods share one boxed view, and the Future returns the original Player.
+    assert_eq!(
+        actor
+            .call_interface_method(&view, &read, (), &cancel)
+            .unwrap(),
+        85
+    );
+    let same = actor
+        .submit_async_interface_method(&view, &later, (), &cancel)
+        .unwrap();
+    let same = finish(&mut actor, same);
+    set_hp(&mut actor, &same, &initial_hp, 84);
+    assert_eq!(hp(&mut actor, &alias, &initial_hp), 84);
+
+    let echo = program
+        .bind_async::<(Player,), Player>(&path("roundtrip_async"))
+        .unwrap();
+    let argument = actor.call(new, (), &cancel).unwrap();
+    let pending = actor.submit(echo, (&argument,), &cancel).unwrap();
+    set_hp(&mut actor, &argument, &initial_hp, 123);
     drop(argument);
-    runtime.collect_garbage().unwrap();
-    let replacement = prepare(200);
-    runtime
-        .program(&loaded)
-        .map_err(ReloadValidationError::Runtime)
-        .and_then(|base| base.prepare_replacement(&replacement, &Default::default()))
-        .and_then(|candidate| runtime.replace_program(&loaded, &candidate, Default::default()))
+    assert!(pending.outcome().is_none());
+    // The allocated total exceeds the actor's live limit. The cold task owns
+    // its argument even after the Rust root drops and collections run.
+    let scratch = " ".repeat(64 * 1024);
+    for _ in 0..8 {
+        drop(actor.root_string(&scratch, &cancel).unwrap());
+    }
+
+    let update = program
+        .prepare_update_with(&cancel, |_, _| {
+            Ok::<_, LinkError>(decode(&replacement, &cancel))
+        })
         .unwrap();
-    // The retained binding still means `score`, now with its current body.
-    // Only a fresh lookup through the retained Module follows the retargeted alias.
-    assert_eq!(runtime.call(&score, ()).unwrap(), 200);
-    assert_eq!(runtime.call(&selected, ()).unwrap(), 200);
-    let retargeted = runtime
-        .bind_function::<(), i32>(&users, "selected")
+    program.publish(update).unwrap();
+    // The retained alias follows the current body of its original declaration.
+    // A new lookup follows the newly published alias target.
+    assert_eq!(actor.call(score, (), &cancel).unwrap(), 200);
+    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 200);
+    let retargeted = program.bind::<(), i32>(&path("selected")).unwrap();
+    assert_eq!(actor.call(retargeted, (), &cancel).unwrap(), 201);
+
+    assert_eq!(
+        actor
+            .call_interface_method(&view, &read, (), &cancel)
+            .unwrap(),
+        85
+    );
+
+    let old_player = finish(&mut actor, pending);
+    assert_eq!(hp(&mut actor, &old_player, &initial_hp), 123);
+    set_hp(&mut actor, &old_player, &initial_hp, 124);
+    assert_eq!(hp(&mut actor, &old_player, &initial_hp), 124);
+    let current_echo = actor.submit(echo, (&old_player,), &cancel).unwrap();
+    let current_echo = finish(&mut actor, current_echo);
+    assert_eq!(hp(&mut actor, &current_echo, &initial_hp), 125);
+
+    let current_hp = program
+        .bind_struct_field::<i32>(&avatar, &[], "hp")
         .unwrap();
-    assert_eq!(runtime.call(&retargeted, ()).unwrap(), 201);
-    let current = runtime
-        .bind_async_function::<(), Object>(&users, "make")
+    let current = program.bind_async::<(), Player>(&path("make")).unwrap();
+    let new_player = actor.submit(current, (), &cancel).unwrap();
+    let new_player = finish(&mut actor, new_player);
+    assert_eq!(hp(&mut actor, &new_player, &current_hp), 200);
+    let retained_player = actor.submit(make, (), &cancel).unwrap();
+    let retained_player = finish(&mut actor, retained_player);
+    assert_eq!(hp(&mut actor, &retained_player, &current_hp), 200);
+    let constructed = actor.call(new, (), &cancel).unwrap();
+    assert_eq!(hp(&mut actor, &constructed, &current_hp), 200);
+    assert_eq!(
+        actor
+            .call_method(&player_receiver, &damage, (3,), &cancel)
+            .unwrap(),
+        80
+    );
+
+    let reflected = actor
+        .call_struct(&reflect, (&new_player,), &cancel)
         .unwrap();
-    let new_player = executor
-        .block_on(runtime.call_async(&current, ()).unwrap())
-        .unwrap();
-    let current_hp = runtime
-        .bind_field::<i32>(new_player.object_type(), "hp")
-        .unwrap();
-    assert_eq!(runtime.get(&new_player, &current_hp).unwrap(), 200);
-    // PendingCall is result-only. An application driver must poll Runtime; direct
-    // Call above already made shared progress, but this also handles unfinished work.
-    let old_player = executor
-        .block_on(poll_fn(|cx| {
-            if let Poll::Ready(Err(error)) = runtime.poll(cx) {
-                return Poll::Ready(Err(error));
-            }
-            Pin::new(&mut pending).poll(cx)
-        }))
-        .unwrap();
-    assert_eq!(runtime.get(&old_player, &hp).unwrap(), 123);
-    runtime.set(&old_player, &hp, 124).unwrap();
-    assert_eq!(runtime.get(&old_player, &hp).unwrap(), 124);
-    // Retained and newly bound functions both select the current implementation;
-    // neither the async factory nor the associated constructor needs rebinding.
-    let retained_player = executor
-        .block_on(runtime.call_async(&make, ()).unwrap())
-        .unwrap();
-    assert_eq!(runtime.get(&retained_player, &current_hp).unwrap(), 200);
-    let constructed = runtime.call(&new, ()).unwrap();
-    assert_eq!(runtime.get(&constructed, &current_hp).unwrap(), 200);
-    assert_eq!(runtime.call_method(&player, &damage, (4,)).unwrap(), 80);
-    // Field descriptors still validate the object's exact layout, while retained
-    // methods select current code and accept compatible receivers.
-    assert!(runtime.set(&new_player, &hp, 0).is_err());
-    assert_eq!(runtime.get(&new_player, &current_hp).unwrap(), 200);
-    let healed_new = executor
-        .block_on(runtime.call_async_method(&new_player, &heal, (1,)).unwrap())
-        .unwrap();
-    assert_eq!(runtime.get(&healed_new, &current_hp).unwrap(), 201);
-    runtime.set(&new_player, &current_hp, 99).unwrap();
-    assert_eq!(runtime.get(&healed_new, &current_hp).unwrap(), 99);
-    drop((
-        player,
-        alias,
-        healed,
-        fresh_player,
-        view,
-        same,
-        new_player,
-        old_player,
-        retained_player,
-        constructed,
-        healed_new,
+    assert!(matches!(
+        actor.set_struct_field(&reflected, &initial_hp, 0, &cancel),
+        Err(ReflectionAccessError::Generation)
     ));
-    // Installation and retained layout providers are managed too. Collection
-    // preserves those owners; close retires scheduling rather than the heap.
-    runtime.collect_garbage().unwrap();
-    assert!(runtime.execution_id().is_none());
-    assert_eq!(runtime.resources().counters().current_call_depth, 0);
-    runtime.close().unwrap();
+    assert_eq!(hp(&mut actor, &new_player, &current_hp), 200);
+    let healed_new = actor
+        .submit_async_method(&reflected, &heal, (1,), &cancel)
+        .unwrap();
+    let healed_new = finish(&mut actor, healed_new);
+    assert_eq!(hp(&mut actor, &healed_new, &current_hp), 201);
+    set_hp(&mut actor, &new_player, &current_hp, 99);
+    assert_eq!(hp(&mut actor, &healed_new, &current_hp), 99);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+
+    println!("Retained Player and Reader roots across a Compact publication.");
 }

@@ -1,0 +1,19 @@
+trait Transform {
+    fn step(self) -> i32;
+}
+
+struct Input {
+    val count: i32
+}
+
+impl Transform for Input {
+    fn step(self) -> i32 {
+        self.count + 1
+    }
+}
+
+native fn apply<T: Transform>(value: T) -> i32;
+
+pub fn run(value: i32) -> i32 {
+    apply(Input { count: value })
+}

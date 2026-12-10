@@ -1,0 +1,13 @@
+use std::collections::HashMap;
+
+use std::collections::HashMap as Dictionary;
+
+use std::collections::Vec as Sequence;
+
+fn collect() -> Vec<i32> {
+    Sequence::new()
+}
+
+fn pairs() -> HashMap<i32, bool> {
+    Dictionary::new()
+}

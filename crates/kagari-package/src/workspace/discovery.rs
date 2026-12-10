@@ -1,6 +1,6 @@
 use crate::{error::PackageError, input::InputTree, path, workspace::WorkspaceLimits};
 use glob::{MatchOptions, Pattern};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::BTreeSet;
 
 pub(super) struct Discovery<'a, T> {

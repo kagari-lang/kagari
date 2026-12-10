@@ -3,26 +3,32 @@
 //! Run measurements with `--ignored --nocapture --test-threads=1`. Each sample
 //! builds fresh deterministic sources and checked inputs; no compiler-output cache
 //! is reused. Source checking and lowering have separate clocks. History creation,
-//! portable encoding and Rust build time are excluded from the lowering clock.
-//! Counts include test-only hook overhead. These are observations, not speed gates.
-//! Encoded MIR bytes measure output size, not peak memory. Process peak RSS from
+//! bytecode emission, KBC export, and Rust build time are excluded from the MIR
+//! lowering clock. Counts include test-only hook overhead, not speed gates.
+//! Encoded KBC bytes measure output size, not peak memory. Process peak RSS from
 //! an external runner also includes checking, history, encoding and allocator
 //! retention; it cannot be attributed to lowering or an individual sample here.
 
-use super::{checked, insert, update_demands::history};
-use crate::tests::common::compilation;
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        lower::instances::MirLoweringOptions,
-        program::{lower_program_to_mir, lower_program_to_mir_with_demands},
-        work_metrics::{self, Snapshot},
-    },
+use super::{checked, compact, insert, stripped, update_demands::history};
+use crate::source::{
+    admission::CheckedCompilation,
+    lower::instances::MirLoweringOptions,
+    program::lower_program_with_demands,
+    work_metrics::{self, Snapshot},
 };
-use kagari_contract::{types::PublicItem, updates::BodyClassification};
-use kagari_mir::{codec::encode_program, program::VerifiedMirProgram};
+use crate::tests::common::{bare_compilation, compilation};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_exec::{
+    exec_types::{GeneratedEntry, PublicItem},
+    updates::BodyClassification,
+};
+use kagari_mir::program::VerifiedMirProgram;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::{
     collections::HashSet,
     fmt::Write,
@@ -109,28 +115,35 @@ struct Measurement {
     lowering: Duration,
 }
 
-fn measure(mut fixture: Fixture, retained: bool) -> Measurement {
-    let options = MirLoweringOptions::default();
+fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) -> Measurement {
+    // The synthetic scalar fixtures have no foundation or native dependencies.
+    let check = |sources: &SourceDatabase| {
+        SemanticDb::default()
+            .snapshot(sources.snapshot(), &options.cancel)
+            .unwrap()
+            .check_program(fixture.root, &options.cancel)
+            .unwrap()
+    };
     let prior = retained.then(|| {
-        let original = lower_program_to_mir(
-            &compilation(&checked(&fixture.sources, fixture.root)),
-            &options,
-        )
-        .unwrap();
+        let original =
+            lower_program_with_demands(&bare_compilation(&check(&fixture.sources)), &options, None)
+                .unwrap();
         let prior = history(&original);
         insert(&mut fixture.sources, "root", &fixture.replacement);
         prior
     });
     let start = Instant::now();
-    let source = checked(&fixture.sources, fixture.root);
+    let source = check(&fixture.sources);
     let checking = start.elapsed();
     work_metrics::reset();
     let start = Instant::now();
     let program = match prior {
-        Some((demands, headers)) => {
-            lower_program_to_mir_with_demands(&compilation(&source), &options, &demands, &headers)
-        }
-        None => lower_program_to_mir(&compilation(&source), &options),
+        Some((demands, headers)) => lower_program_with_demands(
+            &bare_compilation(&source),
+            &options,
+            Some((&demands, &headers)),
+        ),
+        None => lower_program_with_demands(&bare_compilation(&source), &options, None),
     }
     .unwrap();
     let lowering = start.elapsed();
@@ -142,7 +155,7 @@ fn measure(mut fixture: Fixture, retained: bool) -> Measurement {
         "module initialization hook missing"
     );
     assert!(counts.bodies > 0, "body generation hook missing");
-    assert!(counts.candidates > 0, "candidate verification hook missing");
+
     assert!(counts.rounds > 0, "scheduling pass hook missing");
     Measurement {
         program,
@@ -188,31 +201,29 @@ fn assert_no_regeneration(program: &VerifiedMirProgram, counts: Snapshot) {
         unique_bodies(program),
         "extract scheduling uses once per completed body",
     );
-    // Coverage expansion may legitimately require another candidate verification.
-    // Neither candidate nor scheduler-pass counts are an exactly-once contract.
+    assert_eq!(
+        counts.candidates, 1,
+        "assemble and verify one closed candidate"
+    );
 }
 
 fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
     let module = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == [owner])
+        .find(|module| module.identity.path_eq(&[owner]))
         .unwrap();
     let tables = module
         .abi
         .public_items
         .iter()
         .filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.bridge.is_some() => Some(table.declaration),
+            PublicItem::InterfaceTable(table) if table.key.is_bridge() => Some(table.key.clone()),
             _ => None,
         })
         .collect::<HashSet<_>>();
     let wrappers = module.functions.iter().filter(|function| {
-        program
-            .definitions()
-            .parent(function.instance.declaration)
-            .unwrap()
-            .is_some_and(|parent| tables.contains(&parent))
+        matches!(function.instance.generated.as_deref(), Some(GeneratedEntry::BridgeWrapper(wrapper)) if tables.contains(&wrapper.table))
     });
     let mut count = 0;
     for function in wrappers {
@@ -227,15 +238,14 @@ fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
 
 fn has_late_body(program: &VerifiedMirProgram) -> bool {
     program.modules().iter().any(|module| {
-        module.identity.path == ["provider"]
+        module.identity.path_eq(&["provider"])
             && module.functions.iter().any(|function| {
-                program
-                    .definitions()
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "late")
-                    && function.instance.arguments == [Ty::Builtin(BuiltinType::I32)]
+                function
+                    .instance
+                    .declaration
+                    .name()
+                    .is_some_and(|name| name == "late")
+                    && function.instance.arguments == [Ty::builtin(BuiltinType::I32)]
             })
     })
 }
@@ -249,8 +259,12 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
         "root",
         "use pkg::provider; fn main() -> i32 { provider::late(7) }",
     );
-    let original =
-        lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
+    let original = lower_program_with_demands(
+        &compilation(&checked(&sources, root)),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     assert!(has_late_body(&original));
     let (demands, headers) = history(&original);
 
@@ -267,7 +281,8 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
         "use pkg::provider; fn main() -> i32 { 0 }",
     );
     let source = checked(&sources, root);
-    let without_history = lower_program_to_mir(&compilation(&source), &Default::default()).unwrap();
+    let without_history =
+        lower_program_with_demands(&compilation(&source), &Default::default(), None).unwrap();
     let wrappers = wrapper_count(&without_history, "provider");
     assert!(
         wrappers > 0,
@@ -279,55 +294,55 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     // missing generic body in that same output module. The resumed planner must
     // neither regenerate the wrapper nor confuse its output slot with a body.
     work_metrics::reset();
-    let candidate = lower_program_to_mir_with_demands(
+    let candidate = lower_program_with_demands(
         &compilation(&source),
         &Default::default(),
-        &demands,
-        &headers,
+        Some((&demands, &headers)),
     )
     .unwrap();
     let counts = work_metrics::snapshot();
     assert!(has_late_body(&candidate));
     assert_eq!(wrapper_count(&candidate, "provider"), wrappers);
     assert_eq!(body_count(&candidate), body_count(&without_history) + 1);
-    lower_program_to_bytecode(&candidate, &Default::default()).unwrap();
     (candidate, counts)
 }
 
-fn assert_shared_box_layout(program: &VerifiedMirProgram) {
+fn assert_fixed_slot_box_layout(program: &VerifiedMirProgram) {
     let provider = program
         .modules()
         .iter()
-        .find(|module| module.identity.path == ["provider"])
+        .find(|module| module.identity.path_eq(&["provider"]))
         .unwrap();
-    let shared = provider
+    let methods = provider
         .functions
         .iter()
-        .filter(|function| {
-            function.semantic.generic.is_some()
-                && program
-                    .definitions()
-                    .resolve(function.instance.declaration)
-                    .unwrap()
-                    .last()
-                    .is_some_and(|part| part.name == "wrap")
-        })
+        .filter(|function| function.instance.declaration.name() == Some("wrap"))
         .collect::<Vec<_>>();
-    assert_eq!(shared.len(), 1, "one shared method, not one body per use");
-    let template = provider
+    let [method] = methods.as_slice() else {
+        panic!("expected one fixed-slot method, got {}", methods.len());
+    };
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    assert_eq!(method.semantic.params.get(&1), Some(&boolean));
+    let layout = provider
         .structures
         .iter()
-        .find(|layout| layout.arguments.iter().any(|ty| !ty.is_concrete()))
-        .expect("shared method must carry a binder-scoped Box layout");
-    assert_eq!(
-        template.arguments,
-        [Ty::Parameter {
-            owner: template.declaration,
-            position: 0,
-        }],
+        .find(|layout| {
+            layout.declaration.name() == Some("Box") && layout.arguments == [boolean.clone()]
+        })
+        .expect("fixed method must carry a concrete Box<bool> layout");
+    assert_eq!(layout.fields.len(), 1);
+    assert_eq!(layout.fields[0].ty, boolean);
+    assert!(matches!(
+        method.semantic.result.as_ref().map(Ty::kind),
+        Some(TyKind::Struct(result))
+            if result.declaration == layout.declaration && result.arguments == layout.arguments
+    ));
+    assert!(
+        provider
+            .structures
+            .iter()
+            .all(|layout| layout.arguments.iter().all(Ty::is_concrete))
     );
-    assert_eq!(template.fields.len(), 1);
-    assert_eq!(template.fields[0].ty, template.arguments[0]);
 }
 
 fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
@@ -335,68 +350,53 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     insert(
         &mut sources,
         "provider",
-        r#"
-        pub struct Box<T> { pub val value: T }
-        pub trait Wrap {
-            fn wrap<T>(self, value: T) -> Box<T> { Box { value: value } }
-        }
-        struct Source {}
-        impl Wrap for Source {}
-        pub fn source() -> Wrap { Source {} }
-        pub fn late<T>(value: T) -> Box<T> { Box { value: value } }
-        "#,
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-provider.kgr"),
     );
-    let declarations = "use pkg::provider;";
     let root = insert(
         &mut sources,
         "root",
-        &format!(
-            "{declarations} fn main() -> i32 {{
-                provider::source().wrap(true);
-                provider::late(7).value
-            }}"
-        ),
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-live.kgr"),
     );
-    let original =
-        lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
+    let cancel = Default::default();
+    let check = |sources: &SourceDatabase| {
+        SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap()
+            .check_program(root, &cancel)
+            .unwrap()
+    };
+    let source = check(&sources);
+    let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
+    let original = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     assert!(has_late_body(&original));
     let (demands, headers) = history(&original);
     insert(
         &mut sources,
         "root",
-        &format!(
-            "{declarations} fn main() -> i32 {{
-                provider::source().wrap(true);
-                0
-            }}"
-        ),
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-candidate.kgr"),
     );
-    let source = checked(&sources, root);
-    let without_history = lower_program_to_mir(&compilation(&source), &Default::default()).unwrap();
-    assert_shared_box_layout(&without_history);
+    let source = check(&sources);
+    let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
+    let without_history = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    assert_fixed_slot_box_layout(&without_history);
     assert!(!has_late_body(&without_history));
-    lower_program_to_bytecode(&without_history, &Default::default())
-        .expect("shared-layout source-only control must lower to bytecode");
+    stripped(&without_history, &Default::default());
     work_metrics::reset();
-    let candidate = lower_program_to_mir_with_demands(
-        &compilation(&source),
-        &Default::default(),
-        &demands,
-        &headers,
-    )
-    .unwrap();
+    let candidate =
+        lower_program_with_demands(&input, &Default::default(), Some((&demands, &headers)))
+            .unwrap();
     let counts = work_metrics::snapshot();
-    assert_shared_box_layout(&candidate);
+    assert_fixed_slot_box_layout(&candidate);
     assert!(has_late_body(&candidate));
     assert!(candidate.modules().iter().any(|module| {
-        module.identity.path == ["provider"]
+        module.identity.path_eq(&["provider"])
             && module.structures.iter().any(|layout| {
-                layout.arguments == [Ty::Builtin(BuiltinType::I32)]
-                    && layout.fields[0].ty == Ty::Builtin(BuiltinType::I32)
+                layout.arguments == [Ty::builtin(BuiltinType::I32)]
+                    && layout.fields[0].ty == Ty::builtin(BuiltinType::I32)
             })
     }));
     assert_eq!(body_count(&candidate), body_count(&without_history) + 1);
-    lower_program_to_bytecode(&candidate, &Default::default()).unwrap();
+    stripped(&candidate, &Default::default());
     (candidate, counts)
 }
 
@@ -407,7 +407,7 @@ fn worklist_interface_wrapper_survives_late_retained_body_without_regeneration()
 }
 
 #[test]
-fn worklist_shared_layout_binders_survive_late_retained_body_without_regeneration() {
+fn worklist_fixed_slot_layout_survives_late_retained_body_without_regeneration() {
     let (candidate, counts) = late_layout_candidate();
     assert_no_regeneration(&candidate, counts);
 }
@@ -416,7 +416,7 @@ fn worklist_shared_layout_binders_survive_late_retained_body_without_regeneratio
 #[ignore = "bounded measurement; run explicitly with --ignored --nocapture --test-threads=1"]
 fn bounded_worklist_measurements() {
     println!(
-        "shape,retained,repetition,check_us,lower_us,initializations,body_generations,candidate_verifications,scheduling_passes,modules,unique_bodies,instructions,mir_bytes,scanned_bodies,candidate_us"
+        "shape,retained,repetition,check_us,lower_us,bytecode_us,kbc_export_us,initializations,body_generations,candidate_builds,scheduling_passes,modules,unique_bodies,mir_instructions,kbc_bytes,scanned_bodies,collection_us,candidate_us"
     );
     for shape in [Shape::Tiny]
         .into_iter()
@@ -427,8 +427,10 @@ fn bounded_worklist_measurements() {
             if retained && matches!(shape, Shape::Tiny) {
                 continue;
             }
+            let mut first_bytes = None;
             for repetition in 0..REPETITIONS {
-                let measurement = measure(fixture(shape), retained);
+                let measurement = measure(fixture(shape), retained, Default::default());
+                assert_no_regeneration(&measurement.program, measurement.counts);
                 let program = &measurement.program;
                 let instructions: usize = program
                     .modules()
@@ -437,11 +439,28 @@ fn bounded_worklist_measurements() {
                     .flat_map(|function| &function.blocks)
                     .map(|block| block.instructions.len() + usize::from(block.terminator.is_some()))
                     .sum();
-                let bytes = encode_program(program, &Default::default()).unwrap();
+                let cancel = Default::default();
+                let start = Instant::now();
+                let code = VerifiedCompactProgram::new(compact(program, &cancel), &cancel).unwrap();
+                let bytecode_time = start.elapsed();
+                let start = Instant::now();
+                let bytes = CompactArtifact::from_verified(code, &cancel)
+                    .unwrap()
+                    .to_bytes(&cancel)
+                    .unwrap();
+                let export_time = start.elapsed();
+                if let Some(first) = &first_bytes {
+                    assert_eq!(
+                        &bytes, first,
+                        "non-deterministic KBC for {shape:?}, retained={retained}"
+                    );
+                }
                 println!(
-                    "{shape:?},{retained},{repetition},{},{},{},{},{},{},{},{},{instructions},{},{},{}",
+                    "{shape:?},{retained},{repetition},{},{},{},{},{},{},{},{},{},{},{instructions},{},{},{},{}",
                     measurement.checking.as_micros(),
                     measurement.lowering.as_micros(),
+                    bytecode_time.as_micros(),
+                    export_time.as_micros(),
                     measurement.counts.initializations,
                     measurement.counts.bodies,
                     measurement.counts.candidates,
@@ -450,8 +469,10 @@ fn bounded_worklist_measurements() {
                     unique_bodies(program),
                     bytes.len(),
                     measurement.counts.scanned_bodies,
+                    measurement.counts.collection_work.as_micros(),
                     measurement.counts.candidate_work.as_micros(),
                 );
+                first_bytes.get_or_insert(bytes);
             }
         }
     }
@@ -460,15 +481,24 @@ fn bounded_worklist_measurements() {
 #[test]
 fn worklist_chain_and_converging_demands_do_not_regenerate_bodies() {
     for shape in [Shape::Tiny, Shape::Chain(4), Shape::Fanout(4)] {
-        let measurement = measure(fixture(shape), false);
+        let measurement = measure(fixture(shape), false, Default::default());
         assert_no_regeneration(&measurement.program, measurement.counts);
     }
 }
 
 #[test]
 fn worklist_retained_demands_do_not_regenerate_bodies() {
-    for shape in [Shape::Chain(4), Shape::Fanout(4)] {
-        let measurement = measure(fixture(shape), true);
+    for (shape, options) in [
+        (Shape::Chain(4), MirLoweringOptions::default()),
+        (
+            Shape::Fanout(4),
+            MirLoweringOptions {
+                optimization: Default::default(),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let measurement = measure(fixture(shape), true, options);
         assert_no_regeneration(&measurement.program, measurement.counts);
     }
 }
@@ -494,6 +524,7 @@ fn worklist_recursive_dependency_reuses_the_admitted_body() {
             expected_bodies: 2,
         },
         false,
+        Default::default(),
     );
     assert_no_regeneration(&measurement.program, measurement.counts);
 }

@@ -47,9 +47,9 @@ No implementation changes or Cargo validation were performed during planning.
 | [Snapshot store](../crates/kagari-runtime/src/execution_metadata/interfaces.rs) | Heap wrappers locate snapshots directly; full metadata IDs remain separately checked. Multiple heap aliases and metadata-only roots have distinct lifetimes. Recover through the checked live snapshot, never an obsolete wrapper payload or unrooted slot index. |
 | [Interface construction and upcasts](../crates/kagari-runtime/src/objects/interfaces.rs) | Construction and parent views validate payloads and retain supplying metadata. Reuse receiver admission and lifetime rules on extraction, including mutable host liveness checks. |
 | [Type compatibility](../crates/kagari-runtime/src/frame/types/compatibility.rs) | TypeView carries lexical provenance, normalizes applied types and compares compatible layout graphs. Audit its exact suitability for extraction; a scoped ID, closed spelling or Rust TypeId alone is insufficient. |
-| [Checked storage](../crates/kagari-runtime/src/gc/directory.rs), [field codec](../crates/kagari-runtime/src/gc/fields.rs) | Stable full identities locate typed payloads and packed struct bytes. Downcast returns the same checked payload, not a field copy or arena address; preserve owner/generation and scoped-view exclusion. |
+| [Checked storage](../crates/kagari-runtime/src/gc/directory.rs), [field codec](../crates/kagari-runtime/src/gc/fields.rs) | Stable full identities locate typed payloads and packed struct bytes. Downcast returns the same checked payload, not a field copy or arena address; preserve owner/generation checks and exclude scope-bound Host capabilities. |
 | [Runtime values](../crates/kagari-runtime/src/value.rs) | Value is unrooted transport. Copying its tag/handle neither keeps the payload alive nor establishes a complete semantic type. |
-| [HIR method checking](../crates/kagari-hir/src/typeck/body/methods.rs) | Owns member resolution and records checked operations separately from spelling. Resolve intrinsic/member collisions here, not by backend string matching. |
+| [Semantic method checking](../crates/kagari-sema/src/typeck/body/methods.rs) | Owns member resolution and records checked operations separately from spelling. Resolve intrinsic/member collisions here, not by backend string matching. |
 | [Grammar](kagari.ebnf) | Existing call suffixes use `::<T>()`; no new generic-call syntax is needed. |
 | [Identity tests](../crates/kagari/src/runtime/tests/language/interface_identity.rs), [host interfaces](../crates/kagari/tests/artifact_features/host_interfaces.rs), [generic reload](../crates/kagari/src/runtime/tests/embedding/generic_reload.rs) | Existing owners cover sharing, source/artifact routes, host admission and pinned generic operations. Extend distinct missing contracts rather than duplicating smoke suites. |
 
@@ -168,7 +168,7 @@ Valid incompatible types yield mismatch; invalid ownership/liveness still traps.
 | --- | --- |
 | syntax / HIR / analysis | Parse existing call syntax; resolve names, target types and eligibility; record an explicit checked operation; provide diagnostics, completion and target-type navigation. |
 | types / contract | Own source-independent admissibility and operand/result contracts, including generic environments and Option identity. No source-analysis dependency. |
-| MIR / compiler / bytecode | Carry and verify the checked operation and complete target identity through lowering, serialization and definition remapping. Do not rediscover it from member names. |
+| MIR / compiler / bytecode | Carry and verify the checked operation and complete target identity through lowering, file-local serialization and linked declaration checks. Do not rediscover it from member names. |
 | runtime | Own receiver validity, concrete matching, version compatibility, payload recovery and root/metadata lifetime. Both operations share one semantic predicate. |
 | VM / native preparation | Execute the checked operation through runtime semantics. Unsupported native bodies select the interpreter before entry; no partial native execution followed by fallback. |
 
@@ -213,8 +213,8 @@ inspection gate, not a claim that executable behavior exists.
 
 ### DC02 — Implement verified executable and runtime semantics
 
-- Add source-independent operation contracts, MIR/bytecode validation and codec
-  remapping; update affected consumers coherently.
+- Add source-independent operation contracts, MIR/bytecode validation and bounded
+  codec support; check the target in the declaring module or linked dependency closure.
 - Implement the shared receiver-validation/matching/recovery path with checked
   generic/version provenance and traced result construction.
 - Wire interpreter execution and native support selection. Exercise operations
@@ -272,7 +272,7 @@ distinct evidence even when they share a script fixture.
 | Evaluation/lifetime | Once-only receiver effects, unchanged trap order, roots during result allocation, result surviving wrapper release, and cleanup on failure. |
 | Access/host | Ordinary List-to-Vec recovery, wrapper non-transparency, durable registered host recovery, revoked/foreign handles and preserved scoped borrow/member checks. |
 | Versions | Compatible body reload, incompatible concrete contracts, retained generic provenance, old interface dispatch and subsequent recovered-value calls. |
-| Executable products | Source-free serialized execution, definition remapping, forged target/result/generic evidence rejection and pre-entry backend selection. |
+| Executable products | Source-free serialized execution, rejection of undeclared or unreachable targets, forged target/result/generic evidence rejection and pre-entry backend selection. |
 
 At each phase, record exact selected commands, rationale, outcomes and skipped
 cases in the ledger. Test names for new operations are established with their

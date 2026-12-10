@@ -1,0 +1,36 @@
+mod provider {
+    pub trait KeyProof {}
+    pub trait ChildProof: KeyProof {}
+    pub trait Parent<T> {
+        fn read(self) -> T;
+    }
+    pub trait Child<T>: Parent<T> {}
+    pub struct Box<T> {
+        val item: T
+    }
+    impl<T> Parent<T> for Box<T> where T: KeyProof {
+        fn read(self) -> T {
+            self.item
+        }
+    }
+    impl<T> Child<T> for Box<T> where T: ChildProof {}
+    pub fn boxed<T>(item: T) -> Box<T> {
+        Box { item: item }
+    }
+}
+
+use crate::provider::{Child, ChildProof, KeyProof, Parent};
+
+pub struct Key {
+    val value: i32
+}
+
+impl KeyProof for Key {}
+
+impl ChildProof for Key {}
+
+pub fn read() -> i32 {
+    val child: Child<Key> = provider::boxed(Key { value: 42 });
+    val parent: Parent<Key> = child;
+    parent.read().value
+}

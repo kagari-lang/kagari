@@ -1,0 +1,3 @@
+pub host struct Channel;
+
+pub native fn notify(channel: Channel);

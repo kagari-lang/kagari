@@ -4,6 +4,7 @@ struct Counter {
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.value > 0 {
             val n = self.value;
@@ -12,6 +13,14 @@ impl Iterator for Counter {
         } else {
             None
         }
+    }
+}
+
+impl Iterable for Counter {
+    type Item = i32;
+
+    fn iter(self) -> Iterator<Item = i32> {
+        self
     }
 }
 

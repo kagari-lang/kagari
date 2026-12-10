@@ -1,17 +1,18 @@
 //! Select admitted associated constants after applying an instance's type arguments.
 
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::table::DefinitionId, span::Span};
-use kagari_hir::{
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, scalar::ScalarValue, table::ResolvedAssociatedConst},
-    types::{TypeId, TypeSubstitution},
+    types::TypeSubstitution,
 };
+use kagari_types::ty::{Ty, TyKind};
 
 impl InstancePlanner<'_> {
     pub fn constant(&self, declaration: &DefinitionId) -> Option<ScalarValue> {
-        let module = self.modules.get(&self.module_handle(*declaration))?;
+        let module = self.declaration_module(declaration)?;
         let ResolvedName::Const(id) = module
             .environment()
             .declarations()
@@ -33,18 +34,24 @@ impl InstancePlanner<'_> {
         bounds: &GenericBounds,
         span: Span,
     ) -> Result<ScalarValue, MirLoweringError> {
+        let Some(interface) = &fact.interface else {
+            return self
+                .constant(&fact.member)
+                .ok_or(MirLoweringError::MissingBinding(
+                    "checked inherent constant",
+                ));
+        };
         let types = self.arguments(
-            &[fact.receiver.clone(), TypeId::Trait(fact.interface.clone())],
+            &[fact.receiver.clone(), Ty::interface(interface.clone())],
             substitution,
             span,
         )?;
-        let TypeId::Trait(interface) = &types[1] else {
+        let TyKind::Trait(interface) = types[1].kind() else {
             return Err(MirLoweringError::MissingBinding("constant trait"));
         };
         let (implementation, _) = self
             .catalog
             .concrete_interface_implementation(
-                &self.definitions(),
                 interface,
                 &types[0],
                 bounds,

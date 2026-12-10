@@ -1,0 +1,49 @@
+struct Cursor {
+    var done: bool
+}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        if self.done {
+            None
+        } else {
+            self.done = true;
+            Some(42)
+        }
+    }
+}
+
+struct Values {}
+
+impl Iterable for Values {
+    type Item = i32;
+
+    fn iter(self) -> Iterator<Item = i32> {
+        Cursor { done: false }
+    }
+}
+
+trait Source: Iterable<Item = i32> {}
+
+impl Source for Values {}
+
+fn upcast(value: Source) -> Iterable<Item = i32> {
+    value
+}
+
+fn discard_upcast(value: Source) {
+    val _: Iterable<Item = i32> = value;
+}
+
+fn main() -> i32 {
+    val source: Source = Values {};
+    discard_upcast(source);
+    val values = upcast(source);
+    var total = 0;
+    for value in values {
+        total += value;
+    }
+    total
+}

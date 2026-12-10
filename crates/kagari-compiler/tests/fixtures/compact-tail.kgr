@@ -1,0 +1,31 @@
+pub fn rotate(count: i32, left: i32, right: i32) -> i32 {
+    if count == 0 {
+        return left - right;
+    }
+    return rotate(count - 1, right, left);
+}
+
+pub fn after_call(count: i32) -> i32 {
+    if count == 0 {
+        return 0;
+    }
+    return after_call(count - 1) + 1;
+}
+
+pub struct Label {
+    val value: i32
+}
+
+pub fn with_ref(count: i32, label: Label) -> i32 {
+    if count == 0 {
+        return count;
+    }
+    return with_ref(count - 1, label);
+}
+
+pub fn returns_ref(count: i32) -> Label {
+    if count == 0 {
+        return Label { value: count };
+    }
+    return returns_ref(count - 1);
+}

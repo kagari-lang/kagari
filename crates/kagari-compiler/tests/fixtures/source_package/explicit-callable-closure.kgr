@@ -1,0 +1,24 @@
+use core::ops::Fn;
+
+struct Number {
+    var value: i32
+}
+
+impl Fn<(i32,)> for Number {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        self.value + args[0]
+    }
+}
+
+fn convert(number: Number) -> fn(i32) -> i32 {
+    |x: i32| number.call((x,))
+}
+
+fn main() -> i32 {
+    val shared = Number { value: 2 };
+    val add = convert(shared);
+    shared.value = 3;
+    add(39)
+}

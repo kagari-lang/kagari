@@ -1,0 +1,7 @@
+use host::Player;
+
+fn denied(player: Player) {
+    player.rank = 3;
+    player.hidden;
+    player[0];
+}

@@ -2,7 +2,7 @@ use crate::{
     error::PackageError,
     manifest::{DependencySource, Inheritance, Manifest},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use rstest::rstest;
 
 const PACKAGE_PREFIX: &str = "[package]\nname = 'app'\nversion = '1.0.0'\n";
@@ -79,6 +79,8 @@ service = { package = "service-api", host = "approved/service", version = "2" }
 
 #[rstest]
 #[case::unsupported_build("build = 'script.kgr'", "unknown field")]
+#[case::package_namespace("namespace = 'example/app'", "unknown field `namespace`")]
+#[case::workspace_namespace("[workspace]\nnamespace = 'example/app'", "unknown field `namespace`")]
 #[case::remote_version(
     "[dependencies]\na = { version = '1' }",
     "remote acquisition is unsupported"

@@ -1,0 +1,85 @@
+use std::collections::{HashMap, Map, MutableMap};
+
+use std::hash::Hash;
+
+struct Key {
+    val number: i32,
+    val mode: i32
+}
+
+static var TABLE: HashMap<Key, i32> = HashMap::new();
+
+static var CURSOR: Option<Iterator<Item = (Key, i32)>> = None;
+
+static var TRACE: i32 = 0;
+
+static var NESTED_READ_OK: bool = false;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        TRACE = TRACE * 10 + self.mode + 1;
+        if self.mode == 1 {
+            val write: MutableMap<Key, i32> = TABLE;
+            val read: Map<Key, i32> = write;
+            NESTED_READ_OK = read.get(key(0)) == Some(10);
+        }
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        TRACE = TRACE * 10 + self.mode + 4;
+        if self.mode == 1 {
+            val alias: MutableMap<Key, i32> = TABLE;
+            alias.insert(key(2), 99);
+        }
+        if self.mode == 3 {
+            return fail_eq(self.number - other.number);
+        }
+        self.number == other.number
+    }
+}
+
+impl Eq for Key {}
+
+fn key(mode: i32) -> Key {
+    Key { number: 1, mode: mode }
+}
+
+fn fail_eq(divisor: i32) -> bool {
+    1 / divisor == 0
+}
+
+pub fn start() {
+    TABLE.insert(key(0), 10);
+    CURSOR = Some(TABLE.iter());
+    TRACE = 0;
+}
+
+pub fn attempt(guarded_write: bool) {
+    val mode = if guarded_write {
+        1
+    } else {
+        3
+    };
+    TABLE.insert(key(mode), 20);
+}
+
+pub fn effects() ->(i32, bool) {
+    (TRACE, NESTED_READ_OK)
+}
+
+pub fn original_value_is_live() -> bool {
+    TABLE.len() == 1 && TABLE.get(key(0)) == Some(10)
+}
+
+pub fn overwrite_and_read() -> Option<i32> {
+    TABLE.insert(key(0), 42);
+    if val Some(cursor) = CURSOR {
+        if val Some((_, value)) = cursor.next() {
+            return Some(value);
+        }
+    }
+    None
+}

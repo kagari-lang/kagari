@@ -1,4 +1,4 @@
-use std::cmp::{ Ordering };
+use std::cmp::{Ordering};
 
 trait Compare<R> {
     fn choose<K: Ord>(self, left: K, right: K) -> K;
@@ -27,7 +27,7 @@ trait Relay {
 impl Relay for i32 {}
 
 fn main() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0;
     val source = Source { value: 1 };
     val text: String = relay.relay(source, "a", "b");
     if text == "b" {

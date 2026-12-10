@@ -1,33 +1,106 @@
 //! Instantiate assumptions and select implementations within the compilation budget.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::identity::table::DefinitionId;
-use kagari_hir::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_sema::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     language::semantics::ProtocolSemantics,
     typeck::GenericBounds,
-    types::{NominalType, TypeId, TypeSubstitution},
+    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_types::{declaration::requirement::NativeCallableRequirement, language::Protocol};
-use std::collections::HashSet;
+use kagari_types::{
+    declaration::AssociatedTypeDef,
+    language::{Protocol, binding::member_comparison, operation::NativeCallableRequirement},
+    ty::{
+        NominalTy, Ty, TyKind,
+        inheritance::{TraitAncestry, interface_upcast_targets},
+        substitution::TypeTransformError,
+    },
+};
+use std::collections::{HashMap, HashSet};
 
-/// Select only the recursive composition that needs script-aware equality/hash.
+/// Select primitive, explicit or memberwise lowering for a checked equality/hash operation.
 pub(crate) enum ProtocolPlan {
     Primitive,
     Method {
-        interface: NominalType,
+        interface: NominalTy,
         method: DefinitionId,
     },
-    Tuple(Vec<TypeId>),
-    Enum(Vec<(usize, Vec<TypeId>)>),
+    Tuple(Vec<Ty>),
+    Enum(Vec<(usize, Vec<Ty>)>),
     Runtime,
 }
 
 impl InstancePlanner<'_> {
+    pub(super) fn dynamic_ancestry(
+        &self,
+        source: &NominalTy,
+        receiver: &Ty,
+    ) -> Result<Vec<NominalTy>, MirLoweringError> {
+        let cancel = &self.options.cancel;
+        let mut contracts = HashMap::new();
+        // Materialize portable ancestry inputs only for declarations reachable
+        // from this value, rather than rebuilding the scoped catalog's ABI.
+        for parent in self.catalog.trait_closure(source, receiver, cancel)? {
+            self.check()?;
+            let declaration = parent.declaration;
+            if contracts.contains_key(&declaration) {
+                continue;
+            }
+            let signature =
+                self.catalog
+                    .trait_(&declaration)
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "checked interface ancestry declaration",
+                    ))?;
+            let parameters: Vec<_> = signature
+                .generic_params
+                .iter()
+                .map(NamedGenericParam::identity)
+                .collect();
+            let outputs: Vec<_> = signature
+                .associated_types
+                .keys()
+                .map(|member| AssociatedTypeDef {
+                    declaration: member.clone(),
+                    generic_params: signature
+                        .associated_type_parameters
+                        .get(member)
+                        .map(|inputs| {
+                            inputs
+                                .parameters
+                                .iter()
+                                .map(NamedGenericParam::identity)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    parameter_bounds: vec![],
+                    bounds: vec![],
+                })
+                .collect();
+            contracts.insert(declaration, (parameters, &signature.supertraits, outputs));
+        }
+        interface_upcast_targets(source, receiver, cancel, &|id| {
+            let (generic_params, supertraits, associated_types) = contracts.get(id)?;
+            Some(TraitAncestry {
+                generic_params,
+                supertraits,
+                associated_types,
+            })
+        })
+        .map_err(|error| match error {
+            TypeTransformError::Cancelled => MirLoweringError::Cancelled,
+            TypeTransformError::LimitExceeded => {
+                MirLoweringError::ImplementationSearchLimitExceeded
+            }
+            _ => MirLoweringError::MissingBinding("exact interface ancestry"),
+        })
+    }
+
     pub(crate) fn protocol_adapter_result(
         &self,
-        interface: &NominalType,
-        receiver: &TypeId,
-    ) -> Result<TypeId, MirLoweringError> {
+        interface: &NominalTy,
+        receiver: &Ty,
+    ) -> Result<Ty, MirLoweringError> {
         let method = self
             .catalog
             .trait_(&interface.declaration)
@@ -36,7 +109,6 @@ impl InstancePlanner<'_> {
                 "iteration adapter contract",
             ))?;
         Ok(self.catalog.normalize_type(
-            &self.definitions(),
             &method
                 .return_type
                 .with_self(&method.owner, receiver)
@@ -47,18 +119,12 @@ impl InstancePlanner<'_> {
     pub(crate) fn has_protocol_application(
         &self,
         required: &NativeCallableRequirement,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
     ) -> Result<bool, MirLoweringError> {
         Ok(self
             .catalog
-            .implicit_protocol_application(
-                &self.definitions(),
-                required,
-                receiver,
-                interface,
-                &self.options.cancel,
-            )
+            .implicit_protocol_application(required, receiver, interface, &self.options.cancel)
             .map_err(|_| MirLoweringError::MissingBinding("checked protocol adapter"))?
             .is_some())
     }
@@ -66,36 +132,49 @@ impl InstancePlanner<'_> {
     pub(crate) fn protocol_plan(
         &self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         bounds: &GenericBounds,
     ) -> Result<ProtocolPlan, MirLoweringError> {
-        let dynamic = if let TypeId::Trait(child) = ty {
-            self.catalog
-                .interface_closure(&self.definitions(), child, ty, &self.options.cancel)?
+        let dynamic = if let TyKind::Trait(child) = ty.kind() {
+            self.dynamic_ancestry(child, ty)?
                 .iter()
-                .any(|parent| {
-                    Protocol::from_definition(&parent.declaration, &self.definitions())
-                        == Some(protocol)
-                })
+                .any(|parent| Protocol::from_definition(&parent.declaration) == Some(protocol))
         } else {
             false
         };
-        if !matches!(ty, TypeId::Generic(_)) && !dynamic && !self.has_custom_protocol(ty, bounds)? {
-            return Ok(ProtocolPlan::Primitive);
+        if !matches!((ty).kind(), TyKind::Parameter(_))
+            && !dynamic
+            && !self.has_custom_protocol(ty, bounds)?
+        {
+            let members = match protocol {
+                Protocol::PartialEq => match ty.kind() {
+                    TyKind::Tuple(_) => true,
+                    TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
+                    _ => false,
+                },
+                // A Core enum's selected variant uses a symbolic tag. Lower it
+                // explicitly even inside an otherwise primitive tuple.
+                Protocol::Hash => contains_core_enum(ty),
+                _ => false,
+            };
+            return if members {
+                self.member_protocol_plan(ty)
+            } else {
+                Ok(ProtocolPlan::Primitive)
+            };
         }
-        let interface =
-            protocol
-                .nominal(&self.definitions())
-                .ok_or(MirLoweringError::MissingBinding(
-                    "generic equality protocol",
-                ))?;
+        let interface = protocol
+            .nominal(self.catalog)
+            .ok_or(MirLoweringError::MissingBinding(
+                "generic equality protocol",
+            ))?;
         let method = self
             .catalog
             .trait_(&interface.declaration)
             .and_then(|contract| contract.methods.first())
-            .map(|method| method.id)
+            .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))?;
-        if matches!(ty, TypeId::Generic(_))
+        if matches!((ty).kind(), TyKind::Parameter(_))
             || dynamic
             || self
                 .implementation_method(&method, &interface, ty, bounds)?
@@ -103,9 +182,13 @@ impl InstancePlanner<'_> {
         {
             return Ok(ProtocolPlan::Method { interface, method });
         }
-        Ok(match ty {
-            TypeId::Tuple(members) => ProtocolPlan::Tuple(members.clone()),
-            TypeId::Enum(nominal) => {
+        self.member_protocol_plan(ty)
+    }
+
+    fn member_protocol_plan(&self, ty: &Ty) -> Result<ProtocolPlan, MirLoweringError> {
+        Ok(match ty.kind() {
+            TyKind::Tuple(members) => ProtocolPlan::Tuple(members.clone()),
+            TyKind::Enum(nominal) => {
                 let contract = self
                     .catalog
                     .enumeration(&nominal.declaration)
@@ -126,7 +209,7 @@ impl InstancePlanner<'_> {
                                 variant
                                     .payload
                                     .iter()
-                                    .map(|ty| ty.instantiate(&substitution))
+                                    .map(|ty| ty.substitute(&substitution))
                                     .collect(),
                             )
                         })
@@ -142,15 +225,13 @@ impl InstancePlanner<'_> {
         scope: &GenericBounds,
         substitution: &TypeSubstitution,
     ) -> Result<GenericBounds, MirLoweringError> {
-        let mut bounds = GenericBounds::new();
+        let mut bounds = GenericBounds::default();
         for (ty, constraints) in scope {
-            let actual = self
-                .catalog
-                .normalize_type(&self.definitions(), &ty.instantiate(substitution));
+            let actual = self.catalog.normalize_type(&ty.substitute(substitution));
             bounds.entry(actual).or_default().extend(
                 constraints
                     .iter()
-                    .map(|interface| interface.instantiate(substitution)),
+                    .map(|interface| interface.substitute(substitution)),
             );
         }
         Ok(self
@@ -161,12 +242,11 @@ impl InstancePlanner<'_> {
     pub(crate) fn implementation_method(
         &self,
         method: &DefinitionId,
-        interface: &NominalType,
-        ty: &TypeId,
+        interface: &NominalTy,
+        ty: &Ty,
         bounds: &GenericBounds,
-    ) -> Result<Option<(DefinitionId, Vec<TypeId>)>, MirLoweringError> {
+    ) -> Result<Option<(DefinitionId, Vec<Ty>)>, MirLoweringError> {
         Ok(self.catalog.implementation_method(
-            &self.definitions(),
             method,
             interface,
             ty,
@@ -183,7 +263,7 @@ impl InstancePlanner<'_> {
 
     fn has_custom_protocol(
         &self,
-        ty: &TypeId,
+        ty: &Ty,
         bounds: &GenericBounds,
     ) -> Result<bool, MirLoweringError> {
         let mut pending = vec![ty.clone()];
@@ -198,20 +278,19 @@ impl InstancePlanner<'_> {
                     "protocol composition exceeds type node limit",
                 ));
             }
-            match &ty {
-                TypeId::Trait(_) | TypeId::Generic(_) => return Ok(true),
-                TypeId::Array(_)
-                | TypeId::NativeObject(_)
-                | TypeId::Struct(_)
-                | TypeId::Enum(_) => {
+            match ty.kind() {
+                TyKind::Trait(_) | TyKind::Parameter(_) => return Ok(true),
+                TyKind::Array(_)
+                | TyKind::NativeObject(_)
+                | TyKind::Struct(_)
+                | TyKind::Enum(_) => {
                     // Primitive member composition needs no method import.
                     // A checked explicit implementation requires its callable.
                     if self
                         .catalog
                         .concrete_interface_implementation(
-                            &self.definitions(),
                             &Protocol::PartialEq
-                                .nominal(&self.definitions())
+                                .nominal(self.catalog)
                                 .expect("registered protocol identity"),
                             &ty,
                             bounds,
@@ -225,7 +304,7 @@ impl InstancePlanner<'_> {
                     {
                         return Ok(true);
                     }
-                    if let TypeId::Enum(n) = &ty
+                    if let TyKind::Enum(n) = ty.kind()
                         && let Some(contract) = self.catalog.enumeration(&n.declaration)
                     {
                         let substitution = contract
@@ -236,15 +315,23 @@ impl InstancePlanner<'_> {
                             .collect();
                         pending.extend(
                             contract.variants.iter().flat_map(|v| {
-                                v.payload.iter().map(|t| t.instantiate(&substitution))
+                                v.payload.iter().map(|t| t.substitute(&substitution))
                             }),
                         );
                     }
                 }
-                TypeId::Tuple(members) => pending.extend(members.iter().cloned()),
+                TyKind::Tuple(members) => pending.extend(members.iter().cloned()),
                 _ => {}
             }
         }
         Ok(false)
+    }
+}
+
+fn contains_core_enum(ty: &Ty) -> bool {
+    match ty.kind() {
+        TyKind::Enum(nominal) => member_comparison(&nominal.declaration),
+        TyKind::Tuple(fields) => fields.iter().any(contains_core_enum),
+        _ => false,
     }
 }

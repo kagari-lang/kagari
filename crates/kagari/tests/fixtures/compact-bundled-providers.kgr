@@ -1,0 +1,496 @@
+use core::cmp::{Eq, PartialEq};
+
+use core::fmt::Debug;
+
+use core::ops::Index;
+
+use core::char::CharTryFromError;
+
+use core::iter::{Iterable, Iterator, Product, Sum};
+
+use core::num::{ParseError, TryFromIntError};
+
+use core::str::FromStr;
+
+use std::collections::{
+    List,
+    Map,
+    MutableList,
+    MutableMap,
+    MutableSet,
+    Set,
+    list_content_equal,
+    map_content_equal,
+    set_content_equal
+};
+
+use std::io::print;
+
+use std::io::println;
+
+use std::math::FloatMath;
+
+use std::task::{TaskScope, join};
+
+pub async fn task_provider(scope: TaskScope) -> i32 {
+    val future = join(
+        async {
+            40
+        },
+        async {
+            2
+        }
+    );
+    match scope.spawn(future) {
+        Ok(task) => {
+            val (left, right) = task.await;
+            left + right
+        },
+        Err(_) => -1,
+    }
+}
+
+pub fn providers() {
+    val strings = ["　é—kagari　"];
+    val scalars = [2u64, 3u64];
+    val text = strings.index(0u64).trim_start().trim_end().replace("—", "-");
+    val empty = String::default();
+    if !empty.is_empty() || !text.starts_with("é") || !text.ends_with("kagari") ||
+        !text.contains("-") {
+        return;
+    }
+    val offset = match text.find("kagari") {
+        Some(index) => index,
+        None => 0u64,
+    };
+    if strings.len() == 1u64 && !scalars.is_empty() && offset == scalars.index(1u64) {
+        match text.find("missing") {
+            Some(_) => print("unexpected match"),
+            None => {
+                print(empty);
+                println(text.slice(0u64, text.len()));
+                compare_arrays();
+                numeric_methods();
+                scalar_conversions();
+                reductions();
+                list_dispatch(NarrowList { values: [40i8, -7i8, 9i8], count: 3u64 });
+                compare_sets();
+                compare_maps();
+                preview_list();
+            },
+        };
+    }
+}
+
+struct Item {
+    val value: i32,
+    val calls: [i32],
+    var rewrite: Option<[Item]>
+}
+
+impl PartialEq for Item {
+    fn eq(self, other: Self) -> bool {
+        self.calls[0] += 1;
+        match self.rewrite {
+            Some(items) => {
+                items[1] = other;
+            },
+            None => {},
+        };
+        val scratch = [self.value; 120000];
+        scratch[119999] == other.value
+    }
+}
+
+fn compare_arrays() {
+    val calls = [0];
+    val a = Item { value: 1, calls: calls, rewrite: None };
+    val b = Item { value: 2, calls: calls, rewrite: None };
+    val left = [a, b];
+    val right = [a, a];
+    a.rewrite = Some(right);
+    if left == right || calls[0] != 2 {
+        return;
+    }
+    a.rewrite = Some(left);
+    if left == right && calls[0] == 4 && [[1, 2]] == [[1, 2]] {
+        println("array comparison");
+    }
+}
+
+fn numeric_methods() {
+    val max = 127i8;
+    val checked = match max.checked_add(1i8) {
+        Some(_) => false,
+        None => true,
+    };
+    val quotient = match max.checked_div(2i8) {
+        Some(value) => value,
+        None => -1i8,
+    };
+    val (wrapped, overflow) = max.overflowing_add(1i8);
+    val byte = 0u8;
+    val base = -1.0f64;
+    val core_float = 1.0f32;
+    if checked && quotient == 63i8 && wrapped == -128i8 && overflow &&
+        byte.wrapping_add_signed(-2i8) == 254u8 &&
+        i32::default() == 0 &&
+        core_float.clamp(0.0f32, 0.5f32).to_bits() == 1056964608u32 &&
+        base.powi(16777217i32) == -1.0f64 {
+        println("numeric methods");
+    }
+}
+
+fn scalar_conversions() {
+    val parsed = match u64::from_str("18446744073709551615") {
+        Ok(value) => value,
+        Err(_) => 0u64,
+    };
+    val parsed_overflow = match u64::from_str("18446744073709551616") {
+        Ok(_) => false,
+        Err(ParseError::OutOfRange) => true,
+        Err(_) => false,
+    };
+    val narrow = match i8::try_from(-63i32) {
+        Ok(value) => value,
+        Err(_) => 0i8,
+    };
+    val rejected = match i8::try_from(-129i32) {
+        Ok(_) => false,
+        Err(TryFromIntError::OutOfRange) => true,
+    };
+    val surrogate = match char::try_from(55296u32) {
+        Ok(_) => false,
+        Err(CharTryFromError::InvalidScalar) => true,
+    };
+    val letter = match char::try_from(233u32) {
+        Ok(value) => value,
+        Err(_) => char::default(),
+    };
+    if parsed == 18446744073709551615u64 && parsed_overflow && narrow == -63i8 && rejected &&
+        surrogate &&
+        u32::from(letter) == 233u32 {
+        println(String::from(letter));
+    }
+}
+
+struct NarrowCursor {
+    val values: [i8],
+    var index: u64,
+}
+
+impl Iterator for NarrowCursor {
+    type Item = i8;
+
+    fn next(self) -> Option<i8> {
+        if self.index == self.values.len() {
+            None
+        } else {
+            val next = self.values[self.index];
+            self.index += 1u64;
+            Some(next)
+        }
+    }
+}
+
+fn reductions() {
+    val cursor: Iterator<Item = i8> = NarrowCursor { values: [40i8, -7i8, 9i8], index: 0u64 };
+    val total = <i8 as Sum<i8>>::sum(cursor);
+    val empty_product = <i8 as Product<i8>>::product(cursor);
+    if total == 42i8 && empty_product == 1i8 {
+        println("reductions");
+    }
+}
+
+struct NarrowList {
+    val values: [i8],
+    val count: u64
+}
+
+impl Index<u64> for NarrowList {
+    type Output = i8;
+
+    fn index(self, index: u64) -> i8 {
+        self.values[index]
+    }
+}
+
+impl Iterable for NarrowList {
+    type Item = i8;
+
+    fn iter(self) -> Iterator<Item = i8> {
+        NarrowCursor { values: self.values, index: 0u64 }
+    }
+}
+
+impl List<i8> for NarrowList {
+    fn len(self) -> u64 {
+        self.count
+    }
+
+    fn is_empty(self) -> bool {
+        self.values.is_empty()
+    }
+
+    fn get(self, index: u64) -> Option<i8> {
+        if index < self.values.len() {
+            Some(self.values[index])
+        } else {
+            None
+        }
+    }
+}
+
+impl Debug for NarrowList {
+    fn debug(self) -> String {
+        self.values[0] += 1i8;
+        "concrete list"
+    }
+}
+
+struct ListPreview {
+    val list: List<i8>,
+    val calls: [i32]
+}
+
+impl Debug for ListPreview {
+    fn debug(self) -> String {
+        self.calls[0] += 1;
+        val list = self.list;
+        "{list:?}"
+    }
+}
+
+fn preview_list() {
+    val concrete = NarrowList { values: [40i8, 2i8], count: 2u64 };
+    val list: List<i8> = concrete;
+    val calls = [0];
+    val dynamic: Debug = ListPreview { list: list, calls: calls };
+    val boxed: Debug = list;
+    val direct = "{list:?}";
+    val scratch = [0; 150000];
+    val indirect = dynamic.debug();
+    val reboxed = boxed.debug();
+    if list.index(0u64) == 40i8 && scratch[149999] == 0 && calls[0] == 1 {
+        val unboxed = concrete.debug();
+        if list.index(0u64) == 41i8 {
+            println("{direct}/{indirect}/{reboxed}/{unboxed}");
+        }
+    }
+}
+// Admit all six exact Native applications even where this fixture has no mutable storage.
+pub fn preview_collections(
+    list: List<i8>,
+    mutable_list: MutableList<i8>,
+    set: Set<i8>,
+    mutable_set: MutableSet<i8>,
+    map: Map<i8, String>,
+    mutable_map: MutableMap<i8, String>
+) -> String {
+    "{list:?}{mutable_list:?}{set:?}{mutable_set:?}{map:?}{mutable_map:?}"
+}
+
+fn list_dispatch(list: List<i8>) {
+    val count = list.len();
+    val cursor = list.iter();
+    match (count, cursor.next(), cursor.next(), cursor.next(), cursor.next()) {
+        (3u64, Some(40i8), Some(- 7i8), Some(9i8), None) => {
+            val same: List<i8> = NarrowList { values: [40i8, -7i8, 9i8], count: 3u64 };
+            val reordered: List<i8> = NarrowList { values: [40i8, 9i8, -7i8], count: 3u64 };
+            val longer: List<i8> = NarrowList { values: [40i8], count: 4u64 };
+            if list_content_equal(list, same) && !list_content_equal(list, reordered) &&
+                !list_content_equal(list, longer) {
+                println("list interface");
+            }
+        },
+        _ => {},
+    };
+}
+
+pub fn inconsistent_list_length() {
+    val left: List<i8> = NarrowList { values: [1i8, 2i8], count: 1u64 };
+    val right: List<i8> = NarrowList { values: [1i8], count: 1u64 };
+    list_content_equal(left, right);
+}
+
+struct NarrowSet {
+    val values: [i8]
+}
+
+impl Iterable for NarrowSet {
+    type Item = i8;
+
+    fn iter(self) -> Iterator<Item = i8> {
+        NarrowCursor { values: self.values, index: 0u64 }
+    }
+}
+
+impl Set<i8> for NarrowSet {
+    fn len(self) -> u64 {
+        self.values.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.values.is_empty()
+    }
+
+    fn contains(self, value: i8) -> bool {
+        var index = 0u64;
+        while index < self.values.len() {
+            if self.values[index] == value {
+                return true;
+            }
+            index += 1u64;
+        }
+        false
+    }
+}
+
+fn compare_sets() {
+    val left: Set<i8> = NarrowSet { values: [1i8, 2i8, 3i8] };
+    val same: Set<i8> = NarrowSet { values: [3i8, 1i8, 2i8] };
+    val different: Set<i8> = NarrowSet { values: [3i8, 1i8, 4i8] };
+    if set_content_equal(left, same) && !set_content_equal(left, different) {
+        println("set content equality");
+    }
+}
+
+struct CompareLog {
+    val events: [i32],
+    var position: u64
+}
+
+impl CompareLog {
+    fn add(self, event: i32) {
+        self.events[self.position] = event;
+        self.position += 1u64;
+    }
+}
+
+struct MapKey {
+    val id: i32,
+    val group: i32,
+    val log: CompareLog
+}
+
+impl PartialEq for MapKey {
+    fn eq(self, other: Self) -> bool {
+        self.log.add(10 + self.id * 3 + other.id);
+        // Force collection while tuples and copied value fields are held by Native.
+        val scratch = [self.group; 120000];
+        scratch[119999] == other.group
+    }
+}
+
+impl Eq for MapKey {}
+
+struct MapValue {
+    val id: i32,
+    val number: i32,
+    val log: CompareLog
+}
+
+impl PartialEq for MapValue {
+    fn eq(self, other: Self) -> bool {
+        self.log.add(20 + self.id * 3 + other.id);
+        self.number <= other.number + 1 && other.number <= self.number + 1
+    }
+}
+
+struct PairCursor {
+    val entries: [(MapKey, MapValue)],
+    val filler: (MapKey, MapValue),
+    val pull_event: i32,
+    var index: u64
+}
+
+impl Iterator for PairCursor {
+    type Item = (MapKey, MapValue);
+
+    fn next(self) -> Option<(MapKey, MapValue)> {
+        val (key, _) = self.filler;
+        key.log.add(self.pull_event);
+        if self.index == self.entries.len() {
+            None
+        } else {
+            val entry = self.entries[self.index];
+            // No array edge keeps a yielded tuple alive after this pull.
+            self.entries[self.index] = self.filler;
+            self.index += 1u64;
+            Some(entry)
+        }
+    }
+}
+
+struct PairMap {
+    val entries: [(MapKey, MapValue)],
+    val log: CompareLog,
+    val id: i32
+}
+
+impl Iterable for PairMap {
+    type Item = (MapKey, MapValue);
+
+    fn iter(self) -> Iterator<Item = (MapKey, MapValue)> {
+        self.log.add(3 + self.id);
+        PairCursor {
+            entries: self.entries,
+            filler: pair(self.log, -1, -1, -1),
+            pull_event: 5 + self.id,
+            index: 0u64
+        }
+    }
+}
+
+impl Map<MapKey, MapValue> for PairMap {
+    fn len(self) -> u64 {
+        self.log.add(1 + self.id);
+        self.entries.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn contains_key(self, key: MapKey) -> bool {
+        match self.get(key) {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    fn get(self, key: MapKey) -> Option<MapValue> {
+        var index = 0u64;
+        while index < self.entries.len() {
+            val (entry_key, value) = self.entries[index];
+            if entry_key.id == key.id {
+                return Some(value);
+            }
+            index += 1u64;
+        }
+        None
+    }
+}
+
+fn pair(log: CompareLog, id: i32, group: i32, number: i32) ->(MapKey, MapValue) {
+    (MapKey { id: id, group: group, log: log }, MapValue { id: id, number: number, log: log })
+}
+
+fn compare_maps() {
+    val log = CompareLog { events: [0; 26], position: 0u64 };
+    val left: Map<MapKey, MapValue> = PairMap {
+        entries: [pair(log, 0, 0, 1), pair(log, 1, 0, 0), pair(log, 2, 1, 7)], log: log, id: 0
+    };
+    val right: Map<MapKey, MapValue> = PairMap {
+        entries: [pair(log, 0, 0, 0), pair(log, 1, 0, 2), pair(log, 2, 1, 7)], log: log, id: 1
+    };
+    // Left 0 can match right 0 or 1, but left 1 needs right 0.
+    // Values run only after a successful key comparison; matching runs neither.
+    if map_content_equal(left, right) && log.position == 26u64 &&
+        log.events ==
+        [1, 2, 3, 4, 6, 6, 6, 6, 5, 10, 20, 11, 21, 12, 5, 13, 23, 14, 24, 15, 5, 16, 17, 18, 28, 5] {
+        println("map content equality");
+    }
+}
+
+fn main() {}

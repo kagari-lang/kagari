@@ -1,0 +1,134 @@
+//! Optional authored standard library, independent of Rust bindings or activation.
+
+use kagari_base::identity::{ModuleIdentity, PackageId};
+use kagari_source::{
+    library_source::{LibrarySource, ModuleSource, PackageSource},
+    source::SourceFile,
+    source_database::SourceAssembly,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, LazyLock},
+};
+
+pub const STD_PACKAGE_ID: &str = "kagari-std";
+
+macro_rules! module {
+    ($package:literal, $first:literal $(, $rest:literal)*) => {
+        ModuleSource {
+            path: &[$first $(, $rest)*],
+            uri: concat!("kagari-std:///", $package, "/", $first $(, "/", $rest)*, ".kgr"),
+            text: include_str!(concat!("../", $package, "/", $first $(, "/", $rest)*, ".kgr")),
+        }
+    };
+}
+
+pub const LIBRARY: LibrarySource = LibrarySource {
+    packages: &[PackageSource {
+        id: STD_PACKAGE_ID,
+        alias: Some("std"),
+        ordinary_modules: &[
+            module!("std", "array"),
+            module!("std", "char"),
+            module!("std", "cmp"),
+            module!("std", "collections"),
+            module!("std", "convert"),
+            module!("std", "default"),
+            module!("std", "fmt"),
+            module!("std", "future"),
+            module!("std", "hash"),
+            module!("std", "iter"),
+            module!("std", "json"),
+            module!("std", "math"),
+            module!("std", "math", "f32"),
+            module!("std", "math", "f64"),
+            module!("std", "num"),
+            module!("std", "ops"),
+            module!("std", "option"),
+            module!("std", "random"),
+            module!("std", "result"),
+            module!("std", "str"),
+            module!("std", "string"),
+            module!("std", "task"),
+        ],
+        offered_prelude: Some(module!("std", "prelude")),
+    }],
+};
+
+/// Source input for the independently selected host output adapter.
+pub const OUTPUT: LibrarySource = LibrarySource {
+    packages: &[PackageSource {
+        id: STD_PACKAGE_ID,
+        alias: None,
+        ordinary_modules: &[module!("std", "io")],
+        offered_prelude: None,
+    }],
+};
+
+static STANDARD: LazyLock<Vec<Arc<SourceFile>>> = LazyLock::new(|| {
+    LIBRARY
+        .documents()
+        .expect("valid bundled library documents")
+});
+static OUTPUT_DOCUMENTS: LazyLock<Vec<Arc<SourceFile>>> =
+    LazyLock::new(|| OUTPUT.documents().expect("valid bundled I/O document"));
+static ALIASES: LazyLock<BTreeMap<String, PackageId>> = LazyLock::new(|| LIBRARY.aliases());
+static PRELUDE: LazyLock<ModuleIdentity> = LazyLock::new(|| {
+    LIBRARY
+        .offered_preludes()
+        .next()
+        .expect("standard library offers one prelude")
+        .expect("valid bundled prelude path")
+});
+
+/// Shared standard library documents with stable process-local source identities.
+pub fn packaged_modules() -> &'static [Arc<SourceFile>] {
+    &STANDARD
+}
+
+/// Shared optional I/O adapter documents with stable process-local source identities.
+pub fn output_modules() -> &'static [Arc<SourceFile>] {
+    &OUTPUT_DOCUMENTS
+}
+
+/// Adds the standard library's default `std` alias and prelude only to `recipients`,
+/// assuming the standard library documents are already present in the assembly.
+pub fn add_standard_defaults<'a>(
+    assembly: &mut SourceAssembly,
+    recipients: impl IntoIterator<Item = &'a PackageId>,
+) {
+    let recipients: BTreeSet<_> = recipients.into_iter().cloned().collect();
+    if !recipients.is_empty() {
+        assembly
+            .add_aliases(&recipients, &ALIASES)
+            .add_prelude(&recipients, &PRELUDE);
+    }
+}
+
+/// Adds the optional standard library documents and applies its default `std` alias
+/// and prelude only to `recipients`.
+pub fn add_standard<'a>(
+    assembly: &mut SourceAssembly,
+    recipients: impl IntoIterator<Item = &'a PackageId>,
+) {
+    assembly.add_files(packaged_modules().iter().cloned());
+    add_standard_defaults(assembly, recipients);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIBRARY, OUTPUT, STD_PACKAGE_ID};
+
+    #[test]
+    fn standard_sources_only_own_the_standard_package() {
+        let modules: Vec<_> = LIBRARY.modules().chain(OUTPUT.modules()).collect();
+        assert!(
+            modules
+                .iter()
+                .all(|(package, _)| package.id == STD_PACKAGE_ID)
+        );
+        for path in ["math", "collections", "json", "prelude", "io"] {
+            assert!(modules.iter().any(|(_, module)| module.path == [path]));
+        }
+    }
+}

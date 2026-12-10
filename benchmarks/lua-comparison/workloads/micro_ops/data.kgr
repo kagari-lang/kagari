@@ -1,0 +1,176 @@
+use core::option::{Option, None, Some};
+
+use core::result::{Result, Err, Ok};
+
+const N: i32 = __N__;
+
+struct Cell {
+    var value: i32
+}
+
+struct FieldState {
+    var left: i32,
+    var right: i32
+}
+
+struct FieldWrapper {
+    val state: FieldState
+}
+
+enum Payload {
+    Scalar(i32),
+    Ref(Cell)
+}
+
+pub fn array_i32_rw() -> i32 {
+    val values: [i32] = [0; 256];
+    var i: i32 = 0;
+    while i < N {
+        val index = i & 255;
+        values[index] += 1;
+        i += 1;
+    }
+    values[0i32] + 2 * values[127i32] + 4 * values[255i32]
+}
+
+pub fn array_ref_rw() -> i32 {
+    val first = Cell { value: 1 };
+    val second = Cell { value: 2 };
+    val values: [Cell] = [first, second, first, second, first, second, first, second];
+    var carry = Cell { value: 3 };
+    var i: i32 = 0;
+    while i < N {
+        val index = i & 7;
+        val old = values[index];
+        values[index] = carry;
+        carry = old;
+        i += 1;
+    }
+    values[0i32].value + 2 * values[7i32].value + 4 * carry.value
+}
+
+pub fn struct_field_flat_rw() -> i32 {
+    val state = FieldState { left: 1, right: 2 };
+    var i = 0;
+    while i < N {
+        val left = state.left;
+        val right = state.right;
+        state.left = right;
+        state.right = left + 1;
+        i += 1;
+    }
+    state.left + 2 * state.right
+}
+
+pub fn struct_field_rw() -> i32 {
+    val wrapper = FieldWrapper { state: FieldState { left: 1, right: 2 } };
+    var i = 0;
+    while i < N {
+        val state = wrapper.state;
+        val left = state.left;
+        val right = state.right;
+        state.left = right;
+        state.right = left + 1;
+        i += 1;
+    }
+    val state = wrapper.state;
+    state.left + 2 * state.right
+}
+
+fn payload_score(payload: Payload) -> i32 {
+    match payload {
+        Payload::Scalar(value) => value,
+        Payload::Ref(cell) => cell.value
+    }
+}
+
+pub fn enum_match() -> i32 {
+    val scalar = Payload::Scalar(2);
+    val reference = Payload::Ref(Cell { value: 3 });
+    var i = 0;
+    var sum = 0;
+    while i < N {
+        val payload = if (i & 1) == 0 {
+            scalar
+        } else {
+            reference
+        };
+        sum += payload_score(payload);
+        i += 1;
+    }
+    sum
+}
+
+pub fn enum_construct_match() -> i32 {
+    val cell = Cell { value: 3 };
+    var i = 0;
+    var sum = 0;
+    while i < N {
+        val payload = if (i & 1) == 0 {
+            Payload::Scalar(2)
+        } else {
+            Payload::Ref(cell)
+        };
+        sum += payload_score(payload);
+        i += 1;
+    }
+    sum
+}
+
+fn option_source(pass: bool) -> Option<i32> {
+    if pass {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn option_step(pass: bool) -> Option<i32> {
+    val value = option_source(pass)?;
+    Some(value + 1)
+}
+
+pub fn option_chain() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < N {
+        match option_step((i & 1) == 0) {
+            Some(value) => {
+                sum += value;
+            },
+            None => {}
+        };
+        i += 1;
+    }
+    sum
+}
+
+fn result_source(pass: bool) -> Result<i32, i32> {
+    if pass {
+        Ok(2)
+    } else {
+        Err(7)
+    }
+}
+
+fn result_step(pass: bool) -> Result<i32, i32> {
+    val value = result_source(pass)?;
+    Ok(value + 1)
+}
+
+pub fn result_chain() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < N {
+        match result_step((i & 1) == 0) {
+            Ok(value) => {
+                sum += value;
+            },
+            Err(error) => {
+                sum -= error;
+            }
+        };
+        i += 1;
+    }
+    sum
+}

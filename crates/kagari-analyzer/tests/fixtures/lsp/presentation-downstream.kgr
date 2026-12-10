@@ -1,0 +1,13 @@
+use crate::{CountValue, measure};
+
+pub struct Counter {}
+
+impl CountValue for Counter {
+    fn value(self) -> i32 {
+        3
+    }
+}
+
+pub fn twice() -> i32 {
+    measure() + measure()
+}

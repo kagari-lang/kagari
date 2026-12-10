@@ -3,11 +3,12 @@ title: Collections and access
 description: Choose arrays or growable storage, expose live read-only views, and use hash keys with explicit equality contracts.
 ---
 
-import SourceExample from '@components/SourceExample.astro';
+
 import { page, source } from '@site/links.mjs';
 
-Store scores in a growable sequence while giving a reader only the operations it
-needs. Before using this chapter, read about
+The optional stdlib provides six collection interfaces, not concrete `Vec`,
+`HashMap` or `HashSet` providers. The examples below describe their intended
+storage and access contracts; they are not runnable with the current bundle. Before using this chapter, read about
 <a href={page('language/values')}>shared values</a> and the
 <a href={page('library/overview')}>library prelude</a>.
 
@@ -21,8 +22,8 @@ needs. Before using this chapter, read about
 
 `Vec::from(array)` explicitly creates independent sequence storage. It does not
 deep-copy referenced elements. An array is not implicitly a `Vec` or `List`, and
-arrays do not implement `List`/`MutableList`. Their own indexing and iteration
-still work.
+arrays do not implement `List`, `MutableList` or `Iterable`. Array indexing
+works, but builtin array iteration is not available.
 
 For empty storage, use `Vec::new()`, `HashMap::new()` or `HashSet::new()`, with a
 type annotation or explicit type arguments when the element types are otherwise
@@ -31,11 +32,8 @@ is no map/set literal syntax.
 
 ## Give a reader a live view
 
-<SourceExample
-  path="examples/syntax/collection-access.kgr"
-  command="cargo run --locked -p kagari-cli --bin kg -- run examples/syntax/collection-access.kgr"
-  result="main returns 42 after checking live list access, map replacement and set deduplication; the default runner does not print the return value."
-/>
+The <a href={source('examples/syntax/collection-access.kgr')}>collection-access example</a>
+illustrates this contract for the deferred providers.
 
 `values` begins with one element, `20`. Assigning it to `readonly: List<i32>`
 keeps the same underlying object. `append` accepts `MutableList<i32>`, so it can
@@ -44,7 +42,10 @@ sum to `42`. No snapshot was made when the view was created.
 
 The `size` function demonstrates the other use of an interface: a generic bound,
 `C: List<i32>`, accepts a concrete implementation without requiring a `List`
-variable at the call site.
+variable at the call site. `List<i32>` also upcasts to its declared parent
+`Iterable<Item = i32>` without copying the collection. Calling `iter()` on that
+parent view returns an ordinary `Iterator<Item = i32>` cursor, keeping the item
+type exact.
 
 ## Read-only does not mean frozen
 
@@ -103,7 +104,7 @@ requirements.
 
 ## Algorithms, sharing and iteration
 
-`List` provides new-result operations such as `sorted` and `reversed`;
+The deferred List algorithms include new-result operations such as `sorted` and `reversed`;
 `MutableList` provides in-place operations such as `sort`, `reverse`, `retain`
 and `dedup`. Natural sorting requires `Ord`. A new result copies the container
 structure, not referenced element objects. In-place algorithms are not
@@ -116,5 +117,5 @@ growth or reordering; see <a href={page('library/strings-iteration')}>iteration 
 The external <a href={source('docs/spec/collection-access.md')}>collection contract</a>
 owns the full method/bounds inventory, content comparison helpers and precise
 failure rules. <a href={source('docs/spec/value-semantics.md#equality-and-hashing')}>Equality and hashing</a>
-and the <a href={source('crates/kagari-stdlib/src/foundation/protocols/collections.rs')}>interface declarations</a>
+and the <a href={source('library/std/std/collections.kgr')}>authored interface declarations</a>
 are the reference owners, not an additional guide API table.

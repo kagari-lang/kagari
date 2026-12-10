@@ -1,0 +1,69 @@
+use core::cmp::PartialOrd;
+
+pub fn add_byte(left: u8, right: u8) -> u8 {
+    left + right
+}
+
+pub fn negate_byte(value: i8) -> i8 {
+    -value
+}
+
+pub fn sub_word(left: i16, right: i16) -> i16 {
+    left - right
+}
+
+pub fn sub_unsigned_word(left: u16, right: u16) -> u16 {
+    left - right
+}
+
+pub fn mul_word(left: i16, right: i16) -> i16 {
+    left * right
+}
+
+pub fn mul_wide(left: u64, right: u64) -> u64 {
+    left * right
+}
+
+pub fn signed_div_rem(left: i64, right: i64, remainder: bool) -> i64 {
+    if remainder {
+        left % right
+    } else {
+        left / right
+    }
+}
+
+pub fn unsigned_div_rem(left: u64, right: u64, remainder: bool) -> u64 {
+    if remainder {
+        left % right
+    } else {
+        left / right
+    }
+}
+
+pub fn unsigned_less(left: u32, right: u32) -> bool {
+    left < right
+}
+
+pub fn bitwise_mix(mask: u32, value: u32, count: u8) -> u32 {
+    !((mask & value) | (mask ^ value)) << count
+}
+
+pub fn signed_shift(value: i8, count: i16) -> i8 {
+    value >> count
+}
+
+pub fn unsigned_shift(value: u64, count: u64) -> u64 {
+    value >> count
+}
+
+pub fn narrow(value: u64) -> i8 {
+    value as i8
+}
+
+pub fn widen_signed(value: i16) -> u64 {
+    value as u64
+}
+
+pub fn bool_to_byte(value: bool) -> u8 {
+    value as u8
+}

@@ -1,0 +1,74 @@
+//! Builtin shared arrays have construction-time fixed length and checked element access.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! fn length(values: [i32]) -> u64 { values.len() }
+//! ```
+
+use core::cmp::PartialEq;
+
+use core::iter::{Iterable, Iterator};
+
+use core::ops::Index;
+
+use core::option::{Option, Some, None};
+
+impl<T> [T] {
+    /// Return whether the collection has no entries.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: [i32]) { val result = values.is_empty(); }
+    /// ```
+    pub native fn is_empty(self) -> bool;
+
+    /// Return the number of entries.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: [i32]) { val result = values.len(); }
+    /// ```
+    pub native fn len(self) -> u64;
+}
+
+impl<T> Index<u64> for [T] {
+    type Output = T;
+
+    /// Return the element at the given index; an out-of-bounds index traps.
+    native fn index(self, key: u64) -> T;
+}
+
+struct ArrayCursor<T> {
+    val values: [T],
+    var index: u64
+}
+
+impl<T> Iterator for ArrayCursor<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val index = self.index;
+        if index >= self.values.len() {
+            return None;
+        }
+        val item = self.values[index];
+        self.index = index + 1u64;
+        Some(item)
+    }
+}
+
+impl<T> Iterable for [T] {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        ArrayCursor<T> { values: self, index: 0u64 }
+    }
+}
+
+impl<T> PartialEq for [T] where T: PartialEq {
+    /// Compare lengths, then compare elements in order using their selected PartialEq implementation.
+    native fn eq(self, other: [T]) -> bool;
+}

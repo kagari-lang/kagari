@@ -6,18 +6,17 @@ use crate::source::{
     },
     types,
 };
-
-use kagari_hir::{
-    hir::{
-        expr::Condition,
-        ids::{BlockId, ExprId, PatternId, StmtId},
-    },
-    typeck::table::ResolvedIteration,
-    types::NominalType,
-    types::TypeId,
+use kagari_types::{
+    language::{Protocol, binding},
+    ty::{NominalTy, Ty, TyKind},
 };
-use kagari_mir::instruction::{Instruction, MirValue, Terminator};
-use kagari_types::language::{Protocol, binding};
+
+use kagari_hir::hir::{
+    expr::Condition,
+    ids::{BlockId, ExprId, PatternId, StmtId},
+};
+use kagari_mir::instruction::{MirValue, Terminator};
+use kagari_sema::typeck::table::ResolvedIteration;
 
 impl FunctionLowerer<'_, '_> {
     pub(crate) fn lower_block(
@@ -67,7 +66,7 @@ impl FunctionLowerer<'_, '_> {
             CheckedStmtKind::Binding {
                 pattern,
                 initializer,
-                ..
+                else_block,
             } => {
                 let src = self.lower_expr(initializer)?;
                 if self.current_block_terminated() {
@@ -80,7 +79,23 @@ impl FunctionLowerer<'_, '_> {
                     .ty
                     .clone();
                 let mut bindings = Vec::new();
-                self.lower_pattern_decision(pattern, src, &ty, None, &mut bindings)?;
+                let failure = else_block.map(|block| (block, self.new_block()));
+                self.lower_pattern_decision(
+                    pattern,
+                    src,
+                    &ty,
+                    failure.map(|(_, dst)| dst),
+                    &mut bindings,
+                )?;
+                if let Some((block, dst)) = failure {
+                    let success = self.current_block;
+                    self.switch_to_block(dst);
+                    self.lower_block(block)?;
+                    if !self.current_block_terminated() {
+                        return Err(MirLoweringError::MissingBinding("binding else completed"));
+                    }
+                    self.switch_to_block(success);
+                }
                 self.publish_declaration_bindings(pattern, bindings)
             }
             CheckedStmtKind::Assign { target, value, op } => {
@@ -93,13 +108,15 @@ impl FunctionLowerer<'_, '_> {
                 }
                 let numeric = match (
                     op,
-                    self.source_body()
+                    (self
+                        .source_body()
                         .places
                         .get(&target)
-                        .map(|place| place.ty.clone()),
-                    self.expression_type(value),
+                        .map(|place| place.ty.clone()))
+                    .map(Ty::into_kind),
+                    (self.expression_type(value)).map(Ty::into_kind),
                 ) {
-                    (Some(op), Some(TypeId::Builtin(input)), Some(TypeId::Builtin(rhs))) => {
+                    (Some(op), Some(TyKind::Builtin(input)), Some(TyKind::Builtin(rhs))) => {
                         types::lower_numeric_operation(op, input, rhs)
                     }
                     _ => None,
@@ -137,6 +154,8 @@ impl FunctionLowerer<'_, '_> {
                 Ok(())
             }
             CheckedStmtKind::Expr(expr) => {
+                let span = self.expression_span(expr);
+                self.function.debug.statement_spans.push(span);
                 let _ = self.lower_expr(expr)?;
                 Ok(())
             }
@@ -156,9 +175,10 @@ impl FunctionLowerer<'_, '_> {
                     .ok_or(MirLoweringError::InvalidLoopControl)?;
                 if let Some(dst) = scope.break_value {
                     let value = self.lower_unit();
-                    self.emit(Instruction::Move { dst, src: value });
+                    self.jump_with_arguments(scope.break_block, &[(dst, value)]);
+                } else {
+                    self.set_terminator(Terminator::Jump(scope.break_block));
                 }
-                self.set_terminator(Terminator::Jump(scope.break_block));
                 Ok(())
             }
             CheckedStmtKind::BreakValue(expr) => {
@@ -174,8 +194,7 @@ impl FunctionLowerer<'_, '_> {
                 let dst = scope
                     .break_value
                     .ok_or(MirLoweringError::InvalidLoopControl)?;
-                self.emit(Instruction::Move { dst, src: value });
-                self.set_terminator(Terminator::Jump(scope.break_block));
+                self.jump_with_arguments(scope.break_block, &[(dst, value)]);
                 Ok(())
             }
             CheckedStmtKind::Continue => {
@@ -291,12 +310,13 @@ impl FunctionLowerer<'_, '_> {
             &self.protocol_method(Protocol::Iterator, 0)?,
             &[iterator],
         )?;
-        let optional = TypeId::Enum(NominalType {
-            declaration: self
-                .planner
-                .definitions()
-                .lookup(&binding::option_declaration())
-                .ok_or(MirLoweringError::MissingBinding("Option declaration"))?,
+        let option = self
+            .planner
+            .catalog
+            .enumeration(&binding::option_declaration())
+            .ok_or(MirLoweringError::MissingBinding("Option declaration"))?;
+        let optional = Ty::enumeration(NominalTy {
+            declaration: option.id.clone(),
             arguments: vec![fact.item.clone()],
             associated_types: Default::default(),
         });
