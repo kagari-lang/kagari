@@ -28,7 +28,10 @@ use kagari_types::{
 use thiserror::Error;
 
 use crate::{
-    heap::storage::native::{NativePayload, lanes::LaneKind},
+    heap::storage::native::{
+        NativePayload,
+        lanes::{LaneKind, LaneLayout},
+    },
     native::payload::NativeData,
 };
 
@@ -39,6 +42,8 @@ use super::{NativeBindings, ReferenceType};
 pub enum GenericLane {
     /// Use the exact type of this zero-based declaration parameter.
     TypeParam(usize),
+    /// Use this declaration parameter in a logical ring, not a prefix lane.
+    RingTypeParam(usize),
     /// Use a fixed scalar type, including `Unit` but not `Never` or `String`.
     Scalar(BuiltinType),
     /// A traced edge to an immutable script String.
@@ -128,7 +133,7 @@ pub(crate) struct PreparedStorage {
     pub(crate) tag: u16,
     pub(crate) payload: TypeId,
     pub(crate) lanes: Box<[Ty]>,
-    pub(crate) kinds: Box<[LaneKind]>,
+    pub(crate) layouts: Box<[LaneLayout]>,
     pub(crate) tokens: Box<[u32]>,
 }
 
@@ -268,16 +273,22 @@ impl ManagedStorage {
                 _ => NativeStorageFault::UnsupportedApplication,
             })?;
         let mut types = Vec::with_capacity(lanes.len());
-        let mut kinds = Vec::with_capacity(lanes.len());
+        let mut layouts = Vec::with_capacity(lanes.len());
         let mut tokens = Vec::with_capacity(lanes.len());
         for lane in lanes {
             cancel.check().map_err(|_| NativeStorageFault::Cancelled)?;
             let element = match *lane {
-                GenericLane::TypeParam(index) => nominal.arguments[index].clone(),
+                GenericLane::TypeParam(index) | GenericLane::RingTypeParam(index) => {
+                    nominal.arguments[index].clone()
+                }
                 GenericLane::Scalar(builtin) => Ty::builtin(builtin),
                 GenericLane::String => Ty::builtin(BuiltinType::String),
             };
-            kinds.push(lane_kind(&element, cancel)?);
+            let kind = lane_kind(&element, cancel)?;
+            layouts.push(match lane {
+                GenericLane::RingTypeParam(_) => LaneLayout::Ring(kind),
+                _ => LaneLayout::Prefix(kind),
+            });
             tokens.push(self.intern_type(&element)?);
             types.push(element);
         }
@@ -296,7 +307,7 @@ impl ManagedStorage {
                 tag,
                 payload,
                 lanes: types.into_boxed_slice(),
-                kinds: kinds.into_boxed_slice(),
+                layouts: layouts.into_boxed_slice(),
                 tokens: tokens.into_boxed_slice(),
             }),
         );
@@ -398,7 +409,7 @@ impl NativeBindings {
         }
         if lanes.is_empty()
             || lanes.iter().any(|lane| match *lane {
-                GenericLane::TypeParam(index) => index >= arity,
+                GenericLane::TypeParam(index) | GenericLane::RingTypeParam(index) => index >= arity,
                 GenericLane::Scalar(builtin) => scalar_kind(builtin).is_none(),
                 GenericLane::String => false,
             })

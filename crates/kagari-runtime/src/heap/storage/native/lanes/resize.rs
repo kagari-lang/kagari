@@ -1,6 +1,6 @@
 //! Exact-peak lane replacement without a collector or VM loan during staging.
 
-use std::ptr;
+use std::{ops::Range, ptr};
 
 use kagari_base::cancellation::CancellationToken;
 
@@ -92,6 +92,7 @@ impl Resize {
             let Some((capacity, rebuild)) = targets.at(i).replacement(lane) else {
                 continue;
             };
+            lane.check_prefix()?;
             if rebuild && lane.kind != LaneKind::U32 {
                 return Err(LaneError::InvalidValue);
             }
@@ -139,7 +140,7 @@ impl Staging<'_> {
                     return Err(GcError::AllocationFailure.into());
                 }
             }
-            let next = Block::new(layout)?;
+            let mut next = Block::new(layout)?;
             if rebuild {
                 for start in (0..layout.size()).step_by(CHUNK_BYTES) {
                     check_cancel(cancel)?;
@@ -148,7 +149,7 @@ impl Staging<'_> {
                     unsafe { next.base().add(start).write_bytes(0, count) };
                 }
             } else if lane.len != 0 {
-                copy_prefix(lane, &next, cancel)?;
+                copy_live(lane, &mut next, &mut || check_cancel(cancel))?;
             }
             lane.staged = Some(next);
         }
@@ -176,22 +177,36 @@ impl Drop for Staging<'_> {
     }
 }
 
-fn copy_prefix(lane: &Lane, next: &Block, cancel: &CancellationToken) -> Result<(), LaneError> {
-    let old = lane.block.as_ref().expect("nonempty lane has storage");
+/// Copy only the initialized runs, in logical order, into the staged prefix.
+pub(super) fn copy_live(
+    lane: &Lane,
+    next: &mut Block,
+    check: &mut impl FnMut() -> Result<(), LaneError>,
+) -> Result<(), LaneError> {
     let width = lane.kind.width();
+    if width == 0 || lane.len == 0 {
+        return Ok(());
+    }
+    let old = lane.block.as_ref().expect("nonempty lane has storage");
+    assert!(next.size() / width >= lane.len);
     let chunk_len = CHUNK_BYTES / width;
-    for start in (0..lane.len).step_by(chunk_len) {
-        check_cancel(cancel)?;
-        let count = chunk_len.min(lane.len - start);
-        // SAFETY: both allocations hold len elements; only the old prefix is initialized.
-        unsafe {
-            let src = old.base().add(start * width);
-            let dst = next.base().add(start * width);
-            if lane.kind == LaneKind::Ref {
-                ptr::copy_nonoverlapping(src.cast::<GcSlot>(), dst.cast::<GcSlot>(), count);
-            } else {
-                ptr::copy_nonoverlapping(src, dst, count * width);
+    let mut to = 0;
+    for Range { start, end } in lane.live_ranges() {
+        for from in (start..end).step_by(chunk_len) {
+            check()?;
+            let count = chunk_len.min(end - from);
+            // SAFETY: the source runs are initialized and the disjoint staged
+            // block fits the full live length. Copy edges with provenance.
+            unsafe {
+                let src = old.base().add(from * width);
+                let dst = next.base().add(to * width);
+                if lane.kind == LaneKind::Ref {
+                    ptr::copy_nonoverlapping(src.cast::<GcSlot>(), dst.cast::<GcSlot>(), count);
+                } else {
+                    ptr::copy_nonoverlapping(src, dst, count * width);
+                }
             }
+            to += count;
         }
     }
     Ok(())
@@ -211,7 +226,8 @@ impl RebuildLanes<'_> {
         index: usize,
     ) -> Result<u64, LaneError> {
         let lane = self.lanes.get(lane).ok_or(GcError::InvalidIndex)?;
-        if !matches!(kind, LaneKind::U32 | LaneKind::I64) || lane.kind != kind {
+        if !lane.is_prefix() || !matches!(kind, LaneKind::U32 | LaneKind::I64) || lane.kind != kind
+        {
             return Err(LaneError::InvalidValue);
         }
         if index >= lane.len {

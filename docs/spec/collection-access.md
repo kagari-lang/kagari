@@ -1,7 +1,7 @@
 # Collection Interfaces and Storage
 
-The optional standard library provides `Vec<T>`, `HashMap<K, V>`, `HashSet<T>`
-and their cursors over Runtime's public open-generic Native storage API. A
+The optional standard library provides `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`,
+`HashSet<T>` and their cursors over Runtime's public open-generic Native storage API. A
 script collection can implement the authored `Iterable`, `Iterator` and
 `FromIterator` traits without Std.
 
@@ -189,43 +189,68 @@ types provide:
 
 | Type | Construction | Concrete cursor from `iter()` | Other inherent operations |
 | --- | --- | --- | --- |
-| `Vec<T>` | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `sort`, `sort_by_key`, `retain`, `dedup` |
+| `Vec<T>` | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
+| `VecDeque<T>` | `new`, `with_capacity(capacity)` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
 | `HashMap<K, V>` | `new` | `HashMapIter<K, V>` | — |
 | `HashSet<T>` | `new`, `from([T])` | `HashSetIter<T>` | — |
 
-All three implement `FromIterator`, `Iterable`, and conditional `PartialEq`
+All four implement `FromIterator`, `Iterable`, and conditional `PartialEq`
 and `Debug`. Concrete `Debug` renders contents when the element types (both
 key and value for a map) implement `Debug`. Each concrete cursor implements
 `Iterator` and `Iterable`; starting another traversal of a container creates an
 independent cursor, while iterating an existing cursor shares its progress.
 
-None of the three implements `Default`, content `Eq` or content `Hash`.
-`HashMap` has no array `from`; use `collect` on an iterator of pairs. Only Vec
-has `reserve`; none has `capacity`, `with_capacity`, `try_reserve` or `shrink_to_fit`.
+Only `VecDeque<T>` implements `Default` (an empty deque) or conditional `Eq`
+(`T: Eq`); none implements content `Hash`. `HashMap` has no array `from`;
+use `collect` on an iterator of pairs. Only Vec has `reserve`; only VecDeque
+has `with_capacity`. None has `capacity`, `try_reserve` or `shrink_to_fit`.
 There is no `Vec::from_fn`, `Vec::reverse` or `Vec::distinct`, no generic list
 `dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,
 joining or grouping helpers on these interfaces. See the
 [Std follow-up inventory](../standard-library-inventory.md#6-array-vec-hashmap-and-hashset)
 for proposed additions, not current capabilities.
 
+### `Vec::swap`
+
+`swap(left: u64, right: u64)` validates both indices before any change, even
+if they are equal. An invalid index fails with `HostCallFailure`. Equal valid
+indices leave values and cursors unchanged. Different valid indices exchange the
+two elements and invalidate existing cursors in a single commit. A failure before
+the commit changes neither value nor cursor revision.
+
+### `VecDeque<T>`
+
+A deque is a shared double-ended sequence, not a `List` or `MutableList`.
+`get` uses a zero-based offset from the front; missing entries, including the
+front or back of an empty deque, return `None`. Pushes return the same deque.
+A successful push or pop, or any successful `clear`, invalidates cursors; an
+empty pop returns `None` without invalidating them. `clear` keeps the backing
+capacity. A pop roots a removed reference before clearing its slot; once the
+removal commits, a later failure to publish the `Option` does not undo it.
+
+The Runtime owns the physical ring and traces only its live intervals. Growth
+checks peak quota with both blocks live and stages the new block before replacing
+the old one. Std owns the logical front-to-back order and cursor policy.
+
 ## Content protocols and helpers
 
 These are the collection content contracts. Array and the concrete Std
 collections provide `PartialEq` under the listed bounds. Concrete collection
-`Eq` and `Hash` remain deferred; key membership still requires `Eq + Hash`.
+`Eq` (apart from `VecDeque<T>`) and `Hash` remain deferred; key membership
+still requires `Eq + Hash`.
 
 | Concrete type | `PartialEq` bound |
 | --- | --- |
 | `[T]` | `T: PartialEq` |
-| `Vec<T>` | `T: PartialEq` |
+| `Vec<T>` / `VecDeque<T>` | `T: PartialEq` |
 | `HashSet<T>` | `T: Eq + Hash` |
 | `HashMap<K, V>` | `K: Eq + Hash`, `V: PartialEq` |
 
 Unsatisfied content bounds are a static error; there is no identity fallback.
 Vec<f32> has content PartialEq without Eq/Hash. Arrays supply PartialEq only,
 comparing length and then corresponding elements in order through selected
-callbacks; sharing an object does not bypass those callbacks. Vec likewise
-compares corresponding elements in order. Concrete sets and maps probe the
+callbacks; sharing an object does not bypass those callbacks. Vec and VecDeque
+likewise compare corresponding elements in order. Concrete sets and maps probe the
 right table under its checked membership relation; maps then compare matched
 values. These paths do not construct an iterator result per item.
 

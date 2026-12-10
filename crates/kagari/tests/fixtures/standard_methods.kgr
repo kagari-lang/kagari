@@ -1,8 +1,22 @@
 use std::collections::{
-    HashMap, HashSet, List, ListExt, Map, MutableList, MutableListExt, MutableMap, MutableSet, Set
+    HashMap,
+    HashSet,
+    List,
+    ListExt,
+    Map,
+    MutableList,
+    MutableListExt,
+    MutableMap,
+    MutableSet,
+    Set,
+    VecDeque
 };
 
+use std::math::gcd;
+
 use std::num::TryFromIntError;
+
+use std::random::{Rng, shuffle};
 
 use std::str::FromStr;
 
@@ -83,6 +97,58 @@ pub fn required_hash_collections() -> i32 {
         return 0;
     }
     map_total * 100 + set_total
+}
+
+fn equal_deques<T: Eq>(left: T, right: T) -> bool {
+    left == right
+}
+
+pub fn required_deque_random_math() -> bool {
+    val deque: VecDeque<i32> = VecDeque::with_capacity(2u64);
+    val alias = deque.push_back(1).push_front(0);
+    if alias !== deque || deque.pop_front() != Some(0) {
+        return false;
+    }
+    deque.push_back(2).push_back(3).push_back(4);
+    if deque.front() != Some(1) || deque.back() != Some(4) || deque.get(4u64) != None {
+        return false;
+    }
+    val copy = VecDeque<i32>::from_iter([1, 2, 3, 4]);
+    if !equal_deques(deque, copy) || deque.pop_back() != Some(4) {
+        return false;
+    }
+    var order = 0;
+    for item in deque {
+        order = order * 10 + item;
+    }
+    val rng = Rng::from_seed(0u64);
+    val values = Vec::from([0, 1, 2, 3, 4]);
+    val cursor = values.iter();
+    values.swap(0u64, 0u64);
+    if cursor.next() != Some(0) {
+        return false;
+    }
+    shuffle(rng, values);
+    val projection = Rng::from_seed(0u64);
+    order == 123 && values == Vec::from([2, 0, 1, 4, 3]) && rng.next_u64() == 0x7eca04ebaf4a5eeau64 &&
+        projection.next_f64().to_bits() == 0x3fd4c5d7585242c8u64 &&
+        !projection.next_bool() &&
+        projection.range_i64(-8i64, 8i64) == 4i64 &&
+        gcd(-54i64, 24i64) == 6u64
+}
+
+pub fn invalid_deque_cursor() -> bool {
+    val deque: VecDeque<i32> = VecDeque::new();
+    val alias = deque.push_back(1);
+    val cursor = deque.iter();
+    alias.pop_back();
+    cursor.next() == None
+}
+
+pub fn invalid_vec_swap() -> bool {
+    val values = Vec::from([1]);
+    values.swap(1u64, 1u64);
+    true
 }
 
 pub fn required_methods() -> i32 {

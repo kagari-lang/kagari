@@ -4,6 +4,7 @@ use std::{
     alloc::Layout,
     any::TypeId,
     cell::Cell,
+    ops::Range,
     ptr::{self, NonNull},
     slice,
 };
@@ -21,6 +22,7 @@ use super::{EdgeVisitor, GcPtr, NativeObject, NativeVTable};
 
 pub(crate) mod bytes;
 pub(crate) mod resize;
+pub(crate) mod ring;
 mod structural;
 
 /// Physical lane descriptor. The caller checks the semantic type of a `Ref`
@@ -90,6 +92,20 @@ impl LaneKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LaneLayout {
+    Prefix(LaneKind),
+    Ring(LaneKind),
+}
+
+impl LaneLayout {
+    fn kind(self) -> LaneKind {
+        match self {
+            Self::Prefix(kind) | Self::Ring(kind) => kind,
+        }
+    }
+}
+
 /// Internal carriers; a reference names an active `heap.scoped` entry, never
 /// a detached slot. A NULL entry represents an initialized hole.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,6 +144,7 @@ struct Lane {
     kind: LaneKind,
     len: usize,
     capacity: usize,
+    ring_head: Option<usize>,
     block: Option<Block>,
     // Only populated during a non-collecting resize transaction. Keeping the
     // staging token here avoids an extra unaccounted allocation per resize.
@@ -135,11 +152,12 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(kind: LaneKind) -> Self {
+    fn new(layout: LaneLayout) -> Self {
         Self {
-            kind,
+            kind: layout.kind(),
             len: 0,
             capacity: 0,
+            ring_head: matches!(layout, LaneLayout::Ring(_)).then_some(0),
             block: None,
             staged: None,
         }
@@ -149,22 +167,61 @@ impl Lane {
         self.block.as_ref().map_or(0, Block::size)
     }
 
+    fn is_prefix(&self) -> bool {
+        self.ring_head.is_none()
+    }
+
+    fn check_prefix(&self) -> Result<(), LaneError> {
+        if self.is_prefix() {
+            Ok(())
+        } else {
+            Err(LaneError::InvalidValue)
+        }
+    }
+
+    fn live_ranges(&self) -> [Range<usize>; 2] {
+        let head = self.ring_head.unwrap_or(0);
+        let tail_len = self.len.min(self.capacity - head);
+        [head..head + tail_len, 0..self.len - tail_len]
+    }
+
     fn refs(&self) -> &[GcSlot] {
-        debug_assert_eq!(self.kind, LaneKind::Ref);
-        if self.len == 0 {
+        assert!(self.is_prefix() && self.kind == LaneKind::Ref);
+        // SAFETY: a prefix lane initializes precisely this range.
+        unsafe { self.refs_at(0..self.len) }
+    }
+
+    /// # Safety
+    /// This is a reference lane and the entire range is initialized.
+    unsafe fn refs_at(&self, range: Range<usize>) -> &[GcSlot] {
+        if range.is_empty() {
             return &[];
         }
         let block = self.block.as_ref().expect("nonempty edge lane has storage");
-        // SAFETY: only the initialized prefix is lent; writes and relocation
+        // SAFETY: the initialized range is in bounds. Writes and relocation
         // require exclusive access, and tracing never mutates the lane.
-        unsafe { slice::from_raw_parts(block.base().cast(), self.len) }
+        unsafe {
+            slice::from_raw_parts(block.base().cast::<GcSlot>().add(range.start), range.len())
+        }
     }
 
     fn scalar(&self, index: usize) -> u64 {
-        debug_assert!(index < self.len && self.kind != LaneKind::Ref);
+        assert!(
+            self.is_prefix()
+                && index < self.len
+                && self.kind.width() != 0
+                && self.kind != LaneKind::Ref
+        );
+        // SAFETY: prefix and bounds are checked.
+        unsafe { self.scalar_at(index) }
+    }
+
+    /// # Safety
+    /// This is a non-Unit scalar lane and `index` is initialized.
+    unsafe fn scalar_at(&self, index: usize) -> u64 {
         let block = self.block.as_ref().expect("scalar lane has storage");
         let width = self.kind.width();
-        // SAFETY: index is within the initialized prefix of this aligned lane.
+        // SAFETY: index is initialized and the layout supplies width/alignment.
         let bits = unsafe {
             let ptr = block.base().add(index * width);
             match width {
@@ -198,9 +255,9 @@ impl Lane {
 
     /// # Safety
     /// The entry was prepared for this lane during this loan and `index` is
-    /// within its capacity and at most its initialized length.
+    /// within its capacity. This does not publish live length or head changes.
     unsafe fn write_prepared(&mut self, index: usize, entry: LaneEntry) {
-        debug_assert!(index <= self.len && index < self.capacity);
+        debug_assert!(index < self.capacity);
         if matches!(entry, LaneEntry::Unit) {
             return;
         }
@@ -270,23 +327,23 @@ impl Lanes {
         Layout::array::<Lane>(len).map_err(|_| GcError::LayoutOverflow)
     }
 
-    fn new(kinds: &[LaneKind]) -> Result<Self, GcError> {
-        if kinds.is_empty() {
+    fn new(layouts: &[LaneLayout]) -> Result<Self, GcError> {
+        if layouts.is_empty() {
             return Ok(Self {
                 block: None,
                 len: 0,
             });
         }
-        let block = Block::new(Self::layout(kinds.len())?)?;
+        let block = Block::new(Self::layout(layouts.len())?)?;
         let base = block.base().cast::<Lane>();
-        for (index, &kind) in kinds.iter().enumerate() {
+        for (index, &layout) in layouts.iter().enumerate() {
             // SAFETY: the exact directory layout has space and alignment for
             // this entry, written once before exposing the initialized slice.
-            unsafe { base.add(index).write(Lane::new(kind)) };
+            unsafe { base.add(index).write(Lane::new(layout)) };
         }
         Ok(Self {
             block: Some(block),
-            len: kinds.len(),
+            len: layouts.len(),
         })
     }
 
@@ -345,8 +402,15 @@ impl<T: NativeData> LanePayload<T> {
         // marker may update when it visits a self/back edge.
         let lanes = unsafe { &(*object).payload.lanes };
         for lane in lanes.entries() {
-            if lane.kind == LaneKind::Ref && lane.len != 0 {
-                visit(lane.refs())?;
+            if lane.kind == LaneKind::Ref {
+                for range in lane
+                    .live_ranges()
+                    .into_iter()
+                    .filter(|range| !range.is_empty())
+                {
+                    // SAFETY: these are precisely the initialized live reference runs.
+                    visit(unsafe { lane.refs_at(range) })?;
+                }
             }
         }
         Ok(())
@@ -424,7 +488,9 @@ impl LaneViews<'_> {
     }
 
     fn lane(&self, lane: usize) -> Result<&Lane, LaneError> {
-        self.entries().get(lane).ok_or(GcError::InvalidIndex.into())
+        let lane = self.entries().get(lane).ok_or(GcError::InvalidIndex)?;
+        lane.check_prefix()?;
+        Ok(lane)
     }
 
     fn lane_mut<'a>(
@@ -434,7 +500,9 @@ impl LaneViews<'_> {
         let LaneAccess::Write(lanes, _) = access else {
             return Err(LaneError::AccessConflict);
         };
-        lanes.get_mut(lane).ok_or(GcError::InvalidIndex.into())
+        let lane = lanes.get_mut(lane).ok_or(GcError::InvalidIndex)?;
+        lane.check_prefix()?;
+        Ok(lane)
     }
 
     pub(crate) fn kind(&self, lane: usize) -> Result<LaneKind, LaneError> {
@@ -543,6 +611,7 @@ impl LaneViews<'_> {
         let mut entries = [LaneEntry::Unit; N];
         for (i, &(index, value)) in fields.iter().enumerate() {
             let lane = lanes.get(index).ok_or(GcError::InvalidIndex)?;
+            lane.check_prefix()?;
             if lane.len != row
                 || fields[..i].iter().any(|&(previous, _)| previous == index)
                 || row >= capacity(index, lane)?
@@ -588,12 +657,12 @@ impl LaneViews<'_> {
 impl GcHeap {
     pub(crate) fn upcoming_lane_native_bytes<T: NativeData>(
         &self,
-        kinds: &[LaneKind],
+        layouts: &[LaneLayout],
     ) -> Result<usize, GcError> {
         let layout = Layout::new::<NativeObject<LanePayload<T>>>();
         let inline = object_storage_bytes(layout, Classes::class_for(layout));
         inline
-            .checked_add(Lanes::layout(kinds.len())?.size())
+            .checked_add(Lanes::layout(layouts.len())?.size())
             .ok_or(GcError::LayoutOverflow)
     }
 
@@ -603,17 +672,17 @@ impl GcHeap {
         &mut self,
         tag: u16,
         data: T,
-        kinds: &[LaneKind],
+        layouts: &[LaneLayout],
     ) -> Result<GcSlot, GcError> {
         self.check_quarantine()?;
-        let live_bytes = self.admit_bytes(self.upcoming_lane_native_bytes::<T>(kinds)?)?;
+        let live_bytes = self.admit_bytes(self.upcoming_lane_native_bytes::<T>(layouts)?)?;
         let payload = LanePayload {
             data,
-            lanes: Lanes::new(kinds)?,
+            lanes: Lanes::new(layouts)?,
             guard: Cell::new(0),
             revision: 0,
         };
-        let scan = kinds.contains(&LaneKind::Ref);
+        let scan = layouts.iter().any(|layout| layout.kind() == LaneKind::Ref);
         // SAFETY: this table describes the exact wrapper and all lanes are empty.
         let owner = unsafe { self.install_native(tag, payload, &LanePayload::<T>::VTABLE, scan)? };
         self.live_bytes = live_bytes;
@@ -753,7 +822,7 @@ mod tests {
                 None,
             ),
         ];
-        let kinds = cases.map(|(kind, ..)| kind);
+        let kinds = cases.map(|(kind, ..)| LaneLayout::Prefix(kind));
         let mut capacities = kinds.map(|_| Some(2));
         capacities[0] = Some(usize::MAX);
         let mut heap = GcHeap::new();
@@ -793,7 +862,11 @@ mod tests {
     fn row_append_rejects_an_invalid_second_field_without_advancing_revision() {
         let mut heap = GcHeap::new();
         let owner = heap
-            .alloc_lane_native(TAG, (), &[LaneKind::I32, LaneKind::U8])
+            .alloc_lane_native(
+                TAG,
+                (),
+                &[LaneKind::I32, LaneKind::U8].map(LaneLayout::Prefix),
+            )
             .unwrap();
         let first = (0, LaneValue::Scalar(11));
         let second = (1, LaneValue::Scalar(22));
@@ -841,7 +914,7 @@ mod tests {
 
     #[test]
     fn multi_lane_resize_respects_peak_and_rolls_back_before_commit() {
-        let kinds = [LaneKind::I32, LaneKind::Ref];
+        let kinds = [LaneKind::I32, LaneKind::Ref].map(LaneLayout::Prefix);
         let mut heap = GcHeap::new();
         let cancel = CancellationToken::default();
         let owner_bytes = heap.upcoming_lane_native_bytes::<u32>(&kinds).unwrap();
@@ -940,7 +1013,9 @@ mod tests {
         let mut old_pool = StringLiteralPool::default();
         let literal = old_pool.intern("Alice").unwrap();
         let successor_pool = old_pool.clone();
-        let owner = heap.alloc_lane_native(TAG, (), &[LaneKind::Ref]).unwrap();
+        let owner = heap
+            .alloc_lane_native(TAG, (), &[LaneLayout::Prefix(LaneKind::Ref)])
+            .unwrap();
         let child = heap.alloc_leaf(0, &[7]).unwrap();
         let roots = heap.scoped_reserve(3).unwrap();
         // SAFETY: the successor pool outlives the owner and the scoped slots.
@@ -1011,7 +1086,9 @@ mod tests {
     #[test]
     fn guard_and_type_checks_precede_access_and_unwind_releases_the_guard() {
         let mut heap = GcHeap::new();
-        let owner = heap.alloc_lane_native(TAG, 1u32, &[LaneKind::U8]).unwrap();
+        let owner = heap
+            .alloc_lane_native(TAG, 1u32, &[LaneLayout::Prefix(LaneKind::U8)])
+            .unwrap();
         let roots = heap.scoped_reserve(1).unwrap();
         // SAFETY: the rooted owner outlives all guard acquisitions, including
         // the one dropped during unwind. Checked type/tag probes use this owner.

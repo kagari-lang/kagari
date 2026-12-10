@@ -9,7 +9,7 @@ use crate::{
     heap::{
         GcError, GcSlot,
         storage::native::lanes::{
-            LaneError, LaneGuardMode, LaneKind, LaneValue, LaneViews,
+            LaneError, LaneGuardMode, LaneKind, LaneLayout, LaneValue, LaneViews,
             resize::{ResizeTarget, ResizeTargets},
         },
     },
@@ -27,6 +27,8 @@ use super::{
     poll_allocation,
 };
 
+mod ring;
+
 #[derive(Clone, Copy)]
 struct Owner<'a> {
     slot: GcSlot,
@@ -40,10 +42,17 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         owner: &GenericValue<'_>,
         index: usize,
     ) -> Result<LaneId<'scope>, NativeFault> {
+        self.lane_credential(owner, index, false)
+    }
+
+    fn lane_credential(
+        &self,
+        owner: &GenericValue<'_>,
+        index: usize,
+        ring: bool,
+    ) -> Result<LaneId<'scope>, NativeFault> {
         let (root, resolved) = self.lane_owner(owner)?;
-        if index >= resolved.storage.lanes.len() {
-            return Err(GcError::InvalidIndex.into());
-        }
+        self.lane_kind(resolved, index, ring)?;
         Ok(LaneId {
             owner: root,
             index,
@@ -215,7 +224,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
         let owner = self.owner::<T>(owner)?;
         let index = self.lane_index(owner, lane)?;
-        if owner.storage.kinds[index] == LaneKind::Ref
+        if self.lane_kind(owner, index, false)? == LaneKind::Ref
             && !self.edit_lanes::<T, _>(owner, |_, views| Ok(element < views.len(index)?))?
         {
             return Ok(None);
@@ -250,6 +259,21 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         let owner = self.owner::<T>(owner)?;
         let index = self.lane_index(owner, lane)?;
         self.edit_lanes::<T, _>(owner, |_, mut views| views.swap(index, a, b))
+    }
+
+    /// Swap two initialized elements and advance revision once if the indexes
+    /// differ. Both indexes are checked even for a self-swap; failures do not
+    /// change the lane or revision.
+    pub fn swap_structural<T: NativeData>(
+        &mut self,
+        owner: &GenericValue<'_>,
+        lane: LaneId<'_>,
+        a: usize,
+        b: usize,
+    ) -> Result<(), NativeFault> {
+        let owner = self.owner::<T>(owner)?;
+        let index = self.lane_index(owner, lane)?;
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.swap_structural(index, a, b))
     }
 
     /// Drop values after the requested length, keeping the existing capacity.
@@ -368,7 +392,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             let ResizeTarget::Preserve(capacity) = plan[index] else {
                 return Err(wrong_lane());
             };
-            if owner.storage.kinds[index] != LaneKind::U32 {
+            if self.lane_kind(owner, index, false)? != LaneKind::U32 {
                 return Err(lane_fault(LaneError::InvalidValue));
             }
             plan[index] = ResizeTarget::RebuildU32(capacity);
@@ -481,13 +505,38 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     }
 
     fn lane_index(&self, owner: Owner<'_>, lane: LaneId<'_>) -> Result<usize, NativeFault> {
+        self.checked_lane_kind(owner, lane, false)?;
+        Ok(lane.index)
+    }
+
+    fn checked_lane_kind(
+        &self,
+        owner: Owner<'_>,
+        lane: LaneId<'_>,
+        ring: bool,
+    ) -> Result<LaneKind, NativeFault> {
         if !self.scope.active(lane.scope)
             || self.execution.heap.scoped_slot(lane.owner) != owner.slot
-            || lane.index >= owner.storage.lanes.len()
         {
             return Err(wrong_lane());
         }
-        Ok(lane.index)
+        self.lane_kind(owner, lane.index, ring)
+    }
+
+    fn lane_kind(
+        &self,
+        owner: Owner<'_>,
+        index: usize,
+        ring: bool,
+    ) -> Result<LaneKind, NativeFault> {
+        match owner.storage.layouts.get(index) {
+            Some(&LaneLayout::Ring(kind)) if ring => Ok(kind),
+            Some(&LaneLayout::Prefix(kind)) if !ring => Ok(kind),
+            Some(_) => Err(NativeFault::Failed(
+                "generic Native lane has the wrong shape",
+            )),
+            None => Err(GcError::InvalidIndex.into()),
+        }
     }
 
     fn read_lanes<T: NativeData, R>(
@@ -560,7 +609,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         read: LaneRead,
     ) -> Result<Option<ValueData>, NativeFault> {
         let guard = self.scope.guard(owner.slot);
-        let kind = owner.storage.kinds[index];
+        let kind = self.lane_kind(owner, index, read.is_ring())?;
         let cancel = self.execution.cancel;
         let mut root = PendingRoot::new(self.execution, kind == LaneKind::Ref)?;
         let out = root.index;
@@ -570,13 +619,13 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         // was reserved before borrowing and remains valid until this loan ends.
         let carrier = unsafe {
             match read {
-                LaneRead::Get(_) => root.execution.heap.read_lane_native::<T, _>(
-                    owner.slot,
-                    tag,
-                    guard,
-                    |_, views| read.extract(views, index, kind, out, cancel),
-                ),
-                LaneRead::Pop | LaneRead::Remove(_) => root
+                LaneRead::Get(_) | LaneRead::RingGet(_) => root
+                    .execution
+                    .heap
+                    .read_lane_native::<T, _>(owner.slot, tag, guard, |_, views| {
+                        read.extract(views, index, kind, out, cancel)
+                    }),
+                LaneRead::Pop | LaneRead::Remove(_) | LaneRead::RingPop(_) => root
                     .execution
                     .heap
                     .edit_lane_native::<T, _>(owner.slot, tag, guard, |_, views| {
@@ -647,9 +696,15 @@ enum LaneRead {
     Get(usize),
     Pop,
     Remove(usize),
+    RingGet(usize),
+    RingPop(bool),
 }
 
 impl LaneRead {
+    fn is_ring(&self) -> bool {
+        matches!(self, Self::RingGet(_) | Self::RingPop(_))
+    }
+
     fn extract(
         self,
         mut views: LaneViews<'_>,
@@ -658,13 +713,20 @@ impl LaneRead {
         out: Option<usize>,
         cancel: &CancellationToken,
     ) -> Result<Option<LaneValue>, LaneError> {
-        if views.kind(index)? != kind {
+        let actual = if self.is_ring() {
+            views.ring_kind(index)?
+        } else {
+            views.kind(index)?
+        };
+        if actual != kind {
             return Err(LaneError::InvalidValue);
         }
         match self {
             Self::Get(element) => views.get(index, element, out).map(Some),
             Self::Pop => views.pop(index, out),
             Self::Remove(element) => views.remove(index, element, out, cancel),
+            Self::RingGet(element) => views.ring_get(index, element, out).map(Some),
+            Self::RingPop(front) => views.ring_pop(index, front, out),
         }
     }
 }

@@ -571,6 +571,10 @@ inventory are in [builtins](builtins.md#numeric-scalar-methods).
   an unsigned carry or borrow flag.
 - `saturating_add`, `saturating_sub` and `saturating_mul` clamp the mathematical
   result to the receiver's range; unsigned subtraction bottoms at zero.
+- `checked_pow`, `wrapping_pow` and `saturating_pow` take a `u32` exponent and
+  return 1 for exponent zero, including `0^0`. Otherwise checked power returns
+  `None` on overflow, wrapping power computes modulo 2^width, and saturating
+  power clamps the mathematical result (toward MIN for negative overflow).
 - Unsigned `wrapping_add_signed` adds a signed offset of the corresponding width
   and returns an unsigned result modulo 2^width. It is not installed on signed
   receivers.
@@ -694,6 +698,22 @@ infinity or underflow to subnormals or zero; negative exponents compute reciproc
 powers without trapping. `powi` and `powf` need not round identically even for
 integer-valued exponents. Neither is replaced with `exp(exponent * ln(base))`.
 
+### Other extended math
+
+`value.log(base)` returns NaN for a negative value, a nonpositive base or base 1.
+Otherwise it computes `value.ln() / base.ln()` at the declared width, including
+NaN and positive infinity inputs (an infinite base is not rejected). For either
+signed zero value and a finite valid base, the result is negative infinity for
+base greater than 1 and positive infinity for base less than 1.
+
+`value.lerp(target, t)` returns `value` exactly if `t` is either signed zero and
+`target` exactly if `t` is 1, even if the other endpoint is NaN or infinite.
+Otherwise it evaluates `value + (target - value) * t` at the declared width,
+without clamping `t` or introducing fused multiply-add. `signum` returns -1 or 1
+according to the input sign, including signed zero and infinity, and NaN for NaN.
+Other operations follow the matching-width host float functions and the precision
+boundary below.
+
 ### Precision and implementation references
 
 The correctly rounded `sqrt` guarantee is stronger than the contract for extended
@@ -723,8 +743,8 @@ that version is a reference, not a toolchain requirement:
   behavior; ordinary magnitude precision remains Rust-dependent.
 
 These native method calls are not added to compile-time evaluation. Existing scalar
-const operations and casts are unchanged. Native associated constants, a public RNG,
-full ray tracing and broader JIT/native execution are not supplied by this inventory.
+const operations and casts are unchanged. The Std math module constants are
+ordinary scalar declarations, not native associated constants.
 
 ## Explicit numeric conversions
 

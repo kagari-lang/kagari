@@ -41,6 +41,28 @@ impl<'a> ShiftPoll<'a> {
 }
 
 impl LaneViews<'_> {
+    pub(crate) fn swap_structural(
+        &mut self,
+        lane: usize,
+        a: usize,
+        b: usize,
+    ) -> Result<(), LaneError> {
+        let LaneAccess::Write(lanes, revision) = &mut self.access else {
+            return Err(LaneError::AccessConflict);
+        };
+        let lane = lanes.get_mut(lane).ok_or(GcError::InvalidIndex)?;
+        lane.check_prefix()?;
+        if a >= lane.len || b >= lane.len {
+            return Err(GcError::InvalidIndex.into());
+        }
+        if a != b {
+            let next = revision.checked_add(1).ok_or(LaneError::RevisionOverflow)?;
+            lane.swap(a, b)?;
+            **revision = next;
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert(
         &mut self,
         lane: usize,
@@ -62,6 +84,7 @@ impl LaneViews<'_> {
             return Err(LaneError::AccessConflict);
         };
         let lane = lanes.get_mut(lane).ok_or(GcError::InvalidIndex)?;
+        lane.check_prefix()?;
         if element > lane.len {
             return Err(GcError::InvalidIndex.into());
         }
@@ -100,6 +123,7 @@ impl LaneViews<'_> {
             return Err(LaneError::AccessConflict);
         };
         let lane = lanes.get_mut(lane).ok_or(GcError::InvalidIndex)?;
+        lane.check_prefix()?;
         if element >= lane.len {
             return Ok(None);
         }
@@ -216,7 +240,7 @@ impl Lane {
 
 #[cfg(test)]
 mod tests {
-    use crate::heap::GcHeap;
+    use crate::heap::{GcHeap, storage::native::lanes::LaneLayout};
 
     use super::*;
 
@@ -226,7 +250,9 @@ mod tests {
     fn structural_edits_restore_ref_lane_after_multiple_copied_chunks() {
         let mut heap = GcHeap::new();
         let cancel = CancellationToken::default();
-        let owner = heap.alloc_lane_native(TAG, (), &[LaneKind::Ref]).unwrap();
+        let owner = heap
+            .alloc_lane_native(TAG, (), &[LaneLayout::Prefix(LaneKind::Ref)])
+            .unwrap();
         let elements = [11, 22, 33, 44, 55].map(|bits| heap.alloc_leaf(0, &[bits]).unwrap());
         let roots = heap.scoped_reserve(elements.len() + 1).unwrap();
         let out = roots + elements.len();
@@ -278,7 +304,9 @@ mod tests {
     fn structural_edits_check_capacity_bounds_and_revision_at_the_packed_lane() {
         let cancel = CancellationToken::default();
         let mut heap = GcHeap::new();
-        let owner = heap.alloc_lane_native(TAG, (), &[LaneKind::I16]).unwrap();
+        let owner = heap
+            .alloc_lane_native(TAG, (), &[LaneLayout::Prefix(LaneKind::I16)])
+            .unwrap();
         let invalid = Err(LaneError::Heap(GcError::InvalidIndex));
         let values = [-12_i16, -7, 42].map(|n| LaneValue::Scalar(n as u64));
         // SAFETY: the freshly allocated owner is still live; these operations cannot collect.
@@ -313,6 +341,12 @@ mod tests {
                     Err(LaneError::RevisionOverflow)
                 );
                 assert_eq!(lanes.remove(0, 2, None, &cancel), Ok(None));
+                assert_eq!(
+                    lanes.swap_structural(0, 0, 1),
+                    Err(LaneError::RevisionOverflow)
+                );
+                assert_eq!(lanes.swap_structural(0, 1, 1), Ok(()));
+                assert_eq!(lanes.swap_structural(0, 2, 2), invalid);
                 assert_eq!((lanes.len(0), lanes.revision()), (Ok(2), u64::MAX));
                 assert_eq!(lanes.get(0, 0, None), Ok(values[0]));
                 assert_eq!(lanes.get(0, 1, None), Ok(values[2]));

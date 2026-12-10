@@ -14,11 +14,11 @@ use std::{
 pub const STD_PACKAGE_ID: &str = "kagari-std";
 
 macro_rules! module {
-    ($package:literal, $name:literal) => {
+    ($package:literal, $first:literal $(, $rest:literal)*) => {
         ModuleSource {
-            path: &[$name],
-            uri: concat!("kagari-std:///", $package, "/", $name, ".kgr"),
-            text: include_str!(concat!("../", $package, "/", $name, ".kgr")),
+            path: &[$first $(, $rest)*],
+            uri: concat!("kagari-std:///", $package, "/", $first $(, "/", $rest)*, ".kgr"),
+            text: include_str!(concat!("../", $package, "/", $first $(, "/", $rest)*, ".kgr")),
         }
     };
 }
@@ -39,9 +39,12 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "hash"),
             module!("std", "iter"),
             module!("std", "math"),
+            module!("std", "math", "f32"),
+            module!("std", "math", "f64"),
             module!("std", "num"),
             module!("std", "ops"),
             module!("std", "option"),
+            module!("std", "random"),
             module!("std", "result"),
             module!("std", "str"),
             module!("std", "string"),

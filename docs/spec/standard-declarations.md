@@ -30,7 +30,7 @@ Core's verified package selects their exact opaque Native storage and callable
 bindings. Array literals construct builtin fixed-length arrays independently
 of library declarations. `library/std` supplies only
 `kagari-std`: checked facades, collection interfaces and their concrete
-`Vec`/`HashMap`/`HashSet` providers, `std::math::FloatMath`, the prelude and
+`Vec`/`VecDeque`/`HashMap`/`HashSet` providers, `std::math`, `std::random`, the prelude and
 separately selected `std::io`. The concrete collections use the same public
 Native storage APIs as external library providers.
 HIR checks the canonical source declarations against the compiler's language-role requirements. Installation remains independent of syntax/HIR.
@@ -192,10 +192,12 @@ payloads. Invalid float clamp bounds produce `ScriptTrap` after normal argument
 admission, not a host panic; malformed native signatures/carriers still fail the
 usual validation boundary.
 
-No parallel free-function math namespace, compatibility aliases, associated-constant
-authoring path or native-call const evaluator is introduced. Existing constants,
-scalar const evaluation and backend admission remain unchanged; calling a registered
-numeric method is not evidence of JIT/native execution.
+Core integer powers use the same checked method targets as the other integer
+policies. Std's `gcd` and `lcm` are ordinary native free functions, not aliases
+for those methods. `std::math::f32` and `std::math::f64` use ordinary scalar
+module constants, not native associated constants. Scalar const evaluation and
+backend admission are unchanged; calling a registered numeric method is not
+evidence of JIT/native execution.
 
 ## Explicit registration
 

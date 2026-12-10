@@ -1,7 +1,7 @@
 //! Authored standard library documents and their separately selected Rust implementations.
 #[cfg(any(feature = "authored-source", test))]
 use crate::io::OutputBindings;
-use crate::{collections, math, namespaces};
+use crate::{collections, math, namespaces, random};
 use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::native::bundled::{Binding, StorageBinding};
 
@@ -23,14 +23,22 @@ pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)>
     collections::source_bindings(&mut collections);
     let mut math = Vec::new();
     math::source_bindings(&mut math);
-    [("collections", collections), ("math", math)]
-        .into_iter()
-        .map(|(path, bindings)| (namespaces::module("std", path).unwrap(), bindings))
+    let mut random = Vec::new();
+    random::source_bindings(&mut random);
+    [
+        ("collections", collections),
+        ("math", math),
+        ("random", random),
+    ]
+    .into_iter()
+    .map(|(path, bindings)| (namespaces::module("std", path).unwrap(), bindings))
 }
 
-/// Open-generic storage inventory shared by offline generation and source-free installation.
+/// Storage inventory shared by offline generation and source-free installation.
 pub fn storage() -> Vec<StorageBinding> {
-    collections::storage()
+    let mut storage = collections::storage();
+    storage.push(random::storage());
+    storage
 }
 
 /// Attach Rust adapters to the canonical authored inventory.

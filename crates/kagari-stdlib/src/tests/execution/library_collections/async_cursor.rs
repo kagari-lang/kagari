@@ -1,9 +1,10 @@
 use super::linked_compact;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DriveStatus, DtoRoot, FutureRoot, Limits},
+    compact::{DriveStatus, DtoRoot, FutureRoot, Limits, ManagedType, NativeRoot, NativeTarget},
     error::RuntimeErrorKind,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
@@ -78,4 +79,79 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         }
         assert_eq!(actor.call(release, (), &cancel).unwrap(), edit.is_some());
     }
+}
+
+struct IntVec;
+
+impl ManagedType for IntVec {
+    const TARGET: NativeTarget = NativeTarget::new("kagari-std", &["collections"], "Vec");
+
+    fn type_arguments() -> Vec<Ty> {
+        vec![Ty::builtin(BuiltinType::I32)]
+    }
+}
+
+struct SeededRng;
+
+impl ManagedType for SeededRng {
+    const TARGET: NativeTarget = NativeTarget::new("kagari-std", &["random"], "Rng");
+}
+
+#[test]
+fn cancelled_shuffle_keeps_the_first_swap_and_committed_draw() {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(
+        "shuffle-cancellation.kgr",
+        include_str!("../../../../tests/fixtures/collections/shuffle-cancellation.kgr"),
+        &cancel,
+    );
+    let make_values = program
+        .bind::<(), NativeRoot<IntVec>>("make_values")
+        .unwrap();
+    let make_rng = program
+        .bind::<(), NativeRoot<SeededRng>>("make_rng")
+        .unwrap();
+    let shuffle = program
+        .bind_async::<(NativeRoot<SeededRng>, NativeRoot<IntVec>), i32>("shuffle_values")
+        .unwrap();
+    let order = program
+        .bind::<(NativeRoot<IntVec>,), i32>("digit_order")
+        .unwrap();
+    let next = program
+        .bind::<(NativeRoot<SeededRng>,), u64>("next_word")
+        .unwrap();
+    let mut actor = program.runtime(Limits::default());
+    let values = actor.call(make_values, (), &cancel).unwrap();
+    let rng = actor.call(make_rng, (), &cancel).unwrap();
+    let task = actor.submit(shuffle, (&rng, &values), &cancel).unwrap();
+
+    // Observe the first completed swap at a real scheduler boundary, not a
+    // synthetic cancellation hook inside the library implementation.
+    let mut observed = false;
+    for _ in 0..64 {
+        assert_eq!(actor.drive_bounded(1).unwrap(), DriveStatus::Runnable);
+        assert!(task.outcome().is_none());
+        let digits = actor.call(order, (&values,), &cancel).unwrap();
+        if digits != 1234 {
+            assert_eq!(digits, 1243);
+            observed = true;
+            break;
+        }
+    }
+    assert!(
+        observed,
+        "no completed swap before the first shuffle finished"
+    );
+    task.cancel();
+    assert_eq!(actor.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    let outcome = task.outcome().unwrap();
+    let error = outcome.result().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+
+    let observe = CancellationToken::default();
+    assert_eq!(actor.call(order, (&values,), &observe).unwrap(), 1243);
+    assert_eq!(
+        actor.call(next, (&rng,), &observe).unwrap(),
+        0x61da_6f3d_c380_d507
+    );
 }

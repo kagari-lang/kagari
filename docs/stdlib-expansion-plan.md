@@ -1,7 +1,7 @@
 # Standard Library & Core `String` Expansion Plan (`SL01`–`SL04`)
 
-**Status:** `SL01` implemented and locally verified. `SL02`–`SL04c` are queued;
-full workspace and platform CI are pending. The preceding
+**Status:** `SL01` and `SL02` implemented and locally verified. `SL03`–`SL04c`
+are queued; full workspace and platform CI are pending. The preceding
 [Native collections acceptance](implementation-roadmap.md#native-collections-final-acceptance)
 is independent.
 **Implementation prerequisites:** The installed [Std collections](spec/collection-access.md#concrete-std-surface)
@@ -29,8 +29,8 @@ All additions preserve Kagari's core architectural invariants:
    - Pure computation (`core`, `std::collections`, `std::math`, `std::random`
      with explicit seed, `std::json`, `std::path`) requires zero host system
      permissions and runs in embedded runtimes and Wasm. *(Note: host-delegated
-     transcendental `FloatMath` functions specify domain/special-value/width
-     and accuracy bounds, not cross-platform bit-for-bit equality.)*
+     transcendental `FloatMath` functions specify domains, special values and
+     widths, not a universal accuracy bound or cross-platform bit equality.)*
    - Effectful IO (`std::io` streams and `std::fs`) is **never** silently
      granted to sandboxed engines or implied by opening a project/running a
      script; each capability is installed explicitly and independently.
@@ -103,39 +103,33 @@ need an explicit scope decision; they are not implied by the `SL02` deque.
   needs `Vec::reverse` and `Vec::distinct`. Keep those expectations separate
   from the implemented static sorting extensions.
 
-**New container owned by `SL02`:**
-- **`VecDeque<T>` & `DequeIter<T>`:** `new`, `with_capacity`, `len`,
-  `is_empty`, `push_front`, `push_back`, `pop_front`, `pop_back`, `front`,
-  `back`, `get`, `clear`, `iter`, `FromIterator`, `Iterable`, `PartialEq`,
-  `Eq`, `Debug`, `Default`.
-  - Built directly on `NativeData` head/len metadata + Runtime-owned
-    `ScalarBuffer` / `EdgeBuffer` lanes.
-  - **Mandatory contracts:** Reference `pop_front`/`pop_back` must clear the
-    vacated `EdgeBuffer` slot so removed objects are not retained by GC;
-    wrap-around resize must preserve logical element order.
+**Implemented:** [`Vec::swap` and `VecDeque<T>`](spec/collection-access.md#concrete-std-surface).
+`Vec::swap` uses `GenericCtx::swap_structural` to validate and commit the exchange
+with its revision update; the nonstructural swap used by sort is unchanged.
+The [Runtime ring lane](../crates/kagari-runtime/src/heap/storage/native/lanes/ring.rs)
+owns the physical head and length, traces the two live intervals and stages
+old-plus-new storage before growing. This avoids giving Std a second layout
+model while a prefix lane still traces `[0..len)`. Std owns the deque API,
+revision-checked cursor and trait implementations. Removal commits before
+publication of the `Option`, like `Vec::pop`.
 
 ---
 
 ### 2.3 Math & Deterministic Random (`library/std/std/math.kgr`, `std::random`) — `SL02`
 
-**Already present:**
-- [library/core/core/num.kgr](../library/core/core/num.kgr): `abs`, `ceil`,
-  `clamp`, `floor`, `fract`, `from_bits`, `to_bits`, `is_finite`,
-  `is_infinite`, `is_nan`, `max`, `min`, `round`, `sqrt`, `trunc`,
-  `rotate_left`, `rotate_right`, and `checked_*`/`overflowing_*`/
-  `saturating_*`/`wrapping_*` for add/sub/mul/div/rem.
-- [library/std/std/math.kgr](../library/std/std/math.kgr): `FloatMath`
-  (`f32`/`f64`) with `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
-  `exp`, `ln`, `powf`, `powi`.
+**Implemented:** [Core powers and Std math](spec/builtins.md#numeric-scalar-methods)
+and [deterministic random streams](spec/builtins.md#deterministic-random-streams).
+Core owns all eight integer power widths; Std owns `gcd` and `lcm` as
+`(i64, i64) -> u64`, extended `FloatMath` on both widths and separate constant
+modules. `gcd`/`lcm` magnitude and multiplication failures surface as
+`HostCallFailure`. `log` and `lerp` follow the
+[width-specific value contract](spec/value-semantics.md#other-extended-math).
 
-**Additions owned by `SL02`:**
-
-| Group | Target API | Contract & Precision Notes |
-| :--- | :--- | :--- |
-| **Constants (`f32` & `f64`)** | `PI`, `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2`, `LN_10` | Module constants (`std::math::f64::PI`, `std::math::f32::PI`, etc.); zero runtime cost. |
-| **Extended `FloatMath` (`f32` & `f64`)** | `log2`, `log10`, `log(base)`, `exp2`, `exp_m1`, `ln_1p`, `cbrt`, `hypot(other)`<br>`sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`<br>`signum`, `to_radians`, `to_degrees`, `lerp(target, t)` | Matching-width semantics (no implicit `f32 -> f64` widening). Because methods delegate to host Rust float ops, promise domain, special-value (NaN/Inf/signed-zero), width, and documented accuracy bounds—**not** cross-platform bit-identical transcendental outputs. |
-| **Integer helpers (single owner)** | `gcd`, `lcm` (in **`std::math`**); `checked_pow`, `wrapping_pow`, `saturating_pow` (in **`core::num`** alongside `checked_add`/`mul`, or all in `std::math`—pick **one** owner and never duplicate parallel entries across Core and Std). | Exact checked overflow semantics. |
-| **Deterministic PRNG (`std::random`)** | `Rng::from_seed(seed: u64)` with `next_u64`, `next_f64`, `range_i64(min, max)`, `next_bool`; `shuffle(rng, vec)` written as a plain Kagari library algorithm over `Rng` + public `Vec` ops (no Rust-side generic container access needed). | Reproducibility is promised **only** for the pinned algorithm (`SplitMix64` seed expansion + `Xoshiro256++`), exact `next_f64` bit extraction, exact integer range endpoints, and unbiased rejection sampling, validated by golden output vectors. No implicit global entropy source. |
+The RNG keeps four words in an edge-free fixed payload. Its checked storage
+schema requires at least one lane, so it registers a Unit lane and leaves it
+empty. Both signed ranges and the authored Kagari shuffle use the same
+unsigned rejection sampler; shuffle never narrows a `Vec` index to `i64`.
+Draws commit independently of swaps and no ambient entropy is installed.
 
 ---
 
@@ -261,7 +255,7 @@ or one checkpoint:
 | Phase | Scope | Primary Owners | Key Verification Gates |
 | :---: | :--- | :--- | :--- |
 | **SL01** | **Core `String` expansion and `StringBuilder` — locally complete** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, Core and Std image owners | Verified Core and Std pairs, independent source-free String execution, cursor failure and retry, and builder quota peaks. |
-| **SL02** | **`VecDeque<T>`, `std::math` & `std::random`** | `library/std/std/collections.kgr`, `library/std/std/math.kgr`, `library/std/std/random.kgr`, `crates/kagari-stdlib` | `VecDeque` wrap-around resize + popped ref-slot clearing (GC release proof) + Miri; `FloatMath` domain/special-value/accuracy tests; single-owner integer helpers; deterministic `Rng` golden sequence & unbiased range tests; library-level `shuffle`; regenerate `standard.kbc`/`standard.map`. |
+| **SL02** | **Ring-lane `VecDeque<T>`, `Vec::swap`, integer powers, `std::math` and `std::random` — locally complete** | Runtime owns ring storage; Core owns integer powers; Std owns collections, math and random policies | See the focused acceptance evidence below. |
 | **SL03** | **`std::json` (Bounded `JsonValue` + `ToJson`/`FromJson`)** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | Zero-privilege implementation (no raw GC slots or Runtime JSON hooks); `u64` precision (`Uint(u64)` or `NumberRange`, never silent `f64`), duplicate-key & output-order tests, shared-DAG (valid) vs. true-cycle (`JsonError::Cycle`), `NaN`/`Inf`, depth/byte limits, `Fault::Cancelled` precedence over `Result::Err`, and `ToJson`/`FromJson` round-trip tests. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |
 | **SL04b** | **Per-Capability `std::io` Streams** | `library/std/std/io.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` (`installation/compact.rs`, public `bind_host_text`) | Independent `stdout`/`stderr`/`stdin` installation units; enabling `stdout` does not grant `stdin`; missing-capability source vs. source-free parity. |
@@ -269,13 +263,34 @@ or one checkpoint:
 
 ---
 
+### SL02 local acceptance
+
+- Runtime: 16 selected native-lane tests, plus five strict-provenance Miri
+  cases. The wrapped-reference witness checks growth across both live runs,
+  peak-quota and interrupted staging rollback, and collection of edges removed
+  from both ends. The checked Native pop test proves the removal survives a
+  subsequent `Option` allocation failure.
+- Std: 41 selected numeric, RNG and collection tests. The bounded-drive
+  shuffle regression cancels after the first swap and observes `[0, 1, 2, 4, 3]`
+  and the second seed-zero word, proving that the completed swap and the first
+  draw remain committed.
+- Regenerated Core before Std; `generate_standard_image -- --check` matched
+  both `.kbc`/`.map` pairs. The separate `check_features.py --core-only`,
+  `--standard-only` and `--boundaries-only` modes passed. Core's consumer runs
+  powers without a frontend or Std. Std's consumer runs deque order, trait and
+  cursor paths, RNG draws and shuffle, an arithmetic sample and swap bounds,
+  retaining the existing checked-bindings tests.
+- Artifact-only Wasm compilation, CLI source/artifact execution, Kagari fixture
+  formatting and the four local quality gates passed. Browser execution, the
+  full workspace matrix and performance measurements were not run.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:
 - Focused tests on affected crates (`kagari-runtime`, `kagari-stdlib`, `kagari`,
   `kagari-cli`, plus `kagari-web` artifact-only check on `SL01`/`SL04a`–`SL04c`);
-- Bundled image consistency check (**Core + Std pairs** on `SL01`; Std pair on
-  `SL02`–`SL04c`);
+- Bundled image consistency check (**Core + Std pairs** on `SL01` and `SL02`; Std pair on
+  `SL03`–`SL04c`);
 - Targeted Miri for any `unsafe` or new traced/buffer code;
 - Standard local gates:
   ```text

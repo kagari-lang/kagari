@@ -47,7 +47,7 @@ sketches, not existing declarations.
 6. [Array, Vec, HashMap and HashSet](#6-array-vec-hashmap-and-hashset)
 7. [IndexMap and IndexSet](#7-indexmap-and-indexset)
 8. [BTreeMap and BTreeSet](#8-btreemap-and-btreeset)
-9. [Other collection candidates](#9-other-collection-candidates)
+9. [VecDeque and other collections](#9-vecdeque-and-other-collections)
 10. [Iteration, algorithms and grouping](#10-iteration-algorithms-and-grouping)
 11. [Ranges](#11-ranges)
 12. [Async, time and randomness](#12-async-time-and-randomness)
@@ -275,6 +275,9 @@ I {
     saturating_add(self, rhs: I) -> I
     saturating_sub(self, rhs: I) -> I
     saturating_mul(self, rhs: I) -> I
+    checked_pow(self, exponent: u32) -> Option<I>
+    wrapping_pow(self, exponent: u32) -> I
+    saturating_pow(self, exponent: u32) -> I
     rotate_left(self, count: u32) -> I
     rotate_right(self, count: u32) -> I
 }
@@ -318,8 +321,33 @@ FloatMath for F {
     ln(self) -> F
     powf(self, exponent: F) -> F
     powi(self, exponent: i32) -> F
+    log2(self) -> F
+    log10(self) -> F
+    log(self, base: F) -> F
+    exp2(self) -> F
+    exp_m1(self) -> F
+    ln_1p(self) -> F
+    cbrt(self) -> F
+    hypot(self, other: F) -> F
+    sinh(self) -> F
+    cosh(self) -> F
+    tanh(self) -> F
+    asinh(self) -> F
+    acosh(self) -> F
+    atanh(self) -> F
+    signum(self) -> F
+    to_radians(self) -> F
+    to_degrees(self) -> F
+    lerp(self, target: F, t: F) -> F
+}
+std::math {
+    gcd(left: i64, right: i64) -> u64
+    lcm(left: i64, right: i64) -> u64
 }
 ```
+
+The width-specific `std::math::f32` and `std::math::f64` modules supply `PI`,
+`TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
 
 Numeric types and bool implement FromStr with ParseError; parsing does not
 implicitly trim. Potentially failing integer conversions use TryFromIntError;
@@ -333,7 +361,6 @@ I {
     min(self, other: I) -> I
     max(self, other: I) -> I
     clamp(self, min: I, max: I) -> I
-    checked_pow(self, exponent: u32) -> Option<I>
     checked_div_euclid(self, rhs: I) -> Option<I>
     checked_rem_euclid(self, rhs: I) -> Option<I>
     checked_ilog(self, base: I) -> Option<u32>
@@ -366,20 +393,10 @@ must be specified. ParseError::InvalidRadix is not evidence of a current parser.
 ```text
 F {
     total_cmp(self, other: F) -> Ordering
-    signum(self) -> F
     is_sign_positive(self) -> bool
     is_sign_negative(self) -> bool
     is_normal(self) -> bool
     is_subnormal(self) -> bool
-    hypot(self, other: F) -> F
-    exp2(self) -> F
-    log2(self) -> F
-    log10(self) -> F
-    to_radians(self) -> F
-    to_degrees(self) -> F
-    sinh(self) -> F
-    cosh(self) -> F
-    tanh(self) -> F
     mul_add(self, multiplier: F, addend: F) -> F
 }
 bool {
@@ -599,6 +616,7 @@ Vec<T> {
     push(self, value: T) -> Vec<T>
     insert(self, index: u64, value: T) -> Vec<T>
     set(self, index: u64, value: T) -> ()
+    swap(self, left: u64, right: u64) -> ()
     clear(self) -> ()
 }
 ```
@@ -809,9 +827,11 @@ algorithm or audited adaptation, never a hidden global context or panic as the
 ordinary comparison error channel. Content equality/hash are separate conditional
 contracts. **Deferred:** split_off/append/merge, editable entries and rank/select.
 
-## 9. Other collection candidates
+## 9. VecDeque and other collections
 
-**Draft — candidate** — no comparison requirement for a deque:
+### VecDeque: double-ended sequence
+
+**Implemented** in [Std collections](../library/std/std/collections.kgr):
 
 ```text
 VecDeque<T> {
@@ -823,13 +843,24 @@ VecDeque<T> {
     front(self) -> Option<T>
     back(self) -> Option<T>
     get(self, index: u64) -> Option<T>
-    push_front(self, value: T) -> ()
-    push_back(self, value: T) -> ()
+    push_front(self, value: T) -> VecDeque<T>
+    push_back(self, value: T) -> VecDeque<T>
     pop_front(self) -> Option<T>
     pop_back(self) -> Option<T>
     clear(self) -> ()
-    iter(self) -> Iterator<T>
+    iter(self) -> DequeIter<T>
 }
+```
+
+Deque implements `Iterable`, `FromIterator` and `Default`, with `PartialEq`,
+`Eq` and `Debug` conditional on the corresponding element protocols. It does
+not implement `List` or `MutableList`. See the [collection contract](spec/collection-access.md#concrete-std-surface).
+
+### BinaryHeap
+
+**Draft — candidate**:
+
+```text
 BinaryHeap<T: Ord> {
     new() -> BinaryHeap<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> BinaryHeap<T>
@@ -1133,23 +1164,22 @@ optional separately scoped packages.
 
 ### Randomness
 
-**Draft — candidate** — explicit state; Rng is a provisional type name:
+**Implemented** in [`std::random`](../library/std/std/random.kgr):
 
 ```text
 Rng {
     from_seed(seed: u64) -> Rng
     next_u64(self) -> u64
-    random_f64(self) -> f64
-    range_u64(self, start: u64, end: u64) -> Result<u64, RandomError>
-    shuffle<T>(self, values: MutableList<T>) -> ()
-    choose<T>(self, values: List<T>) -> Option<T>
+    next_f64(self) -> f64
+    next_bool(self) -> bool
+    range_i64(self, min: i64, max: i64) -> i64
 }
+shuffle<T>(rng: Rng, values: Vec<T>) -> ()
 ```
 
-RandomError is proposed. Specify unbiased ranges, float interval and a concrete
-algorithm/version before promising reproducible sequences. Host entropy may seed
-an RNG through a separate installed provider; no implicit global RNG or
-cryptographic guarantee. Cryptographic RNG is a separate security scope.
+See [deterministic random streams](spec/builtins.md#deterministic-random-streams)
+for range errors, reproducibility and cancellation. An entropy provider or
+cryptographic RNG is not installed by this module.
 
 ## 13. Formats and optional packages
 

@@ -2,7 +2,8 @@
 //! deterministic floating-point utilities. Ordinary integer arithmetic traps on
 //! overflow; explicit methods select wrapping, checked `Option`, overflowing
 //! tuple or saturating results. Rotations use `u32` counts modulo the receiver's
-//! width. Float utilities include classification, rounding, correctly rounded
+//! width. Integer powers take `u32` exponents and return 1 for exponent zero,
+//! including zero raised to zero. Float utilities include classification, rounding, correctly rounded
 //! square root and exact bit reinterpretation. Invalid clamp bounds trap.
 //!
 //! # Examples
@@ -98,6 +99,10 @@ impl i8 {
     /// fn example(value: i8, rhs: i8) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: i8) -> Option<i8>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<i8>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -198,6 +203,10 @@ impl i8 {
     /// ```
     pub native fn saturating_mul(self, rhs: i8) -> i8;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> i8;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -230,6 +239,10 @@ impl i8 {
     /// fn example(value: i8, rhs: i8) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: i8) -> i8;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> i8;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -276,6 +289,10 @@ impl i16 {
     /// fn example(value: i16, rhs: i16) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: i16) -> Option<i16>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<i16>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -376,6 +393,10 @@ impl i16 {
     /// ```
     pub native fn saturating_mul(self, rhs: i16) -> i16;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> i16;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -408,6 +429,10 @@ impl i16 {
     /// fn example(value: i16, rhs: i16) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: i16) -> i16;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> i16;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -454,6 +479,10 @@ impl i32 {
     /// fn example(value: i32, rhs: i32) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: i32) -> Option<i32>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<i32>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -554,6 +583,10 @@ impl i32 {
     /// ```
     pub native fn saturating_mul(self, rhs: i32) -> i32;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> i32;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -586,6 +619,10 @@ impl i32 {
     /// fn example(value: i32, rhs: i32) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: i32) -> i32;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> i32;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -632,6 +669,10 @@ impl i64 {
     /// fn example(value: i64, rhs: i64) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: i64) -> Option<i64>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<i64>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -732,6 +773,10 @@ impl i64 {
     /// ```
     pub native fn saturating_mul(self, rhs: i64) -> i64;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> i64;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -764,6 +809,10 @@ impl i64 {
     /// fn example(value: i64, rhs: i64) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: i64) -> i64;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> i64;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -810,6 +859,10 @@ impl u8 {
     /// fn example(value: u8, rhs: u8) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: u8) -> Option<u8>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<u8>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -910,6 +963,10 @@ impl u8 {
     /// ```
     pub native fn saturating_mul(self, rhs: u8) -> u8;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> u8;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -953,6 +1010,10 @@ impl u8 {
     /// fn example(value: u8, rhs: u8) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: u8) -> u8;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> u8;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -999,6 +1060,10 @@ impl u16 {
     /// fn example(value: u16, rhs: u16) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: u16) -> Option<u16>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<u16>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -1099,6 +1164,10 @@ impl u16 {
     /// ```
     pub native fn saturating_mul(self, rhs: u16) -> u16;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> u16;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -1142,6 +1211,10 @@ impl u16 {
     /// fn example(value: u16, rhs: u16) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: u16) -> u16;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> u16;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -1188,6 +1261,10 @@ impl u32 {
     /// fn example(value: u32, rhs: u32) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: u32) -> Option<u32>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<u32>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -1288,6 +1365,10 @@ impl u32 {
     /// ```
     pub native fn saturating_mul(self, rhs: u32) -> u32;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> u32;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -1331,6 +1412,10 @@ impl u32 {
     /// fn example(value: u32, rhs: u32) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: u32) -> u32;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> u32;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
@@ -1377,6 +1462,10 @@ impl u64 {
     /// fn example(value: u64, rhs: u64) { val result = value.checked_mul(rhs); }
     /// ```
     pub native fn checked_mul(self, rhs: u64) -> Option<u64>;
+
+    /// Return the power as Some when it fits, or None on overflow.
+    /// An exponent of zero returns 1.
+    pub native fn checked_pow(self, exponent: u32) -> Option<u64>;
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
@@ -1477,6 +1566,10 @@ impl u64 {
     /// ```
     pub native fn saturating_mul(self, rhs: u64) -> u64;
 
+    /// Return the power clamped to the receiver width’s integer range.
+    /// An exponent of zero returns 1.
+    pub native fn saturating_pow(self, exponent: u32) -> u64;
+
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
     /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
@@ -1520,6 +1613,10 @@ impl u64 {
     /// fn example(value: u64, rhs: u64) { val result = value.wrapping_mul(rhs); }
     /// ```
     pub native fn wrapping_mul(self, rhs: u64) -> u64;
+
+    /// Return the power modulo 2^width, interpreted at the receiver’s signedness.
+    /// An exponent of zero returns 1.
+    pub native fn wrapping_pow(self, exponent: u32) -> u64;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///

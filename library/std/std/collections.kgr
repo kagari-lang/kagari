@@ -630,7 +630,11 @@ impl<T> Vec<T> {
     /// Inserts at `index`, or appends at the length. Returns the same vector.
     pub native fn insert(self, index: u64, value: T) -> Self;
 
-    /// Removes the element at `index`, or returns `None` if it is absent.
+    /// Exchanges two existing elements. Different indices invalidate existing cursors.
+    /// Equal valid indices do nothing. An out-of-bounds index traps before mutation.
+    pub native fn swap(self, left: u64, right: u64);
+
+    /// Removes an element at `index`, or returns `None` if it is absent.
     pub native fn remove(self, index: u64) -> Option<T>;
 
     /// Removes every element without releasing the reserved capacity.
@@ -755,6 +759,126 @@ impl<T> PartialEq for Vec<T> where T: PartialEq {
 
 impl<T> Debug for Vec<T> where T: Debug {
     native fn debug(self) -> String;
+}
+
+/// A shared, growable double-ended queue. Elements are traversed front to back.
+pub native struct VecDeque<T>;
+
+/// A live cursor. Structural edits through any alias invalidate subsequent reads.
+pub struct DequeIter<T> {
+    val values: VecDeque<T>,
+    var index: u64,
+    val revision: u64
+}
+
+native fn deque_revision<T>(values: VecDeque<T>) -> u64;
+
+native fn deque_at_revision<T>(values: VecDeque<T>, index: u64, revision: u64) -> Option<T>;
+
+impl<T> VecDeque<T> {
+    /// Constructs an empty deque.
+    pub native fn new() -> Self;
+
+    /// Constructs an empty deque with room for at least `capacity` elements.
+    pub native fn with_capacity(capacity: u64) -> Self;
+
+    pub native fn len(self) -> u64;
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0u64
+    }
+
+    /// Returns the element at the given offset from the front, or `None`.
+    pub native fn get(self, index: u64) -> Option<T>;
+
+    pub fn front(self) -> Option<T> {
+        self.get(0u64)
+    }
+
+    pub fn back(self) -> Option<T> {
+        val len = self.len();
+        if len == 0u64 {
+            return None;
+        }
+        self.get(len - 1u64)
+    }
+
+    /// Prepends an element and returns the same deque.
+    pub native fn push_front(self, value: T) -> Self;
+
+    /// Appends an element and returns the same deque.
+    pub native fn push_back(self, value: T) -> Self;
+
+    /// Removes the first element, or returns `None` when empty.
+    pub native fn pop_front(self) -> Option<T>;
+
+    /// Removes the last element, or returns `None` when empty.
+    pub native fn pop_back(self) -> Option<T>;
+
+    /// Removes all elements without releasing capacity. Invalidates cursors.
+    pub native fn clear(self);
+
+    pub fn iter(self) -> DequeIter<T> {
+        deque_iter(self)
+    }
+}
+
+fn deque_iter<T>(values: VecDeque<T>) -> DequeIter<T> {
+    DequeIter<T> { values, index: 0u64, revision: deque_revision(values) }
+}
+
+impl<T> Iterator for DequeIter<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val item = deque_at_revision(self.values, self.index, self.revision);
+        if val Some(_) = item {
+            self.index += 1u64;
+        }
+        item
+    }
+}
+
+impl<T> Iterable for DequeIter<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
+impl<T> Iterable for VecDeque<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        deque_iter(self)
+    }
+}
+
+impl<T> FromIterator<T> for VecDeque<T> {
+    fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
+        val values: VecDeque<T> = VecDeque::new();
+        for item in source {
+            values.push_back(item);
+        }
+        values
+    }
+}
+
+impl<T> PartialEq for VecDeque<T> where T: PartialEq {
+    native fn eq(self, other: Self) -> bool;
+}
+
+impl<T> Eq for VecDeque<T> where T: Eq {}
+
+impl<T> Debug for VecDeque<T> where T: Debug {
+    native fn debug(self) -> String;
+}
+
+impl<T> core::default::Default for VecDeque<T> {
+    fn default() -> Self {
+        VecDeque::new()
+    }
 }
 
 /// A shared hash table with no traversal-order guarantee.

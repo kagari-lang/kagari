@@ -185,7 +185,7 @@ mod tests {
             Bindings, StagedProgram,
             tests::{add_body, emit, empty_product, verify, wire_draft},
         },
-        heap::storage::native::lanes::{LaneKind, LaneValue},
+        heap::storage::native::lanes::{LaneKind, LaneLayout, LaneValue},
         native::{
             binding::{NativeBindings, storage::GenericLane},
             managed::{ManagedType, NativeTarget},
@@ -323,7 +323,10 @@ mod tests {
             entry.lanes.as_ref(),
             &[item("Foo"), Ty::builtin(BuiltinType::U8)]
         );
-        assert_eq!(entry.kinds.as_ref(), &[LaneKind::Ref, LaneKind::U8]);
+        assert_eq!(
+            entry.layouts.as_ref(),
+            &[LaneKind::Ref, LaneKind::U8].map(LaneLayout::Prefix)
+        );
         assert_eq!(entry.tokens.len(), 2);
         assert_ne!(entry.tokens[0], entry.tokens[1]);
         for (ty, &token) in entry.lanes.iter().zip(&entry.tokens) {
@@ -463,7 +466,7 @@ mod tests {
         let original = actor.heap.root_slot(&literal.root).unwrap();
         let owner = actor
             .heap
-            .alloc_lane_native(tag, 37u32, &layout.kinds)
+            .alloc_lane_native(tag, 37u32, &layout.layouts)
             .unwrap();
         drop(first);
         let input = actor.heap.scoped_reserve(1).unwrap();
@@ -565,7 +568,7 @@ mod tests {
         let open = storage_declaration("Buffer", 1);
         let mut bindings = NativeBindings::default();
         assert_eq!(
-            bindings.bind_generic_storage::<u32>(&open, &[GenericLane::TypeParam(1)]),
+            bindings.bind_generic_storage::<u32>(&open, &[GenericLane::RingTypeParam(1)]),
             Err(NativeStorageFault::InvalidLaneSchema)
         );
         assert_eq!(
@@ -573,7 +576,15 @@ mod tests {
                 .bind_generic_storage::<u32>(&open, &[GenericLane::Scalar(BuiltinType::String)]),
             Err(NativeStorageFault::InvalidLaneSchema)
         );
-        bindings.bind_generic_storage::<u32>(&open, LANES).unwrap();
+        bindings
+            .bind_generic_storage::<u32>(
+                &open,
+                &[
+                    GenericLane::RingTypeParam(0),
+                    GenericLane::Scalar(BuiltinType::U8),
+                ],
+            )
+            .unwrap();
         assert_eq!(
             bindings.bind_generic_storage::<u64>(&open, &[GenericLane::Scalar(BuiltinType::Bool)]),
             Err(NativeStorageFault::Duplicate)
@@ -590,12 +601,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            linked.generic(&scalar).unwrap().kinds.as_ref(),
-            &[LaneKind::I32, LaneKind::U8]
+            linked.generic(&scalar).unwrap().layouts.as_ref(),
+            &[
+                LaneLayout::Ring(LaneKind::I32),
+                LaneLayout::Prefix(LaneKind::U8)
+            ]
         );
         assert_eq!(
-            linked.generic(&nested).unwrap().kinds.as_ref(),
-            &[LaneKind::Ref, LaneKind::U8]
+            linked.generic(&nested).unwrap().layouts.as_ref(),
+            &[
+                LaneLayout::Ring(LaneKind::Ref),
+                LaneLayout::Prefix(LaneKind::U8)
+            ]
         );
 
         let host = origin()

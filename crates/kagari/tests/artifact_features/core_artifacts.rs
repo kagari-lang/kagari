@@ -28,3 +28,8 @@ fn authored_point_compares_without_optional_providers() {
 fn string_expansion_works_without_source_or_stdlib() {
     assert_eq!(run_core_fixture("KAGARI_CORE_STRING_ARTIFACT"), Some(true));
 }
+
+#[test]
+fn integer_powers_run_without_source_or_stdlib() {
+    assert_eq!(run_core_fixture("KAGARI_CORE_POWERS_ARTIFACT"), Some(true));
+}

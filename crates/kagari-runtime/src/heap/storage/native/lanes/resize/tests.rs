@@ -2,7 +2,7 @@ use kagari_base::cancellation::CancellationToken;
 
 use crate::heap::{
     GcError, GcHeap, GcSlot,
-    storage::native::lanes::{LaneError, LaneKind, LaneValue},
+    storage::native::lanes::{LaneError, LaneKind, LaneLayout, LaneValue},
 };
 
 use super::{ResizeTarget, ResizeTargets};
@@ -14,7 +14,8 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
     const TAG: u16 = 3;
     const OLD: u32 = 81;
     const ELEMENT: i64 = -39;
-    let kinds = [LaneKind::U32, LaneKind::I64, LaneKind::Ref, LaneKind::U32];
+    let kinds =
+        [LaneKind::U32, LaneKind::I64, LaneKind::Ref, LaneKind::U32].map(LaneLayout::Prefix);
     let mut heap = GcHeap::new();
     let cancel = CancellationToken::default();
     let owner = heap.alloc_lane_native(TAG, (), &kinds).unwrap();

@@ -2,6 +2,8 @@ use kagari_base::cancellation::CancellationToken;
 
 use crate::heap::{storage::StringBuilder, storage::native::lanes::LaneValue};
 
+use crate::heap::storage::native::lanes::LaneLayout;
+
 use super::{
     ByteLane, ByteSource, COPY_CHUNK, GcError, GcHeap, LaneError, LaneKind, u8_string_bytes,
 };
@@ -9,7 +11,9 @@ use super::{
 const TAG: u16 = 31;
 
 fn new_lane(heap: &mut GcHeap, capacity: usize) -> ByteLane<'static> {
-    let owner = heap.alloc_lane_native(TAG, (), &[LaneKind::U8]).unwrap();
+    let owner = heap
+        .alloc_lane_native(TAG, (), &[LaneLayout::Prefix(LaneKind::U8)])
+        .unwrap();
     // SAFETY: the fresh owner is live, and resize does not collect.
     unsafe {
         heap.resize_lanes::<()>(

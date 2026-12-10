@@ -6,7 +6,7 @@ use crate::{
     heap::{
         GcError, GcSlot,
         storage::native::lanes::{
-            LaneError, LaneKind, LaneValue,
+            LaneError, LaneKind, LaneLayout, LaneValue,
             bytes::{ByteLane, ByteSource, u8_string_bytes},
         },
     },
@@ -147,7 +147,7 @@ impl<'scope> GenericCtx<'scope, '_> {
             .as_deref()
             .ok_or(NativeStorageFault::Mismatch)?;
         check_payload::<T>(storage)?;
-        if storage.kinds.as_ref() != [LaneKind::U8] {
+        if storage.layouts.as_ref() != [LaneLayout::Prefix(LaneKind::U8)] {
             return Err(NativeStorageFault::Mismatch.into());
         }
         Ok((self.execution.heap.scoped_slot(index), storage.tag))

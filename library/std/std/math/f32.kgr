@@ -1,0 +1,25 @@
+//! Mathematical constants rounded to `f32`.
+
+/// The ratio of a circle's circumference to its diameter.
+pub const PI: f32 = 3.1415927;
+
+/// A full turn in radians, or 2π.
+pub const TAU: f32 = 6.2831855;
+
+/// Euler's number, the base of the natural logarithm.
+pub const E: f32 = 2.7182817;
+
+/// A quarter turn in radians, or π/2.
+pub const FRAC_PI_2: f32 = 1.5707964;
+
+/// An eighth turn in radians, or π/4.
+pub const FRAC_PI_4: f32 = 0.7853982;
+
+/// The positive square root of 2.
+pub const SQRT_2: f32 = 1.4142135;
+
+/// The natural logarithm of 2.
+pub const LN_2: f32 = 0.6931472;
+
+/// The natural logarithm of 10.
+pub const LN_10: f32 = 2.3025851;

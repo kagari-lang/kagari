@@ -1,20 +1,35 @@
-//! Extended floating-point math for `f32` and `f64`.
+//! Extended float math, width-specific constants and integer number theory.
 //!
 //! Import `std::math::FloatMath` explicitly or use the standard prelude. Basic
 //! rounding, classification, bit conversion and `sqrt` remain in `core::num`.
+//! Mathematical constants live in `std::math::f32` and `std::math::f64`.
 
-/// Trigonometry, exponentials, logarithms and powers at the receiver’s width.
-/// Angles are in radians. `f32` does not widen to `f64`, and `powi` accepts an
-/// `i32` exponent for either width. Operands are evaluated once, left to right.
+pub mod f32;
+
+pub mod f64;
+
+/// Return the greatest common divisor of the operands' magnitudes. `gcd(0, 0)`
+/// is zero. Either operand equal to the minimum `i64` traps before handling zero.
+pub native fn gcd(left: i64, right: i64) -> u64;
+
+/// Return the least common multiple of the operands' magnitudes. Either operand
+/// equal to the minimum `i64` traps, even when the other operand is zero. Once
+/// validated, a zero operand gives zero. A result outside `u64` traps.
+pub native fn lcm(left: i64, right: i64) -> u64;
+
+/// Extended float operations at the receiver's width.
+/// Trigonometric angles are in radians. `f32` does not widen to `f64`, and
+/// `powi` accepts an `i32` exponent for either width. Operands are evaluated
+/// once, left to right.
 /// Numeric domain errors, overflow and underflow return float results rather
 /// than trapping. NaN signs and payloads are unspecified; runtime errors still
 /// propagate.
 ///
 /// # Precision
 ///
-/// These methods use matching-width Rust math with the documented guards for
-/// powers. Precision is unspecified and may vary by platform, Rust version, or
-/// invocation. No universal ULP bound or bit-identical approximate results are
+/// These methods use matching-width Rust math. Special values follow the
+/// matching Rust operation unless otherwise specified. Precision is unspecified
+/// and may vary by platform, Rust version, or invocation. No universal ULP bound or bit-identical approximate results are
 /// promised. The operations do not introduce fast-math, reassociation or implicit
 /// fused multiply-add.
 pub trait FloatMath {
@@ -191,6 +206,70 @@ pub trait FloatMath {
     /// fn example(value: f32) { val result = value.tan(); }
     /// ```
     fn tan(self) -> Self;
+
+    /// Return the inverse hyperbolic cosine. Inputs below 1 return NaN.
+    fn acosh(self) -> Self;
+
+    /// Return the inverse hyperbolic sine.
+    fn asinh(self) -> Self;
+
+    /// Return the inverse hyperbolic tangent. The endpoints ±1 return signed
+    /// infinity; inputs outside [-1, 1] return NaN.
+    fn atanh(self) -> Self;
+
+    /// Return the real cube root, including for negative inputs.
+    fn cbrt(self) -> Self;
+
+    /// Return the hyperbolic cosine.
+    fn cosh(self) -> Self;
+
+    /// Return 2 raised to the receiver's power.
+    fn exp2(self) -> Self;
+
+    /// Return exp(self) - 1 using the host operation for values near zero.
+    fn exp_m1(self) -> Self;
+
+    /// Return the Euclidean length of (self, other) without first squaring
+    /// the inputs at the receiver's width.
+    fn hypot(self, other: Self) -> Self;
+
+    /// Return self when t is either signed zero, or target when t is 1, even
+    /// when the other endpoint is infinite or NaN. Otherwise evaluate
+    /// self + (target - self) * t at the receiver's width, without clamping or
+    /// fusing. Ordinary float rules govern overflow, NaN, infinity and signed zero.
+    fn lerp(self, target: Self, t: Self) -> Self;
+
+    /// Return ln(1 + self) using the host operation for values near zero.
+    fn ln_1p(self) -> Self;
+
+    /// Return ln(self) / ln(base) at the receiver's width. Negative inputs and
+    /// bases at or below zero or equal to 1 return NaN. For a finite positive
+    /// base other than 1, either signed zero returns negative infinity if the
+    /// base is above 1 and positive infinity otherwise. NaNs and a positive
+    /// infinite base follow the ratio.
+    fn log(self, base: Self) -> Self;
+
+    /// Return the base-10 logarithm.
+    fn log10(self) -> Self;
+
+    /// Return the base-2 logarithm.
+    fn log2(self) -> Self;
+
+    /// Return 1 or -1 according to the receiver's sign, including signed zero
+    /// and infinity. NaN returns NaN.
+    fn signum(self) -> Self;
+
+    /// Return the hyperbolic sine.
+    fn sinh(self) -> Self;
+
+    /// Return the hyperbolic tangent.
+    fn tanh(self) -> Self;
+
+    /// Convert radians to degrees.
+    fn to_degrees(self) -> Self;
+
+    /// Convert degrees to radians.
+    fn to_radians(self) -> Self;
 }
 
 impl FloatMath for f32 {
@@ -215,6 +294,42 @@ impl FloatMath for f32 {
     native fn sin(self) -> f32;
 
     native fn tan(self) -> f32;
+
+    native fn acosh(self) -> f32;
+
+    native fn asinh(self) -> f32;
+
+    native fn atanh(self) -> f32;
+
+    native fn cbrt(self) -> f32;
+
+    native fn cosh(self) -> f32;
+
+    native fn exp2(self) -> f32;
+
+    native fn exp_m1(self) -> f32;
+
+    native fn hypot(self, other: f32) -> f32;
+
+    native fn lerp(self, target: f32, t: f32) -> f32;
+
+    native fn ln_1p(self) -> f32;
+
+    native fn log(self, base: f32) -> f32;
+
+    native fn log10(self) -> f32;
+
+    native fn log2(self) -> f32;
+
+    native fn signum(self) -> f32;
+
+    native fn sinh(self) -> f32;
+
+    native fn tanh(self) -> f32;
+
+    native fn to_degrees(self) -> f32;
+
+    native fn to_radians(self) -> f32;
 }
 
 impl FloatMath for f64 {
@@ -239,4 +354,40 @@ impl FloatMath for f64 {
     native fn sin(self) -> f64;
 
     native fn tan(self) -> f64;
+
+    native fn acosh(self) -> f64;
+
+    native fn asinh(self) -> f64;
+
+    native fn atanh(self) -> f64;
+
+    native fn cbrt(self) -> f64;
+
+    native fn cosh(self) -> f64;
+
+    native fn exp2(self) -> f64;
+
+    native fn exp_m1(self) -> f64;
+
+    native fn hypot(self, other: f64) -> f64;
+
+    native fn lerp(self, target: f64, t: f64) -> f64;
+
+    native fn ln_1p(self) -> f64;
+
+    native fn log(self, base: f64) -> f64;
+
+    native fn log10(self) -> f64;
+
+    native fn log2(self) -> f64;
+
+    native fn signum(self) -> f64;
+
+    native fn sinh(self) -> f64;
+
+    native fn tanh(self) -> f64;
+
+    native fn to_degrees(self) -> f64;
+
+    native fn to_radians(self) -> f64;
 }

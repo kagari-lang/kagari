@@ -47,8 +47,9 @@ identities, including associated members, constructors, documentation and naviga
 | `core::future` | Cold single-drive Future |
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
 | `alloc::string` | String scalar declaration, `Default for String` and inherent methods |
-| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, HashMap, HashSet and their cursors |
-| `std::math` | `FloatMath` extension trait with implementations for `f32` and `f64` |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet and their cursors |
+| `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
+| `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
 | `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
 Corresponding `std::ops`, `std::cmp`, `std::hash`, `std::fmt`, `std::convert`,
@@ -517,8 +518,8 @@ Bulk append does not expose a partial UTF-8 tail if a pre-commit check fails.
 
 `core::num` owns ordinary inherent integer policies and float utilities; calling
 them on primitive values requires no trait import. Extended float math belongs
-to the optional `std::math::FloatMath` trait. There is no parallel free-function
-math API, compatibility alias catalog or generic `Float` foundation trait. Operands
+to the optional `std::math::FloatMath` trait, not parallel free functions or
+compatibility aliases. There is no generic `Float` foundation trait. Operands
 match their declared width and signedness exactly, without implicit conversion.
 Receiver and arguments are evaluated once, left to right. The
 [value-semantics contract](value-semantics.md#explicit-integer-arithmetic) owns
@@ -527,9 +528,8 @@ arithmetic outcomes, float edge cases, traps and precision.
 ### Integer inventory
 
 For `T` in `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, the following
-are instance methods. This is **17 policy variants across eight types, with 132
-concrete bindings**: sixteen methods on each type plus `wrapping_add_signed` on
-only the four unsigned types.
+are instance methods. `wrapping_add_signed` is installed only on the four
+unsigned types.
 
 | Methods | Explicit arguments | Result |
 | --- | --- | --- |
@@ -537,13 +537,19 @@ only the four unsigned types.
 | `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem` | `rhs: T` | `Option<T>` |
 | `overflowing_add`, `overflowing_sub`, `overflowing_mul` | `rhs: T` | `(T, bool)`, wrapped result and arithmetic overflow flag |
 | `saturating_add`, `saturating_sub`, `saturating_mul` | `rhs: T` | `T`, saturated to its range |
+| `checked_pow` | `exponent: u32` | `Option<T>` |
+| `wrapping_pow`, `saturating_pow` | `exponent: u32` | `T` |
 | `rotate_left`, `rotate_right` | `count: u32` | `T`, count modulo bit width |
 | `wrapping_add_signed` (unsigned only) | `rhs: i8/i16/i32/i64` for receiver `u8/u16/u32/u64`, respectively | Unsigned receiver type |
 
 Ordinary operators remain checked and trapping, not wrapping or saturating.
 Checked division/remainder return `None` for zero divisors and signed MIN / -1 or
-MIN % -1. There are no additional wrapping division/remainder, shift or power
-families implied by these names.
+MIN % -1. All three integer powers return 1 for exponent zero; their policies
+are defined in [value semantics](value-semantics.md#explicit-integer-arithmetic).
+`std::math::gcd(left: i64, right: i64) -> u64` and `lcm` with the same signature
+compute on operand magnitudes. Both reject `i64::MIN` before handling zero;
+`gcd(0, 0)` is zero, and `lcm` is zero for either zero operand. An LCM above
+`u64::MAX` fails. These failures are `HostCallFailure`, not `ScriptTrap`.
 
 ### Float inventory
 
@@ -560,8 +566,8 @@ static `from_bits` associated functions.
 | `to_bits` | None | `u32` on `f32`; `u64` on `f64` |
 | Static `f32::from_bits`, `f64::from_bits` | `bits: u32`, `bits: u64`, respectively | `f32`, `f64`, respectively |
 
-`std::math::FloatMath` supplies **11 extension methods at each width**, for 22
-bindings. With std selected, use the `std::prelude` re-export or explicitly write
+`std::math::FloatMath` supplies the following extension methods at both widths.
+With Std selected, use the `std::prelude` re-export or explicitly write
 `use std::math::FloatMath;` to call methods such as `x.sin()`. These methods are
 not inherent on the primitive types.
 
@@ -571,14 +577,50 @@ not inherent on the primitive types.
 | `atan2` | `other: F` (x; receiver is y) | `F` |
 | `powf` | `exponent: F` | `F` |
 | `powi` | `exponent: i32` at both widths | `F` |
+| `log2`, `log10`, `exp2`, `exp_m1`, `ln_1p`, `cbrt` | None | `F` |
+| `log` | `base: F` | `F` |
+| `hypot` | `other: F` | `F` |
+| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | None | `F` |
+| `signum`, `to_radians`, `to_degrees` | None | `F` |
+| `lerp` | `target: F`, `t: F` | `F` |
+
+The modules `std::math::f32` and `std::math::f64` each declare scalar constants
+`PI`, `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
 
 See [floating-point semantics](value-semantics.md#floating-point-utilities-and-math)
 for NaN-ignoring min/max, permitted equal-zero sign variation, clamp-bound
 `ScriptTrap`, exact bit transport, power guards and the correctly rounded sqrt
 versus unspecified extended-math precision boundary. Native associated constants
-and compile-time evaluation of these native calls are not implemented. Existing
-scalar const operations remain unchanged; public RNG APIs, full ray tracing and
-JIT/native-backend expansion are outside this inventory.
+and compile-time evaluation of these native calls are not implemented.
+
+## Deterministic random streams
+
+`std::random::Rng::from_seed(seed: u64) -> Rng` creates an independent stream;
+receiver aliases share its state. The stream expands the seed to four words
+with [SplitMix64](https://prng.di.unimi.it/splitmix64.c) and draws words with
+[Xoshiro256++](https://prng.di.unimi.it/xoshiro256plusplus.c). No implicit entropy
+is used. These generators are not cryptographic.
+
+| Method on `Rng` | Result |
+| --- | --- |
+| `next_u64()` | One word |
+| `next_f64()` | The high 53 bits of one word scaled by `2^-53`, in `[0, 1)` |
+| `next_bool()` | Whether bit 63 of one word is set |
+| `range_i64(min: i64, max: i64)` | An unbiased `i64` in `[min, max)` |
+
+Invalid bounds (`min >= max`) fail with `HostCallFailure` without consuming a
+word. For a positive unsigned bound `n`, the sampler discards words below
+`n.wrapping_neg() % n` and returns the first accepted word modulo `n`.
+`range_i64` uses the full unsigned span, then adds the offset to `min` without
+narrowing the offset to `i64`. Each sample commits the stream only once,
+including any rejected draws; cancellation before commit leaves it unchanged.
+
+`std::random::shuffle<T>(rng: Rng, values: Vec<T>)` returns unit and runs
+Fisher–Yates in place. Each step samples below the unsigned remaining length,
+then swaps that index with the last index of the remaining prefix. Lengths zero
+and one use no draws. Cancellation does not roll back committed draws or swaps;
+a draw can commit without its subsequent swap, but no partial swap can lose or
+duplicate an element.
 
 ## Ordering protocols
 

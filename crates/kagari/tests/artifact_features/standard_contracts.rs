@@ -10,7 +10,10 @@ use kagari_exec::{
     native_import::NativeImport,
     updates::CallRequirement,
 };
-use kagari_runtime::compact::{Limits, LinkError, NativeLinkFault};
+use kagari_runtime::{
+    compact::{Limits, LinkError, NativeLinkFault},
+    error::RuntimeErrorKind,
+};
 use kagari_stdlib::portable;
 use std::{env, fs};
 
@@ -149,6 +152,34 @@ fn source_free_hash_collections_dispatch_through_dynamic_views() {
         .unwrap();
     let mut actor = program.runtime(Limits::default());
     assert_eq!(actor.call(collections, (), &cancel).unwrap(), 4313);
+}
+
+#[test]
+fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
+    let cancel = CancellationToken::default();
+    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let program = engine.link(fixture(&cancel), &cancel).unwrap();
+    let run = program
+        .bind::<(), bool>("required_deque_random_math")
+        .unwrap();
+    let mut actor = program.runtime(Limits::default());
+    assert!(actor.call(run, (), &cancel).unwrap());
+
+    for (name, message) in [
+        (
+            "invalid_deque_cursor",
+            "native call failed: VecDeque iterator invalidated by structural mutation",
+        ),
+        (
+            "invalid_vec_swap",
+            "native call failed: Vec index out of bounds",
+        ),
+    ] {
+        let call = program.bind::<(), bool>(name).unwrap();
+        let error = actor.call(call, (), &cancel).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+        assert_eq!(error.to_string(), message);
+    }
 }
 
 #[test]

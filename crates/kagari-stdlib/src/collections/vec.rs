@@ -48,6 +48,7 @@ pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
         method::<Push<true>>(VEC_IMPL, "push"),
         method::<Pop>(VEC_IMPL, "pop"),
         method::<Set>(VEC_IMPL, "set"),
+        method::<Swap>(VEC_IMPL, "swap"),
         method::<Insert<true>>(VEC_IMPL, "insert"),
         method::<Remove>(VEC_IMPL, "remove"),
         method::<Clear>(VEC_IMPL, "clear"),
@@ -259,6 +260,26 @@ impl GenericNativeFn for Set {
         let index = read_index(index, len).ok_or(BOUNDS)?;
         cx.set::<()>(&owner, lane, index, &value)?;
         cx.scalar(()).map(GenericOutput::Value)
+    }
+}
+
+struct Swap;
+
+impl GenericNativeFn for Swap {
+    const PARAMETERS: &'static [GenericParam] = &[VEC, U64, U64];
+    const RESULT: GenericResult = UNIT;
+
+    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+        let (owner, lane) = owner(cx)?;
+        let a = usize::try_from(scalar_arg::<u64>(cx, 1)?).map_err(|_| BOUNDS)?;
+        let b = usize::try_from(scalar_arg::<u64>(cx, 2)?).map_err(|_| BOUNDS)?;
+        let len = cx.len::<()>(&owner, lane)?;
+        if a >= len || b >= len {
+            return Err(BOUNDS);
+        }
+        let output = cx.scalar(())?;
+        cx.swap_structural::<()>(&owner, lane, a, b)?;
+        Ok(GenericOutput::Value(output))
     }
 }
 

@@ -1,6 +1,7 @@
 //! Authored standard providers and their separately installed Rust adapters.
 mod collections;
 mod math;
+mod random;
 
 pub mod identity;
 pub mod io;

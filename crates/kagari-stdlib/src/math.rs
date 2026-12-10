@@ -1,7 +1,17 @@
-//! Width-matched Rust math with explicit power unit and integer-parity semantics.
-use kagari_runtime::native::bundled::{
-    Binding,
-    scalars::{binary, unary},
+//! Exact bindings for extended float math and integer number theory.
+mod integer;
+
+#[cfg(test)]
+mod tests;
+
+use std::marker::PhantomData;
+
+use kagari_runtime::{
+    compact::{NativeCtx, NativeFault, NativeFn},
+    native::bundled::{
+        Binding, CompactBinding,
+        scalars::{binary, unary},
+    },
 };
 
 fn powf_f32(base: f32, exponent: f32) -> f32 {
@@ -65,9 +75,44 @@ fn powi_f64(base: f64, exponent: i32) -> f64 {
     }
 }
 
-macro_rules! math_operations {
-    ($float:ident, $powf:path, $powi:path) => {
-        [
+struct Lerp<T>(PhantomData<T>);
+
+macro_rules! float_policies {
+    ($float:ident, $log:ident) => {
+        fn $log(value: $float, base: $float) -> $float {
+            if base <= 0.0 || base == 1.0 || value < 0.0 {
+                return $float::NAN;
+            }
+            value.ln() / base.ln()
+        }
+
+        impl NativeFn for Lerp<$float> {
+            type Args = ($float, $float, $float);
+            type Output = $float;
+
+            fn call(
+                _: &mut NativeCtx<'_, '_>,
+                (value, target, t): Self::Args,
+            ) -> Result<$float, NativeFault> {
+                Ok(if t == 0.0 {
+                    value
+                } else if t == 1.0 {
+                    target
+                } else {
+                    value + (target - value) * t
+                })
+            }
+        }
+    };
+}
+
+float_policies!(f32, log_f32);
+float_policies!(f64, log_f64);
+
+macro_rules! bind_float_math {
+    ($bindings:ident, $float:ident, $powf:path, $powi:path, $log:path) => {{
+        let header = concat!("impl FloatMath for ", stringify!($float));
+        let operations = [
             ("sin", unary($float::sin)),
             ("cos", unary($float::cos)),
             ("tan", unary($float::tan)),
@@ -79,23 +124,37 @@ macro_rules! math_operations {
             ("atan2", binary($float::atan2)),
             ("powf", binary($powf)),
             ("powi", binary($powi)),
-        ]
-    };
+            ("log2", unary($float::log2)),
+            ("log10", unary($float::log10)),
+            ("log", binary($log)),
+            ("exp2", unary($float::exp2)),
+            ("exp_m1", unary($float::exp_m1)),
+            ("ln_1p", unary($float::ln_1p)),
+            ("cbrt", unary($float::cbrt)),
+            ("hypot", binary($float::hypot)),
+            ("sinh", unary($float::sinh)),
+            ("cosh", unary($float::cosh)),
+            ("tanh", unary($float::tanh)),
+            ("asinh", unary($float::asinh)),
+            ("acosh", unary($float::acosh)),
+            ("atanh", unary($float::atanh)),
+            ("signum", unary($float::signum)),
+            ("to_radians", unary($float::to_radians)),
+            ("to_degrees", unary($float::to_degrees)),
+        ];
+        for (name, binding) in operations {
+            $bindings.push(binding.method(header, name));
+        }
+        $bindings.push(Binding::method(
+            header,
+            "lerp",
+            CompactBinding::typed::<Lerp<$float>>(),
+        ));
+    }};
 }
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    for (header, operations) in [
-        (
-            "impl FloatMath for f32",
-            math_operations!(f32, powf_f32, powi_f32),
-        ),
-        (
-            "impl FloatMath for f64",
-            math_operations!(f64, powf_f64, powi_f64),
-        ),
-    ] {
-        for (name, binding) in operations {
-            bindings.push(binding.method(header, name));
-        }
-    }
+    integer::source_bindings(bindings);
+    bind_float_math!(bindings, f32, powf_f32, powi_f32, log_f32);
+    bind_float_math!(bindings, f64, powf_f64, powi_f64, log_f64);
 }

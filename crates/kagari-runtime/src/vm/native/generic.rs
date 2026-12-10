@@ -329,12 +329,12 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         let next = root
             .execution
             .heap
-            .upcoming_lane_native_bytes::<T>(&storage.kinds)?;
+            .upcoming_lane_native_bytes::<T>(&storage.layouts)?;
         poll_allocation(root.execution, next)?;
         let slot = root
             .execution
             .heap
-            .alloc_lane_native(storage.tag, data, &storage.kinds)?;
+            .alloc_lane_native(storage.tag, data, &storage.layouts)?;
         let data = capture(&mut root, expected, Returned::Ref(slot))?;
         drop(root);
         Ok(self.mint(data))

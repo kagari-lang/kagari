@@ -1,5 +1,6 @@
 //! Bind the authored collection storage operations and length-contract trap.
 
+mod deque;
 mod hash;
 mod vec;
 
@@ -49,12 +50,13 @@ const fn mutation_result(owner: GenericParam, fluent: bool) -> GenericResult {
 
 pub(crate) fn storage() -> Vec<StorageBinding> {
     let [map, set] = hash::storage();
-    vec![vec::storage(), map, set]
+    vec![vec::storage(), map, set, deque::storage()]
 }
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
     vec::source_bindings(bindings);
     hash::source_bindings(bindings);
+    deque::source_bindings(bindings);
     bindings.push(Binding::function(
         "inconsistent_collection_length",
         CompactBinding::typed::<InconsistentCollectionLength>(),

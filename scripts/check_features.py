@@ -331,6 +331,9 @@ def run(mode: str) -> None:
         test_env["KAGARI_CORE_STRING_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/language/string_methods/ordinary/core-string-expansion.kgr",
             "core_string_expansion.kbc", provider_flag="--core-only"))
+        test_env["KAGARI_CORE_POWERS_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/core_integer_powers.kgr",
+            "core_integer_powers.kbc", provider_flag="--core-only"))
     elif mode == "numeric":
         test_env["KAGARI_NUMERIC_ARTIFACT"] = str(emit_fixture(
             ROOT / "examples/numeric-sampling.kgr", "numeric_sampling.kbc"))

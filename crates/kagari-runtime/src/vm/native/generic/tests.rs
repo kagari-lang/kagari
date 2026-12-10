@@ -48,7 +48,7 @@ use crate::{
         callables::Callable,
         storage::native::{
             NativeEdges, NativePayload,
-            lanes::{LaneKind, LaneValue},
+            lanes::{LaneKind, LaneLayout, LaneValue},
         },
     },
     host::{HostBindings, HostFault, HostStore},
@@ -90,7 +90,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
             tag: 1,
             payload: TypeId::of::<u32>(),
             lanes: Box::new([Ty::builtin(BuiltinType::I32), Ty::builtin(BuiltinType::I32)]),
-            kinds: Box::new([LaneKind::I32, LaneKind::I32]),
+            layouts: Box::new([LaneKind::I32, LaneKind::I32].map(LaneLayout::Prefix)),
             tokens: Box::new([1, 1]),
         })),
     };
@@ -819,13 +819,17 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
     let mut vm = Vm::dedicated(staged.image, Limits::default());
     let heap = GcHeap::with_limit(4096);
     let owner_bytes = heap
-        .upcoming_lane_native_bytes::<CursorPosition>(&[LaneKind::Ref])
+        .upcoming_lane_native_bytes::<CursorPosition>(&[LaneLayout::Prefix(LaneKind::Ref)])
         .unwrap();
     let option_bytes = heap.upcoming_tail_bytes(0, 1).unwrap();
     vm.heap = GcHeap::with_limit(owner_bytes + option_bytes);
     let owner = vm
         .heap
-        .alloc_lane_native(0, CursorPosition::Start, &[LaneKind::Ref])
+        .alloc_lane_native(
+            0,
+            CursorPosition::Start,
+            &[LaneLayout::Prefix(LaneKind::Ref)],
+        )
         .unwrap();
     // SAFETY: the cursor was just allocated and subsequent calls can collect.
     let lease = unsafe { vm.heap.root(owner) }.unwrap();
@@ -849,7 +853,7 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
                 tag: 0,
                 payload: TypeId::of::<CursorPosition>(),
                 lanes: Box::new([Ty::builtin(BuiltinType::String)]),
-                kinds: Box::new([LaneKind::Ref]),
+                layouts: Box::new([LaneLayout::Prefix(LaneKind::Ref)]),
                 tokens: Box::new([2]),
             })),
         }]),
@@ -1001,7 +1005,7 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
                 tag: 1,
                 payload: TypeId::of::<()>(),
                 lanes: Box::new([element.clone()]),
-                kinds: Box::new([LaneKind::Ref]),
+                layouts: Box::new([LaneLayout::Prefix(LaneKind::Ref)]),
                 tokens: Box::new([1]),
             })),
         }),

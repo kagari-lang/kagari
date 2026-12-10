@@ -1,7 +1,10 @@
 use std::{any::TypeId, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::program::SlotBank;
 use kagari_types::{
+    callable::Signature,
+    language::binding::option,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -9,14 +12,18 @@ use kagari_types::{
 use crate::{
     code::{
         StagedProgram,
+        aggregate::NativeOptionLayout,
         tests::{empty_product, verify},
     },
     heap::{
-        GcError, GcSlot,
-        storage::native::lanes::{LaneKind, LaneValue},
+        GcError, GcHeap, GcSlot,
+        storage::native::lanes::{LaneKind, LaneLayout, LaneValue},
     },
     native::{
-        binding::{NativeFault, storage::PreparedStorage},
+        binding::{
+            NativeFault, NativeInvoker, PreparedNativeCall, PreparedNativeResult,
+            PreparedRefResult, storage::PreparedStorage,
+        },
         generic::{PreparedGenericCall, PreparedGenericResult, PreparedValue},
         managed::NativeTarget,
     },
@@ -33,9 +40,9 @@ fn uninvoked<'scope>(_: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'sc
 fn prepare_owner(
     module: &'static str,
     lanes: Vec<Ty>,
-    kinds: Vec<LaneKind>,
+    layouts: Vec<LaneLayout>,
 ) -> PreparedGenericCall {
-    let tokens = (1..=kinds.len() as u32).collect();
+    let tokens = (1..=layouts.len() as u32).collect();
     PreparedGenericCall {
         invoke: uninvoked,
         params: Box::new([]),
@@ -50,7 +57,7 @@ fn prepare_owner(
                 tag: 1,
                 payload: TypeId::of::<()>(),
                 lanes: lanes.into_boxed_slice(),
-                kinds: kinds.into_boxed_slice(),
+                layouts: layouts.into_boxed_slice(),
                 tokens,
             })),
         }),
@@ -70,7 +77,11 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
     let module = "generic-structural-edits";
     let linked = StagedProgram::link(verify(empty_product(module)), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
-    let prepared = prepare_owner(module, vec![array_type()], vec![LaneKind::Ref]);
+    let prepared = prepare_owner(
+        module,
+        vec![array_type()],
+        vec![LaneLayout::Prefix(LaneKind::Ref)],
+    );
     vm.with_execution([0, 0], &cancel, |execution| {
         execution.with_temp_roots(|execution| {
             let mut cx = GenericCtx {
@@ -111,9 +122,17 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
             // are protected by the scoped stack. The removed object has no other root.
             unsafe { cx.execution.heap.collect(&[]) }?;
             assert_eq!(number(&cx, &removed)?, 13);
+            for (a, b) in [(0, 2), (2, 1), (2, 2)] {
+                assert!(matches!(cx.swap_structural::<()>(&owner, lane, a, b), Err(NativeFault::Heap(GcError::InvalidIndex))));
+            }
+            cx.swap_structural::<()>(&owner, lane, 1, 1)?;
+            assert_eq!(cx.revision::<()>(&owner)?, 4);
+            cx.swap_structural::<()>(&owner, lane, 0, 1)?;
             let first = cx.get::<()>(&owner, lane, 0)?;
             let second = cx.get::<()>(&owner, lane, 1)?;
-            assert_eq!([number(&cx, &first)?, number(&cx, &second)?], [23, 7]);
+            assert_eq!([number(&cx, &first)?, number(&cx, &second)?], [7, 23]);
+            cx.swap::<()>(&owner, lane, 0, 1)?;
+            assert_eq!(cx.revision::<()>(&owner)?, 5);
 
             let root_count = cx.execution.heap.scoped_base();
             cancel.cancel();
@@ -121,7 +140,7 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
                 assert!(matches!(error, Some(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
             }
             assert_eq!(cx.execution.heap.scoped_base(), root_count);
-            assert_eq!(cx.revision::<()>(&owner)?, 4);
+            assert_eq!(cx.revision::<()>(&owner)?, 5);
             assert_eq!(cx.len::<()>(&owner, lane)?, 2);
             Ok::<_, NativeFault>(())
         }).unwrap();
@@ -141,7 +160,9 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
     let prepared = prepare_owner(
         module,
         vec![array_type(), Ty::builtin(BuiltinType::U32)],
-        vec![LaneKind::Ref, LaneKind::U32],
+        [LaneKind::Ref, LaneKind::U32]
+            .map(LaneLayout::Prefix)
+            .to_vec(),
     );
     vm.with_execution([0, 0], &cancel, |execution| {
         execution
@@ -246,6 +267,132 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
             })
             .unwrap();
     });
+}
+
+#[test]
+fn ring_pop_remains_committed_when_option_allocation_fails() {
+    fn pop<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+        let owner = cx.arg(0)?;
+        let lane = cx.ring_lane(&owner, 0)?;
+        cx.ring_pop::<()>(&owner, lane, true)
+            .map(GenericOutput::Option)
+    }
+
+    let cancel = CancellationToken::default();
+    let module = "generic-ring-pop-commit";
+    let linked = StagedProgram::link(verify(empty_product(module)), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let layouts = [
+        LaneLayout::Ring(LaneKind::Ref),
+        LaneLayout::Prefix(LaneKind::U32),
+    ];
+    let baseline =
+        vm.heap.upcoming_lane_native_bytes::<()>(&layouts).unwrap() + size_of::<GcSlot>();
+    let child_bytes = GcHeap::with_limit(usize::MAX - 1)
+        .upcoming_tail_bytes(0, 1)
+        .unwrap();
+    vm.heap = GcHeap::with_limit(baseline + child_bytes);
+    let constructor = prepare_owner(
+        module,
+        vec![array_type(), Ty::builtin(BuiltinType::U32)],
+        layouts.to_vec(),
+    );
+    let owner = vm.with_execution([0, 0], &cancel, |execution| {
+        execution
+            .with_temp_roots(|execution| {
+                let mut cx = GenericCtx {
+                    execution,
+                    prepared: &constructor,
+                    selected: &[],
+                    bases: [0, 0],
+                    scope: Scope::new(None, None).unwrap(),
+                };
+                let owner = cx.alloc(())?;
+                let ring = cx.ring_lane(&owner, 0)?;
+                let prefix = cx.lane(&owner, 1)?;
+                assert!(matches!(cx.lane(&owner, 0), Err(NativeFault::Failed(_))));
+                assert!(matches!(
+                    cx.ring_lane(&owner, 1),
+                    Err(NativeFault::Failed(_))
+                ));
+                assert!(matches!(
+                    cx.len::<()>(&owner, ring),
+                    Err(NativeFault::Failed(_))
+                ));
+                assert!(matches!(
+                    cx.ring_reserve::<()>(&owner, prefix, 1),
+                    Err(NativeFault::Failed(_))
+                ));
+                cx.ring_reserve::<()>(&owner, ring, 1)?;
+                let child = numbers(&mut cx, 42)?;
+                cx.ring_push::<()>(&owner, ring, &child, false)?;
+                let LaneValue::Ref(index) = cx.carrier(&owner)? else {
+                    unreachable!()
+                };
+                let heap = &mut cx.execution.heap;
+                // SAFETY: the owner remains in a live scoped root.
+                Ok::<_, NativeFault>(unsafe { heap.root(heap.scoped_slot(index)) }?)
+            })
+            .unwrap()
+    });
+    let PreparedGenericResult::Single(owner_type) = constructor.result else {
+        unreachable!()
+    };
+    let result = array_type();
+    let signature = Signature {
+        params: vec![owner_type.ty.clone()],
+        result: option(result.clone()),
+    };
+    let prepared = Arc::new(PreparedGenericCall {
+        invoke: pop,
+        params: Box::new([owner_type]),
+        result: PreparedGenericResult::Single(PreparedValue {
+            ty: result,
+            token: 1,
+            storage: None,
+        }),
+        callbacks: Box::new([]),
+        closures: Default::default(),
+        arrays: Default::default(),
+    });
+    let linked = PreparedNativeCall {
+        invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
+        selected: Box::new([]),
+        signature,
+        argument_counts: [1, 0],
+        result: PreparedNativeResult::Ref {
+            encoding: PreparedRefResult::Option(NativeOptionLayout {
+                some: 0,
+                none: 1,
+                payload_bank: SlotBank::Ref,
+            }),
+            vtable: None,
+        },
+    };
+    let slot = vm.heap.root_slot(&owner).unwrap();
+    let error = vm.with_execution([1, 0], &cancel, |execution| {
+        execution.scratch.refs.push(slot);
+        execution.with_temp_roots(|execution| {
+            execution.invoke_generic(&linked, &prepared, [0, 0], None, |_, _| {
+                panic!("Option must not fit")
+            })
+        })
+    });
+    assert!(matches!(
+        error,
+        Err::<(), _>(Fault::Heap(GcError::LimitExceeded))
+    ));
+    assert_eq!(vm.heap.scoped_base(), 0);
+    // SAFETY: `owner` remains leased. No live execution slots remain.
+    unsafe {
+        vm.heap
+            .read_lane_native::<(), _>(slot, 1, None, |_, views| {
+                assert_eq!((views.ring_len(0), views.revision()), (Ok(0), 2));
+            })
+            .unwrap();
+        vm.heap.collect(&[]).unwrap();
+    }
+    assert_eq!(vm.heap.live_bytes(), baseline);
 }
 
 fn numbers<'scope>(

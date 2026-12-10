@@ -52,7 +52,7 @@ impl Lane {
 impl<T: NativeData> LanePayload<T> {
     fn byte_lane(&self) -> Result<&Lane, LaneError> {
         match self.lanes.entries() {
-            [lane] if lane.kind == LaneKind::U8 => Ok(lane),
+            [lane] if lane.is_prefix() && lane.kind == LaneKind::U8 => Ok(lane),
             _ => Err(LaneError::InvalidValue),
         }
     }
@@ -121,7 +121,7 @@ impl GcHeap {
         let [lane] = (unsafe { (*payload).lanes.entries_mut() }) else {
             return Err(LaneError::InvalidValue);
         };
-        if lane.kind != LaneKind::U8 {
+        if !lane.is_prefix() || lane.kind != LaneKind::U8 {
             return Err(LaneError::InvalidValue);
         }
         if bytes.is_empty() {

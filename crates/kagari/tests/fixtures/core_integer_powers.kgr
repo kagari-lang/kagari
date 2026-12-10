@@ -1,0 +1,12 @@
+use core::cmp::PartialEq;
+
+use core::num as _;
+
+use core::option::{None, Some};
+
+fn main() -> bool {
+    val base = 16u8;
+    base.checked_pow(2u32) == None && base.wrapping_pow(2u32) == 0u8 &&
+        base.saturating_pow(2u32) == 255u8 &&
+        (-2i64).checked_pow(3u32) == Some(-8i64)
+}
