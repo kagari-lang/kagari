@@ -7,6 +7,11 @@ actor with its own heap, capabilities, static cells, tasks and execution limits.
 Typed handles may be reused across actors of the same linked program. Heap roots
 and Host capabilities remain actor-local.
 
+If you are new to the runtime codebase, start with the
+[Runtime reading guide](runtime-reading-guide.md) for the 5-box mental model,
+3-stage core file path, noise zones to skip, and a step-by-step memory
+walkthrough.
+
 ## Single Runtime and preparation boundary
 
 Source acquisition and checking belong to `SourceSession`. The compiler lowers

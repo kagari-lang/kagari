@@ -33,8 +33,10 @@ below; the public Pages site has not been activated by this work.
 - [Runtime ownership and host object API](runtime-ownership-and-host-api-design.md),
   [async execution contracts](async-execution-design.md) and
   [host task scopes](host-task-scope-design.md).
-- [Runtime execution map](architecture/runtime.md): current physical ownership,
-  data structures, value roots, suspension and cleanup; complete
+- [Runtime execution map](architecture/runtime.md) and
+  [Runtime reading guide](architecture/runtime-reading-guide.md): current physical ownership,
+  data structures, value roots, suspension and cleanup, plus a 3-stage onboarding path
+  and worked memory/stack walkthrough; complete
   [bytecode Call](architecture/runtime/calls.md) and
   [hot reload](architecture/runtime/reload.md) diagrams expose locks and repeated work.
 - [Runnable examples](../examples/README.md), [structure checks](structure-checks.md)
@@ -59,6 +61,10 @@ below; the public Pages site has not been activated by this work.
   [Kagari/Lua benchmark instructions](../benchmarks/lua-comparison/README.md).
 - [Repository and architecture review](review.md): unresolved findings and native
   expansion requirements, with historical measurements linked at their owner.
+- [Runtime, GC, JIT & host boundary review](runtime-architecture-review.md):
+  performance-first architectural review at `6eb7c931d` covering the interpreter,
+  Cranelift JIT/AOT FFI boundary, GC/heap layouts, stdlib/host interop tiers,
+  language-feature cost trade-offs and a 4-step convergence roadmap.
 
 ## Active and queued work
 
