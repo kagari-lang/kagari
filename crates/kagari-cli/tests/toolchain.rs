@@ -59,7 +59,9 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(decoded.source_package().is_none());
     let (verified, _) = decoded.into_parts();
-    let missing = portable::installation(None, &cancel).unwrap().into_engine();
+    let missing = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     assert!(matches!(
         missing.link(verified, &cancel),
         Err(LinkError::NativeImport {
@@ -179,7 +181,9 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
     .expect("decode the artifact built by kg");
     assert!(decoded.source_package().is_none());
     let (verified, _) = decoded.into_parts();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(verified, &cancel).unwrap();
     let submit = program
         .bind_async::<(TaskScopeRoot, bool), i32>("submit")

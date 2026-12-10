@@ -15,7 +15,9 @@ fn source_free_numeric_sampling_executes_and_reclaims_temporary_objects() {
     let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(artifact.source_package().is_none());
     let (verified, _) = artifact.into_parts();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(verified, &cancel).unwrap();
     let checksum = program.bind::<(), u64>("sampling_checksum").unwrap();
     let mut actor = program.runtime(Limits {

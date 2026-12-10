@@ -108,7 +108,9 @@ fn assert_vec_native_routes(verified: &VerifiedCompactProgram) {
 #[test]
 fn source_free_native_bindings_execute_and_release_scopes() {
     let cancel = CancellationToken::default();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let verified = fixture(&cancel);
     assert_vec_native_routes(&verified);
     let program = engine.link(verified, &cancel).unwrap();
@@ -130,7 +132,9 @@ fn source_free_native_bindings_execute_and_release_scopes() {
 #[test]
 fn source_free_list_sorting_copies_or_mutates_as_requested() {
     let cancel = CancellationToken::default();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(fixture(&cancel), &cancel).unwrap();
     let sorting = program.bind::<(), bool>("required_list_sorting").unwrap();
     let mut actor = program.runtime(Limits {
@@ -145,7 +149,9 @@ fn source_free_list_sorting_copies_or_mutates_as_requested() {
 #[test]
 fn source_free_hash_collections_dispatch_through_dynamic_views() {
     let cancel = CancellationToken::default();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(fixture(&cancel), &cancel).unwrap();
     let collections = program
         .bind::<(), i32>("required_hash_collections")
@@ -157,7 +163,9 @@ fn source_free_hash_collections_dispatch_through_dynamic_views() {
 #[test]
 fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
     let cancel = CancellationToken::default();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(fixture(&cancel), &cancel).unwrap();
     let run = program
         .bind::<(), bool>("required_deque_random_math")
@@ -185,7 +193,9 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
 #[test]
 fn source_free_json_round_trips_an_explicit_conversion() {
     let cancel = CancellationToken::default();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(fixture(&cancel), &cancel).unwrap();
     let run = program.bind::<(), bool>("required_json").unwrap();
     assert!(
@@ -199,7 +209,9 @@ fn source_free_json_round_trips_an_explicit_conversion() {
 #[test]
 fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
     let cancel = CancellationToken::default();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let mut forged = fixture(&cancel).into_parts().program;
     let imports = forged
         .modules

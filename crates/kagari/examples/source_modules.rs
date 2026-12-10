@@ -117,7 +117,9 @@ fn main() {
     assert_eq!(result_owner, &identity("shared"));
     println!("public return type belongs to {}", result_owner);
     let module_count = decoded_program.modules.len();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(decoded, &cancel).unwrap().into_shared();
     let mut actor = program.runtime(Default::default());
     let read = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();

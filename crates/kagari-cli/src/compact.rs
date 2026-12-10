@@ -28,9 +28,15 @@ pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession
 }
 
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
-    portable::installation(Some(output_bindings()), cancel)
-        .map(|providers| providers.into_engine())
-        .map_err(|error| print_embedding_error(EmbeddingError::Registration { error }))
+    portable::installation(
+        portable::InstallationOptions {
+            output: Some(output_bindings()),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .map(|providers| providers.into_engine())
+    .map_err(|error| print_embedding_error(EmbeddingError::Registration { error }))
 }
 
 pub(crate) fn build_source(path: &Path, output: &Path) -> Result<(), CliError> {

@@ -47,7 +47,7 @@ fn numerical_program(cancel: &CancellationToken) -> Program {
     let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     let program =
         VerifiedCompactProgram::new(compact_emit::emit(&mir, cancel).unwrap(), cancel).unwrap();
-    portable::installation(None, cancel)
+    portable::installation(Default::default(), cancel)
         .unwrap()
         .into_engine()
         .link(program, cancel)

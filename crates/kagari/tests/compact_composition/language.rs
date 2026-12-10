@@ -122,7 +122,9 @@ fn run(session: &SourceSession, engine: &Engine, name: &str, text: &str) -> i32 
 fn authored_language_witnesses_keep_their_observable_results_after_export() {
     let cancel = CancellationToken::default();
     let session = SourceSession::standard(None, &cancel).unwrap();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/language");
     for name in FIXTURES {
         let text = fs::read_to_string(fixture_dir.join(name)).unwrap();
@@ -134,7 +136,9 @@ fn authored_language_witnesses_keep_their_observable_results_after_export() {
 fn byte_literals_and_multiline_strings_preserve_payload_across_line_endings() {
     let cancel = CancellationToken::default();
     let session = SourceSession::standard(None, &cancel).unwrap();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let bytes = include_str!(
         "../fixtures/language/array_operations/line_rules/byte_literals_preserve_payloads_fixed_types_and_line_rules.kgr"
     );

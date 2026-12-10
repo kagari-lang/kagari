@@ -135,16 +135,19 @@ Draws commit independently of swaps and no ambient entropy is installed.
 
 ### 2.4 JSON — `SL03`
 
-**Implemented:** [bounded JSON and explicit conversion traits](spec/json.md).
-The [authored module](../library/std/std/json.kgr) uses ordinary `Vec`, `HashMap`,
-String cursors and `StringBuilder`. It retains exact `i64`/`u64` integers, rejects
-nonfinite values, distinguishes active-ancestor cycles from shared children,
-and bounds numeric conversions before the existing scalar Native calls. The
-serializer checks emitted bytes, including escaped text and repeated children.
+**Implemented:** [JSON with optional host byte ceilings and explicit conversion traits](spec/json.md).
+The [authored module](../library/std/std/json.kgr) retains the ordinary Kagari
+DOM and conversion traits. The [Std Native adapters](../crates/kagari-stdlib/src/json.rs)
+use default `serde_json` parsing and formatting; Kagari does not define a second
+set of JSON numeric, duplicate-key, escape or location rules. Std imposes no
+JSON byte limits by default; hosts can set independent ceilings per Std
+installation through `portable::InstallationOptions::json` (see the [host
+example](spec/json.md#limits-and-errors)). The adapters poll cancellation,
+distinguish ancestor cycles from shared children, and publish results through
+checked roots. The temporary Rust `Value` does not survive the call.
 
-No Runtime JSON hooks, unsafe storage, Host capability or new native binding is
-needed. Direct typed streaming via raw GC slots and compiler-derived mappings
-are outside this phase. `SerdeDto` requires host-installed exact schemas; public
+No Runtime JSON hook, unsafe storage or Host capability is needed. Direct typed
+streaming via raw GC slots and compiler-derived mappings are outside this phase. `SerdeDto` requires host-installed exact schemas; public
 fields alone do not grant construction authority for nested types, readonly
 fields or publication. Any future typed fast path needs a separate checked
 contract and workload evidence.
@@ -211,7 +214,7 @@ or one checkpoint:
 | :---: | :--- | :--- | :--- |
 | **SL01** | **Core `String` expansion and `StringBuilder` — locally complete** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, Core and Std image owners | Verified Core and Std pairs, independent source-free String execution, cursor failure and retry, and builder quota peaks. |
 | **SL02** | **Ring-lane `VecDeque<T>`, `Vec::swap`, integer powers, `std::math` and `std::random` — locally complete** | Runtime owns ring storage; Core owns integer powers; Std owns collections, math and random policies | See the focused acceptance evidence below. |
-| **SL03** | **`std::json`: bounded DOM and explicit conversion traits — locally complete** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | See the focused acceptance evidence below. |
+| **SL03** | **`std::json`: DOM, host-configurable byte ceilings and explicit conversion traits — locally complete** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | See the focused acceptance evidence below. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |
 | **SL04b** | **Per-Capability `std::io` Streams** | `library/std/std/io.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` (`installation/compact.rs`, public `bind_host_text`) | Independent `stdout`/`stderr`/`stdin` installation units; enabling `stdout` does not grant `stdin`; missing-capability source vs. source-free parity. |
 | **SL04c** | **Host-Mounted Confined `std::fs` (Read-Only Wave 1 → Write Wave 2)** | `library/std/std/fs.kgr`, `crates/kagari-stdlib`, `crates/kagari-cli` | Handle-anchored confinement tests (`..`, absolute paths, symlinks), byte caps, partial-write & between-chunk cancellation behavior, default-deny verification across default `Engine`, CLI, and Wasm; regenerate `standard.kbc`/`standard.map`. |
@@ -239,7 +242,7 @@ or one checkpoint:
   formatting and the four local quality gates passed. Browser execution, the
   full workspace matrix and performance measurements were not run.
 
-### SL03 local acceptance
+### Original SL03 local acceptance (`92841ce44`)
 
 - Six selected Std execution tests passed, including strict syntax and locations,
   integer/float round trips, Unicode escapes and decoded duplicates, deterministic
@@ -264,6 +267,49 @@ or one checkpoint:
   containing `u64::MAX` and negative zero from source and from a `.kbc` after
   deleting its source. No new unsafe or traced-storage code warranted Miri. Full
   workspace and platform execution remain CI scope.
+
+The [post-SL03 Native parse probe](performance-baseline.md#sl03-native-json-parse-probe-windows-x64)
+found substantial speedups even including conversion to the Kagari DOM, but it
+was not retained. The user subsequently selected default `serde_json` semantics
+instead of the original independent Kagari JSON policies. The new adapters
+replace the authored codecs, not the DOM. No fallback parser or private Serde
+number marker is used.
+
+The [default Serde replacement measurements](performance-baseline.md#sl03-default-serde-codec-replacement-windows-x64)
+show a 6.71×/4.48× paired gain on integer-array/mixed-record parsing and
+2.46×/3.56× on formatting. Formatting those two inputs increased peak allocation
+requests. Std image size fell from 1,973,489 to 1,259,356 bytes; this is not a
+startup or executable-size claim. The Std pair was regenerated from LF sources;
+the older image's two CRLF math anchors did not match a clean checkout.
+
+The projected arrays/maps mutate through statically selected Unit-returning
+bindings to avoid returning and rescanning each growing prefix in Host-enabled
+actors. Ancestor checks use script fields rather than returning a growing path
+through Native calls. Runtime retention checks still apply to values crossing
+Native boundaries. Temporary Serde values are not charged to the Actor's managed
+heap. Optional byte ceilings are not exact Rust allocation budgets. The Serde
+performance measurements above predate host-configurable ceilings.
+
+Eight selected Std tests passed, including Host-enabled JSON integration,
+managed quota failure and reuse, and deterministic reader/writer cancellation.
+The two adapter cancellation cases also passed strict-provenance Miri. The
+independent `--standard-only` consumer, dependency boundaries, artifact-only
+Wasm compilation and image consistency passed. CLI source and source-free
+execution produced identical output with `u64::MAX` and negative zero. Fixture
+formatting and the four local quality gates passed; full workspace and platform
+execution remain CI scope.
+
+The host-ceiling follow-up linked one stripped `.kbc` under three independent
+installations (uncapped, input-only, output-only). The regression checks both
+codec directions above the former 1 MiB default, inclusive boundaries, script
+input limits that cannot raise host ceilings, and the output bytes added by
+shared occurrences, escaping, and pretty printing. All five selected JSON and
+two portable-installation tests passed. The two reader/writer tests passed under
+strict-provenance Miri. The regenerated Std pair passed its consistency check;
+`--standard-only`, `--boundaries-only`, artifact-only Wasm compilation, the CLI
+Std I/O source/artifact regression, fixture formatting, and all four local
+quality gates passed. The full workspace tests and platform execution matrix
+remain CI scope.
 
 ## 4. Local Quality Gate (Every Phase)
 

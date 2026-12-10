@@ -129,7 +129,11 @@ fn main() {
         "decode_and_verify_bytecode",
         101,
     );
-    let install_engine = || portable::installation(None, &cancel).unwrap().into_engine();
+    let install_engine = || {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    };
     let engine = install_engine();
     let mut products_to_link: Vec<_> = (0..102).map(|_| decode(&bytes, &cancel)).collect();
     sample(

@@ -14,7 +14,9 @@ fn hash_nc03_protocols_run_from_source_and_stripped_artifact() {
     const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/hash-protocols.kgr");
     let cancel = CancellationToken::default();
     let (input, root) = authored_standard::capture(NAME, SOURCE, false);
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     for (route, product) in [
         ("source", compile_compact(input, root, true, &cancel)),
         ("artifact", verified_compact(NAME, SOURCE, &cancel)),
@@ -36,7 +38,9 @@ const ENTRY_SOURCE: &str =
 fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode() {
     let cancel = CancellationToken::default();
     let (source, root) = authored_standard::capture(ENTRY_NAME, ENTRY_SOURCE, false);
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     for product in [
         compile_compact(source, root, true, &cancel),
         verified_compact(ENTRY_NAME, ENTRY_SOURCE, &cancel),

@@ -144,7 +144,9 @@ fn main() {
     };
     drop(measure("decode_and_verify_stripped_artifact", decode));
 
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = measure_setup("link_verified_program", decode, |verified| {
         engine.link(verified, &cancel).unwrap()
     })

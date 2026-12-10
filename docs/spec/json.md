@@ -1,10 +1,12 @@
 # `std::json`
 
-The optional Std bundle provides a bounded JSON DOM and explicit conversion
-protocols. Import them from `std::json`; they are not in the prelude. The
-[authored implementation](../../library/std/std/json.kgr) uses ordinary Kagari
-values, collections and text operations. It needs no Host capability, reflection,
-Serde registration or Runtime JSON support.
+The optional Std bundle provides a JSON DOM and explicit conversion protocols.
+Import them from `std::json`; they are not in the prelude. The
+[authored module](../../library/std/std/json.kgr) exposes ordinary Kagari values
+and collections. The [Std Native adapters](../../crates/kagari-stdlib/src/json.rs)
+use [`serde_json`](https://docs.rs/serde_json/) for JSON syntax and serialization.
+They need no Host capability, reflection, user schema registration or Runtime
+JSON support.
 
 ## Values and access
 
@@ -31,51 +33,78 @@ stringify(value: JsonValue) -> Result<String, JsonError>
 stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError>
 ```
 
-Parsing accepts exactly one value and surrounding JSON whitespace (space, tab,
-LF or CR), following the grammar of [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259).
-No comments, trailing commas, unescaped U+0000–U+001F in strings or leading
-BOM are accepted. Input `String` is already UTF-8; a surrogate pair in two `\uXXXX`
-escapes decodes to one scalar, and any unpaired surrogate is rejected. Keys
-compare as decoded strings without normalization: `"a"` and `"\u0061"` are
-one key, and the last member wins.
+The bundled implementation uses Serde's default JSON parser, `Value` and
+formatters; it does not enable arbitrary precision or insertion-order preservation.
+Serde reads exactly one value, handles Unicode escapes, and keeps the last value
+for each decoded key when building an object. Kagari does not separately validate
+members discarded by that map or impose a number-token length limit. Cargo features
+are unified when embedding; the behavior here describes the workspace's bundled
+Serde configuration.
 
-- Tokens without a decimal point or exponent become `Int` when they fit `i64`
-  (including `-0`). Larger nonnegative values become `Uint` when they fit `u64`.
-  Integral tokens outside those bounds return `NumberRange`, never `Float`.
-- Tokens with a decimal point or exponent become `Float`, rounded to `f64`.
-  Signed zero and finite underflow to zero are accepted; a nonfinite conversion
-  returns `NumberRange`. A numeric token longer than **1024 bytes** returns
-  `NumberRange` before reaching the native scalar parser.
-- Formatting sorts each object's keys lexicographically by their UTF-8 bytes.
-  It escapes quotes, backslashes and U+0000–U+001F, preserving other UTF-8 scalars.
-  `stringify_pretty` adds LF and the given **0–16 spaces** per level, plus a
-  space after each colon. Empty containers stay on one line; neither function
-  appends a final newline. This is not a canonical JSON encoding.
-- Formatting rejects NaN or infinity with `NonFiniteNumber`. A finite float
-  retains a decimal or exponent marker, so `Float(1.0)` and floating negative
-  zero remain floats when parsed again. Small `Uint` values normalize to `Int`
-  on a text round trip because JSON does not encode integer signedness.
+- Serde numbers map to `Int` if `Number::as_i64` succeeds, then `Uint` if
+  `Number::as_u64` succeeds, otherwise `Float`. In particular, `u64::MAX` is
+  exact, a larger integer can become a rounded `Float`, and bare `-0` can be
+  a floating negative zero. Serde's number errors are ordinary parse errors.
+- Formatting uses the default `serde_json::Map` order and Serde's escapes and
+  number formatting. `stringify_pretty` selects Serde's pretty formatter with
+  **0–16 spaces** per level. Neither entry point adds a trailing newline or
+  promises a canonical encoding. A manually constructed NaN or infinity is
+  serialized as `null` through Serde's float-to-`Value` conversion.
 - A shared array or object is serialized at each occurrence. A back-edge to
   an active ancestor returns `Cycle`; completed siblings are not ancestors.
 
 ## Limits and errors
 
-The default input limit and the output limit are each **1 MiB**, inclusive.
-`parse_with_limits` uses the supplied input byte limit; both parsing entry
-points cap container depth at **128** (or less if requested). An outermost array
-or object has depth one, and a scalar is allowed even at limit zero. Formatting
-has the same 128-container-depth cap and counts actual emitted bytes, including
-UTF-8, escaping, indentation and each expansion of a shared child.
+By default Std imposes no JSON input or output byte limit. The host can set
+independent, inclusive UTF-8 byte ceilings through
+[`portable::InstallationOptions`](../../crates/kagari-stdlib/src/portable.rs).
+The policy belongs to that Std installation, not to the compiled artifact or
+process. A script can lower the input ceiling for a single call with
+`parse_with_limits`, but cannot raise the host ceiling. The output ceiling
+counts the actual serialized bytes, including escapes, indentation, and every
+occurrence of a shared child.
+
+```rust
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::{compact::Engine, error::RuntimeError};
+use kagari_stdlib::portable::{InstallationOptions, JsonLimits, installation};
+
+fn standard_engine(cancel: &CancellationToken) -> Result<Engine, RuntimeError> {
+    let providers = installation(
+        InstallationOptions {
+            json: JsonLimits {
+                max_input_bytes: Some(256 * 1024),
+                max_output_bytes: None, // No JSON output byte ceiling.
+            },
+            ..InstallationOptions::default()
+        },
+        cancel,
+    )?;
+    Ok(providers.into_engine())
+}
+```
+
+`parse_with_limits` can also limit the depth of the retained DOM after Serde
+parses. Its outermost array or object has depth one; a scalar is allowed at
+depth zero. Serde's own recursion limit still applies before this check.
+Serialization caps graph traversal at 128 nested containers.
 
 `JsonError` exposes `kind: JsonErrorKind` and `location: Option<JsonLocation>`.
-`Syntax`, `NumberRange` and parser `DepthLimit` errors have a zero-based byte
-offset and one-based line and UTF-8 byte column. CRLF counts as one line ending;
-lone CR and LF also start new lines. Input rejected by the upfront byte limit,
-formatting errors and user-authored conversions do not have a source location.
-`JsonError::new(kind)` creates an unlocated error. Limit violations, including
-invalid indentation, return `SizeLimit`, `DepthLimit` or `InvalidIndent` as
-applicable. Actor heap and stack quotas may fail independently; Runtime failures
-and cooperative cancellation are not catchable JSON errors.
+Serde deserialization errors (including number overflow and Serde's own recursion
+limit) are `Syntax`; their location uses Serde's line and column and a derived
+zero-based byte offset. The offset is diagnostic, not an exact token span.
+Kagari's `SizeLimit`, `DepthLimit`, `InvalidIndent`, `Cycle`, and explicit
+conversion errors have no source location unless a caller supplies one.
+`JsonError::new(kind)` constructs an unlocated error.
+
+The Native calls are synchronous: they check cancellation during bounded input
+reads, output writes and DOM projection, but do not yield to other tasks midway
+through a codec call. Actor heap and stack quotas can fail independently of the
+JSON limits. Temporary Rust Serde values and buffered bytes are not charged to
+the Actor's managed heap. An input ceiling limits the source bytes; an output
+ceiling limits the serialized bytes and bounds staging by a lower bound on the
+output size. Neither is an exact Rust memory quota. All managed outputs and key
+snapshots use Runtime's checked quota and root interfaces. Runtime failures and cooperative cancellation are not JSON errors.
 
 ## Explicit conversions
 
@@ -86,6 +115,6 @@ trait FromJson { fn from_json(value: JsonValue) -> Result<Self, JsonError>; }
 
 Implement these traits in Kagari to choose the fields, variants and policies
 for a type. `FromJson` can report `TypeMismatch`, `MissingField` or `NumberRange`,
-for example. `ToJson` only produces a DOM; formatting still validates the graph
-and values. Neither automatic conversions, `derive`, direct typed streaming nor
+for example. `ToJson` only produces a DOM; formatting still checks graph and
+resource limits. Neither automatic conversions, `derive`, direct typed streaming nor
 host reflection is part of this module.

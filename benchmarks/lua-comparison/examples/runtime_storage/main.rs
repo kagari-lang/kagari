@@ -17,7 +17,9 @@ use kagari_runtime::diagnostics::allocations::Allocator;
 static ALLOCATOR: Allocator = Allocator;
 
 fn engine(cancel: &CancellationToken) -> Engine {
-    portable::installation(None, cancel).unwrap().into_engine()
+    portable::installation(Default::default(), cancel)
+        .unwrap()
+        .into_engine()
 }
 
 fn sample(name: &str, operations: i32, check: bool, mut action: impl FnMut() -> i32) {

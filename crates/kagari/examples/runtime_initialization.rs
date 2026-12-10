@@ -76,7 +76,9 @@ fn main() {
         SourceSession::standard(None, &cancel).unwrap()
     });
     let engine = setup("provider_install", workload, || {
-        portable::installation(None, &cancel).unwrap().into_engine()
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
     });
     let file = SourceFile::new(format!("benchmark_{workload}.kgr"), text);
     let checked = setup("source_check", workload, || {

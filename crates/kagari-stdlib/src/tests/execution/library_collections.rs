@@ -22,7 +22,9 @@ fn verified_compact(name: &str, text: &str, cancel: &CancellationToken) -> Verif
 
 fn linked_compact(name: &str, text: &str, cancel: &CancellationToken) -> Program {
     let verified = verified_compact(name, text, cancel);
-    let engine = portable::installation(None, cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), cancel)
+        .unwrap()
+        .into_engine();
     engine.link(verified, cancel).unwrap()
 }
 
@@ -51,7 +53,9 @@ fn list_equality_calls_selected_script_comparator_and_stops_at_first_difference(
     let cancel = CancellationToken::default();
     let (source, root) = authored_standard::capture("selected-list-equality.kgr", source, false);
     let verified = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(verified, &cancel).unwrap();
     let value = program
         .runtime(Default::default())

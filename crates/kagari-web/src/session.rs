@@ -46,9 +46,15 @@ impl Session {
         let (source, engine) = standard(bindings, Some("/kagari-browser"), &cancel)
             .map_err(|error| Response::error(WebError::sdk(&error)).json())?;
         #[cfg(not(feature = "source"))]
-        let engine = portable::installation(Some(bindings), &cancel)
-            .map_err(|error| Response::error(WebError::runtime(&error)).json())?
-            .into_engine();
+        let engine = portable::installation(
+            portable::InstallationOptions {
+                output: Some(bindings),
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .map_err(|error| Response::error(WebError::runtime(&error)).json())?
+        .into_engine();
         Ok(Self {
             engine,
             #[cfg(feature = "source")]

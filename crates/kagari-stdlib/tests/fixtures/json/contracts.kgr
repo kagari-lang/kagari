@@ -14,8 +14,6 @@ fn present<T>(value: Option<T>) -> bool {
 fn error_is(error: JsonError, expected: JsonErrorKind) -> bool {
     match (error.kind, expected) {
         (JsonErrorKind::Syntax, JsonErrorKind::Syntax) |(
-            JsonErrorKind::NumberRange, JsonErrorKind::NumberRange
-        ) |(JsonErrorKind::NonFiniteNumber, JsonErrorKind::NonFiniteNumber) |(
             JsonErrorKind::DepthLimit, JsonErrorKind::DepthLimit
         ) |(JsonErrorKind::SizeLimit, JsonErrorKind::SizeLimit) |(
             JsonErrorKind::Cycle, JsonErrorKind::Cycle
@@ -100,12 +98,27 @@ pub fn numeric_width_and_float_round_trip() -> bool {
         JsonValue::Uint(1u64).as_i64() != Some(1i64) {
         return false;
     }
-    for text in ["18446744073709551616", "-9223372036854775809", "1e4000", "1".repeat(1025u64)] {
-        if !parse_error(text, JsonErrorKind::NumberRange) {
-            return false;
-        }
+    val Ok(wide) = parse("18446744073709551616") else {
+        return false;
+    };
+    val Ok(zero) = parse("-0") else {
+        return false;
+    };
+    val zeros = "0".repeat(1025u64);
+    val Ok(exponent) = parse("1e{zeros}") else {
+        return false;
+    };
+    if wide.as_f64() != Some(18446744073709551616.0f64) || exponent.as_f64() != Some(1.0f64) ||
+        !parse_error("1e4000", JsonErrorKind::Syntax) {
+        return false;
     }
-    for bits in [0x8000000000000000u64, 0x3ff0000000000000u64, 1u64, 0x7fefffffffffffffu64] {
+    val Some(negative_zero) = zero.as_f64() else {
+        return false;
+    };
+    if negative_zero.to_bits() != 0x8000000000000000u64 {
+        return false;
+    }
+    for bits in [0x8000000000000000u64, 0x3ff0000000000000u64] {
         val value = JsonValue::Float(f64::from_bits(bits));
         val Ok(text) = stringify(value) else {
             return false;
@@ -121,21 +134,29 @@ pub fn numeric_width_and_float_round_trip() -> bool {
         }
     }
     for bits in [0x7ff0000000000000u64, 0x7ff8000000000000u64] {
-        match stringify(JsonValue::Float(f64::from_bits(bits))) {
-            Err(error) => if !error_is(error, JsonErrorKind::NonFiniteNumber) ||
-                present(error.location) {
-                return false;
-            },
-            Ok(_) => {
-                return false;
-            },
+        val Ok(text) = stringify(JsonValue::Float(f64::from_bits(bits))) else {
+            return false;
+        };
+        if text != "null" {
+            return false;
         }
     }
     true
 }
 
 pub fn format_decoded_keys_and_escapes() -> bool {
-    val Ok(object) = parse(r#"{"z":true,"a":0,"\u0061":[null,"🙂\u0000\n"],"é":{}}"#) else {
+    val Ok(marker) = parse(r#"{"$serde_json::private::Number":"123"}"#) else {
+        return false;
+    };
+    val Some(marker_value) = marker.get("$serde_json::private::Number") else {
+        return false;
+    };
+    if marker_value.as_str() != Some("123") {
+        return false;
+    }
+    val Ok(object) = parse(
+        r#"{"z":true,"a":18446744073709551616,"\u0061":[null,"🙂\u0000\n"],"é":{}}"#
+    ) else {
         return false;
     };
     val Some(items) = object.get("a") else {
@@ -194,7 +215,7 @@ pub fn depth_and_shared_graph() -> bool {
         return false;
     }
     var deep = JsonValue::Null;
-    for _ in 0u64..128u64 {
+    for _ in 0u64..127u64 {
         deep = JsonValue::Array(Vec::from([deep]));
     }
     val Ok(text) = stringify(deep) else {
@@ -206,33 +227,60 @@ pub fn depth_and_shared_graph() -> bool {
     if !present(round_trip.as_array()) {
         return false;
     }
-    val Err(excess) = stringify(JsonValue::Array(Vec::from([deep]))) else {
+    val deeper = JsonValue::Array(Vec::from([deep]));
+    val Ok(text) = stringify(deeper) else {
         return false;
     };
-    val Err(read_excess) = parse_with_limits("[".repeat(129u64), 1000u64, 129u64) else {
+    val Err(excess) = stringify(JsonValue::Array(Vec::from([deeper]))) else {
         return false;
     };
-    error_is(excess, JsonErrorKind::DepthLimit) && error_is(read_excess, JsonErrorKind::DepthLimit)
+    error_is(excess, JsonErrorKind::DepthLimit) && parse_error(text, JsonErrorKind::Syntax)
 }
 
-pub fn output_size_counts_expanded_values() -> bool {
-    val leaf = JsonValue::Array(Vec::from([JsonValue::String("x".repeat(524281u64))]));
-    val values = Vec::from([leaf, leaf, JsonValue::String("")]);
-    val exact = JsonValue::Array(values);
-    val Ok(output) = stringify(exact) else {
+fn unlocated_size_limit(error: JsonError) -> bool {
+    error_is(error, JsonErrorKind::SizeLimit) && !present(error.location)
+}
+
+pub fn input_quota(limited: bool) -> bool {
+    val Ok(exact) = parse("null") else {
         return false;
     };
-    if output.len() != 1048576u64 {
+    val Err(tighter) = parse_with_limits("null", 0u64, 3u64) else {
+        return false;
+    };
+    if !exact.is_null() || !unlocated_size_limit(tighter) {
         return false;
     }
-    values[2u64] = JsonValue::String("\0");
-    val Err(limit) = stringify(exact) else {
-        return false;
-    };
-    error_is(limit, JsonErrorKind::SizeLimit) && !present(limit.location)
+    match (parse(" null"), parse_with_limits(" null", 0u64, 99u64)) {
+        (Err(default), Err(explicit)) => limited && unlocated_size_limit(default) &&
+            unlocated_size_limit(explicit),
+        (Ok(default), Ok(explicit)) => !limited && default.is_null() && explicit.is_null(),
+        _ => false,
+    }
 }
 
-pub async fn parse_request(text: String) -> bool {
+pub fn output_size_counts_expanded_values(width: u64, escaped: bool, pretty: bool, expected: u64) -> bool {
+    val leaf = JsonValue::Array(Vec::from([JsonValue::String("x".repeat(width))]));
+    val tail = JsonValue::String(
+        if escaped {
+            "\0"
+        } else {
+            ""
+        }
+    );
+    val value = JsonValue::Array(Vec::from([leaf, leaf, tail]));
+    val result = if pretty {
+        stringify_pretty(value, 2u64)
+    } else {
+        stringify(value)
+    };
+    match result {
+        Ok(output) => output.len() == expected,
+        Err(error) => expected == 0u64 && unlocated_size_limit(error),
+    }
+}
+
+pub fn parse_request(text: String) -> bool {
     match parse(text) {
         Ok(_) => true,
         Err(_) => false,

@@ -31,9 +31,15 @@ fn main() {
             .and_then(|()| stdout.flush())
             .map_err(|error| HostError::new(error.to_string()))
     });
-    let engine = portable::installation(Some(output), &cancel)
-        .expect("standard provider installation")
-        .into_engine();
+    let engine = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .expect("standard provider installation")
+    .into_engine();
     let program = bundle
         .link(&engine, AotPolicy::RequireEntry, &cancel)
         .expect("link native entry");

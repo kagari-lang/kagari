@@ -89,7 +89,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         .unwrap()
         .into_parts();
     assert!(source.is_none());
-    let providers = portable::installation(None, &cancel).unwrap();
+    let providers = portable::installation(Default::default(), &cancel).unwrap();
     let (engine, ()) = HostPackage::install_with_providers(providers, &[], &cancel, |package| {
         package.bind_derived_dto::<EntrySchema, MapEntry>()
     })

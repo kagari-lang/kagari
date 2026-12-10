@@ -285,9 +285,15 @@ fn run_case(
 }
 
 fn standard_engine(cancel: &CancellationToken) -> Engine {
-    portable::installation(Some(unused_output()), cancel)
-        .expect("standard benchmark providers")
-        .into_engine()
+    portable::installation(
+        portable::InstallationOptions {
+            output: Some(unused_output()),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .expect("standard benchmark providers")
+    .into_engine()
 }
 
 fn host_engine(cancel: &CancellationToken) -> Engine {
@@ -315,7 +321,14 @@ fn host_engine(cancel: &CancellationToken) -> Engine {
         native_storage: vec![],
         host_fields: vec![],
     };
-    let bundled = portable::installation(Some(unused_output()), cancel).unwrap();
+    let bundled = portable::installation(
+        portable::InstallationOptions {
+            output: Some(unused_output()),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .unwrap();
     let (engine, _) = HostPackage::install_with_providers(
         bundled,
         slice::from_ref(&provider),

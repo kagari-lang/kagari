@@ -23,7 +23,10 @@ fn bundled_standard_links_exact_output_and_executes_after_source_drop() {
     let decode = || verify_stripped_compact(&bytes, &cancel);
     for (providers, missing_io) in [
         (CompactProviders::core(&cancel).unwrap(), false),
-        (portable::installation(None, &cancel).unwrap(), true),
+        (
+            portable::installation(Default::default(), &cancel).unwrap(),
+            true,
+        ),
     ] {
         let Err(error) = providers.into_engine().link(decode(), &cancel) else {
             panic!("source-free artifact linked without its I/O provider");
@@ -41,9 +44,15 @@ fn bundled_standard_links_exact_output_and_executes_after_source_drop() {
         sink.lock().unwrap().push(format!("{text}{suffix}"));
         Ok(())
     });
-    let engine = portable::installation(Some(output), &cancel)
-        .unwrap()
-        .into_engine();
+    let engine = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine();
     let program = engine.link(decode(), &cancel).unwrap();
     assert!(messages.lock().unwrap().is_empty());
     let result = program
@@ -108,7 +117,9 @@ fn concrete_conversions_forward_to_intrinsic_and_native_methods() {
         false,
     );
     let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(program, &cancel).unwrap();
     assert_eq!(
         program
@@ -129,7 +140,9 @@ fn struct_field_updates_mutate_shared_struct_handle_in_place() {
         false,
     );
     let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(program, &cancel).unwrap();
     assert_eq!(
         program

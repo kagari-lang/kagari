@@ -62,7 +62,9 @@ impl Fixture {
             .compile_source(SourceFile::new("completion.kgr", SOURCE))
             .unwrap();
         let verified = prepare(&checked, &Default::default()).unwrap();
-        let engine = portable::installation(None, &cancel).unwrap().into_engine();
+        let engine = portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine();
         let program = engine.link(verified, &cancel).unwrap();
         Self {
             runtime: program.runtime(Default::default()),

@@ -55,7 +55,7 @@ fn hash_map_rejects_tuple_wrapped_host_lanes_at_link_time() {
     let draft = compile_compact_with_providers(source, root, evidence, &cancel);
     let product = cold_compact_artifact(draft, &cancel);
     let (engine, _) = HostPackage::install_with_providers(
-        portable::installation(None, &cancel).unwrap(),
+        portable::installation(Default::default(), &cancel).unwrap(),
         slice::from_ref(&provider),
         &cancel,
         |package| package.bind_type::<u32>(&declaration),

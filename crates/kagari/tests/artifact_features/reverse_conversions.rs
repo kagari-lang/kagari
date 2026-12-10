@@ -81,7 +81,9 @@ fn decoded_reverse_conversions_execute_once_with_exact_payloads() {
         })
     ));
 
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(verified, &cancel).unwrap();
     let checked_scalars = program.bind::<(), i32>("checked_scalars").unwrap();
     let mut actor = program.runtime(Default::default());

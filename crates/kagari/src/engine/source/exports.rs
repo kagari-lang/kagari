@@ -90,7 +90,14 @@ pub fn standard(
     cancel: &CancellationToken,
 ) -> CompileResult<(SourceSession, Engine)> {
     let source = SourceSession::standard(source_root, cancel)?;
-    let providers = portable::installation(Some(output), cancel).map_err(|error| {
+    let providers = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .map_err(|error| {
         if cancel.check().is_err() {
             EmbeddingError::Cancelled
         } else {

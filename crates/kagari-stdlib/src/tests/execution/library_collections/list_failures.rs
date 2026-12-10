@@ -139,9 +139,15 @@ fn vec_nc02_sort_keeps_reference_multiset_after_trap_and_cancellation() {
         true,
     );
     let verified = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
-    let engine = portable::installation(Some(output), &cancel)
-        .unwrap()
-        .into_engine();
+    let engine = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine();
     let program = engine.link(verified, &cancel).unwrap();
     let start = program.bind::<(), ()>("start").unwrap();
     let attempt = program.bind::<(bool,), ()>("attempt").unwrap();

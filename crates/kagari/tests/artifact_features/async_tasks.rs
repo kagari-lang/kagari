@@ -101,7 +101,7 @@ fn source_free_structured_pair_contract() {
         .unwrap()
         .into_parts();
     assert!(source.is_none());
-    let program = portable::installation(None, &cancel)
+    let program = portable::installation(Default::default(), &cancel)
         .unwrap()
         .into_engine()
         .link(product, &cancel)

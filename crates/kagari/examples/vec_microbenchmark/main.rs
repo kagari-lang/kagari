@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let artifact = export(&checked, Default::default())
         .map_err(|error| format!("exporting Vec workload: {error:?}"))?;
     assert!(artifact.source_package().is_none());
-    let engine = portable::installation(None, &cancel)?.into_engine();
+    let engine = portable::installation(Default::default(), &cancel)?.into_engine();
     let program = engine
         .link(artifact.into_parts().0, &cancel)
         .map_err(|error| format!("linking Vec workload against embedded Std: {error:?}"))?;

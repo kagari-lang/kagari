@@ -45,6 +45,124 @@ holds the preceding bytecode steps and arithmetic machine-code attribution.
 improvement before it. Earlier i7 measurements below remain revision-specific
 evidence.
 
+## SL03 native JSON parse probe, Windows x64
+
+This disposable experiment compared the shipped [SL03 parser](../library/std/std/json.kgr)
+at `92841ce44` with `serde_json` 1.0.154 (`arbitrary_precision`) followed by
+conversion to the **same Kagari DOM**. The candidate borrowed the rooted input
+for Serde, then projected the resulting Rust `Value` through checked Std Native
+callbacks. Each container entry used a temporary root scope. Both routes
+constructed `JsonValue`, `Vec` and `HashMap` as appropriate; this was not a
+comparison with Serde's standalone parser. Serialization was not benchmarked.
+
+Windows 11 build 26300, Intel Core i9-12900K (24 logical CPUs), Rust 1.100.0
+MSVC, workspace Release with the Std feature and no JIT. The default Release
+exporter emitted both routes into the same stripped product, linked against one
+probe Std image. Build cache was warm, Cargo used default parallelism, and no
+other build ran during timing. Per input/route, seven paired fresh processes
+alternated order. Each linked and rooted the input outside timing, then made
+three warmup calls and eight timed calls on an actor with a 24 MiB managed heap
+limit. Each call checked a Rust-computed observation (root string length, or
+array length and final value/ID). A separate check compared each pair's full DOM
+via deterministic `stringify`, outside timing.
+
+| Input | Bytes | Script median / min | Native median / min | Median paired speedup |
+| --- | ---: | ---: | ---: | ---: |
+| One string: 8,192 repeats of `éabc\u263a\t\"` | 122,882 | 72.764 / 70.365 ms | 0.140 / 0.135 ms | 528.18× |
+| Compact array of integers `0` through `16383` | 87,195 | 78.030 / 77.037 ms | 16.239 / 15.782 ms | 4.88× |
+| Compact array of 2,048 `{"id":n,"name":"éabc\u263a","active":true,"xs":[1,-3,0.25]}` records (`n` starts at 0) | 129,963 | 115.368 / 113.655 ms | 29.555 / 28.669 ms | 3.96× |
+
+The candidate was faster in all seven pairs per input. The string result is an
+escape-heavy diagnostic with one DOM node and little projection work, not a
+representative factor for general JSON. Arrays and objects pay for conversion,
+checked callback dispatch and ordinary Kagari allocation. This probe does not
+isolate each cost or establish the timing of a different Native adapter.
+
+In separate runs, an instrumented allocator measured the increase from the
+fresh linked actor with an already rooted input to the highest live requested
+bytes during its first call. This covers the Rust global allocator, including
+managed allocations routed through it, not process RSS or hidden temporary
+capacity during `realloc`. The smallest observed admitting managed heap quota
+was independently bracketed by binary search (up to 3,072 bytes wide), not
+inferred from those allocations. The candidate's temporary Rust DOM was **not**
+charged to the actor quota. Process peak working sets were already approximately
+65 MiB before the parse samples and did not increase at sampled endpoints; they
+do not separate parse allocation from linking.
+
+| Input | Global allocation peak delta, script / native | Managed quota bracket, script / native |
+| --- | ---: | ---: |
+| Escaped string | 314,024 / 250,380 B | (301,056, 304,128] / (285,696, 288,768] B |
+| Integers | 900,648 / 940,278 B | (528,384, 531,456] / (479,232, 482,304] B |
+| Records | 4,634,790 / 3,026,778 B | (2,595,840, 2,598,912] B for both |
+
+**Disposition: not retained.** The candidate beat the baseline for valid input,
+but failed four contracts of the original `92841ce44` codec in a separate executable
+probe:
+
+- `{"$serde_json::private::Number":"123"}` became an integer instead of an
+  object (`Value` interprets the first key as its synthetic number tag).
+- `{"n":18446744073709551616,"n":1}` succeeded: the Rust map discarded the
+  invalid integral token before the projection could report `NumberRange`.
+- A scalar nested in exactly 128 arrays was rejected by Serde's default
+  recursion limit, even though SL03 accepts it.
+- `1e` followed by 1,022 zeros was rejected by the prototype's length check:
+  Serde had added `+` in the exponent. `Number::as_str()` is not the original
+  token span, and post-parse checks cannot bound the initial token allocation.
+
+See Serde's [deserializer](https://github.com/serde-rs/json/blob/v1.0.154/src/de.rs),
+[`Number`](https://github.com/serde-rs/json/blob/v1.0.154/src/number.rs) and
+[`Value` visitor](https://github.com/serde-rs/json/blob/v1.0.154/src/value/de.rs).
+The probe also only polls cancellation around the Serde scan and in projection;
+it does not implement parser error locations or scheduler yields during the scan.
+The later [Serde-backed contract](spec/json.md) deliberately adopts default
+Serde semantics instead of requiring the original numeric/position/depth rules.
+It does not reuse this `arbitrary_precision` prototype. The table above is not a
+measurement of the shipped adapters.
+
+## SL03 default Serde codec replacement, Windows x64
+
+This is the production adapter, not the `arbitrary_precision` probe above.
+Compare the authored codec at `92841ce44` with the default `serde_json` 1.0.154
+adapters. The frozen source tree's Std image was regenerated from clean LF sources
+because its committed image had CRLF anchors for two math files. No baseline
+codec source was changed. The new image used the same LF checkout policy.
+
+Same Windows 11 build 26300, i9-12900K, Rust 1.100.0 MSVC, Release/Std/no-JIT and
+input definitions as above. Default build parallelism; the frozen checkout was
+built in a separate target directory. Each route exported and linked its own
+stripped artifact. Seven fresh-process pairs per case, alternating order, with
+three warmups and eight timed calls on a 24 MiB actor. Rooting and linking were
+outside timing. Parse times include complete Kagari DOM construction and the
+same length/final-value oracle. Format times start from a prebuilt DOM and end
+with a rooted output string; the two codecs produced byte-identical output on
+all three inputs. No Host schemas were installed in the benchmark actor.
+
+| Route and input | Script median / min (ms) | Serde median / min (ms) | Paired speedup | Global peak delta, script / Serde (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Parse escaped string | 74.442 / 73.657 | 0.218 / 0.191 | 346.81× | 314,152 / 250,684 |
+| Parse integers | 81.232 / 80.338 | 12.140 / 11.942 | 6.71× | 900,776 / 940,364 |
+| Parse records | 122.162 / 117.653 | 26.824 / 26.467 | 4.48× | 4,634,918 / 3,026,746 |
+| Format escaped string | 47.247 / 46.498 | 0.272 / 0.263 | 172.41× | 415,496 / 344,378 |
+| Format integers | 38.099 / 37.431 | 15.482 / 15.155 | 2.46× | 503,880 / 659,916 |
+| Format records | 148.555 / 146.108 | 41.743 / 40.851 | 3.56× | 1,798,970 / 3,092,524 |
+
+The table is the repeat on the same frozen executables. An earlier run had
+noisy escaped-string and record parses (212× and 5.60× paired, respectively);
+other paired factors were within roughly 6%. Both runs favored Serde in every
+pair on all six cases. Single-string figures isolate many escapes with almost
+no graph conversion, and are not typical document speedups. The allocator-only
+runs measured peak live requested bytes above the fresh actor with inputs
+already prepared (including the input DOM for formatting). They are not process
+RSS, heap quotas or production scheduler latency measurements.
+
+The formatter pays for a temporary Rust tree and bounded byte output while the
+input Kagari DOM remains rooted. Record formatting gained throughput but used
+about 1.29 MB more peak allocations. Keep the bounded adapter; investigate
+streaming serialization only with workload evidence that this transient memory
+is a problem. The checked bridges use Unit insertion callbacks and a script
+ancestor chain to avoid returning growing parent graphs during Host reentry.
+The table does not quantify Host retention-check overhead.
+
 ## Frozen original collection baseline, Windows 2026-12-10
 
 NC05 was measured on `5e6589fb3` with the restored harness and driver changes

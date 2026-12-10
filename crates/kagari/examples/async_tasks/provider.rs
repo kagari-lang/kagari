@@ -138,7 +138,7 @@ pub fn engine(cancel: &CancellationToken) -> HostResult<Engine> {
     let [rpc, db] = contracts
         .each_ref()
         .map(|module| &module.native_declarations[0].declaration);
-    let providers = portable::installation(None, cancel)?;
+    let providers = portable::installation(Default::default(), cancel)?;
     let (engine, ()) =
         HostPackage::install_with_providers(providers, &contracts, cancel, |host| {
             host.bind_native::<Rpc>(rpc)?;

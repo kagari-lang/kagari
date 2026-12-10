@@ -18,9 +18,15 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
     let compiled = compile_compact(source, root, true, &cancel);
     let cold = VerifiedCompactProgram::new(compiled.program().clone(), &cancel).unwrap();
     let cold = cold_compact_artifact(cold, &cancel);
-    let engine = portable::installation(Some(io::bindings(|_, _| Ok(()))), &cancel)
-        .unwrap()
-        .into_engine();
+    let engine = portable::installation(
+        portable::InstallationOptions {
+            output: Some(io::bindings(|_, _| Ok(()))),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine();
     for product in [compiled, cold] {
         for owner in ["Vec", "HashSet"] {
             for reference in [false, true] {
@@ -71,11 +77,17 @@ fn nc04b_array_constructors_bound_quota_and_stop_at_callback_cancellation() {
     });
     let (source, root) = authored_standard::capture(NAME, SOURCE, true);
     let product = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
-    let program = portable::installation(Some(output), &cancel)
-        .unwrap()
-        .into_engine()
-        .link(product, &cancel)
-        .unwrap();
+    let program = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine()
+    .link(product, &cancel)
+    .unwrap();
     let set = program.bind::<(u64, bool), u64>("build_set").unwrap();
     let vec = program.bind::<(u64,), u64>("build_vec").unwrap();
     let keys = program.bind::<(i32,), u64>("build_keys").unwrap();

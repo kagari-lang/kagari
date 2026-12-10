@@ -671,7 +671,14 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
     opcode_pc(&product, "native_call", Opcode::CallNative);
     opcode_pc(&product, "byte_state", Opcode::CallNative);
     let (engine, ()) = HostPackage::install_with_providers(
-        portable::installation(Some(io::bindings(|_, _| Ok(()))), &cancel).unwrap(),
+        portable::installation(
+            portable::InstallationOptions {
+                output: Some(io::bindings(|_, _| Ok(()))),
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap(),
         slice::from_ref(&contract),
         &cancel,
         |package| package.bind_native::<NativeStep>(&contract.native_declarations[0].declaration),

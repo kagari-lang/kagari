@@ -56,7 +56,9 @@ fn main() {
     let artifact = export(&checked, Default::default()).unwrap();
     let code_image_bytes = artifact.to_bytes(&cancel).unwrap().len();
     let (verified, _) = artifact.into_parts();
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(verified, &cancel).unwrap().into_shared();
     let mut vm = program.runtime(Default::default());
     let mut sibling = program.runtime(Default::default());

@@ -85,11 +85,17 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
         true,
     );
     let verified = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
-    let program = portable::installation(Some(output), &cancel)
-        .unwrap()
-        .into_engine()
-        .link(verified, &cancel)
-        .unwrap();
+    let program = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine()
+    .link(verified, &cancel)
+    .unwrap();
     let render = program
         .bind::<(u64, i32, StringRoot), StringRoot>("render")
         .unwrap();

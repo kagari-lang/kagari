@@ -55,15 +55,30 @@ pub fn evidence(cancel: &CancellationToken) -> NativeResult<&'static [Executable
     evidence.map_err(Clone::clone)
 }
 
-/// Seal the optional standard providers alongside runtime's built-in core and alloc.
-/// `None` leaves `std::io` uninstalled; supplied sink callbacks belong to this installation.
+/// Byte ceilings for one Std installation. `None` leaves that direction uncapped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JsonLimits {
+    pub max_input_bytes: Option<u64>,
+    pub max_output_bytes: Option<u64>,
+}
+
+/// Host-selected options shared by all programs linked with this Std installation.
+#[derive(Default)]
+pub struct InstallationOptions {
+    /// `None` leaves `std::io` uninstalled.
+    pub output: Option<OutputBindings>,
+    /// Independent from the Actor's managed heap and stack quotas.
+    pub json: JsonLimits,
+}
+
+/// Seal the optional standard providers alongside Runtime's built-in Core and Alloc.
 pub fn installation(
-    output: Option<OutputBindings>,
+    options: InstallationOptions,
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
     let core = checked_image(cancel, || core_image::verified(cancel))?;
     let standard = verified(cancel)?;
-    install((core, CORE_PAIR.1), (standard, PAIR.1), output, cancel)
+    install((core, CORE_PAIR.1), (standard, PAIR.1), options, cancel)
 }
 
 /// Install independently supplied provider pairs for image generation tests.
@@ -76,17 +91,25 @@ pub fn compact_installation(
 ) -> NativeResult<CompactProviders> {
     let core = checked_image(cancel, || CompactArtifact::from_bytes(core_bytes, cancel))?;
     let standard = checked_image(cancel, || CompactArtifact::from_bytes(bytes, cancel))?;
-    install((&core, core_map), (&standard, map), output, cancel)
+    install(
+        (&core, core_map),
+        (&standard, map),
+        InstallationOptions {
+            output,
+            ..InstallationOptions::default()
+        },
+        cancel,
+    )
 }
 
 fn install(
     core: (&CompactArtifact, &str),
     pair: (&CompactArtifact, &str),
-    output: Option<OutputBindings>,
+    options: InstallationOptions,
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
-    let omit_output = output.is_none();
-    let adapters = source::bindings().chain(output.map(|entries| {
+    let omit_output = options.output.is_none();
+    let adapters = source::bindings(options.json).chain(options.output.map(|entries| {
         (
             namespaces::module("std", "io").expect("bundled I/O owner"),
             Vec::from(entries),
@@ -131,7 +154,7 @@ mod tests {
     #[test]
     fn portable_image_rejects_stale_adapter_callable_requirements() {
         let cancel = Default::default();
-        let mut adapters: Vec<_> = source::bindings().collect();
+        let mut adapters: Vec<_> = source::bindings(Default::default()).collect();
         let comparison = adapters
             .iter_mut()
             .flat_map(|(_, bindings)| bindings)
@@ -158,11 +181,11 @@ mod tests {
     #[test]
     fn warm_installation_still_checks_cancellation_maps_and_supplied_bytes() {
         let cancel = CancellationToken::default();
-        installation(None, &cancel).unwrap();
+        installation(Default::default(), &cancel).unwrap();
 
         let cancelled = CancellationToken::default();
         cancelled.cancel();
-        let error = installation(None, &cancelled)
+        let error = installation(Default::default(), &cancelled)
             .err()
             .expect("cancelled install");
         assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);

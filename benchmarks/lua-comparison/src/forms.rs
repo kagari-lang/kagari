@@ -250,7 +250,14 @@ pub(super) fn compile_native_fixture(
         .unwrap()
         .with_providers(providers, vec![contract.clone()], &cancel)
         .unwrap();
-    let providers = portable::installation(Some(unused_output()), &cancel).unwrap();
+    let providers = portable::installation(
+        portable::InstallationOptions {
+            output: Some(unused_output()),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap();
     let (engine, ()) =
         HostPackage::install_with_providers(providers, &[contract], &cancel, |host| {
             host.bind_native::<NativeStep>(&binding)

@@ -431,7 +431,9 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
         .into_parts();
     assert!(source.is_none());
 
-    let without_output = portable::installation(None, &cancel).unwrap().into_engine();
+    let without_output = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let cold = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(matches!(
         without_output.link(cold.into_parts().0, &cancel),
@@ -444,9 +446,15 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
         sink.lock().unwrap().push((message.to_owned(), suffix));
         Ok(())
     });
-    let with_output = portable::installation(Some(output), &cancel)
-        .unwrap()
-        .into_engine();
+    let with_output = portable::installation(
+        portable::InstallationOptions {
+            output: Some(output),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap()
+    .into_engine();
     for executable in [artifact.into_parts().0, decoded] {
         effects.lock().unwrap().clear();
         let program = with_output.link(executable, &cancel).unwrap();

@@ -7,12 +7,18 @@ use crate::{
 pub struct ScalarBinding(CompactBinding);
 
 impl ScalarBinding {
+    pub fn function(self, name: &str) -> Binding {
+        Binding::function(name, self.0)
+    }
+
     pub fn method(self, header: &str, name: &str) -> Binding {
         Binding::method(header, name, self.0)
     }
 }
 
-pub fn unary<A: Scalar, R: Scalar>(operation: fn(A) -> R) -> ScalarBinding {
+pub fn unary<A: Scalar, R: Scalar>(
+    operation: impl Fn(A) -> R + Copy + Send + Sync + 'static,
+) -> ScalarBinding {
     unary_fallible(move |arg| Ok(operation(arg)))
 }
 

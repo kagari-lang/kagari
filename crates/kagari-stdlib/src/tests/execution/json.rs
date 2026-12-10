@@ -1,36 +1,85 @@
-use super::common::{cold_compact_artifact, compile_compact};
-use crate::{authored_standard, portable};
-use kagari_base::cancellation::CancellationToken;
+use super::common::{compile_compact, verify_stripped_compact};
+use crate::{
+    authored_standard,
+    portable::{self, InstallationOptions, JsonLimits},
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    executable::ExecutableModule,
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+};
 use kagari_runtime::{
-    compact::{DriveStatus, Limits, Program, StringRoot},
+    compact::{HostPackage, Limits, Program, StringRoot},
     error::RuntimeErrorKind,
 };
 
-fn json_program(cancel: &CancellationToken) -> Program {
+fn json_artifact(cancel: &CancellationToken) -> Vec<u8> {
     let (source, root) = authored_standard::capture(
         "json-contracts.kgr",
         include_str!("../../../tests/fixtures/json/contracts.kgr"),
         false,
     );
-    let artifact = cold_compact_artifact(compile_compact(source, root, true, cancel), cancel);
-    portable::installation(None, cancel)
+    let program = compile_compact(source, root, true, cancel);
+    CompactArtifact::from_verified(program, cancel)
         .unwrap()
-        .into_engine()
-        .link(artifact, cancel)
+        .to_bytes(cancel)
         .unwrap()
 }
 
+fn json_program(bytes: &[u8], json: JsonLimits, cancel: &CancellationToken) -> Program {
+    let artifact = verify_stripped_compact(bytes, cancel);
+    // An installed Host schema exercises retention checks during Native reentry
+    // even though neither the input nor the resulting JSON DOM contains Host values.
+    let identity = ModuleIdentity::single_file("json-test-host.kgr");
+    let declaration = DefinitionId::root(identity.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Ticket", 0)
+        .unwrap();
+    let provider = ExecutableModule {
+        identity,
+        native_declarations: vec![],
+        native_storage: vec![],
+        host_schemas: vec![TypeDeclaration {
+            declaration: declaration.clone(),
+            definition: TypeDef {
+                name: "Ticket".into(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_fields: vec![],
+    };
+    let (engine, _) = HostPackage::install_with_providers(
+        portable::installation(InstallationOptions { output: None, json }, cancel).unwrap(),
+        &[provider],
+        cancel,
+        |package| package.bind_type::<u32>(&declaration),
+    )
+    .unwrap();
+    engine.link(artifact, cancel).unwrap()
+}
+
 #[test]
-fn json_values_and_errors_follow_the_bounded_dom_contract() {
+fn json_values_and_errors_follow_the_serde_dom_contract() {
     let cancel = CancellationToken::default();
-    let program = json_program(&cancel);
+    let program = json_program(&json_artifact(&cancel), JsonLimits::default(), &cancel);
     let mut actor = program.runtime(Limits::default());
     for name in [
         "parse_grammar_and_location",
         "numeric_width_and_float_round_trip",
         "format_decoded_keys_and_escapes",
         "depth_and_shared_graph",
-        "output_size_counts_expanded_values",
     ] {
         let call = program.bind::<(), bool>(name).unwrap();
         assert!(actor.call(call, (), &cancel).unwrap(), "{name}");
@@ -38,42 +87,82 @@ fn json_values_and_errors_follow_the_bounded_dom_contract() {
 }
 
 #[test]
-fn cancelling_a_running_parse_does_not_return_a_json_error() {
+fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
     let cancel = CancellationToken::default();
-    let program = json_program(&cancel);
+    let bytes = json_artifact(&cancel);
+    let default = json_program(&bytes, JsonLimits::default(), &cancel);
+    let input_limited = json_program(
+        &bytes,
+        JsonLimits {
+            max_input_bytes: Some(4),
+            max_output_bytes: None,
+        },
+        &cancel,
+    );
+    let output_limited = json_program(
+        &bytes,
+        JsonLimits {
+            max_input_bytes: None,
+            max_output_bytes: Some(20),
+        },
+        &cancel,
+    );
+
+    for (program, input_limited, output_limited) in [
+        (default, false, false),
+        (input_limited, true, false),
+        (output_limited, false, true),
+    ] {
+        let mut actor = program.runtime(Limits::default());
+        let input = program.bind::<(bool,), bool>("input_quota").unwrap();
+        assert!(actor.call(input, (input_limited,), &cancel).unwrap());
+        let output = program
+            .bind::<(u64, bool, bool, u64), bool>("output_size_counts_expanded_values")
+            .unwrap();
+        assert!(actor.call(output, (3, false, false, 20), &cancel).unwrap());
+        let escaped_len = if output_limited { 0 } else { 26 };
+        assert!(
+            actor
+                .call(output, (3, true, false, escaped_len), &cancel)
+                .unwrap()
+        );
+        if output_limited {
+            assert!(actor.call(output, (3, false, true, 0), &cancel).unwrap());
+        } else if !input_limited {
+            let parse = program
+                .bind::<(StringRoot,), bool>("parse_request")
+                .unwrap();
+            let text = actor
+                .root_string(&(" ".repeat(1 << 20) + "null"), &cancel)
+                .unwrap();
+            assert!(actor.call(parse, (&text,), &cancel).unwrap());
+            assert!(
+                actor
+                    .call(output, (524_281, true, false, (1 << 20) + 6), &cancel)
+                    .unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn projection_preserves_actor_quota_failure_and_releases_partial_roots() {
+    let cancel = CancellationToken::default();
+    let program = json_program(&json_artifact(&cancel), JsonLimits::default(), &cancel);
     let parse = program
-        .bind_async::<(StringRoot,), bool>("parse_request")
+        .bind::<(StringRoot,), bool>("parse_request")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
-    let mut malformed = " ".repeat(32 * 1024);
-    malformed.push('?');
-    let text = actor.root_string(&malformed, &cancel).unwrap();
-    let task = actor.submit(parse, (&text,), &cancel).unwrap();
-
-    let entered = (0..64).any(|_| {
-        assert_eq!(actor.drive_bounded(16).unwrap(), DriveStatus::Runnable);
-        actor
-            .parked_location(task.debug_target(), 0)
-            .is_some_and(|location| {
-                location.function().declaration.name() == Some("skip_whitespace")
-            })
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 12 * 1024,
+        ..Limits::default()
     });
-    assert!(
-        entered,
-        "the cancelled task must have entered the JSON scan"
-    );
-    assert!(task.outcome().is_none());
-    task.cancel();
-    assert_eq!(actor.drive_bounded(64).unwrap(), DriveStatus::Idle);
-    let outcome = task.outcome().unwrap();
-    assert_eq!(
-        outcome.result().unwrap_err().kind(),
-        RuntimeErrorKind::Cancelled
-    );
+    let input = format!("[{}0]", "0,".repeat(2047));
+    let text = actor.root_string(&input, &cancel).unwrap();
+    let error = actor.call(parse, (&text,), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    drop(text);
 
-    let next = CancellationToken::default();
-    let valid = actor.root_string("null", &next).unwrap();
-    let task = actor.submit(parse, (&valid,), &next).unwrap();
-    assert_eq!(actor.drive_bounded(4096).unwrap(), DriveStatus::Idle);
-    assert!(task.outcome().unwrap().result().unwrap());
+    let valid_input = " ".repeat(8 * 1024) + "null";
+    let valid = actor.root_string(&valid_input, &cancel).unwrap();
+    assert!(actor.call(parse, (&valid,), &cancel).unwrap());
 }

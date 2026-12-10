@@ -21,7 +21,7 @@ fn main() {
         .compile_package(&project.programs()["gameplay"], &cancel)
         .expect("checked package");
     let verified = prepare(&checked, &Default::default()).expect("verified program");
-    let engine = portable::installation(None, &cancel)
+    let engine = portable::installation(Default::default(), &cancel)
         .expect("standard providers")
         .into_engine();
     let program = engine.link(verified, &cancel).expect("linked program");

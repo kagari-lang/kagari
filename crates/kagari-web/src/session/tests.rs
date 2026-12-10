@@ -107,9 +107,10 @@ fn owned_string_response_does_not_keep_the_actors_result_root() {
 #[test]
 fn compact_artifact_does_not_supply_missing_provider() {
     let mut browser = BrowserSession::new().unwrap();
-    browser.session.engine = portable::installation(None, &CancellationToken::default())
-        .unwrap()
-        .into_engine();
+    browser.session.engine =
+        portable::installation(Default::default(), &CancellationToken::default())
+            .unwrap()
+            .into_engine();
     assert_eq!(
         response(browser.load_artifact(&artifact(UNIT, false)))["status"],
         "ready"

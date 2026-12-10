@@ -1,13 +1,11 @@
-//! Bounded JSON parsing and serialization over an ordinary Kagari DOM.
+//! Serde JSON parsing and serialization over an ordinary Kagari DOM.
 //!
 //! Arrays and objects share their backing collections. Serialization expands
 //! shared subtrees but rejects a reference back to an active ancestor.
 
-use alloc::string::{CharIndices, String, StringBuilder};
+use alloc::string::String;
 
-use core::char as _;
-
-use core::convert::{From, TryFrom};
+use core::convert::TryFrom;
 
 use core::hash as _;
 
@@ -19,15 +17,9 @@ use core::option::{None, Option, Some};
 
 use core::result::{Err, Ok, Result};
 
-use core::str::FromStr;
-
-use crate::collections::{HashMap, Vec};
+use crate::collections::{HashMap, MutableList, MutableMap, Vec};
 
 const MAX_DEPTH: u64 = 128u64;
-
-const DEFAULT_INPUT_BYTES: u64 = 1048576u64;
-
-const MAX_OUTPUT_BYTES: u64 = 1048576u64;
 
 const MAX_INDENT: u64 = 16u64;
 
@@ -47,7 +39,6 @@ pub enum JsonValue {
 pub enum JsonErrorKind {
     Syntax,
     NumberRange,
-    NonFiniteNumber,
     DepthLimit,
     SizeLimit,
     Cycle,
@@ -56,7 +47,7 @@ pub enum JsonErrorKind {
     MissingField
 }
 
-/// A zero-based byte offset and one-based line and UTF-8 byte column.
+/// Serde's source line and column, with a derived zero-based byte offset.
 pub struct JsonLocation {
     pub val byte_offset: u64,
     pub val line: u64,
@@ -86,38 +77,48 @@ pub trait FromJson {
     fn from_json(value: JsonValue) -> Result<Self, JsonError>;
 }
 
-/// Parse one JSON value with at most 128 nested containers and 1 MiB of input.
+/// Parse a Serde JSON value, subject to the installed host's input limit, if any.
 pub fn parse(text: String) -> Result<JsonValue, JsonError> {
-    parse_json(text, MAX_DEPTH, DEFAULT_INPUT_BYTES)
+    decode(text, MAX_DEPTH, byte_limit(false))
 }
 
-/// Parse with a caller-supplied input byte limit and at most `min(max_depth, 128)`
-/// nested containers. Scalars are allowed at depth zero. Decoded duplicate keys
-/// keep the last value. Numeric tokens longer than 1024 bytes are rejected.
+/// Limit this input and its retained DOM depth without raising the host's input limit.
 pub fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
     JsonValue, JsonError
 > {
-    val depth = if max_depth < MAX_DEPTH {
-        max_depth
+    val host_limit = byte_limit(false);
+    val effective = if max_bytes < host_limit {
+        max_bytes
     } else {
-        MAX_DEPTH
+        host_limit
     };
-    parse_json(text, depth, max_bytes)
+    decode(text, max_depth, effective)
 }
 
-/// Serialize as compact UTF-8 JSON, sorting object keys by UTF-8 byte order.
-/// The result is limited to 128 nested containers and 1 MiB of output.
+fn decode(text: String, max_depth: u64, limit: u64) -> Result<JsonValue, JsonError> {
+    parse_native(
+        text,
+        "",
+        JsonValue::Null,
+        max_depth,
+        limit,
+        |op, bits, text| build_node(op, bits, text),
+        |parent, key, child| add_child(parent, key, child),
+        |value, code, offset, line, column| parse_result(value, code, offset, line, column)
+    )
+}
+
+/// Serialize using Serde's compact formatter and the installed host's output limit, if any.
 pub fn stringify(value: JsonValue) -> Result<String, JsonError> {
-    write_json(value, None, MAX_DEPTH, MAX_OUTPUT_BYTES)
+    encode(value, false, 0u64)
 }
 
-/// Serialize with newlines and `indent` spaces per level (0 through 16).
-/// The same depth and byte limits as `stringify` apply, including whitespace.
+/// Serialize using Serde's pretty formatter with 0–16 spaces per indentation level.
 pub fn stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError> {
     if indent > MAX_INDENT {
         return Err(JsonError::new(JsonErrorKind::InvalidIndent));
     }
-    write_json(value, Some(indent), MAX_DEPTH, MAX_OUTPUT_BYTES)
+    encode(value, true, indent)
 }
 
 impl JsonValue {
@@ -205,586 +206,184 @@ impl JsonValue {
     }
 }
 
-struct Cursor {
-    val text: String,
-    val len: u64,
-    val chars: CharIndices,
-    val max_depth: u64,
-    var offset: u64,
-    var ch: char,
-    var line: u64,
-    var line_start: u64,
+native fn byte_limit(output: bool) -> u64;
+
+native fn parse_native<T, R>(
+    text: String,
+    empty: String,
+    null: T,
+    depth: u64,
+    bytes: u64,
+    build: fn(u64, u64, String) -> T,
+    insert: fn(T, String, T) ->(),
+    finish: fn(T, u64, u64, u64, u64) -> R
+) -> R;
+
+fn build_node(op: u64, bits: u64, text: String) -> JsonValue {
+    match op {
+        0u64 => JsonValue::Bool(bits != 0u64),
+        1u64 => JsonValue::Int(bits as i64),
+        2u64 => JsonValue::Uint(bits),
+        3u64 => JsonValue::Float(f64::from_bits(bits)),
+        4u64 => JsonValue::String(text),
+        5u64 => JsonValue::Array(Vec::new()),
+        6u64 => JsonValue::Object(HashMap::new()),
+        _ => JsonValue::Null,
+    }
 }
 
-impl Cursor {
-    fn advance(self) {
-        if val Some((offset, ch)) = self.chars.next() {
-            self.offset = offset;
-            self.ch = ch;
+fn append_item<T, L: MutableList<T>>(items: L, value: T) {
+    items.push(value);
+}
+
+fn insert_member<M: MutableMap<String, JsonValue>>(items: M, key: String, value: JsonValue) {
+    items.insert(key, value);
+}
+
+fn add_child(parent: JsonValue, key: String, child: JsonValue) {
+    // A Unit result avoids sending the growing container through Host retention checks.
+    match parent {
+        JsonValue::Array(items) => append_item(items, child),
+        JsonValue::Object(items) => insert_member(items, key, child),
+        _ => (),
+    }
+}
+
+fn parse_result(value: JsonValue, code: u64, byte_offset: u64, line: u64, column: u64) -> Result<
+    JsonValue, JsonError
+> {
+    if code == 0u64 {
+        return Ok(value);
+    }
+    val kind = match code {
+        2u64 => JsonErrorKind::SizeLimit,
+        3u64 => JsonErrorKind::DepthLimit,
+        _ => JsonErrorKind::Syntax,
+    };
+    val location = if line == 0u64 {
+        None
+    } else {
+        Some(JsonLocation { byte_offset, line, column })
+    };
+    Err(JsonError { kind, location })
+}
+
+native fn stringify_native<T, K, R>(
+    value: T,
+    empty: String,
+    pretty: bool,
+    indent: u64,
+    info: fn(T, bool) -> u64,
+    text: fn(T) -> String,
+    indexed: fn(T, u64) -> T,
+    keys: fn(T) -> K,
+    key_at: fn(K, u64) -> String,
+    lookup: fn(T, String) -> T,
+    path: fn(T, bool) -> bool,
+    finish: fn(u64, String) -> R,
+    limit: u64
+) -> R;
+
+fn encode(value: JsonValue, pretty: bool, indent: u64) -> Result<String, JsonError> {
+    val ancestors = AncestorPath { top: None };
+    val key_at: fn(Vec<String>, u64) -> String = |keys, index| keys[index];
+    stringify_native(
+        value,
+        "",
+        pretty,
+        indent,
+        |item, payload| node_info(item, payload),
+        |item| match item {
+            JsonValue::String(text) => text,
+            _ => "",
+        },
+        |item, index| match item {
+            JsonValue::Array(values) => values[index],
+            _ => JsonValue::Null,
+        },
+        |item| object_keys(item),
+        key_at,
+        |item, key| match item.get(key) {
+            Some(child) => child,
+            None => JsonValue::Null,
+        },
+        |item, enter| update_path(ancestors, item, enter),
+        |code, text| write_result(code, text),
+        byte_limit(true)
+    )
+}
+
+fn node_info(value: JsonValue, payload: bool) -> u64 {
+    match value {
+        JsonValue::Null => 0u64,
+        JsonValue::Bool(false) => 1u64,
+        JsonValue::Bool(true) => 2u64,
+        JsonValue::Int(number) => if payload {
+            number as u64
         } else {
-            // Raw NUL is invalid everywhere; offset distinguishes it from EOF.
-            self.offset = self.len;
-            self.ch = '\0';
+            3u64
+        },
+        JsonValue::Uint(number) => if payload {
+            number
+        } else {
+            4u64
+        },
+        JsonValue::Float(number) => if payload {
+            number.to_bits()
+        } else {
+            5u64
+        },
+        JsonValue::String(_) => 6u64,
+        JsonValue::Array(items) => if payload {
+            items.len()
+        } else {
+            7u64
+        },
+        JsonValue::Object(items) => if payload {
+            items.len()
+        } else {
+            8u64
+        },
+    }
+}
+
+fn object_keys(value: JsonValue) -> Vec<String> {
+    val keys: Vec<String> = Vec::new();
+    if val JsonValue::Object(items) = value {
+        val cursor = items.iter();
+        while val Some((key, _)) = cursor.next() {
+            append_item(keys, key);
         }
     }
+    keys
+}
 
-    fn eat(self, ch: char) -> bool {
-        if self.ch != ch {
+struct Ancestor {
+    val value: JsonValue,
+    val previous: Option<Ancestor>
+}
+
+struct AncestorPath {
+    var top: Option<Ancestor>
+}
+
+fn update_path(path: AncestorPath, value: JsonValue, enter: bool) -> bool {
+    if !enter {
+        val Some(top) = path.top else {
+            return false;
+        };
+        path.top = top.previous;
+        return true;
+    }
+    var previous = path.top;
+    while val Some(ancestor) = previous {
+        if same_container(value, ancestor.value) {
             return false;
         }
-        self.advance();
-        true
+        previous = ancestor.previous;
     }
-
-    fn expect(self, ch: char) -> Result<(), JsonError> {
-        if self.eat(ch) {
-            Ok(())
-        } else {
-            Err(self.error(JsonErrorKind::Syntax))
-        }
-    }
-
-    fn skip_whitespace(self) {
-        // Only JSON whitespace can consume a raw line ending.
-        loop {
-            match self.ch {
-                ' ' | '\t' => self.advance(),
-                '\r' | '\n' => {
-                    val cr = self.ch == '\r';
-                    self.advance();
-                    if cr {
-                        self.eat('\n');
-                    }
-                    self.line += 1u64;
-                    self.line_start = self.offset;
-                },
-                _ => {
-                    return;
-                },
-            }
-        }
-    }
-
-    fn error(self, kind: JsonErrorKind) -> JsonError {
-        self.error_at(kind, self.offset)
-    }
-
-    fn error_at(self, kind: JsonErrorKind, offset: u64) -> JsonError {
-        JsonError {
-            kind,
-            location: Some(
-                JsonLocation {
-                    byte_offset: offset, line: self.line, column: offset - self.line_start + 1u64,
-                }
-            ),
-        }
-    }
-}
-
-fn parse_json(text: String, max_depth: u64, max_bytes: u64) -> Result<JsonValue, JsonError> {
-    val len = text.len();
-    if len > max_bytes {
-        return Err(JsonError { kind: JsonErrorKind::SizeLimit, location: None });
-    }
-    val cursor = Cursor {
-        text,
-        len,
-        chars: text.char_indices(),
-        max_depth,
-        offset: 0u64,
-        ch: '\0',
-        line: 1u64,
-        line_start: 0u64,
-    };
-    cursor.advance();
-    val value = read_value(cursor, 0u64)?;
-    cursor.skip_whitespace();
-    if cursor.offset != len {
-        return Err(cursor.error(JsonErrorKind::Syntax));
-    }
-    Ok(value)
-}
-
-fn read_value(cursor: Cursor, depth: u64) -> Result<JsonValue, JsonError> {
-    cursor.skip_whitespace();
-    match cursor.ch {
-        'n' => {
-            read_literal(cursor, "null")?;
-            Ok(JsonValue::Null)
-        },
-        't' => {
-            read_literal(cursor, "true")?;
-            Ok(JsonValue::Bool(true))
-        },
-        'f' => {
-            read_literal(cursor, "false")?;
-            Ok(JsonValue::Bool(false))
-        },
-        '"' => Ok(JsonValue::String(read_string(cursor)?)),
-        '-' | '0'..='9' => read_number(cursor),
-        '[' | '{' => {
-            if depth >= cursor.max_depth {
-                return Err(cursor.error(JsonErrorKind::DepthLimit));
-            }
-            if cursor.eat('[') {
-                read_array(cursor, depth + 1u64)
-            } else {
-                cursor.advance();
-                read_object(cursor, depth + 1u64)
-            }
-        },
-        _ => Err(cursor.error(JsonErrorKind::Syntax)),
-    }
-}
-
-fn read_literal(cursor: Cursor, literal: String) -> Result<(), JsonError> {
-    val chars = literal.chars();
-    while val Some(ch) = chars.next() {
-        cursor.expect(ch)?;
-    }
-    Ok(())
-}
-
-fn read_array(cursor: Cursor, depth: u64) -> Result<JsonValue, JsonError> {
-    val values: Vec<JsonValue> = Vec::new();
-    cursor.skip_whitespace();
-    if cursor.eat(']') {
-        return Ok(JsonValue::Array(values));
-    }
-    loop {
-        values.push(read_value(cursor, depth)?);
-        cursor.skip_whitespace();
-        if cursor.eat(']') {
-            return Ok(JsonValue::Array(values));
-        }
-        cursor.expect(',')?;
-    }
-}
-
-fn read_object(cursor: Cursor, depth: u64) -> Result<JsonValue, JsonError> {
-    val values: HashMap<String, JsonValue> = HashMap::new();
-    cursor.skip_whitespace();
-    if cursor.eat('}') {
-        return Ok(JsonValue::Object(values));
-    }
-    loop {
-        val key = read_string(cursor)?;
-        cursor.skip_whitespace();
-        cursor.expect(':')?;
-        val value = read_value(cursor, depth)?;
-        values.insert(key, value);
-        cursor.skip_whitespace();
-        if cursor.eat('}') {
-            return Ok(JsonValue::Object(values));
-        }
-        cursor.expect(',')?;
-        cursor.skip_whitespace();
-    }
-}
-
-fn read_string(cursor: Cursor) -> Result<String, JsonError> {
-    cursor.expect('"')?;
-    var span = cursor.offset;
-    var decoded: Option<StringBuilder> = None;
-    loop {
-        val offset = cursor.offset;
-        val ch = cursor.ch;
-        if cursor.eat('"') {
-            if val Some(builder) = decoded {
-                append_text_span(builder, cursor.text, span, offset);
-                return Ok(builder.to_string());
-            }
-            return Ok(cursor.text.slice(span, offset));
-        }
-        if ch < '\x20' {
-            return Err(cursor.error(JsonErrorKind::Syntax));
-        }
-        cursor.advance();
-        if ch == '\\' {
-            val escaped = read_escape(cursor, offset)?;
-            val builder = match decoded {
-                Some(builder) => builder,
-                None => {
-                    val builder = StringBuilder::new();
-                    decoded = Some(builder);
-                    builder
-                },
-            };
-            append_text_span(builder, cursor.text, span, offset);
-            builder.push_char(escaped);
-            span = cursor.offset;
-        }
-    }
-}
-
-fn append_text_span(output: StringBuilder, text: String, start: u64, end: u64) {
-    if start != end {
-        val span = if start == 0u64 && end == text.len() {
-            text
-        } else {
-            text.slice(start, end)
-        };
-        output.push_str(span);
-    }
-}
-
-fn read_escape(cursor: Cursor, start: u64) -> Result<char, JsonError> {
-    val ch = match cursor.ch {
-        '"' => '"',
-        '\\' => '\\',
-        '/' => '/',
-        'b' => '\x08',
-        'f' => '\x0c',
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        'u' => {
-            cursor.advance();
-            return read_unicode_escape(cursor, start);
-        },
-        _ => {
-            return Err(cursor.error(JsonErrorKind::Syntax));
-        },
-    };
-    cursor.advance();
-    Ok(ch)
-}
-
-fn read_unicode_escape(cursor: Cursor, start: u64) -> Result<char, JsonError> {
-    val first = read_hex_quad(cursor)?;
-    var scalar = first;
-    if first >= 0xd800u32 && first <= 0xdbffu32 {
-        val second_start = cursor.offset;
-        cursor.expect('\\')?;
-        cursor.expect('u')?;
-        val second = read_hex_quad(cursor)?;
-        if second < 0xdc00u32 || second > 0xdfffu32 {
-            return Err(cursor.error_at(JsonErrorKind::Syntax, second_start));
-        }
-        scalar = 0x10000u32 + (first - 0xd800u32) * 0x400u32 + (second - 0xdc00u32);
-    }
-    match char::try_from(scalar) {
-        Ok(ch) => Ok(ch),
-        Err(_) => Err(cursor.error_at(JsonErrorKind::Syntax, start)),
-    }
-}
-
-fn read_hex_quad(cursor: Cursor) -> Result<u32, JsonError> {
-    var remaining = 4u64;
-    var value = 0u32;
-    while remaining != 0u64 {
-        val ch = cursor.ch;
-        val digit = match ch {
-            '0'..='9' => u32::from(ch) - u32::from('0'),
-            'a'..='f' => u32::from(ch) - u32::from('a') + 10u32,
-            'A'..='F' => u32::from(ch) - u32::from('A') + 10u32,
-            _ => {
-                return Err(cursor.error(JsonErrorKind::Syntax));
-            },
-        };
-        value = value * 16u32 + digit;
-        cursor.advance();
-        remaining -= 1u64;
-    }
-    Ok(value)
-}
-
-fn is_digit(ch: char) -> bool {
-    ch >= '0' && ch <= '9'
-}
-
-fn advance_number(cursor: Cursor, start: u64) -> Result<(), JsonError> {
-    // Each admitted number character is ASCII, including signs and markers.
-    if cursor.offset - start == 1024u64 {
-        return Err(cursor.error_at(JsonErrorKind::NumberRange, start));
-    }
-    cursor.advance();
-    Ok(())
-}
-
-fn read_digits(cursor: Cursor, start: u64) -> Result<(), JsonError> {
-    if !is_digit(cursor.ch) {
-        return Err(cursor.error(JsonErrorKind::Syntax));
-    }
-    while is_digit(cursor.ch) {
-        advance_number(cursor, start)?;
-    }
-    Ok(())
-}
-
-fn read_number(cursor: Cursor) -> Result<JsonValue, JsonError> {
-    val start = cursor.offset;
-    val negative = cursor.eat('-');
-    if cursor.eat('0') {
-        if is_digit(cursor.ch) {
-            return Err(cursor.error(JsonErrorKind::Syntax));
-        }
-    } else {
-        read_digits(cursor, start)?;
-    }
-    var float = false;
-    if cursor.ch == '.' {
-        float = true;
-        advance_number(cursor, start)?;
-        read_digits(cursor, start)?;
-    }
-    if cursor.ch == 'e' || cursor.ch == 'E' {
-        float = true;
-        advance_number(cursor, start)?;
-        if cursor.ch == '+' || cursor.ch == '-' {
-            advance_number(cursor, start)?;
-        }
-        read_digits(cursor, start)?;
-    }
-    val token = cursor.text.slice(start, cursor.offset);
-    if float {
-        if val Ok(value) = f64::from_str(token) {
-            if value.is_finite() {
-                return Ok(JsonValue::Float(value));
-            }
-        }
-    } else {
-        if val Ok(value) = i64::from_str(token) {
-            return Ok(JsonValue::Int(value));
-        }
-        if !negative {
-            if val Ok(value) = u64::from_str(token) {
-                return Ok(JsonValue::Uint(value));
-            }
-        }
-    }
-    Err(cursor.error_at(JsonErrorKind::NumberRange, start))
-}
-
-struct Writer {
-    val output: StringBuilder,
-    val ancestors: Vec<JsonValue>,
-    val indent: Option<u64>,
-    val max_depth: u64,
-    val max_bytes: u64,
-}
-
-fn write_json(value: JsonValue, indent: Option<u64>, max_depth: u64, max_bytes: u64) -> Result<
-    String, JsonError
-> {
-    val writer = Writer {
-        output: StringBuilder::new(), ancestors: Vec::new(), indent, max_depth, max_bytes,
-    };
-    writer.write_value(value)?;
-    Ok(writer.output.to_string())
-}
-
-impl Writer {
-    fn remaining(self) -> u64 {
-        self.max_bytes - self.output.len()
-    }
-
-    fn require_space(self, bytes: u64) -> Result<(), JsonError> {
-        if bytes > self.remaining() {
-            Err(JsonError::new(JsonErrorKind::SizeLimit))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn append(self, text: String) -> Result<(), JsonError> {
-        self.require_space(text.len())?;
-        self.output.push_str(text);
-        Ok(())
-    }
-
-    fn append_ascii(self, ch: char) -> Result<(), JsonError> {
-        self.require_space(1u64)?;
-        self.output.push_char(ch);
-        Ok(())
-    }
-
-    fn append_span(self, text: String, start: u64, end: u64) -> Result<(), JsonError> {
-        self.require_space(end - start)?;
-        append_text_span(self.output, text, start, end);
-        Ok(())
-    }
-
-    fn newline(self, depth: u64) -> Result<(), JsonError> {
-        if val Some(width) = self.indent {
-            self.append_ascii('\n')?;
-            val spaces = width * depth;
-            if spaces != 0u64 {
-                self.require_space(spaces)?;
-                self.output.push_str(" ".repeat(spaces));
-            }
-        }
-        Ok(())
-    }
-
-    fn before_entry(self, first: bool, depth: u64) -> Result<(), JsonError> {
-        if !first {
-            self.append_ascii(',')?;
-        }
-        self.newline(depth)
-    }
-
-    fn enter(self, value: JsonValue) -> Result<u64, JsonError> {
-        for ancestor in self.ancestors {
-            if same_container(value, ancestor) {
-                return Err(JsonError::new(JsonErrorKind::Cycle));
-            }
-        }
-        val depth = self.ancestors.len();
-        if depth >= self.max_depth {
-            return Err(JsonError::new(JsonErrorKind::DepthLimit));
-        }
-        self.ancestors.push(value);
-        Ok(depth + 1u64)
-    }
-
-    fn write_value(self, value: JsonValue) -> Result<(), JsonError> {
-        match value {
-            JsonValue::Null => self.append("null"),
-            JsonValue::Bool(flag) => self.append(
-                if flag {
-                    "true"
-                } else {
-                    "false"
-                }
-            ),
-            JsonValue::Int(number) => self.append("{number}"),
-            JsonValue::Uint(number) => self.append("{number}"),
-            JsonValue::Float(number) => self.write_float(number),
-            JsonValue::String(text) => self.write_string(text),
-            JsonValue::Array(items) => {
-                val depth = self.enter(value)?;
-                val result = self.write_array(items, depth);
-                self.ancestors.pop();
-                result
-            },
-            JsonValue::Object(items) => {
-                val depth = self.enter(value)?;
-                val result = self.write_object(items, depth);
-                self.ancestors.pop();
-                result
-            },
-        }
-    }
-
-    fn write_array(self, values: Vec<JsonValue>, depth: u64) -> Result<(), JsonError> {
-        self.append_ascii('[')?;
-        var first = true;
-        for value in values {
-            self.before_entry(first, depth)?;
-            self.write_value(value)?;
-            first = false;
-        }
-        if !first {
-            self.newline(depth - 1u64)?;
-        }
-        self.append_ascii(']')
-    }
-
-    fn write_object(self, values: HashMap<String, JsonValue>, depth: u64) -> Result<(), JsonError> {
-        self.append_ascii('{')?;
-        // After '{', each nonempty entry costs at least four bytes ("":0),
-        // plus a comma or the closing brace. Reject before allocating sort keys.
-        val count = values.len();
-        val remaining = self.remaining();
-        if count > remaining / 5u64 {
-            return Err(JsonError::new(JsonErrorKind::SizeLimit));
-        }
-        var key_budget = remaining - count * 5u64;
-        val keys: Vec<String> = Vec::new();
-        for (key, _) in values {
-            val bytes = key.len();
-            if bytes > key_budget {
-                return Err(JsonError::new(JsonErrorKind::SizeLimit));
-            }
-            key_budget -= bytes;
-            keys.push(key);
-        }
-        keys.sort();
-        var first = true;
-        for key in keys {
-            self.before_entry(first, depth)?;
-            self.write_string(key)?;
-            if val Some(_) = self.indent {
-                self.append(": ")?;
-            } else {
-                self.append_ascii(':')?;
-            }
-            val value = match values.get(key) {
-                Some(value) => value,
-                None => {
-                    return Err(JsonError::new(JsonErrorKind::MissingField));
-                },
-            };
-            self.write_value(value)?;
-            first = false;
-        }
-        if !first {
-            self.newline(depth - 1u64)?;
-        }
-        self.append_ascii('}')
-    }
-
-    fn write_float(self, number: f64) -> Result<(), JsonError> {
-        if !number.is_finite() {
-            return Err(JsonError::new(JsonErrorKind::NonFiniteNumber));
-        }
-        val text = "{number}";
-        self.append(text)?;
-        if !text.contains(".") && !text.contains("e") && !text.contains("E") {
-            self.append(".0")?;
-        }
-        Ok(())
-    }
-
-    fn write_string(self, text: String) -> Result<(), JsonError> {
-        val len = text.len();
-        val remaining = self.remaining();
-        // Raw UTF-8 plus both quotes is a lower bound; only escapes spend the slack.
-        if remaining < 2u64 || len > remaining - 2u64 {
-            return Err(JsonError::new(JsonErrorKind::SizeLimit));
-        }
-        var slack = remaining - 2u64 - len;
-        self.append_ascii('"')?;
-        var span_start = 0u64;
-        val indices = text.char_indices();
-        while val Some((offset, ch)) = indices.next() {
-            if ch >= '\x20' && ch != '"' && ch != '\\' {
-                continue;
-            }
-            val escape = match ch {
-                '"' => "\\\"",
-                '\\' => r"\\",
-                '\x08' => r"\b",
-                '\x0c' => r"\f",
-                '\n' => r"\n",
-                '\r' => r"\r",
-                '\t' => r"\t",
-                _ => "",
-            };
-            val extra = if escape.is_empty() {
-                5u64
-            } else {
-                1u64
-            };
-            if extra > slack {
-                return Err(JsonError::new(JsonErrorKind::SizeLimit));
-            }
-            slack -= extra;
-            self.append_span(text, span_start, offset)?;
-            if escape.is_empty() {
-                self.append(r"\u00")?;
-                val hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-                val index = (u32::from(ch) * 2u32) as u64;
-                self.append_span(hex, index, index + 2u64)?;
-            } else {
-                self.append(escape)?;
-            }
-            span_start = offset + 1u64;
-        }
-        self.append_span(text, span_start, len)?;
-        self.append_ascii('"')
-    }
+    path.top = Some(Ancestor { value, previous: path.top });
+    true
 }
 
 fn same_container(left: JsonValue, right: JsonValue) -> bool {
@@ -798,5 +397,14 @@ fn same_container(left: JsonValue, right: JsonValue) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+fn write_result(code: u64, text: String) -> Result<String, JsonError> {
+    match code {
+        0u64 => Ok(text),
+        1u64 => Err(JsonError::new(JsonErrorKind::SizeLimit)),
+        2u64 => Err(JsonError::new(JsonErrorKind::DepthLimit)),
+        _ => Err(JsonError::new(JsonErrorKind::Cycle)),
     }
 }

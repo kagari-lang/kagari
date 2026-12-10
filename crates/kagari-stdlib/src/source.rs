@@ -1,7 +1,7 @@
 //! Authored standard library documents and their separately selected Rust implementations.
 #[cfg(any(feature = "authored-source", test))]
 use crate::io::OutputBindings;
-use crate::{collections, math, namespaces, random};
+use crate::{collections, json, math, namespaces, portable::JsonLimits, random};
 use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::native::bundled::{Binding, StorageBinding};
 
@@ -18,15 +18,18 @@ pub struct Module {
 }
 
 /// Generate adapters for the optional standard providers.
-pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
+pub(crate) fn bindings(limits: JsonLimits) -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
     let mut collections = Vec::new();
     collections::source_bindings(&mut collections);
+    let mut json = Vec::new();
+    json::source_bindings(&mut json, limits);
     let mut math = Vec::new();
     math::source_bindings(&mut math);
     let mut random = Vec::new();
     random::source_bindings(&mut random);
     [
         ("collections", collections),
+        ("json", json),
         ("math", math),
         ("random", random),
     ]
@@ -44,7 +47,7 @@ pub fn storage() -> Vec<StorageBinding> {
 /// Attach Rust adapters to the canonical authored inventory.
 #[cfg(any(feature = "authored-source", test))]
 pub fn modules() -> Vec<Module> {
-    let mut bindings: BTreeMap<_, _> = bindings().collect();
+    let mut bindings: BTreeMap<_, _> = bindings(JsonLimits::default()).collect();
     let modules = LIBRARY
         .modules()
         .map(|(package, module)| {

@@ -86,7 +86,9 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
         .unwrap()
         .into_parts();
     assert!(attachment.is_none());
-    let engine = portable::installation(None, &cancel).unwrap().into_engine();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     let program = engine.link(product, &cancel).unwrap();
     let limits = Limits {
         max_heap_bytes: HEAP,

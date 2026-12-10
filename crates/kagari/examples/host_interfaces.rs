@@ -261,13 +261,15 @@ fn main() {
         reader_contract(&artifact, &reader),
         reader_contract(&decode(&pinned, &cancel), &reader),
     );
-    let missing = portable::installation(None, &cancel).unwrap().into_engine();
+    let missing = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
     assert!(matches!(
         missing.link(artifact.into_parts().0, &cancel),
         Err(LinkError::HostSchema { declaration, .. }) if declaration == Counter::declaration()
     ));
     let (engine, schema) = HostPackage::install_with_providers(
-        portable::installation(None, &cancel).unwrap(),
+        portable::installation(Default::default(), &cancel).unwrap(),
         slice::from_ref(&provider),
         &cancel,
         |package| {
