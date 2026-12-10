@@ -3,7 +3,8 @@ use std::{ffi::c_void, sync::Arc};
 
 use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
-    operations::BinaryOp,
+    decode_limits::MAX_INSTRUCTIONS,
+    numeric_exec::payload::operation::ScalarOperation,
 };
 
 /// One projected, call-free body. Parameters occupy the prefix of the scalar bank.
@@ -11,9 +12,14 @@ use crate::{
 pub struct ScalarBody {
     pub slots: Vec<ValueType>,
     pub param_count: usize,
+    /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
+    pub blocks: Vec<ScalarBlock>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScalarBlock {
     pub instructions: Vec<ScalarInstruction>,
-    pub return_pc: usize,
-    pub result: Option<u32>,
+    pub terminator: ScalarTerminator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,12 +35,12 @@ pub enum ScalarInstruction {
         dst: u32,
         src: u32,
     },
-    Binary {
+    Numeric {
         pc: usize,
-        op: BinaryOp,
+        op: ScalarOperation,
         dst: u32,
-        lhs: u32,
-        rhs: ScalarOperand,
+        lhs: ScalarOperand,
+        rhs: Option<ScalarOperand>,
     },
 }
 
@@ -44,11 +50,152 @@ pub enum ScalarOperand {
     Immediate(i32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarCondition {
+    Truthy(u32),
+    LessI32 { lhs: u32, rhs: ScalarOperand },
+}
+
+/// Targets index `ScalarBody::blocks`. PCs identify the original verified instruction.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScalarTerminator {
+    Jump {
+        target: usize,
+        poll: Option<usize>,
+    },
+    Branch {
+        condition: ScalarCondition,
+        yes: usize,
+        no: usize,
+    },
+    Switch {
+        slot: u32,
+        cases: Vec<(u64, usize)>,
+        default: usize,
+    },
+    ForLoop {
+        pc: usize,
+        index: u32,
+        limit: u32,
+        step: i32,
+        back: usize,
+        exit: usize,
+    },
+    Return {
+        pc: usize,
+        value: Option<u32>,
+    },
+    Trap {
+        pc: usize,
+    },
+}
+
+/// A poll failure can name the instruction or the fused loop's original back edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollSite {
+    Instruction(usize),
+    ForLoopBackEdge(usize),
+}
+
+impl PollSite {
+    const BACK_EDGE: usize = 1 << (usize::BITS - 1);
+
+    pub fn encode(self) -> usize {
+        match self {
+            Self::Instruction(pc) => pc,
+            Self::ForLoopBackEdge(pc) => pc | Self::BACK_EDGE,
+        }
+    }
+
+    pub fn decode(site: usize) -> Option<Self> {
+        let pc = site & !Self::BACK_EDGE;
+        if pc >= MAX_INSTRUCTIONS {
+            return None;
+        }
+        Some(if site == pc {
+            Self::Instruction(pc)
+        } else {
+            Self::ForLoopBackEdge(pc)
+        })
+    }
+}
+
+/// Negative JIT statuses preserve both the trap kind and its exact word PC.
+/// The legacy single-entry AOT status encoding is independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScalarTrap {
+    Overflow,
+    DivideByZero,
+    RemainderByZero,
+    ShiftOutOfRange,
+    Trap,
+}
+
+impl ScalarTrap {
+    const PC_BITS: u32 = 24;
+    const PC_MASK: u32 = (1 << Self::PC_BITS) - 1;
+    const SIGN: u32 = 1 << 31;
+
+    pub fn status(self, pc: usize) -> Option<i32> {
+        if pc >= MAX_INSTRUCTIONS {
+            return None;
+        }
+        Some((Self::SIGN | ((self as u32) << Self::PC_BITS) | pc as u32) as i32)
+    }
+
+    pub fn from_status(status: i32) -> Option<(Self, usize)> {
+        if status >= 0 {
+            return None;
+        }
+        let raw = status as u32;
+        let trap = match (raw & !Self::SIGN) >> Self::PC_BITS {
+            0 => Self::Overflow,
+            1 => Self::DivideByZero,
+            2 => Self::RemainderByZero,
+            3 => Self::ShiftOutOfRange,
+            4 => Self::Trap,
+            _ => return None,
+        };
+        let pc = (raw & Self::PC_MASK) as usize;
+        (pc < MAX_INSTRUCTIONS).then_some((trap, pc))
+    }
+}
+
+const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
+
 /// An actor-local, synchronous invocation context. Neither pointer may escape.
 #[repr(C)]
 pub struct JitVmCtx {
     pub runtime: *mut c_void,
+    /// Receives an encoded `PollSite` and returns the invocation status.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+    pub rem_f32: extern "C" fn(f32, f32) -> f32,
+    pub rem_f64: extern "C" fn(f64, f64) -> f64,
+}
+
+impl JitVmCtx {
+    pub fn new(
+        runtime: *mut c_void,
+        poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
+    ) -> Self {
+        Self {
+            runtime,
+            poll,
+            rem_f32,
+            rem_f64,
+        }
+    }
+}
+
+// CLIF has no floating-point remainder instruction. These leaf helpers use
+// Rust's same primitive remainder as the checked scalar evaluator.
+extern "C" fn rem_f32(lhs: f32, rhs: f32) -> f32 {
+    lhs % rhs
+}
+
+extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
+    lhs % rhs
 }
 
 /// Arguments and result use Compact scalar bits, not Rust values or GC slots.

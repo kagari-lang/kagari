@@ -1,5 +1,8 @@
 #![cfg(all(feature = "source", feature = "jit", not(target_family = "wasm")))]
 
+#[path = "compact_jit/scalar_cfg.rs"]
+mod scalar_cfg;
+
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},

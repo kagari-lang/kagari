@@ -382,10 +382,11 @@ initial link and both update entrypoints (`prepare_update` /
 `prepare_update_with`), `Scratch.refs` GC root windows, scalar/control-flow/
 aggregate/closure/interface/Native/Host coverage, panic containment, and `J06`
 multi-body Windows x86_64 `ObjectModule` AOT mount-protocol cutover.
-`J01` is active and adds an opt-in synchronous scalar path behind existing
-SDK handles. The [JIT plan ledger](cranelift-expansion-plan.md#8-progress-ledger)
-tracks acceptance. `J02`–`J06` remain queued; the CLI and Windows AOT keep their
-existing single-entry native path through their respective cutovers.
+`J01` and `J02` provide opt-in synchronous scalar JIT, including control flow,
+behind existing SDK handles. The [JIT plan ledger](cranelift-expansion-plan.md#8-progress-ledger)
+records Windows local acceptance and pending CI. `J03`–`J06` remain queued;
+the CLI and Windows AOT keep their existing single-entry native path through
+their respective cutovers.
 
 JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
 eligibility (`allow_jit`) is tracked separately from local transfer `budget`

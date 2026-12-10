@@ -1,75 +1,73 @@
-//! Project sealed Compact bodies into the J01 scalar JIT contract.
+//! Project sealed Compact bodies into the synchronous scalar JIT contract.
 
 use super::scalar::ProjectionError;
 use crate::{
-    program::{ConstantOperand, SlotType, TypedConstant},
-    verify::VerifiedCompactProgram,
+    program::{ConstantOperand, SlotType, SwitchTable, TypedConstant},
+    verify::{ClosureEntry, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands,
-        numeric::{NumericBinaryOp, NumericOp},
+        numeric::{NumericBinaryOp, NumericEvaluation, NumericOp},
     },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::ValueType,
+    abi::representation::{ValueType, builtin_representation},
     ids::FunctionRef,
-    jit::{ScalarBody, ScalarInstruction, ScalarOperand},
-    operations::BinaryOp,
+    jit::{
+        ScalarBlock, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
+        ScalarTerminator,
+    },
+    numeric_exec::payload::operation::ScalarOperation,
 };
 use kagari_types::{
+    integer::IntegerOp,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
-/// Project one synchronous, straight-line, call-free function without references,
-/// outgoing windows, or captures. Slots retain Compact scalar-bank order, with
-/// the user parameters first in signature order.
+/// Project a synchronous scalar function without references, outgoing windows,
+/// or captures. Slots keep Compact bank order, with parameters first and in
+/// signature order. A `Never` result has no return in the verified body.
 ///
-/// Only Compact `Poll` instructions become poll instructions in the projection.
-/// Binary operations and the final return carry their original word-start PCs;
-/// the consumer must poll at the return PC before reading the result.
+/// Only blocks reachable from entry are lowered. Unsupported instructions in
+/// dead code do not disqualify a body, but the ABI restrictions still apply to
+/// the whole function. Reachable unsupported instructions yield `Ok(None)`.
 ///
-/// Returns `Ok(None)` for unsupported bodies, or an error for cancellation or
-/// an invalid function reference in the sealed program.
+/// Fault and poll PCs are Compact word starts. The consumer polls on return
+/// before reading the result. For `ForLoop`, it commits the checked step before
+/// testing and polling the taken back edge, whose origin is the offset word.
+///
+/// Returns an error for cancellation or an invalid function reference.
 pub fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
     cancel: &CancellationToken,
 ) -> Result<Option<ScalarBody>, ProjectionError> {
-    let check = || cancel.check().map_err(|_| ProjectionError::Cancelled);
-    check()?;
-    let function = program.function(id).ok_or(ProjectionError::Function(id))?;
+    check(cancel)?;
+    let invalid = || ProjectionError::Function(id);
+    let function = program.function(id).ok_or_else(invalid)?;
+    let closure = program.closure_entry(id);
     if function.is_async
         || !function.refs.is_empty()
         || function.max_out_refs != 0
         || function.max_out_scalars != 0
-        || program
-            .closure_entry(id)
-            .is_some_and(|entry| !entry.captures().is_empty())
-        || scalar_type(&function.signature.result).is_none()
+        || closure.is_some_and(|entry| !entry.captures().is_empty())
+        || (!function.signature.result.is_never()
+            && scalar_type(&function.signature.result).is_none())
     {
         return Ok(None);
     }
-    let (last, body) = program
-        .instructions(id)
-        .and_then(<[_]>::split_last)
-        .ok_or(ProjectionError::Function(id))?;
-    let result = match (last.opcode, last.operands) {
-        (Opcode::ReturnScalar, Operands::A { a }) => Some(a),
-        (Opcode::ReturnUnit, Operands::None) => None,
-        _ => return Ok(None),
-    };
     // The seal proves the exact parameter prefix in each bank. Restricting every
     // parameter to a materialized scalar makes that prefix the entire input ABI.
     for ty in &function.signature.params {
-        check()?;
+        check(cancel)?;
         if scalar_type(ty).is_none() {
             return Ok(None);
         }
     }
     let mut slots = Vec::with_capacity(function.scalars.len());
     for slot in &function.scalars {
-        check()?;
+        check(cancel)?;
         let SlotType::Value(ty) = slot else {
             return Ok(None);
         };
@@ -78,46 +76,294 @@ pub fn project(
         };
         slots.push(ty);
     }
-    let owner = program
-        .owner_module(id)
-        .ok_or(ProjectionError::Function(id))?;
+    let owner = program.owner_module(id).ok_or_else(invalid)?;
     let constants = &program
         .program()
         .modules
         .get(owner.index())
-        .ok_or(ProjectionError::Function(id))?
+        .ok_or_else(invalid)?
         .constants;
-    let mut instructions = Vec::with_capacity(body.len());
-    for instruction in body {
-        check()?;
-        let Some(projected) = project_instruction(instruction, constants, id)? else {
-            return Ok(None);
-        };
-        instructions.push(projected);
-    }
-    check()?;
+    let code = program.instructions(id).ok_or_else(invalid)?;
+    let entry_pc = closure.map_or(0, ClosureEntry::entry_pc);
+    let projection = Projection {
+        code,
+        constants,
+        switches: &function.switches,
+        id,
+        cancel,
+    };
+    let Some(blocks) = projection.blocks(entry_pc)? else {
+        return Ok(None);
+    };
+    check(cancel)?;
     Ok(Some(ScalarBody {
         slots,
         param_count: function.signature.params.len(),
-        instructions,
-        return_pc: last.start_pc,
-        result,
+        blocks,
     }))
 }
 
+fn check(cancel: &CancellationToken) -> Result<(), ProjectionError> {
+    cancel.check().map_err(|_| ProjectionError::Cancelled)
+}
+
+#[derive(Clone, Copy)]
+enum Start {
+    Interior,
+    Unreached,
+    Block(usize),
+}
+
+struct BlockStarts {
+    starts: Vec<Start>,
+    pending: Vec<usize>,
+}
+
+impl BlockStarts {
+    fn include(&mut self, index: usize) -> usize {
+        if let Start::Block(block) = self.starts[index] {
+            return block;
+        }
+        let block = self.pending.len();
+        self.starts[index] = Start::Block(block);
+        self.pending.push(index);
+        block
+    }
+}
+
+struct Projection<'a> {
+    code: &'a [DecodedInstruction],
+    constants: &'a [TypedConstant],
+    switches: &'a [SwitchTable],
+    id: FunctionRef,
+    cancel: &'a CancellationToken,
+}
+
+impl Projection<'_> {
+    fn index(&self, pc: usize) -> Result<usize, ProjectionError> {
+        self.code
+            .binary_search_by_key(&pc, |instruction| instruction.start_pc)
+            .map_err(|_| ProjectionError::Function(self.id))
+    }
+
+    fn target(
+        &self,
+        instruction: DecodedInstruction,
+        offset: i64,
+    ) -> Result<usize, ProjectionError> {
+        // The seal admits only logical starts and uses the same base as dispatch.
+        let pc = (instruction.start_pc as i64 + offset) as usize;
+        self.index(pc)
+    }
+
+    fn switch(&self, index: u32) -> Result<&SwitchTable, ProjectionError> {
+        self.switches
+            .get(index as usize)
+            .ok_or(ProjectionError::Function(self.id))
+    }
+
+    fn block_starts(&self, entry: usize) -> Result<BlockStarts, ProjectionError> {
+        // Discover explicit targets before lowering, so a back edge can split
+        // what would otherwise look like a straight-line block. This pass does
+        // not lower instructions or decide eligibility.
+        let mut starts = vec![Start::Interior; self.code.len()];
+        for &instruction in &self.code[entry..] {
+            check(self.cancel)?;
+            let mut mark = |offset| -> Result<(), ProjectionError> {
+                starts[self.target(instruction, offset)?] = Start::Unreached;
+                Ok(())
+            };
+            match instruction.operands {
+                Operands::Jump { offset }
+                | Operands::Branch { offset, .. }
+                | Operands::CompareBranch { offset, .. }
+                | Operands::CompareBranchImm { offset, .. }
+                | Operands::ForLoop { offset, .. } => mark(offset)?,
+                Operands::Index { index, .. } if instruction.opcode == Opcode::Switch => {
+                    let table = self.switch(index)?;
+                    mark(i64::from(table.default))?;
+                    for case in &table.cases {
+                        check(self.cancel)?;
+                        mark(i64::from(case.offset))?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut blocks = BlockStarts {
+            starts,
+            pending: Vec::new(),
+        };
+        blocks.include(entry);
+        Ok(blocks)
+    }
+
+    fn blocks(&self, entry_pc: usize) -> Result<Option<Vec<ScalarBlock>>, ProjectionError> {
+        let mut starts = self.block_starts(self.index(entry_pc)?)?;
+        // IDs are assigned when a reachable edge first names a block. Building
+        // in that order gives dense indices without emitting any dead blocks.
+        let mut blocks = Vec::new();
+        while let Some(&start) = starts.pending.get(blocks.len()) {
+            let mut instructions = Vec::new();
+            let mut index = start;
+            let terminator = loop {
+                check(self.cancel)?;
+                let instruction = self.code[index];
+                if let Some(terminator) = self.terminator(instruction, &mut starts)? {
+                    break terminator;
+                }
+                let Some(projected) = project_instruction(instruction, self.constants, self.id)?
+                else {
+                    return Ok(None);
+                };
+                instructions.push(projected);
+                // Verification requires a next start for every fallthrough.
+                index += 1;
+                if !matches!(starts.starts[index], Start::Interior) {
+                    break ScalarTerminator::Jump {
+                        target: starts.include(index),
+                        poll: None,
+                    };
+                }
+            };
+            blocks.push(ScalarBlock {
+                instructions,
+                terminator,
+            });
+        }
+        Ok(Some(blocks))
+    }
+
+    fn terminator(
+        &self,
+        instruction: DecodedInstruction,
+        starts: &mut BlockStarts,
+    ) -> Result<Option<ScalarTerminator>, ProjectionError> {
+        let pc = instruction.start_pc;
+        let target = |offset| self.target(instruction, offset);
+        let fallthrough = || self.index(instruction.next_pc);
+        let mut branch = |condition, invert, offset| -> Result<_, ProjectionError> {
+            let taken = starts.include(target(offset)?);
+            let next = starts.include(fallthrough()?);
+            let (yes, no) = if invert { (next, taken) } else { (taken, next) };
+            Ok(ScalarTerminator::Branch { condition, yes, no })
+        };
+        Ok(Some(match (instruction.opcode, instruction.operands) {
+            (
+                Opcode::Jump | Opcode::JumpLong | Opcode::JumpBack | Opcode::JumpBackLong,
+                Operands::Jump { offset },
+            ) => {
+                let back = matches!(instruction.opcode, Opcode::JumpBack | Opcode::JumpBackLong);
+                ScalarTerminator::Jump {
+                    target: starts.include(target(offset)?),
+                    poll: back.then_some(pc),
+                }
+            }
+            (
+                opcode @ (Opcode::JumpIfTrue
+                | Opcode::JumpIfTrueLong
+                | Opcode::JumpIfFalse
+                | Opcode::JumpIfFalseLong),
+                Operands::Branch { condition, offset },
+            ) => branch(
+                ScalarCondition::Truthy(condition),
+                matches!(opcode, Opcode::JumpIfFalse | Opcode::JumpIfFalseLong),
+                offset,
+            )?,
+            (
+                Opcode::JumpIfLtI32,
+                Operands::CompareBranch {
+                    lhs,
+                    rhs,
+                    invert,
+                    offset,
+                },
+            ) => branch(
+                ScalarCondition::LessI32 {
+                    lhs,
+                    rhs: ScalarOperand::Slot(rhs),
+                },
+                invert,
+                offset,
+            )?,
+            (
+                Opcode::JumpIfLtI32Imm,
+                Operands::CompareBranchImm {
+                    lhs,
+                    imm,
+                    invert,
+                    offset,
+                },
+            ) => branch(
+                ScalarCondition::LessI32 {
+                    lhs,
+                    rhs: ScalarOperand::Immediate(imm),
+                },
+                invert,
+                offset,
+            )?,
+            (
+                Opcode::ForLoopI32 | Opcode::ForLoopI64,
+                Operands::ForLoop {
+                    index,
+                    limit,
+                    step,
+                    offset,
+                },
+            ) => ScalarTerminator::ForLoop {
+                pc,
+                index,
+                limit,
+                step,
+                back: starts.include(target(offset)?),
+                exit: starts.include(fallthrough()?),
+            },
+            (Opcode::Switch, Operands::Index { reg, index }) => {
+                let switch = self.switch(index)?;
+                let default = starts.include(target(i64::from(switch.default))?);
+                let mut cases = Vec::with_capacity(switch.cases.len());
+                for case in &switch.cases {
+                    check(self.cancel)?;
+                    let key =
+                        constant_bits(&case.choice).ok_or(ProjectionError::Function(self.id))?;
+                    cases.push((key, starts.include(target(i64::from(case.offset))?)));
+                }
+                ScalarTerminator::Switch {
+                    slot: reg,
+                    cases,
+                    default,
+                }
+            }
+            (Opcode::ReturnScalar, Operands::A { a }) => {
+                ScalarTerminator::Return { pc, value: Some(a) }
+            }
+            (Opcode::ReturnUnit, Operands::None) => ScalarTerminator::Return { pc, value: None },
+            (Opcode::Trap, Operands::None) => ScalarTerminator::Trap { pc },
+            _ => return Ok(None),
+        }))
+    }
+}
+
 fn scalar_type(ty: &Ty) -> Option<ValueType> {
+    // The ABI describes carriers; each Numeric operation keeps its exact domain.
     match ty.kind() {
-        TyKind::Builtin(BuiltinType::Unit) => Some(ValueType::Unit),
-        TyKind::Builtin(BuiltinType::Bool) => Some(ValueType::Bool),
-        TyKind::Builtin(BuiltinType::I32) => Some(ValueType::I32),
-        TyKind::Builtin(BuiltinType::I64) => Some(ValueType::I64),
-        TyKind::Builtin(BuiltinType::F64) => Some(ValueType::F64),
+        TyKind::Builtin(BuiltinType::Never | BuiltinType::String) => None,
+        TyKind::Builtin(ty) => Some(builtin_representation(*ty)),
         _ => None,
     }
 }
 
+fn constant_bits(constant: &TypedConstant) -> Option<u64> {
+    match (&constant.value, constant.ty) {
+        (ConstantOperand::Unit, BuiltinType::Unit) => Some(0),
+        (ConstantOperand::Bool(value), BuiltinType::Bool) => Some(u64::from(*value)),
+        (ConstantOperand::Char(value), BuiltinType::Char) => Some(u64::from(u32::from(*value))),
+        _ => constant.value.numeric_payload(constant.ty),
+    }
+}
+
 fn project_instruction(
-    instruction: &DecodedInstruction,
+    instruction: DecodedInstruction,
     constants: &[TypedConstant],
     id: FunctionRef,
 ) -> Result<Option<ScalarInstruction>, ProjectionError> {
@@ -136,34 +382,19 @@ fn project_instruction(
             ScalarInstruction::Constant { dst: reg, bits }
         }
         (Opcode::MoveScalar, Operands::Ab { a, b }) => ScalarInstruction::Copy { dst: a, src: b },
-        (opcode, operands) => {
-            let Some((op, dst, lhs, rhs)) = binary(opcode, operands) else {
-                return Ok(None);
-            };
-            ScalarInstruction::Binary {
-                pc,
-                op,
-                dst,
-                lhs,
-                rhs,
-            }
-        }
+        _ => return project_numeric(instruction, id),
     }))
 }
 
-fn constant_bits(constant: &TypedConstant) -> Option<u64> {
-    match (&constant.value, constant.ty) {
-        (ConstantOperand::Unit, BuiltinType::Unit) => Some(0),
-        (ConstantOperand::Bool(value), BuiltinType::Bool) => Some(u64::from(*value)),
-        (value, ty @ (BuiltinType::I32 | BuiltinType::I64 | BuiltinType::F64)) => {
-            value.numeric_payload(ty)
-        }
-        _ => None,
-    }
-}
-
-fn binary(opcode: Opcode, operands: Operands) -> Option<(BinaryOp, u32, u32, ScalarOperand)> {
-    Some(match (opcode, operands) {
+fn project_numeric(
+    instruction: DecodedInstruction,
+    id: FunctionRef,
+) -> Result<Option<ScalarInstruction>, ProjectionError> {
+    let (op, dst, lhs, rhs) = match (instruction.opcode, instruction.operands) {
+        (
+            Opcode::NumericBinary | Opcode::NumericUnary | Opcode::NumericConvert,
+            Operands::Numeric { dst, lhs, rhs, op },
+        ) => (op, dst, lhs, rhs.map(ScalarOperand::Slot)),
         (
             opcode,
             Operands::Abc {
@@ -172,53 +403,67 @@ fn binary(opcode: Opcode, operands: Operands) -> Option<(BinaryOp, u32, u32, Sca
                 c: rhs,
             },
         ) => {
-            let op = match opcode {
-                Opcode::AddI32 | Opcode::AddI64 => BinaryOp::Add,
-                Opcode::SubI32 | Opcode::SubI64 => BinaryOp::Sub,
-                Opcode::MulI32 => BinaryOp::Mul,
-                Opcode::EqI32 => BinaryOp::Eq,
-                Opcode::LtI32 => BinaryOp::Lt,
-                _ => return None,
+            let (op, ty) = match opcode {
+                Opcode::AddI32 => (NumericBinaryOp::Add, BuiltinType::I32),
+                Opcode::SubI32 => (NumericBinaryOp::Sub, BuiltinType::I32),
+                Opcode::MulI32 => (NumericBinaryOp::Mul, BuiltinType::I32),
+                Opcode::EqI32 => (NumericBinaryOp::Eq, BuiltinType::I32),
+                Opcode::LtI32 => (NumericBinaryOp::Lt, BuiltinType::I32),
+                Opcode::AddI64 => (NumericBinaryOp::Add, BuiltinType::I64),
+                Opcode::SubI64 => (NumericBinaryOp::Sub, BuiltinType::I64),
+                Opcode::LtI64 => (NumericBinaryOp::Lt, BuiltinType::I64),
+                _ => return Ok(None),
             };
-            (op, dst, lhs, ScalarOperand::Slot(rhs))
+            (
+                NumericOp::Binary {
+                    op,
+                    input: ty,
+                    rhs: ty,
+                },
+                dst,
+                lhs,
+                Some(ScalarOperand::Slot(rhs)),
+            )
         }
         (opcode, Operands::AluImm { dst, lhs, imm }) => {
             let op = match opcode {
-                Opcode::AddI32Imm => BinaryOp::Add,
-                Opcode::SubI32Imm => BinaryOp::Sub,
-                Opcode::MulI32Imm => BinaryOp::Mul,
-                _ => return None,
+                Opcode::AddI32Imm => NumericBinaryOp::Add,
+                Opcode::SubI32Imm => NumericBinaryOp::Sub,
+                Opcode::MulI32Imm => NumericBinaryOp::Mul,
+                Opcode::RemI32Imm => NumericBinaryOp::Rem,
+                _ => return Ok(None),
             };
-            (op, dst, lhs, ScalarOperand::Immediate(imm))
-        }
-        (
-            Opcode::NumericBinary,
-            Operands::Numeric {
+            let ty = BuiltinType::I32;
+            (
+                NumericOp::Binary {
+                    op,
+                    input: ty,
+                    rhs: ty,
+                },
                 dst,
                 lhs,
-                rhs: Some(rhs),
-                op:
-                    NumericOp::Binary {
-                        op,
-                        input,
-                        rhs: right,
-                    },
-            },
-        ) if input == right => {
-            let op = match (input, op) {
-                (BuiltinType::I32 | BuiltinType::I64 | BuiltinType::F64, NumericBinaryOp::Add) => {
-                    BinaryOp::Add
-                }
-                (BuiltinType::I32 | BuiltinType::I64 | BuiltinType::F64, NumericBinaryOp::Sub) => {
-                    BinaryOp::Sub
-                }
-                (BuiltinType::I32 | BuiltinType::F64, NumericBinaryOp::Mul) => BinaryOp::Mul,
-                (BuiltinType::I32, NumericBinaryOp::Eq) => BinaryOp::Eq,
-                (BuiltinType::I32, NumericBinaryOp::Lt) => BinaryOp::Lt,
-                _ => return None,
-            };
-            (op, dst, lhs, ScalarOperand::Slot(rhs))
+                Some(ScalarOperand::Immediate(imm)),
+            )
         }
-        _ => return None,
-    })
+        _ => return Ok(None),
+    };
+    let invalid = || ProjectionError::Function(id);
+    let contract = op.contract().ok_or_else(invalid)?;
+    let lhs = ScalarOperand::Slot(lhs);
+    let specialized =
+        |op| ScalarOperation::integer(op, contract.input, contract.rhs).ok_or_else(invalid);
+    let (op, lhs, rhs) = match contract.evaluation {
+        NumericEvaluation::Scalar(op) => (op, lhs, rhs),
+        NumericEvaluation::NegateInteger(op) => (op, ScalarOperand::Immediate(0), Some(lhs)),
+        NumericEvaluation::I32Remainder => (specialized(IntegerOp::CheckedRem)?, lhs, rhs),
+        NumericEvaluation::U8Xor => (specialized(IntegerOp::BitXor)?, lhs, rhs),
+        NumericEvaluation::U8ShrU32 => (specialized(IntegerOp::Shr)?, lhs, rhs),
+    };
+    Ok(Some(ScalarInstruction::Numeric {
+        pc: instruction.start_pc,
+        op,
+        dst,
+        lhs,
+        rhs,
+    }))
 }

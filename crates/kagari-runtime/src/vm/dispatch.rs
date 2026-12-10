@@ -57,7 +57,7 @@ impl Execution<'_> {
     ) -> Result<RunOutcome<Returned>, Fault> {
         if debug.is_none()
             && self.jit_entries.is_some()
-            && let Some(returned) = self.try_run_jit(floor)?
+            && let Some(returned) = self.try_run_jit(floor, fault_origin)?
         {
             return Ok(RunOutcome::Complete(returned));
         }

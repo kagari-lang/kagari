@@ -3,9 +3,9 @@
 **Status:** architecture rebased onto the Compact split-bank runtime on
 2026-12-10 and reconciled against crate dependency gates, outer execution
 eligibility, shared Runtime admission, successor preparation, panic/unwind
-containment, and AOT mount protocol requirements. `J01` is active; see the
-progress ledger for local and CI acceptance. Replaces the retired Oct 2026 `MIR + Value`
-draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
+containment, and AOT mount protocol requirements. `J01` and `J02` are implemented
+and accepted locally on Windows x86_64; see the progress ledger for CI limits.
+This plan replaces the retired Oct 2026 `MIR + Value` draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
 owns queue placement and is synchronized with this scope; this document owns
 architecture, the four-entry call/admission contract, ABI/GC/reload/publish
 invariants, phase order (`J01`–`J06`), and acceptance criteria.
@@ -252,6 +252,18 @@ reference handoff, no multi-body AOT:
 
 ### J02 — Complete Scalar Operations & Control Flow
 
+Bytecode owns reachable block discovery and projects exact scalar operations and
+word PCs from the verifier seal. Exec owns the source-independent CFG and the
+in-process trap/poll ABI. Use the locked Cranelift frontend 0.137.1
+[`FunctionBuilder` variables and sealing](https://docs.rs/cranelift-frontend/0.137.1/cranelift_frontend/struct.FunctionBuilder.html)
+for slot merges. The argument-loading prologue is distinct from block zero so
+back edges cannot reload ingress arguments. Compact verification proves reachable
+slot initialization; the CLIF builder does not re-verify it.
+[`Switch`](https://docs.rs/cranelift-frontend/0.137.1/cranelift_frontend/struct.Switch.html)
+lowers contiguous ranges to jump tables and other keys to branch searches, using
+the complete Compact carrier before guarded table-index narrowing. No second MIR
+or scalar layout model is needed.
+
 - Lower full Compact CFG (`Jump`, `JumpBack`, `JumpIf*`, `JumpIfLtI32*`,
   `ForLoopI32`/`ForLoopI64`, `Switch` via Cranelift `br_table` / sparse branch).
 - Lower all scalar widths (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`):
@@ -261,7 +273,10 @@ reference handoff, no multi-body AOT:
     hardware `sdiv`/`srem`; defer constant-divisor multiply-shift strength
     reduction to post-`J03` measured optimizations);
   - Exact Kagari conversions (wrapping/truncating narrowing, saturating
-    float→int, `NaN → 0`);
+    float→int, `NaN → 0`); range-check the full independent shift count before
+    reducing it. For floating remainder, use a leaf Rust helper through
+    `JitVmCtx`: CLIF has no matching operation and expansion through division
+    and truncation changes large quotients and signed zero.
   - Fused `ForLoop` committing step before polling back-edge, preserving
     distinct step PC vs. `FaultOrigin::ForLoopBackEdge`.
 - **Exit:** enter hot scalar loop bodies directly (or via call-free loop
@@ -434,7 +449,20 @@ git diff --check
       aot::compact::tests`) cannot resolve `crate::aot::tests` from
       `aot/compact/tests/deployment.rs`; it is outside the JIT cutover and was
       not changed. The standalone Windows deployment proof above is independent.
-- [ ] `J02`: Signed/unsigned width-exact overflow checks, wrapping/saturating/`NaN→0` conversions, guarded `div`/`rem`, CFG, `ForLoop` step vs. back-edge `FaultOrigin`, direct-entry hot scalar loop validation.
+- [x] `J02` implementation and Windows x86_64 local acceptance. Five projection
+      tests, four actual Cranelift ABI/CFG tests, six Runtime JIT tests, and six
+      SDK tests passed. SDK tests compare exact values, trap kind/message and
+      word PCs against the interpreter and observe native entry. For `ForLoop`,
+      the backend trace distinguishes the taken-edge poll from step overflow;
+      Runtime verifies distinct source spans and clean fault exits. Benchmark
+      smoke checks enter the existing `arithmetic` and `branches` hot bodies
+      directly with exact checksums; no benchmark timing claim is made. Sampled
+      legacy native descriptor tests and interpreter fused-loop behavior passed.
+- [x] `J02` local gates: structure, Rust and fixture formatting, workspace and
+      JIT-feature Clippy, diff check, all three SDK dependency graphs, and the
+      independent source-free `scripts/check_features.py --jit-only` consumer.
+      The existing macOS ARM64 SDK smoke runs the scalar/CFG cases in CI; it
+      was not run locally. Full workspace and platform acceptance remains CI.
 - [ ] `J03`: Scalar `CallDirect` / exact-lease `CallHelper`, shared overlapping dual-bank admission (tight pass + no partial frame on fail), reload-safe self-tail, same-handle `v1 JIT → v2 JIT → rejected update keeps v2 JIT`, full-stack `arithmetic`/`branches`/`calls`/`fibonacci`.
 - [ ] `J04`: Internal `Interp → JIT` ref return boundary (skipping host-exit `check_parkable`), exact `callee_ref_base + ref_frame_slots` windows, real `Scratch.refs.len()` sync, provenance-safe `LoadString`/`LoadStringWide` from exact `CodeLease` literal table, `ArrayRepeat`/helper scalar marshaling, runtime helper reads and Result origin preservation, `byte_state`.
 - [ ] `J05`: JIT-to-Native staging, helper-owned `LoadStatic`/`StoreStatic`, closures/interfaces/Host fields, `v1` closure (`v1` literal + `v1` helper + `v2` trap) witness, reentry terminal-fault override, `catch_unwind` Host panic containment, per-actor/per-exact-body debugger eligibility.

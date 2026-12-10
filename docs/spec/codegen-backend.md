@@ -11,9 +11,10 @@ Runtime owns live admission, bindings and execution.
 
 ## Verified handoff
 
-The SDK `jit` feature projects verified parameterized scalar bodies in function
-index order. `CompactJitCompiler` compiles them into one immutable `JitImage`,
-leaving unsupported indices empty. PCs are Compact word offsets. The trusted
+The SDK `jit` feature projects reachable scalar blocks with typed operations
+and branch destinations from verified bodies in function index order.
+`CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
+unsupported indices empty. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
 image has the expected body count and stores it with the exact verified code lease.
 
@@ -40,8 +41,10 @@ object/dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 
 ## Current Cranelift subset
 
-The SDK JIT handles eligible call-free, straight-line synchronous bodies with
-scalar parameters and results. It reuses interpreter admission and the Runtime
-poll; it does not generate reference operations, general control flow, calls or
-suspension. The single-entry path still requires zero arguments. The interpreter
-remains the semantic reference for all verified programs.
+The SDK JIT handles eligible synchronous scalar bodies with Compact control
+flow, including multiple returns, back edges and switch tables. It preserves
+width-exact checked arithmetic, shifts and conversions. Floating remainder uses
+an ABI leaf helper. It reuses interpreter admission and the Runtime poll; it
+does not generate reference operations, script calls or suspension. The legacy
+single-entry path still requires zero arguments. The interpreter remains the
+semantic reference for all verified programs.

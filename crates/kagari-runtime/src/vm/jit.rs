@@ -9,32 +9,37 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::{
-        compact_native_call::overflow_word_pc,
-        native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-    },
-    jit::JitVmCtx,
+    abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+    jit::{JitVmCtx, PollSite, ScalarTrap},
 };
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use kagari_types::{
+    arithmetic::ArithmeticError,
+    scalar::{BuiltinType, error::ScalarError},
+    ty::TyKind,
+};
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 use stacker::remaining_stack as probe_remaining_stack;
 
 use crate::heap::{GcHeap, GcSlot};
 
-use super::{Execution, Fault, Returned, poll_heap, valid_scalar};
+use super::{Execution, Fault, FaultOrigin, Returned, poll_heap, valid_scalar};
 
 // The bounded generated frame does not include the Rust poll/GC call chain.
 const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 impl Execution<'_> {
-    pub(super) fn try_run_jit(&mut self, floor: usize) -> Result<Option<Returned>, Fault> {
+    pub(super) fn try_run_jit(
+        &mut self,
+        floor: usize,
+        fault_origin: &mut FaultOrigin,
+    ) -> Result<Option<Returned>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
         let lease = self.frame_lease(frame);
         let Some(native) = lease.jit_entry(frame.body) else {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
-        // J01 only runs a freshly admitted boundary body. In-VM calls and
+        // Only run a freshly admitted boundary body. In-VM calls and
         // resumed interpreter frames have no direct JIT transition yet.
         if self.scratch.frames.len() != floor + 1 || frame.pc != body.entry_pc {
             return Ok(None);
@@ -51,10 +56,7 @@ impl Execution<'_> {
             cancel: self.cancel,
             failure: None,
         };
-        let mut context = JitVmCtx {
-            runtime: ptr::from_mut(&mut poll).cast(),
-            poll: native_poll,
-        };
+        let mut context = JitVmCtx::new(ptr::from_mut(&mut poll).cast(), native_poll);
         let mut result = 0;
         let entries = self
             .jit_entries
@@ -65,16 +67,22 @@ impl Execution<'_> {
         // scalar prefix is readable and disjoint from the context, poll roots,
         // and result. The backend never retains pointers or unwinds through it.
         let status = unsafe { native.invoke(&mut context, args, &mut result) };
-        if let Some((pc, failure)) = poll.failure {
-            self.advance(pc);
+        if let Some((site, failure)) = poll.failure {
+            match site {
+                PollSite::Instruction(pc) => self.advance(pc),
+                PollSite::ForLoopBackEdge(pc) => {
+                    self.advance(pc);
+                    *fault_origin = FaultOrigin::ForLoopBackEdge;
+                }
+            }
             return match failure {
                 Stopped::Fault(fault) => Err(fault),
                 Stopped::Panic(payload) => resume_unwind(payload),
             };
         }
-        if let Some(pc) = overflow_word_pc(status) {
+        if let Some((trap, pc)) = ScalarTrap::from_status(status) {
             self.advance(pc);
-            return Err(Fault::Overflow);
+            return Err(scalar_trap(trap));
         }
         let ty = &body.signature.result;
         if status != JIT_STATUS_OK || !valid_scalar(ty, result) {
@@ -87,6 +95,20 @@ impl Execution<'_> {
                 Returned::Scalar(result)
             },
         ))
+    }
+}
+
+fn scalar_trap(trap: ScalarTrap) -> Fault {
+    match trap {
+        ScalarTrap::Overflow => Fault::Overflow,
+        ScalarTrap::DivideByZero => {
+            Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
+        }
+        ScalarTrap::RemainderByZero => {
+            Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::RemainderByZero))
+        }
+        ScalarTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
+        ScalarTrap::Trap => Fault::Trap,
     }
 }
 
@@ -113,7 +135,7 @@ struct PollState<'a> {
     heap: &'a mut GcHeap,
     roots: &'a [GcSlot],
     cancel: &'a CancellationToken,
-    failure: Option<(usize, Stopped)>,
+    failure: Option<(PollSite, Stopped)>,
 }
 
 enum Stopped {
@@ -121,7 +143,10 @@ enum Stopped {
     Panic(Box<dyn Any + Send>),
 }
 
-unsafe extern "C" fn native_poll(runtime: *mut c_void, pc: usize) -> i32 {
+unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
+    let Some(site) = PollSite::decode(raw_site) else {
+        return JIT_STATUS_INVALID_RUNTIME;
+    };
     // SAFETY: trusted generated code passes its own synchronous invocation
     // context back without aliasing or retaining the pointer.
     let poll = unsafe { &mut *runtime.cast::<PollState<'_>>() };
@@ -138,7 +163,7 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, pc: usize) -> i32 {
         Ok(Err(fault)) => Stopped::Fault(fault),
         Err(payload) => Stopped::Panic(payload),
     };
-    poll.failure = Some((pc, failure));
+    poll.failure = Some((site, failure));
     JIT_STATUS_ENGINE_FAULT
 }
 

@@ -6,22 +6,30 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::project,
-    program::{CompactProgram, SlotType},
+    program::{CompactProgram, Origin, SlotType},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
-    abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
+    abi::{
+        native::NativeCodeOwner,
+        native_call::{JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+        representation::ValueType,
+    },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
         named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
-    jit::{JitEntry, JitImage, JitVmCtx, ScalarBody, ScalarInstruction},
+    jit::{
+        JitEntry, JitImage, JitVmCtx, PollSite, ScalarBlock, ScalarBody, ScalarInstruction,
+        ScalarTerminator, ScalarTrap,
+    },
     native_import::{NativeImport, binding_id},
     updates::{BodyClassification, SourceRecord},
 };
+use kagari_mir::passes::OptLevel;
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
@@ -41,7 +49,7 @@ use crate::{
     vm::{Argument, Fault, Limits, Value, Vm, driver::DriveStatus, native::NativeCtx},
 };
 
-use super::{assert_idle, parameter};
+use super::{assert_idle, control, function, parameter};
 
 const POLL_PC: usize = 0;
 const RETURN_PC: usize = 1;
@@ -51,6 +59,7 @@ const INJECTED_COMPILE_ERROR: &str = "injected JIT compile failure";
 thread_local! {
     static ABI_CALLS: Cell<u32> = const { Cell::new(0) };
     static CANCEL_AT_RETURN: Cell<Option<CancellationToken>> = const { Cell::new(None) };
+    static LOOP_FAULT: Cell<Option<(usize, Option<CancellationToken>)>> = const { Cell::new(None) };
 }
 
 #[derive(Debug)]
@@ -106,9 +115,13 @@ unsafe impl JitPreparation for ScalarShim {
         let expected = ScalarBody {
             slots: vec![ValueType::I32],
             param_count: 1,
-            instructions: vec![ScalarInstruction::Poll { pc: POLL_PC }],
-            return_pc: RETURN_PC,
-            result: Some(0),
+            blocks: vec![ScalarBlock {
+                instructions: vec![ScalarInstruction::Poll { pc: POLL_PC }],
+                terminator: ScalarTerminator::Return {
+                    pc: RETURN_PC,
+                    value: Some(0),
+                },
+            }],
         };
         if body.as_ref() != Some(&expected) {
             return Err(JitPreparationError::Compile(
@@ -415,6 +428,144 @@ fn cancellation_at_jit_return_scalar_reports_its_word_pc_and_leaves_no_result() 
     ));
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 2);
     assert_vm_idle(&vm, scoped_base);
+}
+
+struct ForLoopFaultShim {
+    target: FunctionRef,
+    pc: usize,
+}
+
+// SAFETY: This probe is installed only for the verified counted fixture and
+// invoked only for its two first-iteration failures, neither of which writes a result.
+unsafe impl JitPreparation for ForLoopFaultShim {
+    fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let body = project(product, self.target, cancel)
+            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        if !body.is_some_and(|body| {
+            body.param_count == 2
+                && body.slots.starts_with(&[ValueType::I32, ValueType::I32])
+                && matches!(
+                    body.blocks[0].instructions.first(),
+                    Some(ScalarInstruction::Poll { pc: POLL_PC })
+                )
+                && body.blocks.iter().any(|block| {
+                    matches!(block.terminator, ScalarTerminator::ForLoop { pc, step: 1, .. } if pc == self.pc)
+                })
+        }) {
+            return Err(JitPreparationError::Compile(
+                "unexpected counted loop fixture".into(),
+            ));
+        }
+        let mut entries: Vec<_> = (0..product.program().functions.len())
+            .map(|_| None)
+            .collect();
+        // SAFETY: The shim reads the projected two-argument prefix and uses the
+        // checked poll and loop PCs. It has no dynamic stack storage.
+        entries[self.target.index()] =
+            Some(unsafe { JitEntry::new(first_loop_fault, SHIM_STACK_BYTES) });
+        // SAFETY: The table is in verified function order and the shim is static.
+        Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
+    }
+}
+
+unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *mut u64) -> i32 {
+    let Some((pc, cancel_at_edge)) = LOOP_FAULT.with(Cell::take) else {
+        return JIT_STATUS_INVALID_RUNTIME;
+    };
+    // SAFETY: Admission supplies the live context and two readable scalar arguments.
+    let (ctx, [index, limit]) = unsafe { (&*ctx, args.cast::<[u64; 2]>().read()) };
+    // SAFETY: Both sites use verified word PCs and the helper's own runtime context.
+    let poll = |site: PollSite| unsafe { (ctx.poll)(ctx.runtime, site.encode()) };
+    let status = poll(PollSite::Instruction(POLL_PC));
+    if status != JIT_STATUS_OK {
+        return status;
+    }
+    // The first accumulation (0 + index) cannot overflow. The step can.
+    let Some(next) = (index as i32).checked_add(1) else {
+        return ScalarTrap::Overflow
+            .status(pc)
+            .unwrap_or(JIT_STATUS_INVALID_RUNTIME);
+    };
+    if next < limit as i32
+        && let Some(cancel) = cancel_at_edge
+    {
+        cancel.cancel();
+        let status = poll(PollSite::ForLoopBackEdge(pc));
+        if status != JIT_STATUS_OK {
+            return status;
+        }
+    }
+    JIT_STATUS_INVALID_RUNTIME
+}
+
+#[test]
+fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
+    let product = control::compile(OptLevel::Release);
+    let (target, identity) = function(&product, "counted");
+    let pc = product
+        .instructions(target)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ForLoopI32)
+        .unwrap()
+        .start_pc;
+    let span = |origin: &Origin| match origin {
+        Origin::Source { span, .. } => span.clone(),
+        Origin::Synthetic => panic!("expected authored loop origin"),
+    };
+    let step_span = span(
+        &product
+            .function(target)
+            .unwrap()
+            .debug
+            .origins
+            .iter()
+            .find(|entry| entry.pc as usize == pc)
+            .unwrap()
+            .origin,
+    );
+    let edge_span = span(product.for_loop_back_edge_origin(target, pc).unwrap());
+    assert_ne!(step_span, edge_span);
+
+    let jit = JitPreparationConfig {
+        backend: Some(Arc::new(ForLoopFaultShim { target, pc })),
+        require_entry: false,
+    };
+    let staged = StagedProgram::link_initial(
+        product.into(),
+        Bindings::default(),
+        &jit,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let entry = staged.function_ref(&identity).unwrap();
+    let body = staged.image.body_index(entry).unwrap();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    for (args, at_back_edge, expected_span) in [
+        ([1, 30], true, edge_span),
+        ([i32::MAX as u64; 2], false, step_span),
+    ] {
+        let cancel = CancellationToken::default();
+        LOOP_FAULT.with(|slot| slot.set(Some((pc, at_back_edge.then(|| cancel.clone())))));
+        let result = vm.run(entry, &args.map(Argument::Scalar), &cancel);
+        assert!(LOOP_FAULT.with(Cell::take).is_none(), "expected ABI entry");
+        let Err(error) = result else {
+            panic!("loop fault must not publish a result");
+        };
+        assert!(matches!(
+            (at_back_edge, &error.fault),
+            (true, Fault::Cancelled) | (false, Fault::Overflow)
+        ));
+        let location = error.location.unwrap();
+        assert_eq!((location.body, location.pc), (body, pc));
+        assert_eq!(location.source.unwrap().span, expected_span);
+        assert_vm_idle(&vm, scoped_base);
+    }
 }
 
 struct CallIdentity;

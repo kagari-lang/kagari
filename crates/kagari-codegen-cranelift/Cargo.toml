@@ -8,6 +8,7 @@ license.workspace = true
 kagari-codegen.workspace = true
 kagari-exec.workspace = true
 kagari-base.workspace = true
+kagari-types.workspace = true
 thiserror.workspace = true
 cranelift-codegen.workspace = true
 cranelift-frontend.workspace = true
@@ -24,4 +25,3 @@ kagari-bytecode.workspace = true
 kagari-compiler = { workspace = true, features = ["source"] }
 kagari-mir.workspace = true
 kagari-runtime.workspace = true
-kagari-types.workspace = true

@@ -1,20 +1,20 @@
-//! Lower the Compact scalar projection to the J01 entry ABI.
+//! Lower verified Compact scalar control flow to the host JIT entry ABI.
+mod numeric;
+
 use super::check_cancel;
 use crate::internal_error;
-use cranelift_codegen::ir::{
-    self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, immediates::Ieee64, types,
-};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::{
-        compact_native_call::overflow_status, native_call::JIT_STATUS_OK, representation::ValueType,
+    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
+    jit::{
+        JitVmCtx, PollSite, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
+        ScalarTerminator, ScalarTrap,
     },
-    jit::{JitVmCtx, ScalarBody, ScalarInstruction, ScalarOperand},
-    operations::BinaryOp,
 };
 use std::mem::{offset_of, size_of};
 
@@ -27,26 +27,26 @@ pub(super) fn define(
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
     let target = module.target_config();
-    let pointer = AbiParam::new(target.pointer_type());
+    let pointer = target.pointer_type();
+    let ptr_param = AbiParam::new(pointer);
     let status = AbiParam::new(types::I32);
     let mut context = module.make_context();
-    context.func.signature.params.extend([pointer; 3]);
+    context.func.signature.params.extend([ptr_param; 3]);
     context.func.signature.returns.push(status);
     let mut poll_sig = module.make_signature();
-    poll_sig.params.extend([pointer; 2]); // runtime pointer, usize word PC
+    poll_sig.params.extend([ptr_param; 2]); // runtime pointer, encoded poll site
     poll_sig.returns.push(status);
 
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
-    let entry = builder.create_block();
-    builder.append_block_params_for_function_params(entry);
-    builder.switch_to_block(entry);
-    let vmctx = builder.block_params(entry)[0];
-    let args = builder.block_params(entry)[1];
-    let out = builder.block_params(entry)[2];
+    let prologue = builder.create_block();
+    builder.append_block_params_for_function_params(prologue);
+    builder.switch_to_block(prologue);
+    let vmctx = builder.block_params(prologue)[0];
+    let args = builder.block_params(prologue)[1];
+    let out = builder.block_params(prologue)[2];
     let error = builder.create_block();
     builder.append_block_param(error, types::I32);
-    let pointer = target.pointer_type();
     let runtime = builder.ins().load(
         pointer,
         MemFlagsData::trusted(),
@@ -64,46 +64,16 @@ pub(super) fn define(
     let mut lower = BodyLowering {
         builder,
         slots: Vec::with_capacity(body.slots.len()),
+        blocks: Vec::with_capacity(body.blocks.len()),
+        vmctx,
         pointer,
         runtime,
         poll,
         poll_sig,
+        out,
         error,
     };
-    for (index, &ty) in body.slots.iter().enumerate() {
-        check_cancel(cancel)?;
-        let clif_ty = scalar_type(ty)?;
-        let value = if index >= body.param_count {
-            None
-        } else if ty == ValueType::Unit {
-            Some(lower.builder.ins().iconst(clif_ty, 0))
-        } else {
-            let offset = index
-                .checked_mul(size_of::<u64>())
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| internal_error("Compact JIT argument offset exceeds CLIF range"))?;
-            let bits = lower
-                .builder
-                .ins()
-                .load(types::I64, MemFlagsData::trusted(), args, offset);
-            Some(match ty {
-                ValueType::I64 => bits,
-                ValueType::F64 => {
-                    lower
-                        .builder
-                        .ins()
-                        .bitcast(types::F64, MemFlagsData::new(), bits)
-                }
-                _ => lower.builder.ins().ireduce(clif_ty, bits),
-            })
-        };
-        lower.slots.push(Slot { ty, value });
-    }
-    for instruction in &body.instructions {
-        check_cancel(cancel)?;
-        lower.instruction(instruction)?;
-    }
-    lower.finish(body.return_pc, body.result, out)?;
+    lower.emit_body(body, args, cancel)?;
     lower.builder.finalize(target);
 
     check_cancel(cancel)?;
@@ -127,133 +97,254 @@ pub(super) fn define(
     Ok((id, stack_bytes))
 }
 
-struct Slot {
-    ty: ValueType,
-    value: Option<ir::Value>,
-}
-
 struct BodyLowering<'a> {
     builder: FunctionBuilder<'a>,
-    slots: Vec<Slot>,
+    slots: Vec<(ValueType, Variable)>,
+    blocks: Vec<ir::Block>,
+    vmctx: ir::Value,
     pointer: ir::Type,
     runtime: ir::Value,
     poll: ir::Value,
     poll_sig: ir::SigRef,
+    out: ir::Value,
     error: ir::Block,
 }
 
 impl BodyLowering<'_> {
+    fn emit_body(
+        &mut self,
+        body: &ScalarBody,
+        args: ir::Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        for (index, &ty) in body.slots.iter().enumerate() {
+            check_cancel(cancel)?;
+            let var = self.builder.declare_var(scalar_type(ty)?);
+            self.slots.push((ty, var));
+            if index < body.param_count {
+                let value = self.parameter(args, index, ty)?;
+                self.builder.def_var(var, value);
+            }
+        }
+        for _ in &body.blocks {
+            check_cancel(cancel)?;
+            self.blocks.push(self.builder.create_block());
+        }
+        // Back edges to body block 0 must not reload the ABI arguments.
+        let entry = self.block(0)?;
+        self.builder.ins().jump(entry, &[]);
+        for (index, block) in body.blocks.iter().enumerate() {
+            check_cancel(cancel)?;
+            self.builder.switch_to_block(self.blocks[index]);
+            for instruction in &block.instructions {
+                check_cancel(cancel)?;
+                self.instruction(instruction)?;
+            }
+            self.terminator(&block.terminator, cancel)?;
+        }
+        self.builder.switch_to_block(self.error);
+        let status = self.builder.block_params(self.error)[0];
+        self.builder.ins().return_(&[status]);
+        // Later blocks and generated switch/loop edges can add predecessors.
+        self.builder.seal_all_blocks();
+        Ok(())
+    }
+
+    fn parameter(
+        &mut self,
+        args: ir::Value,
+        index: usize,
+        ty: ValueType,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if ty == ValueType::Unit {
+            return Ok(self.builder.ins().iconst(types::I8, 0));
+        }
+        let offset = index
+            .checked_mul(size_of::<u64>())
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| internal_error("Compact JIT argument offset exceeds CLIF range"))?;
+        let bits = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), args, offset);
+        self.unpack_scalar(ty, bits)
+    }
+
     fn instruction(&mut self, instruction: &ScalarInstruction) -> Result<(), BackendCompileError> {
         match *instruction {
-            ScalarInstruction::Poll { pc } => self.poll(pc),
+            ScalarInstruction::Poll { pc } => self.poll(PollSite::Instruction(pc)),
             ScalarInstruction::Constant { dst, bits } => {
-                let ty = self.slot(dst)?.ty;
-                let value = match ty {
-                    ValueType::F64 => self.builder.ins().f64const(Ieee64::with_bits(bits)),
-                    ValueType::I32 => self
-                        .builder
-                        .ins()
-                        .iconst(types::I32, i64::from(bits as i32)),
-                    ValueType::I64 => self.builder.ins().iconst(types::I64, bits as i64),
-                    ValueType::Unit if bits == 0 => self.builder.ins().iconst(types::I8, 0),
-                    ValueType::Bool if bits <= 1 => {
-                        self.builder.ins().iconst(types::I8, bits as i64)
-                    }
-                    _ => return Err(internal_error("invalid Compact JIT scalar constant")),
-                };
+                let (ty, _) = self.slot(dst)?;
+                if (ty == ValueType::Unit && bits != 0) || (ty == ValueType::Bool && bits > 1) {
+                    return Err(internal_error("invalid Compact JIT scalar constant"));
+                }
+                let bits = self.builder.ins().iconst(types::I64, bits as i64);
+                let value = self.unpack_scalar(ty, bits)?;
                 self.write(dst, ty, value)?;
             }
             ScalarInstruction::Copy { dst, src } => {
                 let (ty, value) = self.read(src)?;
                 self.write(dst, ty, value)?;
             }
-            ScalarInstruction::Binary {
+            ScalarInstruction::Numeric {
                 pc,
                 op,
                 dst,
                 lhs,
-                ref rhs,
+                rhs,
+            } => self.numeric(pc, op, dst, lhs, rhs)?,
+        }
+        Ok(())
+    }
+
+    fn terminator(
+        &mut self,
+        terminator: &ScalarTerminator,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        match *terminator {
+            ScalarTerminator::Jump { target, poll } => {
+                let target = self.block(target)?;
+                if let Some(pc) = poll {
+                    self.poll(PollSite::Instruction(pc));
+                }
+                self.builder.ins().jump(target, &[]);
+            }
+            ScalarTerminator::Branch { condition, yes, no } => {
+                let (yes, no) = (self.block(yes)?, self.block(no)?);
+                let condition = self.condition(condition)?;
+                self.builder.ins().brif(condition, yes, &[], no, &[]);
+            }
+            ScalarTerminator::Switch {
+                slot,
+                ref cases,
+                default,
+            } => self.switch(slot, cases, default, cancel)?,
+            ScalarTerminator::ForLoop {
+                pc,
+                index,
+                limit,
+                step,
+                back,
+                exit,
             } => {
-                let (ty, value) = self.binary(pc, op, lhs, rhs)?;
-                self.write(dst, ty, value)?;
+                let (back, exit) = (self.block(back)?, self.block(exit)?);
+                self.for_loop(pc, index, limit, step, back, exit)?;
+            }
+            ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
+            ScalarTerminator::Trap { pc } => {
+                let status = self.trap_status(ScalarTrap::Trap, pc)?;
+                self.builder.ins().jump(self.error, &[status.into()]);
             }
         }
         Ok(())
     }
 
-    fn binary(
+    fn condition(&mut self, condition: ScalarCondition) -> Result<ir::Value, BackendCompileError> {
+        match condition {
+            ScalarCondition::Truthy(slot) => {
+                let (ty, value) = self.read(slot)?;
+                if ty != ValueType::Bool {
+                    return Err(internal_error("Compact JIT truth test requires Bool"));
+                }
+                Ok(value)
+            }
+            ScalarCondition::LessI32 { lhs, rhs } => {
+                let lhs = self.read_as(lhs, ValueType::I32)?;
+                let rhs = match rhs {
+                    ScalarOperand::Slot(slot) => self.read_as(slot, ValueType::I32)?,
+                    ScalarOperand::Immediate(value) => {
+                        self.builder.ins().iconst(types::I32, i64::from(value))
+                    }
+                };
+                Ok(self.builder.ins().icmp(IntCC::SignedLessThan, lhs, rhs))
+            }
+        }
+    }
+
+    fn switch(
+        &mut self,
+        slot: u32,
+        cases: &[(u64, usize)],
+        default: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let default = self.block(default)?;
+        let (ty, value) = self.read(slot)?;
+        // Case keys are Compact carrier bits, including sign-extended integers.
+        let bits = self.pack_scalar(ty, value);
+        let mut switch = Switch::new();
+        for &(key, target) in cases {
+            check_cancel(cancel)?;
+            let key = u128::from(key);
+            if switch.entries().contains_key(&key) {
+                return Err(internal_error("duplicate Compact JIT switch key"));
+            }
+            switch.set_entry(key, self.block(target)?);
+        }
+        switch.emit(&mut self.builder, bits, default);
+        Ok(())
+    }
+
+    fn for_loop(
         &mut self,
         pc: usize,
-        op: BinaryOp,
-        lhs: u32,
-        rhs: &ScalarOperand,
-    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let (ty, lhs) = self.read(lhs)?;
-        let (rhs_ty, rhs) = match *rhs {
-            ScalarOperand::Slot(slot) => self.read(slot)?,
-            ScalarOperand::Immediate(value) => (
-                ValueType::I32,
-                self.builder.ins().iconst(types::I32, i64::from(value)),
-            ),
-        };
-        if ty != rhs_ty {
-            return Err(internal_error(
-                "mismatched Compact JIT binary operand types",
-            ));
+        index: u32,
+        limit: u32,
+        step: i32,
+        back: ir::Block,
+        exit: ir::Block,
+    ) -> Result<(), BackendCompileError> {
+        let (ty, value) = self.read(index)?;
+        if !matches!(ty, ValueType::I32 | ValueType::I64) {
+            return Err(internal_error("Compact JIT loop index requires I32 or I64"));
         }
-        let value = match (ty, op) {
-            (ValueType::I32 | ValueType::I64, BinaryOp::Add) => {
-                let (value, overflow) = self.builder.ins().sadd_overflow(lhs, rhs);
-                self.overflow(pc, overflow)?;
-                value
-            }
-            (ValueType::I32 | ValueType::I64, BinaryOp::Sub) => {
-                let (value, overflow) = self.builder.ins().ssub_overflow(lhs, rhs);
-                self.overflow(pc, overflow)?;
-                value
-            }
-            (ValueType::I32, BinaryOp::Mul) => {
-                let (value, overflow) = self.builder.ins().smul_overflow(lhs, rhs);
-                self.overflow(pc, overflow)?;
-                value
-            }
-            (ValueType::I32, BinaryOp::Eq | BinaryOp::Lt) => {
-                let condition = if op == BinaryOp::Eq {
-                    IntCC::Equal
-                } else {
-                    IntCC::SignedLessThan
-                };
-                return Ok((
-                    ValueType::Bool,
-                    self.builder.ins().icmp(condition, lhs, rhs),
-                ));
-            }
-            (ValueType::F64, BinaryOp::Add) => self.builder.ins().fadd(lhs, rhs),
-            (ValueType::F64, BinaryOp::Sub) => self.builder.ins().fsub(lhs, rhs),
-            (ValueType::F64, BinaryOp::Mul) => self.builder.ins().fmul(lhs, rhs),
-            _ => {
-                return Err(BackendCompileError::unsupported(format!(
-                    "unsupported Compact JIT operation {op:?} for {ty:?}"
-                )));
-            }
-        };
-        Ok((ty, value))
-    }
-
-    fn overflow(&mut self, pc: usize, overflow: ir::Value) -> Result<(), BackendCompileError> {
-        let status = overflow_status(pc)
-            .ok_or_else(|| internal_error("Compact word PC exceeds native status range"))?;
-        let status = self.builder.ins().iconst(types::I32, i64::from(status));
-        self.stop_if(overflow, status);
+        let step = self.builder.ins().iconst(scalar_type(ty)?, i64::from(step));
+        let (next, overflow) = self.builder.ins().sadd_overflow(value, step);
+        self.trap_if(ScalarTrap::Overflow, pc, overflow)?;
+        self.write(index, ty, next)?;
+        // The comparison sees the updated index even when the limit aliases it.
+        let limit = self.read_as(limit, ty)?;
+        let again = self.builder.ins().icmp(IntCC::SignedLessThan, next, limit);
+        let taken = self.builder.create_block();
+        self.builder.ins().brif(again, taken, &[], exit, &[]);
+        self.builder.switch_to_block(taken);
+        self.poll(PollSite::ForLoopBackEdge(pc));
+        self.builder.ins().jump(back, &[]);
         Ok(())
     }
 
-    fn poll(&mut self, pc: usize) {
-        let pc = self.builder.ins().iconst(self.pointer, pc as i64);
-        let call = self
+    fn trap_status(
+        &mut self,
+        trap: ScalarTrap,
+        pc: usize,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let status = trap
+            .status(pc)
+            .ok_or_else(|| internal_error("Compact word PC exceeds native status range"))?;
+        Ok(self.builder.ins().iconst(types::I32, i64::from(status)))
+    }
+
+    fn trap_if(
+        &mut self,
+        trap: ScalarTrap,
+        pc: usize,
+        condition: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        let status = self.trap_status(trap, pc)?;
+        self.stop_if(condition, status);
+        Ok(())
+    }
+
+    fn poll(&mut self, site: PollSite) {
+        let site = self
             .builder
             .ins()
-            .call_indirect(self.poll_sig, self.poll, &[self.runtime, pc]);
+            .iconst(self.pointer, site.encode() as i64);
+        let call =
+            self.builder
+                .ins()
+                .call_indirect(self.poll_sig, self.poll, &[self.runtime, site]);
         let status = self.builder.inst_results(call)[0];
         let failed =
             self.builder
@@ -270,54 +361,53 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(next);
     }
 
-    fn finish(
-        &mut self,
-        pc: usize,
-        result: Option<u32>,
-        out: ir::Value,
-    ) -> Result<(), BackendCompileError> {
-        self.poll(pc);
-        if let Some(result) = result {
-            let (ty, value) = self.read(result)?;
-            let bits = match ty {
-                ValueType::Unit | ValueType::Bool => self.builder.ins().uextend(types::I64, value),
-                ValueType::I32 => self.builder.ins().sextend(types::I64, value),
-                ValueType::I64 => value,
-                ValueType::F64 => {
-                    self.builder
-                        .ins()
-                        .bitcast(types::I64, MemFlagsData::new(), value)
-                }
-                _ => return Err(internal_error("invalid Compact JIT result type")),
-            };
+    fn return_value(&mut self, pc: usize, value: Option<u32>) -> Result<(), BackendCompileError> {
+        self.poll(PollSite::Instruction(pc));
+        if let Some(slot) = value {
+            let (ty, value) = self.read(slot)?;
+            let bits = self.pack_scalar(ty, value);
             self.builder
                 .ins()
-                .store(MemFlagsData::trusted(), bits, out, 0);
+                .store(MemFlagsData::trusted(), bits, self.out, 0);
         }
         let ok = self
             .builder
             .ins()
             .iconst(types::I32, i64::from(JIT_STATUS_OK));
         self.builder.ins().return_(&[ok]);
-        self.builder.switch_to_block(self.error);
-        let status = self.builder.block_params(self.error)[0];
-        self.builder.ins().return_(&[status]);
-        self.builder.seal_all_blocks();
         Ok(())
     }
 
-    fn slot(&self, index: u32) -> Result<&Slot, BackendCompileError> {
+    fn block(&self, index: usize) -> Result<ir::Block, BackendCompileError> {
+        self.blocks
+            .get(index)
+            .copied()
+            .ok_or_else(|| internal_error("unknown Compact JIT block target"))
+    }
+
+    fn slot(&self, index: u32) -> Result<(ValueType, Variable), BackendCompileError> {
         self.slots
             .get(index as usize)
+            .copied()
             .ok_or_else(|| internal_error("unknown Compact JIT scalar slot"))
     }
 
-    fn read(&self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let slot = self.slot(index)?;
-        let value = slot
-            .value
-            .ok_or_else(|| internal_error("read of undefined Compact JIT scalar slot"))?;
-        Ok((slot.ty, value))
+    fn read(&mut self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        // Definite initialization on reachable paths is proved by Compact verification.
+        let (ty, var) = self.slot(index)?;
+        Ok((ty, self.builder.use_var(var)))
+    }
+
+    fn read_as(
+        &mut self,
+        index: u32,
+        expected: ValueType,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let (ty, value) = self.read(index)?;
+        if ty != expected {
+            return Err(internal_error("mismatched Compact JIT operand slot type"));
+        }
+        Ok(value)
     }
 
     fn write(
@@ -326,21 +416,69 @@ impl BodyLowering<'_> {
         ty: ValueType,
         value: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        let slot = self
-            .slots
-            .get_mut(index as usize)
-            .filter(|slot| slot.ty == ty)
-            .ok_or_else(|| internal_error("unknown or mismatched Compact JIT destination slot"))?;
-        slot.value = Some(value);
-        Ok(())
+        let (slot_ty, var) = self.slot(index)?;
+        if slot_ty != ty {
+            return Err(internal_error(
+                "mismatched Compact JIT destination slot type",
+            ));
+        }
+        self.builder
+            .try_def_var(var, value)
+            .map_err(|_| internal_error("mismatched CLIF type for Compact JIT destination"))
+    }
+
+    fn unpack_scalar(
+        &mut self,
+        ty: ValueType,
+        bits: ir::Value,
+    ) -> Result<ir::Value, BackendCompileError> {
+        Ok(match scalar_type(ty)? {
+            types::I64 => bits,
+            types::F32 => {
+                let bits = self.builder.ins().ireduce(types::I32, bits);
+                self.builder
+                    .ins()
+                    .bitcast(types::F32, MemFlagsData::new(), bits)
+            }
+            types::F64 => self
+                .builder
+                .ins()
+                .bitcast(types::F64, MemFlagsData::new(), bits),
+            ty => self.builder.ins().ireduce(ty, bits),
+        })
+    }
+
+    fn pack_scalar(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
+        match ty {
+            ValueType::I64 | ValueType::U64 => value,
+            ValueType::I32 => self.builder.ins().sextend(types::I64, value),
+            ValueType::F64 => self
+                .builder
+                .ins()
+                .bitcast(types::I64, MemFlagsData::new(), value),
+            ValueType::F32 => {
+                let bits = self
+                    .builder
+                    .ins()
+                    .bitcast(types::I32, MemFlagsData::new(), value);
+                self.builder.ins().uextend(types::I64, bits)
+            }
+            ValueType::Unit | ValueType::Bool | ValueType::Char => {
+                self.builder.ins().uextend(types::I64, value)
+            }
+            _ => unreachable!("only scalar slot types are declared"),
+        }
     }
 }
 
 fn scalar_type(ty: ValueType) -> Result<ir::Type, BackendCompileError> {
+    // Narrow numeric domains keep their Compact slot types; numeric lowering
+    // checks and computes at the operation's semantic width.
     match ty {
         ValueType::Unit | ValueType::Bool => Ok(types::I8),
-        ValueType::I32 => Ok(types::I32),
-        ValueType::I64 => Ok(types::I64),
+        ValueType::I32 | ValueType::Char => Ok(types::I32),
+        ValueType::I64 | ValueType::U64 => Ok(types::I64),
+        ValueType::F32 => Ok(types::F32),
         ValueType::F64 => Ok(types::F64),
         _ => Err(BackendCompileError::unsupported(format!(
             "unsupported Compact JIT slot: {ty:?}"

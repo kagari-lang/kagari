@@ -18,8 +18,9 @@ pub fn unit_identity(unit: ()) ->() {
     unit
 }
 
-pub fn interpreted_only(value: i16) -> i16 {
-    value
+pub fn interpreted_only(first: i32, second: i32, index: u64) -> i32 {
+    val values = [first, second];
+    values[index]
 }
 
 fn main() -> i32 {

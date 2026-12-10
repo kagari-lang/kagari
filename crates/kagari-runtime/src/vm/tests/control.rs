@@ -17,7 +17,7 @@ use super::{
 const SOURCE: &str =
     include_str!("../../../../kagari-compiler/tests/fixtures/compact-branches.kgr");
 
-fn compile(level: OptLevel) -> VerifiedCompactProgram {
+pub(super) fn compile(level: OptLevel) -> VerifiedCompactProgram {
     let cancel = CancellationToken::default();
     let file = Arc::new(SourceFile::new("compact-branches.kgr", SOURCE));
     let root = file.id();
