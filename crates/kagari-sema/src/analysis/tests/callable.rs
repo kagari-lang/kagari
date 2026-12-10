@@ -1,5 +1,7 @@
 use crate::db::SemanticDb;
-use crate::tests::{analyze_with_standard, authored_sources, with_foundation_sources};
+use crate::tests::{
+    analyze_with_standard, authored_sources, with_foundation_sources, with_standard_sources,
+};
 use crate::{semantic::signatures::FunctionImplementation, typeck::table::CallTarget};
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::{
@@ -7,7 +9,10 @@ use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn call_type_arguments_reject_top_level_associated_bindings() {
@@ -36,91 +41,69 @@ fn call_type_arguments_reject_top_level_associated_bindings() {
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn call_type_arguments_keep_nested_associated_bindings() {
     let source = SourceFile::new(
         "nested-call-arguments.kgr",
-        r#"
-fn identity<T>(value: T) -> T { value }
-fn preserve(iter: Iterator<Item = i32>) -> Iterator<Item = i32> {
-    identity::<Iterator<Item = i32>>(iter)
-}
-fn sum<I: Iterator<Item = i32>>(iter: I) -> i32 { iter.sum() }
-fn main() -> i32 { sum([20, 22].iter()) }
-"#,
+        include_str!("../../../tests/fixtures/analysis/nested_call_arguments.kgr"),
     );
-    let analysis = analyze_with_standard(&source)
-        .expect("installed declaration analysis");
+    let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(
         analysis.diagnostics().is_empty(),
         "{:?}",
         analysis.diagnostics()
     );
+    let facts = analysis.facts();
+    let module = &facts.lowered.module;
+    let call = module
+        .nodes
+        .expressions()
+        .find_map(|(id, expr)| {
+            let ExprKind::Call { callee, .. } = &expr.kind else {
+                return None;
+            };
+            matches!(&module.expr(*callee).kind, ExprKind::Name { path }
+            if path.names(&module.nodes).single_name() == Some("identity"))
+            .then(|| facts.typed.type_table.call_resolution(id).unwrap())
+        })
+        .unwrap();
+    let [argument] = call.type_arguments.as_slice() else {
+        panic!("expected one explicit type argument: {call:?}");
+    };
+    let TyKind::Trait(interface) = argument.kind() else {
+        panic!("expected an Iterator interface, got {argument:?}");
+    };
+    assert_eq!(interface.declaration.name(), Some("Iterator"));
+    let outputs = interface
+        .associated_types
+        .values()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(outputs, [Ty::builtin(BuiltinType::I32)]);
     assert!(analysis.into_codegen().is_ok());
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn async_callable_typing_contract() {
-    let text = r#"
-async fn identity<T>(value: T) -> T { return value; }
-async fn nested() -> Future<i32> { identity(1) }
-async fn task_result<T>(task: Task<T>) -> T { task.await }
-async fn nested_task(task: Task<Future<i32>>) -> Future<i32> { task.await }
-async fn empty<T>() -> Vec<T> { Vec::from([]) }
-async fn inferred_future() -> Vec<i32> { empty().await }
-async fn diverging() -> i32 { (loop {}).await }
-async fn business(value: Result<i32, i32>) -> Result<i32, i32> {
-    Ok(identity(value?).await)
-}
-fn accept<F: Fn(i32) -> Future<i32>>(callback: F) -> Future<i32> { callback(1) }
-fn submit<T, F: Fn() -> Future<T>>(scope: TaskScope, factory: F) -> Result<Task<T>, SpawnError> { scope.spawn(factory) }
-fn inferred_task(scope: TaskScope) -> Result<Task<i32>, SpawnError> { submit(scope, async || 42) }
-fn stop<T>(task: Task<T>) { task.cancel(); }
-fn factory() -> Future<i32> {
-    val callback: fn(i32) -> Future<i32> = async |x| identity(x).await;
-    val fallible: fn(Result<i32, i32>) -> Future<Result<i32, i32>> = async |x| { return Ok(identity(x?).await); };
-    accept(async |x| identity(x).await);
-    accept(callback)
-}
-async fn looping(items: Vec<i32>) -> i32 {
-    var total = 0;
-    for item in items { total += identity(item).await; }
-    total
-}
-fn plain() -> Future<i32> { (|| identity(1))() }
-fn block<T>(value: T) -> Future<T> { async { return value; } }
-fn block_unit() -> Future<()> { async {} }
-fn block_inferred() -> Future<i32> { val pending = async { return 42; }; pending }
-fn block_context() -> Future<Vec<i64>> { async { Vec::from([]) } }
-fn block_nested() -> Future<Future<i32>> { async { identity(42) } }
-fn block_propagate(value: Result<i32, i32>) -> Future<Result<i32, i32>> {
-    async { Ok(identity(value?).await) }
-}
-fn block_option(value: Option<i32>) -> Future<Option<i32>> { async { Some(value?) } }
-fn block_capture() -> Future<i32> {
-    var x = 1;
-    val make = || async { x += 1; val result = loop { break x; }; result };
-    make()
-}
-async fn block_boundaries() -> i32 {
-    val pending = async { val f = || { return 40; }; return f() + 2; };
-    pending.await
-}
-"#;
+    let text = include_str!("../../../tests/fixtures/analysis/async_types.kgr");
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("async-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let mut database = SemanticDb::default();
     let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
-        analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
         analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
@@ -132,28 +115,37 @@ async fn block_boundaries() -> i32 {
         .iter()
         .find(|f| f.name == "nested")
         .unwrap();
-    let Ty::NativeObject(outer) = &nested.return_type else {
+    let TyKind::NativeObject(outer) = nested.return_type.kind() else {
         panic!("cold Future");
     };
-    let Ty::NativeObject(inner) = &outer.arguments[0] else {
+    let TyKind::NativeObject(inner) = outer.arguments[0].kind() else {
         panic!("nested Future");
     };
     assert_eq!(outer.declaration, inner.declaration);
-    assert_eq!(inner.arguments, [Ty::Builtin(BuiltinType::I32)]);
+    assert_eq!(inner.arguments, [Ty::builtin(BuiltinType::I32)]);
 
     sources.set("async-types.kgr", "struct Future<T> { val value: T } async fn value() -> i32 { 1 } fn get() -> core::future::Future<i32> { value() }".into(), SourceLayer::Base).unwrap();
     let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .analyze(&Default::default()).unwrap()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(root).unwrap().analyze(&Default::default()).unwrap().diagnostics()
+        snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
 
     // Reusing a body edit must retain the factory signature; removing the
@@ -176,19 +168,46 @@ async fn block_boundaries() -> i32 {
             .set("async-types.kgr", text.into(), SourceLayer::Base)
             .unwrap();
         let snapshot = database
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(
+                with_standard_sources(sources.snapshot()),
+                &Default::default(),
+            )
             .unwrap();
-        let analysis = snapshot.file(root).unwrap();
+        let analysis = snapshot.module(root).unwrap();
         assert_eq!(
-            analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             valid,
             "{:?}",
             analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
-        let signature = analysis
-            .call_signature_at(text.rfind("value()").unwrap())
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
+        let call = facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .find_map(|(id, expr)| matches!(expr.kind, ExprKind::Call { .. }).then_some(id))
             .unwrap();
-        assert_eq!(matches!(signature.result, Ty::NativeObject(_)), valid);
+        let signature = facts
+            .typed
+            .type_table
+            .call_resolution(call)
+            .unwrap()
+            .signature
+            .unwrap();
+        if valid {
+            let TyKind::NativeObject(future) = signature.return_type.kind() else {
+                panic!("expected a Future: {:?}", signature.return_type);
+            };
+            assert_eq!(future.declaration, outer.declaration);
+            assert_eq!(future.arguments, [Ty::builtin(BuiltinType::I32)]);
+        } else {
+            assert_eq!(signature.return_type, Ty::builtin(BuiltinType::I32));
+        }
     }
 
     for (text, code) in [
@@ -225,7 +244,7 @@ async fn block_boundaries() -> i32 {
             "KG_TYPE_INVALID_AWAIT_OPERAND",
         ),
         (
-            "async fn value() -> i32 { 1 } fn bad(scope: TaskScope) { scope.spawn(value()); }",
+            "fn value() -> i32 { 1 } fn bad(scope: TaskScope) { scope.spawn(value()); }",
             "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
         ),
         (
@@ -241,12 +260,16 @@ async fn block_boundaries() -> i32 {
             .set("async-types.kgr", text.into(), SourceLayer::Base)
             .unwrap();
         let snapshot = database
-            .snapshot(sources.snapshot(), &Default::default())
+            .snapshot(
+                with_standard_sources(sources.snapshot()),
+                &Default::default(),
+            )
             .unwrap();
-        let analysis = snapshot.file(root).unwrap();
+        let analysis = snapshot.module(root).unwrap();
         assert!(
             analysis
-                .analyze(&Default::default()).unwrap()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|diagnostic| diagnostic.kind.code() == code),
@@ -254,9 +277,7 @@ async fn block_boundaries() -> i32 {
             analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
     }
-
 }
-*/
 
 #[test]
 fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
@@ -375,35 +396,30 @@ fn inherent_method_selection_checks_receiver_owner_before_same_named_members() {
     assert_eq!(function.return_type, Ty::builtin(BuiltinType::I32));
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn applied_signatures_preserve_parameter_contracts_through_coercion_and_divergence() {
-    let text = r#"
-use std::collections::List;
-fn read(values: List<i32>) -> i32 { 42 }
-fn consume(value: i32) -> i32 { value }
-fn stop() -> ! { loop {} }
-fn run(callback: fn(i32) -> bool) {
-    read(Vec::from([1, 2]));
-    callback(1);
-    consume(stop());
-}
-"#;
+    let text = include_str!("../../../tests/fixtures/analysis/applied_call_contracts.kgr");
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("applied-contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = SemanticDb::default()
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(
-        analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
+        analysis.diagnostics().is_empty(),
         "{:?}",
-        analysis.analyze(&Default::default()).unwrap().diagnostics()
+        analysis.diagnostics()
     );
-    let authoring_facts = analysis.to_unverified();
-    let facts = authoring_facts.facts();
+    let facts = analysis.facts();
     let mut seen = Vec::new();
     for (site, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, args, .. } = &expression.kind else {
@@ -412,22 +428,30 @@ fn run(callback: fn(i32) -> bool) {
         let ExprKind::Name { path } = &facts.lowered.module.expr(*callee).kind else {
             continue;
         };
-        let Some(name @ ("read" | "consume" | "callback")) = path.names(&facts.lowered.module.nodes).single_name() else {
+        let Some(name @ ("read" | "consume" | "callback")) =
+            path.names(&facts.lowered.module.nodes).single_name()
+        else {
             continue;
-        }
+        };
         let call = facts.typed.type_table.call_resolution(site).unwrap();
         let signature = call.signature.unwrap();
         assert_eq!(signature.params.len(), 1);
         if name == "read" {
-            assert!(matches!(&signature.params[0], Ty::Trait(interface)
-                if interface.arguments == [Ty::Builtin(BuiltinType::I32)]));
-            let coercion = facts.typed.type_table.interface_coercion(args.get(0).unwrap()).unwrap();
+            assert!(
+                matches!(signature.params[0].kind(), TyKind::Trait(interface)
+                if interface.arguments == [Ty::builtin(BuiltinType::I32)])
+            );
+            let coercion = facts
+                .typed
+                .type_table
+                .interface_coercion(args.get(0).unwrap())
+                .unwrap();
             assert_eq!(
                 signature.params[0],
-                Ty::Trait(coercion.interface_type.clone())
+                Ty::interface(coercion.interface_type.clone())
             );
         } else {
-            assert_eq!(signature.params, [Ty::Builtin(BuiltinType::I32)]);
+            assert_eq!(signature.params, [Ty::builtin(BuiltinType::I32)]);
         }
         if name == "consume" {
             assert!(
@@ -441,20 +465,18 @@ fn run(callback: fn(i32) -> bool) {
         }
         assert_eq!(
             signature.return_type,
-            Ty::Builtin(if name == "callback" {
+            Ty::builtin(if name == "callback" {
                 BuiltinType::Bool
             } else {
                 BuiltinType::I32
             })
         );
-        seen.push(name.as_str());
+        seen.push(name);
     }
     seen.sort_unstable();
     assert_eq!(seen, ["callback", "consume", "read"]);
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn lexical_values_preserve_associated_native_and_script_type_owners() {
     for (owner, call, output) in [
@@ -465,10 +487,8 @@ fn lexical_values_preserve_associated_native_and_script_type_owners() {
         let text = format!(
             "struct Item {{}} impl Item {{ pub fn make() -> Item {{ Item {{}} }} }} fn make({owner}: i32) -> {output} {{ {call} }}"
         );
-        let analysis = analyze_with_standard(
-            &SourceFile::new("shadow-owners.kgr", text),
-        )
-        .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&SourceFile::new("shadow-owners.kgr", text))
+            .expect("installed declaration analysis");
         assert!(
             analysis.diagnostics().is_empty(),
             "{owner}: {:?}",
@@ -489,4 +509,3 @@ fn lexical_values_preserve_associated_native_and_script_type_owners() {
         );
     }
 }
-*/

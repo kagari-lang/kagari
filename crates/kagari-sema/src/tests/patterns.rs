@@ -1,4 +1,4 @@
-use crate::{AnalysisResult, AnalyzedModule, db::SemanticDb};
+use crate::{AnalysisResult, AnalyzedModule, db::SemanticDb, tests::with_standard_sources};
 use kagari_hir::hir::ids::BodyOwner;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
@@ -18,7 +18,10 @@ fn analyze_source(source: &str) -> AnalysisResult<AnalyzedModule> {
         .set("patterns.kgr", source.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = SemanticDb::default()
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     snapshot
         .module(root)
@@ -44,7 +47,6 @@ fn assert_pattern_diagnostics(source: &str, expected: &[&str]) {
     assert_eq!(found, expected, "{source}: {diagnostics:?}");
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn struct_pattern_rest_allows_partial_empty_and_redundant_rest() {
     for body in [
@@ -59,9 +61,7 @@ fn struct_pattern_rest_allows_partial_empty_and_redundant_rest() {
         assert_pattern_diagnostics(&source, &[]);
     }
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn struct_pattern_full_requires_every_declared_field() {
     for body in [
@@ -89,7 +89,6 @@ fn struct_pattern_full_requires_every_declared_field() {
         &["missing fields: `x`, `y`"],
     );
 }
-*/
 
 #[test]
 fn struct_pattern_nested_generic_checks_completeness_and_substitution() {

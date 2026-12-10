@@ -652,15 +652,24 @@ fn mir_checks_numeric_operation_contracts() {
     ));
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn native_contracts_apply_before_bytecode_emission() {
     let mut module = raw("fn main(value: Vec<i32>) { value.push(1); }");
-    for instruction in &mut module.functions[0].blocks[0].instructions {
-        if let Instruction::Call { args, .. } = instruction {
-            args.clear();
-        }
-    }
+    let args = module.functions[0]
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instructions)
+        .find_map(|instruction| match instruction {
+            Instruction::Call {
+                callee: CallTarget::Native(import),
+                args,
+                ..
+            } if import.instance.declaration.name() == Some("push") => Some(args),
+            _ => None,
+        })
+        .expect("checked Vec::push call");
+    assert_eq!(args.len(), 2);
+    args.pop();
     assert!(matches!(
         reject(module),
         Error::Contract(ContractError::InvalidOperation {
@@ -668,7 +677,6 @@ fn native_contracts_apply_before_bytecode_emission() {
         })
     ));
 }
-*/
 
 #[test]
 fn verification_bounds_the_flow_matrix_before_allocating_it() {

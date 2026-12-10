@@ -19,7 +19,7 @@ import time
 import tomllib
 
 from benchmark_results import (
-    COMPACT_ORIGINAL, COST_CASES, COST_ITERATIONS, MICRO_CASES, ORIGINAL, EvidenceError,
+    COST_CASES, COST_ITERATIONS, MICRO_CASES, ORIGINAL, EvidenceError,
     compare_lua_routes, cost_deltas, diagnostic_process_summary, fixture_names, process_summary,
     summarize, validate_baseline,
 )
@@ -204,7 +204,7 @@ def main() -> None:
     parser.add_argument("--interpreter-only", action="store_true",
                         help="Skip native backend preparation and execution")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--workload", choices=COMPACT_ORIGINAL, help="Select one supported original workload")
+    selection.add_argument("--workload", choices=ORIGINAL, help="Select one original workload")
     selection.add_argument("--numeric-matrix", action="store_true",
                            help="Measure bounded numeric/bit/cast loops in every numeric domain")
     selection.add_argument("--source-forms", action="store_true",
@@ -280,7 +280,7 @@ def main() -> None:
                               "cost": "matched numeric, array and call cases with controls",
                               "micro": "matched control, data, dispatch, allocation, string and float operations",
                               "forms-migration": f"shared generic migration ({migration}); not a strict pair",
-                              "original": args.workload or "five available original workloads"}[suite],
+                              "original": args.workload or "all seven original workloads"}[suite],
                 "setup_scope": "excluded; lifecycle only" if args.execution_controls else
                                "per workload" if suite in ("original", "micro") else "one matrix module per process",
                 "runs": args.runs, "check": args.check,
@@ -292,7 +292,7 @@ def main() -> None:
                     "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "RUSTFLAGS", "CFLAGS", "CC", "DEVELOPER_DIR"
                 ) if key in os.environ}}
     if suite == "original":
-        metadata["original_inventory"] = COMPACT_ORIGINAL
+        metadata["original_inventory"] = ORIGINAL
     if suite == "controls":
         metadata["controls_model"] = "compact-async"
     names = fixture_names(suite, migration)

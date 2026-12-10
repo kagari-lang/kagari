@@ -3,7 +3,7 @@ use crate::db::ProjectView;
 use crate::db::SemanticDb;
 use crate::{
     declarations::DeclarationId,
-    tests::{authored_sources, with_foundation_sources},
+    tests::{authored_sources, with_foundation_sources, with_standard_sources},
     typeck::scalar::ScalarValue,
 };
 use kagari_base::{identity::ModuleIdentity, span::Span};
@@ -444,7 +444,6 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
     for header in [
@@ -456,47 +455,42 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
         );
         let mut sources = SourceDatabase::default();
         let id = sources.set("bounds.kgr", text, SourceLayer::Base).unwrap();
-        let mut db = SemanticDb::default();
-        let snapshot = query(&mut db, &sources);
-        let file = snapshot.file(id).unwrap();
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+        let cancel = CancellationToken::default();
+        let snapshot = SemanticDb::default()
+            .snapshot(with_standard_sources(sources.snapshot()), &cancel)
+            .unwrap();
+        let file = snapshot.module(id).unwrap();
+        let diagnostics = file.signature_diagnostics(&cancel).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let method = file
-            .signatures()
-            .facts()
+            .signatures(&cancel)
+            .unwrap()
             .functions()
             .iter()
             .find(|f| f.name == "size")
             .unwrap();
-        let Ty::NativeObject(receiver) = &method.params[0].ty else {
+        let TyKind::NativeObject(receiver) = method.params[0].ty.kind() else {
             panic!("receiver");
         };
-        let Ty::Parameter(outer) = &receiver.arguments[0] else {
+        let TyKind::Parameter(outer) = receiver.arguments[0].kind() else {
             panic!("impl binder");
         };
-        let Ty::Parameter(inner) = &method.params[1].ty else {
+        let TyKind::Parameter(inner) = method.params[1].ty.kind() else {
             panic!("method binder");
         };
         assert_ne!(outer, inner);
-        assert!(matches!(
-            method.bounds[&outer.as_type()].as_slice(),
-            [_, _]
-        ));
-        assert!(matches!(
-            method.bounds[&inner.as_type()].as_slice(),
-            [_]
-        ));
+        assert!(matches!(method.bounds[&outer.as_type()].as_slice(), [_, _]));
+        assert!(matches!(method.bounds[&inner.as_type()].as_slice(), [_]));
         assert_eq!(method.bounds.len(), 2);
-        let full = db
-            .snapshot(sources.snapshot(), &Default::default())
-            .unwrap();
-        let analysis = full.file(id).unwrap();
-        assert_eq!(analysis.analyze(&Default::default()).unwrap().diagnostics().len(), 1);
-        assert_eq!(
-            analysis.analyze(&Default::default()).unwrap().diagnostics()[0].kind.code(),
-            "KG_RESOLVE_UNKNOWN_NAME"
-        );
+        let analysis = file.analyze(&cancel).unwrap();
+        let [error] = analysis.diagnostics() else {
+            panic!(
+                "expected only the unrelated body error: {:?}",
+                analysis.diagnostics()
+            );
+        };
+        assert!(matches!(&error.kind, DiagnosticKind::UnknownName { name } if name == "missing"));
         let checked = analysis
-            .analyze(&Default::default()).unwrap()
             .facts()
             .typed
             .signatures
@@ -507,7 +501,6 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
         assert_eq!(method.bounds, checked.bounds);
     }
 }
-*/
 
 #[test]
 fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {

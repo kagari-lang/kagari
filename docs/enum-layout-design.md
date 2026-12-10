@@ -12,10 +12,10 @@ not requirements imposed on the upcoming Runtime refactor. Before reactivation,
 recheck the transport/layout decisions and refresh affected cost baselines against
 the resulting execution model. Value structs remain separately deferred.
 
-Runtime detachment has withdrawn nominal collection backends. The EL00/enum
-measurement Rust consumer now uses checked script observers and compiles, but its
-Vec-based workload awaits NC reconnection. Historical `(retired)` paths and old
-measurements are not a current provider or performance claim.
+The [NC05 SDK regression](../crates/kagari/tests/compact_composition/enum_storage.rs)
+executes the original enum workload on restored Std Vec storage under the Compact
+heap quota. It checks behavioral results and GC retention, not the historical
+v1 allocation/timing counters. Production enum layout is unchanged.
 
 ## Purpose and scope
 
@@ -1162,12 +1162,10 @@ code also requires focused runs, formatting, structure and Clippy checks.
 
 ## EL00 evidence and frozen acceptance gates
 
-The [baseline example](../crates/kagari/examples/enum_layout_baseline/main.rs)
-owns finite layout, descriptor/origin-retention, typed-span and copy-cost
-probes. Retire the models at EL01 after useful independent oracles move to
-their owners. The earlier runtime harness loaded the fixed
+The baseline example at `be9ad49df` owns the historical layout,
+descriptor/origin-retention, typed-span and copy-cost probes. It loaded the fixed
 [measurement program](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr).
-The harness is in Git history at `be9ad49df`.
+The old harness is not built on Compact.
 
 ### Reproduction and measurement boundary
 
@@ -1186,11 +1184,10 @@ arguments, not compiled-in loop counts.
 cargo run --release -p kagari --no-default-features --features kagari-runtime/execution-diagnostics --example enum_layout_baseline -- model
 ```
 
-The runtime measurement modes used `1024 7 off` for explicit collection and
-`1024 7 on` for the ordinary automatic policy. Both require the concrete `Vec`
-provider deferred by the [collections plan](native-collections-plan.md).
-The fixture remains available for that work. Measure sequentially without
-concurrent builds or benchmarks.
+At the historical revision, runtime measurement modes used `1024 7 off` for
+explicit collection and `1024 7 on` for the ordinary automatic policy. Current
+Compact keeps the input size and observable results, not the retired manual GC
+or counter APIs. Measure sequentially without concurrent builds or benchmarks.
 Execution timers include host admission/result rooting but exclude result checking,
 printing and explicit collection. Source-to-artifact/prepared-program times were
 742.0 ms and 729.3 ms respectively. Engine setup was 454.5/450.8 ms, and fresh

@@ -8,9 +8,12 @@ execution/tests into kagari-runtime; historical kagari-vm labels below refer to
 their recorded revisions, not a current workspace package.
 
 The subsequent TC00 test-ownership correction moved provider-dependent targets
-to kagari-stdlib. The historical `library_measurements` sorting workload depends
-on the withdrawn concrete `Vec` library and belongs to its recorded revision.
-Runtime's provider-independent workload is now `cargo test -p kagari-runtime
+to kagari-stdlib. The historical `library_measurements` sorting workload and its
+v1 primitive/callback routes belong to their recorded revision. The
+[NC05 collection baseline](native-collections-plan.md#frozen-original-collection-baseline-windows-2026-12-10)
+records the restored `arrays` and `maps` against Lua on the current Compact
+provider, with unchanged sources, sizes and checksums. Runtime's
+provider-independent workload is now `cargo test -p kagari-runtime
 --release --test core_calls core_only_script_and_native_calls -- --ignored
 --nocapture --test-threads=1`. The recorded measurements below remain specific
 to their recorded images and setup, not reruns of the renamed harness.

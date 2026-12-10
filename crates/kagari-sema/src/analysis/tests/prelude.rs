@@ -5,6 +5,7 @@ use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::{
     diagnostic::DiagnosticKind,
+    source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -248,21 +249,13 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn partial_index_errors_do_not_hide_known_noninteger_index_types() {
-    for (body, invalid) in [
-        ("values[(1, missing)];", true),
-
-        ("values[missing];", false),
-
-    ] {
-        let analysis = crate::tests::analyze_with_standard(
-            &SourceFile::new(
-                "partial-index.kgr",
-                format!("fn bad(values: Vec<i32>) {{ {body} }} fn good() -> i32 {{ 42 }}"),
-            ),
-        )
+    for (body, invalid) in [("values[(1, missing)];", true), ("values[missing];", false)] {
+        let analysis = crate::tests::analyze_with_standard(&SourceFile::new(
+            "partial-index.kgr",
+            format!("fn bad(values: Vec<i32>) {{ {body} }} fn good() -> i32 {{ 42 }}"),
+        ))
         .expect("installed declaration analysis");
         assert_eq!(
             analysis.diagnostics().len(),
@@ -281,7 +274,6 @@ fn partial_index_errors_do_not_hide_known_noninteger_index_types() {
         assert!(analysis.into_codegen().is_err());
     }
 }
-*/
 
 #[test]
 fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() {

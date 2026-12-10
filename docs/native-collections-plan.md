@@ -1,6 +1,6 @@
 # Library-Owned Native Collections & Stdlib Restoration Plan (`NC01`–`NC06`)
 
-**Status:** `NC01`–`NC04` are implemented and locally verified. `NC05` is next
+**Status:** `NC01`–`NC05` are implemented and locally verified. `NC06` is next
 and unstarted. The [roadmap](implementation-roadmap.md) owns queue placement.
 After `NC06`,
 Core `String` expansion, `VecDeque`, math/random, JSON, and IO/FS continue in
@@ -40,10 +40,12 @@ engine and already provides low-level building blocks:
 - Core-owned built-in `[T]` and `Range` `Iterable` implementations (respecting
   orphan rules), `List` algorithms, and explicit library-owned Rust/Serde DTO
   wrappers;
-- Consumer restoration beyond the 49 paused `NC01-NC06` blocks (`kagari-sema`
-  44, `kagari-compiler` 3, `kagari-analyzer` 1, `benchmarks/lua-comparison` 1):
-  also includes the roadmap's external `BTreeMap<i32, T>` witness, original GC
-  workloads, and existing failing collection/SDK/stdlib consumers.
+- Consumer restoration beyond the 46 paused `NC01-NC06` blocks plus 3 `kagari-sema`
+  test support blocks (`kagari-sema` 44, `kagari-compiler` 3, `kagari-analyzer` 1,
+  `benchmarks/lua-comparison` 1): also includes the roadmap's external
+  `BTreeMap<i32, T>` node-splitting witness, original `arrays`/`maps` collection
+  and GC workloads (`benchmarks/lua-comparison`), and existing failing
+  collection/SDK/stdlib consumers.
 - *(Owned separately by `stdlib-expansion-plan.md`: all new Core `String`
   traversal/split/builder APIs belong to `SL01`; `bind_host_text` graduation
   belongs to `SL04`.)*
@@ -482,7 +484,7 @@ inaccurate per-element approximations (note: a `HashMap<i64, i64>` has two
 | **NC03** | **`HashMap<K, V>`, `HashSet<T>` & Cursors** | `library/std/std/collections.kgr`, `crates/kagari-stdlib` | Implement collision-tested `HashMap<K, V>`, `HashSet<T>`, and cursor invalidation strictly on `NC01` `NativeData` + explicit-`Layout` Runtime lanes (`Map`/`MutableMap`/`Set`/`MutableSet`/`Iterable`/`FromIterator`/`PartialEq`/`Debug`); migrate stored hashes on resize without extra user `Hash` callbacks; chunked cancellation polling during `rehash` staging; reject same-table writes during probing by default; evaluate exact admitted Core primitive key fast paths (`String`/integers/bool/char—never `f32`/`f64`) once call sites exist. **Verify `Map`/`Set` source-free end-to-end**, user-struct `Hash`/`PartialEq` guarded reentry (no silent replay), reload current-implementation selection without rehash, literal key survival, multi-lane OOM rollback, observable cursor invalidation on insert/remove/rehash vs. value overwrite, and `HashMap` microbenchmark (reporting lane width, bytes/live entry at load factor, temp-root peak, reentry count). |
 | **NC04a** | **Direct Native `impl`s, List/MutableList Sorting, Legacy `Shape` Retirement, Fixed DTO v1 & Direct-Lane `PartialEq`** | `library/std/std/collections.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` | **No new `GenericParam`/`GenericResult` extensions required; execute in strict order:** **(1) Vertical direct-binding probe first:** prove `Binding::method` + `InterfaceTarget::Native` on official Std image and standalone `.kbc` across three concrete routes—inherent `Vec<T>::get`, interface `List<T>::get`, and the two distinct-return `push` signatures (`Vec::push -> Self` vs. `MutableList::push -> ()`, sharing internal Rust logic without merging signatures)—before bulk-converting remaining pure wrappers. **(2) Bulk wrapper removal + sorting interface:** replace remaining pure script forwarding methods on `Vec`/`HashMap`/`HashSet` inherent and trait `impl`s with direct `pub native fn` / `native fn`; keep the `Ordering → bool` adapter and existing `fn(T, T) -> bool` sort kernel (rename private `vec_sort_less` → `vec_sort` only—do not expand enum ABI just to drop that adapter); add non-generic in-place `fn sort_by(self, compare: fn(T, T) -> Ordering)` onto `MutableList<T>` (`Vec<T>` forwards zero-copy to native sorting; custom `MutableList` impls own their `sort_by` without faking `swap` via two `set`s) and static extensions `sorted` / `sorted_by` / `sorted_by_key<K: Ord>` on `List<T>` plus `sort` / `sort_by_key<K: Ord>` on `MutableList<T>`. **(3) Retire legacy `Shape` + fixed single DTO v1 example:** move all six interface `Debug` impls to plain script returning `"<interface>"` (delete `LinkedAdapter::CollectionDebug`); migrate `*_content_equal` off `LinkedAdapter::Collection` preserving `List` early-exit + iteration-length checks, `Set`/`Map` non-greedy 1-to-1 candidate matching (preserving order, no `contains`/`get` substitution, no callback replay), and length-contract diagnostics; deliver **one fixed DTO v1 witness**—round-tripping a single `Map` entry through an existing checked `record` via ordinary `Map`/`MutableMap` calls, rejecting malformed shapes before writes and honoring cancellation (no batch variant, no Serde `seq`/`map` expansion). **(4) Direct-lane concrete `PartialEq` (de-boxing only):** lower `Vec`/`HashMap`/`HashSet` `PartialEq` to read lanes directly without intermediate `Option`/tuple allocations while preserving exact comparison order, early exit, next-read revision checks (no whole-loop exclusive lock), and no worst-case linear claim for hash tables. *(Do not gate `NC04a` on primitive slice fast paths or undelivered concrete collection `Eq`/`Hash`.)* |
 | **NC04b** | **Bounded `Generic` API Extensions (Linear `Debug`, Bulk `from([T])`, Single-Step `map_entry_at`)** | `kagari-runtime` (`native/generic.rs`, `vm/native/generic.rs`), `library/std/std/collections.kgr`, `crates/kagari-stdlib` | Three independently gated small API extensions (each with its own acceptance): **(1) Linear `$O(N)` `Debug`:** add rooted read-only `String` view + quota/cancel-bounded linear `StringBuilder` helper on `GenericCtx`, then replace the `$O(N^2)` script `Debug` loops on `Vec`/`HashMap`/`HashSet` (testing large collections, reentrant `T: Debug` + revision traps, cancellation, and byte limits). **(2) Bulk `from([T])`:** add `GenericParam::Array(usize)` + generic scalar/ref array read access on `GenericCtx`, then lower `Vec::from([T])` and `HashSet::from([T])` (testing scalar + ref arrays, OOM/cancel boundaries, source + `.kbc`). **(3) Single-step `map_entry_at`:** add tuple result assembly (`Option<(K, V)>`) to `GenericResult` to collapse `HashMapIter::next`'s two Native calls (`map_key_at` + `map_value_at`), double revision check, and intermediate `Option<K>` into one `map_entry_at(values, index, revision) -> Option<(K, V)>`, keeping `self.index += 1u64` in script *after* `Some` so OOM/cancellation during result assembly never swallows an item (without claiming zero-alloc public `Option<(K, V)>`). |
-| **NC05** | **Admitted Primitive Fast Paths, Dependency-Sorted Consumer Restoration & Benchmarks** | `kagari-sema`, `kagari-compiler`, `kagari-analyzer`, `kagari-stdlib`, `kagari`, `benchmarks/lua-comparison` | Add exact-admitted Core primitive fast paths where authorized by the linked target: zero-reentry Rust `Hash`/`PartialEq` for `HashMap`/`HashSet` keys (`i8..i64`, `u8..u64`, `bool`, `char`, `String`—never `f32`/`f64`) and chunk-polled contiguous `ScalarBuffer` comparison for `Vec::eq` (never bitwise-comparing IEEE `f32`/`f64`: `+0.0 == -0.0`, `NaN != NaN`), preserving reload and custom-struct callback semantics. Triage all 49 paused `NC01-NC06` blocks by actual dependency instead of mechanical bulk unpausing: restore NC-owned cases as-is; hand `SL01`-dependent cases (e.g., legacy `split -> List<String>` fixtures migrating to lazy `Split`) to `SL01` while preserving valid assertions (empty fields, Unicode boundaries). Complete lane-backed external `BTreeMap<i32, T>` API witness (not wrapping Rust `std::collections::BTreeMap` and not a Std deliverable), original GC/collection workloads, active failing SDK/stdlib cases, `standard.kbc`/`standard.map` `--check`, and paired collection benchmarks against Lua 5.4.9 (explicitly measuring `HashMap`'s 6-lane layout overhead before deciding on any open-addressing refactor). *(Single authoritative deliverable inventory for `Vec`/`HashMap`/`HashSet` stays in [collection-access.md](spec/collection-access.md) and this plan.)* |
+| **NC05** | **Consumer Restoration, Frozen Collection Baselines, Node-Splitting B-Tree Witness & Gated Primitive Fast-Path Experiments** | `kagari-sema`, `kagari-compiler`, `kagari-analyzer`, `kagari-stdlib`, `kagari`, `benchmarks/lua-comparison` | **Execute in order:** **(1) Consumer restoration & frozen unaccelerated baseline:** remove the `original_available` pause gate on `arrays` and `maps` in `benchmarks/lua-comparison` without rewriting their workloads, restore 0/1 input regressions, run Rust checksum + Lua 5.4.9 paired timing, and freeze that unaccelerated result as the `NC05` baseline (do not change `HashMap`'s 6-lane layout before attributing callback reentry, `Option` materialization, and lane traffic). Triage all **46 paused `NC01-NC06` blocks + 3 `kagari-sema` test support blocks** by actual dependency: restore every case covered by current interfaces; record explicit ownership for cases depending on `SL01` (e.g., lazy `split`), undelivered concrete collection `Eq`/`Hash`, or legacy generic list algorithms without deleting assertions to force green; restore original collection/GC workloads (`arrays`, `maps`, and existing GC/SDK/stdlib regression suites) with exact checksum/contract verification and run `standard.kbc`/`standard.map` `--check`. **(2) Complete lane-backed external `BTreeMap<i32, T>` witness (proving real node splits, not a Std deliverable):** extend beyond a 2-lane sorted array to cover **non-root split, root split, overwrite, lookup, ordered iteration, reference-value GC via standalone `.kbc`, and prepare-failure rollback (no half-split tree)** while retaining existing take and reload coverage (no generic comparator, no full delete rebalancing, never wrapping Rust `std::collections::BTreeMap`). **(3) Optional gated primitive fast-path experiments (not mandatory `NC05` completion gates):** never bypass a `NativeCallableOrigin::ProtocolAdapter` script body merely from `(ProtocolAdapter, type)`—activate only when the linker proves the **exact target executable body** matches the Core primitive operation, falling back to ordinary callbacks otherwise. Run `i32` first as a vertical experiment (reusing the exact hash algorithm, verifying existing stored hashes, reload, custom-key callbacks, and cancellation checkpoints), then test `String` and `Vec::eq` independently (never bitwise-comparing IEEE `f32`/`f64`: `+0.0 == -0.0`, `NaN != NaN`). Retain each experiment only with both an equivalence proof and stable paired benchmark gain; keeping the ordinary callback path does not block `NC05`. *(Single authoritative deliverable inventory for `Vec`/`HashMap`/`HashSet` stays in [collection-access.md](spec/collection-access.md) and this plan.)* |
 | **NC06** | **Final Acceptance, Miri & Docs Closure (No New Capabilities)** | `docs/`, `kagari-runtime`, `kagari-stdlib` | Final acceptance only—no new features. Strict-provenance Miri on `heap::storage::native`, `vm::native`, and collection payloads; reload + retained-closure + async-park + Host-containment integration tests; update [architecture/runtime.md](architecture/runtime.md), [spec/collection-access.md](spec/collection-access.md) (removing stale Rust-std-hash and dynamic-interface `sort_by_key` wording), and [implementation-roadmap.md](implementation-roadmap.md), then retire this plan per `AGENTS.md`. |
 
 ---
@@ -772,6 +774,124 @@ builder from callback dispatch, GC, or result allocation.
 `NC05` owns paused consumer triage, admitted primitive experiments, the external
 B-tree witness, and historical/Lua benchmarks. Concrete container `Eq`/`Hash`
 and transparent container DTO encoding were not added here.
+
+## NC05 checkpoint and handoff
+
+All 46 paused blocks and three Sema support blocks were reconnected to current
+contracts: 41 Sema test blocks (including the Std UI runner), three Compiler
+checks, one Analyzer check, and the original Lua harness's 0/1-input check. The
+updated tests use authored Std identities and canonical typed facts. The Compiler
+checks direct checked `Vec` imports, the fluent `push` result, the MIR effects
+summary, and a deliberately wrong Native call reaching the arity verifier. The
+Analyzer checks that the packaged `Vec`, Core `Option` and `Iterator` docs retain
+their source locations independently of a same-named application declaration.
+
+The Std [map alias regression](../crates/kagari-stdlib/tests/fixtures/collections/map-aliases.kgr)
+again uses real `Vec` storage for the source, captured state and mapped results;
+the separate custom-source and failure/cutoff tests still run. The SDK artifact
+suite reconnects inferred nested collection/callback types, typed collections
+returned from generic default methods, and iterator construction with custom
+hash/equality call counts and last-value-wins. The [historical enum program](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+runs all 16 original cases on a stripped artifact at 1,024 items per case:
+11 triangular sums (523,776) and five typed rooted vectors (length 1,024). The
+[SDK consumer](../crates/kagari/tests/compact_composition/enum_storage.rs)
+forces reclamation of discarded ballast under a 256 KiB actor quota while each
+vector remains rooted, then reads its length and, for `Vec<Option<u64>>`, checks
+the retained payload sum. This is integrated GC evidence, not a comparison to
+v1's explicit collection times, root registries or allocator/occupancy counters.
+The legacy `library_measurements` sort-timing harness stays in Git history
+(`328797b10^`): in particular its primitive versus callback split does not exist
+in current Std sorting. The [Vec benchmark](../crates/kagari/examples/vec_microbenchmark/main.rs)
+reports current routes with its own workload, not a substituted historical sample.
+
+The [external ordered provider](../crates/kagari-runtime/tests/compact_facade/generic_publication.rs)
+now runs a [real B-tree](../crates/kagari-runtime/tests/compact_facade/generic_publication/tree.rs)
+with a scalar topology lane and a separate traced value lane. An independent
+shape/count and ordered-content oracle identifies the root-leaf split, non-root
+split, and subsequent internal-root split. An injected rejection *after* staging
+in the public rebuild transaction leaves contents, length, order and shape
+intact; retry publishes the new level. Overwrite, lookup, interpolated `String`
+survival under quota-forced GC, old-literal survival, stale publication rejection,
+and the original single-leaf `take_largest` path all pass via standalone `.kbc`.
+Rebuilding topology on insertion and rank-based traversal are bounded test choices,
+not proposed Std container performance or deletion policies.
+
+Remaining scope stays with its owner:
+
+| Dependency | Disposition |
+| --- | --- |
+| Lazy `String.split` | [SL01](stdlib-expansion-plan.md) migrates the [eager split fixture](../crates/kagari/tests/fixtures/language/string_methods/ordinary/split_is_eager_preserves_empty_fields_and_constructs_a_rooted_list.kgr) without dropping empty-field, Unicode or order assertions. |
+| Concrete container content `Eq`/`Hash` | Std collection follow-up, not NC06. The [legacy content fixture](../crates/kagari/tests/fixtures/language/collection_interfaces/ordinary/concrete_content_protocols_and_interface_helpers.kgr) retains those expectations. Sema checks `PartialEq` recovery on an unknown element separately from known missing `Eq` and `Hash` implementations. |
+| Legacy generic or additional concrete list algorithms | Std collection follow-up, not NC06. [Custom defaults](../crates/kagari/tests/fixtures/language/list_algorithms/ordinary/custom_container_reuses_native_defaults_with_linear_read_traversal.kgr) still need interface `dedup`, `reverse`, `retain`; the [concrete fixture](../crates/kagari/tests/fixtures/language/list_algorithms/ordinary/vec_algorithms_preserve_copies_aliases_and_order.kgr) still needs `reverse`/`distinct`. These are not the restored static sorting extensions. |
+| Concrete cursor across a parked owned drive | NC06's async-park integration owns that combination. The old [Script iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr) is not substituted for evidence about a parked `Vec` cursor. |
+
+### Frozen original collection baseline (Windows, 2026-12-10)
+
+Restored benchmark harness on `5e6589fb3` plus this test/driver checkpoint;
+no production Runtime/Std performance patch. Windows 11 build 26300, Intel
+Core i9-12900K (24 logical CPUs, 64 GiB), Rust/Cargo 1.100.0 MSVC, LLVM 23.1.5.
+Workspace Release (`opt-level=3`), default Cargo parallelism and warmed build
+cache, Kagari source/native/Std features with JIT off, vendored PUC Lua 5.4.9
+(`lua-src` 551.0.2). Seven sequential fresh processes, three warmups and eleven
+samples per engine in each process, alternating route/workload order. No build
+or profiling during the timing samples. Build wall time 20.002 s was excluded.
+The separate `--check` run and all timing samples passed independent Rust
+checksums. Original workload files, sizes and Rust references are unchanged.
+Times are medians of per-process medians in µs per whole invocation; ratios are
+medians and ranges of within-process pairs, not ratios of independent medians.
+
+| Original workload | Kagari µs | Lua µs | Kagari/Lua [range] |
+| --- | ---: | ---: | ---: |
+| `maps` (1,000; checksum 47,995) | 2,754.400 | 75.500 | 36.53× [34.16, 38.02] |
+| `arrays` (2,000; checksum 286,670) | 1,134.500 | 75.600 | 15.24× [14.14, 15.53] |
+| `fibonacci` | 743.300 | 297.900 | 2.50× [2.46, 2.52] |
+| `entry` | 0.086 | 0.037 | 2.30× [2.23, 2.40] |
+| `calls` | 325.200 | 214.100 | 1.52× [1.43, 1.53] |
+| `branches` | 928.400 | 667.500 | 1.39× [1.38, 1.41] |
+| `arithmetic` | 379.600 | 366.400 | 1.04× [1.02, 1.04] |
+
+```text
+uv run --locked scripts/benchmark_lua.py --check --interpreter-only
+uv run --locked scripts/benchmark_lua.py --interpreter-only --runs 7 --freeze-baseline target/nc05-unaccelerated/kagari-lua-benchmark.exe
+```
+
+Frozen executable SHA-256 `d02ff1d5b0182ca0246e7bbc5fcf0e6783f695b5e254522c3f1de6adc9be173f`;
+workload SHA-256 `5157bff8e9f6278a38f6879dae0df9a828bc6b504cf2ecfe00cbc8006d3a5907`.
+The runner validates a later comparison against the frozen executable and report.
+
+The `maps` input performs 2,000 inserts/overwrites and 2,000 successful reads.
+[Probe](../crates/kagari-stdlib/src/collections/hash/table.rs#L101-L152) makes one
+checked Hash call per operation and at least one equality call for each hit
+(at least 3,000 across overwrite and read). A read also
+[materializes `Some`](../crates/kagari-stdlib/src/collections/hash.rs#L212-L225)
+2,000 times. At the final 2,048 buckets and 1,536 row capacity, the six lanes
+have 45,056 B of data backing (about 45 B/live entry): 4 B/bucket head plus
+24 B/capacity row for next, previous, hash, `i32` key and `i32` value. This
+excludes headers, staged peak and boxed results. In a separate allocation build
+(`--features diagnostics`, not timed), one cold and one warmed `maps` call
+made 87/68 Rust allocator requests for 134,216/99,712 requested B; `arrays` made
+34/25 for 21,204/16,644 B. Those counters are neither GC object counts nor RSS.
+The checked operations and backing sizes identify separate costs, not their
+individual shares of wall time. `arrays` is a growing Vec workload, not the
+builtin fixed `[T]` array microbenchmark.
+
+No primitive fast path was attempted or retained. A linked
+[`ProtocolAdapter`](../crates/kagari-runtime/src/code/native.rs#L541-L560) target
+resolves an exact Script callback, but its tag and signature do not prove the
+operation it executes. An optional later experiment needs an executable recipe
+proof and cancellation/reload controls, then stable paired gains. No layout
+change or additional public API was needed for NC05.
+
+Local gates passed: selected Sema, Compiler, Analyzer, Std documentation and
+execution, SDK/DTO, external provider and staged rebuild tests; benchmark
+checksums/edge inputs and Python evidence tests; independently linked
+frontend-free Std `.kbc`; Core/Std image and map `--check`; fixture formatting;
+and all four workspace quality gates. A package-only Compiler build initially
+reused outdated embedded Std declarations (missing `inconsistent_collection_length`)
+against the current image. `cargo clean -p kagari-std-source --profile dev` and
+an isolated rerun passed all three checks without changing admission. No unsafe
+code changed in `NC05`; final Miri and integrated acceptance remain NC06 work.
+Full workspace tests and feature/backend/platform matrices remain CI-only.
 
 ## Local Verification Gate (Per Phase)
 

@@ -291,16 +291,7 @@ impl ExecutionRoutes {
     }
 }
 
-fn original_available(name: &str) -> bool {
-    !matches!(name, "arrays" | "maps")
-}
-
 fn run(workload: &Workload, options: &Options) {
-    assert!(
-        original_available(workload.name),
-        "{} needs a withdrawn concrete collection provider",
-        workload.name
-    );
     let kagari_source = workload.kagari.replace("__N__", &workload.size.to_string());
     let lua_source = workload.lua.replace("__N__", &workload.size.to_string());
     let record = Record {
@@ -443,10 +434,7 @@ fn main() {
         run(workload, &options);
         return;
     }
-    let mut workloads: Vec<_> = WORKLOADS
-        .iter()
-        .filter(|workload| original_available(workload.name))
-        .collect();
+    let mut workloads: Vec<_> = WORKLOADS.iter().collect();
     if options.reverse {
         workloads.reverse();
     }
@@ -457,19 +445,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-
-    /* Temporarily paused: stdlib restoration (NC01-NC06).
+    use super::{Options, WORKLOADS, Workload, run};
     #[test]
     fn matched_scripts_handle_empty_and_single_element_inputs() {
         let options = Options {
             samples: 1,
             warmups: 0,
             reverse: false,
-            interpreter_only: false,
+            interpreter_only: true,
             profile: None,
             workload: None,
             numeric_matrix: false,
             source_forms: false,
+            cost_breakdown: false,
+            micro_ops: false,
+            micro_counts: None,
             shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
@@ -489,5 +479,4 @@ mod tests {
             }
         }
     }
-    */
 }

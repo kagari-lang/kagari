@@ -1,0 +1,15 @@
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn preserve(iter: Iterator<Item = i32>) -> Iterator<Item = i32> {
+    identity::<Iterator<Item = i32>>(iter)
+}
+
+fn sum<I: Iterator<Item = i32>>(iter: I) -> i32 {
+    iter.sum()
+}
+
+fn main() -> i32 {
+    sum([20, 22].iter())
+}

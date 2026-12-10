@@ -4,14 +4,17 @@ use crate::query_tests::{
     definition_path, fixture_module, project_packages, set_fixture, standard_documents,
     with_standard_sources,
 };
-use kagari_base::{identity::DefinitionKind, span::Span};
+use kagari_base::{
+    identity::{DefinitionKind, ModuleIdentity},
+    span::Span,
+};
 use kagari_core_source::packaged_modules;
 use kagari_sema::{
     db::SemanticDb, declarations::DeclarationId, semantic::signatures::FunctionImplementation,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_syntax::ast::borrow::AstNode;
-use kagari_types::language::Protocol;
+use kagari_types::language::{Protocol, binding::option_declaration};
 use std::collections::{HashMap, HashSet};
 
 #[test]
@@ -258,7 +261,6 @@ fn same_named_declarations_and_inline_modules_keep_their_own_documentation() {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn installed_native_docs_are_owned_by_the_snapshot() {
     let mut sources = SourceDatabase::default();
@@ -271,20 +273,23 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
         .unwrap();
     let mut database = SemanticDb::default();
     let snapshot = database
-        .snapshot(sources.snapshot(), &Default::default())
+        .snapshot(
+            with_standard_sources(sources.snapshot()),
+            &Default::default(),
+        )
         .unwrap();
     drop(database);
-    for name in ["Vec", "Option", "Iterator"] {
+    for (name, module) in [
+        (
+            "Vec",
+            ModuleIdentity::new("kagari-std", ["collections"]).unwrap(),
+        ),
+        ("Option", option_declaration().module().clone()),
+        ("Iterator", Protocol::Iterator.module()),
+    ] {
         let file = snapshot
-            .files()
-            .find(|file| {
-                file.source().module_identity()
-                    == &if name == "Iterator" {
-                        Protocol::Iterator.module()
-                    } else {
-                        kagari_stdlib::namespaces::type_owner(name)
-                    }
-            })
+            .modules()
+            .find(|file| file.source().module_identity() == &module)
             .unwrap();
         let declaration = file
             .declarations()
@@ -309,7 +314,7 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
         );
     }
     let declaration = snapshot
-        .file(user)
+        .module(user)
         .unwrap()
         .declarations()
         .iter()
@@ -317,13 +322,13 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
         .unwrap();
     assert_eq!(
         snapshot
-            .queries().documentation(&declaration.id)
+            .queries()
+            .documentation(&declaration.id)
             .unwrap()
             .documentation,
         "User Option."
     );
 }
-*/
 
 #[test]
 fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {

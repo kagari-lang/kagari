@@ -11,17 +11,27 @@ use crate::{
     },
     tests::common,
 };
-use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    abi::representation::ValueType, declarations::callable::CallableImplementation,
+    operations::BinaryOp,
+};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     function::MirFunction,
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{CallTarget, Constant, Instruction, MirValue, Terminator},
     verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
 use kagari_sema::{
     aggregates::implementations::ImplementationSearchError, program::CheckedProgram,
 };
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
+const STANDARD_VEC_EFFECTS: &str = include_str!("../../tests/fixtures/standard-vec-effects.kgr");
 
 /// Exercise module-local admissions without debiting the provider closure's products.
 /// The planner still receives the admitted complete semantic environment.
@@ -650,21 +660,9 @@ fn integer_operations_expose_traps_to_downstream_backends() {
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn records_ir_function_effect_summary() {
-    let analyzed = common::program_ok_with_io(
-        r#"
-use std::io::print;
-
-fn main() -> u64 {
-    val values = Vec::from([1, 2]);
-    values.push(3);
-    print("ok");
-    values.len()
-}
-"#,
-    );
+    let analyzed = common::program_ok_with_io(STANDARD_VEC_EFFECTS);
     let ir = lower_root(&analyzed, &Default::default()).expect("ir lowering should succeed");
     let effects = ir.functions[0].effects;
 
@@ -677,7 +675,6 @@ fn main() -> u64 {
     assert!(effects.touches_runtime);
     assert!(effects.may_trap);
 }
-*/
 
 #[test]
 fn records_ir_source_span_and_local_debug_metadata() {
@@ -904,55 +901,67 @@ fn main() -> i32 {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn foundation_calls_lower_to_checked_native_imports() {
-    let analyzed = common::program_ok(
-        r#"
-fn main() -> u64 {
-    val values = Vec::from([1, 2]);
-    values.push(3);
-    values.pop();
-    values.len()
-}
-"#,
-    );
-    let program = lower_program_with_demands(&compilation(&analyzed), &Default::default(), None).unwrap();
-    let ir = program
-        .modules()
+    let analyzed = common::program_ok_with_io(STANDARD_VEC_EFFECTS);
+    let ir = lower_root(&analyzed, &Default::default()).unwrap();
+    let owner = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
+    let provider = super::standard::evidence()
         .iter()
-        .find(|module| &module.identity == program.root())
+        .find(|module| module.identity == owner)
         .unwrap();
-    let function = &ir.functions[0];
+    let function = ir
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .unwrap();
+    let calls = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::Call {
+                callee: CallTarget::Native(import),
+                ..
+            } => Some(import),
+            _ => None,
+        });
 
+    let mut inherent_impl = None;
     for member in ["push", "pop", "len"] {
-        let expected = common::standard_vec_binding(member);
-        let calls = function
-            .blocks
+        let imports: Vec<_> = calls
+            .clone()
+            .filter(|import| import.instance.declaration.name() == Some(member))
+            .collect();
+        let [import] = imports.as_slice() else {
+            panic!("expected one native Vec::{member} import, got {imports:?}");
+        };
+        let declaration = &import.instance.declaration;
+        assert_eq!(declaration.module(), &owner);
+        // Fluent `push` identifies the inherent impl rather than `MutableList`.
+        let parent = declaration.parent().unwrap();
+        assert_eq!(*inherent_impl.get_or_insert(parent), parent);
+        let installed = provider
+            .native_declarations
             .iter()
-            .flat_map(|block| &block.instructions)
-            .filter_map(|instruction| {
-                let Instruction::Call {
-                    callee: CallTarget::Native(import),
-                    ..
-                } = instruction
-                else {
-                    return None;
-                };
-                (import.binding.clone() == expected)
-                    .then_some(import)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(calls.len(), 1, "{expected:?}");
+            .find(|item| &item.declaration == declaration)
+            .unwrap();
+        assert_eq!(
+            installed.function.implementation,
+            CallableImplementation::Native(import.binding.clone())
+        );
+        let receiver = &import.signature.params[0];
+        let TyKind::NativeObject(vec) = receiver.kind() else {
+            panic!("Vec::{member} receiver: {receiver:?}");
+        };
+        assert_eq!(vec.declaration.name(), Some("Vec"));
+        assert_eq!(vec.declaration.module(), &owner);
+        assert_eq!(vec.arguments, [Ty::builtin(BuiltinType::I32)]);
         if member == "push" {
-            assert_eq!(
-                calls[0].signature.result, calls[0].signature.params[0],
-                "Vec::push must return its receiver, not Unit"
-            );
+            assert_eq!(&import.signature.result, receiver, "Vec::push is fluent");
         }
     }
 }
-*/
 
 #[test]
 fn lowers_tuple_array_struct_and_access_expressions() {

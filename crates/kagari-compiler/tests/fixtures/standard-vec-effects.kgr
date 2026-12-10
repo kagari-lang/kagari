@@ -1,0 +1,9 @@
+use std::io::print;
+
+fn main() -> u64 {
+    val values = Vec::from([1, 2]);
+    values.push(3);
+    values.pop();
+    print("ok");
+    values.len()
+}

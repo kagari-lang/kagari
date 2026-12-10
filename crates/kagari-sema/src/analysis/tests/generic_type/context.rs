@@ -3,7 +3,6 @@ use crate::typeck::table::CallTarget;
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source::SourceFile;
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn body_constraints_use_later_arguments_and_local_uses() {
     for body in [
@@ -25,8 +24,7 @@ fn body_constraints_use_later_arguments_and_local_uses() {
                 "use std::collections::{{HashMap, HashSet}}; struct Marker<T> {{ val value: i32 }} fn consume<T>(marker: Marker<T>, seed: T) {{}} fn apply<T, U>(callback: fn(T) -> U, value: T) -> U {{ callback(value) }} fn main() {{ {body} }}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert!(
             analysis.diagnostics().is_empty(),
             "{body}: {:?}",
@@ -35,7 +33,6 @@ fn body_constraints_use_later_arguments_and_local_uses() {
         assert!(analysis.into_codegen().is_ok());
     }
 }
-*/
 
 #[test]
 fn unresolved_body_variables_and_conflicting_uses_are_rejected() {
@@ -104,7 +101,6 @@ fn main() { val value = choose(Sink { seed: 0 }); }
     assert!(analysis.into_codegen().is_err());
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn explicit_enum_arguments_check_units_payloads_and_constraints() {
     for (body, valid) in [
@@ -127,8 +123,7 @@ fn explicit_enum_arguments_check_units_payloads_and_constraints() {
                 "use std::collections::HashMap; use std::hash::{{Hash}};\nenum Token<T> {{ Empty, Data(T) }} enum Key<T: Eq + Hash> {{ Empty }} fn main() {{ {body} }}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert_eq!(
             analysis.diagnostics().is_empty(),
             valid,
@@ -138,7 +133,6 @@ fn explicit_enum_arguments_check_units_payloads_and_constraints() {
         assert_eq!(analysis.into_codegen().is_ok(), valid, "{body}");
     }
 }
-*/
 
 #[test]
 fn nominal_and_call_constraints_share_recursive_comparable_binders() {
@@ -165,18 +159,20 @@ fn nominal_and_call_constraints_share_recursive_comparable_binders() {
     assert!(analysis.into_codegen().is_err());
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn partial_nominal_arguments_check_known_outer_standard_constraints() {
-    for (bound, argument, expected_constraints) in [
-        ("Eq + Hash", "[Missing]", 2),
-        ("Eq + Hash", "Vec<Missing>", 0),
-        ("Eq + Hash", "Missing", 0),
-        ("PartialOrd", "[Missing]", 1),
-        ("Neg", "HashMap<i32, Missing>", 1),
-        ("Iterable", "[Missing]", 0),
-        ("Iterable", "(Missing, i32)", 1),
-        ("PartialEq", "(Missing, i32)", 0),
+    for (bound, argument, rejected_traits) in [
+        ("Eq + Hash", "[Missing]", &["Eq", "Hash"][..]),
+        // The declared PartialEq impl defers its unknown element bound; Vec
+        // has no Eq/Hash impl to defer, so those fail on the known outer type.
+        ("PartialEq", "Vec<Missing>", &[]),
+        ("Eq + Hash", "Vec<Missing>", &["Eq", "Hash"]),
+        ("Eq + Hash", "Missing", &[]),
+        ("PartialOrd", "[Missing]", &["PartialOrd"]),
+        ("Neg", "HashMap<i32, Missing>", &["Neg"]),
+        ("Iterable", "[Missing]", &[]),
+        ("Iterable", "(Missing, i32)", &["Iterable"]),
+        ("PartialEq", "(Missing, i32)", &[]),
     ] {
         let source = SourceFile::new(
             "partial-bound.kgr",
@@ -184,31 +180,34 @@ fn partial_nominal_arguments_check_known_outer_standard_constraints() {
                 "use std::collections::HashMap; use std::hash::Hash; use std::ops::Neg; struct Restricted<T: {bound}> {{ val value: i32 }} fn take(value: Restricted<{argument}>) {{}}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
-        let constraints = analysis
-            .diagnostics()
-            .iter()
-            .filter(|diagnostic| {
-                matches!(
-                    diagnostic.kind,
-                    DiagnosticKind::StandardConstraintNotSatisfied { .. }
-                        | DiagnosticKind::GenericBoundNotSatisfied { .. }
-                )
-            })
-            .count();
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
+        let diagnostics = analysis.diagnostics();
+        let mut rejected = Vec::new();
+        let mut unresolved_annotation = false;
+        for diagnostic in diagnostics {
+            match &diagnostic.kind {
+                DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. } => {
+                    rejected.push(trait_name.as_str())
+                }
+                DiagnosticKind::UnknownType { type_name, .. } if type_name.contains("Missing") => {
+                    unresolved_annotation = true
+                }
+                other => panic!("{bound}: {argument}: unexpected diagnostic {other:?}"),
+            }
+        }
+        rejected.sort_unstable();
+        assert!(
+            unresolved_annotation,
+            "{bound}: {argument}: {diagnostics:?}"
+        );
         assert_eq!(
-            constraints,
-            expected_constraints,
-            "{bound}: {argument}: {:?}",
-            analysis.diagnostics()
+            rejected, rejected_traits,
+            "{bound}: {argument}: {diagnostics:?}"
         );
         assert!(analysis.into_codegen().is_err());
     }
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn partial_annotations_preserve_independent_container_constraint_errors() {
     // A diverging initializer isolates annotation diagnostics from constructor
@@ -222,44 +221,45 @@ fn partial_annotations_preserve_independent_container_constraint_errors() {
         "fn main() { val value: TYPE = loop {}; }",
         "struct Marker<T> { val value: i32 } fn main() { Marker<TYPE> { value: 7 }; }",
     ] {
-        for (annotation, expected_constraints) in [
-            ("HashMap<f32, Missing>", 1),
-            ("HashMap<Missing, i32>", 0),
-            ("HashMap<i32, (Missing, HashSet<f32>)>", 1),
+        for (annotation, rejected_keys) in [
+            ("HashMap<f32, Missing>", &["f32"][..]),
+            ("HashMap<Missing, i32>", &[]),
+            ("HashMap<i32, (Missing, HashSet<f32>)>", &["f32"]),
             // Maps have no Eq/Hash implementation; both the outer key and the
             // inner f32 key independently violate their collection contracts.
-            ("HashMap<HashMap<f32, Missing>, i32>", 2),
+            (
+                "HashMap<HashMap<f32, Missing>, i32>",
+                &["HashMap<f32, <error>>", "f32"],
+            ),
         ] {
             let text = format!(
                 "use std::collections::{{HashMap, HashSet}}; {}",
                 template.replace("TYPE", annotation)
             );
             let source = SourceFile::new("partial-constraints.kgr", text.clone());
-            let analysis = analyze_with_standard(&source)
-                .expect("installed declaration analysis");
-            let constraints = analysis
+            let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
+            let mut actual = analysis
                 .diagnostics()
                 .iter()
-                .filter(|diagnostic| {
-                    matches!(
-                        diagnostic.kind,
-                        DiagnosticKind::StandardConstraintNotSatisfied { .. }
-                    )
+                .filter_map(|diagnostic| match &diagnostic.kind {
+                    DiagnosticKind::GenericBoundNotSatisfied {
+                        type_name,
+                        trait_name,
+                    } => Some((type_name.as_str(), trait_name.as_str())),
+                    _ => None,
                 })
-                .count();
-            assert_eq!(
-                constraints,
-                expected_constraints,
-                "{text}: {:?}",
-                analysis.diagnostics()
-            );
+                .collect::<Vec<_>>();
+            actual.sort_unstable();
+            let expected = rejected_keys
+                .iter()
+                .flat_map(|key| [(*key, "Eq"), (*key, "Hash")])
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{text}: {:?}", analysis.diagnostics());
             assert!(analysis.into_codegen().is_err(), "{text}");
         }
     }
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn explicit_struct_arguments_check_identity_arity_bounds_and_fields() {
     for (body, valid) in [
@@ -282,8 +282,7 @@ fn explicit_struct_arguments_check_identity_arity_bounds_and_fields() {
                 "use std::collections::HashMap; use std::hash::{{Hash}};\nstruct Marker<T> {{ val value: i32 }} struct Key<T: Eq + Hash> {{ val value: i32 }} fn main() {{ {body} }}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert_eq!(
             analysis.diagnostics().is_empty(),
             valid,
@@ -293,7 +292,6 @@ fn explicit_struct_arguments_check_identity_arity_bounds_and_fields() {
         assert_eq!(analysis.into_codegen().is_ok(), valid);
     }
 }
-*/
 
 #[test]
 fn earlier_constructor_members_supply_context_to_later_members() {
@@ -340,7 +338,6 @@ fn earlier_constructor_members_supply_context_to_later_members() {
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn local_container_annotations_enforce_the_same_key_bounds_as_signatures() {
     for (source, valid) in [
@@ -369,10 +366,8 @@ fn local_container_annotations_enforce_the_same_key_bounds_as_signatures() {
             true,
         ),
     ] {
-        let analysis = analyze_with_standard(
-            &SourceFile::new("key-context.kgr", source),
-        )
-        .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&SourceFile::new("key-context.kgr", source))
+            .expect("installed declaration analysis");
         assert_eq!(
             analysis.diagnostics().is_empty(),
             valid,
@@ -380,17 +375,23 @@ fn local_container_annotations_enforce_the_same_key_bounds_as_signatures() {
             analysis.diagnostics()
         );
         if !valid {
-            assert!(analysis.diagnostics().iter().any(|d| matches!(
-                d.kind,
-                DiagnosticKind::StandardConstraintNotSatisfied { .. }
-            )));
+            let key = if source.contains("<f32") { "f32" } else { "T" };
+            for bound in ["Eq", "Hash"] {
+                assert!(
+                    analysis.diagnostics().iter().any(|d| matches!(
+                        &d.kind,
+                        DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name }
+                            if type_name == key && trait_name == bound
+                    )),
+                    "{source}: {:?}",
+                    analysis.diagnostics()
+                );
+            }
         }
         assert_eq!(analysis.into_codegen().is_ok(), valid);
     }
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn empty_container_context_is_shared_by_all_expression_positions() {
     for body in [
@@ -402,8 +403,7 @@ fn empty_container_context_is_shared_by_all_expression_positions() {
         "use std::collections::HashMap; fn main() { var map: HashMap<i32, bool> = HashMap::new(); map = HashMap::new(); }",
     ] {
         let source = SourceFile::new("empty-context.kgr", body);
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert!(
             analysis.diagnostics().is_empty(),
             "{body}: {:?}",
@@ -416,16 +416,12 @@ fn empty_container_context_is_shared_by_all_expression_positions() {
         "use std::collections::{HashMap, HashSet};\nfn make() -> HashMap<i32, bool> { HashSet::new() }",
         "fn make() -> [i32] { [true] }",
     ] {
-        let analysis = analyze_with_standard(
-            &SourceFile::new("invalid-empty-context.kgr", source),
-        )
-        .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&SourceFile::new("invalid-empty-context.kgr", source))
+            .expect("installed declaration analysis");
         assert!(analysis.into_codegen().is_err(), "{source}");
     }
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn assignment_context_uses_checked_target_types_without_bypassing_writeability() {
     for (body, valid) in [
@@ -460,8 +456,7 @@ fn assignment_context_uses_checked_target_types_without_bypassing_writeability()
                 "struct Marker<T> {{ val value: i32 }} struct Box {{ var marker: Marker<i32> }} enum Token<T> {{ Empty }} fn main() {{ {body} }}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert_eq!(
             analysis.diagnostics().is_empty(),
             valid,
@@ -471,7 +466,6 @@ fn assignment_context_uses_checked_target_types_without_bypassing_writeability()
         assert_eq!(analysis.into_codegen().is_ok(), valid);
     }
 }
-*/
 
 #[test]
 fn caller_owned_binders_are_context_but_uninferred_callee_binders_are_not() {

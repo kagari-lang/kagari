@@ -1,17 +1,22 @@
 use crate::{
-    aggregates::implementations::ImplementationSearchLimits,
+    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
     db::{ProjectView, SemanticDb},
     language::{semantics as traits, semantics::ProtocolSemantics},
     semantic::signatures::FunctionImplementation,
-    tests::with_foundation_sources,
+    tests::{analyze_with_standard, with_foundation_sources},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_source::{
     identity::FileId,
+    source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 fn fixture_trait(name: &str) -> DefinitionId {
     let (package, module) = match name {
@@ -25,24 +30,13 @@ fn fixture_trait(name: &str) -> DefinitionId {
         .unwrap()
 }
 
-/* stdlib test support paused (NC01-NC06).
-fn fixture_native(name: &str, kind: DefinitionKind) -> DefinitionId {
-    let (package, module) = match name {
-        "Vec" => ("kagari-alloc", "vec"),
-        "CollectionCursor" => ("kagari-core", "iter"),
-        "HashMap" => ("kagari-std", "collections"),
-        _ => panic!("unexpected fixture type {name}"),
-    };
-    DefinitionId::root(ModuleIdentity::new(package, [module]).unwrap()).unwrap().child(kind, name, 0).unwrap()
-}
-
-fn foundation_interface(definitions: &Declarations, name: &str) -> NominalTy {
+fn collection_application(declaration: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
     NominalTy {
-        declaration: definitions.canonical_source_name(&fixture_trait(name)).cloned().unwrap(),
-        arguments: vec![],
+        declaration,
+        arguments,
         associated_types: Default::default(),
     }
-} */
+}
 
 fn snapshot(text: &str) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
@@ -58,105 +52,97 @@ fn snapshot(text: &str) -> (ProjectView, FileId) {
     (snapshot, root)
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
-fn native_receivers_require_installed_impls_and_exact_host_access() {
-    let (snapshot, root) = snapshot("fn main() {}");
-    let authoring_catalog = snapshot
-        .file(root)
-        .unwrap()
-        .to_unverified();
-    let definitions = &authoring_catalog.facts().declarations;
-    let catalog = &authoring_catalog.facts().aggregates;
-    let item = Ty::Builtin(BuiltinType::I32);
-    let mutable = Ty::NativeObject(NominalTy {
-        declaration: definitions.canonical_source_name(&fixture_native("Vec", DefinitionKind::NativeType)).cloned()
-            .unwrap(),
-        arguments: vec![item.clone()],
-        associated_types: Default::default(),
-    });
-    let array = Ty::Array(Box::new(item.clone()));
+fn native_receivers_require_declared_impls_and_satisfied_bounds() {
+    let source = SourceFile::new(
+        "native-collections.kgr",
+        "native struct BareCursor<T>; fn inspect(cursor: BareCursor<i32>) {}",
+    );
+    let analysis = analyze_with_standard(&source).unwrap();
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    let facts = analysis.facts();
+    let cancel = Default::default();
+    let catalog = facts.aggregates.scope(&cancel).unwrap();
+    let empty_catalog = AggregateCatalog::default();
+    let empty = empty_catalog.scope(&cancel).unwrap();
+    let bounds = Default::default();
+    let collections = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
+    let native = |name, arguments| {
+        let declaration = facts
+            .declarations
+            .top_level(&collections, DefinitionKind::NativeType, name)
+            .unwrap();
+        Ty::native_object(collection_application(declaration.clone(), arguments))
+    };
+    let item = Ty::builtin(BuiltinType::I32);
+    let vec = native("Vec", vec![item.clone()]);
+    let array = Ty::array(Box::new(item.clone()));
     for kind in ["List", "MutableList"] {
-        let mut interface = foundation_interface(definitions, kind);
-        interface.arguments.push(item.clone());
+        let interface = collection_application(fixture_trait(kind), vec![item.clone()]);
         assert!(
-            AggregateCatalog::default()
-                .declared_implementation( &interface, &mutable, &Default::default())
+            empty
+                .declared_implementation(&interface, &vec, &bounds, &cancel)
                 .is_none()
         );
         assert!(!traits::intrinsic_applies(
-            definitions,
-            &interface,
-            &mutable,
-            None,
-            &Default::default()
+            &interface, &vec, &empty, &bounds, &cancel
         ));
         assert!(
             catalog
-                .declared_implementation( &interface, &mutable, &Default::default())
+                .declared_implementation(&interface, &vec, &bounds, &cancel)
                 .is_some()
         );
         // Fixed arrays cannot acquire List/MutableList from shared buffer layout.
         assert!(
             catalog
-                .declared_implementation( &interface, &array, &Default::default())
-                .is_none()
-        );
-        assert!(
-            catalog
                 .concrete_interface_implementation(
                     &interface,
                     &array,
-                    &Default::default(),
+                    &bounds,
                     ImplementationSearchLimits {
                         max_checks: 4096,
                         max_depth: 64
                     },
-                    &Default::default()
+                    &cancel,
                 )
                 .unwrap()
                 .is_none()
         );
     }
+
+    let cursor = &facts
+        .typed
+        .signatures
+        .functions()
+        .iter()
+        .find(|f| f.name == "inspect")
+        .unwrap()
+        .params[0]
+        .ty;
+    assert!(matches!(cursor.kind(), TyKind::NativeObject(_)));
+    let iterator = Protocol::Iterator.nominal(&catalog).unwrap();
     assert!(
-        traits::iteration_outputs(
-            definitions,
-            Protocol::Iterator,
-            &Ty::NativeObject(NominalTy {
-                declaration: definitions.canonical_source_name(&fixture_native(
-                        "CollectionCursor",
-                        DefinitionKind::NativeType
-                    ))
-                    .unwrap(),
-                arguments: vec![item],
-                associated_types: Default::default()
-            }),
-            None,
-            &Default::default()
-        )
-        .is_none()
-    );
-    let key = Ty::Builtin(BuiltinType::F64);
-    let target = Ty::NativeObject(NominalTy {
-        declaration: definitions.canonical_source_name(&fixture_native("HashMap", DefinitionKind::NativeType)).cloned()
-            .unwrap(),
-        arguments: vec![key.clone(), Ty::Builtin(BuiltinType::I32)],
-        associated_types: Default::default(),
-    });
-    let mut interface = foundation_interface(definitions, "Map");
-    interface.arguments = vec![key, Ty::Builtin(BuiltinType::I32)];
-    assert!(
-        catalog
-            .declared_implementation_pattern(&interface, &target)
-            .is_some()
-    );
-    assert!(
-        catalog
-            .declared_implementation( &interface, &target, &Default::default())
+        traits::select_intrinsic_application(&iterator, cursor, &catalog, &bounds, &cancel)
             .is_none()
     );
+
+    for (key, admitted) in [(BuiltinType::I32, true), (BuiltinType::F64, false)] {
+        let arguments = vec![Ty::builtin(key), item.clone()];
+        let target = native("HashMap", arguments.clone());
+        let interface = collection_application(fixture_trait("Map"), arguments);
+        assert_eq!(
+            catalog
+                .declared_implementation(&interface, &target, &bounds, &cancel)
+                .is_some(),
+            admitted,
+            "{key:?}"
+        );
+    }
 }
-*/
 
 #[test]
 fn algorithm_trait_names_are_ordinary_user_contracts() {

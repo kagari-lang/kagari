@@ -93,7 +93,6 @@ fn reports_const_dependency_cycle() {
         }));
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn rejects_heap_backed_const_types() {
     let fixture = Fixture::new(
@@ -101,7 +100,7 @@ fn rejects_heap_backed_const_types() {
         "test.kg",
         Environment::Standard,
     );
-    let diagnostics = fixture.analyze(&Default::default()).unwrap().diagnostics();
+    let diagnostics = fixture.result().diagnostics();
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.kind
             == DiagnosticKind::InvalidConstInitializer {
@@ -127,7 +126,6 @@ fn rejects_heap_backed_const_types() {
             }
     }));
 }
-*/
 
 #[test]
 fn reports_function_call_argument_type_mismatch() {
@@ -439,7 +437,6 @@ fn reports_duplicate_function_names() {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn vec_push_arity() {
     let fixture = Fixture::new(
@@ -447,7 +444,7 @@ fn vec_push_arity() {
         "test.kg",
         Environment::Standard,
     );
-    let diagnostics = fixture.analyze(&Default::default()).unwrap().diagnostics();
+    let diagnostics = fixture.result().diagnostics();
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.kind
             == DiagnosticKind::CallArityMismatch {
@@ -457,9 +454,7 @@ fn vec_push_arity() {
             }
     }));
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn map_contains_key_argument() {
     let fixture = Fixture::new(
@@ -467,18 +462,17 @@ fn map_contains_key_argument() {
         "test.kg",
         Environment::Standard,
     );
-    let diagnostics = fixture.analyze(&Default::default()).unwrap().diagnostics();
+    let diagnostics = fixture.result().diagnostics();
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.kind
             == DiagnosticKind::ArgumentTypeMismatch {
                 function_name: "contains_key".to_owned(),
-                parameter_name: "arg1".to_owned(),
+                parameter_name: "key".to_owned(),
                 expected: "String".to_owned(),
                 found: "i32".to_owned(),
             }
     }));
 }
-*/
 
 #[test]
 fn reports_unknown_trait_bounds() {

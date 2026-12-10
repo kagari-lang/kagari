@@ -1,9 +1,8 @@
 # Kagari and Lua comparison
 
-The Compact benchmark runs the original `entry`, `arithmetic`, `branches`,
-`calls`, and `fibonacci` workloads, plus the source-form and numeric suites.
-The archived `arrays` and `maps` fixtures depend on withdrawn concrete collection
-providers. Use their historical revision to reproduce earlier results.
+The Compact benchmark runs all seven original workloads: `entry`, `arithmetic`,
+`branches`, `calls`, `fibonacci`, `arrays`, and `maps`. The unchanged collection
+fixtures run on the restored Std `Vec` and `HashMap` providers.
 
 Pair a Compact workload with the separately frozen pre-cutover binary and report:
 

@@ -9,6 +9,10 @@ mod map_entry_dto;
 mod language;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/enum_storage.rs"]
+mod enum_storage;
+
+#[cfg(feature = "stdlib")]
 use kagari::engine::source::standard;
 use kagari::{
     Runtime,

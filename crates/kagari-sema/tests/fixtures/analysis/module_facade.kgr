@@ -1,0 +1,16 @@
+use pkg::facade::{api as lib, Data as Item};
+
+use pkg::facade;
+
+fn main() -> lib::Data {
+    val lib = 0;
+    val Option = 1;
+    val option: Option<i32> = None;
+    Item {
+        value: {
+            val a: Vec<i32> = facade::new();
+            val b: Vec<i32> = facade::collections::Vec::new();
+            lib::answer() + Item() + lib
+        },
+    }
+}

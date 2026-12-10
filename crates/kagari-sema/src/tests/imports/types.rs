@@ -1,15 +1,21 @@
-use crate::db::SemanticDb;
-use crate::declarations::DeclarationId;
-use crate::tests::imports::{analyze, insert};
+use crate::{
+    db::SemanticDb,
+    declarations::DeclarationId,
+    tests::{
+        imports::{analyze, insert},
+        with_standard_sources,
+    },
+    typeck::table::{CallTarget, ResolvedTypeTarget},
+};
+use kagari_hir::{hir::expr::ExprKind, imports::ResolvedTarget};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::ty::TyKind;
+use kagari_types::{names::NameNamespace, ty::TyKind};
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
-fn module_facade_bindings_share_source_type_call_and_navigation_targets() {
+fn module_facade_bindings_share_canonical_type_and_call_targets() {
     let mut db = SourceDatabase::default();
     let library = insert(
         &mut db,
@@ -19,57 +25,94 @@ fn module_facade_bindings_share_source_type_call_and_navigation_targets() {
     insert(
         &mut db,
         "facade",
-        "pub use pkg::library as api; pub use pkg::library::*; pub use alloc::vec::Vec::new; pub use alloc::vec;",
+        "pub use pkg::library as api; pub use pkg::library::*; pub use std::collections::Vec::new; pub use std::collections;",
     );
-    let text = "use pkg::facade::{api as lib, Data as Item}; use pkg::facade; fn main() -> lib::Data { val lib = 0; val Option = 1; val option: Option<i32> = None; Item { value: { val a: Vec<i32> = facade::new(); val b: Vec<i32> = facade::vec::Vec::new(); lib::answer() + Item() + lib } } }";
+    let text = include_str!("../../../tests/fixtures/analysis/module_facade.kgr");
     let root = insert(&mut db, "root", text);
-    let snapshot = analyze(&db);
-    for offset in [text.find("Data as").unwrap(), text.find("Item").unwrap()] {
-        let targets = snapshot.source_targets_at(root, offset);
-        assert_eq!(targets.len(), 2, "{targets:?}");
-        assert_ne!(targets[0].namespace, targets[1].namespace);
-        assert_ne!(targets[0].target, targets[1].target);
-        assert!(snapshot.source_target_at(root, offset).is_none());
-        assert!(snapshot.definition_at(root, offset).is_none());
-    }
-    let type_target = snapshot
-        .definition_at(root, text.find("lib::Data").unwrap() + 5)
+    let cancel = Default::default();
+    let snapshot = SemanticDb::default()
+        .snapshot(with_standard_sources(db.snapshot()), &cancel)
         .unwrap();
-    let value_target = snapshot
-        .definition_at(root, text.find("Item()").unwrap())
-        .unwrap();
-    assert_ne!(type_target.id, value_target.id);
-    let file = snapshot.file(root).unwrap();
+    let result = snapshot.module(root).unwrap().analyze(&cancel).unwrap();
     assert!(
-        file.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
+        result.diagnostics().is_empty(),
         "{:?}",
-        file.analyze(&Default::default()).unwrap().diagnostics()
+        result.diagnostics()
     );
-    snapshot.check_program(root, &Default::default()).unwrap();
-    for spelling in ["lib::Data", "lib::answer()"] {
-        let target = snapshot
-            .definition_at(
-                root,
-                text.find(spelling).unwrap()
-                    + if spelling.starts_with("lib::") {
-                        "lib::".len()
-                    } else {
-                        0
-                    },
-            )
-            .unwrap();
-        assert_eq!(target.source_location().unwrap().file, library);
-    }
-    assert_eq!(
-        file.source_function_at(text.find("lib::answer()").unwrap() + "lib::".len())
+    snapshot.check_program(root, &cancel).unwrap();
+    let facts = result.facts();
+    let directive = facts
+        .names
+        .imports
+        .directives
+        .iter()
+        .find(|directive| {
+            directive
+                .span
+                .is_some_and(|span| text[span.range.start..span.range.end].contains("Data"))
+        })
+        .expect("dual-namespace import");
+    let targets = directive.resolution.targets().collect::<Vec<_>>();
+    assert_eq!(targets.len(), 2, "{targets:?}");
+    let target = |namespace| {
+        let ResolvedTarget::Source(source) = targets
+            .iter()
+            .find(|target| target.namespace() == namespace)
             .unwrap()
-            .id
-            .unit
-            .file,
-        library
+        else {
+            panic!("expected a source declaration in {namespace:?}");
+        };
+        assert_eq!(source.unit.file, library);
+        facts.names.catalog.source_definition(source).unwrap()
+    };
+    let type_target = target(NameNamespace::Type);
+    let value_target = target(NameNamespace::Value);
+    assert_ne!(type_target, value_target);
+
+    let module = &facts.lowered.module;
+    let table = &facts.typed.type_table;
+    let (return_type, _) = module
+        .nodes
+        .type_ref_sites()
+        .find(|(_, span)| &text[span.start..span.end] == "lib::Data")
+        .unwrap();
+    assert_eq!(
+        table.type_ref(return_type).unwrap().target,
+        Some(ResolvedTypeTarget::Source(type_target.clone()))
     );
+
+    let call_target = |spelling| {
+        module
+            .nodes
+            .expressions()
+            .find_map(|(id, expr)| {
+                let ExprKind::Call { callee, .. } = &expr.kind else {
+                    return None;
+                };
+                let span = module.expr_span(*callee);
+                (&text[span.start..span.end] == spelling)
+                    .then(|| table.call_resolution(id).unwrap().target)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        call_target("Item"),
+        CallTarget::SourceFunction(value_target.clone())
+    );
+    let CallTarget::SourceFunction(answer) = call_target("lib::answer") else {
+        panic!("qualified answer must be a source function");
+    };
+    assert_eq!(answer.name(), Some("answer"));
+    assert_eq!(answer.module(), type_target.module());
+    let constructor = call_target("facade::new");
+    assert_eq!(constructor, call_target("facade::collections::Vec::new"));
+    let CallTarget::SourceFunction(constructor) = constructor else {
+        panic!("both routes must resolve to the authored Native constructor");
+    };
+    assert_eq!(constructor.module().package().as_str(), "kagari-std");
+    assert!(constructor.module().path_eq(&["collections"]));
+    assert_eq!(constructor.name(), Some("new"));
 }
-*/
 
 #[test]
 fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {

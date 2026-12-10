@@ -227,3 +227,14 @@ pub fn result_storage_len(values: Vec<Result<u64, u64>>) -> u64 {
 pub fn error_storage_len(values: Vec<Result<u64, u64>>) -> u64 {
     values.len()
 }
+// Check retained enum payloads after collection, not just the vector length.
+pub fn option_storage_sum(values: Vec<Option<u64>>) -> u64 {
+    var total = 0u64;
+    for value in values {
+        total += match value {
+            Some(payload) => payload,
+            None => 1_000_000u64,
+        };
+    }
+    total
+}

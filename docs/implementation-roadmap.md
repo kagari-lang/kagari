@@ -34,10 +34,9 @@ failures. Full workspace and platform tests remain pending CI.
 Local acceptance exercised a zero-provider script collection and an independent
 frontend-free `Point` consumer (`scripts/check_features.py --core-only`). Full
 workspace tests and feature/backend/platform matrices remain pending CI. The
-[collections plan](native-collections-plan.md) owns the withdrawn `Vec`, `HashMap`
-and `HashSet` providers: the bundled collection, map-alias and documentation-example
-tests that use them still fail at name lookup. They are not evidence about core
-adapter execution. For current ownership and installation see the
+bundled collection, map-alias and documentation-example cases now pass with the
+restored providers; see the [NC05 checkpoint](native-collections-plan.md#nc05-checkpoint-and-handoff).
+For current ownership and installation see the
 [declaration input contract](spec/standard-declarations.md#ownership-and-installation).
 
 ## Strongly typed syntax CI acceptance
@@ -1104,8 +1103,10 @@ sorting and compaction through that public boundary.
 `HashMap`, `HashSet`, and their live cursors.
 [`NC04`](native-collections-plan.md#nc04-checkpoint-and-handoff) moved collection
 methods to direct Native bindings, restored list sorting through ordinary
-interfaces, and retired the legacy Runtime collection adapter. `NC05` and
-`NC06` remain unstarted.
+interfaces, and retired the legacy Runtime collection adapter.
+[`NC05`](native-collections-plan.md#nc05-checkpoint-and-handoff) restored the
+paused consumer coverage, froze the original benchmark and verified the external
+node-splitting provider. `NC06` final acceptance remains unstarted.
 The [NC handoff](native-collections-plan.md#runtime-and-gc-handoff)
 owns restoration of withdrawn providers and their original source, artifact,
 and performance consumers. Do not replay collector integration, privileged
@@ -1116,20 +1117,15 @@ Libraries own concrete storage and algorithms. Runtime supplies checked lane
 access, accounting, tracing, scoped operation protection, revisions, and
 current/retained call selection. The explicit single-entry Serde DTO witness
 uses checked structural conversion and ordinary Map methods, not direct
-container serialization. Remaining source-free consumers and the full external
-`BTreeMap<i32, T>` fixture remain NC work. Builtin Array stays separate.
-Restore original inherited GC
-workloads/gates after provider admission works; passing standalone/call controls
-are not replacements. The stdlib [owned-drive iterator fixture](../crates/kagari-stdlib/tests/fixtures/execution/owned-iterator-invalidation.kgr)
-now uses a Script `Iterable` with a generation check; it does not cover a concrete
-`Vec` cursor. Full standard-library reconstruction remains unstarted.
+container serialization. Builtin Array stays separate. The external B-tree is
+acceptance evidence for the public Native lane API, not a Std deliverable.
 
-The original [enum-layout measurement fixture](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
-and the Lua comparison's historical `arrays` and `maps` workloads remain
-paused. Restore the original executable workloads in `NC05` now that the
-concrete providers are available. The
-[enum layout model](../crates/kagari/examples/enum_layout_baseline/main.rs)
-measures layout and copy costs separately.
+The [enum workload](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+now has an integrated Compact quota/GC regression at the historical input size.
+The Lua comparison's unchanged `arrays` and `maps` now run in the original
+suite. Neither result reruns the retired v1 counters. `NC06` owns the remaining
+async-park integration; the old Script iterator is not evidence for a parked
+concrete `Vec` cursor.
 
 The separate [standard library inventory](standard-library-inventory.md) records
 current APIs, missing conveniences and requested IndexMap/IndexSet/BTreeMap/BTreeSet
@@ -2140,7 +2136,7 @@ Remaining owners and recovery conditions:
 
 | Work | Owner and condition |
 | --- | --- |
-| Missing Vec/HashMap/HashSet, array/range iteration, String traversal/split, library wrappers and dependent source/artifact fixtures | NC01-NC06 in native-collections-plan.md. Rebase on the proven public ManagedStorage/NativeCall/GC protocol, then restore the original programs and inherited integrated performance denominators. No privileged providers or reduced replacement workloads. |
+| Native collections final acceptance and remaining library expansion | [NC06](native-collections-plan.md) closes collection integration; [SL01–SL04](stdlib-expansion-plan.md) own String traversal/split and additional library APIs. No privileged providers or reduced replacement workloads. |
 | Type/layout provenance retaining retired whole code | R13 in review.md; physical graph integration does not solve it. |
 | Managed/mutual/async/general tail replacement | Runtime execution follow-up here. Requires checked lowering/verification, safe argument/result/root handoff, current-target fallback, diagnostic/cancellation behavior and measured benefit. First scalar scope is complete; broader work is not activated. |
 | Native public-entry review, broader compiled operations and deoptimization/continuations | Existing deferred native API review, cranelift-expansion-plan.md and review.md native expansion gates. No new optimizing tier or native tail path is activated. |

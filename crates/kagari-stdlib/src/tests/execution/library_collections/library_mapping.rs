@@ -17,10 +17,7 @@ type Pair = Option<(i32, i32)>;
 fn map_is_lazy_and_aliases_share_cursor_progress_and_gc_captures() {
     run_compact(
         "map-aliases.kgr",
-        concat!(
-            include_str!("../../../../tests/fixtures/collections/map-aliases.kgr"),
-            include_str!("../../../../tests/fixtures/native/authored-list-witness.kgr"),
-        ),
+        include_str!("../../../../tests/fixtures/collections/map-aliases.kgr"),
         true,
     );
 }

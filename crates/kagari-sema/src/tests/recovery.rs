@@ -1,7 +1,10 @@
 use crate::tests::analyze_with_standard;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
+use kagari_source::{
+    diagnostic::{Diagnostic, DiagnosticKind},
+    source::SourceFile,
+};
 
 #[test]
 fn broken_signatures_preserve_parameter_slots_without_cascading_arity_errors() {
@@ -67,32 +70,29 @@ fn where_bounds_distinguish_unknown_and_unsatisfied_targets() {
     assert!(analysis.into_codegen().is_err());
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn impl_where_constraints_are_inherited_without_leaking_through_shadowing() {
     for source in [
         "use std::collections::{HashSet};\nuse std::hash::{Hash};\nstruct P { val n: i32 } impl<T: Eq + Hash> P { fn count(self, items: HashSet<T>) -> u64 { items.len() } }",
         "use std::collections::{HashSet};\nuse std::hash::{Hash};\nstruct P { val n: i32 } impl<T> P where T: Eq + Hash { fn count(self, items: HashSet<T>) -> u64 { items.len() } }",
     ] {
-        let analysis = analyze_with_standard(
-            &SourceFile::new("bounds.kgr", source),
-        )
-        .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&SourceFile::new("bounds.kgr", source))
+            .expect("installed declaration analysis");
         assert!(
             analysis.diagnostics().is_empty(),
             "{:?}",
             analysis.diagnostics()
         );
         let shadowed = source.replace("fn count(self", "fn count<T>(self");
-        let analysis = analyze_with_standard(
-            &SourceFile::new("shadow.kgr", shadowed),
-        )
-        .expect("installed declaration analysis");
-        assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::StandardConstraintNotSatisfied { constraint, .. } if constraint == "Eq + Hash")), "{:?}", analysis.diagnostics());
+        let analysis = analyze_with_standard(&SourceFile::new("shadow.kgr", shadowed))
+            .expect("installed declaration analysis");
+        assert_eq!(
+            unsatisfied_shadowed_bounds(analysis.diagnostics()),
+            ["Eq", "Hash"]
+        );
         assert!(analysis.into_codegen().is_err());
     }
 }
-*/
 
 #[test]
 fn self_substitution_is_shared_by_impl_checks_and_static_trait_calls() {
@@ -123,48 +123,48 @@ fn shadowed_generic_parameters_cannot_exchange_values_by_spelling() {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn implicit_receiver_constraints_survive_method_parameter_shadowing() {
     let source = "use std::collections::{HashSet};\nuse std::hash::{Hash};\nimpl<T: Eq + Hash> HashSet<T> { fn size<T>(self, value: T) -> u64 { self.len() } }";
-    let analysis = analyze_with_standard(
-        &SourceFile::new("receiver-bounds.kgr", source),
-    )
-    .expect("installed declaration analysis");
+    let analysis = analyze_with_standard(&SourceFile::new("receiver-bounds.kgr", source))
+        .expect("installed declaration analysis");
     assert!(
         analysis.diagnostics().is_empty(),
         "{:?}",
         analysis.diagnostics()
     );
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn method_where_constraints_do_not_leak_to_sibling_methods() {
     let source = "use std::collections::{HashSet};\nuse std::hash::{Hash};\nstruct P { val n: i32 } impl<T> P { fn allowed(self, values: HashSet<T>) -> u64 where T: Eq + Hash { values.len() } fn rejected(self, values: HashSet<T>) -> u64 { values.len() } }";
-    let analysis = analyze_with_standard(
-        &SourceFile::new("siblings.kgr", source),
-    )
-    .expect("installed declaration analysis");
-    let errors = analysis
-        .diagnostics()
-        .iter()
-        .filter(|diagnostic| {
-            matches!(
-                diagnostic.kind,
-                DiagnosticKind::StandardConstraintNotSatisfied { .. }
-            )
-        })
-        .collect::<Vec<_>>();
-    assert!(!errors.is_empty(), "{:?}", analysis.diagnostics());
+    let analysis = analyze_with_standard(&SourceFile::new("siblings.kgr", source))
+        .expect("installed declaration analysis");
+    let errors = analysis.diagnostics();
+    assert_eq!(unsatisfied_shadowed_bounds(errors), ["Eq", "Hash"]);
     assert!(
         errors
             .iter()
             .all(|error| error.span.unwrap().start > source.find("fn rejected").unwrap())
     );
+    assert!(analysis.into_codegen().is_err());
 }
-*/
+
+fn unsatisfied_shadowed_bounds(diagnostics: &[Diagnostic]) -> Vec<&str> {
+    let mut bounds = diagnostics
+        .iter()
+        .map(|diagnostic| match &diagnostic.kind {
+            DiagnosticKind::GenericBoundNotSatisfied {
+                type_name,
+                trait_name,
+            } if type_name == "T" => trait_name.as_str(),
+            other => panic!("unexpected diagnostic: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    bounds.sort_unstable();
+    bounds.dedup();
+    bounds
+}
 
 #[test]
 fn inherited_unknown_bounds_are_reported_once_at_the_reference() {

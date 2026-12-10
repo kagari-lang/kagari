@@ -8,7 +8,7 @@ import re
 from statistics import median
 
 ORIGINAL = ("entry", "arithmetic", "branches", "calls", "fibonacci", "arrays", "maps")
-COMPACT_ORIGINAL = ORIGINAL[:5]
+
 FORMS = ("direct", "helper", "concrete_generic", "interface", "capture_cell", "field",
          "native", "byte_state", "host_callback", "string_constants", "string_calls")
 COST_CASES = ("numeric_control", "numeric_casts", "numeric_bits", "array_control",
@@ -89,7 +89,8 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
     result = {}
     if metadata["suite"] == "original":
         inventory = tuple(metadata.get("original_inventory", ORIGINAL))
-        require(inventory in (ORIGINAL, COMPACT_ORIGINAL), "unknown original inventory")
+        # That subset identifies existing reports recorded while collections were withdrawn.
+        require(inventory in (ORIGINAL, ORIGINAL[:5]), "unknown original inventory")
         names = (metadata["workload"],) if metadata["workload"] else inventory
         require(all(name in inventory for name in names), "unknown original workload")
         for name in names:

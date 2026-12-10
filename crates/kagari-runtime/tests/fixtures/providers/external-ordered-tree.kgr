@@ -1,0 +1,79 @@
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+native struct Ordered<T>;
+
+native fn empty<T>() -> Ordered<T>;
+
+native fn insert<T>(items: Ordered<T>, key: i32, value: T);
+
+native fn insert_rejected_split<T>(items: Ordered<T>, key: i32, value: T);
+
+native fn get<T>(items: Ordered<T>, key: i32) -> Option<T>;
+
+native fn key_at<T>(items: Ordered<T>, rank: u64) -> Option<i32>;
+
+native fn len<T>(items: Ordered<T>) -> u64;
+
+native fn nodes_at_depth<T>(items: Ordered<T>, depth: u64) -> u64;
+
+static var SAVED: Option<Ordered<String>> = None;
+
+pub fn init() {
+    SAVED = Some(empty());
+}
+
+fn tree() -> Ordered<String> {
+    match SAVED {
+        Some(items) => items,
+        None => empty(),
+    }
+}
+
+pub fn put(key: i32, version: i32, reject_split: bool) {
+    val items = tree();
+    val item = "v{key}/{version}";
+    if reject_split {
+        insert_rejected_split(items, key, item);
+    } else {
+        insert(items, key, item);
+    }
+}
+
+pub fn lookup(key: i32) -> String {
+    item_at(tree(), key)
+}
+
+fn item_at(items: Ordered<String>, key: i32) -> String {
+    match get(items, key) {
+        Some(item) => item,
+        None => "missing",
+    }
+}
+
+pub fn traversal() -> String {
+    val items = tree();
+    var rank = 0u64;
+    var text = "";
+    loop {
+        match key_at(items, rank) {
+            Some(key) => {
+                val item = item_at(items, key);
+                text = "{text}{key}={item};";
+                rank += 1u64;
+            },
+            None => {
+                return text;
+            },
+        }
+    }
+}
+
+pub fn length() -> u64 {
+    len(tree())
+}
+
+pub fn width(depth: u64) -> u64 {
+    nodes_at_depth(tree(), depth)
+}

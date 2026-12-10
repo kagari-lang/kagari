@@ -1,11 +1,10 @@
 use super::*;
-use crate::tests::analyze_with_standard;
-use crate::tests::common::definition;
-use kagari_base::identity::DefinitionKind;
+use crate::tests::{analyze_with_standard, common::definition};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source::SourceFile;
-use kagari_types::ty::{Ty, TyKind};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 #[test]
 fn recovery_members_do_not_hide_independent_argument_mismatches() {
@@ -104,7 +103,6 @@ fn indexing_partial_composites_preserves_the_selected_member() {
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn composite_annotations_retain_structure_without_authorizing_codegen() {
     for annotation in [
@@ -124,34 +122,50 @@ fn composite_annotations_retain_structure_without_authorizing_codegen() {
             let text = format!(
                 "use std::collections::HashMap; struct Cell<T> {{ val value: T }} {declaration} fn good() -> i32 {{ 7 }}"
             );
-            let mut sources = SourceDatabase::default();
-            let root = sources
-                .set("annotations.kgr", text.clone(), SourceLayer::Base)
-                .unwrap();
-            let mut db = SemanticDb::default();
-            let snapshot = db
-                .snapshot(sources.snapshot(), &Default::default())
-                .unwrap();
-            let file = snapshot.file(root).unwrap();
-            assert!(!file.analyze(&Default::default()).unwrap().diagnostics().is_empty(), "{declaration}");
-            let ty = file.type_at(text.find(annotation).unwrap()).unwrap();
+            let analysis = analyze_with_standard(&SourceFile::new("annotations.kgr", &text))
+                .expect("installed declaration analysis");
+            assert!(
+                analysis.diagnostics().iter().any(|diagnostic| matches!(
+                    &diagnostic.kind,
+                    DiagnosticKind::UnknownType { type_name, .. }
+                        | DiagnosticKind::UnknownTypeAnnotation { type_name }
+                        | DiagnosticKind::UnknownConstType { type_name, .. }
+                        if type_name.contains("Missing")
+                )),
+                "{declaration}: {:?}",
+                analysis.diagnostics()
+            );
+            let facts = analysis.facts();
+            let module = &facts.lowered.module;
+            let table = &facts.typed.type_table;
+            let (reference, _) = module
+                .nodes
+                .type_ref_sites()
+                .find(|(_, span)| &text[span.start..span.end] == annotation)
+                .expect("lowered annotation");
+            let ty = &table.type_ref(reference).expect("recovered annotation").ty;
             assert!(ty.is_unresolved(), "{declaration}: {ty:?}");
             assert!(
-                !matches!(ty, Ty::Error | Ty::Unknown),
+                !matches!(ty.kind(), TyKind::Error | TyKind::Unknown),
                 "{declaration}: {ty:?}"
             );
+            let good_value = text.rfind('7').unwrap();
+            let (literal, _) = module
+                .nodes
+                .expressions()
+                .find(|(id, _)| {
+                    let span = module.expr_span(*id);
+                    span.start == good_value && span.end == good_value + 1
+                })
+                .expect("unrelated integer literal");
             assert_eq!(
-                file.type_at(text.rfind('7').unwrap()),
-                Some(Ty::Builtin(BuiltinType::I32))
+                table.expr_type(literal),
+                Some(Ty::builtin(BuiltinType::I32))
             );
-            assert!(
-                snapshot.check_program(root, &Default::default()).is_err(),
-                "{declaration}"
-            );
+            assert!(analysis.into_codegen().is_err(), "{declaration}");
         }
     }
 }
-*/
 
 #[test]
 fn failed_call_inference_substitutes_error_without_leaking_callee_binders() {
@@ -322,7 +336,6 @@ fn repeated_generic_arguments_merge_partial_types_without_hiding_conflicts() {
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn aggregate_bounds_are_checked_for_annotations_constructors_and_forwarded_parameters() {
     for text in [
@@ -332,8 +345,7 @@ fn aggregate_bounds_are_checked_for_annotations_constructors_and_forwarded_param
         "use std::hash::{Hash};\nstruct Key<T: Eq + Hash> { val value: T } fn bad<T>(value: T) { Key { value: value }; }",
     ] {
         let source = SourceFile::new("bounds.kgr", text);
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert!(
             analysis
                 .diagnostics()
@@ -348,15 +360,13 @@ fn aggregate_bounds_are_checked_for_annotations_constructors_and_forwarded_param
         "bounds.kgr",
         "use std::collections::{HashSet};\nuse std::hash::{Hash};\nstruct Key<T: Eq + Hash> { val value: T } enum Items<T: Eq + Hash> { Values(HashSet<T>) } fn pass<T: Eq + Hash>(value: T) -> Key<T> { Key { value: value } }",
     );
-    let analysis = analyze_with_standard(&source)
-        .expect("installed declaration analysis");
+    let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(
         analysis.diagnostics().is_empty(),
         "{:?}",
         analysis.diagnostics()
     );
 }
-*/
 
 #[test]
 fn generic_templates_construct_and_project_distinct_instances() {
@@ -473,7 +483,6 @@ fn constructor_fields_share_partial_argument_context_and_reject_unseeded_members
     }
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
     for (declaration, initializer, nominal) in [
@@ -499,8 +508,7 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
                 "use std::collections::HashMap; {declaration} fn broken() {{ val item = {initializer}; item; }} fn good() -> i32 {{ 42 }}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic.kind,
             DiagnosticKind::CannotInferGenericArgument { .. }
@@ -518,8 +526,8 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
             })
             .expect("local reference retains inferred type");
         let argument = if nominal {
-            match ty {
-                Ty::Struct(ty) | Ty::Enum(ty) => ty.arguments[0].clone(),
+            match ty.kind() {
+                TyKind::Struct(ty) | TyKind::Enum(ty) => ty.arguments[0].clone(),
                 _ => panic!("nominal type must survive inference failure"),
             }
         } else {
@@ -527,15 +535,19 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
         };
         assert_eq!(
             argument,
-            Ty::Tuple(vec![
-                Ty::Builtin(BuiltinType::I32),
-                Ty::NativeObject(NominalTy {
-                    declaration: facts.declarations.top_level(
-                        &ModuleIdentity::new("kagari-std", ["collections"]).unwrap(),
-                        DefinitionKind::NativeType,
-                        "HashMap",
-                    ).unwrap().clone(),
-                    arguments: vec![Ty::Error, Ty::Error],
+            Ty::tuple(vec![
+                Ty::builtin(BuiltinType::I32),
+                Ty::native_object(NominalTy {
+                    declaration: facts
+                        .declarations
+                        .top_level(
+                            &ModuleIdentity::new("kagari-std", ["collections"]).unwrap(),
+                            DefinitionKind::NativeType,
+                            "HashMap",
+                        )
+                        .unwrap()
+                        .clone(),
+                    arguments: vec![Ty::error(), Ty::error()],
                     associated_types: Default::default()
                 }),
             ]),
@@ -544,9 +556,7 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
         assert!(analysis.into_codegen().is_err());
     }
 }
-*/
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
 fn constructor_mismatch_diagnostics_use_finalized_recovery_substitutions() {
     for (declaration, initializer) in [
@@ -565,8 +575,7 @@ fn constructor_mismatch_diagnostics_use_finalized_recovery_substitutions() {
                 "use std::collections::HashMap; {declaration} fn bad() {{ val pair = {initializer}; }}"
             ),
         );
-        let analysis = analyze_with_standard(&source)
-            .expect("installed declaration analysis");
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
         let mismatch = analysis
             .diagnostics()
             .iter()
@@ -583,4 +592,3 @@ fn constructor_mismatch_diagnostics_use_finalized_recovery_substitutions() {
         assert!(analysis.into_codegen().is_err());
     }
 }
-*/
