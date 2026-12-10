@@ -11,8 +11,8 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        DriveStatus, HostPackage, Limits, ManagedType, NativeCtx, NativeFault, NativeFn, NativeRef,
-        NativeTarget, Program, StringRoot,
+        CompactProviders, DriveStatus, HostPackage, Limits, ManagedType, NativeCtx, NativeFault,
+        NativeFn, NativeRef, NativeTarget, Program, StringRoot,
     },
     error::RuntimeErrorKind,
     native_data,
@@ -96,10 +96,15 @@ fn program(cancel: &CancellationToken) -> Program {
         include_str!("fixtures/providers/scratch.kgr"),
         cancel,
     );
-    let engine = HostPackage::install(slice::from_ref(&provider), cancel, |package| {
-        package.bind_native_storage::<Scratch>(&storage)?;
-        package.bind_native::<Reduce>(&reduce)
-    })
+    let engine = HostPackage::install_with_providers(
+        CompactProviders::core(cancel).unwrap(),
+        slice::from_ref(&provider),
+        cancel,
+        |package| {
+            package.bind_native_storage::<Scratch>(&storage)?;
+            package.bind_native::<Reduce>(&reduce)
+        },
+    )
     .unwrap()
     .0;
     engine.link(product, cancel).unwrap()

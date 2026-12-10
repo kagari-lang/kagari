@@ -40,7 +40,9 @@ use crate::{
 };
 
 mod arrays;
+mod builder;
 mod callbacks;
+pub(crate) mod cursor;
 mod lanes;
 mod scratch;
 mod strings;
@@ -102,6 +104,7 @@ struct Scope<'scope> {
     guard: Option<(GcSlot, &'scope LaneGuard)>,
     indices: Option<&'scope [Cell<usize>]>,
     string: Option<&'scope RefCell<StringScratch>>,
+    cursor: Option<cursor::CursorAdvance>,
 }
 
 impl<'scope> Scope<'scope> {
@@ -119,6 +122,7 @@ impl<'scope> Scope<'scope> {
             guard,
             indices: None,
             string: None,
+            cursor: None,
         })
     }
 
@@ -501,13 +505,14 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
 }
 
 impl Execution<'_> {
-    pub(super) fn invoke_generic(
+    pub(super) fn invoke_generic<R>(
         &mut self,
         linked: &PreparedNativeCall,
         prepared: &PreparedGenericCall,
         bases: [usize; 2],
         handoff: Option<CallHandoff>,
-    ) -> Result<Returned, Fault> {
+        publish: impl FnOnce(&mut Self, Returned) -> Result<R, Fault>,
+    ) -> Result<R, Fault> {
         let scope = match validate_arguments(self, &prepared.params, bases)
             .and_then(|()| Scope::new(None, None))
         {
@@ -531,7 +536,13 @@ impl Execution<'_> {
             handoff.restore(cx.execution.scratch);
         }
         cx.execution.check_native_exit()?;
-        cx.materialize(linked.result, output.map_err(NativeFault::into_fault)?)
+        let output = output.map_err(NativeFault::into_fault)?;
+        let returned = cx.materialize(linked.result, output)?;
+        let published = publish(cx.execution, returned)?;
+        // Publication only stages a frame value or a root; the caller cannot
+        // observe it until this ingress succeeds. Finish all its checks first.
+        cx.commit_string_cursor()?;
+        Ok(published)
     }
 }
 

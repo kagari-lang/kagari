@@ -394,30 +394,12 @@ rational types are optional candidates, not automatic arithmetic promotion.
 
 ## 4. Strings, characters and bytes
 
-[Inherent methods](spec/builtins.md#primitive-operations-and-formatting) and `Default`
-belong to [`alloc::string`](../library/core/alloc/string.kgr) under the split:
-
-```text
-String {
-    default() -> String
-    len(self) -> u64
-    is_empty(self) -> bool
-    contains(self, pattern: String) -> bool
-    starts_with(self, prefix: String) -> bool
-    ends_with(self, suffix: String) -> bool
-    find(self, pattern: String) -> Option<u64>
-    slice(self, start: u64, end: u64) -> String
-    trim(self) -> String
-    trim_start(self) -> String
-    trim_end(self) -> String
-    replace(self, from: String, to: String) -> String
-
-}
-```
-
-String is immutable UTF-8. Length/search/slice indices are byte offsets; slice
-checks boundaries and copies today. `split`, `chars`, `char_indices` and `bytes`
-are deferred. String itself has neither implicit Iterable nor indexing.
+**Implemented** — [`alloc::string`](../library/core/alloc/string.kgr) owns
+immutable UTF-8 `String`, `Utf8Error`, `StringBuilder` and six lazy cursors.
+See the [text and traversal contracts](spec/builtins.md#primitive-operations-and-formatting)
+for search, checked slicing, UTF-8 construction, case mapping and traversal.
+Length/search/slice offsets are in bytes; `char_count` counts Unicode scalars.
+String itself has neither implicit `Iterable` nor indexing.
 
 [Character contracts](spec/builtins.md#character-scalar) in `core::char`:
 Unicode scalar comparison/hash/default; `From<char>` for u32 and String;
@@ -442,7 +424,7 @@ values. Preserve left-to-right, once-only operand evaluation. The implementation
 should construct the result in O(left.len() + right.len()) time and output space,
 with checked combined length and ordinary allocation-failure handling. Repeated
 concatenation in a loop can still copy a growing prefix on each iteration; this
-is not a substitute for the candidate builder below. No special compiler operator
+is not a substitute for `StringBuilder`. No special compiler operator
 or GC container mechanism is required beyond the selected Add implementation.
 
 **Draft — gap** — other text utilities:
@@ -450,20 +432,7 @@ or GC container mechanism is required beyond the selected Add implementation.
 ```text
 String {
     parse<T: FromStr>(self) -> Result<T, T::Err>
-    rfind(self, pattern: String) -> Option<u64>
-    split_once(self, separator: String) -> Option<(String, String)>
-    rsplit_once(self, separator: String) -> Option<(String, String)>
-    splitn(self, limit: u64, separator: String) -> List<String>
-    lines(self) -> List<String>
-    split_whitespace(self) -> List<String>
-    strip_prefix(self, prefix: String) -> Option<String>
-    strip_suffix(self, suffix: String) -> Option<String>
-    to_ascii_lowercase(self) -> String
-    to_ascii_uppercase(self) -> String
-    to_lowercase(self) -> String
-    to_uppercase(self) -> String
-    repeat(self, count: u64) -> String
-    from_utf8<I: Iterable<Item = u8>>(bytes: I) -> Result<String, Utf8Error>
+
     from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String
 }
 char {
@@ -485,28 +454,13 @@ char {
 }
 ```
 
-Utf8Error is proposed. Unicode case mapping can expand into several scalars,
-hence String results for char mappings. New eager splitting matches the current
-split contract; a streaming alternative needs a distinct return type/contract.
-
-**Draft — candidate** — construction without repeated concatenation:
-
-```text
-StringBuilder {
-    new() -> StringBuilder
-    with_capacity(bytes: u64) -> StringBuilder
-    push_str(self, text: String) -> ()
-    push_char(self, value: char) -> ()
-    clear(self) -> ()
-    to_string(self) -> String
-}
-```
-
-The candidate builder's result would be an immutable snapshot, not an escaping
-borrow; aliases keep referring to the builder. Rich format specifications and a
-writer abstraction need separate selection. `[u8]` and compact Vec<u8> already
-provide byte storage; no separate Bytes type is implied. Checked byte readers,
-endian access and codecs may build on these. **Deferred:** zero-copy shared views,
+Unicode case mapping can expand into several scalars, hence String results
+for character mappings. A bounded `splitn` extension should compose with the current lazy cursors,
+not introduce parallel eager containers. Rich format
+specifications and a writer abstraction need separate selection. `[u8]` and
+compact `Vec<u8>` already provide byte storage; `String::bytes()` exposes a
+cursor, not a byte container. Checked byte readers, endian access and codecs
+may build on the existing containers. **Deferred:** zero-copy shared views,
 normalization, graphemes, locale/collation and regex. Byte, scalar and grapheme
 units must never be interchanged implicitly.
 

@@ -11,8 +11,9 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        HostPackage, ManagedOutput, ManagedType, NativeCtx, NativeFault, NativeFn, NativeLoanFn,
-        NativeRef, NativeRoot, NativeTarget, Parameter, Program, SharedReceiver,
+        CompactProviders, HostPackage, ManagedOutput, ManagedType, NativeCtx, NativeFault,
+        NativeFn, NativeLoanFn, NativeRef, NativeRoot, NativeTarget, Parameter, Program,
+        SharedReceiver,
     },
     native_data,
 };
@@ -154,16 +155,21 @@ fn program(cancel: &CancellationToken) -> Program {
         include_str!("fixtures/providers/internal.kgr"),
         cancel,
     );
-    let engine = HostPackage::install(slice::from_ref(&provider), cancel, |package| {
-        package.bind_native::<Empty>(&raw_empty)?;
-        package.bind_native::<Scalar>(&raw_scalar)?;
-        package.bind_native::<Empty>(&typed_empty)?;
-        package.bind_native::<Scalar>(&typed_scalar)?;
-        package.bind_native::<Owned>(&owned)?;
-        package.bind_native_storage::<Point>(&storage)?;
-        package.bind_native::<Create>(&point)?;
-        package.bind_native_loan::<Read>(&read)
-    })
+    let engine = HostPackage::install_with_providers(
+        CompactProviders::core(cancel).unwrap(),
+        slice::from_ref(&provider),
+        cancel,
+        |package| {
+            package.bind_native::<Empty>(&raw_empty)?;
+            package.bind_native::<Scalar>(&raw_scalar)?;
+            package.bind_native::<Empty>(&typed_empty)?;
+            package.bind_native::<Scalar>(&typed_scalar)?;
+            package.bind_native::<Owned>(&owned)?;
+            package.bind_native_storage::<Point>(&storage)?;
+            package.bind_native::<Create>(&point)?;
+            package.bind_native_loan::<Read>(&read)
+        },
+    )
     .unwrap()
     .0;
     engine.link(product, cancel).unwrap()

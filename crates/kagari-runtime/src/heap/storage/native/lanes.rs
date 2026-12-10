@@ -19,6 +19,7 @@ use crate::{
 
 use super::{EdgeVisitor, GcPtr, NativeObject, NativeVTable};
 
+pub(crate) mod bytes;
 pub(crate) mod resize;
 mod structural;
 

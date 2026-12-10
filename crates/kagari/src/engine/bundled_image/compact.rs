@@ -16,7 +16,7 @@ use kagari_core_source::{
 };
 use kagari_exec::declarations::executable::ExecutableModule;
 
-use kagari_runtime::native::bundled::core_bindings;
+use kagari_runtime::native::bundled::{core_bindings, core_storage};
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
     source::SourceFile,
@@ -91,7 +91,7 @@ fn build_core(
         sources,
         core_owners(),
         core_bindings().collect(),
-        &[],
+        &core_storage().collect::<Vec<_>>(),
         cancel,
     )?;
     let source = with_root(sources.clone(), &root)
@@ -151,8 +151,8 @@ fn prepare_standard(
         .chain([source::output(output)])
         .map(|module| (module.identity, module.bindings));
     let std_owners = standard_owners().collect::<BTreeSet<_>>();
-    let storage = source::storage();
-    for binding in &storage {
+    let std_storage = source::storage();
+    for binding in &std_storage {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let id = binding.declaration();
         if !std_owners.contains(id.module()) {
@@ -168,7 +168,7 @@ fn prepare_standard(
         &source,
         core_owners().chain(standard_owners()),
         core_bindings().chain(adapters).collect(),
-        &storage,
+        &core_storage().chain(std_storage).collect::<Vec<_>>(),
         cancel,
     )?;
     sealed.evidence = sealed

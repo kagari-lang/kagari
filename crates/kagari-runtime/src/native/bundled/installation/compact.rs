@@ -1,8 +1,8 @@
 //! Cold installation from trusted Compact provider image/map pairs. No source or legacy seed.
 
 use crate::native::bundled::{
-    Binding, CompactProviders, NativeResult, RequirementCatalog, StorageBinding,
-    core::bindings as core_bindings,
+    Binding, CompactProviders, NativeResult, RequirementCatalog, StorageBinding, core_bindings,
+    core_storage,
     image::{ImageMap, SelectedBinding, check_cancel, conflict},
 };
 use kagari_base::{
@@ -49,7 +49,7 @@ pub fn install(
         core_image,
         map,
         core_bindings(),
-        vec![],
+        core_storage().collect(),
         &catalog,
         None,
         cancel,

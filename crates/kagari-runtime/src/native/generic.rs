@@ -35,7 +35,7 @@ pub enum GenericParam {
     Array(usize),
     /// An exact builtin type, including `Unit` and the reference type `String`.
     Builtin(BuiltinType),
-    /// An open Native storage application with the given type argument indices.
+    /// A lane-backed Native storage application with the given type argument indices.
     Managed {
         target: NativeTarget,
         arguments: &'static [usize],
@@ -52,9 +52,7 @@ impl GenericParam {
         match self {
             Self::TypeParam(index) | Self::Array(index) => index < arity,
             Self::Builtin(builtin) => builtin != BuiltinType::Never,
-            Self::Managed { arguments, .. } => {
-                !arguments.is_empty() && arguments.iter().all(|&index| index < arity)
-            }
+            Self::Managed { arguments, .. } => arguments.iter().all(|&index| index < arity),
             Self::Function { params, result } => {
                 params.iter().all(|param| param.valid(arity)) && result.valid(arity)
             }
@@ -118,6 +116,8 @@ pub enum GenericResult {
     Option(GenericParam),
     /// Core `Option<(T, U)>`, with exact, ordered application argument indices.
     OptionPair(usize, usize),
+    /// Core `Option<(T, U)>`, with exact, ordered scalar types.
+    OptionScalarPair(BuiltinType, BuiltinType),
 }
 
 impl GenericResult {
@@ -125,6 +125,9 @@ impl GenericResult {
         match self {
             Self::Value(schema) | Self::Option(schema) => schema.valid(arity),
             Self::OptionPair(first, second) => first < arity && second < arity,
+            Self::OptionScalarPair(first, second) => [first, second]
+                .into_iter()
+                .all(|ty| !matches!(ty, BuiltinType::String | BuiltinType::Never)),
         }
     }
 
@@ -141,20 +144,25 @@ impl GenericResult {
             Self::OptionPair(first, second) => pair_fields(ty).is_some_and(|[left, right]| {
                 argument_matches(first, left) && argument_matches(second, right)
             }),
+            Self::OptionScalarPair(first, second) => pair_fields(ty).is_some_and(|fields| {
+                fields.iter().zip([first, second]).all(|(field, builtin)| {
+                    GenericParam::Builtin(builtin).matches(field, argument_matches, is_managed)
+                })
+            }),
         }
     }
 
     fn needs_authored_match(self) -> bool {
         match self {
             Self::Value(schema) | Self::Option(schema) => needs_authored_match(schema),
-            Self::OptionPair(..) => true,
+            Self::OptionPair(..) | Self::OptionScalarPair(..) => true,
         }
     }
 
     fn payload(self, ty: &Ty) -> Option<(&Ty, ResultEncoding)> {
         match self {
             Self::Value(_) => Some((ty, ResultEncoding::Direct)),
-            Self::Option(_) | Self::OptionPair(..) => {
+            Self::Option(_) | Self::OptionPair(..) | Self::OptionScalarPair(..) => {
                 let TyKind::Enum(nominal) = ty.kind() else {
                     return None;
                 };
@@ -299,9 +307,12 @@ impl GenericAdapter {
                 }
                 PreparedGenericResult::Single(PreparedValue::prepare(result_ty, storage)?)
             }
-            GenericResult::OptionPair(..) => PreparedGenericResult::OptionPair(
-                PreparedPair::prepare(pair_fields(result_ty)?, storage)?,
-            ),
+            GenericResult::OptionPair(..) | GenericResult::OptionScalarPair(..) => {
+                PreparedGenericResult::OptionPair(PreparedPair::prepare(
+                    pair_fields(result_ty)?,
+                    storage,
+                )?)
+            }
         };
         let callbacks = import
             .callables

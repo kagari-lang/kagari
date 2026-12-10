@@ -16,6 +16,7 @@ use crate::{
         value::StringRoot,
     },
     heap::GcError,
+    native::bundled::CompactProviders,
     vm::{ExecutionError, Fault, Limits, aggregate::ReflectionAccessError},
 };
 
@@ -25,7 +26,11 @@ const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-val
 fn load_program(cancel: &CancellationToken) -> Program {
     let draft = compile_fixture(SourceFile::new(URI, SOURCE), None, &[], cancel);
     let product = stripped(draft, cancel);
-    Engine::default().link(product, cancel).unwrap()
+    CompactProviders::core(cancel)
+        .unwrap()
+        .into_engine()
+        .link(product, cancel)
+        .unwrap()
 }
 
 #[test]

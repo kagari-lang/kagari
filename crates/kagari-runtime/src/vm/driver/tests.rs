@@ -30,7 +30,7 @@ use crate::{
         parking::ParkedChain,
         publication::SharedProgram,
         scratch::Scratch,
-        tests::{async_execution::compile_budget, function},
+        tests::{async_execution::compile_budget, function, link_core_fixture},
         watchdog::Watch,
     },
 };
@@ -519,7 +519,7 @@ fn interruption_during_a_non_yielding_static_initializer_is_sticky(#[case] sourc
     let cancel = CancellationToken::default();
     let product = compile_budget(&cancel);
     let (_, counted) = function(&product, "counted");
-    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let staged = link_core_fixture(product, &cancel);
     let counted = staged
         .image
         .body_index(staged.function_ref(&counted).unwrap())

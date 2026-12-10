@@ -10,11 +10,11 @@ use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{Bindings, LinkError, StagedProgram},
-    native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault},
-    vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
+    native::binding::{ManagedOutput, NativeFault, NativeFn, NativeLinkFault, ReferenceType},
+    vm::{Argument, Fault, Limits, Value, Vm, dto::types::Dto, native::NativeCtx},
 };
 
-use super::{compile_with, declaration, function, native_import, param, verify};
+use super::{compile_with, core_native, declaration, function, native_import, param, verify};
 
 const URI: &str = "compact-kernel-native-option.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-native-option.kgr");
@@ -47,15 +47,39 @@ impl NativeFn for MaybeText {
     }
 }
 
-fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 2] {
+type Pair = Dto<(String, bool)>;
+
+struct MaybePair;
+
+impl NativeFn for MaybePair {
+    type Args = (bool,);
+    type Output = Option<ManagedOutput<Pair>>;
+
+    fn call(
+        cx: &mut NativeCtx<'_, '_>,
+        (present,): Self::Args,
+    ) -> Result<Self::Output, NativeFault> {
+        present
+            .then(|| cx.encode_dto(("pair payload".to_owned(), true)))
+            .transpose()
+    }
+}
+
+fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 3] {
     [
-        ("maybe_number", "mode", BuiltinType::I32, BuiltinType::I32),
+        (
+            "maybe_number",
+            "mode",
+            BuiltinType::I32,
+            Ty::builtin(BuiltinType::I32),
+        ),
         (
             "maybe_text",
             "present",
             BuiltinType::Bool,
-            BuiltinType::String,
+            Ty::builtin(BuiltinType::String),
         ),
+        ("maybe_pair", "present", BuiltinType::Bool, Pair::ty()),
     ]
     .map(|(name, parameter, input, payload)| {
         let input = Ty::builtin(input);
@@ -65,7 +89,7 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 2] {
                 name,
                 vec![],
                 vec![input.clone()],
-                binding::option(Ty::builtin(payload)),
+                binding::option(payload),
             ),
             vec![param(parameter, input)],
             vec![],
@@ -87,11 +111,12 @@ fn provider(identity: ModuleIdentity) -> ExecutableModule {
 fn source_free_native_option_uses_checked_boxed_layouts() {
     let cancel = CancellationToken::default();
     let draft = compile_with(URI, SOURCE, provider, &cancel);
-    let [number, text] = declarations(&draft.modules[draft.root.index()].identity);
-    let text_declaration = text.declaration.clone();
-    let mut native = NativeBindings::default();
+    let [number, text, pair] = declarations(&draft.modules[draft.root.index()].identity);
+    let pair_declaration = pair.declaration.clone();
+    let mut native = core_native(&cancel);
     native.bind::<MaybeNumber>(number).unwrap();
     native.bind::<MaybeText>(text).unwrap();
+    native.bind::<MaybePair>(pair).unwrap();
     let native = Arc::new(native);
     let bindings = || Bindings {
         native: Some(native.clone()),
@@ -100,15 +125,17 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
 
     let option = binding::option_declaration();
     let string = Ty::builtin(BuiltinType::String);
-    let is_text_layout =
-        |layout: &EnumLayout| layout.declaration == option && layout.arguments == [string.clone()];
+    let pair = Pair::ty();
+    let is_pair_layout =
+        |layout: &EnumLayout| layout.declaration == option && layout.arguments == [pair.clone()];
     let mut missing = draft.clone();
     for module in &mut missing.modules {
-        // Replace the unreferenced application without shifting other layout indices.
+        // Core constructs Option<String> itself. Only this fixture's pass-through
+        // pair application can be removed without invalidating aggregate bytecode.
         for layout in module
             .enumerations
             .iter_mut()
-            .filter(|layout| is_text_layout(layout))
+            .filter(|layout| is_pair_layout(layout))
         {
             let other = Ty::builtin(BuiltinType::I64);
             layout.arguments[0] = other.clone();
@@ -119,7 +146,7 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
         StagedProgram::link_with_bindings(verify(&missing, &cancel), bindings(), &cancel)
             .unwrap_err(),
         LinkError::NativeImport {
-            declaration: text_declaration,
+            declaration: pair_declaration,
             source: NativeLinkFault::Missing,
         },
     );
@@ -129,7 +156,7 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
         for layout in module
             .enumerations
             .iter_mut()
-            .filter(|layout| is_text_layout(layout))
+            .filter(|layout| is_pair_layout(layout))
         {
             layout.variants[0].payload[0] = Ty::builtin(BuiltinType::I32);
         }

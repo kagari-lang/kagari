@@ -27,12 +27,16 @@ use crate::{
     api::engine::registration::HostPackage,
     code::{Bindings, LinkError, StagedProgram},
     host::HostError,
-    native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef},
+    native::{
+        binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef},
+        bundled::CompactProviders,
+    },
     vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
 };
 
 use super::{
-    assert_idle, compile_with, declaration, function, native_import, param, root_string, verify,
+    assert_idle, compile_with, core_native, declaration, function, native_import, param,
+    root_string, verify,
 };
 
 const URI: &str = "compact-kernel-native-host-text.kgr";
@@ -97,7 +101,7 @@ fn host_text_sink_lends_live_text_and_preserves_call_boundaries() {
     let verified = verify(&draft, &cancel);
     let (_, output) = function(&verified, "output");
     let writes = Arc::new(Mutex::new(String::new()));
-    let mut bindings = NativeBindings::default();
+    let mut bindings = core_native(&cancel);
     bindings
         .bind_host_text(write_template(Some(policy())), {
             let writes = Arc::clone(&writes);
@@ -177,10 +181,15 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
         source,
     };
     assert_eq!(
-        StagedProgram::link(verify(&draft, &cancel), &cancel).unwrap_err(),
+        StagedProgram::link_with_bindings(
+            verify(&draft, &cancel),
+            installed(core_native(&cancel)),
+            &cancel,
+        )
+        .unwrap_err(),
         failure(NativeLinkFault::Missing),
     );
-    let mut plain = NativeBindings::default();
+    let mut plain = core_native(&cancel);
     plain.bind::<Plain>(write_template(None)).unwrap();
     assert_eq!(
         StagedProgram::link_with_bindings(verify(&draft, &cancel), installed(plain), &cancel)
@@ -195,11 +204,16 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
         host_schemas: vec![],
         host_fields: vec![],
     };
-    let (engine, ()) = HostPackage::install(&[provider], &cancel, |package| {
-        package.bind_host_text(&authorized.declaration, |_, _| {
-            panic!("link must not execute the sink")
-        })
-    })
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        &[provider],
+        &cancel,
+        |package| {
+            package.bind_host_text(&authorized.declaration, |_, _| {
+                panic!("link must not execute the sink")
+            })
+        },
+    )
     .unwrap();
     assert!(engine.link(verify(&draft, &cancel), &cancel).is_ok());
     let mut different = policy();

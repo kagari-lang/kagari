@@ -1,12 +1,16 @@
 //! Checked String loans and quota-accounted builders for generic Native calls.
 
-use std::{cell::RefCell, mem};
+use std::{cell::RefCell, mem, ops::Range};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    heap::{storage::native::lanes::LaneValue, string_scratch::StringScratch},
+    heap::{
+        GcError,
+        storage::{StringBuilder, native::lanes::LaneValue},
+        string_scratch::StringScratch,
+    },
     native::binding::NativeFault,
     vm::{Execution, Fault},
 };
@@ -88,6 +92,45 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         self.with_string(value, |text| {
             scratch.borrow_mut().append(text, || self.check_cancel())
         })?
+    }
+
+    /// Materialize a cursor's selected range directly into the final String.
+    pub(crate) fn string_range(
+        &mut self,
+        source: &GenericValue<'_>,
+        range: Range<usize>,
+    ) -> Result<GenericValue<'scope>, NativeFault> {
+        let token = self.string_token()?;
+        let len = self
+            .string(source)?
+            .get(range.clone())
+            .ok_or_else(type_mismatch)?
+            .len();
+        let len = u32::try_from(len).map_err(|_| Fault::StringTooLong)?;
+        let mut builder =
+            StringBuilder::new_with_poll(len, |upcoming| poll_allocation(self.execution, upcoming))
+                .map_err(|fault| match fault {
+                    Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+                    fault => fault,
+                })?;
+        let text = &self.string(source)?[range];
+        let mut offset = 0;
+        while offset < text.len() {
+            self.check_cancel()?;
+            let end = text.floor_char_boundary(offset.saturating_add(4096));
+            builder.push(&text[offset..end]);
+            offset = end;
+        }
+        let mut root = PendingRoot::new(self.execution, true)?;
+        let slot = root.execution.heap.finish_string(builder)?;
+        root.set(slot);
+        let index = root.keep();
+        drop(root);
+        Ok(self.mint(ValueData {
+            token,
+            carrier: LaneValue::Ref(index),
+            storage: None,
+        }))
     }
 
     fn string(&self, value: &GenericValue<'_>) -> Result<&str, NativeFault> {

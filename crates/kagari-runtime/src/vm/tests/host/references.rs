@@ -23,7 +23,7 @@ use crate::{
     host::{HostBindings, HostFault, HostFieldBinding, HostHandle, HostSchema, HostStore},
     vm::{
         Argument, ExecutionError, Fault, Limits, Value, Vm,
-        tests::{assert_idle, function, interpolation::root_string},
+        tests::{assert_idle, core_native, function, interpolation::root_string},
     },
 };
 
@@ -122,7 +122,7 @@ impl ReferenceFields {
                 module.package().as_str() == "kagari-core"
                     && matches!(
                         module.segment(0),
-                        Some("option" | "default" | "ops" | "iter" | "cmp")
+                        Some("option" | "default" | "ops" | "iter" | "cmp" | "result" | "convert")
                     )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"])
             }),
@@ -173,7 +173,10 @@ impl ReferenceFields {
         let bindings = Arc::new(bindings);
         let linked = StagedProgram::link_with_bindings(
             verified,
-            Bindings::host(Arc::clone(&bindings)),
+            Bindings {
+                host: Some(Arc::clone(&bindings)),
+                native: Some(Arc::new(core_native(cancel))),
+            },
             cancel,
         )
         .unwrap();

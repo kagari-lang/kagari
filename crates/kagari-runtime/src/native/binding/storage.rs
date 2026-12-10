@@ -41,6 +41,8 @@ pub enum GenericLane {
     TypeParam(usize),
     /// Use a fixed scalar type, including `Unit` but not `Never` or `String`.
     Scalar(BuiltinType),
+    /// A traced edge to an immutable script String.
+    String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -273,6 +275,7 @@ impl ManagedStorage {
             let element = match *lane {
                 GenericLane::TypeParam(index) => nominal.arguments[index].clone(),
                 GenericLane::Scalar(builtin) => Ty::builtin(builtin),
+                GenericLane::String => Ty::builtin(BuiltinType::String),
             };
             kinds.push(lane_kind(&element, cancel)?);
             tokens.push(self.intern_type(&element)?);
@@ -381,7 +384,7 @@ impl ManagedStorage {
 }
 
 impl NativeBindings {
-    /// Register one payload metadata type and lane schema for an opaque generic
+    /// Register one payload metadata type and lane schema for an opaque
     /// declaration. Concrete lane types and tags are selected during linking.
     /// Returns a fault for invalid declarations, schemas or duplicate bindings.
     pub fn bind_generic_storage<T: NativeData>(
@@ -390,13 +393,14 @@ impl NativeBindings {
         lanes: &'static [GenericLane],
     ) -> Result<(), NativeStorageFault> {
         let arity = declaration.definition.generic_params.len();
-        if arity == 0 || !valid_storage(declaration, &CancellationToken::default()) {
+        if !valid_storage(declaration, &CancellationToken::default()) {
             return Err(NativeStorageFault::InvalidContract);
         }
         if lanes.is_empty()
             || lanes.iter().any(|lane| match *lane {
                 GenericLane::TypeParam(index) => index >= arity,
                 GenericLane::Scalar(builtin) => scalar_kind(builtin).is_none(),
+                GenericLane::String => false,
             })
         {
             return Err(NativeStorageFault::InvalidLaneSchema);

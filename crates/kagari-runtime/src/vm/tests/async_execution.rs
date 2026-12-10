@@ -48,7 +48,7 @@ use crate::{
     },
 };
 
-use super::function;
+use super::{function, link_core_fixture};
 
 const ASYNC: &str = include_str!("../../../tests/fixtures/compact-kernel-async.kgr");
 const BUDGET: &str = include_str!("../../../tests/fixtures/compact-kernel-async-budget.kgr");
@@ -1011,7 +1011,7 @@ fn link<const N: usize>(
     cancel: &CancellationToken,
 ) -> (StagedProgram, [NamedEntry; N]) {
     let ids = names.map(|name| function(&product, name).1);
-    let image = StagedProgram::link(product, cancel).unwrap();
+    let image = link_core_fixture(product, cancel);
     let entries = ids.map(|id| image.bind_named(&id).unwrap());
     (image, entries)
 }

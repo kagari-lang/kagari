@@ -37,7 +37,8 @@ pub(crate) fn compile_fixture_with_demands(
     let file = Arc::new(file);
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    // Keep the fixture's Core subset closed under the authored protocol imports.
+    // Keep the fixture's Core subset closed under the authored protocol and
+    // String imports, including Result and its conversion support.
     let sources = sources
         .project_modules(
             |file| {
@@ -47,7 +48,15 @@ pub(crate) fn compile_fixture_with_demands(
                         && module.segment(0).is_some_and(|part| {
                             matches!(
                                 part,
-                                "future" | "cmp" | "fmt" | "option" | "default" | "ops" | "iter"
+                                "future"
+                                    | "cmp"
+                                    | "fmt"
+                                    | "option"
+                                    | "default"
+                                    | "ops"
+                                    | "iter"
+                                    | "result"
+                                    | "convert"
                             ) || extra_core.contains(&part)
                         })
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))

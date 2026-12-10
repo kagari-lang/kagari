@@ -9,9 +9,8 @@ use crate::heap::storage::StringBuilder;
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
     FunctionRef, GcError, GcHeap, GcSlot, Limits, MirLoweringOptions, Opcode, ProgramImage,
-    Scratch, SemanticDb, SourceFile, SourceSnapshot, StagedProgram, Ty, TypedRoot, Value,
-    VerifiedCompactProgram, Vm, assert_idle, compact_emit, function, lower_program_with_demands,
-    wire,
+    Scratch, SemanticDb, SourceFile, SourceSnapshot, Ty, TypedRoot, Value, VerifiedCompactProgram,
+    Vm, assert_idle, compact_emit, function, link_core_fixture, lower_program_with_demands, wire,
 };
 
 const URI: &str = "compact-interpolation.kgr";
@@ -31,7 +30,16 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("fmt" | "option" | "default" | "ops" | "iter" | "cmp")
+                            Some(
+                                "fmt"
+                                    | "option"
+                                    | "default"
+                                    | "ops"
+                                    | "iter"
+                                    | "cmp"
+                                    | "result"
+                                    | "convert"
+                            )
                         )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
                 .then(|| module.clone())
@@ -51,7 +59,7 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
     let verified =
         VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
     let (_, render) = function(&verified, "render");
-    let image = StagedProgram::link(verified, &cancel).unwrap();
+    let image = link_core_fixture(verified, &cancel);
     let slot = image.function_ref(&render).unwrap();
     (image.image, slot)
 }

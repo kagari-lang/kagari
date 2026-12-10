@@ -434,17 +434,29 @@ Raw strings never interpolate; both cooked and raw strings support the
 [multiline literal rules](syntax.md#string-literals).
 The optional predecessor query and parse helpers are not implicitly restored.
 
-`alloc::string` owns the type, its `Default` impl and the inherent methods:
-len/is_empty (UTF-8 bytes), literal contains/starts_with/ends_with/find, checked
-slice(start, end), Unicode whitespace trim/trim_start/trim_end and literal
-replace. Runtime supplies the bindings without stdlib; `std::string` only
-re-exports the canonical declarations.
-len returns u64, find returns Option<u64>, and slice takes u64 byte offsets.
-Slice uses a half-open byte range and rejects reversed,
-out-of-range and non-boundary offsets. Empty patterns match at Unicode scalar
-boundaries, including both ends: find returns zero and replace inserts there.
-Inputs remain immutable. Native providers implement these methods; no String trait, regex or locale API is added. The slice
-trap is IndexOutOfBounds for all invalid byte ranges, including UTF-8 boundaries.
+[`alloc::string`](../../library/core/alloc/string.kgr) owns the type, its `Default`
+impl and the text API. Runtime supplies the bindings without Std. `std::string`
+re-exports the canonical `String` type.
+
+- `len`, `find`, `rfind` and the slice endpoints use UTF-8 byte offsets (`u64`).
+  `slice(start, end)` copies the half-open byte range; reversed, out-of-range
+  or non-boundary endpoints trap with `IndexOutOfBounds`. `get_slice` returns
+  `None` for the same invalid inputs. `is_char_boundary` includes the end and
+  rejects offsets past it. `char_count` counts Unicode scalars, not bytes or graphemes.
+- `find`/`rfind` select the first/last literal match, including overlapping
+  candidates. `split_once`/`rsplit_once` return the prefix and suffix of that
+  match without the separator. Empty matches are available at every scalar
+  boundary: the first is at zero, the last at `len()`. `replace`/`replacen`
+  consume non-overlapping matches from left to right; `replacen` stops after
+  the requested count. `strip_prefix`/`strip_suffix` return `None` on mismatch.
+- `trim`, `trim_start` and `trim_end` use Unicode whitespace. Unicode casing
+  uses default, locale-independent mappings (including contextual lowercase
+  sigma) and may expand a scalar; ASCII casing leaves non-ASCII bytes intact.
+  `repeat` checks the byte length product and does not wrap on overflow.
+- `String::from_char` encodes one scalar. `String::from_utf8([u8])` copies valid
+  input, or returns `Utf8Error` with `valid_up_to()` and an optional invalid
+  sequence length (`None` for a truncated sequence). Cancellation, quota
+  failure and allocation failure remain Runtime faults, not UTF-8 errors.
 
 Output and logging use ordinary declarations and installed Native bindings.
 There is no fallback for alternate spellings or for [script reflection](reflection.md#optional-script-reflection).
@@ -453,15 +465,22 @@ call-target error.
 
 ### Explicit String traversal
 
-The [Core String expansion](../stdlib-expansion-plan.md)
-owns this proposed traversal contract. These three methods and `split` are
-not currently part of `alloc::string`:
+String traversal uses explicit lazy `Iterator`/`Iterable` cursors:
 
 | Method | Item | Meaning |
 | --- | --- | --- |
 | `text.chars()` | `char` | Unicode scalars in source order |
 | `text.char_indices()` | `(u64, char)` | UTF-8 byte offset and scalar |
 | `text.bytes()` | `u8` | UTF-8 encoded bytes in order |
+| `text.lines()` | `String` | Lines delimited by LF or CRLF; the final terminator adds no empty item |
+| `text.split(sep)` | `String` | Fields separated by a literal substring, including empty fields |
+| `text.split_whitespace()` | `String` | Nonempty fields separated by Unicode whitespace |
+
+`"|é||🙂|".split("|")` yields `""`, `"é"`, `""`, `"🙂"`, `""`. An empty
+separator splits at every scalar boundary, so `"é".split("")` yields `""`,
+`"é"`, `""`, and `"".split("")` yields two empty fields. Empty input with a
+nonempty separator yields one empty field. `lines` and `split_whitespace`
+yield no items on empty input. A lone CR is not a `lines` delimiter.
 
 For `"aé🙂"`, chars yields `'a'`, `'é'`, `'🙂'`; char_indices yields
 `(0, 'a')`, `(1, 'é')`, `(3, '🙂')`; bytes yields seven bytes. A Unicode scalar
@@ -472,14 +491,27 @@ the byte-based contracts above. String does not implement implicit iteration:
 method explicitly; its cursor supports the existing adapters and terminals.
 
 Construction retains the immutable source without pulling an item or building an
-intermediate List. Copies of one cursor share progress; each new chars,
-char_indices or bytes call creates independent progress. Empty and exhausted
-cursors return None. A retained cursor traces its source across GC and async
-suspension, without retaining a Rust string borrow. Each native next previews an
-item and publishes its result before committing progress: failed item/result
-publication does not advance that cursor. This is not rollback of consumption
-already completed before an adapter callback fails; the ordinary
-[adapter rules](#iteration-protocols) still apply.
+intermediate list. Copies of one cursor share progress; each traversal method
+call creates independent progress. Exhausted cursors return `None`. A retained
+cursor keeps its source and separator alive across GC and async suspension
+without retaining a Rust string borrow. Each `next()` prepares a rooted result
+and completes its fallible checks before committing cursor progress and
+returning to its caller. A pre-commit failure leaves the item available for
+retry through any alias. A later adapter or caller failure does not undo
+completed consumption; the ordinary [adapter rules](#iteration-protocols) apply.
+
+### `StringBuilder`
+
+`alloc::string::StringBuilder` is a mutable shared buffer: copies refer to the
+same builder. `new` and `with_capacity` create an empty builder; capacity and
+`len()` are in UTF-8 bytes. `push_str` and `push_char` append valid text, and
+`clear` resets the length while keeping capacity for reuse. `to_string` returns
+an independent immutable snapshot. No escaping byte slice or UTF-8 borrow is
+exposed.
+
+The heap charges the packed byte capacity, including both the old and new
+buffers during growth and the builder and flat String during materialization.
+Bulk append does not expose a partial UTF-8 tail if a pre-commit check fails.
 
 ## Numeric scalar methods
 

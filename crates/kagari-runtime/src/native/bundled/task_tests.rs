@@ -26,7 +26,7 @@ use crate::{
         program::Program,
         value::{FutureRoot, StringRoot, TaskScopeRoot},
     },
-    code::Bindings,
+    code::{Bindings, LinkError},
     error::{RuntimeError, RuntimeErrorKind},
     native::binding::NativeLinkFault,
     task::scope::TASK_MODULE,
@@ -50,11 +50,8 @@ fn authored_product(
     cancel: &CancellationToken,
 ) -> (Bindings, VerifiedCompactProgram) {
     let (provider, evidence) = task_provider(cancel);
-    let mut installed = CompactProviders::default();
+    let installed = CompactProviders::core(cancel).unwrap();
     assert_eq!(evidence.native_declarations.len(), 4);
-    for declaration in &evidence.native_declarations {
-        installed.install_task(declaration.clone()).unwrap();
-    }
 
     let app = Arc::new(SourceFile::new(uri, application));
     let sources = candidate_sources(SourceSnapshot::single_file(app.clone()), &provider, cancel);
@@ -72,9 +69,15 @@ fn authored_product(
         .unwrap()
         .into_parts()
         .0;
-    assert!(Engine::default().link(uninstalled, cancel).is_err());
+    assert!(matches!(
+        Engine::default().link(uninstalled, cancel),
+        Err(LinkError::NativeImport {
+            source: NativeLinkFault::Missing,
+            ..
+        })
+    ));
     let bindings = Bindings {
-        native: Some(Arc::new(installed.0)),
+        native: Some(Arc::new(installed.into_native())),
         ..Bindings::default()
     };
     (bindings, product)

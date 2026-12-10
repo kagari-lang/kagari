@@ -6,6 +6,8 @@ native fn maybe_number(mode: i32) -> Option<i32>;
 
 native fn maybe_text(present: bool) -> Option<String>;
 
+native fn maybe_pair(present: bool) -> Option<(String, bool)>;
+
 pub fn number(mode: i32) -> i32 {
     match maybe_number(mode) {
         Some(value) => value,
@@ -15,4 +17,8 @@ pub fn number(mode: i32) -> i32 {
 
 pub fn text(present: bool) -> Option<String> {
     maybe_text(present)
+}
+
+pub fn pair(present: bool) -> Option<(String, bool)> {
+    maybe_pair(present)
 }

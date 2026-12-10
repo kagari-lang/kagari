@@ -26,6 +26,7 @@ use rstest::rstest;
 use crate::{
     api::engine::registration::HostPackage,
     host::HostError,
+    native::bundled::CompactProviders,
     vm::{Fault, Limits, driver::DriveStatus},
 };
 
@@ -54,26 +55,31 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     let (finished, wait_for_timer) = mpsc::channel();
     let wait_for_timer = Mutex::new(wait_for_timer);
     let effects = Arc::new(Mutex::new(Vec::new()));
-    let (engine, ()) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
-        let effects = effects.clone();
-        package.bind_host_text(
-            &provider.native_declarations[0].declaration,
-            move |text, ctx| {
-                effects.lock().unwrap().push(text.to_owned());
-                if text == "started" {
-                    started.send(()).unwrap();
-                    wait_for_timer
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(TEST_TIMEOUT)
-                        .unwrap();
-                    assert!(ctx.check().is_err());
-                    return Err(HostError::new("discard this provider error on timeout"));
-                }
-                Ok(())
-            },
-        )
-    })
+    let (engine, ()) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| {
+            let effects = effects.clone();
+            package.bind_host_text(
+                &provider.native_declarations[0].declaration,
+                move |text, ctx| {
+                    effects.lock().unwrap().push(text.to_owned());
+                    if text == "started" {
+                        started.send(()).unwrap();
+                        wait_for_timer
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(TEST_TIMEOUT)
+                            .unwrap();
+                        assert!(ctx.check().is_err());
+                        return Err(HostError::new("discard this provider error on timeout"));
+                    }
+                    Ok(())
+                },
+            )
+        },
+    )
     .unwrap();
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let verified = stripped(draft, &cancel);

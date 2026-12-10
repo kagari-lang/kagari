@@ -4,10 +4,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use std::{env, fs};
 
-#[test]
-fn authored_point_compares_without_optional_providers() {
+fn run_core_fixture(artifact_env: &str) -> Option<bool> {
     let cancel = CancellationToken::default();
-    let path = env::var_os("KAGARI_POINT_ARTIFACT").expect("run check_features.py --core-only");
+    let path = env::var_os(artifact_env).expect("run check_features.py --core-only");
     let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
     assert!(artifact.source_package().is_none());
     let (verified, _) = artifact.into_parts();
@@ -17,6 +16,15 @@ fn authored_point_compares_without_optional_providers() {
         .runtime(Default::default())
         .run_entry(&cancel)
         .unwrap();
-    // main requires same(x, different label) and !same(different x, same label).
-    assert_eq!(result.scalar::<bool>(), Some(true));
+    result.scalar::<bool>()
+}
+
+#[test]
+fn authored_point_compares_without_optional_providers() {
+    assert_eq!(run_core_fixture("KAGARI_POINT_ARTIFACT"), Some(true));
+}
+
+#[test]
+fn string_expansion_works_without_source_or_stdlib() {
+    assert_eq!(run_core_fixture("KAGARI_CORE_STRING_ARTIFACT"), Some(true));
 }

@@ -13,6 +13,7 @@ use crate::{
     },
     code::tests::wire_draft,
     heap::GcError,
+    native::bundled::CompactProviders,
     vm::{Fault, Limits, driver::DriveStatus},
 };
 
@@ -165,7 +166,7 @@ fn returned_err_keeps_the_payload_lease_and_propagated_constructor_trace() {
             &cancel,
         )
     };
-    let engine = Engine::default();
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(prepare(RESULT), &cancel).unwrap();
     let mut runtime = program.runtime(Limits::default());
     let task = runtime.start_entry(&cancel).unwrap();

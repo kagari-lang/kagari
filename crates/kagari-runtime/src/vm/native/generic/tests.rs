@@ -31,6 +31,7 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
+    language::binding::option,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,
@@ -65,7 +66,9 @@ use crate::{
     vm::{Execution, Fault, Limits, Returned, Scratch, Vm},
 };
 
-use super::{GenericCtx, GenericOutput, GenericValue, PendingRoot, Scope, ValueData};
+use super::{
+    GenericCtx, GenericOutput, GenericValue, PendingRoot, Scope, ValueData, cursor::CursorPosition,
+};
 
 fn uninvoked<'scope>(_: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'scope>, NativeFault> {
     panic!("test calls the checked context directly")
@@ -789,6 +792,126 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
 }
 
 #[test]
+fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check() {
+    fn next<'scope>(cx: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'scope>, NativeFault> {
+        let owner = cx.arg(0)?;
+        let before = cx.read(&owner, |position: &CursorPosition| *position)?;
+        let offset = match before {
+            CursorPosition::Start => 0,
+            CursorPosition::At(offset) => offset,
+            CursorPosition::Done => return Ok(GenericOutput::Option(None)),
+        };
+        let scalar = cx.mint(ValueData {
+            token: 1,
+            carrier: LaneValue::Scalar(offset as u64),
+            storage: None,
+        });
+        cx.finish_string_cursor(
+            owner,
+            before,
+            CursorPosition::At(offset + 1),
+            GenericOutput::Option(Some(scalar)),
+        )
+    }
+
+    let cancel = CancellationToken::default();
+    let staged = StagedProgram::link(verify(empty_product("cursor-commit")), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let heap = GcHeap::with_limit(4096);
+    let owner_bytes = heap
+        .upcoming_lane_native_bytes::<CursorPosition>(&[LaneKind::Ref])
+        .unwrap();
+    let option_bytes = heap.upcoming_tail_bytes(0, 1).unwrap();
+    vm.heap = GcHeap::with_limit(owner_bytes + option_bytes);
+    let owner = vm
+        .heap
+        .alloc_lane_native(0, CursorPosition::Start, &[LaneKind::Ref])
+        .unwrap();
+    // SAFETY: the cursor was just allocated and subsequent calls can collect.
+    let lease = unsafe { vm.heap.root(owner) }.unwrap();
+    let alias = lease.clone();
+    let ballast = vm.heap.alloc_leaf(0, &[0]).unwrap();
+    // SAFETY: the freshly allocated ballast must survive the first quota poll.
+    let blocker = unsafe { vm.heap.root(ballast) }.unwrap();
+    let owner_type = Ty::native_object(NominalTy {
+        declaration: NativeTarget::new("cursor-commit", &[], "Cursor").declaration(),
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    });
+    let payload = builtin(BuiltinType::U64, 1);
+    let option_ty = option(payload.ty.clone());
+    let prepared = Arc::new(PreparedGenericCall {
+        invoke: next,
+        params: Box::new([PreparedValue {
+            ty: owner_type.clone(),
+            token: 0,
+            storage: Some(Arc::new(PreparedStorage {
+                tag: 0,
+                payload: TypeId::of::<CursorPosition>(),
+                lanes: Box::new([Ty::builtin(BuiltinType::String)]),
+                kinds: Box::new([LaneKind::Ref]),
+                tokens: Box::new([2]),
+            })),
+        }]),
+        result: PreparedGenericResult::Single(payload),
+        callbacks: Box::new([]),
+        closures: Default::default(),
+        arrays: Default::default(),
+    });
+    let linked = PreparedNativeCall {
+        invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
+        selected: Box::new([]),
+        signature: Signature {
+            params: vec![owner_type],
+            result: option_ty,
+        },
+        argument_counts: [1, 0],
+        result: PreparedNativeResult::Ref {
+            encoding: PreparedRefResult::Option(NativeOptionLayout {
+                some: 0,
+                none: 1,
+                payload_bank: SlotBank::Scalar,
+            }),
+            vtable: None,
+        },
+    };
+    let mut pull = |lease, cancel: &CancellationToken, cancel_after_publish| {
+        let slot = vm.heap.root_slot(lease).unwrap();
+        vm.with_execution([1, 0], cancel, |execution| {
+            execution.scratch.refs.push(slot);
+            execution.with_temp_roots(|execution| {
+                execution.invoke_generic(&linked, &prepared, [0, 0], None, |execution, returned| {
+                    let Returned::Ref(result) = returned else {
+                        panic!("expected an Option")
+                    };
+                    // SAFETY: the reference is fresh and publication has not collected.
+                    let [item] = (unsafe { execution.heap.scalars(result) })? else {
+                        panic!("expected Some")
+                    };
+                    if cancel_after_publish {
+                        cancel.cancel();
+                    }
+                    Ok(*item)
+                })
+            })
+        })
+    };
+    assert!(matches!(
+        pull(&lease, &cancel, true),
+        Err(Fault::Heap(GcError::LimitExceeded))
+    ));
+    assert!(
+        cancel.check().is_ok(),
+        "the publication callback must not run"
+    );
+    drop(blocker);
+    assert!(matches!(pull(&alias, &cancel, true), Err(Fault::Cancelled)));
+    let retry = CancellationToken::default();
+    assert_eq!(pull(&alias, &retry, false).unwrap(), 0);
+    assert_eq!(pull(&lease, &retry, false).unwrap(), 1);
+}
+
+#[test]
 fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(verify(empty_product("generic-scalar")), &cancel).unwrap();
@@ -816,7 +939,7 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
         // provider never reads this argument and must not run in the first place.
         execution.scratch.scalars.push(2);
         let result = execution.with_temp_roots(|execution| {
-            execution.invoke_generic(&linked, &prepared, [0, 0], None)
+            execution.invoke_generic(&linked, &prepared, [0, 0], None, |_, returned| Ok(returned))
         });
         assert!(matches!(
             result,

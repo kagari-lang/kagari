@@ -1,0 +1,30 @@
+use alloc::string::String;
+
+use core::iter::Iterator;
+
+use core::option::Some;
+
+pub fn reverse(text: String, pattern: String) -> u64 {
+    match text.rfind(pattern) {
+        Some(offset) => offset,
+        _ => 0,
+    }
+}
+
+pub fn split_once(text: String, sep: String) -> String {
+    match text.split_once(sep) {
+        Some((field, _)) => field,
+        _ => "",
+    }
+}
+
+pub fn split_first(text: String, sep: String) -> String {
+    match text.split(sep).next() {
+        Some(field) => field,
+        _ => "",
+    }
+}
+
+pub fn replace_first(text: String, pattern: String, replacement: String) -> String {
+    text.replacen(pattern, replacement, 1u64)
+}

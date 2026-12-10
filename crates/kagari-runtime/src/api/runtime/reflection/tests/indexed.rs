@@ -3,11 +3,9 @@ use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    api::{
-        compact_fixture::compile_fixture, engine::Engine, program::Program, tests::stripped,
-        value::StringRoot,
-    },
+    api::{compact_fixture::compile_fixture, program::Program, tests::stripped, value::StringRoot},
     heap::GcError,
+    native::bundled::CompactProviders,
     vm::{ExecutionError, Fault, Limits, aggregate::ReflectionAccessError},
 };
 
@@ -17,7 +15,9 @@ const SOURCE: &str =
 
 fn load_program(cancel: &CancellationToken) -> Program {
     let draft = compile_fixture(SourceFile::new(URI, SOURCE), None, &[], cancel);
-    Engine::default()
+    CompactProviders::core(cancel)
+        .unwrap()
+        .into_engine()
         .link(stripped(draft, cancel), cancel)
         .unwrap()
 }

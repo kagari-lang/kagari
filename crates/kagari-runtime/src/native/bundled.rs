@@ -50,6 +50,7 @@ use self::{
     core::{bindings as core_adapters, identity::trait_id},
     image::{check_cancel, conflict},
     installation::compact,
+    string::builder,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -179,6 +180,14 @@ pub fn hash_requirement(
 #[doc(hidden)]
 pub fn core_bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
     core_adapters()
+}
+
+/// Exact opaque storage descriptors for the same Core cohort as `core_bindings`.
+#[doc(hidden)]
+pub fn core_storage() -> impl Iterator<Item = StorageBinding> {
+    StorageBinding::string_cursors()
+        .into_iter()
+        .chain([builder::storage()])
 }
 
 /// Checked trait headers from the selected source providers or verified image.

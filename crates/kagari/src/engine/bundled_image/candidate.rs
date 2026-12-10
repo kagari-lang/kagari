@@ -22,7 +22,7 @@ use kagari_runtime::{
     },
     error::RuntimeErrorKind,
     native::bundled::{
-        Binding, CompactBinding, StorageBinding, core_bindings,
+        Binding, CompactBinding, StorageBinding, core_bindings, core_storage,
         installation::compact::{self as runtime_image, StandardImage},
     },
 };
@@ -439,7 +439,7 @@ fn generic_storage_installation_uses_only_the_selected_provider_image() {
         &sources,
         core_and(&owner),
         core_bindings().chain(adapters()).collect(),
-        &[storage()],
+        &core_storage().chain([storage()]).collect::<Vec<_>>(),
         &cancel,
     )
     .unwrap();

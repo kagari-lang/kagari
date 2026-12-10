@@ -24,9 +24,11 @@ Normal source analysis includes the [packaged modules](../../library/core/)
 without installing anything. `library/core` alone defines `kagari-core` and
 `kagari-alloc`, including language traits, `Option`/`Result`, ranges, scalar
 operations, array protocols and task APIs. Their Script bodies compile through
-the ordinary pipeline. `alloc::string` owns `String`, its `Default` impl and
-inherent methods such as `trim`. Array literals construct builtin fixed-length
-arrays independently of library declarations. `library/std` supplies only
+the ordinary pipeline. `alloc::string` owns `String`, text methods, lazy
+String cursors and `StringBuilder`; these work in the Core-only installation.
+Core's verified package selects their exact opaque Native storage and callable
+bindings. Array literals construct builtin fixed-length arrays independently
+of library declarations. `library/std` supplies only
 `kagari-std`: checked facades, collection interfaces and their concrete
 `Vec`/`HashMap`/`HashSet` providers, `std::math::FloatMath`, the prelude and
 separately selected `std::io`. The concrete collections use the same public

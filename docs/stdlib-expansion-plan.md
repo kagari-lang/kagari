@@ -1,7 +1,9 @@
 # Standard Library & Core `String` Expansion Plan (`SL01`–`SL04`)
 
-**Status:** Queued; not started. Activation follows
-[Native collections final acceptance](implementation-roadmap.md#native-collections-final-acceptance).
+**Status:** `SL01` implemented and locally verified. `SL02`–`SL04c` are queued;
+full workspace and platform CI are pending. The preceding
+[Native collections acceptance](implementation-roadmap.md#native-collections-final-acceptance)
+is independent.
 **Implementation prerequisites:** The installed [Std collections](spec/collection-access.md#concrete-std-surface)
 and the [public open-generic Native boundary](architecture/runtime.md#open-generic-native-storage)
 are already in place. This queue neither expands collection acceptance nor
@@ -46,30 +48,39 @@ All additions preserve Kagari's core architectural invariants:
 
 ### 2.1 Core Built-In `String` (`library/core/alloc/string.kgr`) — `SL01`
 
-**Already present (11 methods + core protocols):**
-`len`, `is_empty`, `contains`, `starts_with`, `ends_with`, `find`, `slice`,
-`replace`, `trim`, `trim_start`, `trim_end`, plus `Default`, `PartialEq`, `Eq`,
-`PartialOrd`, `Ord`, `Hash`, `Display`, `Debug`.
+**Complete locally.** The [text and traversal contracts](spec/builtins.md#explicit-string-traversal)
+and [authored API](../library/core/alloc/string.kgr) own String behavior.
+Runtime stages each cursor pull's result and finishes cancellation and quota
+checks before committing the rooted cursor's position. StringBuilder uses the
+existing packed U8 lane and charges peak old/new capacity and buffer/output
+storage. Long patterns in `find`, `rfind`, `replacen` and `split` use charged
+KMP scratch; the older `contains` and `replace` host scratch paths were not
+migrated. No generic deferred-effects framework or Std dependency was added.
 
-**Additions owned by `SL01`:**
+The [Core-only fixture](../crates/kagari/tests/fixtures/language/string_methods/ordinary/core-string-expansion.kgr)
+retains the prior split assertions without reviving `List` or `distinct`, and
+exercises the new text/UTF-8 and builder APIs. Existing source fixture consumers
+that retain public Core Script bodies now link the verified Core providers;
+missing-provider and wrong-owner checks remain negative witnesses.
 
-| Group | Target API | Contract & Safety Notes |
-| :--- | :--- | :--- |
-| **Search & stripping** | `rfind(self, pattern: String) -> Option<u64>`<br>`strip_prefix(self, prefix: String) -> Option<String>`<br>`strip_suffix(self, suffix: String) -> Option<String>`<br>`split_once(self, sep: String) -> Option<(String, String)>`<br>`rsplit_once(self, sep: String) -> Option<(String, String)>` | Byte offsets match `find`; empty patterns follow existing UTF-8 boundary rules. |
-| **Safe slicing & inspection** | `get_slice(self, start: u64, end: u64) -> Option<String>`<br>`is_char_boundary(self, index: u64) -> bool`<br>`char_count(self) -> u64` | `get_slice` returns `None` instead of trapping on invalid bounds or mid-codepoint offsets; `char_count` counts Unicode scalar values distinct from byte `len()`. |
-| **Case & transforms** | `to_lowercase(self) -> String`, `to_uppercase(self) -> String`<br>`to_ascii_lowercase(self) -> String`, `to_ascii_uppercase(self) -> String`<br>`repeat(self, count: u64) -> String`<br>`replacen(self, from: String, to: String, count: u64) -> String` | Enforces `MAX_STRING_BYTES`, heap byte limit, and chunked cancellation polling; overflow on `len * count` traps cleanly. |
-| **Core lazy iterators (new contract; no duplicate legacy `split -> List<String>` wrapper)** | `chars(self) -> Chars` (`Iterator<Item = char>`)<br>`char_indices(self) -> CharIndices` (`Iterator<Item = (u64, char)>`)<br>`bytes(self) -> Bytes` (`Iterator<Item = u8>`)<br>`lines(self) -> Lines` (`Iterator<Item = String>`)<br>`split(self, sep: String) -> Split` (`Iterator<Item = String>`)<br>`split_whitespace(self) -> SplitWhitespace` (`Iterator<Item = String>`) | Explicitly specify `split` item sequences for leading/trailing/adjacent separators, empty string, and empty separator; migrate legacy `split` fixtures while preserving valid empty-field & Unicode-boundary assertions. All allocating cursors **advance position only after successfully publishing the current item** so cancellation or quota failure never swallows an item. |
-| **Construction & `StringBuilder`** | `String::from_char(ch: char) -> String`<br>`String::from_utf8(bytes: [u8]) -> Result<String, Utf8Error>`<br>`StringBuilder` (`new`, `with_capacity`, `push_str`, `push_char`, `len`, `is_empty`, `clear`, `to_string`) | `StringBuilder` requires a **compact accounted byte buffer** (not 1 `u64` per UTF-8 byte in `ScalarBuffer`); select/define the bounded byte storage path inside `SL01` and test temporary peak bytes when materializing the final `String`. |
+Local Windows x64 acceptance passed: targeted Runtime tests (including failure
+before cursor commit and alias retry), Core image and Std collection regressions,
+CLI source/artifact checks, independently linked `--core-only` and `--standard-only`
+consumers, `--boundaries-only`, the Wasm artifact-only check, and the four quality
+gates. Both image/map pairs were regenerated Core first, then Std, and checked
+with `generate_standard_image --check`. Seven strict-provenance Miri cases covered
+packed lane append/snapshot, scratch accounting, and the cursor commit boundary.
+The full workspace test suite and cross-platform execution remain CI-only.
 
-Migrate the [legacy eager split fixture](../crates/kagari/tests/fixtures/language/string_methods/ordinary/split_is_eager_preserves_empty_fields_and_constructs_a_rooted_list.kgr)
-to the lazy API while preserving empty-field, Unicode and encounter-order assertions.
-
-**Bundled-image synchronization rule (`SL01`):**
-Because `installation/compact.rs` (`verify_foundation`) verifies exact equality
-between the embedded Core pair and the Core contracts inside `standard.kbc`,
-adding Core `String` declarations **must regenerate and verify BOTH the Core
-pair (`core.kbc`/`core.map`) AND the Std pair (`standard.kbc`/`standard.map`)
-in `SL01`**, testing both core-only and Core+Std installation.
+**Image footprint follow-up.** Relative to `07a8ef331`, regenerated stripped
+Core/Std `.kbc` grew from 381,845/581,369 to 704,253/905,857 bytes.
+`kg inspect --list-functions` reports 9→79 and 15→85 bodies, respectively;
+54 new bodies are the nine default `Iterator` members specialized for each of
+six cursor types. Both images add 1,576 Compact words (6,304 raw bytes), so
+most growth is executable metadata rather than instruction words. No load-time
+or throughput delta was measured. Track default-member materialization as a
+separate follow-up; do not remove or hide the checked traversal APIs to reduce
+file size.
 
 ---
 
@@ -249,7 +260,7 @@ or one checkpoint:
 
 | Phase | Scope | Primary Owners | Key Verification Gates |
 | :---: | :--- | :--- | :--- |
-| **SL01** | **Core `String` Expansion & `StringBuilder`** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, `crates/kagari-core-image`, `crates/kagari-stdlib` | Regenerate and verify **BOTH Core pair (`core.kbc`/`core.map`) AND Std pair (`standard.kbc`/`standard.map`)**; test core-only AND Core+Std installation; UTF-8 boundary, `char_indices`, `split` edge cases (empty/adjacent/leading/trailing/empty sep), cursor non-advancement on cancel/OOM, compact byte-buffered `StringBuilder` peak accounting, migrate the deferred eager `split` fixture, and `scripts/check_features.py --core-only --boundaries-only`. |
+| **SL01** | **Core `String` expansion and `StringBuilder` — locally complete** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, Core and Std image owners | Verified Core and Std pairs, independent source-free String execution, cursor failure and retry, and builder quota peaks. |
 | **SL02** | **`VecDeque<T>`, `std::math` & `std::random`** | `library/std/std/collections.kgr`, `library/std/std/math.kgr`, `library/std/std/random.kgr`, `crates/kagari-stdlib` | `VecDeque` wrap-around resize + popped ref-slot clearing (GC release proof) + Miri; `FloatMath` domain/special-value/accuracy tests; single-owner integer helpers; deterministic `Rng` golden sequence & unbiased range tests; library-level `shuffle`; regenerate `standard.kbc`/`standard.map`. |
 | **SL03** | **`std::json` (Bounded `JsonValue` + `ToJson`/`FromJson`)** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | Zero-privilege implementation (no raw GC slots or Runtime JSON hooks); `u64` precision (`Uint(u64)` or `NumberRange`, never silent `f64`), duplicate-key & output-order tests, shared-DAG (valid) vs. true-cycle (`JsonError::Cycle`), `NaN`/`Inf`, depth/byte limits, `Fault::Cancelled` precedence over `Result::Err`, and `ToJson`/`FromJson` round-trip tests. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |

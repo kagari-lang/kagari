@@ -1,5 +1,8 @@
 //! Exact Compact adapters for the packaged `String` methods.
 
+pub(super) mod builder;
+mod cursor;
+mod stateless;
 mod text;
 
 #[cfg(test)]
@@ -51,8 +54,12 @@ impl CompactBinding {
         Self::typed::<Affix<true>>()
     }
 
-    pub(crate) fn string_find() -> Self {
-        Self::typed::<Find>()
+    pub(crate) fn string_is_char_boundary() -> Self {
+        Self::typed::<IsCharBoundary>()
+    }
+
+    pub(crate) fn string_char_count() -> Self {
+        Self::typed::<CharCount>()
     }
 
     pub(crate) fn string_slice() -> Self {
@@ -174,22 +181,35 @@ impl<const SUFFIX: bool> NativeFn for Affix<SUFFIX> {
     }
 }
 
-struct Find;
+struct IsCharBoundary;
 
-impl NativeFn for Find {
-    type Args = (&'static str, &'static str);
-    type Output = Option<u64>;
+impl NativeFn for IsCharBoundary {
+    type Args = (&'static str, u64);
+    type Output = bool;
 
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
-        (source, pattern): (NativeRef<'call, str>, NativeRef<'call, str>),
-    ) -> Result<Option<u64>, NativeFault> {
-        Ok(text::find(
+        (source, index): (NativeRef<'call, str>, u64),
+    ) -> Result<bool, NativeFault> {
+        let source = cx.string(&source)?;
+        Ok(usize::try_from(index).is_ok_and(|index| source.is_char_boundary(index)))
+    }
+}
+
+struct CharCount;
+
+impl NativeFn for CharCount {
+    type Args = (&'static str,);
+    type Output = u64;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (source,): (NativeRef<'call, str>,),
+    ) -> Result<u64, NativeFault> {
+        Ok(text::char_count(
             cx.string(&source)?,
-            cx.string(&pattern)?,
             &mut poller(cx.cancel()),
-        )?
-        .map(|index| index as u64))
+        )?)
     }
 }
 

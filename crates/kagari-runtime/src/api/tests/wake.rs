@@ -10,7 +10,8 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
-    api::{engine::Engine, value::FutureRoot},
+    api::value::FutureRoot,
+    native::bundled::CompactProviders,
     vm::{Fault, Limits, driver::DriveStatus},
 };
 
@@ -32,7 +33,11 @@ impl Wake for WakeCount {
 fn detached_completion_wakes_waiting_host_without_running_script() {
     let cancel = CancellationToken::default();
     let product = stripped(compile(URI, SOURCE, &cancel), &cancel);
-    let program = Engine::default().link(product, &cancel).unwrap();
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(product, &cancel)
+        .unwrap();
     let delayed = program
         .bind_async::<(FutureRoot<i32>, bool), i32>("delayed")
         .unwrap();

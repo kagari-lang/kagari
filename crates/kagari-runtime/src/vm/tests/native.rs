@@ -17,11 +17,7 @@ use kagari_bytecode::{
     wire,
     word::{Opcode, Operands, ResultSlot, encode},
 };
-use kagari_compiler::{
-    bytecode::compact_emit,
-    source::{admission::CheckedCompilation, program::lower_program_with_demands},
-};
-use kagari_core_source::include_foundation;
+
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
@@ -30,8 +26,7 @@ use kagari_exec::{
     native_import::{NativeImport, binding_id},
     updates::limits::UpdateError,
 };
-use kagari_sema::db::SemanticDb;
-use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_source::source::SourceFile;
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
@@ -40,11 +35,11 @@ use kagari_types::{
 };
 
 use crate::{
-    api::engine::registration::HostPackage,
+    api::{compact_fixture::compile_fixture, engine::registration::HostPackage},
     code::{Bindings, LinkError, StagedProgram},
     heap::GcHeap,
     native::{
-        binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
+        binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
         bundled::CompactProviders,
     },
     scalar::Scalar,
@@ -54,7 +49,7 @@ use crate::{
     },
 };
 
-use super::{assert_idle, function, interpolation::root_string};
+use super::{assert_idle, core_native, function, interpolation::root_string};
 
 const URI: &str = "compact-kernel-native.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-native.kgr");
@@ -167,8 +162,11 @@ fn fixture_declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 2] {
         .unwrap()
 }
 
-fn bound<M: NativeFn>([mix, label]: [NativeDeclaration; 2]) -> Bindings {
-    let mut bindings = NativeBindings::default();
+fn bound<M: NativeFn>(
+    [mix, label]: [NativeDeclaration; 2],
+    cancel: &CancellationToken,
+) -> Bindings {
+    let mut bindings = core_native(cancel);
     bindings.bind::<M>(mix).unwrap();
     bindings.bind::<Label>(label).unwrap();
 
@@ -260,40 +258,8 @@ fn compile_file(
     provider: impl FnOnce(ModuleIdentity) -> ExecutableModule,
     cancel: &CancellationToken,
 ) -> CompactProgram {
-    let file = Arc::new(file);
-    let root = file.id();
     let provider = provider(file.module_identity().clone());
-    let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("fmt" | "option" | "default" | "ops" | "cmp" | "iter")
-                        )
-                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
-    let checked = SemanticDb::default()
-        .snapshot(sources, cancel)
-        .unwrap()
-        .check_program(root, cancel)
-        .unwrap();
-    let input = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&provider.identity, &provider)],
-        cancel,
-    )
-    .unwrap();
-    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
-    let draft = compact_emit::emit(&mir, cancel).unwrap();
+    let draft = compile_fixture(file, Some(&provider), &[], cancel);
     wire::decode(&wire::encode(&draft, cancel).unwrap(), cancel).unwrap()
 }
 
@@ -360,7 +326,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     assert_eq!(
         StagedProgram::link_with_bindings(
             verify(&draft, &cancel),
-            bound::<WrongMix>(expected.clone()),
+            bound::<WrongMix>(expected.clone(), &cancel),
             &cancel
         )
         .unwrap_err(),
@@ -372,22 +338,30 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     assert_eq!(
         StagedProgram::link_with_bindings(
             verify(&draft, &cancel),
-            bound::<Mix>(wrong_binding),
+            bound::<Mix>(wrong_binding, &cancel),
             &cancel
         )
         .unwrap_err(),
         failure(NativeLinkFault::Mismatch),
     );
     assert_eq!(
-        StagedProgram::link_with_bindings(verify(&draft, &cancel), Bindings::default(), &cancel)
-            .unwrap_err(),
+        StagedProgram::link_with_bindings(
+            verify(&draft, &cancel),
+            Bindings {
+                native: Some(Arc::new(core_native(&cancel))),
+                ..Bindings::default()
+            },
+            &cancel,
+        )
+        .unwrap_err(),
         failure(NativeLinkFault::Missing),
     );
 
     let verified = verify(&draft, &cancel);
     let [run, text] = ["run", "text"].map(|name| function(&verified, name).1);
     let linked =
-        StagedProgram::link_with_bindings(verified, bound::<Mix>(expected), &cancel).unwrap();
+        StagedProgram::link_with_bindings(verified, bound::<Mix>(expected, &cancel), &cancel)
+            .unwrap();
     let run_body = linked
         .image
         .function(linked.function_ref(&run).unwrap())
@@ -546,7 +520,7 @@ fn retained_native_site_requires_its_exact_import_in_current_admission() {
     let original_import = expected(owner)[0].clone();
     let first = StagedProgram::link_with_bindings(
         verified,
-        bound::<Mix>(fixture_declarations(owner)),
+        bound::<Mix>(fixture_declarations(owner), &cancel),
         &cancel,
     )
     .unwrap();
@@ -669,7 +643,7 @@ fn link_reentry<const N: usize>(
     cancel: &CancellationToken,
 ) -> (StagedProgram, [ConcreteFunctionIdentity; N]) {
     let draft = compile_with(REENTRY_URI, REENTRY_SOURCE, reentry_provider, cancel);
-    let mut bindings = NativeBindings::default();
+    let mut bindings = core_native(cancel);
     let owner = draft.modules[draft.root.index()].identity.clone();
     let authorized = reentry_provider(owner).native_declarations.pop().unwrap();
     bindings.bind::<Drive>(authorized).unwrap();

@@ -635,8 +635,13 @@ impl Execution<'_> {
         }
         if let NativeInvoker::Generic(prepared) = &linked.invoker {
             return self.with_temp_roots(|execution| {
-                let returned = execution.invoke_generic(linked, prepared, bases, Some(handoff))?;
-                execution.publish_native_return(frame, result, returned)
+                execution.invoke_generic(
+                    linked,
+                    prepared,
+                    bases,
+                    Some(handoff),
+                    |execution, returned| execution.publish_native_return(frame, result, returned),
+                )
             });
         }
         let output = self.invoke_linked(linked, bases);
@@ -754,8 +759,13 @@ impl Execution<'_> {
             execution.write_arguments(&linked.signature.params, arguments, bases)?;
             if let NativeInvoker::Generic(prepared) = &linked.invoker {
                 return execution.with_temp_roots(|execution| {
-                    let returned = execution.invoke_generic(linked, prepared, bases, None)?;
-                    publish(execution, linked, returned)
+                    execution.invoke_generic(
+                        linked,
+                        prepared,
+                        bases,
+                        None,
+                        |execution, returned| publish(execution, linked, returned),
+                    )
                 });
             }
             let output = execution.invoke_linked(linked, bases)?;

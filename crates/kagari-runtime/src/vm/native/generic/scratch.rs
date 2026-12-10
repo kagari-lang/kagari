@@ -51,14 +51,21 @@ impl<'vm> GenericCtx<'_, 'vm> {
         Ok(())
     }
 
-    fn index_scratch_slot(&self, index: usize) -> Result<&Cell<usize>, NativeFault> {
+    /// Borrow the active index table for a synchronous kernel. The loan ends
+    /// before this context can collect, enter a nested scope or reenter Script.
+    pub(crate) fn index_scratch_cells(&self) -> Result<&[Cell<usize>], NativeFault> {
         self.execution.check_reentry_failure()?;
         Ok(self
             .scope
             .ancestors()
             .find_map(|scope| scope.indices)
-            .and_then(|slots| slots.get(index))
             .ok_or(GcError::InvalidIndex)?)
+    }
+
+    fn index_scratch_slot(&self, index: usize) -> Result<&Cell<usize>, NativeFault> {
+        self.index_scratch_cells()?
+            .get(index)
+            .ok_or_else(|| GcError::InvalidIndex.into())
     }
 }
 

@@ -153,8 +153,7 @@ fn seal_image_providers<'a>(
                     if id == future {
                         continue;
                     }
-                    let selected = task_storage.remove(&id)
-                        || (!header.generic_params.is_empty() && storage.remove(&id));
+                    let selected = task_storage.remove(&id) || storage.remove(&id);
                     if !selected || !header.fields.is_empty() {
                         return Err(source_error(format_args!(
                             "unexpected Native storage {id:?}"

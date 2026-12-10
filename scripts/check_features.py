@@ -260,7 +260,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
             'rstest = { version = "0.28.0", default-features = false }',
         ]
     if mode == "core":
-        targets = {"authored_point": "artifact_features/authored_point.rs"}
+        targets = {"core_artifacts": "artifact_features/core_artifacts.rs"}
     elif mode == "numeric":
         targets = {"numeric_artifact": "artifact_features/numeric.rs"}
     elif mode == "conversions":
@@ -328,6 +328,9 @@ def run(mode: str) -> None:
         test_env["KAGARI_POINT_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/embedding/installation/authored-point.kgr",
             "authored_point.kbc", provider_flag="--core-only"))
+        test_env["KAGARI_CORE_STRING_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/language/string_methods/ordinary/core-string-expansion.kgr",
+            "core_string_expansion.kbc", provider_flag="--core-only"))
     elif mode == "numeric":
         test_env["KAGARI_NUMERIC_ARTIFACT"] = str(emit_fixture(
             ROOT / "examples/numeric-sampling.kgr", "numeric_sampling.kbc"))
@@ -403,7 +406,7 @@ def run(mode: str) -> None:
         log_label = label
         if mode == "core":
             log_label += "-core"
-            selected = ["--test", "authored_point"]
+            selected = ["--test", "core_artifacts"]
         elif mode == "numeric":
             log_label += "-numeric"
             selected = ["--test", "numeric_artifact"]
@@ -456,7 +459,7 @@ if __name__ == "__main__":
     mode.add_argument("--boundaries-only", dest="mode", action="store_const", const="boundaries",
                       help="check workspace dependency boundaries without compiling or running tests")
     mode.add_argument("--core-only", dest="mode", action="store_const", const="core",
-                      help="emit Point with Core and run stripped KBC v2 without source or stdlib")
+                      help="emit Point and String fixtures and run stripped KBC v2 without source or stdlib")
     mode.add_argument("--async-only", dest="mode", action="store_const", const="async",
                       help="run only the source-free async consumer contract, not the CI feature matrix")
     mode.add_argument("--numeric-only", dest="mode", action="store_const", const="numeric",

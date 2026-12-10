@@ -23,6 +23,7 @@ use crate::{
         tests::{add_body, calling_product, emit, i32_constant, wire_draft},
     },
     heap::GcError,
+    native::bundled::CompactProviders,
     vm::{Fault, Limits},
 };
 
@@ -98,7 +99,9 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
 fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let cancel = CancellationToken::default();
     let draft = compile("compact-interpolation.kgr", INTERPOLATION, &cancel);
-    let shared = Engine::default()
+    let shared = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
         .link(stripped(draft, &cancel), &cancel)
         .unwrap()
         .into_shared();
@@ -135,7 +138,9 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
 fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     let cancel = CancellationToken::default();
     let draft = compile("compact-interpolation.kgr", INTERPOLATION, &cancel);
-    let shared = Engine::default()
+    let shared = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
         .link(stripped(draft, &cancel), &cancel)
         .unwrap()
         .into_shared();
@@ -150,7 +155,9 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     let input = "x".repeat(1500);
     let left = limited.root_string(&input, &cancel).unwrap();
     let right = limited.root_string("|", &cancel).unwrap();
-    let ballast = limited.root_string(&"b".repeat(4000), &cancel).unwrap();
+    // The rooted input, ballast and result exceed the quota even before
+    // counting heap headers or temporary allocations.
+    let ballast = limited.root_string(&"b".repeat(5000), &cancel).unwrap();
 
     let Err(error) = limited.call(render, (&left, &right), &cancel) else {
         panic!("the live roots plus the pending result exceed this actor's limit");

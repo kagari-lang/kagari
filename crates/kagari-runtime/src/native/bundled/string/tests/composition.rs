@@ -16,8 +16,8 @@ use kagari_exec::declarations::{
     reference::ReferenceAccess,
 };
 use kagari_runtime::compact::{
-    HostPackage, InstallError, Limits, LinkError, ManagedOutput, MutableReceiver, NativeCtx,
-    NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeTarget, StringRoot,
+    CompactProviders, HostPackage, InstallError, Limits, LinkError, ManagedOutput, MutableReceiver,
+    NativeCtx, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeTarget, StringRoot,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -28,8 +28,6 @@ use kagari_types::{
 };
 
 use crate::api::compact_fixture::{compile_fixture, stripped_product};
-
-use super::string_slice_providers;
 
 const PACKAGE: &str = "compact-composed-test";
 const SCORE: NativeTarget = NativeTarget::new(PACKAGE, &[], "Score");
@@ -80,7 +78,7 @@ impl NativeLoanFn for Add {
 fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let cancel = CancellationToken::default();
     let package = provider();
-    let (bundled, slice) = string_slice_providers();
+    let bundled = CompactProviders::core(&cancel).unwrap();
     let configure = |package_linker: &mut HostPackage<'_>| {
         let host = package_linker.bind_derived::<Player>(&package.host_schemas[0].declaration)?;
         package_linker.bind_native_storage::<Score>(&package.native_storage[0].declaration)?;
@@ -99,11 +97,22 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let product = || stripped_product(draft.clone(), &cancel);
     let (only_custom, _) =
         HostPackage::install(slice::from_ref(&package), &cancel, configure).unwrap();
-    assert!(matches!(
-        only_custom.link(product(), &cancel),
-        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
-            if declaration == slice.declaration
-    ));
+    // Linked bodies from the String module also require its private UTF-8
+    // adapters. The missing declaration need not be the fixture's own call site.
+    let string = string_provider();
+    let Err(LinkError::NativeImport {
+        declaration,
+        source: NativeLinkFault::Missing,
+    }) = only_custom.link(product(), &cancel)
+    else {
+        panic!("custom-only installation must reject a missing bundled adapter");
+    };
+    assert!(
+        string
+            .native_declarations
+            .iter()
+            .any(|native| native.declaration == declaration)
+    );
 
     let program = engine.link(product(), &cancel).unwrap();
     let update = program
@@ -142,7 +151,12 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
 #[test]
 fn custom_package_cannot_reclaim_a_bundled_declaration_or_install_a_placement() {
     let cancel = CancellationToken::default();
-    let (bundled, declaration) = string_slice_providers();
+    let bundled = CompactProviders::core(&cancel).unwrap();
+    let declaration = string_provider()
+        .native_declarations
+        .iter()
+        .find(|native| native.declaration.name() == Some("slice"))
+        .unwrap();
     let duplicate = ExecutableModule {
         identity: declaration.declaration.module().clone(),
         native_declarations: vec![declaration.clone()],
@@ -158,7 +172,7 @@ fn custom_package_cannot_reclaim_a_bundled_declaration_or_install_a_placement() 
             if id == declaration.declaration
     ));
 
-    let (bundled, _) = string_slice_providers();
+    let bundled = CompactProviders::core(&cancel).unwrap();
     let mut placement = provider();
     placement.native_declarations[0].function.implementation =
         CallableImplementation::Native(declaration.declaration.clone());
@@ -169,6 +183,15 @@ fn custom_package_cannot_reclaim_a_bundled_declaration_or_install_a_placement() 
         }),
         Err::<(_, ()), _>(InstallError::NativeContracts(id)) if id == owner
     ));
+}
+
+fn string_provider() -> &'static ExecutableModule {
+    let owner = ModuleIdentity::new("kagari-alloc", ["string"]).unwrap();
+    kagari_core_image::evidence()
+        .unwrap()
+        .iter()
+        .find(|module| module.identity == owner)
+        .unwrap()
 }
 
 fn provider() -> ExecutableModule {

@@ -65,6 +65,7 @@ use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::
 use crate::{
     code::{Bindings, LinkError},
     host::{HostBindings, HostFault},
+    native::{binding::NativeBindings, bundled::CompactProviders},
 };
 use std::sync::Arc;
 
@@ -105,6 +106,25 @@ fn compile_draft_with_level(
     let product = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();
     wire::decode(&bytes, cancel).unwrap()
+}
+
+fn core_native(cancel: &CancellationToken) -> NativeBindings {
+    CompactProviders::core(cancel).unwrap().into_native()
+}
+
+pub(super) fn link_core_fixture(
+    product: VerifiedCompactProgram,
+    cancel: &CancellationToken,
+) -> StagedProgram {
+    StagedProgram::link_with_bindings(
+        product,
+        Bindings {
+            native: Some(Arc::new(core_native(cancel))),
+            ..Bindings::default()
+        },
+        cancel,
+    )
+    .unwrap()
 }
 
 pub(super) fn function(
