@@ -2,6 +2,7 @@
 use kagari::engine::{core_engine, with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
+
 use std::{env, fs};
 
 #[test]
@@ -28,6 +29,25 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
         entries + 2,
         "main and its array-returning callee must both enter JIT"
     );
+    let before_scheduled = actor.jit_entries();
+    let task = actor.start_entry(&cancel).unwrap();
+    assert!(task.outcome().is_none());
+    assert_eq!(
+        actor.jit_entries(),
+        before_scheduled,
+        "admission must not execute main or its callee"
+    );
+    actor.drive_ready().unwrap();
+    assert_eq!(
+        task.outcome().unwrap().result().unwrap().scalar::<i32>(),
+        Some(42)
+    );
+    assert_eq!(
+        actor.jit_entries() - before_scheduled,
+        2,
+        "scheduled main and its array-returning callee must both enter JIT"
+    );
+
     let before_fallback = actor.jit_entries();
     assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
     assert_eq!(

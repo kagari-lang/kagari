@@ -1727,13 +1727,15 @@ coordination, executor-agnostic integration with Tokio, game loops, or actors).
 **IP14 supersedes the former driving proposal:** The former transfer-budget
 and bounded-yield proposal in this section and its validation gate are superseded
 by [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress).
-Removal is implemented and under integration validation, not a claim that all
-acceptance gates have passed. `Runtime::drive_ready()` and
+Removal has passed selected local native and real-browser acceptance, not full
+CI or whole-site content acceptance. `Runtime::drive_ready()` and
 `drive_observed(observer)` drain ready work; only unfinished awaits park a running
 chain. Loops, ordinary calls and ready awaits do not yield, and there is no
-automatic actor-local CPU fairness. Cancellation/GC polls remain. Scheduled
-execution still uses `native: None`; enabling JIT, adding `yield_now` and
-shared-memory browser cancellation are outside IP14. Playground Stop/Reset
+automatic actor-local CPU fairness. Cancellation/GC polls remain. Separately
+accepted J07 enables existing synchronous JIT entries on unobserved drives of JIT
+installations; async resumes, observed drives and AOT scheduling still interpret.
+Adding `yield_now`, native suspension and shared-memory browser cancellation
+remain out of scope. Playground Stop/Reset
 terminate and replace the Worker, without rollback or destructor guarantees.
 
 The other surface and provider sketches below record the original design

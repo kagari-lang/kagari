@@ -298,14 +298,15 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     // one helper at a time. Nested entries have their own invocation state.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     state.helper(|execution, origin| {
+        let (pc, poll_origin) = match site {
+            PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
+            PollSite::ForLoopBackEdge(pc) => (pc, FaultOrigin::ForLoopBackEdge),
+        };
+        // A successful Return poll must leave its PC available if cancellation
+        // wins after execution completes but before scheduler publication.
+        execution.advance(pc);
         if let Err(fault) = execution.poll() {
-            match site {
-                PollSite::Instruction(pc) => execution.advance(pc),
-                PollSite::ForLoopBackEdge(pc) => {
-                    execution.advance(pc);
-                    *origin = FaultOrigin::ForLoopBackEdge;
-                }
-            }
+            *origin = poll_origin;
             return Err(fault);
         }
         Ok(JIT_STATUS_OK)

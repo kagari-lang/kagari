@@ -2146,8 +2146,11 @@ requests retirement, while `scope.close(&mut runtime)` retires that scope's work
 on its owning actor. `set_task_waker` arms a one-shot host notification and
 rechecks queued readiness. There is no borrowed driving Call or result-ticket
 poll API. The scheduler retires admission records and buffers bounded failure
-events automatically. Scheduled execution still uses `native: None`, including
-synchronous callees: IP14 does not enable JIT or add `yield_now`.
+events automatically. J07 enables existing synchronous JIT entries during an
+unobserved drive of a JIT installation; async resumes remain interpreted. Observed
+drives withhold native capability from all tasks, branches and synchronous reentry.
+AOT scheduling remains interpreted. Neither IP14 nor J07 adds `yield_now` or
+native suspension.
 Playground Stop/Reset terminate and replace the Worker, without promising
 rollback, destructor execution or delivery of unsent output; no shared-memory
 cancellation is added. See the [typed call contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).

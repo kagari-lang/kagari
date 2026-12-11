@@ -21,7 +21,9 @@ See the [backend contract](codegen-backend.md).
 
 JIT and AOT reuse interpreter ingress, logical frame admission and the entry poll. Generated code
 keeps explicit polls, polls on Compact back edges, and polls at return before
-publishing results. In a fused `ForLoop`, a checked step commits before the
+publishing results. Polls publish their actual word PC even on success so that
+cancellation winning before scheduler result publication reports the return site.
+In a fused `ForLoop`, a checked step commits before the
 branch test; only a taken back edge polls. Step overflow and back-edge poll
 failure retain distinct source origins at the same logical word PC. Numeric
 traps retain the interpreter's fault kind and word PC. At scalar-only sites a
@@ -42,9 +44,17 @@ return value. A Rust provider panic resumes unwinding only after control is
 back in Rust. Cold static access uses the exact initializer recipe, then
 retries the parked access without replaying prior effects.
 
-Scheduler slices, including synchronous callbacks invoked from a slice, always
-interpret. A synchronous callback outside a slice can enter an eligible JIT or AOT body.
-An admitted native body never suspends or restarts in the interpreter after failure.
+In a JIT-enabled installation, unobserved `drive_ready()` can enter eligible
+synchronous JIT bodies, including calls made by interpreted async resumes and
+synchronous Host/Native reentry. Entry admission still occurs once; resuming an
+await does not restart its containing body in native code. Async resume bodies
+remain interpreted and an admitted native body never suspends or restarts in the
+interpreter after failure.
+
+`drive_observed(observer)` withholds native capability for the whole drive,
+including private structured branches and synchronous reentry. AOT installations
+retain interpreter-only scheduling; synchronous `run_entry`/calls keep their AOT
+policy. This change does not enable JIT on the browser target or add a new native ABI.
 `Runtime::set_jit_exclusions` replaces one actor's entry exclusions using exact
 image/body locations. It neither pins code nor affects a replacement image or
 another actor. It does not change the link-time `require_jit_entry` policy or

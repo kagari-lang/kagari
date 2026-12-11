@@ -18,6 +18,10 @@ pub fn run(driver: Driver, mode: i32, seed: i32) -> i32 {
     result + seed
 }
 
+pub async fn scheduled_run(driver: Driver, mode: i32, seed: i32) -> i32 {
+    run(driver, mode, seed)
+}
+
 pub fn committed() -> i32 {
     COMMITTED
 }

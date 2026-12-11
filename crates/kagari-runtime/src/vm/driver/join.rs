@@ -171,7 +171,13 @@ impl Drop for BranchDispatch<'_> {
 }
 
 impl BranchAddress {
-    pub(super) fn run(self, vm: &mut Vm, task: &mut Task, watch: Option<&Watch>) -> SliceOutcome {
+    pub(super) fn run(
+        self,
+        vm: &mut Vm,
+        task: &mut Task,
+        allow_jit: bool,
+        watch: Option<&Watch>,
+    ) -> SliceOutcome {
         let mut dispatch = BranchDispatch {
             vm,
             task,
@@ -179,6 +185,7 @@ impl BranchAddress {
         };
         let slice = dispatch.task.run(
             dispatch.vm,
+            allow_jit,
             None,
             watch,
             #[cfg(test)]

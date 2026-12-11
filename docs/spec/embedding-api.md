@@ -155,7 +155,11 @@ consume the same verified executable and provider contracts.
 With the optional `jit` feature, use `engine::with_jit` before linking to enable
 [JIT preparation](jit.md). The same typed handles select current bodies after a
 successful update; unsupported bodies interpret unless the engine explicitly
-requires a JIT entry. Use an engine without JIT for interpreter-only execution.
+requires a JIT entry. In JIT-enabled installations, `drive_ready()` also allows
+eligible synchronous calls from interpreted async bodies to use JIT. A
+`drive_observed(observer)` remains wholly interpreted, including synchronous
+reentry and private branches. Async resume bodies never suspend native code.
+Use an engine without JIT for interpreter-only execution.
 [AOT](aot.md) uses a separate bundle of the verified artifact, per-body manifest
 and trusted platform library. Mount with `AotPolicy::RequireEntry` for a required
 native normal entry, or `AotPolicy::AllowFallback` for a library exporting named

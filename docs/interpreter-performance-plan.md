@@ -506,10 +506,11 @@ Implementation acceptance also requires structure checks, Rust formatting,
 workspace all-target Clippy and `git diff --check`; full-workspace tests and
 exhaustive feature/backend/platform matrices remain CI-only.
 
-**Progress (2026-12-11):** implementation and selected local native acceptance are
-complete; real-browser and full CI acceptance remain pending. No measured speedup
-is claimed. Production has no transfer-budget or budget-yield path, and no new
-scheduler JIT capability. `ParkKind` and slice-only entry/back-edge facts are gone;
+**Progress (2026-12-11):** implementation, selected native checks and the browser
+follow-up below are locally accepted; full CI acceptance remains pending. No
+measured speedup is claimed. IP14 removes transfer-budget and budget-yield paths;
+separately authorized J07 owns subsequent scheduler JIT capability. `ParkKind`
+and slice-only entry/back-edge facts are gone;
 call/Await masks and typed flow/window validation remain.
 
 The lifecycle tests now use actual pending inputs or deterministic observers.
@@ -542,13 +543,28 @@ No `.kbc` format bump or fixture regeneration is needed for nonserialized park
 facts. Browser products do need rebuilding before their new no-argument `drive`
 ABI can be exercised.
 
-**Remaining validation:** the machine has `wasm32-unknown-unknown` but no matching
-wasm-bindgen CLI on PATH or under `target/wasm-tools/bin`, and no current
-`target/wasm-browser/products.json`. No tool installation or browser-product build
-was performed. Therefore real WASM Stop/Reset recovery and the UI browser runner
-are unrun, not passed; updated tests exercise actual infinite WASM execution once
-products are rebuilt. Full workspace tests/exhaustive feature and platform matrices
-remain CI-only. The unavailable browser gate keeps IP14 final acceptance open.
+**Browser follow-up (2026-12-11, `ff62c799a`):** installed the matching
+`wasm-bindgen-cli 0.2.129` under ignored `target/wasm-tools`, then ran
+`node site/scripts/wasm-products.mjs` to build both workspace-release WASM modes
+and the source-free fixture. The lockfile and product ABI versions were unchanged.
+`node site/scripts/wasm-worker.mjs` passed all 11 real-worker cases plus Node
+contracts, teardown and provenance checks on Chrome 158.0.8127.108 / Windows x64.
+The actual infinite WASM program remained non-returning while the main thread
+responded; both Stop and Reset replaced its Worker and executed a fresh program.
+
+`npm run build` in `site/` passed. `node site/scripts/playground-browser.mjs
+--samples 1` passed all nine checks on that immutable build, including desktop
+and mobile-emulated controls, load-time stop, restart/reset, output truncation and
+provenance. The one adapter timing sample is observational, not speedup evidence.
+This closes IP14's local browser gate; full-workspace tests, other browsers and
+exhaustive platform/feature matrices remain CI-only and unrun.
+
+The separate `npm run check` failed on existing host-guide content: description
+mismatches on `host/overview` and `host/ownership`, and removed source links
+`crates/kagari/src/runtime/tests/embedding/embedding_api.rs` and
+`crates/kagari/src/runtime.rs` on `host/reload`. These are outside the Playground
+change and were not modified. A passing Playground run is not a passing whole-site
+content check. Full site acceptance remains with its existing documentation owner.
 
 ## Verification and performance acceptance
 

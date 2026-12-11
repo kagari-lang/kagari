@@ -30,6 +30,10 @@ impl CompiledCode {
         !matches!(self, Self::Bytecode)
     }
 
+    pub(crate) fn is_jit(&self) -> bool {
+        matches!(self, Self::Jit(_))
+    }
+
     pub(crate) fn requires_aot_entry(&self) -> bool {
         matches!(self, Self::AotRequired(_))
     }

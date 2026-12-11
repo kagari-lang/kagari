@@ -100,8 +100,10 @@ Only an unfinished Await parks a running chain. Loops, ordinary calls and ready
 awaits continue without a quantum or automatic CPU fairness. Cancellation/GC polls
 remain, and observation/step matching is not a pause mechanism. An armed watchdog
 can cancel a drive, but synchronous Native callbacks cannot be forcibly preempted.
-Scheduled execution remains interpreter-only (`native: None`); IP14 does not
-enable JIT, add `yield_now` or add shared-memory browser cancellation. Playground
+J07 allows eligible synchronous JIT calls during unobserved drives in JIT
+installations. Async resumes, whole observed drives and AOT scheduling remain
+interpreted; synchronous reentry inherits that capability. No native suspension,
+`yield_now` or shared-memory browser cancellation is added. Playground
 Stop/Reset terminate and replace the Worker instead of waiting for a CPU-bound
 Worker to process a message.
 

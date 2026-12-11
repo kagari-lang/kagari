@@ -393,9 +393,13 @@ fn scope_drop_only_cancels_success_not_yet_published() {
     let mut completed = take_next_task(&mut vm);
     let mut terminal = take_next_task(&mut vm);
     let mut run = |task: &mut Task| {
-        let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) =
-            task.run(&mut vm, None, None, None::<&mut InstructionObserver<'_>>)
-        else {
+        let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) = task.run(
+            &mut vm,
+            false,
+            None,
+            None,
+            None::<&mut InstructionObserver<'_>>,
+        ) else {
             panic!("expected terminal success before publication");
         };
         outcome
@@ -503,7 +507,8 @@ fn interruption_inside_static_initializer_is_sticky(#[case] source: Interruption
         }
     };
     // Cancellation must be observed inside the initializer, not after its return.
-    let SliceOutcome::Terminal(outcome) = task.run(&mut vm, None, watch.as_ref(), Some(observe))
+    let SliceOutcome::Terminal(outcome) =
+        task.run(&mut vm, false, None, watch.as_ref(), Some(observe))
     else {
         panic!("initializer must not park");
     };
@@ -573,4 +578,138 @@ fn make_static_reader(vm: &mut Vm, factory: &NamedEntry, cancel: &CancellationTo
         panic!("expected a cold read_total Future");
     };
     future
+}
+
+#[cfg(all(not(target_family = "wasm"), not(miri)))]
+mod native_return {
+    use std::sync::Arc;
+
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_bytecode::{
+        native::jit::project,
+        verify::VerifiedCompactProgram,
+        word::{Opcode, Operands},
+    };
+    use kagari_exec::{
+        abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK},
+        ids::FunctionRef,
+        jit::{
+            JitEntry, JitImage, JitVmCtx, PollSite, ScalarBlock, ScalarBody, ScalarInstruction,
+            ScalarTerminator,
+        },
+    };
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+    use crate::{
+        code::{
+            StagedProgram,
+            tests::{add_body, emit, empty_product, verify},
+        },
+        compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+        vm::{Fault, InstructionObserver, Limits, Value, Vm, driver::SliceOutcome},
+    };
+
+    use super::{DriveStatus, take_next_task};
+
+    #[derive(Debug)]
+    struct ReturnShim;
+
+    impl NativeCodeOwner for ReturnShim {}
+
+    // SAFETY: the shim implements only the exact zero-argument Unit body checked
+    // below. Both polls use verified PCs, and no panic crosses its entry ABI.
+    unsafe impl JitPreparation for ReturnShim {
+        fn prepare(
+            &self,
+            product: &VerifiedCompactProgram,
+            cancel: &CancellationToken,
+        ) -> Result<JitImage, JitPreparationError> {
+            let projected = project(product, FunctionRef::new(0), cancel)
+                .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+            let expected = ScalarBody {
+                slots: vec![],
+                param_count: 0,
+                outgoing_scalars: 0,
+                blocks: vec![ScalarBlock {
+                    instructions: vec![ScalarInstruction::Poll { pc: 0 }],
+                    terminator: ScalarTerminator::Return { pc: 1, value: None },
+                }],
+            };
+            assert_eq!(projected, Some(expected));
+            assert_eq!(product.program().functions.len(), 1);
+            // SAFETY: the checked body needs no bank storage, and the shim's
+            // fixed stack bound includes its synchronous poll helper calls.
+            let entry = unsafe { JitEntry::new(return_unit, 16 * 1024, 0) };
+            // SAFETY: the sole entry has the verified body's index and the code
+            // is statically linked for the lifetime of this owner.
+            Ok(unsafe { JitImage::new(vec![Some(entry)], Arc::new(ReturnShim)) })
+        }
+    }
+
+    unsafe extern "C" fn return_unit(ctx: *mut JitVmCtx, _: *const u64, _: *mut u64) -> i32 {
+        // SAFETY: Runtime supplies a live invocation and its poll function.
+        let ctx = unsafe { &*ctx };
+        let status = unsafe { (ctx.poll)(ctx.runtime, PollSite::Instruction(0).encode()) };
+        if status != JIT_STATUS_OK {
+            return status;
+        }
+        // SAFETY: word one is the checked ReturnUnit of this exact body.
+        unsafe { (ctx.poll)(ctx.runtime, PollSite::Instruction(1).encode()) }
+    }
+
+    #[test]
+    fn cancellation_after_native_return_reports_the_return_before_publication() {
+        let cancel = CancellationToken::default();
+        let mut draft = empty_product("native-return-publication");
+        let main = add_body(&mut draft, "main", Ty::builtin(BuiltinType::Unit));
+        let body = &mut draft.functions[main];
+        draft.exports.entry = Some(body.identity.declaration.clone());
+        emit(body, Opcode::Poll, Operands::None);
+        emit(body, Opcode::ReturnUnit, Operands::None);
+        let jit = JitPreparationConfig {
+            backend: Some(Arc::new(ReturnShim)),
+            require_entry: true,
+        };
+        let staged =
+            StagedProgram::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
+        let mut vm = Vm::dedicated(staged.image, Limits::default());
+        let (handle, _) = vm.start_entry(&cancel).unwrap();
+        let mut task = take_next_task(&mut vm);
+        let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) = task.run(
+            &mut vm,
+            true,
+            None,
+            None,
+            None::<&mut InstructionObserver<'_>>,
+        ) else {
+            panic!("native root did not complete before publication");
+        };
+        assert_eq!(vm.jit_entries(), 1);
+        assert!(handle.outcome().is_none());
+        handle.cancel();
+        task.finish(&mut vm.heap, vm.tasks.as_deref_mut().unwrap(), outcome);
+        let outcome = handle.outcome().unwrap();
+        let Err(error) = outcome.as_ref() else {
+            panic!("cancellation must win before publication");
+        };
+        assert!(matches!(error.fault, Fault::Cancelled));
+        let location = error.location.as_ref().unwrap();
+        assert_eq!(location.image_id, handle.admission_origin().image_id);
+        assert_eq!(location.function, handle.admission_origin().callable);
+        assert_eq!(location.pc, 1);
+        assert_eq!(
+            vm.active
+                .code
+                .body(location.body)
+                .unwrap()
+                .instruction(location.pc)
+                .opcode,
+            Opcode::ReturnUnit
+        );
+        drop(task);
+        let (retry, _) = vm.start_entry(&cancel).unwrap();
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+        assert!(matches!(retry.outcome().unwrap().as_ref(), Ok(Value::Unit)));
+        assert_eq!(vm.jit_entries(), 2);
+    }
 }

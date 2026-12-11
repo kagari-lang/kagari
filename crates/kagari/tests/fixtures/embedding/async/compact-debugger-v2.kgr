@@ -1,11 +1,18 @@
 use core::future::Future;
 
+static var CALLS: i32 = 0;
+
 pub fn helper(value: i32) -> i32 {
+    CALLS += 1;
     value + 2000
 }
 
+pub fn calls() -> i32 {
+    CALLS
+}
+
 pub async fn work(input: Future<i32>, tag: i32) -> i32 {
-    val payload = [tag, 37];
+    val payload = [tag, helper(27)];
     val reply = input.await;
-    helper(reply) + 500
+    helper(reply) + payload[0] + payload[1] + 500
 }

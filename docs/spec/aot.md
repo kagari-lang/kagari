@@ -11,9 +11,10 @@ The target is x86_64 Windows MSVC with baseline SSE2, independent of optional
 build-host CPU features. A bundle can contain multiple eligible synchronous
 bodies, including functions with arguments, closures and managed operations
 supported by [JIT](jit.md). Unsupported bodies remain in the bytecode program;
-Runtime selects the exact callee and may interpret it. Scheduler slices always
-interpret, and an entered native body neither suspends nor replays in another
-backend. Linux/macOS AOT and cross-compilation are not supported.
+Runtime selects the exact callee and may interpret it. Scheduler-driven work
+in AOT installations remains interpreted; J07's synchronous scheduler JIT support
+does not change this policy. An entered native body neither suspends nor replays
+in another backend. Linux/macOS AOT and cross-compilation are not supported.
 
 The producer emits one COFF object with Cranelift `ObjectModule`. The SDK runs
 `lld-link` (or the executable named by `KAGARI_AOT_LINKER`) with `/DLL`,

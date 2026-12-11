@@ -632,6 +632,9 @@ impl Vm {
             return Ok(status);
         }
         self.adopt()?;
+        // Observation disables native execution for the whole drive, including
+        // branches without a DebugDispatch and synchronous provider reentry.
+        let allow_jit = observer.is_none() && self.active.code.compiled.is_jit();
         loop {
             if watch.is_some_and(Watch::expired) {
                 return Err(Fault::Cancelled);
@@ -643,9 +646,10 @@ impl Vm {
             let mut task = tasks.tasks.remove(&id).expect("ready task has an owner");
 
             let slice = match &task.owner {
-                TaskOwner::Branch(branch) => branch.address.run(self, &mut task, watch),
+                TaskOwner::Branch(branch) => branch.address.run(self, &mut task, allow_jit, watch),
                 TaskOwner::Host { .. } | TaskOwner::Script(_) => task.run(
                     self,
+                    allow_jit,
                     observer.as_deref_mut(),
                     watch,
                     #[cfg(test)]
@@ -697,6 +701,7 @@ impl Task {
     fn run(
         &mut self,
         vm: &mut Vm,
+        allow_jit: bool,
         observer: Option<&mut Observer<'_>>,
         watch: Option<&Watch>,
         #[cfg(test)] mut observe: Option<impl FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode)>,
@@ -736,7 +741,7 @@ impl Task {
             statics: &mut vm.statics,
             host: vm.host.as_mut().map(|host| host.access()),
             tasks: dispatch.runtime.as_deref_mut(),
-            native: None,
+            native: allow_jit.then_some(&mut vm.native),
             observation: vm.observation.as_mut(),
             limits: vm.limits,
             cancel,

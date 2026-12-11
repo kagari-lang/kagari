@@ -8,7 +8,12 @@ and accepted locally on Windows x86_64; see the progress ledger for CI limits.
 This plan replaces the retired Oct 2026 `MIR + Value` draft. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
 owns queue placement and is synchronized with this scope; this document owns
 architecture, the four-entry call/admission contract, ABI/GC/reload/publish
-invariants, phase order (`J01`–`J06`), and acceptance criteria.
+invariants, phase order (`J01`–`J07`), and acceptance criteria.
+
+On 2026-12-11 the user authorized **J07: synchronous JIT in scheduled execution**
+after IP14's real-browser Stop/Reset validation. The bounded change reuses current
+native entries, preserves interpreter-only async resumes and observed drives,
+and does not add AOT scheduling, native suspension or a new calling convention.
 
 ## 1. Locked Architectural Decisions
 
@@ -36,14 +41,15 @@ deferred [native execution API boundary review](implementation-roadmap.md#deferr
      one coherent mount-protocol cutover.
 2. **Outer backend eligibility remains separate from scheduling policy:**
    - [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
-     removes transfer budgets and `drive_bounded`; it does not enable scheduled
-     JIT execution. The earlier `allow_jit` distinction remains:
+     removes transfer budgets and `drive_bounded`. J07 extends eligibility without
+     changing suspension:
      - Unobserved top-level synchronous host entries (`Runtime::call`,
        `run_entry`) may use JIT;
-     - Scheduler-driven tasks (`drive_ready()`, `drive_observed(observer)`,
-       including `kagari-web`) remain interpreter-only. The current
-       [driver](../crates/kagari-runtime/src/vm/driver.rs) constructs their
-       execution with `native: None`;
+     - An unobserved `drive_ready()` of a JIT installation may enter eligible
+       synchronous bodies. Async resumes and resumed mid-body PCs stay interpreted;
+     - `drive_observed(observer)` withholds native capability for the entire
+       drive, including private branches. AOT installations retain their prior
+       interpreter-only scheduling; the browser has no JIT backend;
      - Synchronous Host/Native reentry **inherits the outer execution's
        backend eligibility** (and still never suspends).
    - **JIT synchronous frames never suspend** (zero OSR/deoptimization).
@@ -51,7 +57,7 @@ deferred [native execution API boundary review](implementation-roadmap.md#deferr
      and ready awaits continue without slicing or automatic CPU fairness.
      Playground Stop/Reset terminate and replace the Worker; they do not rely
      on VM quanta. IP14 adds neither `yield_now` nor `SharedArrayBuffer`
-     cancellation. Removing slicing does not itself admit JIT in the scheduler.
+     cancellation. J07 separately admits synchronous JIT calls in the scheduler.
 3. **Reuse Runtime admission & poll first; defer unmeasured fast paths:**
    - `J01` reuses Runtime's existing shared admission (`reserve_chain`) and
      `poll` directly rather than inventing a second limit ledger, a combined
@@ -80,8 +86,9 @@ deferred [native execution API boundary review](implementation-roadmap.md#deferr
         a supported scalar entry!). Under hybrid policy, unsupported bodies are
         marked interpreter-only (`None`); if the **explicitly requested entry**
         itself is unsupported under `native-required`, reject before any script
-        effects (never silent fallback). Scheduler-driven tasks and their
-        synchronous reentry still execute on the interpreter.
+        effects (never silent fallback). Under J07, unobserved JIT scheduling and
+        its synchronous reentry can use eligible entries; observed/AOT scheduling
+        remains interpreted.
      2. *Compiler error or cancellation:* abort preparation, do **not** publish,
         leave active image untouched;
      3. *Stale publish:* discard candidate `StagedProgram` and its `JitImage`,
@@ -398,6 +405,67 @@ or scalar layout model is needed.
   then update [spec/jit.md](spec/jit.md), [spec/codegen-backend.md](spec/codegen-backend.md),
   and [spec/aot.md](spec/aot.md).
 
+### J07 — Synchronous JIT in scheduled execution (in progress)
+
+**Scope:** after adoption, an unobserved drive of a JIT installation lends its
+existing `ActorNative` to scheduled tasks and structured branches. Existing
+fresh-frame, async-body, entry-PC, exclusion, root and lease checks still select
+the backend. Observed drives withhold that capability for their entire duration,
+including private branches and synchronous Host/Native reentry. Bytecode and AOT
+installations retain their prior scheduler behavior.
+
+**Required correction:** native poll must record its actual PC on successful
+returns as well as failures. A scheduler result can be cancelled after the return
+poll but before publication; its `ReturnSite` must identify the actual Return,
+not a stale call/entry PC. Keep the existing panic/status boundary and fault origin.
+
+**Finite validation:** strengthen existing source-free actual-Cranelift entry,
+async reload/GC, observer/reentry, small-stack recursion and post-return
+cancellation tests. Verify native entry counts, precise values and locations,
+cleanup/reuse and AOT fallback. Run focused tests, structure, formatting, dependency
+boundaries and workspace all-target Clippy; full backend/platform matrices remain
+CI-only. This is capability coverage, not a promised performance improvement.
+
+**Local acceptance (2026-12-11):** implementation and selected checks pass. No
+JIT suspension, OSR, `yield_now`, new ABI, optimization-level change or general
+permission matrix is part of J07. Full backend/platform matrices remain CI-only.
+
+- `cargo test -p kagari-runtime --lib jit --no-fail-fast`: 12 cases initially
+  passed; the new branch shim's expected unoptimized projection was corrected
+  to include its entry poll/copy, and its focused rerun passed. The AOT fallback
+  and exact old-code cases remained unchanged and passed.
+- `cargo test -p kagari-runtime --lib vm::driver::tests --no-fail-fast`: 13 passed,
+  including native-success cancellation before publication at the exact Return PC.
+- `cargo test -p kagari-runtime --lib vm::tests::async_execution --no-fail-fast`:
+  26 passed, retaining real Await, roots and reload semantics.
+- Actual Cranelift: `cargo test -p kagari --features jit,stdlib --test compact_jit
+  jit_host_reentry --no-fail-fast` and the `--features jit` / `native_recursion`
+  selection each passed. They cover synchronous scheduler entry, observed reentry
+  exclusion, stack exhaustion, cancellation and actor reuse.
+- `cargo test -p kagari --features jit --test async_facade scheduling:: --no-fail-fast`:
+  four cases initially passed; the retained static fixture exposed differing
+  initial/export and update optimization settings. Reusing the initial lowering
+  configuration fixed that test, whose focused rerun passed. The same five-case
+  selection without `jit` also passed. Initializer validation was not weakened.
+- `uv run --locked python scripts/check_features.py --jit-only` passed the
+  standalone source-free consumer, including queued entry native counts and a
+  returned root. `--boundaries-only` passed the separate dependency checks.
+- Workspace all-target Clippy, Rust formatting, structure checks and diff checks
+  passed without adding exceptions. Changed `.kgr` fixtures were formatted with
+  `kg fmt --newline lf`. No throughput improvement is claimed.
+
+IP14's Chrome Worker and UI acceptance is recorded in the
+[interpreter plan](interpreter-performance-plan.md#ip14--await-only-driving-in-progress).
+After the J07 source changes, `node site/scripts/wasm-products.mjs` refreshed both
+WASM modes; the `wasm-infinite-stop-reset-recovery` Worker case passed again.
+The refreshed `npm run build` and `playground-browser.mjs --samples 1` passed all
+nine UI/provenance checks. These use Chrome 158.0.8127.108 on Windows x64 and do
+not enable browser JIT or establish a timing improvement. Generated products and
+reports remain under ignored directories.
+
+The separate whole-site check has existing host-guide metadata/source-link failures;
+J07 does not repair or waive them.
+
 ## 6. Explicit Non-Goals for v1 (Measured Follow-Ups)
 
 - **Inline combined `poll_flag`, generated-code inline admission, constant-
@@ -405,9 +473,9 @@ or scalar layout model is needed.
   accesses & wide register-passing tuning:** evaluate only after `J03`/`J04`
   measurements prove their overhead is material.
 - **Tiered hotness-based / background JIT compilation & non-Windows AOT loaders.**
-- **JIT for scheduler-driven tasks & OSR deoptimization:** `drive_ready()` and
-  `drive_observed(observer)` remain interpreter-only (`native: None`), including
-  their synchronous callees. IP14's removal of slicing does not change this gate.
+- **Native suspension and OSR deoptimization:** J07 admits only synchronous JIT
+  frames during unobserved JIT scheduling. Async resumes, observed drives and AOT
+  scheduling still interpret; no native stack survives an Await.
 - **Cross-function inlining, speculative devirtualization & enum/Option/Result unboxing**
   ([enum-layout-design.md](enum-layout-design.md)).
 

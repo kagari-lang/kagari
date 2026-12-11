@@ -386,10 +386,13 @@ acceptance and pending CI. `J06` replaces the separate single-entry ABI with
 multi-body Windows AOT and adds the [47-workload comparison](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot).
 
 JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
-eligibility is inherited by synchronous reentry: unobserved top-level
-`Runtime::call` / `run_entry` enable JIT, while scheduler-driven tasks
-(`drive_ready`, including `kagari-web`, and reentry entered from them) stay on
-the interpreter in v1. IP14 removes transfer budgets, not this backend boundary.
+eligibility is inherited by synchronous reentry. J07, authorized on 2026-12-11
+following IP14's local browser acceptance, admits existing synchronous JIT entries
+during unobserved `drive_ready()` in JIT installations. Async resumes, mid-body
+restoration and whole observed drives remain interpreted; AOT scheduling and the
+browser retain their prior non-JIT policy. The [existing native plan](cranelift-expansion-plan.md#j07--synchronous-jit-in-scheduled-execution-in-progress)
+owns this bounded implementation and validation, without a new ABI or native
+suspension.
 Native acceptance requires observed per-frame native execution, separately
 identified runtime helpers/mixed callees, source-free `.kbc` inputs,
 GC/reentry/panic containment, cancellation, and pinned `v1 → v2` reload
@@ -2116,12 +2119,12 @@ removes transfer slicing and budgeted drive APIs across Runtime, Bytecode savepo
 facts, consumers and Playground. Ordinary loops/calls retain cancellation/GC polls
 but no longer park to rotate tasks; genuine pending awaits retain their roots,
 leases, cleanup and reload behavior. Playground Stop/Reset replace the Worker.
-Scheduled synchronous JIT, explicit `yield_now` and shared-memory browser
-cancellation are deferred. The existing plan owns progress and selected validation.
-The implementation and selected native/Node checks pass locally, including workspace
-Clippy. Real-browser acceptance remains pending because the matching wasm-bindgen
-CLI and refreshed products are unavailable locally; full matrices remain CI scope.
-No measured speedup or final browser acceptance is claimed.
+The implementation, selected native/Node checks and actual Chrome Worker/UI
+Stop/Reset acceptance pass locally; the existing plan records the commands and
+limits. The overall site content check still fails on unrelated host-guide
+metadata/links. J07 separately owns synchronous scheduler JIT; explicit
+`yield_now`, shared-memory cancellation, other browsers and full CI matrices remain
+outside this completed local IP14 scope. No measured speedup is claimed.
 
 Runtime/Host/GC refactor RR00-RR06 is implemented and locally accepted. Current
 contracts are transferred to the [Runtime architecture](architecture/runtime.md),

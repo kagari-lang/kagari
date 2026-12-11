@@ -1,3 +1,5 @@
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::engine::with_jit;
 use kagari::engine::{
     core_engine,
     source::{ArtifactOptions, CheckedModule, SourceSession, export},
@@ -6,7 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
-    compact::{DebugPoint, DriveStatus, FutureRoot, Program, Step, StepMode, StringRoot},
+    compact::{DebugPoint, DriveStatus, FutureRoot, Limits, Program, Step, StepMode, StringRoot},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -16,6 +18,11 @@ const PAIRS: &str = include_str!("../fixtures/embedding/async/compact-pairs.kgr"
 const DEBUG_URI: &str = "memory:///async-debugger.kgr";
 const V1: &str = include_str!("../fixtures/embedding/async/compact-debugger-v1.kgr");
 const V2: &str = include_str!("../fixtures/embedding/async/compact-debugger-v2.kgr");
+const HELPER_ENTRIES: u64 = if cfg!(all(feature = "jit", not(target_family = "wasm"))) {
+    1
+} else {
+    0
+};
 
 fn link(checked: &CheckedModule, options: ArtifactOptions, cancel: &CancellationToken) -> Program {
     let bytes = export(checked, options).unwrap().to_bytes(cancel).unwrap();
@@ -23,7 +30,10 @@ fn link(checked: &CheckedModule, options: ArtifactOptions, cancel: &Cancellation
         .unwrap()
         .into_parts();
     assert!(source.is_none());
-    core_engine(cancel).unwrap().link(product, cancel).unwrap()
+    let engine = core_engine(cancel).unwrap();
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    let engine = with_jit(engine).unwrap();
+    engine.link(product, cancel).unwrap()
 }
 
 fn pairs(cancel: &CancellationToken) -> Program {
@@ -117,19 +127,50 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     let first = session
         .compile_source(SourceFile::new(DEBUG_URI, V1))
         .unwrap();
-    let program = link(&first, Default::default(), &cancel);
+    let options = ArtifactOptions::default();
+    let lowering = options.lowering.clone();
+    let program = link(&first, options, &cancel);
     let work = program
         .bind_async::<(FutureRoot<i32>, i32), i32>("work")
         .unwrap();
     let helper = program.bind::<(i32,), i32>("helper").unwrap();
+    let calls = program.bind::<(), i32>("calls").unwrap();
     let mut detached = program.runtime(Default::default());
     let shared = program.into_shared();
-    let mut first_actor = shared.runtime(Default::default());
-    let mut second_actor = shared.runtime(Default::default());
+    let limits = Limits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    };
+    let mut first_actor = shared.runtime(limits);
+    let mut second_actor = shared.runtime(limits);
+    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 0);
+    assert_eq!(second_actor.call(calls, (), &cancel).unwrap(), 0);
+
     let (input, done) = first_actor.pending_scalar::<i32>().unwrap();
-    let queued = first_actor.submit(work, (&input, 11), &cancel).unwrap();
-    assert!(done.complete(7).unwrap());
+    let before = first_actor.jit_entries();
+    let parked = first_actor.submit(work, (&input, 11), &cancel).unwrap();
+    assert_eq!(first_actor.jit_entries(), before);
+    assert!(parked.outcome().is_none());
+    assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert_eq!(first_actor.jit_entries() - before, HELPER_ENTRIES);
+    assert!(parked.outcome().is_none());
+    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 1);
+
+    let (cold_input, cold_done) = first_actor.pending_scalar::<i32>().unwrap();
+    let before = first_actor.jit_entries();
+    let queued = first_actor
+        .submit(work, (&cold_input, 33), &cancel)
+        .unwrap();
+    assert!(cold_done.complete(7).unwrap());
     assert!(queued.outcome().is_none());
+    assert_eq!(first_actor.jit_entries(), before);
+
+    // Force collections while payload has no Rust/watch root: only the parked
+    // resume retains [11, 37]. Its later result must read both saved elements.
+    let garbage = "parked-frame-root".repeat(64);
+    for _ in 0..256 {
+        drop(first_actor.root_string(&garbage, &cancel).unwrap());
+    }
 
     let checked = session
         .check_file_replacement(&first, DEBUG_URI.into(), V2.into(), &cancel)
@@ -137,17 +178,40 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     shared
         .publish(
             session
-                .prepare_update(&shared, &checked, &Default::default())
+                .prepare_update(&shared, &checked, &lowering)
                 .unwrap(),
         )
         .unwrap();
-    let (input, done) = second_actor.pending_scalar::<i32>().unwrap();
+    let (input, fresh_done) = second_actor.pending_scalar::<i32>().unwrap();
+    let before = second_actor.jit_entries();
     let fresh = second_actor.submit(work, (&input, 22), &cancel).unwrap();
+    assert!(fresh_done.complete(7).unwrap());
+    assert!(fresh.outcome().is_none());
+    assert_eq!(second_actor.jit_entries(), before);
+
+    let before = first_actor.jit_entries();
+    assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert_eq!(first_actor.jit_entries() - before, 2 * HELPER_ENTRIES);
+    // The cold v1 resume uses current helpers, but retains its +100 expression.
+    assert_eq!(queued.outcome().unwrap().result().unwrap(), 4167);
+    assert!(parked.outcome().is_none());
+    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 3);
+
+    let before = first_actor.jit_entries();
     assert!(done.complete(7).unwrap());
+    assert!(parked.outcome().is_none());
+    assert_eq!(first_actor.jit_entries(), before, "waking is not execution");
     assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(first_actor.jit_entries() - before, HELPER_ENTRIES);
+    // The parked v1 resume reads its pre-reload array and calls the v2 helper.
+    assert_eq!(parked.outcome().unwrap().result().unwrap(), 2155);
+    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 4);
+
+    let before = second_actor.jit_entries();
     assert_eq!(second_actor.drive_ready().unwrap(), DriveStatus::Idle);
-    assert_eq!(queued.outcome().unwrap().result().unwrap(), 2107);
-    assert_eq!(fresh.outcome().unwrap().result().unwrap(), 2507);
+    assert_eq!(second_actor.jit_entries() - before, 2 * HELPER_ENTRIES);
+    assert_eq!(fresh.outcome().unwrap().result().unwrap(), 4556);
+    assert_eq!(second_actor.call(calls, (), &cancel).unwrap(), 2);
     assert_eq!(detached.call(helper, (7,), &cancel).unwrap(), 17);
     assert_eq!(first_actor.call(helper, (7,), &cancel).unwrap(), 2007);
     assert_eq!(second_actor.call(helper, (7,), &cancel).unwrap(), 2007);
@@ -174,6 +238,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         let (input, done) = actor.pending_scalar::<i32>().unwrap();
         (actor.submit(work, (&input, tag), &cancel).unwrap(), done)
     });
+    assert_eq!(actor.jit_entries(), 0);
     let mut awaiting = [None, None];
     assert_eq!(
         actor
@@ -192,6 +257,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
             .unwrap(),
         DriveStatus::Waiting
     );
+    assert_eq!(actor.jit_entries(), 0, "observed helpers stay interpreted");
     let locations = awaiting.map(Option::unwrap);
     for (task, location, tag) in [(&left, &locations[0], 11), (&right, &locations[1], 22)] {
         let parked = actor.parked_location(task.debug_target(), 0).unwrap();
@@ -257,14 +323,24 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         actor.drive_observed(&mut replace_observer).unwrap(),
         DriveStatus::Waiting
     );
+    assert_eq!(
+        actor.jit_entries(),
+        0,
+        "observed v2 helper stays interpreted"
+    );
     assert!(left.outcome().is_none());
-    assert_eq!(right.outcome().unwrap().result().unwrap(), 2105);
+    assert_eq!(right.outcome().unwrap().result().unwrap(), 2164);
     assert!(left_done.complete(7).unwrap());
     assert_eq!(
         actor.drive_observed(&mut replace_observer).unwrap(),
         DriveStatus::Idle
     );
-    assert_eq!(left.outcome().unwrap().result().unwrap(), 2107);
+    assert_eq!(
+        actor.jit_entries(),
+        0,
+        "the entire observed drive excludes JIT"
+    );
+    assert_eq!(left.outcome().unwrap().result().unwrap(), 2155);
     assert_eq!(watched, [Some(7), Some(5)]);
     for (step, original) in steps.map(Option::unwrap).into_iter().zip(locations) {
         assert_eq!(

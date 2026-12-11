@@ -27,9 +27,9 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, ErrorSource, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot,
-        Limits, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter, StringRoot, TypedFunc,
-        UniqueHost,
+        CompactProviders, DebugPoint, DriveStatus, ErrorSource, HostCtx, HostDeclaration, HostFn,
+        HostPackage, HostRoot, Limits, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
+        StringRoot, TypedFunc, UniqueHost,
     },
     error::RuntimeErrorKind,
 };
@@ -288,9 +288,13 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     let run = program
         .bind::<(HostRoot<Driver>, i32, i32), i32>("run")
         .unwrap();
+    let scheduled = program
+        .bind_async::<(HostRoot<Driver>, i32, i32), i32>("scheduled_run")
+        .unwrap();
     let committed = program.bind::<(), i32>("committed").unwrap();
     let mut actor = program.runtime(Limits {
-        frames: 2,
+        // The scheduled route must fit resume, run and reentered producer exactly.
+        frames: 3,
         ..Default::default()
     });
     let swallowed = Arc::new(AtomicBool::new(false));
@@ -337,12 +341,47 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     assert_eq!(actor.jit_entries() - before, 2);
     assert_eq!(actor.call(committed, (), &cancel).unwrap(), 22);
 
-    // A fresh call must fit the frame limit and reacquire the same unique loan.
-    // The pre-fault mutations of the Rust payload are not rolled back.
+    // Reacquire the same unique loan; the scheduled route below will also use
+    // the full frame limit. Pre-fault Rust payload mutations are not rolled back.
     let before = actor.jit_entries();
     assert_eq!(actor.call(run, (&root, 0, 3), &cancel).unwrap(), 14);
     assert_eq!(actor.jit_entries() - before, 2);
     assert_eq!(actor.call(committed, (), &cancel).unwrap(), 11);
+
+    let before = actor.jit_entries();
+    let observed = actor.submit(scheduled, (&root, 0, 4), &cancel).unwrap();
+    assert!(observed.outcome().is_none());
+    assert_eq!(actor.jit_entries(), before);
+    let mut saw_run = false;
+    assert_eq!(
+        actor
+            .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
+                saw_run |= point.site(0).unwrap().function.declaration.name() == Some("run");
+            })
+            .unwrap(),
+        DriveStatus::Idle
+    );
+    assert!(saw_run);
+    assert_eq!(observed.outcome().unwrap().result().unwrap(), 18);
+    assert_eq!(
+        actor.jit_entries(),
+        before,
+        "observation also disables JIT inside the Host callback's reentry"
+    );
+    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 14);
+
+    let before = actor.jit_entries();
+    let native = actor.submit(scheduled, (&root, 0, 5), &cancel).unwrap();
+    assert!(native.outcome().is_none());
+    assert_eq!(actor.jit_entries(), before);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(native.outcome().unwrap().result().unwrap(), 22);
+    assert_eq!(
+        actor.jit_entries() - before,
+        2,
+        "the async resume stays interpreted; run and reentered producer enter JIT"
+    );
+    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 17);
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {

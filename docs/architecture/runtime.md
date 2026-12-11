@@ -74,9 +74,11 @@ The scheduler has no paid-but-unexecuted dispatch slot or budget-yield phase.
 Completion notifications still coalesce through `Queued/Running/Notified` tickets;
 a notification arriving during execution queues the task after its waiting state
 is installed. Cancellation, watchdog arbitration, scope/group cleanup and terminal
-publication retain their separate responsibilities. Scheduled execution remains
-interpreter-only; removing slicing does not introduce native suspension or enable
-scheduled synchronous JIT calls.
+publication retain their separate responsibilities. After adoption, an unobserved
+drive in a JIT installation can enter eligible synchronous native bodies. Async
+resumes and resumed mid-body PCs remain interpreted. Observed drives disable
+native execution for the whole drive, including branches and synchronous reentry.
+AOT scheduling remains interpreted; neither IP14 nor J07 adds native suspension.
 
 ### Values and roots
 

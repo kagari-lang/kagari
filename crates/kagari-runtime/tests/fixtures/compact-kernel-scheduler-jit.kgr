@@ -1,0 +1,11 @@
+use core::future::Future;
+
+fn identity(value: i32) -> i32 {
+    value
+}
+
+pub async fn branch(input: Future<i32>, seed: i32) -> i32 {
+    val before = identity(seed);
+    val value = input.await;
+    identity(before + value)
+}

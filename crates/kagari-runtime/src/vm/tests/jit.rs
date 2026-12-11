@@ -13,6 +13,14 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        program::lower_program_with_demands,
+    },
+};
+use kagari_core_source::include_foundation;
 use kagari_exec::{
     abi::{
         native::NativeCodeOwner,
@@ -33,6 +41,8 @@ use kagari_exec::{
     updates::{BodyClassification, SourceRecord},
 };
 use kagari_mir::passes::OptLevel;
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
@@ -49,10 +59,18 @@ use crate::{
     },
     compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script},
-    vm::{Argument, Fault, Limits, Value, Vm, driver::DriveStatus, native::NativeCtx},
+    vm::{
+        Argument, Fault, Limits, Value, Vm,
+        debug::DebugTarget,
+        driver::{
+            DriveStatus,
+            join::{ColdJoin, JoinValue},
+        },
+        native::NativeCtx,
+    },
 };
 
-use super::{assert_idle, control, function, parameter};
+use super::{assert_idle, control, core_native, function, parameter};
 
 const POLL_PC: usize = 0;
 const RETURN_PC: usize = 1;
@@ -834,8 +852,170 @@ fn add_reentry_fixture(draft: &mut CompactProgram, target: FunctionRef) -> Bindi
     }
 }
 
+struct BranchIdentityShim(FunctionRef);
+
+// SAFETY: this entry implements only the verified scalar identity projection.
+// Async resume bodies and all other functions remain without native entries.
+unsafe impl JitPreparation for BranchIdentityShim {
+    fn prepare(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let projected = project(product, self.0, cancel)
+            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        assert_eq!(
+            projected,
+            Some(ScalarBody {
+                slots: vec![ValueType::I32, ValueType::I32],
+                param_count: 1,
+                outgoing_scalars: 0,
+                blocks: vec![ScalarBlock {
+                    instructions: vec![
+                        ScalarInstruction::Poll { pc: 0 },
+                        ScalarInstruction::Copy { dst: 1, src: 0 },
+                    ],
+                    terminator: ScalarTerminator::Return {
+                        pc: 2,
+                        value: Some(1)
+                    },
+                }],
+            })
+        );
+        let mut entries: Vec<_> = (0..product.program().functions.len())
+            .map(|_| None)
+            .collect();
+        // SAFETY: the exact projection above proves the argument and return
+        // contract. The fixed bound covers this shim and its poll helper.
+        entries[self.0.index()] =
+            Some(unsafe { JitEntry::new(branch_identity, SHIM_STACK_BYTES, 0) });
+        // SAFETY: entries keep verified body order and use statically linked code.
+        Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
+    }
+}
+
+unsafe extern "C" fn branch_identity(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+    ABI_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
+    // SAFETY: admission supplies a live context, one scalar argument and a
+    // disjoint output. Consume ingress before calling either helper.
+    unsafe {
+        let value = args.read();
+        let ctx = &*ctx;
+        let status = (ctx.poll)(ctx.runtime, PollSite::Instruction(0).encode());
+        if status != JIT_STATUS_OK {
+            return status;
+        }
+        let status = (ctx.poll)(ctx.runtime, PollSite::Instruction(2).encode());
+        if status == JIT_STATUS_OK {
+            out.write(value);
+        }
+        status
+    }
+}
+
 #[test]
-fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
+fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames() {
+    let cancel = CancellationToken::default();
+    let file = Arc::new(SourceFile::new(
+        "scheduler-jit.kgr",
+        include_str!("../../../tests/fixtures/compact-kernel-scheduler-jit.kgr"),
+    ));
+    let root = file.id();
+    let sources = include_foundation(SourceSnapshot::single_file(file), &cancel).unwrap();
+    let checked = SemanticDb::default()
+        .snapshot(sources, &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir = lower_program_with_demands(&input, &MirLoweringOptions::default(), None).unwrap();
+    let verified = VerifiedCompactProgram::new(
+        compact_emit::emit_with_level(&mir, OptLevel::None, &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap();
+    let (identity, _) = function(&verified, "identity");
+    let jit = JitPreparationConfig {
+        backend: Some(Arc::new(BranchIdentityShim(identity))),
+        require_entry: false,
+    };
+    let staged = StagedProgram::link_initial(
+        verified,
+        Bindings {
+            native: Some(Arc::new(core_native(&cancel))),
+            ..Bindings::default()
+        },
+        &jit,
+        &cancel,
+    )
+    .unwrap();
+    let factory = staged.bind_export("branch").unwrap();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let scoped_base = vm.heap.scoped_base();
+    let branches = [17, 25].map(|seed| {
+        let (pending, complete) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+        let Value::Ref(future) = vm
+            .run_named(
+                &factory,
+                &[Argument::Ref(&pending), Argument::Scalar(seed)],
+                &cancel,
+            )
+            .unwrap()
+        else {
+            panic!("expected a cold branch");
+        };
+        (future, complete)
+    });
+    let [(left, left_done), (right, right_done)] = branches;
+    let joined = vm.start_join(ColdJoin::new([&left, &right])).unwrap();
+    drop((left, right));
+    let abi_before = ABI_CALLS.with(Cell::get);
+    let jit_before = vm.jit_entries();
+    vm.start_backend_observation();
+    assert_eq!(
+        vm.drive_observed(&mut |_| panic!("private branches have no DebugPoint"), None)
+            .unwrap(),
+        DriveStatus::Waiting
+    );
+    assert!(joined.outcome().is_none());
+    assert_eq!(vm.jit_entries(), jit_before);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before);
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 4,
+            jit: 0,
+            aot: 0
+        })
+    );
+    assert_vm_idle(&vm, scoped_base);
+
+    // The parked resume frames keep interpreting; only the new identity calls
+    // after their Await may enter native code on this unobserved drive.
+    assert!(left_done.complete(Value::Scalar(3)).unwrap());
+    assert!(right_done.complete(Value::Scalar(5)).unwrap());
+    vm.start_backend_observation();
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.jit_entries(), jit_before + 2);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 2);
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 0,
+            jit: 2,
+            aot: 0
+        })
+    );
+    let outcome = joined.outcome().unwrap();
+    let JoinValue::Pair(values) = outcome.as_ref().as_ref().unwrap() else {
+        panic!("expected both completed branches");
+    };
+    assert!(matches!(values, [Value::Scalar(20), Value::Scalar(30)]));
+    assert_vm_idle(&vm, scoped_base);
+}
+
+#[test]
+fn native_provider_reentry_inherits_unobserved_jit_capability() {
     let cancel = CancellationToken::default();
     let (mut draft, target) = scalar_fixture();
     let bindings = add_reentry_fixture(&mut draft, target);
@@ -870,8 +1050,39 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
         task.outcome().unwrap().as_ref(),
         Ok(Value::Scalar(37))
     ));
-    assert_eq!(vm.jit_entries(), 1);
-    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
+    assert_eq!(vm.jit_entries(), 2);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 2);
+    assert_eq!(
+        vm.take_backend_observation(),
+        Some(BackendCounts {
+            interpreted: 1,
+            jit: 1,
+            aot: 0
+        })
+    );
+    assert_vm_idle(&vm, scoped_base);
+
+    vm.start_backend_observation();
+    let (observed, _) = vm.start_entry(&cancel).unwrap();
+    let mut points = 0;
+    assert_eq!(
+        vm.drive_observed(
+            &mut |point| {
+                assert!(point.is_for(DebugTarget::new(&observed)));
+                points += 1;
+            },
+            None,
+        )
+        .unwrap(),
+        DriveStatus::Idle
+    );
+    assert!(points > 0);
+    assert!(matches!(
+        observed.outcome().unwrap().as_ref(),
+        Ok(Value::Scalar(37))
+    ));
+    assert_eq!(vm.jit_entries(), 2);
+    assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 2);
     assert_eq!(
         vm.take_backend_observation(),
         Some(BackendCounts {

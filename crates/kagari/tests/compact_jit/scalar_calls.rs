@@ -6,7 +6,10 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
-use kagari_runtime::{compact::Limits, error::RuntimeErrorKind};
+use kagari_runtime::{
+    compact::{DriveStatus, Limits},
+    error::RuntimeErrorKind,
+};
 use kagari_source::source::SourceFile;
 
 const MIXED: &str = include_str!("../fixtures/embedding/jit/mixed-calls.kgr");
@@ -162,6 +165,9 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
         .unwrap()
         .into_shared();
     let recur = program.bind::<(i32,), i32>("non_tail").unwrap();
+    let scheduled = program
+        .bind_async::<(i32,), i32>("scheduled_non_tail")
+        .unwrap();
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
@@ -174,6 +180,31 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             assert_eq!(error.to_string(), "Native/Rust stack admission exhausted");
             assert!(actor.jit_entries() > 1);
             assert_eq!(actor.call(recur, (3,), &cancel).unwrap(), 5);
+
+            let before = actor.jit_entries();
+            let failed = actor.submit(scheduled, (100_000,), &cancel).unwrap();
+            assert_eq!(actor.jit_entries(), before);
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+            let outcome = failed.outcome().unwrap();
+            let error = outcome.result().unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+            assert_eq!(error.to_string(), "Native/Rust stack admission exhausted");
+            assert!(actor.jit_entries() > before + 1);
+
+            let before = actor.jit_entries();
+            let cancelled = actor.submit(scheduled, (100_000,), &cancel).unwrap();
+            cancelled.cancel();
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+            assert_eq!(
+                cancelled.outcome().unwrap().result().unwrap_err().kind(),
+                RuntimeErrorKind::Cancelled
+            );
+            assert_eq!(actor.jit_entries(), before, "cancelled before native entry");
+
+            let recovered = actor.submit(scheduled, (3,), &cancel).unwrap();
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+            assert_eq!(recovered.outcome().unwrap().result().unwrap(), 5);
+            assert_eq!(actor.jit_entries() - before, 4, "four native recur frames");
         })
         .unwrap()
         .join()

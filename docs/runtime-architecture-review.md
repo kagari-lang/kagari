@@ -2,16 +2,16 @@
 
 > **Implementation status (2026-12-11):** This is a historical architectural
 > review, not the current driving contract. [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
-> has removed transfer slicing and budgeted drive APIs. Selected native/Node
-> validation passes; real-browser acceptance remains pending. `Runtime::drive_ready()`
-> and `drive_observed(observer)` drain
-> ready work, parking only on unfinished awaits. Loops, calls and ready awaits
-> do not yield, and no automatic CPU fairness is promised. Scheduler execution
-> still uses `native: None`: scheduled JIT eligibility and `yield_now` remain
-> unimplemented. Playground Stop/Reset terminate and replace the Worker; IP14
-> adds no `SharedArrayBuffer` cancellation. Proposals and measurements below
-> retain their historical context and are not evidence that those follow-ups
-> shipped or that full browser/CI acceptance has passed.
+> has removed transfer slicing and budgeted drive APIs, with selected native,
+> Node and actual Chrome Worker/UI validation passing. `Runtime::drive_ready()`
+> and `drive_observed(observer)` drain ready work, parking only on unfinished
+> awaits; no automatic CPU fairness is promised. Separately authorized
+> [J07](cranelift-expansion-plan.md#j07--synchronous-jit-in-scheduled-execution-in-progress)
+> admits synchronous JIT calls during unobserved JIT scheduling, while async
+> resumes, observed drives and AOT scheduling stay interpreted. Playground
+> Stop/Reset replace the Worker; no `yield_now` or `SharedArrayBuffer` cancellation
+> is added. Proposals and timings below retain their historical context, not a
+> claim that all proposed work or full site/CI acceptance has passed.
 
 **Status:** Architectural review in three passes: the original performance-first
 snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
@@ -436,7 +436,8 @@ fall into clear cost tiers:
 | Checked `i32`/`i64` arithmetic | **Low** (1–2 instrs) | Low | **Keep**; cheap in both interpreter and optimized Cranelift. |
 | Runtime graph-BFS Host isolation (`check_parkable` / `reject_host_storage`) | **Extreme** (`O(N)`–`O(N^2)`) | High | **Redesign:** use a maintained static HostFree proof or explicitly prohibit persistent Host capture/storage. A header bit alone does not replace transitive alias and dynamic borrow checks (§6.2). |
 | Always-boxed `Option`/`Result` + eager 128-frame `Err` trace | **Extreme** (7×–19.5× Lua) | Medium | **Redesign:** make `Err` trace capture opt-in/trap-only; unbox `Option`/`Result` via multi-value/register returns in MIR + calling convention. |
-| 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
+| 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` when enabled (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
+| Per-call/loop `poll_pending()` (`CancellationToken` + non-alloc GC check + `Opcode::Poll`) | **High** (3 polls per call: `CallDirect`, entry `Opcode::Poll`, `Return*`, plus every loop back-edge; touches both `Arc<Cancellation>` and `GcHeap`; C-ABI FFI in current JIT) | Moderate | **Decided — Allocation-only GC checks + `#[cfg(feature = "cancellation")]`:** (1) Since each actor heap is single-threaded, remove `heap.collection_due_for(0)` from all non-allocating paths and check GC **only at heap allocation sites**; (2) retire `Opcode::Poll` and `Return*` polling; (3) gate execution-time `CancellationToken` polling behind an opt-in Cargo `#[cfg(feature = "cancellation")]` feature so normal trusted scripts pay **zero** cancellation instructions on loops/calls, while sandbox/timeout hosts and `kagari-web` opt in (checking only loop back-edges and calls via a standalone flag, never mixed with GC checks). |
 | Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | **Re-evaluate scope:** remove unneeded instance-generation tracking; evaluate [simplified hot reload](simplified-hot-reload-design.md) only with the data/code lifetime, actor-retirement and ABI constraints in §6.2. |
 
 The transfer-slicing removal decision above is preserved and is not yet an
@@ -1263,9 +1264,12 @@ It is a recommendation, not a second implementation queue. Adopted scope belongs
 in the existing roadmap/active plan, with its actual validation obligations.
 
 1. **Set the few semantic choices that remove entire mechanisms.** Preserve the
-   decision to remove transfer slicing; define actual explicit yields and loss of
-   automatic fairness. Decide default Err tracing, persistent Host capture,
-   Cold initializer selection and whether any source calls are explicitly frozen.
+   decisions to remove transfer slicing, restrict GC checks to allocation sites,
+   retire `Opcode::Poll` / `Return*` polling, and gate execution-time
+   `CancellationToken` checks behind `#[cfg(feature = "cancellation")]`; define
+   actual explicit yields and loss of automatic fairness. Decide default Err
+   tracing, persistent Host capture, Cold initializer selection and whether any
+   source calls are explicitly frozen.
    Keep ordinary-current semantics unless deliberately changed. Minimum evidence:
    old closure/resume results, a Cold static and a Host-retention scenario.
 2. **Take independent low-coupling wins.** Compare Cranelift `none`/`speed`, add

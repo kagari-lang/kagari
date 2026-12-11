@@ -647,8 +647,8 @@ struct Execution<'a> {
     cancel: &'a CancellationToken,
     host: Option<HostAccess<'a>>,
     tasks: Option<&'a mut driver::TaskRuntime>,
-    // Only synchronous activations can enter native code. Reentry carries
-    // this capability; scheduled activations do not acquire it.
+    // Synchronous entries and unobserved JIT scheduler drives carry this
+    // capability through reentry. Only fresh synchronous frames may use it.
     native: Option<&'a mut ActorNative>,
     observation: Option<&'a mut BackendCounts>,
     #[cfg(test)]
