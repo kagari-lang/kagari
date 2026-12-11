@@ -209,6 +209,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   initializer helpers may change; users own stable key semantics. The
   [roadmap](implementation-roadmap.md#host-api-and-update-execution) records the
   narrowed update scope and pending validation, not a queued migration framework.
+  A proposed performance-first simplification (flat dispatch table + Erlang-style
+  two-generation retention, retiring `UpdateEvidence`, `RetainedDemands` and
+  `StructureOrigins`) is documented in
+  [simplified hot-reload design](simplified-hot-reload-design.md).
 - [Interactive debugger](debugger-design.md): synchronous waiting on the executing
   host thread, Launch + TCP Attach DAP service, two-tier expression evaluation,
   async tasks as threads and per-function JIT coexistence; not implemented.

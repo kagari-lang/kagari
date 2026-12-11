@@ -389,7 +389,7 @@ fall into clear cost tiers:
 | Runtime graph-BFS Host isolation (`check_parkable` / `reject_host_storage`) | **Extreme** (`O(N)`–`O(N^2)`) | High | **Redesign:** replace runtime DFS with static type constraints (forbidding Host handles inside ordinary containers/closures/async frames) or an `O(1)` 1-bit `HAS_HOST` flag. |
 | Always-boxed `Option`/`Result` + eager 128-frame `Err` trace | **Extreme** (7×–19.5× Lua) | Medium | **Redesign:** make `Err` trace capture opt-in/trap-only; unbox `Option`/`Result` via multi-value/register returns in MIR + calling convention. |
 | 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Redesign:** stop hard-slicing every 32 transfers by default (rely on `await` + cooperative cancellation or coarse slices); allow sync callees inside async tasks to execute in JIT. |
-| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | **Very High** (~47k prod LOC) | **Re-evaluate scope:** eliminate `StructureOrigins` side `HashMap` immediately; evaluate whether live-function-table swap + fixed struct layout suffices vs. full cross-generation projection. |
+| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | **Very High** (~47k prod LOC) | **Re-evaluate scope:** eliminate `StructureOrigins` side `HashMap` immediately; see [simplified hot-reload design](simplified-hot-reload-design.md) for a flat-table + two-generation alternative. |
 
 ### 4.2 Compiler / MIR Optimization & Benchmarking Ceiling
 
